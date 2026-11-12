@@ -1,0 +1,26 @@
+# Hosts excluded from version/script probing (-sV, NSE). Discovery + port lists only.
+# Reason per line. Reviewed after the 2026-11-12 office scan.
+198.51.100.2.2/32     # IP camera (CP Plus)
+198.51.100.2.3/32     # IP camera (Hikvision)
+198.51.100.2.4/32     # Hikvision NVR/camera
+198.51.100.2.5/32     # IP camera (Hikvision)
+198.51.100.2.72/32    # IP camera (CP Plus)
+198.51.100.2.74/32    # IP camera (CP Plus)
+198.51.100.2.141/32   # IP camera (AltoBeam, RTSP)
+198.51.100.2.178/32   # IP camera (CP Plus)
+198.51.100.2.223/32   # IP camera (CP Plus)
+198.51.100.2.247/32   # IP camera (Hikvision)
+198.51.100.2.200/32   # printer
+198.51.100.2.201/32   # printer
+198.51.100.2.7/32     # Juniper network device
+198.51.100.2.68/32    # Juniper network device
+198.51.100.2.100/32   # lab FortiGate
+198.51.100.2.105/32   # lab FortiGate, 2nd address
+198.51.100.2.222/32   # Ruckus wireless AP
+198.51.100.2.253/32   # Cambium radio
+198.51.100.2.252/32   # ESXi host - hypervisor for shared VMs; probe only with explicit OK
+198.51.100.2.6/32     # private MAC - likely personal device
+198.51.100.2.90/32    # private MAC - likely personal device
+198.51.100.2.112/32   # Apple, no agent - likely personal device
+198.51.100.2.187/32   # Apple, no agent - likely personal device
+198.51.100.2.133/32   # Espressif IoT module

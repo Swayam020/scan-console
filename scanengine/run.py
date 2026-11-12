@@ -1,0 +1,83 @@
+"""run.json: what a run is and how far each stage has got. Written atomically on every change,
+so the console (M2) can poll it while the pipeline runs."""
+import json
+import os
+import re
+import subprocess
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+STAGE_STATES = ("queued", "running", "done", "skipped", "failed", "stopped")
+RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
+
+
+@dataclass
+class StageState:
+    state: str = "queued"
+    reason: str | None = None
+    started: str | None = None
+    finished: str | None = None
+    progress: int | None = None
+    counts: dict = field(default_factory=dict)
+
+
+@dataclass
+class RunState:
+    id: str
+    range: str
+    profile: str
+    started: str
+    scanner_ip: str | None
+    privileged: bool
+    stages: dict[str, StageState]
+    state: str = "running"   # running | done | stopped | interrupted
+    finished: str | None = None
+
+    def save(self, run_dir: Path) -> None:
+        tmp = run_dir / "run.json.tmp"
+        tmp.write_text(json.dumps(asdict(self), indent=1))
+        os.replace(tmp, run_dir / "run.json")
+
+    @classmethod
+    def load(cls, run_dir: Path) -> "RunState":
+        raw = json.loads((run_dir / "run.json").read_text())
+        raw["stages"] = {name: StageState(**s) for name, s in raw["stages"].items()}
+        return cls(**raw)
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def new_run_dir(runs_dir: Path, now: datetime) -> Path:
+    base = now.strftime("%Y%m%d_%H%M%S")
+    candidate, n = base, 1
+    while (runs_dir / candidate).exists():
+        n += 1
+        candidate = f"{base}-{n}"
+    path = runs_dir / candidate
+    path.mkdir(parents=True)
+    return path
+
+
+def parse_route_src(text: str) -> str | None:
+    match = re.search(r"\bsrc (\d+\.\d+\.\d+\.\d+)", text)
+    return match.group(1) if match else None
+
+
+def scanner_ip_for(target: str, run=subprocess.run) -> str | None:
+    out = run(["ip", "-4", "route", "get", target], capture_output=True, text=True).stdout
+    return parse_route_src(out)
+
+
+def local_ips(run=subprocess.run) -> set[str]:
+    out = run(["ip", "-4", "-o", "addr"], capture_output=True, text=True).stdout
+    ips = set()
+    for line in out.splitlines():
+        fields = line.split()
+        if "inet" in fields:
+            ip = fields[fields.index("inet") + 1].split("/")[0]
+            if not ip.startswith("127."):     # own LAN addresses only; scope.allow decides loopback
+                ips.add(ip)
+    return ips

@@ -1,0 +1,72 @@
+# Roles: first match wins, per device. Findings: one per rule, listing every matching device.
+# Conditions (all must hold): ports_all, ports_any, name_regex, vendor_regex, product_regex,
+# role_in, wazuh (present|absent), smb_signing (required|not-required).
+roles:
+  - role: domain-controller
+    when: { ports_all: [53, 88, 389, 445] }
+  - role: cyberark-vault
+    when: { name_regex: "(?i)vault.*cyberark|cyberark.*vault" }
+  - role: cyberark-psm
+    when: { name_regex: "(?i)\\bpsm\\b" }
+  - role: camera
+    when: { ports_any: [554] }
+  - role: camera
+    when: { vendor_regex: "(?i)hikvision|aditya infotech" }
+  - role: printer
+    when: { ports_any: [515, 631, 9100] }
+  - role: windows
+    when: { ports_any: [445, 3389] }
+  - role: linux
+    when: { ports_any: [22] }
+
+rules:
+  - id: tier0-no-agent
+    severity: high
+    title: "Tier-0 server has no Wazuh agent"
+    when: { role_in: [domain-controller, cyberark-vault, cyberark-psm], wazuh: absent }
+    action: "Deploy the Wazuh agent (CyberArk Vault: forward its audit log by syslog instead)."
+  - id: rdp-on-vault
+    severity: high
+    title: "CyberArk Vault accepts RDP"
+    when: { role_in: [cyberark-vault], ports_any: [3389] }
+    action: "Block 3389 except from an admin jump host; verify Vault hardening."
+  - id: windows-no-agent
+    severity: medium
+    title: "Windows host has no Wazuh agent"
+    when: { role_in: [windows], wazuh: absent }
+    action: "Deploy the Wazuh agent."
+  - id: vnc-exposed
+    severity: medium
+    title: "VNC server reachable on the LAN"
+    when: { ports_any: [5800, 5900] }
+    action: "Remove VNC or bind it to localhost behind an authenticated tunnel."
+  - id: smb-signing-not-required
+    severity: medium
+    title: "SMB signing not required"
+    when: { smb_signing: not-required }
+    action: "GPO: Digitally sign communications (always) = Enabled; pilot first."
+  - id: rdp-exposed
+    severity: medium
+    title: "RDP reachable on the LAN"
+    when: { ports_any: [3389] }
+    action: "Restrict RDP to an admin source range; confirm NLA."
+  - id: camera-on-lan
+    severity: medium
+    title: "IP camera / NVR on the user LAN"
+    when: { role_in: [camera] }
+    action: "Inventory firmware, change default credentials, move to an IoT VLAN."
+  - id: anydesk
+    severity: low
+    title: "AnyDesk running"
+    when: { name_regex: "AnyDesk Client" }
+    action: "Confirm AnyDesk is sanctioned; enforce password and allow-list, or remove it."
+  - id: printer-on-lan
+    severity: low
+    title: "Printer management reachable on the user LAN"
+    when: { role_in: [printer] }
+    action: "Move printers to an IoT VLAN; confirm no default credentials."
+  - id: database-on-lan
+    severity: info
+    title: "Database port open on the LAN"
+    when: { ports_any: [1433, 3306, 5432] }
+    action: "Bind to localhost if only used locally; otherwise restrict by firewall."

@@ -1,0 +1,83 @@
+import json
+
+from scanengine.diff import diff, previous_run
+from scanengine.run import RunState, StageState
+
+
+def dev(id, mac="", ports=(), product="", agent=None, checked=True):
+    return {"id": id, "macs": [mac] if mac else [], "wazuh": agent,
+            "wazuh_checked": checked,
+            "ports": [{"port": p, "proto": "tcp", "product": product} for p in ports]}
+
+
+def test_diff_new_gone_ports_versions_agents():
+    prev = [dev("192.0.2.5", "aa:00:00:00:00:01", (22, 80), "nginx 1.18"),
+            dev("192.0.2.6", "aa:00:00:00:00:02")]
+    cur = [dev("192.0.2.9", "aa:00:00:00:00:01", (22, 443), "nginx 1.24", agent={"id": "6"}),   # DHCP moved it
+           dev("192.0.2.7", "aa:00:00:00:00:03")]
+    d = diff(prev, cur)
+    assert d["new"] == ["192.0.2.7"] and d["gone"] == ["192.0.2.6"]
+    change, = d["changes"]
+    assert change["device"] == "192.0.2.9"
+    assert change["opened"] == [443] and change["closed"] == [80]
+    assert change["versions"] == [{"port": 22, "before": "nginx 1.18", "after": "nginx 1.24"}]
+    assert d["agents"] == {"before": 0, "after": 1}
+
+
+def test_diff_agents_are_none_when_either_side_did_not_check_wazuh():
+    checked = [dev("192.0.2.5", "aa:00:00:00:00:01", (22,), agent={"id": "6"})]
+    unchecked = [dev("192.0.2.5", "aa:00:00:00:00:01", (22,), checked=False)]
+    assert diff(unchecked, checked)["agents"] is None      # the previous run did not look
+    assert diff(checked, unchecked)["agents"] is None      # nor this one
+    assert diff(checked, checked)["agents"] == {"before": 1, "after": 1}
+    assert diff(unchecked, unchecked)["agents"] is None
+    legacy = dict(checked[0], wazuh=None)
+    del legacy["wazuh_checked"]                     # an inventory written before this key existed
+    assert diff([legacy], checked)["agents"] == {"before": 0, "after": 1}
+
+
+def save_run(runs, name, rng, profile, with_inventory=True, stages=None, state="done"):
+    d = runs / name
+    d.mkdir()
+    RunState(id=name, range=rng, profile=profile, started="x", scanner_ip=None,
+             privileged=False, stages=stages or {}, state=state).save(d)
+    if with_inventory:
+        (d / "inventory.json").write_text(json.dumps([]))
+    return d
+
+
+def test_previous_run_matches_range_and_profile(tmp_path):
+    save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    want = save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard")
+    save_run(tmp_path, "20261106_100000", "192.0.2.0/24", "quick")
+    save_run(tmp_path, "20261107_100000", "192.0.2.0/24", "standard", with_inventory=False)
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+    assert previous_run(want.parent / "20261101_100000", "192.0.2.0/24", "standard") is None
+
+
+def test_previous_run_skips_a_corrupt_run_json(tmp_path):
+    want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    corrupt = save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard")
+    (corrupt / "run.json").write_text("{ not json")
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_previous_run_skips_a_run_with_a_failed_stage(tmp_path):
+    want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard",
+             stages={"ports": StageState(state="failed", reason="nmap exited 2")})
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_previous_run_skips_an_incomplete_run(tmp_path):
+    want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard", state="running")
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_previous_run_with_no_parent_dir(tmp_path):
+    assert previous_run(tmp_path / "gone" / "20261112_100000", "192.0.2.0/24", "standard") is None

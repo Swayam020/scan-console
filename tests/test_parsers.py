@@ -1,0 +1,70 @@
+import json
+
+from helpers import nmap_xml, xhost, xport, xscript
+from scanengine import oui
+from scanengine.parsers import parse_ip_neigh, parse_nmap, parse_nuclei
+
+
+def test_parse_nmap_open_ports_scripts_and_cert(tmp_path):
+    cert = xscript("ssl-cert", "Subject: commonName=AnyDesk Client",
+                   '<elem key="sha1">3ddf1432</elem><elem key="md5">1c76</elem>')
+    xml = nmap_xml(
+        xhost("192.0.2.5", ports=xport(7070, "realserver", scripts=cert)
+              + xport(22, "ssh", "OpenSSH", state="closed"),
+              hostscripts=xscript("nbstat", "NetBIOS name: PC1, NetBIOS user: <unknown>")),
+        xhost("192.0.2.6", state="down"))
+    (tmp_path / "x.xml").write_text(xml)
+    hosts = parse_nmap(tmp_path / "x.xml")
+    assert hosts["192.0.2.6"]["state"] == "down"
+    port, = hosts["192.0.2.5"]["ports"]
+    assert (port["port"], port["service"], port["cert_sha1"]) == (7070, "realserver", "3ddf1432")
+    assert port["scripts"]["ssl-cert"].startswith("Subject:")
+    assert hosts["192.0.2.5"]["hostscripts"]["nbstat"].startswith("NetBIOS name: PC1")
+
+
+def test_parse_ip_neigh_keeps_live_wanted_only():
+    text = ("192.0.2.5 dev wlo1 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n"
+            "192.0.2.6 dev wlo1 lladdr aa:bb:cc:dd:ee:02 STALE\n"
+            "192.0.2.7 dev wlo1  FAILED\n"
+            "198.51.100.9 dev wlo1 lladdr aa:bb:cc:dd:ee:03 REACHABLE\n")
+    assert parse_ip_neigh(text, {"192.0.2.5", "192.0.2.6", "192.0.2.7"}) == {
+        "192.0.2.5": "aa:bb:cc:dd:ee:01", "192.0.2.6": "aa:bb:cc:dd:ee:02"}
+
+
+def test_parse_nuclei(tmp_path):
+    line = {"template-id": "rdweb-panel", "info": {"name": "RD Web", "severity": "info"},
+            "host": "https://192.0.2.5:443", "ip": "192.0.2.5", "port": "443",
+            "matched-at": "https://192.0.2.5:443/RDWeb", "extracted-results": ["x"]}
+    (tmp_path / "n.jsonl").write_text(json.dumps(line) + "\n\n")
+    assert parse_nuclei(tmp_path / "n.jsonl") == [{
+        "template": "rdweb-panel", "severity": "info", "name": "RD Web", "ip": "192.0.2.5",
+        "port": 443, "matched": "https://192.0.2.5:443/RDWeb", "extracted": ["x"]}]
+
+
+def test_parse_nuclei_missing_file_is_empty(tmp_path):
+    assert parse_nuclei(tmp_path / "none.jsonl") == []
+
+
+def test_parse_nuclei_skips_torn_and_unusable_lines(tmp_path):
+    """A run stopped mid-write leaves a half-written last line; it must not sink the run."""
+    good = {"template-id": "tech-detect", "info": {"severity": "info", "name": "t"},
+            "host": "http://192.0.2.5:80", "ip": "192.0.2.5", "port": "80"}
+    (tmp_path / "n.jsonl").write_text("\n".join([
+        json.dumps(good), '{"template-id": "x", "inf', "[1]",
+        json.dumps({"info": {"severity": "info"}}),            # no template-id
+        json.dumps({"template-id": "no-info", "info": "info"}),  # info is not a mapping
+        ""]) + "\n")
+    assert parse_nuclei(tmp_path / "n.jsonl") == [{
+        "template": "tech-detect", "severity": "info", "name": "t", "ip": "192.0.2.5",
+        "port": 80, "matched": "http://192.0.2.5:80", "extracted": []}]
+
+
+def test_oui_vendor(tmp_path):
+    csv_path = tmp_path / "oui.csv"
+    csv_path.write_text("Registry,Assignment,Organization Name,Organization Address\n"
+                        'MA-L,00090F,"Fortinet, Inc.",addr\n')
+    table = oui.load_oui(csv_path)
+    assert oui.vendor("00:09:0f:09:01:02", table) == "Fortinet, Inc."
+    assert oui.vendor("02:11:22:33:44:55", table) == oui.PRIVATE      # locally administered
+    assert oui.vendor("00:11:22:33:44:55", table) == "Unknown vendor"
+    assert oui.vendor("", table) == ""
