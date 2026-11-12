@@ -1,5 +1,6 @@
 """rules.yml -> device roles and findings. Deterministic: roles and rules are data, not code.
-A malformed entry is reported in RuleSet.errors and skipped; it never raises.
+A malformed entry, or a whole document that is not a mapping, is reported in RuleSet.errors and
+skipped; it never raises.
 load_layers() puts an optional per-site rules.yml on top of the product default (spec §8b)."""
 import re
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
 WAZUH_STATES = ("present", "absent")
 SMB_SIGNING_STATES = ("required", "not-required")   # what inventory.smb_signing can report
+NOT_A_MAPPING = "must be a mapping"                 # a file whose whole document is a list or text
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,11 @@ def _parse(raw: dict) -> RuleSet:
 
 
 def load(path: Path) -> RuleSet:
-    return _parse(yaml.safe_load(path.read_text()) or {})
+    """The rules in one file; a document whose top level is not a mapping is one error, no rules."""
+    raw = yaml.safe_load(Path(path).read_text()) or {}
+    if not isinstance(raw, dict):
+        return RuleSet(errors=[f"{Path(path).name}: {NOT_A_MAPPING}"])
+    return _parse(raw)
 
 
 def load_layers(default: Path, site: Path | None) -> RuleSet:
@@ -110,7 +116,10 @@ def load_layers(default: Path, site: Path | None) -> RuleSet:
     base = load(default)
     if site is None:
         return base
-    site_raw = yaml.safe_load(site.read_text()) or {}
+    site_raw = yaml.safe_load(Path(site).read_text()) or {}
+    if not isinstance(site_raw, dict):        # a list, a string, a number: the layer holds nothing
+        return RuleSet(roles=list(base.roles), rules=list(base.rules),
+                       errors=[*base.errors, f"site: {Path(site).name}: {NOT_A_MAPPING}"])
     top = _parse(site_raw)
     rs = RuleSet(roles=[*top.roles, *base.roles], rules=list(base.rules),
                  errors=[*base.errors, *(f"site: {e}" for e in top.errors)])

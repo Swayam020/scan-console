@@ -2,12 +2,12 @@ import json
 import shutil
 from pathlib import Path
 
-from helpers import FakeGuard, make_ctx
+from helpers import FakeGuard, make_ctx, nmap_xml, xhost, xport
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.pipeline import run_pipeline
 from scanengine.run import RunState, StageState
-from scanengine.stages import StageResult
+from scanengine.stages import StageResult, ports
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 
@@ -66,6 +66,29 @@ def test_exceptions_become_failed_with_reason(tmp_path):
                          {"discover": refused, "wazuh": crash})
     assert state.stages["discover"].reason.startswith("guard refused:")
     assert state.stages["wazuh"].reason == "RuntimeError: bad xml"
+
+
+SITE_RULES = ("roles: []\n"
+              "rules:\n"
+              "  - {id: site-ssh, severity: low, title: SSH is open on a site host,"
+              " when: {ports_any: [22]}, action: review}\n")
+
+
+def test_a_site_rule_reaches_findings(tmp_path):
+    """ctx.site_rules is the layer between config/rules.yml and the findings the site reads."""
+    run = setup(tmp_path)
+    (run / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.10", "mac": "", "seen_by": "arp"}]))
+    (run / "ports.xml").write_text(nmap_xml(xhost("192.0.2.10", ports=xport(22, "ssh"))))
+    ports.derive(run)
+    site_rules = tmp_path / "site-rules.yml"
+    site_rules.write_text(SITE_RULES)
+    state = run_pipeline(new_state(["discover"]), make_ctx(run, site_rules=site_rules), {},
+                         {"discover": ok()})
+    assert state.stages["analyse"].state == "done"
+    written = json.loads((run / "findings.json").read_text())
+    assert written["rule_errors"] == []
+    hit = next(f for f in written["findings"] if f["rule"] == "site-ssh")   # a new id, not a default
+    assert hit["devices"] == [{"id": "192.0.2.10", "name": ""}]
 
 
 def test_stop_marks_current_and_remaining_stages(tmp_path):

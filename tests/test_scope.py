@@ -43,6 +43,29 @@ def test_outside_allow_refused():
     assert not make_scope(["192.0.2.0/24"]).allows("198.51.100.1")
 
 
+def test_narrowed_scope_allows_only_inside_its_limit():
+    s = make_scope(["192.0.2.0/24"], deny=["192.0.2.18/32"]).narrowed(
+        ["192.0.2.16/28", "192.0.2.128/25"])          # an engagement's approved ranges
+    assert s.allows("192.0.2.17") and s.allows("192.0.2.200")   # inside allow and inside a limit
+    assert not s.allows("192.0.2.18")                 # deny still beats allow, limit or not
+    assert not s.allows("192.0.2.9")                  # inside allow, outside every limit
+    assert not s.allows("198.51.100.9")               # outside allow, exactly as before
+
+
+def test_narrowed_leaves_the_site_scope_it_came_from_untouched():
+    scope = make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"], fragile=["192.0.2.9/32"])
+    s = scope.narrowed(["192.0.2.16/28"])
+    assert s.limit == (ipaddress.IPv4Network("192.0.2.16/28"),)
+    assert scope.limit == () and scope.allows("192.0.2.9")      # the original is unchanged
+    assert (s.allow, s.deny, s.fragile) == (scope.allow, scope.deny, scope.fragile)
+    assert s.is_fragile("192.0.2.9")                  # a limit narrows allows, never is_fragile
+
+
+def test_an_unlimited_scope_limits_nothing():
+    assert make_scope(["192.0.2.0/24"]).limit == () and make_scope(["192.0.2.0/24"]).allows(
+        "192.0.2.9")
+
+
 def test_hosts_excludes_deny_and_self():
     s = make_scope(["192.0.2.0/29"], deny=["192.0.2.1/32"])
     assert s.hosts("192.0.2.0/29", exclude={"192.0.2.6"}) == [

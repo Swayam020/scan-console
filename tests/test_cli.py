@@ -2,6 +2,7 @@
 
 Synthetic data only (documentation ranges); no real network, no real tools.
 """
+import ipaddress
 import json
 import shutil
 from datetime import datetime, timedelta
@@ -210,6 +211,41 @@ def test_every_audit_line_carries_the_site_and_the_engagement(site, tmp_path, mo
     assert lines and all(r["site"] == SITE and r["engagement"] == EID for r in lines)
 
 
+def test_the_engagement_ranges_become_the_limit_the_guard_sees(site, monkeypatch):
+    approve(site)                                    # the approval covers 192.0.2.0/25 only
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    ctx = seen["ctx"]
+    assert ctx.scope.limit == (ipaddress.IPv4Network(COVERS),)
+    assert ctx.guard.ctx.scope is ctx.scope          # the guard vets against the narrowed scope
+    assert ctx.scope.allows("192.0.2.9")             # inside the site scope and the approval
+    assert not ctx.scope.allows("192.0.2.200")       # inside scope.allow, outside the approval
+
+
+def test_a_site_rules_file_reaches_the_analysis(site, monkeypatch):
+    rules = site.dir / "rules.yml"                   # a site may add roles and rules (spec §8b)
+    rules.write_text("roles: []\nrules: []\n", encoding="utf-8")
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    assert seen["ctx"].site_rules == site.rules_file() == rules
+
+
+def test_baseline_times_are_written_on_the_site_clock(tmp_path, monkeypatch):
+    """The client reads its own timezone in the baseline, whatever clock the scanner carries."""
+    baseline_file = tmp_path / "known-context.md"
+    site = use_site(tmp_path, monkeypatch, baseline_file=baseline_file)   # site timezone IST
+    approve(site)
+    monkeypatch.setattr(cli, "now_iso", lambda: "2026-11-12T03:30:00+00:00")   # 09:00 IST
+    seen = stub_pipeline(monkeypatch)                # the fake pipeline ends at 15:00 +05:30
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "quick"]) == 0
+    line = next(l for l in baseline_file.read_text().splitlines()
+                if f"run {seen['state'].id} " in l)
+    assert line.startswith("- 2026-11-12 09:00 IST")
+    assert "finished 15:00" in line                  # 15:00+05:30 is 15:00 on the IST clock
+
+
 # --- engagement commands -------------------------------------------------------
 
 def test_engagement_new_then_check_is_ok(site, capsys):
@@ -265,6 +301,35 @@ def test_rebuild_uses_the_site_in_run_json(site, tmp_path, capsys):
     assert cli.main(["rebuild", str(run_dir)]) == 0                 # no --site: run.json carries it
     assert (run_dir / "inventory.json").exists()
     assert f"run {run_dir.name}" in capsys.readouterr().out
+
+
+def imported_run(tmp_path) -> Path:
+    """A run folder under its own site, built from harness files, for the rebuild checks."""
+    harness = make_harness(tmp_path)
+    assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
+                     "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
+    run_dir, = (tmp_path / "runs" / SITE).iterdir()
+    return run_dir
+
+
+def test_rebuild_refuses_a_site_other_than_the_one_the_run_records(site, tmp_path, capsys):
+    make_site(tmp_path / "sites", name="other")      # a second client, same documentation ranges
+    run_dir = imported_run(tmp_path)
+    (run_dir / "inventory.json").unlink()            # a rebuild is what would rewrite this
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(run_dir), "--site", "other"]) == 2
+    err = capsys.readouterr().err
+    assert f"run {run_dir.name} belongs to site {SITE}; refusing --site other" in err
+    assert "Traceback" not in err
+    assert not (run_dir / "inventory.json").exists()     # the run's raw files were left alone
+
+
+def test_rebuild_takes_a_site_that_matches_the_run(site, tmp_path, capsys):
+    run_dir = imported_run(tmp_path)
+    (run_dir / "inventory.json").unlink()
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(run_dir), "--site", SITE]) == 0    # the same value: no refusal
+    assert (run_dir / "inventory.json").exists()
 
 
 def test_rebuild_of_an_m1_run_asks_for_the_site(tmp_path, capsys):

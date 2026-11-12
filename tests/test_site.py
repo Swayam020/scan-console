@@ -83,6 +83,20 @@ def test_rules_file_none_when_absent(tmp_path):
     assert load_site("lab", root=tmp_path).rules_file() is None
 
 
+def test_a_credential_symlink_into_the_repo_is_refused(tmp_path):
+    """A symlink is the repo path wearing another name: resolve() before deciding where it lives."""
+    target = REPO / ".pytest-tmp-cred"               # a real file inside the repository
+    target.write_text("hunter2\n", encoding="utf-8")
+    try:
+        link = tmp_path / "ssh-pass"                 # outside the repo, pointing into it
+        link.symlink_to(target)
+        make_site(tmp_path, "lab", config=site_config("lab", siem=wazuh_siem(tmp_path, cred=link)))
+        with pytest.raises(SiteError, match="credential_file|repository"):
+            load_site("lab", root=tmp_path)
+    finally:
+        target.unlink()
+
+
 # --- refusals ----------------------------------------------------------------
 
 @pytest.mark.parametrize("case", ["bad-name", "dot-name", "missing-folder", "no-site-yml",

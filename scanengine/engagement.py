@@ -176,17 +176,15 @@ def load_engagement(site: Site, eid: str) -> Engagement:
 
 
 def _in_scope(scope: Scope, ranges, site: Site, where: str) -> None:
-    """An engagement narrows the site scope, never widens it: every address must be allowed."""
+    """An engagement narrows the site scope, never widens it: every address must be allowed.
+
+    scope.deny is not checked here: an approval normally covers a whole office /24, which always
+    holds denied hosts, and the denied addresses are removed when the run builds its targets."""
     for text in ranges:
         net = _net(text)
         if not any(net.subnet_of(a) for a in scope.allow):
             raise EngagementError(
                 f"{where}: ranges: {text} is not inside site {site.name}'s scope.allow")
-        blocked = [d for d in scope.deny if d.overlaps(net)]
-        if blocked:
-            raise EngagementError(
-                f"{where}: ranges: {text} covers {blocked[0]}, which scope.deny excludes "
-                "(deny beats allow)")
 
 
 def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
@@ -244,9 +242,8 @@ def check(eng: Engagement, site: Site, target_range: str, profile: str,
     try:
         current = scope_sha256(site.dir)
     except SiteError as exc:                  # a missing scope file is stale scope, same refusal
-        problems.append(f"scope files changed since engagement {eng.id} was approved; "
+        problems.append(f"scope files changed since engagement {eng.id} was approved ({exc}); "
                         "write a new engagement")
-        problems.append(str(exc))
         return problems
     if current != eng.scope_sha256:
         problems.append(f"scope files changed since engagement {eng.id} was approved; "

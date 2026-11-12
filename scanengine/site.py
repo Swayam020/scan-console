@@ -115,7 +115,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
             raise SiteError(f"{f}: siem.credential_file is required for type wazuh")
         siem_host = host
         credential_file = _expanded(siem["credential_file"])
-        resolved = Path(os.path.abspath(credential_file))
+        resolved = credential_file.resolve()     # symlinks too: a link into the repo is in the repo
         if resolved == REPO_ROOT or REPO_ROOT in resolved.parents:
             raise SiteError("credential_file must live outside the repository")
 

@@ -224,6 +224,36 @@ def test_load_ignores_a_top_level_disable_key(tmp_path):
     assert load(f).errors == []                              # a site file is valid on its own
 
 
+NOT_MAPPINGS = ["- id: r1\n- id: r2\n", "just a string\n", "42\n"]
+
+
+@pytest.mark.parametrize("text", NOT_MAPPINGS)
+def test_load_reports_a_file_whose_top_level_is_not_a_mapping(tmp_path, text):
+    f = rules_file(tmp_path, "site.yml", text)
+    rs = load(f)                                     # one error naming the file, never a raise
+    assert rs.errors == ["site.yml: must be a mapping"]
+    assert rs.roles == [] and rs.rules == []
+
+
+@pytest.mark.parametrize("text", NOT_MAPPINGS)
+def test_load_layers_reports_a_site_file_whose_top_level_is_not_a_mapping(tmp_path, text):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    site = rules_file(tmp_path, "site.yml", text)
+    rs = load_layers(default, site)
+    assert rs.errors == ["site: site.yml: must be a mapping"]
+    assert [r.id for r in rs.rules] == ["r1", "r2"]   # the default layer still applies in full
+    assert [r.role for r in rs.roles] == ["windows", "linux"]
+
+
+@pytest.mark.parametrize("text", NOT_MAPPINGS)
+def test_load_layers_reports_a_default_file_whose_top_level_is_not_a_mapping(tmp_path, text):
+    default = rules_file(tmp_path, "default.yml", text)
+    site = rules_file(tmp_path, "site.yml", "rules: []\n")
+    rs = load_layers(default, site)
+    assert rs.errors == ["default.yml: must be a mapping"]   # not prefixed: it is not a site file
+    assert rs.rules == [] and rs.roles == []
+
+
 def test_committed_default_and_example_site_rules_layer_without_errors():
     rs = load_layers(CONFIG_RULES, EXAMPLE_SITE_RULES)
     assert rs.errors == []

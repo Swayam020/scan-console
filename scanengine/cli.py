@@ -6,7 +6,8 @@
                       --ranges A,B --profiles quick,standard --from ISO --to ISO
                       [--approved-on YYYY-MM-DD]
   scan engagement check --site S --id ID --range CIDR --profile P
-  scan rebuild RUN_DIR [--site S]     re-run inventory/rules/diff on existing raw files
+  scan rebuild RUN_DIR [--site S]     re-run inventory/rules/diff on existing raw files, in the
+                                      site run.json records (--site only for an M1 run, or the same)
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan tools                          which tools are installed / privileged
   scan update-oui                     download the IEEE OUI registry
@@ -35,7 +36,7 @@ from scanengine.grammar import Ctx
 from scanengine.guard import Guard
 from scanengine.pipeline import STAGE_ORDER, run_pipeline
 from scanengine.run import RunState, StageState, local_ips, new_run_dir, now_iso, scanner_ip_for
-from scanengine.site import load_site, scope_sha256
+from scanengine.site import Site, load_site, scope_sha256
 from scanengine.stages import StageContext, discover, ports, versions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +76,12 @@ def _refused(line: str) -> int:
     return 2
 
 
+def _site_clock(state_time: str, site: Site) -> str:
+    """A run timestamp as the site's own clock reads it, so a baseline line and its tz label
+    agree with the client's wall clock rather than with the scanner's."""
+    return datetime.fromisoformat(state_time).astimezone(site.tz()).isoformat()
+
+
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
     profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
@@ -100,6 +107,9 @@ def cmd_run(args) -> int:
         print(problem, file=sys.stderr)
     if problems:
         return 2
+    # the approval narrows the scope from here on: the guard and the stages see the engagement's
+    # ranges only, so a host inside scope.allow but never approved can no longer be scanned.
+    scope = scope.narrowed(eng.ranges)
     window = baseline.path(site.baseline_file)
     if site.baseline_file is not None and not args.no_baseline and \
             (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
@@ -122,12 +132,13 @@ def cmd_run(args) -> int:
                        siem=siem.for_site(site) if "wazuh" in selected else None,
                        site_rules=site.rules_file())
     if not args.no_baseline:
-        baseline.append_start(state.id, state.scanner_ip, args.range, args.profile, state.started,
+        baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
+                              _site_clock(state.started, site),
                               tz_label=site.tz_label(now), site=site.name, path=site.baseline_file)
     signal.signal(signal.SIGINT, lambda *_: guard.stop())
     state = run_pipeline(state, ctx, oui.load_oui())
     if not args.no_baseline:
-        baseline.mark_end(state.id, state.finished, path=site.baseline_file)
+        baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)
     for name, s in state.stages.items():
         print(f"{name:<9} {s.state:<8} {s.reason or ''} {s.counts or ''}")
     print(summary(run_dir))
@@ -137,7 +148,10 @@ def cmd_run(args) -> int:
 def cmd_rebuild(args) -> int:
     run_dir = Path(args.run_dir)
     state = RunState.load(run_dir)
-    name = args.site or state.site
+    if state.site and args.site and args.site != state.site:
+        # the raw files were scanned under one client's scope and rules; another's would misread them
+        return _refused(f"run {state.id} belongs to site {state.site}; refusing --site {args.site}")
+    name = state.site or args.site
     if not name:                    # an M1 run.json carries no site: the caller has to say
         return _refused(f"{run_dir / 'run.json'}: no site recorded (an M1 run); pass --site SITE")
     site = load_site(name)
@@ -250,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     c.set_defaults(func=cmd_engagement_check)
     b = sub.add_parser("rebuild")
     b.add_argument("run_dir")
-    b.add_argument("--site")                            # only for an M1 run with no site in run.json
+    b.add_argument("--site")                            # for an M1 run, or to repeat a recorded site
     b.set_defaults(func=cmd_rebuild)
     i = sub.add_parser("import-harness")
     i.add_argument("harness_run")

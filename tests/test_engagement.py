@@ -23,7 +23,8 @@ EID = "2026-11-lab"
 APPROVER = ("Ada Ray", "CISO", "ada@example.com")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 
-# scope.deny sits outside every engagement range used here, so ranges stay "all addresses allowed"
+# the default scope.deny sits outside every range used here; the one test that approves a range
+# covering a denied host writes its own scope files
 SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n",
                "scope.fragile": "192.0.2.50/32\n"}
 
@@ -314,6 +315,15 @@ def test_check_edited_scope_file(site):
         f"scope files changed since engagement {EID} was approved; write a new engagement"]
 
 
+def test_check_of_a_missing_scope_file_is_one_problem(site):
+    eng = load_doc(site)
+    (site.dir / "scope.fragile").unlink()
+    missing = site.dir / "scope.fragile"
+    assert check(eng, site, "192.0.2.16/28", "quick", NOW) == [
+        f"scope files changed since engagement {EID} was approved ({missing}: not found); "
+        "write a new engagement"]
+
+
 def test_check_reports_every_problem(site):
     eng = load_doc(site)
     (site.dir / "scope.deny").write_text("192.0.2.200/32\n", encoding="utf-8")
@@ -348,15 +358,14 @@ def test_new_engagement_refuses_a_partly_outside_range_list(site):
     assert "198.51.100.7/32" in msg and "scope.allow" in msg, msg
 
 
-def test_new_engagement_refuses_a_range_covering_a_denied_address(tmp_path):
+def test_new_engagement_allows_a_range_covering_a_denied_address(tmp_path):
+    """An office /24 always contains denied hosts: deny is removed when the run builds its targets,
+    so an approval that overlaps it is normal rather than a refusal."""
     make_site(tmp_path, scopes={"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.9/32\n",
                                 "scope.fragile": ""})
     lab = load_site("lab", root=tmp_path)
-    with pytest.raises(EngagementError) as exc:
-        new(lab, ranges=["192.0.2.0/25"])
-    msg = str(exc.value)
-    assert "192.0.2.0/25" in msg, msg                                  # names the range
-    assert "den" in msg.lower() or "allow" in msg.lower(), msg         # and why
+    assert new(lab, ranges=["192.0.2.0/25"]).is_file()
+    assert load_engagement(lab, EID).ranges == ("192.0.2.0/25",)
 
 
 def test_new_engagement_allows_a_fragile_address_in_range(tmp_path):
