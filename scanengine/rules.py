@@ -1,0 +1,112 @@
+"""rules.yml -> device roles and findings. Deterministic: roles and rules are data, not code.
+A malformed entry is reported in RuleSet.errors and skipped; it never raises."""
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
+              "role_in", "wazuh", "smb_signing"}
+SEVERITIES = ("critical", "high", "medium", "low", "info")
+RULE_KEYS = ("id", "severity", "title", "when", "action")
+
+
+@dataclass(frozen=True)
+class RoleRule:
+    role: str
+    when: dict
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    severity: str
+    title: str
+    when: dict
+    action: str
+
+
+@dataclass
+class RuleSet:
+    roles: list[RoleRule] = field(default_factory=list)
+    rules: list[Rule] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def _check_when(when) -> str | None:
+    if not isinstance(when, dict) or not when:
+        return "when must be a non-empty mapping"
+    unknown = sorted(set(when) - CONDITIONS)
+    if unknown:
+        return f"unknown condition {unknown[0]!r}"
+    for key in ("name_regex", "vendor_regex", "product_regex"):
+        if key in when:
+            try:
+                re.compile(when[key])
+            except re.error as exc:
+                return f"{key}: {exc}"
+    return None
+
+
+def load(path: Path) -> RuleSet:
+    raw = yaml.safe_load(path.read_text()) or {}
+    rs = RuleSet()
+    for i, item in enumerate(raw.get("roles") or []):
+        problem = ("must be a mapping" if not isinstance(item, dict)
+                   else "role is required" if not item.get("role") else _check_when(item.get("when")))
+        if problem:
+            rs.errors.append(f"roles[{i}]: {problem}")
+            continue
+        rs.roles.append(RoleRule(str(item["role"]), item["when"]))
+    for i, item in enumerate(raw.get("rules") or []):
+        if not isinstance(item, dict):
+            rs.errors.append(f"rules[{i}]: must be a mapping")
+            continue
+        missing = [k for k in RULE_KEYS if not item.get(k)]
+        problem = (f"missing {missing[0]}" if missing
+                   else f"severity must be one of {', '.join(SEVERITIES)}" if item["severity"] not in SEVERITIES
+                   else _check_when(item["when"]))
+        if problem:
+            rs.errors.append(f"rules[{i}] ({item.get('id', '?')}): {problem}")
+            continue
+        rs.rules.append(Rule(*(item[k] for k in RULE_KEYS)))
+    return rs
+
+
+def _names(device: dict) -> list[str]:
+    n = device["names"]
+    return [x for x in (n["netbios"], n["rdp"], *n["tls"]) if x]
+
+
+def matches(device: dict, when: dict) -> bool:
+    open_ports = {p["port"] for p in device["ports"]}
+    for key, want in when.items():
+        ok = {
+            "ports_all": lambda: set(want) <= open_ports,
+            "ports_any": lambda: bool(set(want) & open_ports),
+            "name_regex": lambda: any(re.search(want, n) for n in _names(device)),
+            "vendor_regex": lambda: bool(re.search(want, device["vendor"] or "")),
+            "product_regex": lambda: any(re.search(want, p["product"] or "") for p in device["ports"]),
+            "role_in": lambda: device["role"] in want,
+            "wazuh": lambda: (device["wazuh"] is None) == (want == "absent"),
+            "smb_signing": lambda: device["smb_signing"] == want,
+        }[key]()
+        if not ok:
+            return False
+    return True
+
+
+def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
+    for d in devices:
+        d["role"] = next((r.role for r in roles if matches(d, r.when)), "unknown")
+
+
+def evaluate(devices: list[dict], rules: list[Rule]) -> list[dict]:
+    findings = []
+    for rule in rules:
+        hits = [{"id": d["id"], "name": (_names(d) or [""])[0]} for d in devices if matches(d, rule.when)]
+        if hits:
+            findings.append({"rule": rule.id, "severity": rule.severity, "title": rule.title,
+                             "action": rule.action, "devices": hits})
+    return sorted(findings, key=lambda f: SEVERITIES.index(f["severity"]))
