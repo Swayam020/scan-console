@@ -21,11 +21,12 @@ class Stopped(Exception):
 
 class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
-                 grammars: dict[str, Grammar] | None = None):
+                 grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None):
         self.ctx = ctx
         self.audit_path = audit_path
         self.tool_paths = tool_paths
         self.grammars = GRAMMARS if grammars is None else grammars
+        self.audit_extra = dict(audit_extra or {})   # site / engagement, on every record
         self.stopped = False
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
@@ -82,7 +83,7 @@ class Guard:
 
     def _audit(self, record: dict) -> None:
         record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run": self.ctx.run_dir.name,
-                  **record}
+                  **self.audit_extra, **record}
         self.audit_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.audit_path, "a") as f:
             f.write(json.dumps(record) + "\n")

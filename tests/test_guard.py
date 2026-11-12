@@ -48,6 +48,28 @@ def test_call_runs_tool_and_logs_output(ctx, tmp_path):
         "args": ["192.0.2.5"], "targets": ["192.0.2.5"]}
 
 
+def test_audit_extra_keys_are_on_every_record(ctx, tmp_path):
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"echoer": "/usr/bin/echo"},
+              {"echoer": Grammar(positional=target_ip)},
+              audit_extra={"site": "example", "engagement": "2026-11-office-lan"})
+    g.vet("echoer", ["192.0.2.5"])
+    with pytest.raises(Refused):
+        g.vet("masscan", ["192.0.2.5"])
+    lines = audit_lines(tmp_path)
+    assert len(lines) == 2
+    for rec in lines:
+        assert rec["site"] == "example" and rec["engagement"] == "2026-11-office-lan"
+        assert list(rec)[:4] == ["ts", "run", "site", "engagement"]   # site data sits first
+    assert {r["result"] for r in lines} == {"ALLOWED", "REFUSED"}
+
+
+def test_no_audit_extra_adds_no_keys(ctx, tmp_path):
+    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+                   {"echoer": Grammar(positional=target_ip)})
+    g.vet("echoer", ["192.0.2.5"])
+    assert set(audit_lines(tmp_path)[-1]) == {"ts", "run", "result", "tool", "args", "targets"}
+
+
 def test_stop_kills_tool_and_its_children(ctx, tmp_path):
     script = tmp_path / "sleeper.sh"
     script.write_text('#!/bin/sh\nsleep "$1" &\nwait\n')
