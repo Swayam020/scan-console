@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.console import APP_DIR, Console, console, make_templates
 from app.security import LocalOnly
+from app.web_scans import router as scans_router
 
 DEFAULT_PORT = 8765
 
@@ -43,6 +44,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.state.manager = manager
     app.add_middleware(LocalOnly, port=port)
     app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
+    app.include_router(scans_router)               # Task 4: GET /scans/new and POST /scans
 
     @app.get("/")
     def dashboard(request: Request):
