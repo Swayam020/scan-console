@@ -1,0 +1,8 @@
+# Site config for the committed example site. Holds no secrets; see scanengine/site.py.
+name: example
+display_name: Example Org
+timezone: UTC
+siem:
+  type: none
+nuclei_templates: ~/nuclei-templates
+report: { org: "Example Org", footer: "Example Org · SOC" }

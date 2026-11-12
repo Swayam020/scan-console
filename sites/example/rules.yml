@@ -1,0 +1,8 @@
+# Optional per-site rules, same syntax as config/rules.yml (see Task 2 / spec §8b):
+# roles here are evaluated BEFORE the product defaults, a rule may replace a default by
+# reusing its id, and default rules listed under disable are dropped. Example site only.
+roles:
+  - role: example-app
+    when: { ports_any: [8443] }
+rules: []
+disable: []

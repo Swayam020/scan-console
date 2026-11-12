@@ -1,0 +1,3 @@
+# Addresses this site may be scanned. One CIDR per line; '#' starts a comment.
+# Deny beats allow. Documentation range (TEST-NET-1), so the example covers nothing real.
+192.0.2.0/24
