@@ -1,0 +1,149 @@
+"""Merge stage outputs into one record per device. Reads run files, returns plain dicts.
+
+Merge rule: same MAC, or same NetBIOS name AND a shared TLS certificate SHA-1 (a two-NIC PC
+running AnyDesk: 12 Nov .129/.227). A NetBIOS name alone is not enough, because generic names
+such as ADMIN repeat, so a name-only match is only noted as a possible duplicate.
+"""
+import json
+import re
+from collections import defaultdict
+from itertools import combinations
+from pathlib import Path
+
+from scanengine.oui import vendor
+from scanengine.parsers import parse_nuclei
+from scanengine.scope import Scope, ip_key
+from scanengine.wazuh import parse_agents
+
+
+def netbios_name(hostscripts: dict) -> str | None:
+    m = re.search(r"NetBIOS name: ([^,\s]+)", hostscripts.get("nbstat", ""))
+    return m.group(1) if m else None
+
+
+def rdp_name(ports: list[dict]) -> str | None:
+    for p in ports:
+        m = re.search(r"Target_Name: (\S+)", p["scripts"].get("rdp-ntlm-info", ""))
+        if m:
+            return m.group(1)
+    return None
+
+
+def tls_names(ports: list[dict]) -> list[str]:
+    names = set()
+    for p in ports:
+        m = re.search(r"commonName=([^/\n]+)", p["scripts"].get("ssl-cert", ""))
+        if m:
+            names.add(m.group(1).strip())
+    return sorted(names)
+
+
+def smb_signing(hostscripts: dict) -> str | None:
+    out = hostscripts.get("smb2-security-mode", "")
+    if "not required" in out:
+        return "not-required"
+    return "required" if "required" in out else None
+
+
+def _load(run_dir: Path, name: str, default):
+    path = run_dir / name
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
+    ports = _load(run_dir, "ports.json", {})
+    versions = _load(run_dir, "versions.json", {})
+    agents_path = run_dir / "wazuh_agents.txt"
+    agents = {a["ip"]: {"id": a["id"], "name": a["name"], "os": a["os"]}
+              for a in (parse_agents(agents_path.read_text()) if agents_path.exists() else [])
+              if a["status"] == "active"}
+    web = defaultdict(set)
+    for f in parse_nuclei(run_dir / "nuclei.jsonl"):
+        web[f["ip"]].add(f["template"])
+    records = {}
+    for h in _load(run_dir, "hosts.json", []):
+        ip = h["ip"]
+        v = versions.get(ip, {})
+        vports = v.get("ports") or ports.get(ip, [])
+        hostscripts = v.get("hostscripts", {})
+        records[ip] = {"mac": h.get("mac", ""), "vendor": vendor(h.get("mac", ""), oui_table),
+                       "netbios": netbios_name(hostscripts), "rdp": rdp_name(vports),
+                       "tls": tls_names(vports),
+                       "sha1": {p["cert_sha1"] for p in vports if p.get("cert_sha1")},
+                       "ports": [{k: p.get(k, "") for k in ("port", "proto", "service", "product")}
+                                 for p in vports],
+                       "smb_signing": smb_signing(hostscripts), "agent": agents.get(ip),
+                       "web": web.get(ip, set())}
+    return records
+
+
+def _groups(records: dict[str, dict]) -> list[tuple[list[str], list[str]]]:
+    parent = {ip: ip for ip in records}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    links, notes = [], []
+    by_mac, by_name = defaultdict(list), defaultdict(list)
+    for ip, r in records.items():
+        if r["mac"]:
+            by_mac[r["mac"].lower()].append(ip)
+        if r["netbios"]:
+            by_name[r["netbios"]].append(ip)
+    for mac, ips in by_mac.items():
+        for a, b in combinations(sorted(ips, key=ip_key), 2):
+            links.append((a, b, f"same MAC {mac}"))
+    for name, ips in by_name.items():
+        for a, b in combinations(sorted(ips, key=ip_key), 2):
+            shared = records[a]["sha1"] & records[b]["sha1"]
+            if shared:
+                links.append((a, b, f"same NetBIOS name {name} and TLS certificate SHA-1 {sorted(shared)[0][:12]}"))
+            else:
+                notes.append((a, b, f"same NetBIOS name {name}, no shared certificate: possible duplicate, not merged"))
+    for a, b, _ in links:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            keep, drop = sorted((ra, rb), key=ip_key)
+            parent[drop] = keep
+    evidence = defaultdict(list)
+    for a, b, why in links:
+        evidence[find(a)].append(f"{b} merged with {a}: {why}")
+    for a, b, why in notes:
+        for ip in (a, b):
+            evidence[find(ip)].append(f"{a} / {b}: {why}")
+    members = defaultdict(list)
+    for ip in records:
+        members[find(ip)].append(ip)
+    return [(sorted(ips, key=ip_key), evidence[root]) for root, ips in members.items()]
+
+
+def _first(values):
+    return next((v for v in values if v), None)
+
+
+def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
+    records = _records(run_dir, oui_table)
+    devices = []
+    for ips, evidence in _groups(records):
+        recs = [records[ip] for ip in ips]
+        ports, seen = [], set()
+        for r in recs:
+            for p in r["ports"]:
+                if (p["port"], p["proto"]) not in seen:
+                    seen.add((p["port"], p["proto"]))
+                    ports.append(p)
+        devices.append({
+            "id": ips[0], "ips": ips, "macs": sorted({r["mac"].lower() for r in recs if r["mac"]}),
+            "vendor": _first(r["vendor"] for r in recs) or "",
+            "names": {"netbios": _first(r["netbios"] for r in recs), "rdp": _first(r["rdp"] for r in recs),
+                      "tls": sorted({n for r in recs for n in r["tls"]})},
+            "ports": sorted(ports, key=lambda p: (p["proto"], p["port"])),
+            "smb_signing": _first(r["smb_signing"] for r in recs),
+            "wazuh": _first(r["agent"] for r in recs),
+            "web": sorted({t for r in recs for t in r["web"]}),
+            "fragile": any(scope.is_fragile(ip) for ip in ips),
+            "role": None, "evidence": evidence})
+    return sorted(devices, key=lambda d: ip_key(d["id"]))

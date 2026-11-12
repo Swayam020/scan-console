@@ -1,0 +1,84 @@
+import json
+
+from helpers import make_scope
+from scanengine.inventory import build, smb_signing
+
+
+def port(n, service="", product="", scripts=None, sha1=None):
+    return {"port": n, "proto": "tcp", "service": service, "product": product,
+            "scripts": scripts or {}, "cert_sha1": sha1}
+
+
+def write_run(run_dir, hosts, versions, agents=""):
+    (run_dir / "hosts.json").write_text(json.dumps(hosts))
+    (run_dir / "ports.json").write_text(json.dumps({ip: v["ports"] for ip, v in versions.items()}))
+    (run_dir / "versions.json").write_text(json.dumps(versions))
+    if agents:
+        (run_dir / "wazuh_agents.txt").write_text(agents)
+
+
+SCOPE = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+
+
+def nb(name):
+    return {"nbstat": f"NetBIOS name: {name}, NetBIOS user: <unknown>"}
+
+
+def test_same_mac_merges(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": "00:09:0f:00:00:01", "seen_by": "tcp+arp"},
+                         {"ip": "192.0.2.11", "mac": "00:09:0f:00:00:01", "seen_by": "arp"}], {})
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["ips"] == ["192.0.2.10", "192.0.2.11"] and "same MAC" in dev["evidence"][0]
+
+
+def test_two_nic_pc_merges_on_name_and_certificate(tmp_path):
+    cert = {"ssl-cert": "Subject: commonName=AnyDesk Client"}
+    write_run(tmp_path,
+              [{"ip": "192.0.2.20", "mac": "00:11:22:00:00:01", "seen_by": "tcp"},
+               {"ip": "192.0.2.21", "mac": "00:11:22:00:00:02", "seen_by": "tcp"}],
+              {"192.0.2.20": {"ports": [port(7070, scripts=cert, sha1="abc123")], "hostscripts": nb("PC1")},
+               "192.0.2.21": {"ports": [port(7070, scripts=cert, sha1="abc123")], "hostscripts": nb("PC1")}},
+              agents="6|pc1|192.0.2.20|any|active|0|Microsoft Windows 11 Pro\n")
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["ips"] == ["192.0.2.20", "192.0.2.21"]
+    assert dev["wazuh"]["name"] == "pc1"
+    assert dev["names"]["tls"] == ["AnyDesk Client"]
+    assert "PC1" in dev["evidence"][0]
+
+
+def test_same_name_without_certificate_is_not_merged(tmp_path):
+    write_run(tmp_path,
+              [{"ip": "192.0.2.30", "mac": "", "seen_by": "tcp"}, {"ip": "192.0.2.31", "mac": "", "seen_by": "tcp"}],
+              {"192.0.2.30": {"ports": [port(445)], "hostscripts": nb("ADMIN")},
+               "192.0.2.31": {"ports": [port(445)], "hostscripts": nb("ADMIN")}})
+    devices = build(tmp_path, {}, SCOPE)
+    assert len(devices) == 2
+    assert "possible duplicate" in devices[0]["evidence"][0]
+
+
+def test_names_signing_fragile_and_vendor(tmp_path):
+    write_run(tmp_path,
+              [{"ip": "192.0.2.40", "mac": "02:00:00:00:00:01", "seen_by": "tcp"}],
+              {"192.0.2.40": {"ports": [port(3389, "ms-wbt-server",
+                                             scripts={"rdp-ntlm-info": "Target_Name: VAULT-X\n NetBIOS..."})],
+                              "hostscripts": {"smb2-security-mode": "3.1.1: \n Message signing enabled but not required"}}})
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["names"]["rdp"] == "VAULT-X"
+    assert dev["smb_signing"] == "not-required"
+    assert dev["fragile"] is True
+    assert dev["vendor"] == "Private MAC (randomized)"
+
+
+def test_smb_signing_values():
+    assert smb_signing({"smb2-security-mode": "Message signing enabled and required"}) == "required"
+    assert smb_signing({}) is None
+
+
+def test_host_without_versions_uses_ports_and_web(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.50", "mac": "", "seen_by": "tcp"}]))
+    (tmp_path / "ports.json").write_text(json.dumps({"192.0.2.50": [port(80, "http")]}))
+    (tmp_path / "nuclei.jsonl").write_text(json.dumps(
+        {"template-id": "tech-detect", "info": {"severity": "info", "name": "t"},
+         "host": "http://192.0.2.50:80", "ip": "192.0.2.50", "port": "80"}) + "\n")
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["ports"][0]["port"] == 80 and dev["web"] == ["tech-detect"]
