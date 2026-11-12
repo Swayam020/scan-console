@@ -107,3 +107,28 @@ def test_host_without_versions_uses_ports_and_web(tmp_path):
          "host": "http://192.0.2.50:80", "ip": "192.0.2.50", "port": "80"}) + "\n")
     dev, = build(tmp_path, {}, SCOPE)
     assert dev["ports"][0]["port"] == 80 and dev["web"] == ["tech-detect"]
+
+
+def test_every_port_the_ports_stage_saw_survives_the_versions_pass(tmp_path):
+    """-sV can re-confirm fewer ports than the port listing did; none of them may disappear."""
+    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.50", "mac": "", "seen_by": "tcp"}]))
+    (tmp_path / "ports.json").write_text(json.dumps(
+        {"192.0.2.50": [port(22, "ssh"), port(445, "microsoft-ds"), port(3389, "ms-wbt-server")]}))
+    (tmp_path / "versions.json").write_text(json.dumps(
+        {"192.0.2.50": {"ports": [port(22, "ssh", "OpenSSH 8.9p1")], "hostscripts": {}}}))
+    dev, = build(tmp_path, {}, SCOPE)
+    assert [p["port"] for p in dev["ports"]] == [22, 445, 3389]
+    assert dev["ports"][0]["product"] == "OpenSSH 8.9p1"          # the versions detail is kept
+
+
+def test_wazuh_coverage_is_unchecked_when_the_agents_file_is_absent(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": "", "seen_by": "tcp"}], {})
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["wazuh"] is None and dev["wazuh_checked"] is False
+
+
+def test_wazuh_coverage_is_checked_when_the_agents_file_exists(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.10", "mac": "", "seen_by": "tcp"}], {},
+              agents="6|pc1|192.0.2.10|any|active|0|Microsoft Windows 11 Pro\n")
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["wazuh"]["name"] == "pc1" and dev["wazuh_checked"] is True

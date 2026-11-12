@@ -62,6 +62,44 @@ def test_summary_without_analysis_says_so(tmp_path):
     assert cli.summary(tmp_path) == want
 
 
+def write_analysis(run_dir, devices):
+    (run_dir / "inventory.json").write_text(json.dumps(devices))
+    (run_dir / "findings.json").write_text(json.dumps({"findings": [], "rule_errors": []}))
+
+
+def test_summary_says_wazuh_was_not_checked(tmp_path):
+    write_analysis(tmp_path, [{"id": "192.0.2.5", "ips": ["192.0.2.5", "192.0.2.6"],
+                               "wazuh": None, "wazuh_checked": False}])
+    line = cli.summary(tmp_path).splitlines()[0]
+    assert line.endswith("· Wazuh agents not checked")
+    assert "with Wazuh agent" not in line
+
+
+def test_summary_counts_agents_when_wazuh_was_checked(tmp_path):
+    write_analysis(tmp_path, [{"id": "192.0.2.5", "ips": ["192.0.2.5", "192.0.2.6"],
+                               "wazuh": {"id": "6"}, "wazuh_checked": True},
+                              {"id": "192.0.2.7", "ips": ["192.0.2.7"], "wazuh": None}])
+    line = cli.summary(tmp_path).splitlines()[0]        # the second device has no key: checked
+    assert line.endswith("· with Wazuh agent 1 devices / 2 addresses")
+
+
+def test_rebuild_reports_a_missing_run_json_as_a_message(tmp_path, capsys):
+    assert cli.main(["rebuild", str(tmp_path)]) == 2    # no run.json: FileNotFoundError, not a traceback
+    err = capsys.readouterr().err
+    assert err.startswith("scan:") and "Traceback" not in err
+
+
+def test_run_reports_a_bad_scope_line_as_a_message(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config"
+    shutil.copytree(cli.CONFIG, config)
+    (config / "scope.allow").write_text("not-an-ip\n")
+    monkeypatch.setattr(cli, "CONFIG", config)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    assert cli.main(["run", "--range", "192.0.2.0/30"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("scan:") and "scope.allow:1" in err and "Traceback" not in err
+
+
 def run_state(stages, state="done"):
     return RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
                     started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.83",

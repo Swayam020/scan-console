@@ -112,7 +112,8 @@ def matches(device: dict, when: dict) -> bool:
             "vendor_regex": lambda: bool(re.search(want, device["vendor"] or "")),
             "product_regex": lambda: any(re.search(want, p["product"] or "") for p in device["ports"]),
             "role_in": lambda: device["role"] in want,
-            "wazuh": lambda: (device["wazuh"] is None) == (want == "absent"),
+            "wazuh": lambda: device.get("wazuh_checked", True)      # unchecked coverage proves nothing
+            and (device["wazuh"] is None) == (want == "absent"),
             "smb_signing": lambda: device["smb_signing"] == want,
         }[key]()
         if not ok:

@@ -44,8 +44,11 @@ def summary(run_dir: Path) -> str:
     devices = json.loads(inv.read_text())
     findings = json.loads(fin.read_text())
     agented = [d for d in devices if d["wazuh"]]
+    coverage = (" · Wazuh agents not checked" if any(not d.get("wazuh_checked", True) for d in devices)
+                else f" · with Wazuh agent {len(agented)} devices"
+                     f" / {sum(len(d['ips']) for d in agented)} addresses")
     lines = [f"run {run_dir.name}: addresses {sum(len(d['ips']) for d in devices)} · devices {len(devices)}"
-             f" · with Wazuh agent {len(agented)} devices / {sum(len(d['ips']) for d in agented)} addresses"]
+             + coverage]
     for f in findings["findings"]:
         lines.append(f"  [{f['severity']:<6}] {f['title']}: "
                      + ", ".join(d["id"] + (f" ({d['name']})" if d["name"] else "") for d in f["devices"]))
@@ -179,7 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("tools").set_defaults(func=cmd_tools)
     sub.add_parser("update-oui").set_defaults(func=cmd_update_oui)
     args = p.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (ValueError, OSError) as exc:        # bad scope line, unreadable run folder, failed download
+        print(f"scan: {exc}", file=sys.stderr)  # a message and exit 2, never a traceback
+        return 2
 
 
 if __name__ == "__main__":

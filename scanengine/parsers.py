@@ -45,13 +45,20 @@ def parse_ip_neigh(text: str, wanted: set[str]) -> dict[str, str]:
 
 
 def parse_nuclei(path: Path) -> list[dict]:
+    """Skip anything unusable: a run stopped while nuclei was writing can leave a half-written
+    last line, and the web stage must still produce records from what is there."""
     if not path.exists():
         return []
     results = []
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
-        f = json.loads(line)
+        try:
+            f = json.loads(line)
+        except ValueError:
+            continue                                      # torn line, the writer was killed
+        if not isinstance(f, dict) or "template-id" not in f or not isinstance(f.get("info"), dict):
+            continue
         ip = f.get("ip") or urlsplit(f.get("host", "")).hostname or ""
         port = f.get("port")
         results.append({"template": f["template-id"], "severity": f["info"].get("severity", "unknown"),

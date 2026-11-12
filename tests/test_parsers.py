@@ -45,6 +45,20 @@ def test_parse_nuclei_missing_file_is_empty(tmp_path):
     assert parse_nuclei(tmp_path / "none.jsonl") == []
 
 
+def test_parse_nuclei_skips_torn_and_unusable_lines(tmp_path):
+    """A run stopped mid-write leaves a half-written last line; it must not sink the run."""
+    good = {"template-id": "tech-detect", "info": {"severity": "info", "name": "t"},
+            "host": "http://192.0.2.5:80", "ip": "192.0.2.5", "port": "80"}
+    (tmp_path / "n.jsonl").write_text("\n".join([
+        json.dumps(good), '{"template-id": "x", "inf', "[1]",
+        json.dumps({"info": {"severity": "info"}}),            # no template-id
+        json.dumps({"template-id": "no-info", "info": "info"}),  # info is not a mapping
+        ""]) + "\n")
+    assert parse_nuclei(tmp_path / "n.jsonl") == [{
+        "template": "tech-detect", "severity": "info", "name": "t", "ip": "192.0.2.5",
+        "port": 80, "matched": "http://192.0.2.5:80", "extracted": []}]
+
+
 def test_oui_vendor(tmp_path):
     csv_path = tmp_path / "oui.csv"
     csv_path.write_text("Registry,Assignment,Organization Name,Organization Address\n"

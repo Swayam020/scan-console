@@ -72,6 +72,17 @@ def test_conditions():
     assert matches(d, {"smb_signing": "required"})
 
 
+def test_unchecked_wazuh_coverage_matches_neither_state():
+    unchecked = device("192.0.2.5", ports=(445,))         # wazuh: None, the stage wrote nothing
+    unchecked["wazuh_checked"] = False
+    assert not matches(unchecked, {"wazuh": "absent"})
+    assert not matches(unchecked, {"wazuh": "present"})
+    assert not matches(dict(unchecked, role="windows"), {"role_in": ["windows"], "wazuh": "absent"})
+    checked = dict(unchecked, wazuh={"id": "6"}, wazuh_checked=True)
+    assert matches(checked, {"wazuh": "present"}) and not matches(checked, {"wazuh": "absent"})
+    assert matches(device("192.0.2.5", ports=(445,)), {"wazuh": "absent"})   # older inventory: checked
+
+
 def test_first_matching_role_wins_and_unknown_default():
     devs = [device("192.0.2.5", ports=(53, 88, 389, 445)), device("192.0.2.6", ports=(445,)),
             device("192.0.2.7")]

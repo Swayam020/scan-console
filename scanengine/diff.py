@@ -8,6 +8,14 @@ def _key(device: dict) -> str:
     return device["macs"][0] if device.get("macs") else device["id"]
 
 
+def _agents(prev: list[dict], cur: list[dict]) -> dict | None:
+    """None when either side did not look for agents (no wazuh_agents.txt, so every device says
+    wazuh_checked False); counting them anyway would read as every agent dropping to zero."""
+    if any(not d.get("wazuh_checked", True) for d in (*prev, *cur)):
+        return None
+    return {"before": sum(1 for d in prev if d["wazuh"]), "after": sum(1 for d in cur if d["wazuh"])}
+
+
 def diff(prev: list[dict], cur: list[dict]) -> dict:
     p = {_key(d): d for d in prev}
     c = {_key(d): d for d in cur}
@@ -27,8 +35,7 @@ def diff(prev: list[dict], cur: list[dict]) -> dict:
     return {"new": sorted(c[k]["id"] for k in set(c) - set(p)),
             "gone": sorted(p[k]["id"] for k in set(p) - set(c)),
             "changes": changes,
-            "agents": {"before": sum(1 for d in prev if d["wazuh"]),
-                       "after": sum(1 for d in cur if d["wazuh"])}}
+            "agents": _agents(prev, cur)}
 
 
 def _comparable(state: RunState) -> bool:

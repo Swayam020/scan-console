@@ -4,6 +4,9 @@ Merge rule: same MAC, or same NetBIOS name AND a shared TLS certificate SHA-1 (a
 running AnyDesk: 12 Nov .129/.227). A NetBIOS name alone is not enough, because generic names
 such as ADMIN repeat, so a name-only match is only noted as a possible duplicate. Names are
 compared case-insensitively and reported as the host sent them.
+
+Wazuh coverage: every device carries `wazuh_checked`, whether this run wrote wazuh_agents.txt at
+all. A skipped or failed wazuh stage then reads as "unknown", not as "no agent" on every device.
 """
 import json
 import re
@@ -15,6 +18,8 @@ from scanengine.oui import vendor
 from scanengine.parsers import parse_nuclei
 from scanengine.scope import Scope, ip_key
 from scanengine.wazuh import parse_agents
+
+AGENTS_FILE = "wazuh_agents.txt"      # only the wazuh stage writes it; absent means no coverage
 
 
 def netbios_name(hostscripts: dict) -> str | None:
@@ -51,10 +56,18 @@ def _load(run_dir: Path, name: str, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
+def _merged_ports(versions_entry: dict, seen: list[dict]) -> list[dict]:
+    """The versions entries first (they carry service/product/scripts/cert), then every port the
+    port-listing stage saw that the version pass did not re-confirm, so no port is lost."""
+    detailed = versions_entry.get("ports") or []
+    known = {(p["port"], p["proto"]) for p in detailed}
+    return detailed + [p for p in seen if (p["port"], p["proto"]) not in known]
+
+
 def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     ports = _load(run_dir, "ports.json", {})
     versions = _load(run_dir, "versions.json", {})
-    agents_path = run_dir / "wazuh_agents.txt"
+    agents_path = run_dir / AGENTS_FILE
     agents = {a["ip"]: {"id": a["id"], "name": a["name"], "os": a["os"]}
               for a in (parse_agents(agents_path.read_text()) if agents_path.exists() else [])
               if a["status"] == "active"}
@@ -65,7 +78,7 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     for h in _load(run_dir, "hosts.json", []):
         ip = h["ip"]
         v = versions.get(ip, {})
-        vports = v.get("ports") or ports.get(ip, [])
+        vports = _merged_ports(v, ports.get(ip, []))
         hostscripts = v.get("hostscripts", {})
         records[ip] = {"mac": h.get("mac", ""), "vendor": vendor(h.get("mac", ""), oui_table),
                        "netbios": netbios_name(hostscripts), "rdp": rdp_name(vports),
@@ -130,6 +143,7 @@ def _first(values):
 
 def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
     records = _records(run_dir, oui_table)
+    wazuh_checked = (run_dir / AGENTS_FILE).exists()   # without the file neither state can be claimed
     devices = []
     for ips, evidence in _groups(records):
         recs = [records[ip] for ip in ips]
@@ -146,7 +160,7 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
                       "tls": sorted({n for r in recs for n in r["tls"]})},
             "ports": sorted(ports, key=lambda p: (p["proto"], p["port"])),
             "smb_signing": _first(r["smb_signing"] for r in recs),
-            "wazuh": _first(r["agent"] for r in recs),
+            "wazuh": _first(r["agent"] for r in recs), "wazuh_checked": wazuh_checked,
             "web": sorted({t for r in recs for t in r["web"]}),
             "fragile": any(scope.is_fragile(ip) for ip in ips),
             "role": None, "evidence": evidence})
