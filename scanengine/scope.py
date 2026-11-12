@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 Net = ipaddress.IPv4Network
-DOTTED_QUAD = re.compile(r"(\d{1,3}\.){3}\d{1,3}")
+DOTTED_QUAD = re.compile(r"([0-9]{1,3}\.){3}[0-9]{1,3}")
 
 
 def parse_ipv4(text: str) -> ipaddress.IPv4Address | None:
@@ -29,10 +29,13 @@ def load_cidrs(path: Path) -> list[Net]:
     if not path.exists():
         return []
     nets = []
-    for line in path.read_text().splitlines():
+    for lineno, line in enumerate(path.read_text().splitlines(), start=1):
         line = line.split("#", 1)[0].strip()
         if line:
-            nets.append(ipaddress.IPv4Network(line, strict=False))
+            try:
+                nets.append(ipaddress.IPv4Network(line, strict=False))
+            except ValueError as exc:
+                raise ValueError(f"{path}:{lineno}: {exc}") from exc
     return nets
 
 
@@ -59,7 +62,7 @@ class Scope:
         return addr is not None and any(addr in f for f in self.fragile)
 
     def hosts(self, cidr: str, exclude: set[str] = frozenset()) -> list[str]:
-        net = ipaddress.IPv4Network(cidr, strict=False)
+        net = ipaddress.IPv4Network(cidr)
         if not any(net.subnet_of(a) for a in self.allow):
             raise ValueError(f"{cidr} is not inside scope.allow")
         return [str(ip) for ip in net.hosts() if self.allows(str(ip)) and str(ip) not in exclude]

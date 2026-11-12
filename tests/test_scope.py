@@ -61,3 +61,19 @@ def test_fragile():
 
 def test_ip_key_sorts_numerically():
     assert sorted(["192.0.2.10", "192.0.2.9"], key=ip_key) == ["192.0.2.9", "192.0.2.10"]
+
+
+def test_malformed_scope_line_names_file_and_line(tmp_path):
+    f = tmp_path / "scope.allow"
+    f.write_text("192.0.2.0/24\nnot-an-ip\n")
+    with pytest.raises(ValueError, match=r"scope.allow:2"):
+        load_cidrs(f)
+
+
+def test_parse_ipv4_rejects_unicode_digits():
+    assert parse_ipv4("192.0.2.١٢٣") is None
+
+
+def test_hosts_refuses_range_with_host_bits():
+    with pytest.raises(ValueError):
+        make_scope(["192.0.2.0/24"]).hosts("192.0.2.133/26")
