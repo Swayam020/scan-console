@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Scan console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Dashboard</h1>
+  <p class="lede">The last scan of every site, and what it found. Start one with
+    <a href="/scans/new">New scan</a>.</p>
+</div>
+
+{% for row in overview %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>{{ row.display_name }}</h2>
+    <p class="quiet">{{ row.runs }} run{{ "" if row.runs == 1 else "s" }} on record</p>
+    <a class="button primary" href="/scans/new?site={{ row.site }}">New scan</a>
+  </div>
+  {% if row.error %}
+  <p class="notice notice-bad">This site will not load, so a scan of it cannot start:
+    {{ row.error }}</p>
+  {% endif %}
+  {% if row.run %}
+  {# data-state keeps the raw state word on the row: what app.js switches on, and what a
+     screenshot or a bug report shows. The text next to the light is for people. #}
+  <table class="grid runs-table">
+    <thead>
+      <tr><th>Run</th><th>Profile</th><th>Started</th>
+          <th class="col-optional">Finished</th><th>State</th>
+          <th class="num-col">Found</th></tr>
+    </thead>
+    <tbody>
+      <tr data-state="{{ row.run.state }}">
+        <td><a href="/runs/{{ row.site }}/{{ row.run.id }}">{{ row.run.id }}</a>
+            <span class="sub">{{ row.run.range }}</span></td>
+        <td>{{ row.run.profile }}</td>
+        <td title="{{ row.run.started|exact }}">{{ row.run.started|when }}</td>
+        <td class="col-optional" title="{{ row.run.finished|exact }}">
+            {{ row.run.finished|when or "–" }}</td>
+        <td class="status"><span class="light light-{{ light(row.run.state) }}"
+              aria-hidden="true"></span>{{ run_label(row.run.state) }}</td>
+        <td class="num num-col">{{ row.counts|counts_line or "–" }}</td>
+      </tr>
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No runs yet for this site.
+    <a href="/scans/new?site={{ row.site }}">Start the first scan</a>.</p>
+  {% endif %}
+</section>
+{% else %}
+<div class="notice notice-warn">
+  <p>No sites to show. A site is a folder under <code>{{ sites_root }}</code> with a
+    <code>site.yml</code> and its three scope files: add one with <code>scan sites add NAME</code>
+    and approve an engagement, then <a href="/scans/new">start a scan</a>.</p>
+</div>
+{% endfor %}
+{% endblock %}

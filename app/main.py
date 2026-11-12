@@ -1,0 +1,62 @@
+"""The FastAPI app factory. Start it with `scan-console` (app/server.py), never with a bare
+uvicorn command: the port the host checks are built from has to be the port it listens on.
+
+Task 2 is the shell: the dashboard and the localhost guards. Task 4 adds app/web_scans.py and
+Task 5 app/web_runs.py; both are included here and take their token from app.state.console."""
+import importlib.util
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.console import APP_DIR, Console, console, make_templates
+from app.security import LocalOnly
+
+DEFAULT_PORT = 8765
+
+
+def make_manager(runs_root: Path, launcher, clock: Callable[[], datetime]):
+    """The ScanManager, once Task 3 adds app/manager.py; None until then, so the shell runs.
+
+    A launcher of None means "use the manager's default": passing None over a default argument
+    would replace it, so it is only passed on when one was given."""
+    if importlib.util.find_spec("app.manager") is None:
+        return None
+    from app.manager import ScanManager       # imported late: the module lands in Task 3
+    kwargs: dict = {"clock": clock}
+    if launcher is not None:
+        kwargs["launcher"] = launcher
+    return ScanManager(runs_root, **kwargs)
+
+
+def create_app(runs_root: Path, sites_root: Path, launcher=None,
+               clock: Callable[[], datetime] = datetime.now,
+               port: int = DEFAULT_PORT) -> FastAPI:
+    runs_root, sites_root = Path(runs_root), Path(sites_root)
+    manager = make_manager(runs_root, launcher, clock)
+    app = FastAPI(title="Scan console", docs_url=None, redoc_url=None)
+    app.state.console = Console(runs_root, sites_root, manager, make_templates())
+    app.state.manager = manager
+    app.add_middleware(LocalOnly, port=port)
+    app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
+
+    @app.get("/")
+    def dashboard(request: Request):
+        c = console(request)
+        return c.render(request, "dashboard.html",
+                        {"overview": c.overview(), "sites_root": c.sites_root})
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        """A browser gets a page, a script gets the detail as JSON (both carry the status)."""
+        if "text/html" in request.headers.get("accept", ""):
+            return console(request).render(request, "error.html",
+                                           {"status": exc.status_code, "detail": exc.detail},
+                                           exc.status_code)
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+
+    return app

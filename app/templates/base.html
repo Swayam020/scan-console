@@ -1,0 +1,37 @@
+{% macro token_field() -%}
+{# Put one of these in every POST form: a page on another origin can read neither this value nor
+   the cookie-free request, so a foreign page cannot post at us. Usage:
+   {% from "base.html" import token_field %} … {{ token_field() }} #}
+<input type="hidden" name="token" value="{{ token }}">
+{%- endmacro %}
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Scan console{% endblock %}</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <a class="product" href="/">Scan console</a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+    </div>
+    <nav id="nav" aria-label="Main">
+      {% for item in nav %}
+      <a href="{{ item.href }}" {% if item.active %}aria-current="page"{% endif %}>{{ item.label }}</a>
+      {% endfor %}
+    </nav>
+    {% if active_run %}
+    {# active_run is the (site, run id) pair of the scan this console started. #}
+    <a class="live" href="/runs/{{ active_run[0] }}/{{ active_run[1] }}"><span class="light light-busy" aria-hidden="true"></span>Scan in progress · {{ active_run[1] }}</a>
+    {% endif %}
+  </aside>
+  <main>{% block content %}{% endblock %}</main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
