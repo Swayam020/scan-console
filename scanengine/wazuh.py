@@ -1,0 +1,90 @@
+"""Read-only Wazuh queries over SSH: the agent register and alerts mentioning the scanner.
+
+Uses the triage skill's SSH_ASKPASS method. The askpass helper reads the password file in
+place; the password never enters argv, the repo, the run folder or a log. Scripts are sent on
+stdin to `sudo python3 -` and only read (global.db is opened mode=ro).
+"""
+import os
+import shlex
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+HOST = "siem-user@198.51.100.2.226"
+DEFAULT_PASS_FILE = Path.home() / ".config" / "wazuh-triage" / "ssh-pass"
+
+AGENTS_PY = """\
+import sqlite3
+c = sqlite3.connect("file:/var/ossec/queue/db/global.db?mode=ro", uri=True)
+for r in c.execute("select id,name,ip,register_ip,connection_status,last_keepalive,os_name from agent order by id"):
+    print("|".join("" if x is None else str(x) for x in r))
+"""
+
+ALERTS_PY = """\
+import collections, json, sys
+since, scanner = sys.argv[1], sys.argv[2]
+counts = collections.Counter()
+with open("/var/ossec/logs/alerts/alerts.json", errors="replace") as f:
+    for line in f:
+        if scanner not in line:
+            continue
+        try:
+            a = json.loads(line)
+        except ValueError:
+            continue
+        if a.get("timestamp", "") < since:
+            continue
+        agent, rule = a.get("agent", {}), a.get("rule", {})
+        if agent.get("ip") == scanner:
+            continue                      # the scanning machine's own agent
+        if agent.get("id") == "000" and rule.get("id") == "5715":
+            continue                      # our own SSH login to the manager
+        counts[(rule.get("id"), rule.get("level"), rule.get("description", "")[:80], agent.get("name"))] += 1
+print(json.dumps([{"rule": k[0], "level": k[1], "description": k[2], "agent": k[3], "count": v}
+                  for k, v in counts.most_common()]))
+"""
+
+
+class WazuhError(Exception):
+    """The manager could not be queried; str(exc) says why."""
+
+
+def utc_since(started_iso: str) -> str:
+    return datetime.fromisoformat(started_iso).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def parse_agents(text: str) -> list[dict]:
+    agents = []
+    for line in text.splitlines():
+        f = line.split("|")
+        if len(f) == 7:
+            agents.append({"id": f[0], "name": f[1], "ip": f[2], "status": f[4], "os": f[6]})
+    return agents
+
+
+class SshRunner:
+    def __init__(self, host: str = HOST, pass_file: Path = DEFAULT_PASS_FILE, timeout: int = 120):
+        self.host, self.pass_file, self.timeout = host, pass_file, timeout
+
+    def __call__(self, script: str, args: list[str]) -> str:
+        if not self.pass_file.exists():
+            raise WazuhError(f"credential file {self.pass_file} is missing")
+        with tempfile.TemporaryDirectory(prefix="scan-askpass-") as tmp:
+            askpass = Path(tmp) / "askpass.sh"
+            askpass.write_text(f'#!/bin/sh\ncat {shlex.quote(str(self.pass_file))}\n')
+            askpass.chmod(0o700)
+            env = {**os.environ, "SSH_ASKPASS": str(askpass), "SSH_ASKPASS_REQUIRE": "force",
+                   "DISPLAY": os.environ.get("DISPLAY", ":0")}
+            remote = "sudo python3 - " + " ".join(shlex.quote(a) for a in args)
+            try:
+                proc = subprocess.run(
+                    ["ssh", "-q", "-o", "StrictHostKeyChecking=accept-new",
+                     "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
+                     "-o", "NumberOfPasswordPrompts=1", self.host, remote],
+                    input=script, capture_output=True, text=True, env=env, timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                raise WazuhError(f"ssh to {self.host} timed out after {self.timeout} s") from None
+        if proc.returncode != 0:
+            raise WazuhError(f"ssh exited {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        return proc.stdout
