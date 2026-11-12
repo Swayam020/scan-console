@@ -1,0 +1,254 @@
+"""sites/<site>/engagements/<id>.yml: the client's written approval, checked before every run.
+
+An engagement records who approved which ranges, under which profiles, for how long, and the
+hash of the site's three scope files at approval time (spec §8b). The hash is a checksum, not a
+signature: any edit to a scope file makes the engagement stale until a new one is written.
+Every refusal is an EngagementError naming the file and the field.
+"""
+import ipaddress
+import re
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+
+import yaml
+
+from scanengine.scope import Scope
+from scanengine.site import Site, SiteError, scope_sha256
+
+EID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
+SHA_RE = re.compile(r"[0-9a-f]{64}")
+PROFILES = ("quick", "standard", "full")
+APPROVER_KEYS = ("name", "role", "email")
+
+
+class EngagementError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Engagement:
+    id: str
+    site: str
+    approver_name: str
+    approver_role: str
+    approver_email: str
+    approved_on: date
+    start: datetime          # aware
+    end: datetime            # aware, start < end
+    ranges: tuple[str, ...]  # normalised IPv4 CIDRs
+    profiles: tuple[str, ...]
+    scope_sha256: str
+
+
+def _require(doc: dict, key: str, where: str):
+    if key not in doc:
+        raise EngagementError(f"{where}: {key}: missing required key")
+    return doc[key]
+
+
+def _text(value, field: str, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise EngagementError(f"{where}: {field}: must be a non-empty string")
+    return value
+
+
+def _approved_on(value, where: str) -> date:
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise EngagementError(f"{where}: approved_on: must be a date, like 2026-11-12")
+    return value
+
+
+def _aware(value, field: str, where: str) -> datetime:
+    """An ISO date-time carrying a UTC offset; a naive time is a refusal, never a guess."""
+    if isinstance(value, datetime):
+        when = value
+    elif isinstance(value, str):
+        try:
+            when = datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise EngagementError(
+                f"{where}: {field}: {value!r} is not an ISO date-time") from exc
+    else:
+        raise EngagementError(f"{where}: {field}: must be an ISO date-time with a UTC offset")
+    if when.tzinfo is None or when.tzinfo.utcoffset(when) is None:
+        raise EngagementError(
+            f"{where}: {field}: {value!r} has no UTC offset; window times must be offset-aware")
+    return when
+
+
+def _window(value, where: str) -> tuple[datetime, datetime]:
+    if not isinstance(value, dict):
+        raise EngagementError(f"{where}: window: must be a mapping of start and end")
+    start = _aware(_require(value, "start", f"{where}: window"), "window.start", where)
+    end = _aware(_require(value, "end", f"{where}: window"), "window.end", where)
+    if not start < end:
+        raise EngagementError(f"{where}: window: start {start.isoformat()} must be before "
+                              f"end {end.isoformat()}")
+    return start, end
+
+
+def _cidrs(value, where: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or not value:
+        raise EngagementError(f"{where}: ranges: must be a non-empty list of IPv4 CIDRs")
+    nets = []
+    for item in value:
+        if not isinstance(item, str):
+            raise EngagementError(f"{where}: ranges: {item!r} is not a CIDR string")
+        try:
+            net = ipaddress.ip_network(item, strict=True)
+        except ValueError as exc:
+            raise EngagementError(f"{where}: ranges: {item!r}: {exc}") from exc
+        if not isinstance(net, ipaddress.IPv4Network):
+            raise EngagementError(f"{where}: ranges: {item!r}: IPv4 only")
+        nets.append(str(net))        # normalised: netmask form and host-bit spellings collapse
+    return tuple(nets)
+
+
+def _profiles(value, where: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or not value:
+        raise EngagementError(
+            f"{where}: profiles: must be a non-empty list of {' or '.join(PROFILES)}")
+    for item in value:
+        if item not in PROFILES:
+            raise EngagementError(
+                f"{where}: profiles: {item!r} is not one of {', '.join(PROFILES)}")
+    return tuple(value)
+
+
+def _sha(value, where: str) -> str:
+    if not isinstance(value, str) or not SHA_RE.fullmatch(value):
+        raise EngagementError(f"{where}: scope_sha256: must be 64 lowercase hex characters")
+    return value
+
+
+def _net(text) -> ipaddress.IPv4Network | None:
+    try:
+        net = ipaddress.ip_network(text, strict=True)
+    except (ValueError, TypeError):
+        return None
+    return net if isinstance(net, ipaddress.IPv4Network) else None
+
+
+def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
+    """Validate an engagement document, read from a file or built in memory, into an Engagement."""
+    if not isinstance(doc, dict):
+        raise EngagementError(f"{where}: must be a mapping")
+    if _require(doc, "id", where) != eid:
+        raise EngagementError(f"{where}: id: {doc['id']!r} does not match engagement id {eid!r}")
+    if _require(doc, "site", where) != site_name:
+        raise EngagementError(f"{where}: site: {doc['site']!r} does not match site {site_name!r}")
+    approver = _require(doc, "approver", where)
+    if not isinstance(approver, dict):
+        raise EngagementError(f"{where}: approver: must be a mapping of name, role and email")
+    missing = [k for k in APPROVER_KEYS if k not in approver]
+    if missing:
+        raise EngagementError(f"{where}: approver.{missing[0]}: missing required key")
+    name = _text(approver["name"], "approver.name", where)
+    role = _text(approver["role"], "approver.role", where)
+    email = _text(approver["email"], "approver.email", where)
+    approved_on = _approved_on(_require(doc, "approved_on", where), where)
+    start, end = _window(_require(doc, "window", where), where)
+    ranges = _cidrs(_require(doc, "ranges", where), where)
+    profiles = _profiles(_require(doc, "profiles", where), where)
+    sha = _sha(_require(doc, "scope_sha256", where), where)
+    return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
+                      approver_email=email, approved_on=approved_on, start=start, end=end,
+                      ranges=ranges, profiles=profiles, scope_sha256=sha)
+
+
+def _engagement_path(site: Site, eid: str) -> Path:
+    if not isinstance(eid, str) or not EID_RE.fullmatch(eid):
+        raise EngagementError(
+            f"invalid engagement id {eid!r}: must match {EID_RE.pattern}")
+    return site.engagements_dir() / f"{eid}.yml"
+
+
+def load_engagement(site: Site, eid: str) -> Engagement:
+    f = _engagement_path(site, eid)
+    if not f.is_file():
+        raise EngagementError(f"{f}: not found")
+    try:
+        doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise EngagementError(f"{f}: {exc}") from exc
+    return _engagement(str(f), eid, site.name, doc)
+
+
+def _in_scope(scope: Scope, ranges, site: Site, where: str) -> None:
+    """An engagement narrows the site scope, never widens it: every address must be allowed."""
+    for text in ranges:
+        net = _net(text)
+        if not any(net.subnet_of(a) for a in scope.allow):
+            raise EngagementError(
+                f"{where}: ranges: {text} is not inside site {site.name}'s scope.allow")
+        blocked = [d for d in scope.deny if d.overlaps(net)]
+        if blocked:
+            raise EngagementError(
+                f"{where}: ranges: {text} covers {blocked[0]}, which scope.deny excludes "
+                "(deny beats allow)")
+
+
+def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
+                   approver_email: str, ranges: list[str], profiles: list[str],
+                   start: datetime, end: datetime, approved_on: date) -> Path:
+    """Write engagements/<eid>.yml for an approved window; refuses to overwrite an existing one."""
+    f = _engagement_path(site, eid)
+    where = str(f)
+    try:
+        current = scope_sha256(site.dir)
+    except SiteError as exc:
+        raise EngagementError(f"{where}: {exc}") from exc
+    eng = _engagement(where, eid, site.name,
+                      {"id": eid, "site": site.name,
+                       "approver": {"name": approver_name, "role": approver_role,
+                                    "email": approver_email},
+                       "approved_on": approved_on,
+                       "window": {"start": start, "end": end},
+                       "ranges": list(ranges), "profiles": list(profiles),
+                       "scope_sha256": current})
+    _in_scope(site.scope(), eng.ranges, site, where)
+    if f.exists():
+        raise EngagementError(f"{f}: engagement already exists; write a new id rather than "
+                              "overwrite an approval")
+    doc = {"id": eng.id, "site": eng.site,
+           "approver": {"name": eng.approver_name, "role": eng.approver_role,
+                        "email": eng.approver_email},
+           "approved_on": eng.approved_on,
+           "window": {"start": eng.start.isoformat(), "end": eng.end.isoformat()},
+           "ranges": list(eng.ranges), "profiles": list(eng.profiles),
+           "scope_sha256": eng.scope_sha256}
+    f.parent.mkdir(parents=True, exist_ok=True)        # nothing is written until every check passes
+    f.write_text("# Written approval to scan (spec §8b). Holds no secrets.\n"
+                 + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return f
+
+
+def check(eng: Engagement, site: Site, target_range: str, profile: str,
+          now: datetime) -> list[str]:
+    """Every reason this run may not go ahead now; empty means OK. Problems are lines, not raises."""
+    if not isinstance(now, datetime) or now.tzinfo is None or now.tzinfo.utcoffset(now) is None:
+        raise EngagementError("check: now must be an offset-aware datetime")
+    problems = []
+    if not eng.start <= now <= eng.end:
+        problems.append(f"engagement window is {eng.start.isoformat()}..{eng.end.isoformat()}; "
+                        f"now is {now.isoformat()}")
+    target = _net(target_range)
+    covered = target is not None and any(target.subnet_of(r)
+                                         for r in map(_net, eng.ranges) if r is not None)
+    if not covered:
+        problems.append(f"range {target_range} is not covered by engagement {eng.id}")
+    if profile not in eng.profiles:
+        problems.append(f"profile {profile!r} is not in engagement {eng.id} "
+                        f"(covers {', '.join(eng.profiles)})")
+    try:
+        current = scope_sha256(site.dir)
+    except SiteError as exc:                  # a missing scope file is stale scope, same refusal
+        problems.append(f"scope files changed since engagement {eng.id} was approved; "
+                        "write a new engagement")
+        problems.append(str(exc))
+        return problems
+    if current != eng.scope_sha256:
+        problems.append(f"scope files changed since engagement {eng.id} was approved; "
+                        "write a new engagement")
+    return problems
