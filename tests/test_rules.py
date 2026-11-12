@@ -1,6 +1,9 @@
+import json
 from pathlib import Path
 
-from scanengine.rules import assign_roles, evaluate, load, matches
+import pytest
+
+from scanengine.rules import _check_when, assign_roles, evaluate, load, matches
 
 CONFIG_RULES = Path(__file__).resolve().parents[1] / "config" / "rules.yml"
 
@@ -21,6 +24,39 @@ def test_load_reports_bad_entries(tmp_path):
     rs = load(f)
     assert rs.roles == [] and rs.rules == []
     assert len(rs.errors) == 3 and "bogus" in rs.errors[0]
+
+
+BAD_WHENS = [("ports_all", {"ports_all": []}),
+             ("ports_all", {"ports_all": [70000]}),
+             ("ports_any", {"ports_any": 443}),
+             ("ports_any", {"ports_any": ["443"]}),
+             ("name_regex", {"name_regex": 5}),
+             ("vendor_regex", {"vendor_regex": "["}),
+             ("product_regex", {"product_regex": None}),
+             ("role_in", {"role_in": []}),
+             ("role_in", {"role_in": "windows"}),
+             ("wazuh", {"wazuh": "maybe"}),
+             ("smb_signing", {"smb_signing": "sometimes"})]
+
+
+@pytest.mark.parametrize("key,when", BAD_WHENS)
+def test_load_checks_condition_values(tmp_path, key, when):
+    ok = {"role": "ok", "when": {"ports_any": [22]}}
+    f = tmp_path / "rules.yml"
+    f.write_text(json.dumps({
+        "roles": [ok, {"role": "x", "when": when}],
+        "rules": [{"id": "r0", "severity": "low", "title": "t", "when": {"ports_any": [22]}, "action": "a"},
+                  {"id": "r1", "severity": "low", "title": "t", "when": when, "action": "a"}]}))
+    rs = load(f)                                   # a bad value is reported, never raised
+    assert [r.role for r in rs.roles] == ["ok"] and [r.id for r in rs.rules] == ["r0"]
+    assert [e.split(":")[0] for e in rs.errors] == ["roles[1]", "rules[1] (r1)"]
+    assert all(key in e for e in rs.errors)
+
+
+def test_check_when_accepts_good_values():
+    assert _check_when({"ports_all": [1, 65535], "ports_any": [443], "name_regex": "(?i)^pc",
+                        "vendor_regex": "Dell", "product_regex": "IIS", "role_in": ["windows"],
+                        "wazuh": "absent", "smb_signing": "not-required"}) is None
 
 
 def test_conditions():

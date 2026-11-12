@@ -5,6 +5,8 @@
   scan import-harness DIR --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan tools                          which tools are installed / privileged
   scan update-oui                     download the IEEE OUI registry
+
+Exit codes: 0 the run finished, 1 a stage failed or the run stopped, 2 the request was refused.
 """
 import argparse
 import json
@@ -36,8 +38,11 @@ HARNESS_FILES = ("discover.xml", "ports.xml", "versions.xml", "nuclei.jsonl", "w
 
 
 def summary(run_dir: Path) -> str:
-    devices = json.loads((run_dir / "inventory.json").read_text())
-    findings = json.loads((run_dir / "findings.json").read_text())
+    inv, fin = run_dir / "inventory.json", run_dir / "findings.json"
+    if not inv.exists() or not fin.exists():
+        return f"run {run_dir.name}: analysis produced no inventory (see run.json)"
+    devices = json.loads(inv.read_text())
+    findings = json.loads(fin.read_text())
     agented = [d for d in devices if d["wazuh"]]
     lines = [f"run {run_dir.name}: addresses {sum(len(d['ips']) for d in devices)} · devices {len(devices)}"
              f" · with Wazuh agent {len(agented)} devices / {sum(len(d['ips']) for d in agented)} addresses"]
@@ -46,6 +51,13 @@ def summary(run_dir: Path) -> str:
                      + ", ".join(d["id"] + (f" ({d['name']})" if d["name"] else "") for d in f["devices"]))
     lines += [f"  rule error: {e}" for e in findings["rule_errors"]]
     return "\n".join(lines)
+
+
+def exit_code(state: RunState) -> int:
+    """A stopped run, or one with any failed stage, is a failure for the caller."""
+    if state.state == "stopped" or any(s.state == "failed" for s in state.stages.values()):
+        return 1
+    return 0
 
 
 def cmd_run(args) -> int:
@@ -65,6 +77,11 @@ def cmd_run(args) -> int:
         return 2
     if not targets:
         print("no in-scope addresses in that range", file=sys.stderr)
+        return 2
+    window = baseline.path()
+    if not args.no_baseline and (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
+        # a scan without its baseline window looks like an incident, so refuse before starting
+        print(f"baseline file {window} is not writable; fix it or pass --no-baseline", file=sys.stderr)
         return 2
     infos = tools.inventory()
     run_dir = new_run_dir(RUNS, datetime.now())
@@ -86,7 +103,7 @@ def cmd_run(args) -> int:
     for name, s in state.stages.items():
         print(f"{name:<9} {s.state:<8} {s.reason or ''} {s.counts or ''}")
     print(summary(run_dir))
-    return 0 if state.state == "done" else 1
+    return exit_code(state)
 
 
 def cmd_rebuild(args) -> int:
@@ -94,7 +111,7 @@ def cmd_rebuild(args) -> int:
     state = RunState.load(run_dir)
     analyse(run_dir, CONFIG, Scope.load(CONFIG), oui.load_oui(), state.range, state.profile)
     print(summary(run_dir))
-    return 0
+    return 0 if (run_dir / "inventory.json").exists() else 1
 
 
 def cmd_import(args) -> int:
@@ -116,7 +133,7 @@ def cmd_import(args) -> int:
     table = oui.load_oui(Path(args.oui)) if args.oui else oui.load_oui()
     analyse(run_dir, CONFIG, Scope.load(CONFIG), table, args.range, "imported")
     print(summary(run_dir))
-    return 0
+    return 0 if (run_dir / "inventory.json").exists() else 1
 
 
 def cmd_tools(args) -> int:

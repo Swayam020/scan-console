@@ -26,7 +26,9 @@ def web_urls(versions: dict) -> list[str]:
 def run(ctx: StageContext) -> StageResult:
     if not ctx.profile.get("nuclei", False):
         return StageResult("skipped", reason="this profile does not run nuclei")
-    urls = web_urls(json.loads((ctx.run_dir / "versions.json").read_text()))
+    versions = json.loads((ctx.run_dir / "versions.json").read_text())
+    # fragile hosts get discovery and port listing only, never a web probe
+    urls = web_urls({ip: v for ip, v in versions.items() if not ctx.scope.is_fragile(ip)})
     if not urls:
         return StageResult("done", counts={"urls": 0, "findings": 0})
     args = [a for url in urls for a in ("-u", url)]

@@ -31,12 +31,23 @@ def diff(prev: list[dict], cur: list[dict]) -> dict:
                        "after": sum(1 for d in cur if d["wazuh"])}}
 
 
+def _comparable(state: RunState) -> bool:
+    """Only a finished run with no failed stage is worth comparing against. An imported harness
+    run has no stages at all and state done, so it counts."""
+    return state.state == "done" and not any(s.state == "failed" for s in state.stages.values())
+
+
 def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
+    if not run_dir.parent.is_dir():
+        return None
     candidates = sorted(d for d in run_dir.parent.iterdir()
                         if d.is_dir() and RUN_ID_RE.match(d.name) and d.name < run_dir.name
                         and (d / "inventory.json").exists() and (d / "run.json").exists())
     for d in reversed(candidates):
-        state = RunState.load(d)
-        if state.range == target_range and state.profile == profile:
+        try:
+            state = RunState.load(d)
+        except (ValueError, TypeError, KeyError, OSError):
+            continue                      # a half-written or corrupt run.json is not a baseline
+        if state.range == target_range and state.profile == profile and _comparable(state):
             return d
     return None

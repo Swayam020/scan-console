@@ -67,6 +67,18 @@ def test_web_skipped_when_profile_has_no_nuclei(tmp_path):
     assert web.run(make_ctx(tmp_path, profile={"nuclei": False})).state == "skipped"
 
 
+def test_web_does_not_probe_fragile_hosts(tmp_path):
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.2": {"ports": [{"port": 80, "service": "http", "scripts": {}}], "hostscripts": {}},
+        "192.0.2.4": {"ports": [{"port": 80, "service": "http", "scripts": {}}], "hostscripts": {}}}))
+    guard = FakeGuard(tmp_path)
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.4/32"])
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, scope=scope))
+    args = guard.calls[0][1]
+    assert "http://192.0.2.2:80" in args and "http://192.0.2.4:80" not in args
+    assert result.counts == {"urls": 1, "findings": 0}
+
+
 def test_web_runs_nuclei_with_detection_dirs(tmp_path):
     (tmp_path / "versions.json").write_text(json.dumps(
         {"192.0.2.2": {"ports": [{"port": 80, "service": "http", "scripts": {}}], "hostscripts": {}}}))

@@ -10,6 +10,9 @@ CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_r
               "role_in", "wazuh", "smb_signing"}
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_KEYS = ("id", "severity", "title", "when", "action")
+REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
+WAZUH_STATES = ("present", "absent")
+SMB_SIGNING_STATES = ("required", "not-required")   # what inventory.smb_signing can report
 
 
 @dataclass(frozen=True)
@@ -34,18 +37,38 @@ class RuleSet:
     errors: list[str] = field(default_factory=list)
 
 
+def _is_ports(value) -> bool:
+    return bool(value) and isinstance(value, list) \
+        and all(type(p) is int and 1 <= p <= 65535 for p in value)
+
+
+def _is_names(value) -> bool:
+    return bool(value) and isinstance(value, list) and all(isinstance(x, str) for x in value)
+
+
 def _check_when(when) -> str | None:
     if not isinstance(when, dict) or not when:
         return "when must be a non-empty mapping"
     unknown = sorted(set(when) - CONDITIONS)
     if unknown:
         return f"unknown condition {unknown[0]!r}"
-    for key in ("name_regex", "vendor_regex", "product_regex"):
+    for key in ("ports_all", "ports_any"):
+        if key in when and not _is_ports(when[key]):
+            return f"{key} must be a non-empty list of ports 1-65535"
+    for key in REGEX_KEYS:
         if key in when:
+            if not isinstance(when[key], str):
+                return f"{key} must be a string"
             try:
                 re.compile(when[key])
             except re.error as exc:
                 return f"{key}: {exc}"
+    if "role_in" in when and not _is_names(when["role_in"]):
+        return "role_in must be a non-empty list of role names"
+    if "wazuh" in when and when["wazuh"] not in WAZUH_STATES:
+        return f"wazuh must be one of {', '.join(WAZUH_STATES)}"
+    if "smb_signing" in when and when["smb_signing"] not in SMB_SIGNING_STATES:
+        return f"smb_signing must be one of {', '.join(SMB_SIGNING_STATES)}"
     return None
 
 

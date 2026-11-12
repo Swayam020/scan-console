@@ -46,6 +46,30 @@ def test_two_nic_pc_merges_on_name_and_certificate(tmp_path):
     assert "PC1" in dev["evidence"][0]
 
 
+def test_netbios_names_merge_case_insensitively(tmp_path):
+    cert = {"ssl-cert": "Subject: commonName=AnyDesk Client"}
+    write_run(tmp_path,
+              [{"ip": "192.0.2.20", "mac": "00:11:22:00:00:01", "seen_by": "tcp"},
+               {"ip": "192.0.2.21", "mac": "00:11:22:00:00:02", "seen_by": "tcp"}],
+              {"192.0.2.20": {"ports": [port(7070, scripts=cert, sha1="abc123")], "hostscripts": nb("pc1")},
+               "192.0.2.21": {"ports": [port(7070, scripts=cert, sha1="abc123")], "hostscripts": nb("PC1")}})
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["ips"] == ["192.0.2.20", "192.0.2.21"]
+    assert "same NetBIOS name pc1" in dev["evidence"][0]      # the name as the host reported it
+
+
+def test_mac_merge_notes_the_name_only_once(tmp_path):
+    write_run(tmp_path,
+              [{"ip": "192.0.2.30", "mac": "00:09:0f:00:00:01", "seen_by": "tcp"},
+               {"ip": "192.0.2.31", "mac": "00:09:0f:00:00:01", "seen_by": "arp"}],
+              {"192.0.2.30": {"ports": [port(445)], "hostscripts": nb("ADMIN")},
+               "192.0.2.31": {"ports": [port(445)], "hostscripts": nb("ADMIN")}})
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["ips"] == ["192.0.2.30", "192.0.2.31"]
+    assert [e for e in dev["evidence"] if "same MAC" in e]
+    assert not [e for e in dev["evidence"] if "not merged" in e]
+
+
 def test_same_name_without_certificate_is_not_merged(tmp_path):
     write_run(tmp_path,
               [{"ip": "192.0.2.30", "mac": "", "seen_by": "tcp"}, {"ip": "192.0.2.31", "mac": "", "seen_by": "tcp"}],
@@ -53,6 +77,7 @@ def test_same_name_without_certificate_is_not_merged(tmp_path):
                "192.0.2.31": {"ports": [port(445)], "hostscripts": nb("ADMIN")}})
     devices = build(tmp_path, {}, SCOPE)
     assert len(devices) == 2
+    assert sum("possible duplicate" in e for d in devices for e in d["evidence"]) == 2  # once per group
     assert "possible duplicate" in devices[0]["evidence"][0]
 
 

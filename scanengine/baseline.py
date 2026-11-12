@@ -12,6 +12,11 @@ def _path(path: Path | None) -> Path:
     return path or Path(os.environ.get("SCAN_BASELINE_FILE", DEFAULT))
 
 
+def path(path: Path | None = None) -> Path:
+    """Where the baseline file would be written; cmd_run checks it is writable first."""
+    return _path(path)
+
+
 def append_start(run_id: str, scanner_ip: str | None, target_range: str, profile: str,
                  started: str, path: Path | None = None) -> None:
     f = _path(path)

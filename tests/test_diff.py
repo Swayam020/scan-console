@@ -1,7 +1,7 @@
 import json
 
 from scanengine.diff import diff, previous_run
-from scanengine.run import RunState
+from scanengine.run import RunState, StageState
 
 
 def dev(id, mac="", ports=(), product="", agent=None):
@@ -23,11 +23,11 @@ def test_diff_new_gone_ports_versions_agents():
     assert d["agents"] == {"before": 0, "after": 1}
 
 
-def save_run(runs, name, rng, profile, with_inventory=True):
+def save_run(runs, name, rng, profile, with_inventory=True, stages=None, state="done"):
     d = runs / name
     d.mkdir()
     RunState(id=name, range=rng, profile=profile, started="x", scanner_ip=None,
-             privileged=False, stages={}).save(d)
+             privileged=False, stages=stages or {}, state=state).save(d)
     if with_inventory:
         (d / "inventory.json").write_text(json.dumps([]))
     return d
@@ -41,3 +41,30 @@ def test_previous_run_matches_range_and_profile(tmp_path):
     cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
     assert previous_run(cur, "192.0.2.0/24", "standard") == want
     assert previous_run(want.parent / "20261101_100000", "192.0.2.0/24", "standard") is None
+
+
+def test_previous_run_skips_a_corrupt_run_json(tmp_path):
+    want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    corrupt = save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard")
+    (corrupt / "run.json").write_text("{ not json")
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_previous_run_skips_a_run_with_a_failed_stage(tmp_path):
+    want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard",
+             stages={"ports": StageState(state="failed", reason="nmap exited 2")})
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_previous_run_skips_an_incomplete_run(tmp_path):
+    want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
+    save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard", state="running")
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_previous_run_with_no_parent_dir(tmp_path):
+    assert previous_run(tmp_path / "gone" / "20261112_100000", "192.0.2.0/24", "standard") is None

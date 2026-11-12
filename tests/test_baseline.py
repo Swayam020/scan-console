@@ -1,6 +1,12 @@
 from scanengine import baseline
 
 
+def test_path_follows_the_env_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCAN_BASELINE_FILE", str(tmp_path / "known-context.md"))
+    assert baseline.path() == tmp_path / "known-context.md"
+    assert baseline.path(tmp_path / "other.md") == tmp_path / "other.md"
+
+
 def test_appends_section_once_and_marks_end(tmp_path):
     f = tmp_path / "known-context.md"
     f.write_text("# Baseline\n")

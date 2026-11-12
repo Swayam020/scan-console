@@ -2,7 +2,8 @@
 
 Merge rule: same MAC, or same NetBIOS name AND a shared TLS certificate SHA-1 (a two-NIC PC
 running AnyDesk: 12 Nov .129/.227). A NetBIOS name alone is not enough, because generic names
-such as ADMIN repeat, so a name-only match is only noted as a possible duplicate.
+such as ADMIN repeat, so a name-only match is only noted as a possible duplicate. Names are
+compared case-insensitively and reported as the host sent them.
 """
 import json
 import re
@@ -92,17 +93,18 @@ def _groups(records: dict[str, dict]) -> list[tuple[list[str], list[str]]]:
         if r["mac"]:
             by_mac[r["mac"].lower()].append(ip)
         if r["netbios"]:
-            by_name[r["netbios"]].append(ip)
+            by_name[r["netbios"].upper()].append(ip)      # NetBIOS names are case-insensitive
     for mac, ips in by_mac.items():
         for a, b in combinations(sorted(ips, key=ip_key), 2):
             links.append((a, b, f"same MAC {mac}"))
-    for name, ips in by_name.items():
+    for ips in by_name.values():
         for a, b in combinations(sorted(ips, key=ip_key), 2):
             shared = records[a]["sha1"] & records[b]["sha1"]
+            shown = records[a]["netbios"]              # report the name as the host sent it
             if shared:
-                links.append((a, b, f"same NetBIOS name {name} and TLS certificate SHA-1 {sorted(shared)[0][:12]}"))
+                links.append((a, b, f"same NetBIOS name {shown} and TLS certificate SHA-1 {sorted(shared)[0][:12]}"))
             else:
-                notes.append((a, b, f"same NetBIOS name {name}, no shared certificate: possible duplicate, not merged"))
+                notes.append((a, b, f"same NetBIOS name {shown}, no shared certificate: possible duplicate, not merged"))
     for a, b, _ in links:
         ra, rb = find(a), find(b)
         if ra != rb:
@@ -112,6 +114,8 @@ def _groups(records: dict[str, dict]) -> list[tuple[list[str], list[str]]]:
     for a, b, why in links:
         evidence[find(a)].append(f"{b} merged with {a}: {why}")
     for a, b, why in notes:
+        if find(a) == find(b):
+            continue                      # already one device, so the name link is not a note
         for ip in (a, b):
             evidence[find(ip)].append(f"{a} / {b}: {why}")
     members = defaultdict(list)

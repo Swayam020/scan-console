@@ -22,10 +22,24 @@ for r in c.execute("select id,name,ip,register_ip,connection_status,last_keepali
 """
 
 ALERTS_PY = """\
-import collections, json, sys
+import collections, json, re, sys
+from datetime import datetime, timezone
 since, scanner = sys.argv[1], sys.argv[2]
+path = sys.argv[3] if len(sys.argv) > 3 else "/var/ossec/logs/alerts/alerts.json"
+
+def utc_stamp(ts):
+    # alert timestamps carry a local offset, so compare real times, not strings;
+    # %f takes at most 6 fraction digits, so trim longer ones instead of losing the alert
+    ts = re.sub(r"(\\.\\d{6})\\d+", r"\\1", ts)   # backslashes doubled: ALERTS_PY is not raw
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.strptime(ts, fmt).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            pass
+    return None
+
 counts = collections.Counter()
-with open("/var/ossec/logs/alerts/alerts.json", errors="replace") as f:
+with open(path, errors="replace") as f:
     for line in f:
         if scanner not in line:
             continue
@@ -33,7 +47,8 @@ with open("/var/ossec/logs/alerts/alerts.json", errors="replace") as f:
             a = json.loads(line)
         except ValueError:
             continue
-        if a.get("timestamp", "") < since:
+        stamp = utc_stamp(a.get("timestamp", ""))
+        if stamp is None or stamp < since:
             continue
         agent, rule = a.get("agent", {}), a.get("rule", {})
         if agent.get("ip") == scanner:
