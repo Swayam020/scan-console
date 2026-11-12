@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import threading
 import time
 
@@ -25,6 +26,24 @@ def audit_lines(tmp_path):
     return [json.loads(l) for l in (tmp_path / "audit.jsonl").read_text().splitlines()]
 
 
+def pgid_tool(tmp_path):
+    """A harmless tool that appends its own process group to a file: run in its own session
+    (start_new_session=True) its pgid is its pid, so the file says what tool-pgids must hold.
+    Returns (where it wrote its pgids, the tool path)."""
+    seen = tmp_path / "own-pgids"
+    script = tmp_path / "pgidder.py"
+    script.write_text("#!" + sys.executable + "\n"
+                      "import os\n"
+                      f"with open({str(seen)!r}, 'a') as f:\n"
+                      "    f.write(str(os.getpgid(0)) + '\\n')\n", encoding="utf-8")
+    script.chmod(0o755)
+    return seen, script
+
+
+def pgid_lines(ctx):
+    return (ctx.run_dir / "tool-pgids").read_text().splitlines()
+
+
 def test_unknown_tool_refused_and_audited(ctx, tmp_path):
     g = make_guard(ctx, tmp_path, {}, {})
     with pytest.raises(Refused):
@@ -46,6 +65,42 @@ def test_call_runs_tool_and_logs_output(ctx, tmp_path):
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
         "ts": None, "run": "run", "result": "ALLOWED", "tool": "echoer",
         "args": ["192.0.2.5"], "targets": ["192.0.2.5"]}
+
+
+# --- tool-pgids: what Stop kills when the engine itself will not die (spec §7) ----
+
+def test_call_appends_one_tool_pgid_line_per_started_tool(ctx, tmp_path):
+    seen, script = pgid_tool(tmp_path)
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    assert g.call("pgidder", ["192.0.2.5"], "p1.log") == 0
+    assert g.call("pgidder", ["192.0.2.6"], "p2.log") == 0
+    lines = pgid_lines(ctx)
+    assert len(lines) == 2 and all(l.isdigit() for l in lines)
+    assert lines == seen.read_text().splitlines()   # each line is that tool's own process group
+
+
+def test_a_refused_call_starts_no_tool_and_adds_no_pgid_line(ctx, tmp_path):
+    seen, script = pgid_tool(tmp_path)
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    g.call("pgidder", ["192.0.2.5"], "p1.log")
+    with pytest.raises(Refused):
+        g.call("pgidder", ["192.0.2.999"], "p2.log")    # refused by the scope before Popen
+    assert pgid_lines(ctx) == [seen.read_text().strip()]
+
+
+def test_a_stopped_run_keeps_the_pgid_lines_it_already_wrote(ctx, tmp_path):
+    """Stop kills the groups but never rewrites the file: the console re-reads it later."""
+    _, script = pgid_tool(tmp_path)
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    g.call("pgidder", ["192.0.2.5"], "p1.log")
+    written = (ctx.run_dir / "tool-pgids").read_text()
+    g.stop()
+    with pytest.raises(Stopped):
+        g.call("pgidder", ["192.0.2.6"], "p2.log")
+    assert (ctx.run_dir / "tool-pgids").read_text() == written
 
 
 def test_audit_extra_keys_are_on_every_record(ctx, tmp_path):

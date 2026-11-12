@@ -2,7 +2,9 @@
 it to the audit log, and run it in its own process group so Stop kills it and every child.
 
 Stopping the parent alone is not enough. A child already scanning keeps going
-(the 12 Nov §7.1 lesson), so stop() signals the whole group.
+(the 12 Nov §7.1 lesson), so stop() signals the whole group. Every group started is listed in the
+run folder's tool-pgids as it starts, so a caller that has to kill this engine can still reach the
+tools it left behind.
 """
 import json
 import os
@@ -57,6 +59,11 @@ class Guard:
         with open(self.ctx.run_dir / log_name, "ab") as log:
             proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
+            # the pid is also the process group (start_new_session=True): the console reads
+            # tool-pgids to kill what this engine left behind, so every started tool is recorded
+            # and no line is ever removed.
+            with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
+                pgids.write(f"{proc.pid}\n")
             with self._lock:
                 self._procs.add(proc)
                 raced = self.stopped

@@ -1,9 +1,11 @@
-"""The CLI: sites, the engagement gate, per-site run folders and the engagement commands.
+"""The CLI: sites, the engagement gate, per-site run folders, the console run-id hooks and the
+engagement commands.
 
 Synthetic data only (documentation ranges); no real network, no real tools.
 """
 import ipaddress
 import json
+import os
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,7 +16,7 @@ import yaml
 from helpers import nmap_xml, xhost, xport, xscript
 from scanengine import cli, tools
 from scanengine.engagement import new_engagement
-from scanengine.run import RunState, StageState
+from scanengine.run import RUN_ID_RE, RunState, StageState
 from scanengine.site import load_site, scope_sha256
 
 NOW = datetime.now().astimezone()
@@ -244,6 +246,58 @@ def test_baseline_times_are_written_on_the_site_clock(tmp_path, monkeypatch):
                 if f"run {seen['state'].id} " in l)
     assert line.startswith("- 2026-11-12 09:00 IST")
     assert "finished 15:00" in line                  # 15:00+05:30 is 15:00 on the IST clock
+
+
+# --- the run id and engine pid the console uses (spec §7 "M2 decisions") --------
+# The app picks the run id so it can watch the folder before the child has written run.json, and
+# it kills a runaway engine through engine.pid. Both must be there whatever the caller asks for.
+
+def test_run_refuses_a_run_id_that_is_not_a_run_id(site, tmp_path, capsys):
+    approve(site)
+    assert cli.main(run_args("--run-id", "run-1")) == 2
+    err = capsys.readouterr().err
+    assert "run-1" in err and "Traceback" not in err
+    assert not (tmp_path / "runs").exists()          # refused before anything was created
+
+
+def test_run_refuses_a_run_id_that_already_names_a_run(site, tmp_path, monkeypatch, capsys):
+    approve(site)
+    stub_pipeline(monkeypatch)
+    taken = tmp_path / "runs" / SITE / "20261112_145000"   # a run folder the app already opened
+    taken.mkdir(parents=True)
+    capsys.readouterr()
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 2
+    err = capsys.readouterr().err
+    assert "20261112_145000" in err and "Traceback" not in err
+    assert [p.name for p in (tmp_path / "runs" / SITE).iterdir()] == [taken.name]
+    assert not (taken / "engine.pid").exists()       # the existing run was left alone
+
+
+def test_a_given_run_id_names_the_run_folder_and_engine_pid_is_written(site, tmp_path, monkeypatch):
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 0
+    run_dir = tmp_path / "runs" / SITE / "20261112_145000"     # exactly the name the caller asked
+    assert run_dir.is_dir()
+    assert int((run_dir / "engine.pid").read_text()) == os.getpid()
+    assert seen["state"].id == "20261112_145000" == seen["ctx"].run_dir.name
+    assert json.loads((run_dir / "run.json").read_text())["id"] == "20261112_145000"
+
+
+def test_a_suffixed_run_id_is_a_run_id(site, tmp_path, monkeypatch):
+    approve(site)                                    # a second start in the same second: -2
+    stub_pipeline(monkeypatch)
+    assert cli.main(run_args("--run-id", "20261112_145000-2")) == 0
+    assert (tmp_path / "runs" / SITE / "20261112_145000-2" / "engine.pid").is_file()
+
+
+def test_engine_pid_is_written_for_a_run_id_the_cli_chose_too(site, tmp_path, monkeypatch):
+    approve(site)
+    stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0                 # no --run-id: naming is unchanged …
+    run_dir, = [p for p in (tmp_path / "runs" / SITE).iterdir() if p.is_dir()]
+    assert RUN_ID_RE.match(run_dir.name)
+    assert int((run_dir / "engine.pid").read_text()) == os.getpid()   # … but the pid is written
 
 
 # --- engagement commands -------------------------------------------------------

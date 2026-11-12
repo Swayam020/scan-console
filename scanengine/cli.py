@@ -1,7 +1,7 @@
 """scan: command line for the engine.
 
   scan run --site S --engagement ID --range CIDR --profile quick|standard|full
-           [--stages a,b] [--no-baseline]
+           [--stages a,b] [--no-baseline] [--run-id ID]
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
                       --ranges A,B --profiles quick,standard --from ISO --to ISO
                       [--approved-on YYYY-MM-DD]
@@ -14,7 +14,9 @@
 
 A run needs a site and a written engagement (spec §8b): every refusal below is one stderr line
 and exit 2, before any run folder exists. Runs live in runs/<site>/<run id>/, audit in
-runs/<site>/audit.jsonl.
+runs/<site>/audit.jsonl. --run-id lets the console pick the id (spec §7 "M2 decisions") so it can
+watch that folder from the moment it starts the child; every run folder also carries engine.pid,
+the pid a caller uses to stop an engine that will not die on its own.
 
 Exit codes: 0 the run finished, 1 a stage failed or the run stopped, 2 the request was refused.
 """
@@ -35,7 +37,8 @@ from scanengine.analyse import analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
 from scanengine.pipeline import STAGE_ORDER, run_pipeline
-from scanengine.run import RunState, StageState, local_ips, new_run_dir, now_iso, scanner_ip_for
+from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
+                            scanner_ip_for)
 from scanengine.site import Site, load_site, scope_sha256
 from scanengine.stages import StageContext, discover, ports, versions
 
@@ -90,6 +93,9 @@ def cmd_run(args) -> int:
     unknown = sorted(set(selected) - set(STAGE_ORDER))
     if unknown:
         return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(STAGE_ORDER)}")
+    if args.run_id is not None and not RUN_ID_RE.match(args.run_id):
+        return _refused(f"run id {args.run_id!r} is not a run id: 20261112_145000, "
+                        f"or 20261112_145000-2 for a second run in the same second")
     scope = site.scope()
     mine = local_ips()
     try:
@@ -117,7 +123,14 @@ def cmd_run(args) -> int:
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
     infos = tools.inventory()
     site_runs = RUNS / site.name                    # one client's runs never sit beside another's
-    run_dir = new_run_dir(site_runs, now)
+    if args.run_id is None:
+        run_dir = new_run_dir(site_runs, now)
+    else:   # the console picked the id, so it knows the folder to watch before run.json appears
+        run_dir = site_runs / args.run_id
+        if run_dir.exists():
+            return _refused(f"run {args.run_id} already exists under {site_runs}")
+        run_dir.mkdir(parents=True)                 # a racing same-id start raises and exits 2
+    (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
     state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
                      stages={s: StageState() for s in STAGE_ORDER if s in selected} | {"analyse": StageState()},
@@ -241,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--profile", choices=("quick", "standard", "full"), default="quick")
     r.add_argument("--stages")
     r.add_argument("--no-baseline", action="store_true")
+    r.add_argument("--run-id")                      # the console names the run (20261112_145000)
     r.set_defaults(func=cmd_run)
     e = sub.add_parser("engagement")
     esub = e.add_subparsers(dest="engagement_cmd", required=True)
