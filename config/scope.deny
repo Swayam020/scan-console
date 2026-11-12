@@ -1,0 +1,5 @@
+# Hosts/ranges that must NEVER be scanned, even if an allow range covers them.
+198.51.100.2.226/32   # Wazuh manager - fragile at 8GB, floods itself
+198.51.100.2.205/32   # DGX Spark (last known LAN)
+198.51.100.2.238/32   # DGX Spark (current LAN, DHCP drift)
+198.51.100.2.1/32     # Palo Alto gateway

@@ -1,0 +1,4 @@
+# CIDRs that MAY be scanned. One per line. Default-deny: anything not here is refused.
+127.0.0.1/32
+10.10.10.0/24
+198.51.100.2.0/24   # office LAN - approved by senior, 2026-11-12
