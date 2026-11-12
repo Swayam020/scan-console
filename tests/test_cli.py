@@ -300,6 +300,39 @@ def test_engine_pid_is_written_for_a_run_id_the_cli_chose_too(site, tmp_path, mo
     assert int((run_dir / "engine.pid").read_text()) == os.getpid()   # … but the pid is written
 
 
+# --- one runs root, agreed between the console and the engine ---------------------
+# app/manager.py passes SCAN_RUNS_DIR to the child it launches, so the engine writes where the
+# page looks; with the variable unset the runs stay under cli.RUNS, the repo's own runs/.
+
+def test_scan_runs_dir_says_where_the_run_and_its_audit_log_go(site, tmp_path, monkeypatch):
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    elsewhere = tmp_path / "console-runs"            # the runs root the console was started with
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(elsewhere))
+    assert cli.main(run_args("--run-id", "20261112_145000")) == 0
+    assert (elsewhere / SITE / "20261112_145000" / "engine.pid").is_file()
+    assert seen["ctx"].guard.audit_path == elsewhere / SITE / "audit.jsonl"
+    assert not (tmp_path / "runs").exists()          # the default was not used at all
+
+
+def test_import_harness_writes_under_scan_runs_dir_too(site, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "console-runs"
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(elsewhere))
+    harness = make_harness(tmp_path)
+    assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
+                     "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
+    run_dir, = (elsewhere / SITE).iterdir()
+    assert (run_dir / "inventory.json").exists()
+    assert not (tmp_path / "runs").exists()
+
+
+def test_runs_dir_falls_back_to_the_repo_default(site, monkeypatch):
+    monkeypatch.delenv("SCAN_RUNS_DIR", raising=False)
+    assert cli.runs_dir() == cli.RUNS                # an unset variable changes nothing
+    monkeypatch.setenv("SCAN_RUNS_DIR", "/tmp/elsewhere")
+    assert cli.runs_dir() == Path("/tmp/elsewhere")  # read at call time, not at import
+
+
 # --- engagement commands -------------------------------------------------------
 
 def test_engagement_new_then_check_is_ok(site, capsys):

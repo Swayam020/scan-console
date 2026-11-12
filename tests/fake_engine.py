@@ -9,6 +9,8 @@ and writes state `stopped`, as the engine's guard does. It scans nothing and tou
 Env switches (set by the test's launcher):
   FAKE_RUNS=DIR             runs root: the run folder is DIR/<site>/<run id> (required)
   FAKE_IGNORE_SIGINT=1      ignore SIGINT, so only the manager's forced kill stops it
+  FAKE_LATE_TOOL=SEC        with FAKE_IGNORE_SIGINT: SEC after a SIGINT, start one more tool and
+                            record it, as a guard still mid-way through starting one would
   FAKE_FINISH=1             write state `done` and exit at once
   FAKE_REFUSE=1             one stderr line and exit 2, with no run folder at all
 """
@@ -17,6 +19,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -63,11 +66,16 @@ def main(argv) -> int:
             stage.state = "done"
         state.save(run_dir)
         return 0
-    sleeper = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               start_new_session=True)
-    with open(run_dir / "tool-pgids", "a") as pgids:               # pgid == pid: new session
-        pgids.write(f"{sleeper.pid}\n")
+    def spawn_tool() -> subprocess.Popen:
+        """One tool-like child, in its own session so its pid is its pgid, as the guard records it."""
+        tool = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        with open(run_dir / "tool-pgids", "a") as pgids:           # pgid == pid: new session
+            pgids.write(f"{tool.pid}\n")
+        return tool
+
+    sleeper = spawn_tool()
 
     def stop_on_sigint(*_):
         """What the guard does: kill the tool's group, reap it, mark the run stopped, leave."""
@@ -83,8 +91,18 @@ def main(argv) -> int:
         state.save(run_dir)
         raise SystemExit(1)
 
+    late_after = os.environ.get("FAKE_LATE_TOOL")   # seconds, or None: no second tool
+
+    def ignore_and_start_one_more_tool(*_):
+        """Still ignoring the stop, and one tool starts `late_after` s into it: a stop that reads
+        tool-pgids once has already looked, so it would leave this group running."""
+        threading.Timer(float(late_after), spawn_tool).start()
+
     ignoring = os.environ.get("FAKE_IGNORE_SIGINT") == "1"    # only the manager's kill stops it
-    signal.signal(signal.SIGINT, signal.SIG_IGN if ignoring else stop_on_sigint)
+    if ignoring and late_after is not None:
+        signal.signal(signal.SIGINT, ignore_and_start_one_more_tool)
+    else:
+        signal.signal(signal.SIGINT, signal.SIG_IGN if ignoring else stop_on_sigint)
     while True:
         time.sleep(0.1)
 

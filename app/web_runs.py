@@ -5,7 +5,9 @@ Everything here is read from the run folder through the manager (`status`, `log_
 as `interrupted` rather than as a lie. The page is rendered complete in one go; while its state
 is `running`, app.js patches the stage rows, the clock and the tail from the status endpoint and
 then reloads, so the finished page — summary, downloads, no Stop button — is always what the
-server would have written, not what a script left behind.
+server would have written, not what a script left behind. A run this console launched a second ago
+has no run.json yet: it renders and polls as `starting`, which the poller treats as still running,
+so the page a POST redirects to is never missing.
 
 Artefacts are served from a fixed allow-list: a run folder also holds `audit.jsonl` and the
 tools' raw output, and this page has no business handing those out.
@@ -45,6 +47,19 @@ def _status(c: Console, site: str, run_id: str) -> dict:
     if status is None:
         raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
     return status
+
+
+def _starting(c: Console, site: str, run_id: str) -> dict | None:
+    """The status of a run this console launched a moment ago whose engine has written no run.json
+    yet. For that moment the page the POST redirected to would 404 on its own author, so the run
+    reads as `starting`: no stages, no elapsed time, nothing claimed. None — a 404, or the
+    manager's own status — for any other run, and for ours once run.json exists."""
+    run_dir = _run_dir(c, site, run_id)          # a name that cannot be a run is still a 404
+    if c.manager is None or c.manager.active() != (site, run_id):
+        return None
+    if (run_dir / "run.json").exists():          # from here on run.json is the truth
+        return None
+    return {"state": "starting", "stages": {}, "elapsed_s": 0, "current_stage": None}
 
 
 def _between(started: str | None, finished: str | None) -> str:
@@ -142,8 +157,17 @@ def runs_index(request: Request, site: str = ""):
 @router.get("/runs/{site}/{run_id}")
 def run_page(request: Request, site: str, run_id: str):
     """The run itself: its facts, one row per stage, the log tail, Stop while it runs, and the
-    artefacts it left once it does not."""
+    artefacts it left once it does not. A run this console started a second ago has no run.json
+    to read yet, so it is rendered as starting rather than 404: the redirect target must exist."""
     c = console(request)
+    status = _starting(c, site, run_id)
+    if status is not None:
+        return c.render(request, "run.html", {
+            "site": site, "run_id": run_id, "run": status, "state": "starting",
+            "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
+            "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
+            "summary": "", "artefacts": [],
+        })
     status = _status(c, site, run_id)
     running = status["state"] == "running"
     # The page offers Stop whenever the run is going; whether this console can actually stop it is
@@ -162,9 +186,12 @@ def run_page(request: Request, site: str, run_id: str):
 @router.get("/runs/{site}/{run_id}/status")
 def run_status(request: Request, site: str, run_id: str):
     """What app.js polls: the manager's status dict plus the log tail, so one fetch per 2 s can
-    refresh the rows, the clock and the tail together."""
+    refresh the rows, the clock and the tail together. `starting` is the one state the manager
+    cannot report: our own run, launched, with no run.json to read yet."""
     c = console(request)
-    status = _status(c, site, run_id)
+    status = _starting(c, site, run_id)
+    if status is None:
+        status = _status(c, site, run_id)
     status["log_tail"] = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager else ""
     return status
 

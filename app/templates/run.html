@@ -7,24 +7,33 @@
 {% from "base.html" import token_field %}
 {% block title %}Run {{ run_id }} · {{ site }} · Scan console{% endblock %}
 {% block content %}
+{# A `starting` run is one this console launched a second ago, before the engine wrote run.json.
+   It is a run that is going, so it gets the Stop button and the poller hook — data-run-state keeps
+   the value app.js looks for, while data-run-rendered-state tells it the honest word, so the page
+   can reload itself once the engine has written the stage rows this one does not have. #}
+{% set live = state in ("running", "starting") %}
 <div class="page-head">
   <p class="crumbs"><a href="/runs">Runs</a> · {{ site }}</p>
   <h1>{{ site }} · {{ run_id }}</h1>
+  {% if run.range %}
   <p class="lede">{{ run.range }} on the <strong>{{ run.profile }}</strong> profile, engagement
     {{ run.engagement or "none" }}.</p>
+  {% endif %}
 </div>
 
-<section id="run" class="panel" data-site="{{ site }}" data-run-id="{{ run_id }}" data-run-state="{{ state }}">
+<section id="run" class="panel" data-site="{{ site }}" data-run-id="{{ run_id }}"
+         data-run-state="{{ 'running' if live else state }}" data-run-rendered-state="{{ state }}">
   <div class="panel-head">
     <h2><span class="light light-{{ light(state) }}" aria-hidden="true"></span>{{ run_label(state) }}</h2>
-    {% if state == "running" %}
+    {% if live %}
     <p class="quiet" aria-live="polite">
-      {% if current %}Now on {{ current }}{% else %}Waiting for the engine's first stage{% endif %}
+      {% if state == "starting" %}Starting the engine…
+      {% elif current %}Now on {{ current }}{% else %}Waiting for the engine's first stage{% endif %}
       · this page refreshes itself every two seconds.</p>
     {% else %}
     <p class="quiet">Finished {{ run.finished|when or "–" }} · {{ elapsed }} of work.</p>
     {% endif %}
-    {% if state == "running" %}
+    {% if live %}
     <form method="post" action="/runs/{{ site }}/{{ run_id }}/stop" class="inline">
       {{ token_field() }}
       <button class="danger" type="submit">Stop</button>
@@ -70,7 +79,7 @@
     pinned to the bottom; with JS off it is where it was when the page loaded.</p>
   <pre class="log-tail">{{ log_tail }}</pre>
 
-  {% if state != "running" %}
+  {% if not live %}
   {# The finished run's own summary, from the analyse stage's counts, and what it left behind. #}
   <h2>What it found</h2>
   <p class="summary">{% if summary %}{{ summary }}{% else %}No summary: this run never reached

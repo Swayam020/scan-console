@@ -99,14 +99,16 @@ class FakeProc:
 
 
 class FakeLauncher:
-    """The manager's seam: records every argv and starts nothing real."""
+    """The manager's seam: records every argv, log path and env and starts nothing real."""
 
     def __init__(self):
         self.argvs: list[list[str]] = []
+        self.envs: list[dict] = []                  # what the manager told each child
         self.procs: list[FakeProc] = []
 
-    def __call__(self, argv, log_path):
+    def __call__(self, argv, log_path, env):
         self.argvs.append(list(argv))
+        self.envs.append(dict(env))
         proc = FakeProc()
         self.procs.append(proc)
         return proc
@@ -124,15 +126,20 @@ def build(tmp_path, monkeypatch):
     return app, launcher, TestClient(app, base_url="http://127.0.0.1:8765")
 
 
+def start_run(app) -> str:
+    """A run this console has just launched, with nothing on disk yet: returns its id."""
+    site, run_id = app.state.manager.start(ScanRequest(
+        site=SITE, engagement=EID, range=RANGE, profile="quick",
+        stages=["discover", "ports"], baseline=False))
+    assert (site, run_id) == (SITE, RUN_ID)         # the manager's own id, from its frozen clock
+    return run_id
+
+
 def start_active_run(app, runs_root: Path) -> Path:
     """An active run this console really is running: a fake child plus its run folder, mid-run.
 
     The id is the manager's own, picked from its frozen clock, so the test can name it."""
-    site, run_id = app.state.manager.start(ScanRequest(
-        site=SITE, engagement=EID, range=RANGE, profile="quick",
-        stages=["discover", "ports"], baseline=False))
-    assert (site, run_id) == (SITE, RUN_ID)
-    return plant_run(runs_root, run_id, state="running", stages=RUNNING_STAGES,
+    return plant_run(runs_root, start_run(app), state="running", stages=RUNNING_STAGES,
                      engine_log="engine: starting discover\n")
 
 
@@ -183,6 +190,40 @@ def test_an_active_run_page_offers_stop_and_carries_the_poller_hooks(tmp_path, m
     launcher.procs[0].finish()
 
 
+def test_a_run_whose_engine_has_not_written_its_folder_yet_reads_as_starting(tmp_path, monkeypatch):
+    """The second or two between the launch and the engine's first write: the page the POST
+    redirected to is already there and says the engine is starting, not 404."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    assert start_run(app) == RUN_ID
+    assert app.state.manager.active() == (SITE, RUN_ID)        # this console is running it …
+    assert not (tmp_path / "runs" / SITE / RUN_ID).exists()    # … and no folder exists yet
+    (tmp_path / "runs" / SITE / f".{RUN_ID}.engine.log").write_text("engine: starting\n")
+    resp = client.get(f"/runs/{SITE}/{RUN_ID}")
+    assert resp.status_code == 200
+    body = resp.text
+    assert f"{SITE} · {RUN_ID}" in body                        # the header names the run
+    assert "Starting the engine" in body
+    tag = section_tag(body)
+    assert 'data-run-state="running"' in tag                   # so app.js keeps polling
+    assert 'data-run-rendered-state="starting"' in tag         # … and knows to reload once it can
+    form = re.search(rf'<form\b[^>]*action=["\']/runs/{SITE}/{RUN_ID}/stop["\'][^>]*>', body)
+    assert form and 'method="post"' in form.group(0)           # and it can already be stopped
+    assert launcher.envs[0]["SCAN_RUNS_DIR"] == str(tmp_path / "runs")  # the engine was told where
+    status = client.get(f"/runs/{SITE}/{RUN_ID}/status").json()
+    assert status["state"] == "starting"                       # until run.json exists, that is all
+    assert status["stages"] == {} and status["elapsed_s"] == 0     # there is nothing to report yet
+    assert status["current_stage"] is None
+    assert status["log_tail"] == "engine: starting\n"          # what the engine has said so far
+    launcher.procs[0].finish()               # it died without ever writing a folder …
+    assert client.get(f"/runs/{SITE}/{RUN_ID}").status_code == 404     # … so now it is no run
+
+
+def test_a_run_that_never_ran_is_a_404_on_the_page_and_on_its_status(tmp_path, monkeypatch):
+    _app, _launcher, client = build(tmp_path, monkeypatch)     # nothing started, nothing planted
+    assert client.get(f"/runs/{SITE}/20261112_160000").status_code == 404
+    assert client.get(f"/runs/{SITE}/20261112_160000/status").status_code == 404
+
+
 def test_status_json_carries_state_stages_elapsed_and_the_log_tail(tmp_path, monkeypatch):
     _app, _launcher, client = build(tmp_path, monkeypatch)
     plant_run(tmp_path / "runs", RUNNING_ID, state="running", stages=RUNNING_STAGES,
@@ -211,6 +252,21 @@ def test_files_serves_the_allow_list_as_json_and_refuses_the_rest(tmp_path, monk
     # anything else is a 404, not a file read: an audit log, and a smuggled "../"
     assert client.get(f"/runs/{SITE}/{DONE_ID}/files/audit.jsonl").status_code == 404
     assert client.get(f"/runs/{SITE}/{DONE_ID}/files/%2e%2e/run.json").status_code == 404
+
+
+def test_files_refuses_a_secret_that_sits_in_the_run_folder(tmp_path, monkeypatch):
+    """The allow-list is the whole guard: a run folder also holds the audit log and anything else
+    the engine or a tool dropped there, and none of it is served."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID,
+              files={"audit.jsonl": '{"tool": "nmap", "secret": "hunter2"}\n',
+                     "secret.txt": "hunter2\n"})
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/files/run.json").status_code == 200
+    for name in ("audit.jsonl", "secret.txt"):
+        refused = client.get(f"/runs/{SITE}/{DONE_ID}/files/{name}")
+        assert refused.status_code == 404
+        assert "hunter2" not in refused.text                   # a 404, not a file read
+    assert "hunter2" not in client.get(f"/runs/{SITE}/{DONE_ID}/files/run.json").text
 
 
 def test_stop_without_the_form_token_is_refused(tmp_path, monkeypatch):

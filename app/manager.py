@@ -1,13 +1,15 @@
 """The scan manager: one run at a time, launched as a child of this process.
 
 The console never calls a scanning tool itself (spec §7 "M2 decisions"): it starts
-`python -m scanengine.cli run …` the same way an operator would, watches the child and the run
+`python -m scanengine.cli run …` the same way an operator would — with SCAN_RUNS_DIR set to the
+runs tree it reads, so engine and console cannot drift apart — watches the child and the run
 folder the engine writes, and can stop a run — politely with SIGINT first, then by killing the
-whole process group, the engine's and every tool group the guard recorded. Everything it reports
-comes from run.json, so a run outlives this process: `recover()` fixes up what a crashed console
-left behind, and `status()` reports a dead engine's run as interrupted without rewriting it.
+whole process group, the engine's and every tool group the guard recorded, re-reading that list
+until a pass finds no new group. Everything it reports comes from run.json, so a run outlives this
+process: `recover()` fixes up what a crashed console left behind, and `status()` reports a dead
+engine's run as interrupted without rewriting it.
 
-The launcher is the seam the tests use: pass any callable that takes (argv, log_path) and
+The launcher is the seam the tests use: pass any callable that takes (argv, log_path, env) and
 returns a Popen, and the manager never touches the real CLI."""
 import os
 import signal
@@ -25,6 +27,7 @@ from scanengine.site import NAME_RE
 
 REPO_ROOT = Path(__file__).resolve().parents[1]        # the engine is launched from the repo root
 STAGE_LOGS = ("discover", "ports", "versions", "web")  # stages whose own logs the page can tail
+TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
 
 
 class RunInProgress(Exception):
@@ -47,21 +50,22 @@ class ScanRequest:
 
 
 class Launcher(Protocol):
-    def __call__(self, argv: list[str], log_path: Path) -> subprocess.Popen: ...
+    def __call__(self, argv: list[str], log_path: Path, env: dict) -> subprocess.Popen: ...
 
 
-def default_launcher(argv: list[str], log_path: Path) -> subprocess.Popen:
+def default_launcher(argv: list[str], log_path: Path, env: dict) -> subprocess.Popen:
     """Run the engine detached in its own session, appending its output to the run's engine log.
 
     The session is what makes `stop`'s killpg reach every tool the guard later spawns inside it.
     The log sits beside the run folder, not inside it: the folder does not exist until the
-    engine creates it, and a refusal must leave nothing behind but this file."""
+    engine creates it, and a refusal must leave nothing behind but this file. `env` is this
+    process's environment plus SCAN_RUNS_DIR, which is where the engine puts its run folder."""
     log_path = Path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)     # a first-time site has no folder yet
     with open(log_path, "ab") as log:                      # Popen dups the fd; we just open it
         return subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True,
-                                cwd=REPO_ROOT)
+                                cwd=REPO_ROOT, env=env)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -109,7 +113,8 @@ class ScanManager:
 
     `clock` is normally `datetime.now`, but a fixed datetime may be passed to freeze it (tests).
     `stop_grace` is how long SIGINT gets before the kill. `last_error` holds the engine's own
-    words when a run died without ever creating its folder — the refusal a guard printed."""
+    words when a run died without ever creating its folder — the refusal a guard printed — and
+    the next `start` clears it, so it is never read as the current run's problem."""
 
     def __init__(self, runs_root: Path, launcher: Launcher = default_launcher,
                  clock=datetime.now, python: str = sys.executable, stop_grace: float = 15.0):
@@ -128,7 +133,8 @@ class ScanManager:
         """Launch the engine for this request and return its (site, run id) immediately.
 
         The id comes from our own clock, so the page can watch a folder that does not exist yet;
-        a second run in the same second gets -2, -3 … (the engine accepts the same shape)."""
+        a second run in the same second gets -2, -3 … (the engine accepts the same shape). The
+        child is told where the runs live, so it writes the tree this console reads."""
         with self._lock:
             current = self._active_locked()
             if current is not None:
@@ -145,7 +151,9 @@ class ScanManager:
             if not req.baseline:
                 argv.append("--no-baseline")
             log_path = self.runs_root / req.site / f".{run_id}.engine.log"
-            proc = self.launcher(argv, log_path)
+            env = {**os.environ, "SCAN_RUNS_DIR": str(self.runs_root)}
+            self.last_error = None             # this run is not the last one's refusal
+            proc = self.launcher(argv, log_path, env)
             self._active = {"site": req.site, "run_id": run_id, "proc": proc}
             threading.Thread(target=self._watch, daemon=True,
                              args=(req.site, run_id, proc, log_path)).start()
@@ -171,7 +179,8 @@ class ScanManager:
             return self._active_locked()
 
     def stop(self, site: str, run_id: str) -> bool:
-        """SIGINT the engine of the active run; after stop_grace, kill everything by force."""
+        """SIGINT the engine of the active run; after stop_grace, kill everything by force: the
+        engine's session, then every tool group the guard wrote down, late ones included."""
         with self._lock:
             if self._active_locked() != (site, run_id):
                 return False                               # only the run that is running
@@ -185,14 +194,28 @@ class ScanManager:
             time.sleep(0.05)
         if proc.poll() is None:                            # it ignored SIGINT: kill the session
             _kill_group(proc.pid)                          # own session: pgid == pid
-            for pgid in self._tool_pgids(self.runs_root / site / run_id):
-                _kill_group(pgid)                          # tools the guard started outside it
+            self._kill_tool_groups(self.runs_root / site / run_id)
             self._mark_stopped(self.runs_root / site / run_id, "killed by console")
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:              # SIGKILL cannot be ignored, only stalled
                 proc.kill()
         return True
+
+    def _kill_tool_groups(self, run_dir: Path) -> None:
+        """Kill every tool group the guard recorded, re-reading the list between passes: a guard
+        mid-way through starting a tool writes its pgid after the first read, so one pass would
+        leave that group scanning. A pass that finds nothing new ends it — a tool started in the
+        middle of the kill just costs one more pass, and the passes are bounded."""
+        killed: set[int] = set()
+        for _ in range(TOOL_KILL_PASSES):
+            fresh = [pgid for pgid in self._tool_pgids(run_dir) if pgid not in killed]
+            if not fresh:
+                return
+            for pgid in fresh:
+                _kill_group(pgid)                          # tools the guard started outside it
+                killed.add(pgid)
+            time.sleep(0.05)                               # let a tool starting now record itself
 
     # -- reading -------------------------------------------------------------------------------
 

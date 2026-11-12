@@ -15,15 +15,19 @@ from pathlib import Path
 import yaml
 from fastapi.testclient import TestClient
 
+from app import web_scans
 from app.main import create_app
 from scanengine.engagement import new_engagement
+from scanengine.pipeline import STAGE_ORDER as ENGINE_STAGE_ORDER
 from scanengine.site import load_site
 
 SITE = "lab"
 BROKEN = "broken"                              # a site folder that will not load
 EID = "2026-11-lab"                            # engagement whose window holds now
 EID_EXPIRED = "2025-10-lab"                    # engagement whose window has passed
+EID_WIDE = "2026-12-lab"                       # engagement over the whole /24, newest id first
 RANGE = "192.0.2.0/29"                         # inside the engagement and the site scope
+WIDE_RANGE = "192.0.2.0/24"                    # the whole allowed /24, for the target preview
 OUT_RANGE = "198.51.100.0/29"                  # in site scope but not in the engagement
 STAGES = ["discover", "ports"]
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -75,16 +79,18 @@ class FakeProc:
 
 
 class FakeLauncher:
-    """The manager's seam: records every (argv, log_path) and starts nothing real."""
+    """The manager's seam: records every argv, log path and env and starts nothing real."""
 
     def __init__(self):
         self.argvs: list[list[str]] = []
         self.log_paths: list[Path] = []
+        self.envs: list[dict] = []                  # what the manager told each child
         self.procs: list[FakeProc] = []
 
-    def __call__(self, argv, log_path):
+    def __call__(self, argv, log_path, env):
         self.argvs.append(list(argv))
         self.log_paths.append(Path(log_path))
+        self.envs.append(dict(env))
         proc = FakeProc()
         self.procs.append(proc)
         return proc
@@ -156,6 +162,28 @@ def test_get_shows_the_baseline_box_only_for_a_site_that_has_one(tmp_path, monke
     resp = client.get("/scans/new?site=base")
     assert resp.status_code == 200
     assert "Log the window to the triage baseline" in resp.text
+
+
+def test_the_target_preview_names_who_is_left_out_and_counts_the_rest(tmp_path, monkeypatch):
+    """One denied address, this machine's own address and one fragile host inside the range: the
+    page lists all three, marks the fragile one ports-only, and counts the run's targets without
+    the first two — a fragile host is still a target, only a quieter one."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    monkeypatch.setattr("app.web_scans.local_ips", lambda: {"192.0.2.7"})     # in the range
+    write_engagement(tmp_path / "sites", EID_WIDE, ranges=(WIDE_RANGE,),
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert WIDE_RANGE in body                                  # the engagement's own range, prefilled
+    assert "252 in-scope targets in 192.0.2.0/24" in body       # 254 hosts − 1 denied − our own
+    assert re.search(r"excluded, scope\.deny[^<]*192\.0\.2\.250", body)
+    assert re.search(r"excluded, this machine[^<]*192\.0\.2\.7(?![0-9])", body)
+    assert re.search(r"ports only, fragile[^<]*192\.0\.2\.50", body)
+
+
+def test_the_stage_list_mirrors_the_engine_exactly():
+    """The form's stages are a copy of the engine's own order — app/web_scans.py explains why it
+    cannot import it — so the copy is checked against the original instead of against itself."""
+    assert web_scans.STAGE_ORDER == ENGINE_STAGE_ORDER
 
 
 def test_post_without_the_form_token_is_refused(tmp_path, monkeypatch):

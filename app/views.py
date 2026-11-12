@@ -5,8 +5,9 @@ from datetime import datetime
 from scanengine.run import RunState
 
 # A run goes running -> done | stopped | interrupted; failed is the manager's word for an engine
-# that died before it could write a final run.json (Task 3).
-RUN_LABELS = {"running": "Running", "done": "Done", "stopped": "Stopped",
+# that died before it could write a final run.json (Task 3). starting is never in a run.json: it is
+# what the pages call a run this console launched whose engine has not written its folder yet.
+RUN_LABELS = {"starting": "Starting", "running": "Running", "done": "Done", "stopped": "Stopped",
               "interrupted": "Interrupted", "failed": "Failed"}
 # A stage goes queued -> running -> done, or ends skipped, failed or stopped part-way
 # through (scanengine.run.STAGE_STATES).
@@ -14,9 +15,10 @@ STAGE_LABELS = {"queued": "Queued", "running": "Running", "done": "Done", "skipp
                 "failed": "Failed", "stopped": "Stopped"}
 # One light per state word: the two vocabularies share their names, so one map serves both.
 # Grey covers what is neither progress nor a result worth colouring: queued, skipped, stopped by
-# hand, interrupted by a restart.
-LIGHTS = {"queued": "idle", "running": "busy", "done": "ok", "skipped": "idle", "failed": "bad",
-          "stopped": "idle", "interrupted": "idle"}
+# hand, interrupted by a restart. Green covers anything still working, including a run that has
+# not written its folder yet.
+LIGHTS = {"queued": "idle", "running": "busy", "starting": "busy", "done": "ok",
+          "skipped": "idle", "failed": "bad", "stopped": "idle", "interrupted": "idle"}
 COUNT_LABELS = (("devices", "devices"), ("findings", "findings"))
 
 

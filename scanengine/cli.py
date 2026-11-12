@@ -14,9 +14,10 @@
 
 A run needs a site and a written engagement (spec §8b): every refusal below is one stderr line
 and exit 2, before any run folder exists. Runs live in runs/<site>/<run id>/, audit in
-runs/<site>/audit.jsonl. --run-id lets the console pick the id (spec §7 "M2 decisions") so it can
-watch that folder from the moment it starts the child; every run folder also carries engine.pid,
-the pid a caller uses to stop an engine that will not die on its own.
+runs/<site>/audit.jsonl — or under SCAN_RUNS_DIR, which is how the console points the engine at
+the same tree it reads (see runs_dir()). --run-id lets the console pick the id (spec §7 "M2
+decisions") so it can watch that folder from the moment it starts the child; every run folder also
+carries engine.pid, the pid a caller uses to stop an engine that will not die on its own.
 
 Exit codes: 0 the run finished, 1 a stage failed or the run stopped, 2 the request was refused.
 """
@@ -44,8 +45,16 @@ from scanengine.stages import StageContext, discover, ports, versions
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config"           # product defaults: rules.yml and profiles.yml only
-RUNS = ROOT / "runs"
+RUNS = ROOT / "runs"               # the default runs root: an unset SCAN_RUNS_DIR keeps it
 HARNESS_FILES = ("discover.xml", "ports.xml", "versions.xml", "nuclei.jsonl", "wazuh_agents.txt")
+
+
+def runs_dir() -> Path:
+    """Where run folders and per-site audit logs live, read at call time: SCAN_RUNS_DIR when the
+    caller set it — app/manager.py sets it for the engine it launches, so the engine writes into
+    the very tree the console reads — and this repo's runs/ otherwise."""
+    override = os.environ.get("SCAN_RUNS_DIR")
+    return Path(override) if override else RUNS
 
 
 def summary(run_dir: Path) -> str:
@@ -122,7 +131,7 @@ def cmd_run(args) -> int:
         # a scan without its baseline window looks like an incident, so refuse before starting
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
     infos = tools.inventory()
-    site_runs = RUNS / site.name                    # one client's runs never sit beside another's
+    site_runs = runs_dir() / site.name              # one client's runs never sit beside another's
     if args.run_id is None:
         run_dir = new_run_dir(site_runs, now)
     else:   # the console picked the id, so it knows the folder to watch before run.json appears
@@ -177,7 +186,7 @@ def cmd_rebuild(args) -> int:
 def cmd_import(args) -> int:
     site = load_site(args.site)
     src = Path(args.harness_run)
-    run_dir = new_run_dir(RUNS / site.name, datetime.now())
+    run_dir = new_run_dir(runs_dir() / site.name, datetime.now())
     for name in HARNESS_FILES:
         if (src / name).exists():
             shutil.copy(src / name, run_dir / name)

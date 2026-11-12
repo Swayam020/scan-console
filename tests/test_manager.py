@@ -106,7 +106,7 @@ class Harness:
 
     The launcher is the manager's seam: it checks the command line (the real CLI's own argv) and
     swaps `scanengine.cli` for the fake script, keeping the log file, the new session, the cwd and
-    the env the scenario asks for."""
+    the env the manager was given, with the fake's own switches on top."""
 
     def __init__(self, runs_root: Path, *, env: dict | None = None, engine: bool = True,
                  clock: datetime | None = CLOCK, **manager_kwargs):
@@ -115,13 +115,14 @@ class Harness:
         self.engine = engine                          # False: start a child that exits at once
         self.argvs: list[list[str]] = []
         self.log_paths: list[Path] = []
+        self.envs: list[dict] = []                    # what the manager told each child
         self.procs: list[subprocess.Popen] = []
         if clock is None:
             self.manager = ScanManager(runs_root, launcher=self, **manager_kwargs)
         else:
             self.manager = ScanManager(runs_root, launcher=self, clock=clock, **manager_kwargs)
 
-    def __call__(self, argv, log_path) -> subprocess.Popen:
+    def __call__(self, argv, log_path, env) -> subprocess.Popen:
         assert argv[:3] == [sys.executable, "-m", "scanengine.cli"], f"not the engine CLI: {argv}"
         command = ([sys.executable, str(FAKE_ENGINE), *argv[3:]] if self.engine
                    else [sys.executable, "-c", "pass"])
@@ -130,9 +131,10 @@ class Harness:
         log = open(log_path, "ab")
         proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True,
-                                cwd=REPO_ROOT, env={**os.environ, **self.env})
+                                cwd=REPO_ROOT, env={**env, **self.env})
         self.argvs.append(list(argv))
         self.log_paths.append(log_path)
+        self.envs.append(dict(env))
         self.procs.append(proc)
         return proc
 
@@ -218,6 +220,26 @@ def test_start_builds_the_engine_command_line_and_picks_a_free_run_id(harness, r
     assert off.argvs[0][-1] == "--no-baseline"
 
 
+def test_the_launcher_is_told_where_the_runs_live(harness, runs_root):
+    """The engine and this console have to agree on one runs tree (scanengine/cli.py runs_dir)."""
+    h = harness(engine=False)                       # a child that exits at once: only the env here
+    h.manager.start(request())
+    assert h.envs[0]["SCAN_RUNS_DIR"] == str(runs_root)     # the folder the page will watch
+    assert h.envs[0]["PATH"] == os.environ["PATH"]          # the rest of the environment carries over
+
+
+def test_a_new_start_clears_the_refusal_of_the_run_before_it(harness, runs_root):
+    h = harness(env={"FAKE_REFUSE": "1"})
+    assert h.manager.last_error is None
+    h.manager.start(request())
+    assert wait_until(lambda: bool(h.manager.last_error)), "the refusal left no record"
+    h.env = {"FAKE_RUNS": str(runs_root), "FAKE_FINISH": "1"}    # this child runs and finishes
+    assert h.manager.start(request()) == (SITE, RUN_ID)          # the same id: the refusal wrote nothing
+    assert h.manager.last_error is None                # a new run is not the old run's refusal
+    assert wait_until(lambda: h.manager.active() is None)
+    assert (runs_root / SITE / RUN_ID).is_dir()
+
+
 def test_a_run_that_finishes_clears_the_active_slot_and_reports_done(harness, runs_root):
     h = harness(env={"FAKE_FINISH": "1"})
     assert h.manager.start(request()) == (SITE, RUN_ID)
@@ -257,6 +279,23 @@ def test_stop_forces_a_kill_when_the_engine_ignores_sigint(harness, runs_root):
     assert state.stages["discover"].state == "stopped"
     assert state.stages["discover"].reason == "killed by console"
     assert wait_until(lambda: h.manager.active() is None)
+
+
+def test_a_forced_stop_reaches_a_tool_that_started_after_the_stop_began(harness, runs_root):
+    """A guard may still be starting a tool when the kill goes out, so the manager re-reads
+    tool-pgids until a pass finds nothing new; one read would leave this sleep running."""
+    h = harness(env={"FAKE_IGNORE_SIGINT": "1", "FAKE_LATE_TOOL": "0.3"}, stop_grace=1)
+    h.manager.start(request())
+    run_dir = runs_root / SITE / RUN_ID
+    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+
+    def pgids() -> list[int]:
+        return [int(line) for line in (run_dir / "tool-pgids").read_text().split()]
+
+    assert h.manager.stop(SITE, RUN_ID) is True
+    assert wait_until(lambda: len(pgids()) == 2), "the engine never started its tool after the stop"
+    assert wait_until(lambda: not any(alive(pgid) for pgid in pgids())), \
+        "a tool group started during the kill survived it"
 
 
 def test_stop_only_works_for_the_run_that_is_running(harness, runs_root):

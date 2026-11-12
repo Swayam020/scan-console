@@ -41,10 +41,12 @@ document.querySelectorAll("table[data-sortable]").forEach((t) => {
   });
 });
 
-// The run page's live poller, for a run whose page says it is running: every 2 s, patch the
-// stage rows, the elapsed clock and the log tail from GET /runs/{site}/{run_id}/status, and once
-// the run is no longer running hand the page back to the server — the finished page (summary,
-// downloads, no Stop button) is the one the server renders, not one a script improvised.
+// The run page's live poller, for a run whose page says it is going — running, or `starting`,
+// which is what the server reports for a run it launched before run.json exists: every 2 s, patch
+// the stage rows, the elapsed clock and the log tail from GET /runs/{site}/{run_id}/status, and
+// once there is nothing left to patch — the run finished, or its page was rendered with no
+// run.json at all — hand the page back to the server. The page the server renders (stage rows,
+// summary, downloads, no Stop button) is the one worth showing, not one a script improvised.
 //
 // STAGE_LABELS and LIGHTS mirror the maps in app/views.py: the status JSON carries bare state
 // words, and the markup below was rendered from those same maps, so a polled row looks exactly
@@ -54,8 +56,12 @@ const STAGE_LABELS = {queued: "Queued", running: "Running", done: "Done", skippe
 const LIGHTS = {queued: "idle", running: "busy", done: "ok", skipped: "idle", failed: "bad",
                 stopped: "idle", interrupted: "idle"};
 
-const run = document.querySelector('#run[data-run-state="running"]');
+const LIVE = ["running", "starting"];            // a run that has no final state yet, run.json or not
+const run = document.querySelector('#run[data-run-state="running"], #run[data-run-state="starting"]');
 if (run) {
+  // data-run-state is the hook this poller looks for and stays "running" for a starting run;
+  // data-run-rendered-state is the honest word, so a starting page can tell when it is out of date.
+  const pageState = run.dataset.runRenderedState || run.dataset.runState;
   const base = `/runs/${run.dataset.site}/${run.dataset.runId}`;
   const tail = document.querySelector(".log-tail");
   const clock = document.querySelector(".elapsed");
@@ -85,7 +91,11 @@ if (run) {
         tail.textContent = status.log_tail || "";
         tail.scrollTop = tail.scrollHeight;        // stay pinned to the newest line
       }
-      if (status.state !== "running") { location.reload(); return; }
+      // "starting" is a run whose engine has not written run.json yet: nothing has finished, so
+      // keep asking — but a starting page has no stage rows, so as soon as the engine has written
+      // something it asks for, the server's page is the one worth showing. Any final state, too.
+      const outOfDate = pageState === "starting" && status.state !== "starting";
+      if (outOfDate || !LIVE.includes(status.state)) { location.reload(); return; }
     } catch (err) {
       console.warn("run status poll failed:", err);   // a lost poll changes nothing: keep asking
     }
