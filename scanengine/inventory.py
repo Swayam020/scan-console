@@ -5,7 +5,7 @@ running AnyDesk: 12 Nov .129/.227). A NetBIOS name alone is not enough, because 
 such as ADMIN repeat, so a name-only match is only noted as a possible duplicate. Names are
 compared case-insensitively and reported as the host sent them.
 
-Wazuh coverage: every device carries `wazuh_checked`, whether this run wrote wazuh_agents.txt at
+Wazuh coverage: every device carries `wazuh_checked`, whether this run wrote an agent register at
 all. A skipped or failed wazuh stage then reads as "unknown", not as "no agent" on every device.
 """
 import json
@@ -19,7 +19,8 @@ from scanengine.parsers import parse_nuclei
 from scanengine.scope import Scope, ip_key
 from scanengine.wazuh import parse_agents
 
-AGENTS_FILE = "wazuh_agents.txt"      # only the wazuh stage writes it; absent means no coverage
+AGENTS_JSON = "wazuh_agents.json"     # the wazuh stage writes it; absent means no coverage
+AGENTS_TXT = "wazuh_agents.txt"       # M1 runs and import-harness folders hold the raw register
 
 
 def netbios_name(hostscripts: dict) -> str | None:
@@ -56,6 +57,16 @@ def _load(run_dir: Path, name: str, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
+def _agents(run_dir: Path) -> list[dict] | None:
+    """The agent register this run holds, newest format first; None when the stage wrote neither
+    file, which is the one thing that makes `wazuh_checked` false."""
+    if (run_dir / AGENTS_JSON).exists():
+        return json.loads((run_dir / AGENTS_JSON).read_text())
+    if (run_dir / AGENTS_TXT).exists():
+        return parse_agents((run_dir / AGENTS_TXT).read_text())
+    return None
+
+
 def _merged_ports(versions_entry: dict, seen: list[dict]) -> list[dict]:
     """The versions entries first (they carry service/product/scripts/cert), then every port the
     port-listing stage saw that the version pass did not re-confirm, so no port is lost."""
@@ -67,10 +78,8 @@ def _merged_ports(versions_entry: dict, seen: list[dict]) -> list[dict]:
 def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     ports = _load(run_dir, "ports.json", {})
     versions = _load(run_dir, "versions.json", {})
-    agents_path = run_dir / AGENTS_FILE
     agents = {a["ip"]: {"id": a["id"], "name": a["name"], "os": a["os"]}
-              for a in (parse_agents(agents_path.read_text()) if agents_path.exists() else [])
-              if a["status"] == "active"}
+              for a in (_agents(run_dir) or []) if a["status"] == "active"}
     web = defaultdict(set)
     for f in parse_nuclei(run_dir / "nuclei.jsonl"):
         web[f["ip"]].add(f["template"])
@@ -143,7 +152,7 @@ def _first(values):
 
 def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
     records = _records(run_dir, oui_table)
-    wazuh_checked = (run_dir / AGENTS_FILE).exists()   # without the file neither state can be claimed
+    wazuh_checked = _agents(run_dir) is not None   # without a register neither state can be claimed
     devices = []
     for ips, evidence in _groups(records):
         recs = [records[ip] for ip in ips]

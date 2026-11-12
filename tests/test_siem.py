@@ -1,0 +1,151 @@
+"""The SIEM connector: the interface, its Wazuh implementation, the stage and the inventory read.
+
+Every SIEM here is a fake: the tests never open a socket, so the only real ssh code exercised is
+the credential-file check inside SshRunner.
+"""
+import json
+from pathlib import Path
+
+import pytest
+
+from helpers import make_ctx, make_scope
+from scanengine.inventory import build
+from scanengine.siem import WazuhSiem, for_site
+from scanengine.site import Site
+from scanengine.stages import wazuh as wazuh_stage
+from scanengine.wazuh import AGENTS_PY, ALERTS_PY, WazuhError
+
+AGENTS_TEXT = ("0|wazuh-server|127.0.0.1|127.0.0.1|active|253402300799|Amazon Linux\n"
+               "6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n")
+AGENTS = [{"id": "0", "name": "wazuh-server", "ip": "127.0.0.1", "status": "active",
+           "os": "Amazon Linux"},
+          {"id": "6", "name": "pc-a", "ip": "192.0.2.5", "status": "active",
+           "os": "Microsoft Windows 11 Pro"}]
+ALERTS = [{"rule": "5710", "level": 5, "description": "sshd", "agent": "pc-a", "count": 2}]
+HOST = "siem-user@198.51.100.9"
+
+
+class FakeRunner:
+    """Stands in for SshRunner: returns one canned stdout per script and records the calls."""
+
+    def __init__(self, alerts=()):
+        self.alerts, self.calls = list(alerts), []
+
+    def __call__(self, script, args):
+        self.calls.append((script, args))
+        return AGENTS_TEXT if script == AGENTS_PY else json.dumps(self.alerts)
+
+
+class FakeSiem:
+    """A Siem: agents() and alerts_since(), optionally raising, recording the calls."""
+
+    def __init__(self, agents=None, alerts=(), raises=None):
+        self.agent_list = agents if agents is not None else AGENTS
+        self.alerts, self.raises = list(alerts), raises
+        self.calls = []
+
+    def agents(self):
+        self.calls.append(("agents",))
+        if self.raises:
+            raise self.raises
+        return self.agent_list
+
+    def alerts_since(self, since_utc, scanner_ip):
+        self.calls.append(("alerts_since", since_utc, scanner_ip))
+        return self.alerts
+
+
+def make_site(root: Path, siem_type: str, host=None, cred=None) -> Site:
+    return Site(name="lab", display_name="Lab", timezone="Asia/Kolkata", siem_type=siem_type,
+                siem_host=host, credential_file=cred, baseline_file=None,
+                nuclei_templates=root / "templates", report_org="Lab", report_footer="Lab SOC",
+                dir=root)
+
+
+# --- WazuhSiem ---------------------------------------------------------------
+
+def test_wazuh_siem_agents_parses_the_register(tmp_path):
+    runner = FakeRunner()
+    siem = WazuhSiem(HOST, tmp_path / "ssh-pass", runner=runner)
+    assert siem.agents() == AGENTS
+    assert runner.calls == [(AGENTS_PY, [])]
+
+
+def test_wazuh_siem_alerts_since_passes_script_and_args(tmp_path):
+    runner = FakeRunner(ALERTS)
+    siem = WazuhSiem(HOST, tmp_path / "ssh-pass", runner=runner)
+    assert siem.alerts_since("2026-11-12T09:20:00", "192.0.2.6") == ALERTS
+    assert runner.calls == [(ALERTS_PY, ["2026-11-12T09:20:00", "192.0.2.6"])]
+
+
+def test_wazuh_siem_without_a_runner_builds_an_ssh_runner(tmp_path):
+    # no fake runner: the real SshRunner is used and refuses on the missing credential file,
+    # which also proves the site's credential path reached it
+    siem = WazuhSiem(HOST, tmp_path / "ssh-pass")
+    with pytest.raises(WazuhError) as exc:
+        siem.agents()
+    assert "ssh-pass" in str(exc.value)
+
+
+# --- for_site ----------------------------------------------------------------
+
+def test_for_site_none_type_has_no_connection(tmp_path):
+    assert for_site(make_site(tmp_path, "none")) is None
+
+
+def test_for_site_wazuh_type_builds_a_wazuh_siem(tmp_path):
+    site = make_site(tmp_path, "wazuh", host=HOST, cred=tmp_path / "ssh-pass")
+    siem = for_site(site)
+    assert isinstance(siem, WazuhSiem)
+    with pytest.raises(WazuhError) as exc:
+        siem.agents()
+    assert "ssh-pass" in str(exc.value)
+
+
+# --- the stage ---------------------------------------------------------------
+
+def test_stage_writes_agents_json_and_summary(tmp_path):
+    fake = FakeSiem(alerts=ALERTS)
+    result = wazuh_stage.run(make_ctx(tmp_path, siem=fake))
+    assert (tmp_path / "wazuh_agents.json").read_text() == json.dumps(AGENTS, indent=1)
+    summary = json.loads((tmp_path / "wazuh.json").read_text())
+    assert summary["agents_total"] == 2 and summary["agents_active"] == 2
+    assert summary["alerts_from_scan"] == 2 and summary["alerts"] == ALERTS
+    assert summary["since_utc"] == "2026-11-12T09:20:00"
+    assert summary["scanner_ip"] == "192.0.2.6"
+    assert fake.calls == [("agents",), ("alerts_since", "2026-11-12T09:20:00", "192.0.2.6")]
+    assert result.state == "done"
+    assert result.counts == {"agents_active": 2, "alerts_from_scan": 2}
+
+
+def test_stage_without_a_siem_is_skipped(tmp_path):
+    result = wazuh_stage.run(make_ctx(tmp_path))
+    assert result.state == "skipped" and result.reason == "site has no SIEM configured"
+
+
+def test_stage_agent_failure_writes_no_agents_file(tmp_path):
+    fake = FakeSiem(raises=WazuhError("credential file missing"))
+    result = wazuh_stage.run(make_ctx(tmp_path, siem=fake))
+    assert result.state == "failed" and "credential" in result.reason
+    assert not (tmp_path / "wazuh_agents.json").exists()
+
+
+# --- inventory reads both agent file formats ---------------------------------
+
+def write_hosts(run_dir, ip):
+    (run_dir / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}]))
+
+
+def test_inventory_reads_the_agents_json_file(tmp_path):
+    write_hosts(tmp_path, "192.0.2.5")
+    (tmp_path / "wazuh_agents.json").write_text(json.dumps(AGENTS, indent=1))
+    dev, = build(tmp_path, {}, make_scope(["192.0.2.0/24"]))
+    assert dev["wazuh"] == {"id": "6", "name": "pc-a", "os": "Microsoft Windows 11 Pro"}
+    assert dev["wazuh_checked"] is True
+
+
+def test_inventory_still_reads_the_agents_txt_file(tmp_path):
+    write_hosts(tmp_path, "192.0.2.5")
+    (tmp_path / "wazuh_agents.txt").write_text(AGENTS_TEXT)
+    dev, = build(tmp_path, {}, make_scope(["192.0.2.0/24"]))
+    assert dev["wazuh"]["name"] == "pc-a" and dev["wazuh_checked"] is True

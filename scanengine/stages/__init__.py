@@ -19,7 +19,7 @@ class StageContext:
     started: str                   # ISO time the run started (local offset)
     scanner_ip: str | None
     config_dir: Path
-    wazuh: object | None = None    # callable(script, args) -> stdout; see scanengine.wazuh
+    siem: object | None = None     # a scanengine.siem.Siem; None = the site has no SIEM
 
 
 @dataclass

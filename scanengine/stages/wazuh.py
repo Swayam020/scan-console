@@ -2,20 +2,19 @@
 import json
 
 from scanengine.stages import StageContext, StageResult
-from scanengine.wazuh import AGENTS_PY, ALERTS_PY, WazuhError, parse_agents, utc_since
+from scanengine.wazuh import WazuhError, utc_since
 
 
 def run(ctx: StageContext) -> StageResult:
-    if ctx.wazuh is None:
-        return StageResult("skipped", reason="no Wazuh connection configured")
+    if ctx.siem is None:
+        return StageResult("skipped", reason="site has no SIEM configured")
     since = utc_since(ctx.started)
     try:
-        agents_text = ctx.wazuh(AGENTS_PY, [])
-        (ctx.run_dir / "wazuh_agents.txt").write_text(agents_text)
-        alerts = json.loads(ctx.wazuh(ALERTS_PY, [since, ctx.scanner_ip])) if ctx.scanner_ip else []
+        agents = ctx.siem.agents()
+        (ctx.run_dir / "wazuh_agents.json").write_text(json.dumps(agents, indent=1))
+        alerts = ctx.siem.alerts_since(since, ctx.scanner_ip) if ctx.scanner_ip else []
     except (WazuhError, ValueError) as exc:
         return StageResult("failed", reason=str(exc))
-    agents = parse_agents(agents_text)
     summary = {"agents_total": len(agents),
                "agents_active": sum(1 for a in agents if a["status"] == "active"),
                "since_utc": since, "scanner_ip": ctx.scanner_ip,
