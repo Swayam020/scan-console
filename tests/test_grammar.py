@@ -92,6 +92,9 @@ def test_nuclei_automatic_scan_allowed_without_t(ctx):
     ["-u", "http://192.0.2.5", "-as", "-code"],
     ["-u", "http://192.0.2.5", "-as", "-iserver", "oast.example"],
     ["-u", "http://192.0.2.5", "-t", "-o"],
+    ["-u", "http://192.0.2.5]", "-as"],
+    ["-u", "http://[192.0.2.5", "-as"],
+    ["-u", "http://[::1", "-as"],
 ])
 def test_nuclei_refusals(args, ctx):
     with pytest.raises(Refused):

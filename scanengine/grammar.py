@@ -41,7 +41,10 @@ def target_ip_list(value: str, ctx: Ctx) -> str:
 
 
 def target_url(value: str, ctx: Ctx) -> str:
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        raise Refused(f"target {value!r} is not a valid URL") from None
     if parts.scheme not in ("http", "https") or parts.username or parts.password:
         raise Refused(f"target {value!r} must be http(s)://<IPv4>[:port]")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
