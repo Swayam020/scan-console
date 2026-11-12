@@ -77,5 +77,7 @@ def local_ips(run=subprocess.run) -> set[str]:
     for line in out.splitlines():
         fields = line.split()
         if "inet" in fields:
-            ips.add(fields[fields.index("inet") + 1].split("/")[0])
+            ip = fields[fields.index("inet") + 1].split("/")[0]
+            if not ip.startswith("127."):     # own LAN addresses only; scope.allow decides loopback
+                ips.add(ip)
     return ips
