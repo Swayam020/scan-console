@@ -1,0 +1,82 @@
+import json
+import shutil
+from pathlib import Path
+
+from helpers import FakeGuard, make_ctx
+from scanengine.grammar import Refused
+from scanengine.guard import Stopped
+from scanengine.pipeline import run_pipeline
+from scanengine.run import RunState, StageState
+from scanengine.stages import StageResult
+
+CONFIG = Path(__file__).resolve().parents[1] / "config"
+
+
+def new_state(stages):
+    return RunState(id="20261112_145000", range="192.0.2.0/29", profile="standard",
+                    started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6", privileged=False,
+                    stages={s: StageState() for s in [*stages, "analyse"]})
+
+
+def setup(tmp_path):
+    run = tmp_path / "20261112_145000"
+    run.mkdir()
+    shutil.copy(CONFIG / "rules.yml", run / "rules.yml")   # make_ctx uses run_dir as config_dir
+    return run
+
+
+def ok(counts=None):
+    return lambda ctx: StageResult("done", counts=counts or {})
+
+
+def test_runs_in_order_and_records_state(tmp_path):
+    run = setup(tmp_path)
+    order = []
+    registry = {name: (lambda n: lambda ctx: order.append(n) or StageResult("done"))(name)
+                for name in ("discover", "ports", "wazuh")}
+    state = run_pipeline(new_state(["wazuh", "discover", "ports"]), make_ctx(run), {}, registry)
+    assert order == ["discover", "ports", "wazuh"]
+    saved = json.loads((run / "run.json").read_text())
+    assert saved["state"] == "done"
+    assert {k: v["state"] for k, v in saved["stages"].items()} == {
+        "wazuh": "done", "discover": "done", "ports": "done", "analyse": "done"}
+    assert (run / "inventory.json").exists() and (run / "findings.json").exists()
+
+
+def test_failed_dependency_skips_dependents(tmp_path):
+    run = setup(tmp_path)
+    registry = {"discover": lambda ctx: StageResult("failed", reason="boom"),
+                "ports": ok(), "versions": ok(), "wazuh": ok()}
+    state = run_pipeline(new_state(["discover", "ports", "versions", "wazuh"]), make_ctx(run), {}, registry)
+    assert state.stages["ports"].state == "skipped" and state.stages["ports"].reason == "needs discover"
+    assert state.stages["versions"].state == "skipped"
+    assert state.stages["wazuh"].state == "done"        # independent
+
+
+def test_exceptions_become_failed_with_reason(tmp_path):
+    run = setup(tmp_path)
+
+    def refused(ctx):
+        raise Refused("target '198.51.100.5' is not an in-scope literal IPv4")
+
+    def crash(ctx):
+        raise RuntimeError("bad xml")
+
+    state = run_pipeline(new_state(["discover", "wazuh"]), make_ctx(run), {},
+                         {"discover": refused, "wazuh": crash})
+    assert state.stages["discover"].reason.startswith("guard refused:")
+    assert state.stages["wazuh"].reason == "RuntimeError: bad xml"
+
+
+def test_stop_marks_current_and_remaining_stages(tmp_path):
+    run = setup(tmp_path)
+    guard = FakeGuard(run)
+
+    def stopping(ctx):
+        guard.stopped = True
+        raise Stopped("run was stopped")
+
+    state = run_pipeline(new_state(["discover", "ports", "wazuh"]), make_ctx(run, guard), {},
+                         {"discover": stopping, "ports": ok(), "wazuh": ok()})
+    assert [state.stages[s].state for s in ("discover", "ports", "wazuh")] == ["stopped"] * 3
+    assert state.state == "stopped"
