@@ -47,8 +47,11 @@ class Guard:
 
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:
         with self._lock:
-            if self.stopped:
-                raise Stopped("run was stopped")
+            stopped = self.stopped
+        if stopped:
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                         "reason": "run was stopped"})
+            raise Stopped("run was stopped")
         argv = self.vet(tool, args)
         with open(self.ctx.run_dir / log_name, "ab") as log:
             proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,

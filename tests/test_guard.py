@@ -89,3 +89,6 @@ def test_call_after_stop_is_refused(ctx, tmp_path):
     g.stop()
     with pytest.raises(Stopped):
         g.call("echoer", ["192.0.2.5"], "echo.log")
+    assert audit_lines(tmp_path)[-1] | {"ts": None} == {
+        "ts": None, "run": "run", "result": "REFUSED", "tool": "echoer",
+        "args": ["192.0.2.5"], "reason": "run was stopped"}
