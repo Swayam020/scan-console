@@ -27,6 +27,7 @@ import os
 import shutil
 import signal
 import sys
+import threading
 import urllib.request
 from datetime import date, datetime
 from pathlib import Path
@@ -94,6 +95,16 @@ def _site_clock(state_time: str, site: Site) -> str:
     return datetime.fromisoformat(state_time).astimezone(site.tz()).isoformat()
 
 
+def install_stop_handler(guard) -> None:
+    """Ctrl-C / SIGINT (also the console's Stop) stops the run. The handler only starts a thread:
+    a signal handler runs in the main thread, which is usually blocked in the tool's Popen.wait()
+    holding that Popen's wait lock, so a stop that waits on the same Popen inside the handler
+    deadlocks (found 13 Nov by the M2 Stop test). Not a daemon thread: the escalation to SIGKILL
+    must finish even if the main thread is already on its way out."""
+    signal.signal(signal.SIGINT,
+                  lambda *_: threading.Thread(target=guard.stop, name="stop").start())
+
+
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
     profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
@@ -157,7 +168,7 @@ def cmd_run(args) -> int:
         baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
                               _site_clock(state.started, site),
                               tz_label=site.tz_label(now), site=site.name, path=site.baseline_file)
-    signal.signal(signal.SIGINT, lambda *_: guard.stop())
+    install_stop_handler(guard)
     state = run_pipeline(state, ctx, oui.load_oui())
     if not args.no_baseline:
         baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)

@@ -169,3 +169,36 @@ def test_call_after_stop_is_refused(ctx, tmp_path):
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
         "ts": None, "run": "run", "result": "REFUSED", "tool": "echoer",
         "args": ["192.0.2.5"], "reason": "run was stopped"}
+
+
+def test_sigint_in_the_main_thread_stops_the_tool_without_deadlock(ctx, tmp_path):
+    """A real SIGINT lands in the main thread while it waits on the tool (Popen.wait holds the
+    Popen's wait lock). The handler must not wait on that Popen itself, or the engine hangs:
+    found 13 Nov when the console's Stop needed its forced kill."""
+    import signal
+    from scanengine.cli import install_stop_handler
+
+    class Hung(Exception):
+        pass
+
+    def alarm(*_):
+        raise Hung("SIGINT did not stop the call within 20 s (deadlock)")
+
+    script = tmp_path / "sleeper.sh"
+    script.write_text('#!/bin/sh\nsleep "$1" &\nwait\n')
+    script.chmod(0o755)
+    g = make_guard(ctx, tmp_path, {"sleeper": str(script)},
+                   {"sleeper": Grammar(positional=int_between(1, 60))})
+    old_int, old_alrm = signal.getsignal(signal.SIGINT), signal.signal(signal.SIGALRM, alarm)
+    try:
+        install_stop_handler(g)
+        threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+        signal.alarm(20)
+        started = time.time()
+        with pytest.raises(Stopped):
+            g.call("sleeper", ["30"], "sleep.log")
+        assert time.time() - started < 15
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGINT, old_int)
+        signal.signal(signal.SIGALRM, old_alrm)
