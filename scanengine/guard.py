@@ -1,0 +1,104 @@
+"""The only way a stage may start a tool: vet the call against its allow-only grammar, append
+it to the audit log, and run it in its own process group so Stop kills it and every child.
+
+Stopping the parent alone is not enough. A child already scanning keeps going
+(the 12 Nov §7.1 lesson), so stop() signals the whole group.
+"""
+import json
+import os
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from scanengine.grammar import GRAMMARS, Ctx, Grammar, Refused
+
+
+class Stopped(Exception):
+    """The run was stopped; no further tool may start."""
+
+
+class Guard:
+    def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
+                 grammars: dict[str, Grammar] | None = None):
+        self.ctx = ctx
+        self.audit_path = audit_path
+        self.tool_paths = tool_paths
+        self.grammars = GRAMMARS if grammars is None else grammars
+        self.stopped = False
+        self._procs: set[subprocess.Popen] = set()
+        self._lock = threading.Lock()
+
+    def vet(self, tool: str, args: list[str]) -> list[str]:
+        try:
+            grammar = self.grammars.get(tool)
+            if grammar is None:
+                raise Refused(f"tool {tool!r} is not on the allow-list")
+            path = self.tool_paths.get(tool)
+            if not path:
+                raise Refused(f"tool {tool!r} is not installed")
+            final, targets = grammar.vet(list(args), self.ctx)
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
+            raise
+        self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets})
+        return [path, *final]
+
+    def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:
+        with self._lock:
+            if self.stopped:
+                raise Stopped("run was stopped")
+        argv = self.vet(tool, args)
+        with open(self.ctx.run_dir / log_name, "ab") as log:
+            proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+            with self._lock:
+                self._procs.add(proc)
+                raced = self.stopped
+            if raced:
+                _kill_group(proc)
+            try:
+                rc = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _kill_group(proc)
+                raise
+            finally:
+                with self._lock:
+                    self._procs.discard(proc)
+        if self.stopped:
+            raise Stopped("run was stopped")
+        return rc
+
+    def stop(self) -> None:
+        with self._lock:
+            self.stopped = True
+            procs = list(self._procs)
+        for proc in procs:
+            _kill_group(proc)
+
+    def _audit(self, record: dict) -> None:
+        record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run": self.ctx.run_dir.name,
+                  **record}
+        self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.audit_path, "a") as f:
+            f.write(json.dumps(record) + "\n")
+
+
+def _kill_group(proc: subprocess.Popen, grace: float = 5.0) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+    try:   # the leader is gone; make sure no child of it survives
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
