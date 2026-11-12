@@ -1,12 +1,104 @@
+"""The CLI: sites, the engagement gate, per-site run folders and the engagement commands.
+
+Synthetic data only (documentation ranges); no real network, no real tools.
+"""
 import json
 import shutil
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
 
 from helpers import nmap_xml, xhost, xport, xscript
-from scanengine import cli
+from scanengine import cli, tools
+from scanengine.engagement import new_engagement
 from scanengine.run import RunState, StageState
+from scanengine.site import load_site, scope_sha256
+
+NOW = datetime.now().astimezone()
+SITE = "lab"
+EID = "2026-11-lab"
+RANGE = "192.0.2.0/29"                # what a run scans
+COVERS = "192.0.2.0/25"               # what an engagement approves
+OUTSIDE = "192.0.2.128/29"            # inside scope.allow, outside the engagement
+APPROVER = ("Ada Ray", "CISO", "ada@example.com")
+FROM_ISO, TO_ISO = "2026-11-01T00:00:00+05:30", "2030-01-01T00:00:00+05:30"
+SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n",
+               "scope.fragile": "192.0.2.50/32\n"}
+INFOS = {name: tools.ToolInfo(name, "/usr/bin/nmap" if name == "nmap" else None,
+                              name == "nmap") for name in tools.BINARIES}
 
 
-def test_import_harness_rebuilds_inventory(tmp_path, monkeypatch):
+def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
+              baseline_file: Path | None = None) -> Path:
+    """Write a minimal site folder (spec §8b) under root and return it."""
+    d = Path(root) / name
+    d.mkdir(parents=True)
+    cfg = {"name": name, "display_name": "Lab Org", "timezone": "Asia/Kolkata",
+           "siem": {"type": "none"}, "nuclei_templates": str(Path.home() / "nuclei-templates"),
+           "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
+    if baseline_file is not None:
+        cfg["baseline_file"] = str(baseline_file)
+    (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    for fname, text in (SCOPE_FILES if scopes is None else scopes).items():
+        (d / fname).write_text(text, encoding="utf-8")
+    return d
+
+
+def use_site(tmp_path, monkeypatch, load=True, **over):
+    """Sites, runs, config, tools and local addresses all faked: only the gate is real.
+    load=False keeps the site broken (a bad scope line) so the CLI is the first to read it."""
+    make_site(tmp_path / "sites", **over)
+    monkeypatch.setenv("SCAN_SITES_DIR", str(tmp_path / "sites"))
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "local_ips", lambda: set())        # this host excludes no address
+    monkeypatch.setattr(cli.tools, "inventory", lambda search=None: dict(INFOS))
+    config = tmp_path / "config"                                # product rules.yml + profiles.yml
+    shutil.copytree(cli.CONFIG, config)
+    monkeypatch.setattr(cli, "CONFIG", config)
+    return load_site(SITE, root=tmp_path / "sites") if load else None
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    return use_site(tmp_path, monkeypatch)
+
+
+def approve(site, ranges=(COVERS,), profiles=("quick",), start=None, end=None) -> Path:
+    """Write an engagement whose window holds the real clock, as the gate reads it."""
+    return new_engagement(site, EID, APPROVER[0], APPROVER[1], APPROVER[2], list(ranges),
+                          list(profiles), start or NOW - timedelta(days=1),
+                          end or NOW + timedelta(days=1), NOW.date())
+
+
+def run_args(*more):
+    return ["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+            "--profile", "quick", "--no-baseline", *more]
+
+
+def stub_pipeline(monkeypatch, during=None) -> dict:
+    """Replace the pipeline with a recorder: a test sees what got past the gate, no tool runs."""
+    seen = {}
+
+    def fake(state, ctx, oui_table, registry=None):
+        seen["state"], seen["ctx"] = state, ctx
+        if during:
+            during(ctx)
+        state.state, state.finished = "done", "2026-11-12T15:00:00+05:30"
+        state.save(ctx.run_dir)
+        return state
+
+    monkeypatch.setattr(cli, "run_pipeline", fake)
+    return seen
+
+
+def audit_lines(tmp_path) -> list[dict]:
+    f = tmp_path / "runs" / SITE / "audit.jsonl"
+    return [json.loads(line) for line in f.read_text().splitlines()]
+
+
+def make_harness(tmp_path) -> Path:
     harness = tmp_path / "harness"
     harness.mkdir()
     (harness / "hosts.json").write_text(json.dumps([
@@ -16,43 +108,181 @@ def test_import_harness_rebuilds_inventory(tmp_path, monkeypatch):
     (harness / "versions.xml").write_text(nmap_xml(xhost("192.0.2.10", ports=xport(22, "ssh", "OpenSSH"),
                                                          hostscripts=xscript("nbstat", "NetBIOS name: FW1, x"))))
     (harness / "wazuh_agents.txt").write_text("")
-    config = tmp_path / "config"
-    shutil.copytree(cli.CONFIG, config)
-    (config / "scope.allow").write_text("192.0.2.0/24\n")
-    (config / "scope.deny").write_text("")
-    (config / "scope.fragile").write_text("")
-    monkeypatch.setattr(cli, "CONFIG", config)
-    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
-    assert cli.main(["import-harness", str(harness), "--range", "192.0.2.0/24",
-                     "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
-    run_dir, = (tmp_path / "runs").iterdir()
-    devices = json.loads((run_dir / "inventory.json").read_text())
-    assert [d["ips"] for d in devices] == [["192.0.2.10", "192.0.2.11"]]
-    assert devices[0]["role"] == "linux"
-    assert "devices 1" in cli.summary(run_dir)
+    return harness
 
 
-def test_run_refuses_range_outside_scope(tmp_path, monkeypatch, capsys):
-    config = tmp_path / "config"
-    shutil.copytree(cli.CONFIG, config)
-    (config / "scope.allow").write_text("192.0.2.0/24\n")
-    monkeypatch.setattr(cli, "CONFIG", config)
-    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
-    assert cli.main(["run", "--range", "198.51.100.0/24", "--profile", "quick", "--no-baseline"]) == 2
+# --- the run gate --------------------------------------------------------------
+
+def test_run_refuses_a_missing_engagement_before_creating_a_run(site, tmp_path, capsys):
+    assert cli.main(run_args()) == 2
+    err = capsys.readouterr().err
+    assert EID in err and "Traceback" not in err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_run_refuses_an_unknown_stage_before_the_engagement(site, tmp_path, capsys):
+    assert cli.main(run_args("--stages", "discover,ghost")) == 2
+    assert "unknown stage" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_run_refuses_a_range_outside_the_site_scope(site, tmp_path, capsys):
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", "198.51.100.0/24",
+                     "--profile", "quick", "--no-baseline"]) == 2
     assert "not inside scope.allow" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
 
 
-def test_run_refuses_unwritable_baseline_before_creating_a_run(tmp_path, monkeypatch, capsys):
-    config = tmp_path / "config"
-    shutil.copytree(cli.CONFIG, config)
-    (config / "scope.allow").write_text("192.0.2.0/24\n")
-    monkeypatch.setattr(cli, "CONFIG", config)
-    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
-    monkeypatch.setenv("SCAN_BASELINE_FILE", str(tmp_path / "no-such-dir" / "known-context.md"))
-    assert cli.main(["run", "--range", "192.0.2.0/24", "--profile", "quick"]) == 2
+def test_run_refuses_a_profile_the_engagement_does_not_cover(site, tmp_path, capsys):
+    approve(site)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "standard", "--no-baseline"]) == 2
+    assert "profile 'standard' is not in engagement" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_run_refuses_a_range_the_engagement_does_not_cover(site, tmp_path, capsys):
+    approve(site)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", OUTSIDE,
+                     "--profile", "quick", "--no-baseline"]) == 2
+    assert f"range {OUTSIDE} is not covered by engagement {EID}" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_run_refuses_an_expired_engagement(site, tmp_path, capsys):
+    approve(site, start=NOW - timedelta(days=10), end=NOW - timedelta(days=9))
+    assert cli.main(run_args()) == 2
+    assert "engagement window is" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_run_refuses_a_site_whose_scope_changed_since_approval(site, tmp_path, capsys):
+    approve(site)
+    (site.dir / "scope.allow").write_text("192.0.2.0/24\n198.51.100.0/24\n")
+    assert cli.main(run_args()) == 2
+    assert "scope files changed since engagement" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_run_refuses_an_unwritable_baseline_before_creating_a_run(tmp_path, monkeypatch, capsys):
+    site = use_site(tmp_path, monkeypatch,
+                    baseline_file=tmp_path / "no-such-dir" / "known-context.md")
+    approve(site)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "quick"]) == 2
     err = capsys.readouterr().err
     assert "is not writable" in err and "--no-baseline" in err
     assert not (tmp_path / "runs").exists()
+
+
+def test_run_reports_a_bad_scope_line_as_a_message(tmp_path, monkeypatch, capsys):
+    use_site(tmp_path, monkeypatch, load=False,
+             scopes=dict(SCOPE_FILES, **{"scope.allow": "not-an-ip\n"}))
+    assert cli.main(run_args()) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("scan:") and "scope.allow:1" in err and "Traceback" not in err
+
+
+def test_a_valid_engagement_passes_the_gate_and_is_recorded(site, tmp_path, monkeypatch):
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    ctx = seen["ctx"]
+    assert ctx.run_dir.parent == tmp_path / "runs" / SITE          # runs/<site>/<run id>
+    assert ctx.scope.allows("192.0.2.9") and not ctx.scope.allows("192.0.2.250")
+    assert ctx.siem is None                                        # this site has siem.type none
+    assert ctx.guard.ctx.templates_dir == site.nuclei_templates    # the site's, not a product path
+    saved = json.loads((ctx.run_dir / "run.json").read_text())
+    assert saved["site"] == SITE and saved["engagement"] == EID
+    assert saved["scope_sha256"] == scope_sha256(site.dir)
+
+
+def test_every_audit_line_carries_the_site_and_the_engagement(site, tmp_path, monkeypatch):
+    approve(site)
+
+    def one_call(ctx):                        # one allowed nmap call writes one audit record
+        ctx.guard.vet("nmap", ["-Pn", "-p", "22", "192.0.2.2"])
+
+    seen = stub_pipeline(monkeypatch, one_call)
+    assert cli.main(run_args()) == 0
+    assert seen["ctx"].guard.audit_path == tmp_path / "runs" / SITE / "audit.jsonl"
+    lines = audit_lines(tmp_path)
+    assert lines and all(r["site"] == SITE and r["engagement"] == EID for r in lines)
+
+
+# --- engagement commands -------------------------------------------------------
+
+def test_engagement_new_then_check_is_ok(site, capsys):
+    assert cli.main(["engagement", "new", "--site", SITE, "--id", EID,
+                     "--approver-name", APPROVER[0], "--approver-role", APPROVER[1],
+                     "--approver-email", APPROVER[2], "--ranges", COVERS,
+                     "--profiles", "quick,standard", "--from", FROM_ISO, "--to", TO_ISO]) == 0
+    written = capsys.readouterr().out.strip()
+    f = site.dir / "engagements" / f"{EID}.yml"
+    assert written == str(f) and f.is_file()
+    doc = yaml.safe_load(f.read_text())
+    assert doc["scope_sha256"] == scope_sha256(site.dir)                # computed, not typed in
+    assert doc["approved_on"] == datetime.now().astimezone().date()     # --approved-on defaults to today
+    assert sorted(doc["profiles"]) == ["quick", "standard"]
+    assert cli.main(["engagement", "check", "--site", SITE, "--id", EID,
+                     "--range", RANGE, "--profile", "quick"]) == 0
+    assert capsys.readouterr().out.strip() == "OK"
+
+
+def test_engagement_check_reports_every_problem(site, capsys):
+    approve(site)
+    capsys.readouterr()
+    assert cli.main(["engagement", "check", "--site", SITE, "--id", EID,
+                     "--range", OUTSIDE, "--profile", "full"]) == 2
+    got = capsys.readouterr()
+    problems = got.out + got.err
+    assert "OK" not in problems
+    assert f"range {OUTSIDE} is not covered" in problems
+    assert "profile 'full' is not in engagement" in problems
+
+
+# --- import-harness and rebuild ------------------------------------------------
+
+def test_import_harness_writes_under_the_site(site, tmp_path):
+    harness = make_harness(tmp_path)
+    assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
+                     "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
+    run_dir, = (tmp_path / "runs" / SITE).iterdir()
+    devices = json.loads((run_dir / "inventory.json").read_text())
+    assert [d["ips"] for d in devices] == [["192.0.2.10", "192.0.2.11"]]
+    assert devices[0]["role"] == "linux"
+    assert json.loads((run_dir / "run.json").read_text())["site"] == SITE
+    assert "devices 1" in cli.summary(run_dir)
+
+
+def test_rebuild_uses_the_site_in_run_json(site, tmp_path, capsys):
+    harness = make_harness(tmp_path)
+    assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
+                     "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
+    run_dir, = (tmp_path / "runs" / SITE).iterdir()
+    (run_dir / "inventory.json").unlink()
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(run_dir)]) == 0                 # no --site: run.json carries it
+    assert (run_dir / "inventory.json").exists()
+    assert f"run {run_dir.name}" in capsys.readouterr().out
+
+
+def test_rebuild_of_an_m1_run_asks_for_the_site(tmp_path, capsys):
+    run = tmp_path / "20261112_145000"                       # an M1 run.json: no site key at all
+    run.mkdir()
+    (run / "run.json").write_text(json.dumps({
+        "id": run.name, "range": "192.0.2.0/24", "profile": "quick",
+        "started": "2026-11-12T14:50:00+05:30", "scanner_ip": "192.0.2.83", "privileged": True,
+        "stages": {}, "state": "done", "finished": "2026-11-12T15:00:00+05:30"}))
+    assert cli.main(["rebuild", str(run)]) == 2
+    err = capsys.readouterr().err
+    assert "--site" in err and "Traceback" not in err
+
+
+def test_rebuild_reports_a_missing_run_json_as_a_message(tmp_path, capsys):
+    assert cli.main(["rebuild", str(tmp_path)]) == 2    # no run.json: FileNotFoundError, not a traceback
+    err = capsys.readouterr().err
+    assert err.startswith("scan:") and "Traceback" not in err
 
 
 def test_summary_without_analysis_says_so(tmp_path):
@@ -81,23 +311,6 @@ def test_summary_counts_agents_when_wazuh_was_checked(tmp_path):
                               {"id": "192.0.2.7", "ips": ["192.0.2.7"], "wazuh": None}])
     line = cli.summary(tmp_path).splitlines()[0]        # the second device has no key: checked
     assert line.endswith("· with Wazuh agent 1 devices / 2 addresses")
-
-
-def test_rebuild_reports_a_missing_run_json_as_a_message(tmp_path, capsys):
-    assert cli.main(["rebuild", str(tmp_path)]) == 2    # no run.json: FileNotFoundError, not a traceback
-    err = capsys.readouterr().err
-    assert err.startswith("scan:") and "Traceback" not in err
-
-
-def test_run_reports_a_bad_scope_line_as_a_message(tmp_path, monkeypatch, capsys):
-    config = tmp_path / "config"
-    shutil.copytree(cli.CONFIG, config)
-    (config / "scope.allow").write_text("not-an-ip\n")
-    monkeypatch.setattr(cli, "CONFIG", config)
-    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
-    assert cli.main(["run", "--range", "192.0.2.0/30"]) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("scan:") and "scope.allow:1" in err and "Traceback" not in err
 
 
 def run_state(stages, state="done"):

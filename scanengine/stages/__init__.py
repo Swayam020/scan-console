@@ -20,6 +20,7 @@ class StageContext:
     scanner_ip: str | None
     config_dir: Path
     siem: object | None = None     # a scanengine.siem.Siem; None = the site has no SIEM
+    site_rules: Path | None = None # the site's rules.yml, on top of config_dir/rules.yml (spec §8b)
 
 
 @dataclass

@@ -8,9 +8,10 @@ from scanengine.scope import Scope
 
 
 def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
-            target_range: str, profile: str) -> dict:
+            target_range: str, profile: str, site_rules: Path | None = None) -> dict:
+    """site_rules: a site's rules.yml, layered over config/rules.yml (spec §8b); None = default."""
     devices = inventory.build(run_dir, oui_table, scope)
-    ruleset = rules.load(config_dir / "rules.yml")
+    ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
     rules.assign_roles(devices, ruleset.roles)
     findings = rules.evaluate(devices, ruleset.rules)
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
