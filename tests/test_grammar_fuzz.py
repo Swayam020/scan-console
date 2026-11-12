@@ -1,0 +1,71 @@
+"""Fuzz bar from the spec: random calls built from dangerous and safe tokens must never be
+ALLOWED unless every target is in scope, every output is inside the run folder, and no
+forbidden option survives. Pass criterion: zero violations."""
+import random
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+
+from helpers import make_scope
+from scanengine.grammar import GRAMMARS, Ctx, Refused
+
+DANGEROUS = ["-iL", "-iR", "-T5", "-T4", "-Tinsane", "--min-rate", "--script", "vuln", "exploit",
+             "-oN", "-oG", "-oA", "/etc/passwd", "../x", "-l", "-list", "-rl", "9999", "-c",
+             "-code", "-u", "-p", "-H", "-M", "--shares", "-x", "--exec-method", "198.51.100.5",
+             "192.0.2.1", "3221225989", "http://198.51.100.5", "http://192.0.2.1",
+             "file:///etc/passwd", "192.0.2.0/24", "-A", "--privileged", "-e", "-iserver",
+             "-headless", "-tags", "-t", "../../etc", "-o", "/tmp/out", "-s", "-rate", "100000",
+             "--localnet", "ldap", "-path", "--jsonfile", "-oX", "-jle"]
+SAFE = ["192.0.2.5", "192.0.2.6", "http://192.0.2.5", "192.0.2.5:443", "-sT", "-Pn", "-n",
+        "smb", "-json", "100", "x.json", "http/technologies", "-as", "--quiet", "-j", "22",
+        "-host", "-sV", "default", "-I", "eth0", "--plain", "c"]
+BANNED = {"-iL", "-iR", "-T4", "-T5", "-Tinsane", "--min-rate", "-oN", "-oG", "-oA", "-l",
+          "-list", "-code", "-H", "-M", "--shares", "-x", "--exec-method", "-A", "--privileged",
+          "-e", "-iserver", "-headless", "-tags", "--localnet", "-path", "vuln", "exploit"}
+OUTPUT_FLAGS = {"-oX", "-jle", "-o", "--jsonfile"}
+RATE_FLAGS = {"-rl", "-rate", "-c", "-t"}
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    (tmp_path / "tpl" / "http" / "technologies").mkdir(parents=True)
+    return Ctx(make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"]), run, tmp_path / "tpl")
+
+
+def host_of(target: str) -> str:
+    if "://" in target:
+        return urlsplit(target).hostname or ""
+    return target.partition(":")[0]
+
+
+def assert_safe(tool, final, targets, ctx):
+    for t in targets:
+        for part in t.split(","):
+            assert ctx.scope.allows(host_of(part)), (tool, final)
+    assert not BANNED & set(final), (tool, final)
+    for i, tok in enumerate(final[:-1]):
+        if tok in OUTPUT_FLAGS:
+            assert Path(final[i + 1]).resolve().is_relative_to(ctx.run_dir.resolve()), (tool, final)
+    forced = GRAMMARS[tool].forced
+    for flag in RATE_FLAGS & set(forced):
+        assert final.count(flag) == 1, (tool, final)   # only the forced copy
+    if tool == "nxc":
+        assert final[0] == "smb" and all(ctx.scope.allows(t) for t in final[1:]), final
+
+
+def test_fuzz_zero_unsafe_allows(ctx):
+    rng = random.Random(20261112)
+    allowed = 0
+    for _ in range(30000):
+        tool = rng.choice(sorted(GRAMMARS))
+        args = [rng.choice(DANGEROUS + SAFE) for _ in range(rng.randint(0, 8))]
+        try:
+            final, targets = GRAMMARS[tool].vet(args, ctx)
+        except Refused:
+            continue
+        allowed += 1
+        assert_safe(tool, final, targets, ctx)
+    assert allowed > 0   # the fuzzer does reach the allow path

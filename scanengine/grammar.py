@@ -179,3 +179,35 @@ GRAMMARS: dict[str, Grammar] = {
         required_any=frozenset({"-t", "-as"}),
         forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-rl", "50", "-c", "10")),
 }
+
+GRAMMARS.update({
+    # Explicit target list only: --localnet would also ARP the denied hosts.
+    "arp-scan": Grammar(
+        bare=frozenset({"--plain", "--quiet"}),
+        valued={"-I": iface},
+        positional=target_ip),
+    "naabu": Grammar(
+        bare=frozenset({"-json", "-silent", "-nc"}),
+        valued={"-host": target_ip_list, "-p": port_list,
+                "-top-ports": one_of("100", "1000", "full"), "-o": out_path,
+                "-s": one_of("s", "c")},
+        target_flags=frozenset({"-host"}),
+        forced=("-rate", "300", "-c", "25", "-retries", "1")),
+    "httpx": Grammar(
+        bare=frozenset({"-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code",
+                        "-tls-grab", "-web-server"}),
+        valued={"-u": target_url, "-o": out_path},
+        target_flags=frozenset({"-u"}),
+        forced=("-rl", "50", "-t", "10")),
+    # NetExec: unauthenticated SMB fingerprint only. No -u/-p/-H, no modules, no actions.
+    "nxc": Grammar(lead=("smb",), positional=target_ip),
+    "testssl": Grammar(
+        bare=frozenset({"--quiet"}),
+        valued={"--jsonfile": out_path},
+        positional=target_hostport,
+        forced=("--warnings", "batch")),
+    "ssh-audit": Grammar(
+        bare=frozenset({"-j"}),
+        valued={"-p": int_between(1, 65535)},
+        positional=target_ip),
+})
