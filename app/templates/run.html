@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{# One run, as run.json describes it right now. The container carries the three attributes the
+   poller reads and every stage row is addressable by stage name, so app.js can patch the rows,
+   the clock and the log tail from the status JSON without a re-render; when the run stops it
+   reloads, and the finished page — summary, downloads, no Stop button — is the one the server
+   renders. With JS off nothing updates by itself, but everything here is already on the page. #}
+{% from "base.html" import token_field %}
+{% block title %}Run {{ run_id }} · {{ site }} · Scan console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/runs">Runs</a> · {{ site }}</p>
+  <h1>{{ site }} · {{ run_id }}</h1>
+  <p class="lede">{{ run.range }} on the <strong>{{ run.profile }}</strong> profile, engagement
+    {{ run.engagement or "none" }}.</p>
+</div>
+
+<section id="run" class="panel" data-site="{{ site }}" data-run-id="{{ run_id }}" data-run-state="{{ state }}">
+  <div class="panel-head">
+    <h2><span class="light light-{{ light(state) }}" aria-hidden="true"></span>{{ run_label(state) }}</h2>
+    {% if state == "running" %}
+    <p class="quiet" aria-live="polite">
+      {% if current %}Now on {{ current }}{% else %}Waiting for the engine's first stage{% endif %}
+      · this page refreshes itself every two seconds.</p>
+    {% else %}
+    <p class="quiet">Finished {{ run.finished|when or "–" }} · {{ elapsed }} of work.</p>
+    {% endif %}
+    {% if state == "running" %}
+    <form method="post" action="/runs/{{ site }}/{{ run_id }}/stop" class="inline">
+      {{ token_field() }}
+      <button class="danger" type="submit">Stop</button>
+    </form>
+    {% endif %}
+  </div>
+
+  <dl class="facts">
+    <dt>Site</dt><dd>{{ site }}</dd>
+    <dt>Range</dt><dd>{{ run.range }}</dd>
+    <dt>Profile</dt><dd>{{ run.profile }}</dd>
+    <dt>Engagement</dt><dd>{{ run.engagement or "–" }}</dd>
+    <dt>Scanner IP</dt><dd>{{ run.scanner_ip or "–" }}</dd>
+    <dt>Started</dt><dd title="{{ run.started|exact }}">{{ run.started|when }}</dd>
+    {# .elapsed is the clock app.js counts up from status.elapsed_s while the run is going. #}
+    <dt>Elapsed</dt><dd class="elapsed">{{ elapsed }}</dd>
+    <dt>Finished</dt><dd title="{{ run.finished|exact }}">{{ run.finished|when or "–" }}</dd>
+  </dl>
+
+  <table class="grid stages-table">
+    <thead>
+      <tr><th>Stage</th><th>State</th><th class="col-optional">Progress</th>
+          <th>Reason</th><th class="num-col">Counts</th></tr>
+    </thead>
+    <tbody>
+      {% for st in stages %}
+      {# data-stage plus .state/.light/.reason/.counts are the hooks app.js patches from the
+         status JSON; the bar's colour and width follow its data-state (see style.css). #}
+      <tr data-stage="{{ st.name }}">
+        <td>{{ st.name }}</td>
+        <td class="status"><span class="light light-{{ light(st.state) }}"
+              aria-hidden="true"></span><span class="state">{{ stage_label(st.state) }}</span></td>
+        <td class="col-optional"><div class="stage-bar" data-state="{{ st.state }}"><i></i></div></td>
+        <td class="reason">{{ st.reason }}</td>
+        <td class="num num-col counts">{{ st.counts }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Log tail</h2>
+  <p class="help">The stage's own log while it runs, the engine's otherwise. app.js keeps this
+    pinned to the bottom; with JS off it is where it was when the page loaded.</p>
+  <pre class="log-tail">{{ log_tail }}</pre>
+
+  {% if state != "running" %}
+  {# The finished run's own summary, from the analyse stage's counts, and what it left behind. #}
+  <h2>What it found</h2>
+  <p class="summary">{% if summary %}{{ summary }}{% else %}No summary: this run never reached
+    the analyse stage.{% endif %}</p>
+  {% if artefacts %}
+  {# .actions is the existing row-of-buttons style: the artefacts a finished run left behind. #}
+  <p class="actions">
+    {% for name in artefacts %}<a class="button secondary"
+      href="/runs/{{ site }}/{{ run_id }}/files/{{ name }}">{{ name }}</a>
+    {% endfor %}
+  </p>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}
