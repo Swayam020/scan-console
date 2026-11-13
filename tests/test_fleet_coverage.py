@@ -64,8 +64,211 @@ def fleet_rules(findings: dict) -> list[str]:
     return [f["rule"] for f in findings["findings"] if f["rule"].startswith("fleet-")]
 
 
-# --- Task 0: the gap, as it stands on main ---------------------------------------------------------
+def by_rule(findings: dict) -> dict:
+    return {f["rule"]: f for f in findings["findings"] if f["rule"].startswith("fleet-")}
 
-def test_task0_dark_unlocated_agents_produce_no_finding_today(tmp_path):
-    """Documents the gap: five dark agents nowhere near a live host, and findings.json says nothing."""
-    assert fleet_rules(live_analyse(plant(tmp_path))) == []
+
+# --- Task 0 -> Task 1: the gap is closed ----------------------------------------------------------
+
+def test_task0_dark_unlocated_agents_now_produce_the_fleet_findings(tmp_path):
+    """Was the Task 0 absence test (it passed at a4b12cf, on main's code): the same run now carries them."""
+    assert fleet_rules(live_analyse(plant(tmp_path))) == [
+        "fleet-agent-dark-inscope", "fleet-agent-dark-offscope", "fleet-agent-dark-address-unknown"]
+
+
+# --- Task 1 [SECURITY REVIEW]: who is in, out, or unknown ------------------------------------------
+
+def test_each_dark_unlocated_agent_lands_in_exactly_one_group(tmp_path):
+    got = by_rule(live_analyse(plant(tmp_path)))
+    names = {rule: [a["name"] for a in f["agents"]] for rule, f in got.items()}
+    assert names == {"fleet-agent-dark-inscope": ["pc-inside"],
+                     # deny beats allow; outside the engagement's ranges is outside the assessment
+                     "fleet-agent-dark-offscope": ["pc-denied", "pc-roaming", "pc-unapproved"],
+                     "fleet-agent-dark-address-unknown": ["pc-never"]}
+    assert {rule: f["count"] for rule, f in got.items()} == {
+        "fleet-agent-dark-inscope": 1, "fleet-agent-dark-offscope": 3,
+        "fleet-agent-dark-address-unknown": 1}
+    assert {rule: f["severity"] for rule, f in got.items()} == {
+        "fleet-agent-dark-inscope": "medium", "fleet-agent-dark-offscope": "info",
+        "fleet-agent-dark-address-unknown": "info"}
+    assert all(f["devices"] == [] for f in got.values())
+
+
+def test_a_dark_agent_whose_address_answered_is_left_to_the_per_host_rule(tmp_path):
+    got = by_rule(live_analyse(plant(tmp_path)))
+    every = [a["name"] for f in got.values() for a in f["agents"]]
+    assert "pc-seen" not in every and "mgr-lab" not in every
+
+
+def test_an_all_active_register_and_an_absent_register_give_no_fleet_finding(tmp_path):
+    active = [agent("1", "pc-a", "192.0.2.20", "active", 0),
+              agent("2", "pc-b", "198.51.100.7", "active", 0)]
+    assert fleet_rules(live_analyse(plant(tmp_path / "a", active))) == []
+    # no register at all (wazuh_checked false on every device): nothing can be claimed
+    assert fleet_rules(live_analyse(plant(tmp_path / "b", None))) == []
+
+
+def test_the_evidence_carries_each_agent_with_its_age_and_the_scope_it_was_judged_by(tmp_path):
+    got = by_rule(live_analyse(plant(tmp_path)))
+    inside = got["fleet-agent-dark-inscope"]
+    assert inside["agents"] == [{"id": "1", "name": "pc-inside", "ip": "192.0.2.20",
+                                 "status": "disconnected", "last_keepalive": REF - 3 * DAY,
+                                 "age_days": 3, "scope": "in"}]
+    never = got["fleet-agent-dark-address-unknown"]["agents"][0]
+    assert never["age_days"] is None and never["scope"] == "unknown"   # no keepalive: no age
+    roaming = next(a for a in got["fleet-agent-dark-offscope"]["agents"] if a["name"] == "pc-roaming")
+    assert roaming["age_days"] == 40 and roaming["scope"] == "out"
+    for f in got.values():
+        assert f["classified_with"] == {"scope_sha256": SHA, "ranges": RANGES}
+
+
+def test_the_findings_stay_worst_first_with_the_per_host_ones(tmp_path):
+    from scanengine.rules import SEVERITIES
+    findings = live_analyse(plant(tmp_path))["findings"]
+    ranks = [SEVERITIES.index(f["severity"]) for f in findings]
+    assert ranks == sorted(ranks) and len(fleet_rules({"findings": findings})) == 3
+
+
+def test_classify_uses_the_whole_scope_and_parse_ipv4():
+    from scanengine.coverage import classify
+    narrowed = SITE_SCOPE.narrowed(RANGES)
+    assert classify(narrowed, "192.0.2.20") == "in"
+    assert classify(narrowed, "192.0.2.250") == "out"           # denied
+    assert classify(narrowed, "192.0.2.200") == "out"           # in allow, outside the limit
+    assert classify(SITE_SCOPE, "192.0.2.200") == "in"          # no limit: the site scope
+    assert classify(narrowed, "198.51.100.7") == "out"
+    for bad in ("any", "", None, 3232235777, "192.0.2.020", "192.0.2.0/24", "host.example",
+                " 192.0.2.20"):
+        assert classify(narrowed, bad) == "unknown", bad
+
+
+def test_the_age_counts_whole_days_before_the_run_started_and_never_goes_negative():
+    from scanengine.coverage import age_days
+    assert age_days(REF - 3 * DAY - 5, REF) == 3
+    assert age_days(REF - DAY + 1, REF) == 0
+    assert age_days(REF + 600, REF) == 0               # a keepalive after the run's start
+    assert age_days(None, REF) is None and age_days(REF, None) is None
+    assert age_days(True, REF) is None and age_days("1794400000", REF) is None
+
+
+def test_severities_and_the_age_cutoff_come_from_the_site_coverage_config(tmp_path):
+    from scanengine.coverage import CoverageConfig
+    cfg = CoverageConfig(severity_inscope="high", severity_offscope="low",
+                         ignore_dark_older_than_days=30)
+    got = by_rule(live_analyse(plant(tmp_path), coverage=cfg))
+    assert got["fleet-agent-dark-inscope"]["severity"] == "high"
+    off = got["fleet-agent-dark-offscope"]
+    assert off["severity"] == "low"
+    # pc-roaming (40 days) is left out of the finding; an agent with no keepalive has no age to cut
+    assert [a["name"] for a in off["agents"]] == ["pc-denied", "pc-unapproved"]
+    assert off["count"] == 2 and off["ignored_older_than_days"] == {"days": 30, "agents": 1}
+    assert got["fleet-agent-dark-address-unknown"]["severity"] == "info"
+    assert [a["name"] for a in got["fleet-agent-dark-address-unknown"]["agents"]] == ["pc-never"]
+
+
+def test_a_group_cut_to_nothing_by_the_age_cutoff_is_no_finding(tmp_path):
+    from scanengine.coverage import CoverageConfig
+    got = by_rule(live_analyse(plant(tmp_path), coverage=CoverageConfig(ignore_dark_older_than_days=0)))
+    assert "fleet-agent-dark-offscope" not in got and "fleet-agent-dark-inscope" not in got
+    assert "fleet-agent-dark-address-unknown" in got
+
+
+def test_a_rebuild_classifies_exactly_as_the_live_run_did(tmp_path, monkeypatch):
+    """the reviewer's 21:48 ruling: rebuild narrows the site scope by run.json's ranges, as cli.py did."""
+    import argparse
+    from scanengine import cli
+    from test_report_context import make_site
+    sites = tmp_path / "sites"
+    d = make_site(sites, name="lab")
+    (d / "scope.allow").write_text("192.0.2.0/24\n")
+    (d / "scope.deny").write_text("192.0.2.250/32\n")
+    monkeypatch.setenv("SCAN_SITES_DIR", str(sites))
+    monkeypatch.setattr(cli, "_oui_table", lambda path=None: {})
+    run_dir = plant(tmp_path)
+    live = (live_analyse(run_dir), (run_dir / "findings.json").read_bytes())
+    assert cli.cmd_rebuild(argparse.Namespace(run_dir=str(run_dir), site=None)) == 0
+    assert (run_dir / "findings.json").read_bytes() == live[1]
+    off = by_rule(json.loads(live[1]))["fleet-agent-dark-offscope"]
+    assert "pc-unapproved" in [a["name"] for a in off["agents"]]   # the limit held on rebuild
+
+
+def test_a_run_without_recorded_ranges_is_judged_by_the_site_scope_and_says_so(tmp_path):
+    run_dir = plant(tmp_path, ranges=None)
+    analyse(run_dir, CONFIG, SITE_SCOPE, {}, "192.0.2.0/25", "standard")
+    got = by_rule(json.loads((run_dir / "findings.json").read_text()))
+    assert [a["name"] for a in got["fleet-agent-dark-inscope"]["agents"]] == ["pc-inside",
+                                                                              "pc-unapproved"]
+    assert got["fleet-agent-dark-inscope"]["classified_with"] == {"scope_sha256": SHA,
+                                                                  "ranges": None}
+
+
+def test_run_json_round_trips_the_engagement_ranges(tmp_path):
+    from scanengine.run import RunState
+    run_dir = plant(tmp_path)
+    assert RunState.load(run_dir).ranges == RANGES
+
+
+def test_the_pipeline_hands_analyse_the_site_coverage_config(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from helpers import make_ctx
+    from scanengine import pipeline
+    from scanengine.coverage import CoverageConfig
+    from scanengine.site import load_site
+    from test_full_report import new_state, ok, setup
+    from test_report_context import make_site
+    make_site(tmp_path / "sites", name="lab")
+    cfg = CoverageConfig(severity_inscope="high")
+    seen = {}
+    monkeypatch.setattr(pipeline, "analyse", lambda *a, **k: seen.update(k) or {})
+    ctx = make_ctx(setup(tmp_path))
+    ctx.site = replace(load_site("lab", root=tmp_path / "sites"), coverage=cfg)
+    ctx.analyst = False
+    pipeline.run_pipeline(new_state(post=("analyse",)), ctx, {}, {"discover": ok})
+    assert seen["coverage"] == cfg
+
+
+# --- the site's coverage: block --------------------------------------------------------------------
+
+def _site_with(tmp_path, block):
+    import yaml
+    from scanengine.site import load_site
+    from test_report_context import make_site
+    d = make_site(tmp_path, name="lab")
+    cfg = yaml.safe_load((d / "site.yml").read_text())
+    cfg["coverage"] = block
+    (d / "site.yml").write_text(yaml.safe_dump(cfg))
+    return load_site("lab", root=tmp_path)
+
+
+def test_a_site_without_a_coverage_block_gets_the_defaults(tmp_path):
+    from scanengine.coverage import CoverageConfig
+    from scanengine.site import load_site
+    from test_report_context import make_site
+    make_site(tmp_path, name="lab")
+    assert load_site("lab", root=tmp_path).coverage == CoverageConfig(
+        severity_inscope="medium", severity_offscope="info", ignore_dark_older_than_days=None)
+    assert _site_with(tmp_path / "null", None).coverage == CoverageConfig()
+
+
+def test_a_site_coverage_block_overrides_each_knob(tmp_path):
+    from scanengine.coverage import CoverageConfig
+    got = _site_with(tmp_path, {"dark_agent_severity_inscope": "high",
+                                "dark_agent_severity_offscope": "low",
+                                "ignore_dark_older_than_days": 90}).coverage
+    assert got == CoverageConfig("high", "low", 90)
+
+
+def test_a_bad_coverage_block_is_refused_naming_the_file_and_key(tmp_path):
+    import pytest
+    from scanengine.site import SiteError
+    bad = [({"dark_agent_severity_inscop": "high"}, "unknown key(s) dark_agent_severity_inscop"),
+           ({"dark_agent_severity_inscope": "urgent"}, "coverage.dark_agent_severity_inscope"),
+           ({"dark_agent_severity_offscope": 3}, "coverage.dark_agent_severity_offscope"),
+           ({"ignore_dark_older_than_days": -1}, "ignore_dark_older_than_days"),
+           ({"ignore_dark_older_than_days": True}, "ignore_dark_older_than_days"),
+           ({"ignore_dark_older_than_days": "30"}, "ignore_dark_older_than_days"),
+           (["medium"], "coverage must be a mapping")]
+    for i, (block, says) in enumerate(bad):
+        with pytest.raises(SiteError) as exc:
+            _site_with(tmp_path / str(i), block)
+        assert says in str(exc.value) and "site.yml" in str(exc.value), block

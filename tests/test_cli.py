@@ -667,6 +667,16 @@ def test_a_run_plans_the_vulns_step_between_the_scan_stages_and_analyse(site, mo
     assert names[names.index("vulns") + 1] == "analyse" and seen["ctx"].siem is None
 
 
+def test_run_json_records_the_engagement_ranges_the_scope_was_narrowed_to(site, monkeypatch):
+    """Fleet coverage: a rebuild re-narrows by these, so it classifies agents as the run did."""
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["ranges"] == [COVERS]
+    assert [str(n) for n in seen["ctx"].scope.limit] == saved["ranges"]
+
+
 def test_item5_the_stage_context_carries_the_approved_scope_hash(site, monkeypatch):
     """Incremental web binds its baseline to the approval: the stages see run.json's scope_sha256."""
     approve(site)
