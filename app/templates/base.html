@@ -48,7 +48,11 @@
     <a class="live" href="/runs/{{ active_run[0] }}/{{ active_run[1] }}"><span class="light light-busy" aria-hidden="true"></span>Scan in progress · {{ active_run[1] }}</a>
     {% endif %}
   </aside>
-  <main>{% block content %}{% endblock %}</main>
+  <main>{% block content %}{% endblock %}
+    {% if readonly %}
+    <footer class="page-footer">This data is internal and sensitive.</footer>
+    {% endif %}
+  </main>
 </div>
 <script src="/static/app.js"></script>
 </body>

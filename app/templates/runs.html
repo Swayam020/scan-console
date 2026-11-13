@@ -50,8 +50,8 @@
     </tbody>
   </table>
   {% else %}
-  <p class="empty">No runs to show{% if site %} for {{ site }}{% endif %} yet.
-    <a href="/scans/new{% if site %}?site={{ site }}{% endif %}">Start one</a>.</p>
+  <p class="empty">No runs to show{% if site %} for {{ site }}{% endif %} yet.{% if not readonly %}
+    <a href="/scans/new{% if site %}?site={{ site }}{% endif %}">Start one</a>.{% endif %}</p>
   {% endif %}
 </section>
 {% endblock %}

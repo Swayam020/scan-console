@@ -27,7 +27,7 @@
          scope page is offered for a broken site too: its audit tail is what a load error left. #}
       {% if b %}<a class="button secondary" href="/runs/{{ row.site }}/{{ b.run_id }}/hosts">Devices</a>{% endif %}
       <a class="button secondary" href="/sites/{{ row.site }}/scope">Scope</a>
-      <a class="button primary" href="/scans/new?site={{ row.site }}">New scan</a>
+      {% if not readonly %}<a class="button primary" href="/scans/new?site={{ row.site }}">New scan</a>{% endif %}
     </div>
   </div>
   {% if row.error %}
@@ -73,8 +73,8 @@
     the newest run that finished.</p>
   {% endif %}
   {% else %}
-  <p class="empty">No runs yet for this site.
-    <a href="/scans/new?site={{ row.site }}">Start the first scan</a>.</p>
+  <p class="empty">No runs yet for this site.{% if not readonly %}
+    <a href="/scans/new?site={{ row.site }}">Start the first scan</a>.{% endif %}</p>
   {% endif %}
 
   {% if b %}
@@ -129,7 +129,7 @@
 <div class="notice notice-warn">
   <p>No sites to show. A site is a folder under <code>{{ sites_root }}</code> with a
     <code>site.yml</code> and its three scope files: add one with <code>scan sites add NAME</code>
-    and approve an engagement, then <a href="/scans/new">start a scan</a>.</p>
+    and approve an engagement{% if not readonly %}, then <a href="/scans/new">start a scan</a>{% endif %}.</p>
 </div>
 {% endfor %}
 {% endblock %}

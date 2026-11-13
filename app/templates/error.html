@@ -5,5 +5,5 @@
   <h1>{{ "Not found" if status == 404 else "Can't do that" }}</h1>
   <p class="lede">{{ detail }}</p>
 </div>
-<p>Go to the <a href="/">Dashboard</a> or start a <a href="/scans/new">New scan</a>.</p>
+<p>Go to the <a href="/">Dashboard</a>{% if not readonly %} or start a <a href="/scans/new">New scan</a>{% endif %}.</p>
 {% endblock %}
