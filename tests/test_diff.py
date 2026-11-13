@@ -118,15 +118,25 @@ def test_diff_still_reports_a_real_version_change_beside_a_kerberos_clock():
     assert change["versions"] == [{"port": 22, "before": "OpenSSH 8.2", "after": "OpenSSH 8.9"}]
 
 
-def test_previous_run_can_use_an_imported_run_on_the_same_range(tmp_path):
-    """An imported harness run is profile 'imported', not 'standard', but it is still a
-    finished look at the same range and is worth comparing — with a warning on the page."""
-    want = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "imported")
+def test_previous_run_never_picks_an_imported_run_as_the_baseline(tmp_path):
+    """The automatic baseline feeds the report's "changes since last run" with no warning, so it
+    stays same-profile: an imported harness run on the same range is skipped (the compare page,
+    with its warning, is where imported runs are compared)."""
+    want = save_run(tmp_path, "20261111_100000", "192.0.2.0/24", "standard")
+    save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "imported")     # newer, but imported
     cur = save_run(tmp_path, "20261113_100000", "192.0.2.0/24", "standard")
     assert previous_run(cur, "192.0.2.0/24", "standard") == want
-    # a different range still does not match, even if it is imported
-    save_run(tmp_path, "20261111_100000", "198.51.100.0/24", "imported")
-    assert previous_run(cur, "192.0.2.0/24", "standard") == want
-    # a quick run on the same range is still not a match for a standard scan
-    save_run(tmp_path, "20261112_120000", "192.0.2.0/24", "quick")
-    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_previous_run_is_none_when_only_an_imported_run_exists(tmp_path):
+    save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "imported")
+    cur = save_run(tmp_path, "20261113_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") is None
+
+
+def test_profiles_comparable_is_the_compare_page_rule():
+    from scanengine.diff import profiles_comparable
+    assert profiles_comparable("standard", "standard")
+    assert profiles_comparable("imported", "standard")
+    assert profiles_comparable("standard", "imported")
+    assert not profiles_comparable("quick", "standard")

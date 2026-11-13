@@ -21,8 +21,9 @@ def _product_key(product: str) -> str:
 
 
 def profiles_comparable(a: str, b: str) -> bool:
-    """Same profile, or either run was imported from a harness: those still share a range
-    and can be compared, with a warning on the compare page."""
+    """For the compare page only (comparable_runs and the pair check): same profile, or either
+    run was imported from a harness, which the page then flags with a warning. previous_run does
+    not use this: the automatic baseline stays same-profile."""
     return a == b or a == IMPORTED or b == IMPORTED
 
 
@@ -81,7 +82,9 @@ def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
             state = RunState.load(d)
         except (ValueError, TypeError, KeyError, OSError):
             continue                      # a half-written or corrupt run.json is not a baseline
-        if (state.range == target_range and profiles_comparable(state.profile, profile)
-                and _comparable(state)):
+        # Same profile only. An imported harness run is never picked automatically: this
+        # baseline feeds the report's "changes since last run" with no warning, so a different
+        # stage set would print as network change. Imported runs belong on the compare page.
+        if state.range == target_range and state.profile == profile and _comparable(state):
             return d
     return None
