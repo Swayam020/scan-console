@@ -208,3 +208,73 @@ def test_rebuild_reruns_the_vulns_step_and_records_it(tmp_path, monkeypatch, no_
     assert cli.cmd_rebuild(argparse.Namespace(run_dir=str(run), site=None)) == 0
     assert rows(run) == EXPECTED
     assert RunState.load(run).stages["vulns"].state == "done"
+
+
+# --- 3. scan update-kb / export-kb / import-kb: thin wrappers, the same download gate ------------
+
+@pytest.fixture
+def fake_update(monkeypatch):
+    """update_kb replaced by a recorder: no test downloads anything."""
+    import scanengine.vulnkb.__main__ as vmain
+    from scanengine.vulnkb.update import UpdateKbResult
+    calls = []
+
+    def fake(**kw):
+        calls.append(kw)
+        store = Path(kw["store_path"])
+        return UpdateKbResult(ok=True, feeds=[], peak_rss_bytes=1, attribution_path=store.with_name(
+            "ATTRIBUTION.txt"), store_path=store, notes=["synthetic"], downloads=[])
+    monkeypatch.setattr(vmain, "update_kb", fake)
+    return calls
+
+
+def test_update_kb_without_the_download_flags_makes_no_call(tmp_path, fake_update, no_network,
+                                                            capsys):
+    from scanengine import cli
+    assert cli.main(["update-kb", "--store", str(tmp_path / "kb.sqlite")]) == 2
+    assert cli.main(["update-kb", "--download", "--store", str(tmp_path / "kb.sqlite")]) == 2
+    assert fake_update == []
+    err = capsys.readouterr().err
+    assert "no network call made" in err and "--i-understand-this-downloads-publisher-feeds" in err
+
+
+def test_update_kb_with_both_flags_calls_the_updater_with_the_options(tmp_path, fake_update,
+                                                                     no_network, capsys):
+    from scanengine import cli
+    store = tmp_path / "kb.sqlite"
+    assert cli.main(["update-kb", "--download", "--i-understand-this-downloads-publisher-feeds",
+                     "--feeds", "kev,epss", "--releases", "jammy", "--store", str(store)]) == 0
+    call, = fake_update
+    assert call["allow_network"] is True and call["feeds"] == ["kev", "epss"]
+    assert call["ubuntu_releases"] == ("jammy",) and Path(call["store_path"]) == store
+    assert "Sources and licences:" in capsys.readouterr().out
+
+
+def test_update_kb_defaults_to_the_kb_the_vulns_step_reads(tmp_path, fake_update, no_network,
+                                                          monkeypatch):
+    from scanengine import cli
+    monkeypatch.setenv("SCAN_VULNKB", str(tmp_path / "elsewhere.sqlite"))
+    assert cli.main(["update-kb", "--download", "--i-understand-this-downloads-publisher-feeds",
+                     "--feeds", "kev"]) == 0
+    assert Path(fake_update[0]["store_path"]) == tmp_path / "elsewhere.sqlite"
+
+
+def test_export_kb_then_import_kb_round_trips_a_synthetic_store(tmp_path, no_network, capsys):
+    from scanengine import cli
+    src = build_store(tmp_path / "a" / "kb.sqlite")
+    bundle = tmp_path / "bundle"
+    assert cli.main(["export-kb", "--dest", str(bundle), "--store", str(src)]) == 0
+    dest = tmp_path / "b" / "kb.sqlite"
+    assert cli.main(["import-kb", "--from", str(bundle), "--store", str(dest)]) == 0
+    from scanengine.vulnkb.store import VulnStore
+    s = VulnStore.open_readonly(dest)
+    assert s.has_cves()
+    s.close()
+
+
+def test_import_kb_of_a_bad_bundle_is_one_message_not_a_traceback(tmp_path, no_network, capsys):
+    from scanengine import cli
+    assert cli.main(["import-kb", "--from", str(tmp_path / "nothing"),
+                     "--store", str(tmp_path / "kb.sqlite")]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("vulnkb:") and "Traceback" not in err

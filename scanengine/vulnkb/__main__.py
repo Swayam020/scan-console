@@ -99,28 +99,39 @@ def _update(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m scanengine.vulnkb")
-    sub = parser.add_subparsers(dest="cmd", required=True)
-    up = sub.add_parser("update", help="refresh the local KB from publisher feeds")
+STORE_HELP = "store path (default: ~/.local/share/scan-console/vulnkb.sqlite)"
+
+
+# The argument sets and the three commands, shared by this interim CLI and `scan update-kb` /
+# `scan export-kb` / `scan import-kb` (scanengine/cli.py), so the download gate is one code path.
+def add_update_args(up: argparse.ArgumentParser, store_help: str = STORE_HELP) -> None:
     up.add_argument("--download", action="store_true")
     up.add_argument(CONFIRM_FLAG, dest="confirm", action="store_true")
     up.add_argument("--feeds", help="comma list from nvd,oval,kev,epss (default: all)")
     up.add_argument("--releases", help="comma list of Ubuntu codenames (default: focal,jammy,noble)")
-    up.add_argument("--store", help="store path (default: ~/.local/share/scan-console/vulnkb.sqlite)")
+    up.add_argument("--store", help=store_help)
     up.add_argument("--measure-memory", action="store_true")
-    ex = sub.add_parser("export", help="write an offline bundle (no network)")
+
+
+def add_export_args(ex: argparse.ArgumentParser, store_help: str = STORE_HELP) -> None:
     ex.add_argument("--dest", required=True)
-    ex.add_argument("--store")
-    im = sub.add_parser("import", help="install an offline bundle (no network)")
+    ex.add_argument("--store", help=store_help)
+
+
+def add_import_args(im: argparse.ArgumentParser, store_help: str = STORE_HELP) -> None:
     im.add_argument("--from", dest="source", required=True)
-    im.add_argument("--store")
-    args = parser.parse_args(argv)
-    if args.cmd == "update":
-        return _update(args)
+    im.add_argument("--store", help=store_help)
+
+
+def run_update(args: argparse.Namespace) -> int:
+    return _update(args)
+
+
+def run_bundle(cmd: str, args: argparse.Namespace) -> int:
+    """export / import, no network; one message and exit 1 on a bad store or bundle."""
     store = Path(args.store) if args.store else default_store_path()
     try:
-        if args.cmd == "export":
+        if cmd == "export":
             print(export_kb(store, Path(args.dest)))
         else:
             import_kb(Path(args.source), store)
@@ -129,6 +140,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"vulnkb: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m scanengine.vulnkb")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    add_update_args(sub.add_parser("update", help="refresh the local KB from publisher feeds"))
+    add_export_args(sub.add_parser("export", help="write an offline bundle (no network)"))
+    add_import_args(sub.add_parser("import", help="install an offline bundle (no network)"))
+    args = parser.parse_args(argv)
+    if args.cmd == "update":
+        return run_update(args)
+    return run_bundle(args.cmd, args)
 
 
 if __name__ == "__main__":

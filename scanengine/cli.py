@@ -362,6 +362,12 @@ def cmd_update_oui(args) -> int:
     return 0
 
 
+def _kb_store(args):
+    """--store, or the KB the vulns step reads (SCAN_VULNKB, else the default path)."""
+    args.store = args.store or str(vulns.kb_path())
+    return args
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="scan", description="Deterministic, scope-guarded network scan engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -418,6 +424,18 @@ def main(argv: list[str] | None = None) -> int:
     i.set_defaults(func=cmd_import)
     sub.add_parser("tools").set_defaults(func=cmd_tools)
     sub.add_parser("update-oui").set_defaults(func=cmd_update_oui)
+    # the local vulnerability KB (scanengine.vulnkb): update-kb is the only one that downloads,
+    # and only with --download AND the confirm flag; the default store is the one the vulns step reads
+    from scanengine.vulnkb import __main__ as kb
+    store_help = (f"store path (default: ${vulns.KB_ENV}, else "
+                  "~/.local/share/scan-console/vulnkb.sqlite)")
+    kb.add_update_args(sub.add_parser("update-kb", help="refresh the local vulnerability KB from "
+                                      "publisher feeds (downloads; gated)"), store_help)
+    kb.add_export_args(sub.add_parser("export-kb", help="write an offline KB bundle"), store_help)
+    kb.add_import_args(sub.add_parser("import-kb", help="install an offline KB bundle"), store_help)
+    sub.choices["update-kb"].set_defaults(func=lambda a: kb.run_update(_kb_store(a)))
+    sub.choices["export-kb"].set_defaults(func=lambda a: kb.run_bundle("export", _kb_store(a)))
+    sub.choices["import-kb"].set_defaults(func=lambda a: kb.run_bundle("import", _kb_store(a)))
     args = p.parse_args(argv)
     try:
         return args.func(args)
