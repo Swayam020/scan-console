@@ -545,15 +545,18 @@ def versions_json(tmp_path, table):
                         for n, svc, cert in ps], "hostscripts": {}} for ip, ps in table.items()}))
 
 
-def play_testssl(tmp_path, rcs=None, timeout_on=()):
-    """Writes the recorded JSON to the --jsonfile path; rcs maps a target to its exit code."""
+def play_testssl(tmp_path, rcs=None, timeout_on=(), bodies=None):
+    """Writes the recorded JSON to the --jsonfile path; rcs maps a target to its exit code.
+    bodies maps a target to a JSON string (None = write no file)."""
     def handler(tool, args, log):
         target = args[-1]
         if target in timeout_on:
             raise subprocess.TimeoutExpired(["testssl"], 300)
         out = Path(args[args.index("--jsonfile") + 1])
         out = out if out.is_absolute() else tmp_path / out
-        out.write_text(TESTSSL_JSON)
+        body = TESTSSL_JSON if bodies is None else bodies.get(target, TESTSSL_JSON)
+        if body is not None:
+            out.write_text(body)
         return (rcs or {}).get(target, 0)
     return FakeGuard(tmp_path, handler=handler)
 
@@ -581,7 +584,7 @@ def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
     assert sorted(saved) == ["192.0.2.5", "192.0.2.6", "192.0.2.7"]
     assert {r["port"] for r in saved["192.0.2.5"]} == {443, 3389}    # the port is the target's
     assert result.state == "done"
-    assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "issues": 24}
+    assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "skipped": 0, "issues": 24}
 
 
 def test_tls_one_failed_target_is_counted_and_all_failed_is_failed(tmp_path):
@@ -605,7 +608,7 @@ def test_tls_never_overwrites_an_earlier_result(tmp_path):
     guard = play_testssl(tmp_path)
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
     assert [a[-1] for _, a in guard.calls] == ["192.0.2.6:443"]
-    assert result.counts["failed"] == 1
+    assert result.counts["failed"] == 1 and result.counts["errors"] == {"ERR_FCREATE": 1}
 
 
 def test_tls_skips_naming_the_tool_or_the_missing_input(tmp_path):
@@ -625,6 +628,113 @@ def test_tls_without_tls_ports_is_done_with_zero(tmp_path):
     guard = play_testssl(tmp_path)
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
     assert guard.calls == [] and result.state == "done" and result.counts["targets"] == 0
+
+
+
+import pytest                                                       # noqa: E402
+
+SCANPROBLEM_ONLY = json.dumps([
+    {"id": "scanProblem", "severity": "FATAL", "finding": "Can't connect to the target"}
+])
+
+
+def _starttls_of(args):
+    return args[args.index("--starttls") + 1] if "--starttls" in args else None
+
+
+@pytest.mark.parametrize("rc", [0, 1, 3, 64, 239])
+def test_tls_findings_exit_is_checked_when_json_completed(tmp_path, rc):
+    # testssl exits non-zero for findings too; rc < 240 with a completed JSON is success
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
+    guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": rc})
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert result.state == "done"
+    assert result.counts["checked"] == 1 and result.counts["failed"] == 0
+    assert "192.0.2.5" in read(tmp_path, "tls.json")
+
+
+@pytest.mark.parametrize("rc,name", [
+    (255, "ERR_BASH"), (254, "ERR_CMDLINE"), (253, "ERR_FCREATE"),
+    (252, "ERR_FNAMEPARSE"), (251, "ERR_NOSUPPORT"), (250, "ERR_OSSLBIN"),
+    (249, "ERR_DNSBIN"), (248, "ERR_OTHERCLIENT"), (247, "ERR_DNSLOOKUP"),
+    (246, "ERR_CONNECT"), (245, "ERR_CLUELESS"), (244, "ERR_RESOURCE"),
+    (242, "ERR_CHILD"), (240, "ERR_240"),
+])
+def test_tls_records_err_name_for_real_testssl_errors(tmp_path, rc, name):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
+    guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": rc})
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert result.state == "failed"
+    assert result.counts["checked"] == 0 and result.counts["failed"] == 1
+    assert result.counts["errors"] == {name: 1}
+
+
+def test_tls_scanproblem_only_json_is_failed_even_on_a_zero_exit(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
+    guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": 0},
+                         bodies={"192.0.2.5:443": SCANPROBLEM_ONLY})
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert result.state == "failed" and result.counts["checked"] == 0 and result.counts["failed"] == 1
+
+
+def test_tls_missing_or_torn_json_is_failed_on_a_findings_exit(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)]})
+    guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": 1, "192.0.2.6:443": 1},
+                         bodies={"192.0.2.5:443": None, "192.0.2.6:443": "{"})
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert result.state == "failed" and result.counts["checked"] == 0 and result.counts["failed"] == 2
+
+
+def test_tls_passes_starttls_for_ldap_plain_ports_but_not_ldaps(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(389, "ldap", True), (3268, "ldap", True),
+                                           (636, "ldap", True), (3269, "ldap", True)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    by_target = {a[-1]: a for _, a in guard.calls}
+    assert _starttls_of(by_target["192.0.2.5:389"]) == "ldap"
+    assert _starttls_of(by_target["192.0.2.5:3268"]) == "ldap"
+    assert _starttls_of(by_target["192.0.2.5:636"]) is None
+    assert _starttls_of(by_target["192.0.2.5:3269"]) is None
+    vet_calls(guard)
+    assert result.state == "done" and result.counts["checked"] == 4 and result.counts["failed"] == 0
+
+
+def test_tls_maps_nmap_services_to_documented_starttls_protocols(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [
+        (25, "smtp", False), (587, "submission", False), (143, "imap", False),
+        (110, "pop3", False), (21, "ftp", False), (5222, "xmpp", False),
+        (5432, "postgresql", False), (3306, "mysql", False)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    got = {a[-1]: _starttls_of(a) for _, a in guard.calls}
+    assert got == {"192.0.2.5:25": "smtp", "192.0.2.5:587": "smtp", "192.0.2.5:143": "imap",
+                   "192.0.2.5:110": "pop3", "192.0.2.5:21": "ftp", "192.0.2.5:5222": "xmpp",
+                   "192.0.2.5:5432": "postgres", "192.0.2.5:3306": "mysql"}
+    vet_calls(guard)
+    assert result.state == "done" and result.counts["checked"] == 8
+
+
+def test_tls_unknown_starttls_service_is_skipped_not_failed(tmp_path):
+    # lmtp/nntp/sieve/telnet/irc/xmpp-server are STARTTLS-style but not in the allowed grammar
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (24, "lmtp", False),
+                                           (119, "nntp", True)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert [a[-1] for _, a in guard.calls] == ["192.0.2.5:443"]
+    assert result.state == "done"
+    assert result.counts["targets"] == 3 and result.counts["checked"] == 1
+    assert result.counts["skipped"] == 2 and result.counts["failed"] == 0
+    assert all("unknown STARTTLS service" in r for r in result.counts["skip_reasons"])
+
+
+def test_tls_only_unknown_starttls_is_done_not_failed(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(24, "lmtp", False)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert guard.calls == [] and result.state == "done"
+    assert result.counts["checked"] == 0 and result.counts["failed"] == 0 and result.counts["skipped"] == 1
+    assert "unknown STARTTLS service" in (result.reason or "")
+    assert read(tmp_path, "tls.json") == {}
 
 
 # --- ssh: algorithm audit with ssh-audit (M5 Task 7) ---------------------------------------

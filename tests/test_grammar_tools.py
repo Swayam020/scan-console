@@ -23,6 +23,8 @@ ALLOWED = [
     ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "192.0.2.5:443"]),
     ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "--protocols", "--vulnerable",
                  "192.0.2.5:443"]),
+    ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_389.json", "--starttls", "ldap",
+                 "--protocols", "--vulnerable", "192.0.2.5:389"]),
     ("ssh-audit", ["-j", "-p", "2222", "192.0.2.5"]),
 ]
 
@@ -72,6 +74,11 @@ REFUSED = [
     ("testssl", ["--file", "targets.txt"]),                     # no target files
     ("testssl", ["--mx", "192.0.2.5"]),
     ("testssl", ["--add-ca", "x.pem", "192.0.2.5:443"]),
+    ("testssl", ["--starttls", "telnet", "192.0.2.5:23"]),
+    ("testssl", ["--starttls", "lmtp", "192.0.2.5:24"]),
+    ("testssl", ["--starttls", "ldaps", "192.0.2.5:636"]),
+    ("testssl", ["--starttls", "foo", "192.0.2.5:389"]),
+    ("testssl", ["--starttls", "192.0.2.5:389"]),          # value must not be the target
     ("ssh-audit", ["198.51.100.5"]),
     ("ssh-audit", ["-p", "0", "192.0.2.5"]),
 ]
@@ -101,3 +108,22 @@ def test_testssl_forced_options_come_before_the_target(ctx):
     assert final[8:] == ["--quiet", "--jsonfile", str((ctx.run_dir / "tls/a.json").resolve()),
                          "--protocols", "--vulnerable", "192.0.2.5:443"]
     assert targets == ["192.0.2.5:443"]
+
+
+def test_testssl_starttls_accepts_only_the_documented_protocols(ctx):
+    # only the values testssl documents that we allow: ldap, smtp, imap, pop3, ftp, xmpp, postgres, mysql
+    from scanengine.grammar import TESTSSL_STARTTLS
+    assert TESTSSL_STARTTLS == ("ldap", "smtp", "imap", "pop3", "ftp", "xmpp", "postgres", "mysql")
+    for proto in TESTSSL_STARTTLS:
+        final, targets = GRAMMARS["testssl"].vet(
+            ["--quiet", "--jsonfile", "tls/a.json", "--starttls", proto,
+             "--protocols", "--vulnerable", "192.0.2.5:389"], ctx)
+        assert final[:8] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
+                             "10", "--ip", "one"]
+        i = final.index("--starttls")
+        assert final[i:i + 2] == ["--starttls", proto]
+        assert final[-1] == "192.0.2.5:389" and targets == ["192.0.2.5:389"]
+    for bad in ("telnet", "lmtp", "nntp", "sieve", "xmpp-server", "irc", "ldaps", "smtps", "foo"):
+        with pytest.raises(Refused):
+            GRAMMARS["testssl"].vet(
+                ["--jsonfile", "tls/a.json", "--starttls", bad, "192.0.2.5:389"], ctx)
