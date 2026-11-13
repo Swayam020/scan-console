@@ -29,7 +29,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app import rundata
 from app.console import Console, console
-from scanengine.diff import diff
+from scanengine.diff import IMPORTED, diff, profiles_comparable
 from scanengine.run import RUN_ID_RE
 from scanengine.site import NAME_RE
 
@@ -119,6 +119,20 @@ def _pair_notice(a_run: dict, b_run: dict, fields: list[str]) -> str:
     return f"Runs {a_run['id']} and {b_run['id']} are not comparable: {whys}."
 
 
+def _imported_warning(a_run: dict, b_run: dict) -> str | None:
+    """A warning, not a refusal: an imported harness run can still be compared on the same
+    range, but it may not have used the same stages as a live scan."""
+    a_imp, b_imp = a_run["profile"] == IMPORTED, b_run["profile"] == IMPORTED
+    if not a_imp and not b_imp:
+        return None
+    if a_imp and b_imp:
+        return (f"Runs {a_run['id']} and {b_run['id']} were imported from a harness, so they "
+                "may not have used the same stages as a live scan: treat differences with care.")
+    which, other = (a_run, b_run) if a_imp else (b_run, a_run)
+    return (f"Run {which['id']} is an imported harness run, so it may not have used the same "
+            f"stages as {other['id']}: treat differences with care.")
+
+
 @router.get("/sites/{site}/compare")
 def compare_page(request: Request, site: str, a: str = "", b: str = ""):
     """Two of this site's finished runs and what changed between them. Chosen sides are checked
@@ -137,19 +151,25 @@ def compare_page(request: Request, site: str, a: str = "", b: str = ""):
         chosen_a = _partner(c, site, chosen_b, by_id)
     elif chosen_a is not None and chosen_b is None:
         chosen_b = _partner(c, site, chosen_a, by_id)
-    notice, pair = None, None
+    notice, pair, warning = None, None, None
     if chosen_a is not None and chosen_b is not None:
         a_run, b_run = _summary(chosen_a), _summary(chosen_b)
-        fields = [f for f in ("range", "profile") if a_run[f] != b_run[f]]
+        fields = []
+        if a_run["range"] != b_run["range"]:
+            fields.append("range")
+        if a_run["profile"] != b_run["profile"] and not profiles_comparable(
+                a_run["profile"], b_run["profile"]):
+            fields.append("profile")
         if fields:
             notice = _pair_notice(a_run, b_run, fields)
         else:
             pair = {"a": a_run, "b": b_run,
                     "diff": diff(_for_diff(chosen_a.devices), _for_diff(chosen_b.devices))}
+            warning = _imported_warning(a_run, b_run)
     if notice is None and pair is None:
         notice = NOTHING_TO_COMPARE
     return c.render(request, "compare.html", {
         "site": site, "runs": [_summary(rd) for rd in finished],
         "a": chosen_a.run_id if chosen_a is not None else "",
         "b": chosen_b.run_id if chosen_b is not None else "",
-        "notice": notice, "pair": pair})
+        "notice": notice, "pair": pair, "warning": warning})

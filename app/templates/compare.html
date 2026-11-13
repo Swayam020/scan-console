@@ -41,6 +41,10 @@
 <section class="notice notice-warn" id="notice"><p>{{ notice }}</p></section>
 {% endif %}
 
+{% if warning %}
+<section class="notice notice-warn" id="warning"><p>{{ warning }}</p></section>
+{% endif %}
+
 {% if pair %}
 {% set a_run = pair.a %}{% set b_run = pair.b %}{% set d = pair.diff %}
 <section class="panel" id="diff">

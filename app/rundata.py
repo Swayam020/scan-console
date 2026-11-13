@@ -25,6 +25,7 @@ from pathlib import Path
 
 from scanengine.inventory import agent_active
 from scanengine.rules import SEVERITIES
+from scanengine.diff import profiles_comparable
 from scanengine.run import RUN_ID_RE
 from scanengine.site import NAME_RE
 
@@ -139,9 +140,10 @@ def kpis(rd: RunData) -> dict:
 def comparable_runs(runs_root: Path, site: str, run_id: str) -> list[str]:
     """Run ids this run may be diffed against: other finished runs of the same site, on the same
     range, with the same profile — so a difference between two of them means a change on the
-    network and not a different scan — newest first, the run itself left out. A folder that is not
-    a run, or a run.json we cannot read, is not a candidate; a run that is not there has nothing to
-    compare to, which is an empty list rather than an error."""
+    network and not a different scan — newest first, the run itself left out. An imported harness
+    run is also offered on the same range (the compare page warns). A folder that is not a run, or
+    a run.json we cannot read, is not a candidate; a run that is not there has nothing to compare
+    to, which is an empty list rather than an error."""
     run_dir = run_dir_for(runs_root, site, run_id)
     ours = _read_state(run_dir) if run_dir is not None else None
     if ours is None:
@@ -158,6 +160,8 @@ def comparable_runs(runs_root: Path, site: str, run_id: str) -> list[str]:
         state = _read_state(folder)
         if state is None or state.get("state") != DONE:       # running or stopped: not analysed
             continue
-        if state.get("range") == ours.get("range") and state.get("profile") == ours.get("profile"):
+        if (state.get("range") == ours.get("range")
+                and profiles_comparable(str(state.get("profile") or ""),
+                                       str(ours.get("profile") or ""))):
             ids.append(folder.name)
     return ids
