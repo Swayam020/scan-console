@@ -83,6 +83,50 @@
 </div>
 {% endif %}
 
+{% if vulns %}
+<h2 id="cves">2b Known vulnerabilities (CVEs)</h2>
+{% if vulns.status != "done" %}
+<p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
+{% else %}
+<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked.{% if vulns.hidden_nofix %} {{ vulns.hidden_nofix }} Ubuntu no-fix CVE{{ "" if vulns.hidden_nofix == 1 else "s" }} below CVSS 7 {{ "is" if vulns.hidden_nofix == 1 else "are" }} left out of these tables and listed in Appendix G.{% endif %}</p>
+{% if vulns.shown %}
+<div class="cards">
+{% set c = vulns.cards %}
+<div class="card"><p class="k">Worst device</p><p class="v">{{ c.worst_device.name }}{% if c.worst_device.name != c.worst_device.id %} ({{ c.worst_device.id }}){% endif %}</p><p>{{ c.worst_device.count }} CVE{{ "" if c.worst_device.count == 1 else "s" }}, summed CVSS {{ c.worst_device.cvss_sum }}</p></div>
+<div class="card"><p class="k">Most-affected product</p><p class="v">{{ c.top_product.product }}</p><p>{{ c.top_product.devices }} device{{ "" if c.top_product.devices == 1 else "s" }}, {{ c.top_product.cves }} CVE{{ "" if c.top_product.cves == 1 else "s" }}</p></div>
+<div class="card"><p class="k">Worst CVE</p><p class="v">{{ c.worst_cve.cve }}</p><p>CVSS {{ c.worst_cve.cvss if c.worst_cve.cvss is not none else "n/a" }} · EPSS {{ "%.2f"|format(c.worst_cve.epss) if c.worst_cve.epss is not none else "n/a" }} · {{ "known exploited (KEV)" if c.worst_cve.kev else "not in KEV" }} · {{ c.worst_cve.confidence | join(", ") }}</p></div>
+</div>
+<h3>By device</h3>
+<table class="grid">
+<thead><tr><th>Device</th><th>Port / product</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>No score</th><th>Max CVSS</th><th>KEV</th><th>Confidence</th></tr></thead>
+<tbody>
+{% for r in vulns.by_device.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td>{% for s in ("critical", "high", "medium", "low", "unknown") %}<td class="num">{{ r.by_severity[s] }}</td>{% endfor %}<td class="num">{{ r.max_cvss if r.max_cvss is not none else "n/a" }}</td><td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.confidence | join(", ") }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% if vulns.by_device.more %}<p class="quiet">… and {{ vulns.by_device.more }} more device/port rows.</p>{% endif %}
+<h3>By product</h3>
+<table class="grid">
+<thead><tr><th>Product and version</th><th>Devices</th><th>CVEs</th><th>Max CVSS</th><th>KEV</th><th>Confidence</th></tr></thead>
+<tbody>
+{% for r in vulns.by_product.rows %}<tr><td>{{ r.product }}</td><td class="num">{{ r.devices }}</td><td class="num">{{ r.cves }}</td><td class="num">{{ r.max_cvss if r.max_cvss is not none else "n/a" }}</td><td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.confidence | join(", ") }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% if vulns.by_product.more %}<p class="quiet">… and {{ vulns.by_product.more }} more products.</p>{% endif %}
+<h3>By CVE</h3>
+<table class="grid">
+<thead><tr><th>CVE</th><th>Product</th><th>CVSS</th><th>EPSS</th><th>KEV</th><th>Devices</th><th>Confidence</th></tr></thead>
+<tbody>
+{% for r in vulns.by_cve.rows %}<tr><td>{{ r.cve }}</td><td>{{ r.products | join(", ") }}</td><td class="num">{{ r.cvss if r.cvss is not none else "n/a" }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ r.devices }}</td><td>{{ r.confidence | join(", ") }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% if vulns.by_cve.more %}<p class="quiet">… and {{ vulns.by_cve.more }} more CVEs.</p>{% endif %}
+{% else %}
+<p class="empty">No CVE in the knowledge base matched a service found in this run.</p>
+{% endif %}
+{% endif %}
+<p class="quiet">{% for n in vulns.notices %}{{ n }}{% if not loop.last %} {% endif %}{% endfor %}</p>
+{% endif %}
+
 <h2>3 Exposed services</h2>
 <p class="quiet">Each service is listed once, however many devices answered on it, widest spread first.</p>
 {% if services %}
@@ -334,6 +378,18 @@ run.json, so the build each tool ran as is not available here.</p>
 {% for a in fleet.agents %}<tr><td>{{ a.name }}</td><td>{{ a.ip }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td><td>{% if a.seen_online %}yes ({{ host(a.device) }}){% else %}no{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
+{% endif %}
+
+{% if vulns and vulns.appendix_nofix and vulns.appendix_nofix.rows %}
+<h2 class="pb">Appendix G — Ubuntu CVEs with no fix released, CVSS below 7</h2>
+<p class="quiet">Left out of section 2b by the site's <code>vulns.hide_low_nofix</code> option: the packages are affected and Ubuntu has not shipped a fix yet; each is low or medium by CVSS (or has no score).</p>
+<table class="grid">
+<thead><tr><th>Device</th><th>Port / product</th><th>CVE</th><th>CVSS</th></tr></thead>
+<tbody>
+{% for r in vulns.appendix_nofix.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td>{{ r.cve }}</td><td class="num">{{ r.cvss if r.cvss is not none else "n/a" }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% if vulns.appendix_nofix.more %}<p class="quiet">… and {{ vulns.appendix_nofix.more }} more.</p>{% endif %}
 {% endif %}
 
 <p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>

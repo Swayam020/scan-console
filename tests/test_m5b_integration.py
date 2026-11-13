@@ -357,3 +357,140 @@ def test_the_product_rules_flag_known_exploited_cves_by_confidence(tmp_path, no_
     assert banner["severity"] == "high" and [d["id"] for d in banner["devices"]] == ["192.0.2.10"]
     assert "not confirmed" in banner["title"]
     assert "vuln-kev-confirmed" not in found          # the only KEV row here is a banner one
+
+
+# --- 5. the report's CVE section and the site's no-fix noise option -------------------------------
+
+from datetime import datetime  # noqa: E402
+
+NOW = datetime.fromisoformat("2026-11-13T12:00:00+05:30")
+
+
+def _site(tmp_path, vulns_block="absent"):
+    import yaml
+    from scanengine.site import load_site
+    from test_report_context import make_site
+    d = make_site(tmp_path / "sites", name="lab")
+    if vulns_block != "absent":
+        cfg = yaml.safe_load((d / "site.yml").read_text())
+        cfg["vulns"] = vulns_block
+        (d / "site.yml").write_text(yaml.safe_dump(cfg))
+    return load_site("lab", root=tmp_path / "sites")
+
+
+def _report_run(tmp_path, kb="build"):
+    """A run the pipeline made: vulns step (or its skip), analyse, run.json with both stages."""
+    from scanengine.analyse import analyse
+    from scanengine.run import RunState, StageState
+    from scanengine.vulns import run_vulns
+    run = plant_run(tmp_path / "runs" / "lab" / "20261113_100000")
+    store = build_store(tmp_path / "kb.sqlite") if kb == "build" else tmp_path / "absent.sqlite"
+    res = run_vulns(run, inventory.build(run, {}, SCOPE), store)
+    RunState(id=run.name, range="192.0.2.0/24", profile="standard",
+             started="2026-11-13T10:00:00+05:30", scanner_ip="192.0.2.2", privileged=False,
+             stages={"vulns": StageState(res.state, res.reason, counts=res.counts),
+                     "analyse": StageState("done")}, state="done",
+             finished="2026-11-13T10:30:00+05:30", site="lab").save(run)
+    analyse(run, Path(__file__).resolve().parents[1] / "config", SCOPE, {}, "192.0.2.0/24",
+            "standard")
+    return run
+
+
+def _ctx(tmp_path, **kw):
+    from scanengine import report
+    site = _site(tmp_path, kw.pop("vulns_block", "absent"))
+    return report.build_context(_report_run(tmp_path, **kw), site, NOW)
+
+
+def test_the_site_vulns_option_defaults_on_and_is_checked(tmp_path):
+    from scanengine.site import SiteError
+    assert _site(tmp_path / "a").vulns_hide_low_nofix is True
+    assert _site(tmp_path / "b", {"hide_low_nofix": False}).vulns_hide_low_nofix is False
+    for i, (block, says) in enumerate([({"hide_low_nofix": "no"}, "vulns.hide_low_nofix"),
+                                       ({"hide_nofix": True}, "unknown key(s) hide_nofix"),
+                                       (["x"], "vulns must be a mapping")]):
+        with pytest.raises(SiteError) as exc:
+            _site(tmp_path / f"c{i}", block)
+        assert says in str(exc.value)
+
+
+def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_network):
+    v = _ctx(tmp_path)["vulns"]
+    assert v["status"] == "done" and v["total"] == 6 and v["shown"] == 5 and v["hidden_nofix"] == 1
+    c = v["cards"]
+    assert c["worst_device"] == {"id": "192.0.2.21", "name": "192.0.2.21", "cvss_sum": 15.6,
+                                 "count": 2}
+    assert c["top_product"] == {"product": "Acme Widget 1.2.3", "devices": 1, "cves": 2}
+    assert c["worst_cve"] == {"cve": "CVE-0000-0101", "cvss": 9.8, "epss": 0.91, "kev": True,
+                              "confidence": ["banner (not confirmed)"]}
+    dev = v["by_device"]
+    assert [r["id"] for r in dev["rows"]] == ["192.0.2.21", "192.0.2.10", "192.0.2.30"]
+    assert dev["more"] == 0
+    ssh = dev["rows"][0]
+    assert ssh["port"] == 22 and ssh["product"] == "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5"
+    assert ssh["by_severity"] == {"critical": 0, "high": 2, "medium": 0, "low": 0, "unknown": 0}
+    assert ssh["max_cvss"] == 8.1 and ssh["kev"] is False
+    assert ssh["confidence"] == ["distro", "distro, no fix released"]
+    assert [r["product"] for r in v["by_product"]["rows"]] == [
+        "Acme Widget 1.2.3", "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5", "Apache httpd 9.9.9 ((Ubuntu))"]
+    assert [r["cve"] for r in v["by_cve"]["rows"]] == [
+        "CVE-0000-0101", "CVE-0000-0203", "CVE-0000-0201", "CVE-0000-0301", "CVE-0000-0102"]
+    unverified = next(r for r in v["by_cve"]["rows"] if r["cve"] == "CVE-0000-0301")
+    assert unverified["confidence"] == ["banner, distro-patched, unverified"]
+    assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-0000-0202"]
+
+
+def test_with_the_option_off_no_fix_rows_stay_in_the_main_tables(tmp_path, no_network):
+    v = _ctx(tmp_path, vulns_block={"hide_low_nofix": False})["vulns"]
+    assert v["shown"] == 6 and v["hidden_nofix"] == 0 and v["appendix_nofix"]["rows"] == []
+    assert "CVE-0000-0202" in [r["cve"] for r in v["by_cve"]["rows"]]
+
+
+def test_long_tables_are_capped_with_a_count_of_the_rest():
+    from scanengine.report_vulns import TABLE_CAP, vulns_context
+    rows = [{"device": "192.0.2.10", "port": 80, "cve": f"CVE-0000-{i:04d}", "cvss": 5.0,
+             "kev": False, "epss": None, "confidence": "banner", "status": "vulnerable",
+             "source": "nvd"} for i in range(TABLE_CAP + 7)]
+    devices = [{"id": "192.0.2.10", "ips": ["192.0.2.10"], "names": {},
+                "ports": [{"port": 80, "proto": "tcp", "service": "http", "product": "Acme 1"}]}]
+    v = vulns_context(rows, devices, stage=None, hide_low_nofix=True)
+    assert len(v["by_cve"]["rows"]) == TABLE_CAP and v["by_cve"]["more"] == 7
+    assert v["total"] == TABLE_CAP + 7
+
+
+def test_the_page_labels_banner_rows_and_carries_the_notices(tmp_path, no_network):
+    from scanengine import report
+    from scanengine.vulnkb.nvd import NVD_NOTICE_TOU
+    site = _site(tmp_path)
+    html = report.render_html(report.build_context(_report_run(tmp_path), site, NOW))
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert NVD_NOTICE_TOU in sec and "EPSS data: FIRST.org" in sec
+    assert "banner (not confirmed)" in sec and "distro, no fix released" in sec
+    assert sec.count("confirmed") == sec.count("not confirmed")      # never shown as confirmed
+    assert "CVE-0000-0101" in sec and "CVE-0000-0202" not in sec     # hidden from the main tables
+    appendix = html[html.index("Appendix G"):]
+    assert "CVE-0000-0202" in appendix
+
+
+def test_a_skipped_lookup_says_why_in_the_cve_section(tmp_path, no_network):
+    from scanengine import report
+    ctx = _ctx(tmp_path, kb="absent")
+    assert ctx["vulns"]["status"] == "skipped" and "scan update-kb" in ctx["vulns"]["note"]
+    html = report.render_html(ctx)
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert "not looked up" in sec and "scan update-kb" in sec
+
+
+def test_a_run_from_before_the_vulns_step_has_no_cve_section(tmp_path):
+    from scanengine import report
+    from test_report_context import make_site, plant
+    from scanengine.site import load_site
+    make_site(tmp_path / "s")
+    ctx = report.build_context(plant(tmp_path), load_site("lab", root=tmp_path / "s"), NOW)
+    assert ctx["vulns"] is None and 'id="cves"' not in report.render_html(ctx)
+
+
+def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_network):
+    points = _ctx(tmp_path)["summary_points"]
+    assert ("5 CVEs matched on 3 devices (1 known-exploited); 3 from service banners only, "
+            "not confirmed; 1 Ubuntu no-fix CVE below CVSS 7 in Appendix G") in points
