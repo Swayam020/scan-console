@@ -1,4 +1,5 @@
-"""The report context (M4): every figure the PDF will show, counted from one finished run folder.
+"""The report (M4): every figure the PDF will show, counted from one finished run folder, then that
+context as a house-format page and that page as a PDF.
 
 `build_context` reads `run.json`, `inventory.json` and `findings.json` — a folder that was never
 analysed is refused — plus, when this run wrote them, `diff.json` and `wazuh.json`. Nothing is
@@ -7,10 +8,23 @@ from those files, so a number the run never proved cannot appear. Anything a run
 (no `wazuh.json`, no previous run, devices whose agent state was never looked up, an old run.json
 with no tool versions) reads here as an explicit "not checked"/"not recorded" value, never as a
 zero and never as a crash.
+
+`render_html` fills `scanengine/templates/report.html` with that context and nothing else — the
+page is standalone (the house stylesheet is inlined, no script, no external asset), and every value
+the run read off the wire is escaped. `render_pdf` prints that page with headless Chrome, and
+`generate` does both into the run folder it read. A missing browser, a Chrome that fails, hangs or
+leaves no PDF behind is a `ReportError`: a report that could not be printed is stated, not handed
+out half-made.
 """
 import json
+import os
+import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup
 
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState
@@ -253,3 +267,99 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                      "devices": len(f["devices"])} for f in expanded],
         "method": _method(run, devices, site),
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c}
+
+
+# --- the context as a page, the page as a PDF ----------------------------------------------------
+
+TEMPLATES = Path(__file__).resolve().parent / "templates"
+CHROME_ENV = "CHROME_PATH"            # a machine whose browser is not on PATH points at it here
+# The four names the plan pins, in order: a Debian/Ubuntu box with the Google package, the same
+# package's other name, the distro build, and the distro build's other name.
+CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+NO_CHROME = "no Chrome found: install google-chrome or chromium, or point CHROME_PATH at one"
+# The print flags are pinned by the plan and take no caller input: no GPU (a headless box has no
+# useful one), no sandbox (the browser is started by a scan user, not by a desktop session), no
+# browser-drawn header or footer (the page numbers come from the CSS `@page` margin boxes), and a
+# virtual time budget so a page that never settles still prints instead of hanging the report.
+PDF_FLAGS = ("--headless=new", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer")
+PDF_BUDGET = "--virtual-time-budget=10000"
+PDF_TIMEOUT = 120                     # a browser that hangs must not hang the report with it
+
+
+def _css_string(value) -> Markup:
+    """A context value as the inside of a CSS string literal, the way a `@page` box wants one.
+    A margin box holds a CSS string, not HTML, so a quote or a backslash is escaped with a
+    backslash: inside a `<style>` block an HTML entity is printed as the characters `&#34;`."""
+    return Markup(str(value).replace("\\", "\\\\").replace('"', '\\"'))
+
+
+# One environment for the whole process: the autoescape of a template is decided by its extension,
+# so the stylesheet this file fills in is escaped on the way out too. The block tags are trimmed so
+# the template can be laid out readably without the page inheriting the layout's whitespace.
+_ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
+                   autoescape=select_autoescape(("html", "htm", "css", "xml")),
+                   trim_blocks=True, lstrip_blocks=True)
+_ENV.filters["css"] = _css_string
+
+
+def render_html(ctx: dict) -> str:
+    """The context as one standalone printable page. Two things are added to it, neither of them a
+    figure: the two stylesheets, inlined because the page has to print with nothing fetched, and a
+    device id -> name map so the service table can name a host as the inventory knows it. The house
+    stylesheet is a file of this package, not run data, so it goes in as it stands; everything read
+    out of a run folder is escaped by the autoescape."""
+    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
+    extra = _ENV.get_template("report-extra.css").render(meta=ctx["meta"])
+    return _ENV.get_template("report.html").render(
+        ctx, names=names, extra_css=extra,
+        house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"))
+
+
+def find_chrome() -> str | None:
+    """The browser to print with, or None: `CHROME_PATH` wins — a blank one is no path, so it means
+    the same as an unset one — and otherwise the four names are looked for in order. None is an
+    answer, not a failure: the caller says in words that this machine cannot print."""
+    path = os.environ.get(CHROME_ENV)
+    if path:
+        return path
+    for name in CHROME_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
+               timeout: int = PDF_TIMEOUT, run=subprocess.run) -> Path:
+    """Print an already-written page to `pdf_path` and hand the path back. Every way the print can
+    fail is a `ReportError` naming the file: no browser to ask, a browser that could not be started
+    or that hung past its timeout, a browser that said it failed, and — the one a caller would
+    otherwise never notice — a browser that exited 0 and left no PDF, or an empty one, behind."""
+    chrome = chrome or find_chrome()
+    if not chrome:
+        raise ReportError(NO_CHROME)
+    target = pdf_path.resolve()
+    argv = [chrome, *PDF_FLAGS, f"--print-to-pdf={target}", PDF_BUDGET,
+            html_path.resolve().as_uri()]
+    try:
+        printed = run(argv, capture_output=True, text=True, timeout=timeout,
+                      stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as exc:
+        raise ReportError(f"{target}: Chrome did not finish in {timeout} s") from exc
+    except OSError as exc:
+        raise ReportError(f"{target}: cannot run {chrome} ({exc})") from exc
+    if printed.returncode != 0:
+        raise ReportError(f"{target}: Chrome exited {printed.returncode}")
+    if not target.is_file() or target.stat().st_size == 0:
+        raise ReportError(f"{target}: Chrome left no PDF behind")
+    return pdf_path
+
+
+def generate(run_dir: Path, site: Site | None, now: datetime,
+             chrome: str | None = None) -> tuple[Path, Path]:
+    """The report of one finished run, written beside the files it was counted from: the page
+    first, so a machine with no browser still leaves a reader something to open, then the PDF.
+    Returns both paths."""
+    html_path = run_dir / "report.html"
+    html_path.write_text(render_html(build_context(run_dir, site, now)), encoding="utf-8")
+    return html_path, render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)
