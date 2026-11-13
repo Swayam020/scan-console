@@ -16,8 +16,8 @@ from scanengine.site import AnalystConfig
 
 SYSTEM_PROMPT = (Path(__file__).resolve().parent / "templates" / "analyst-system.txt").read_text(
     encoding="utf-8")
-TIMEOUT = 600                  # a reasoning model on a full /24 takes minutes
-MAX_TOKENS = 32000             # reasoning + a full /24's answer; 12 000 cut the 12 Nov answer off
+TIMEOUT = 1500                 # a reasoning model on a full /24 with M5 facts takes 10+ minutes
+MAX_TOKENS = 64000             # reasoning + answer; 32 000 cut off the first M5-sized run (13 Nov)
 
 
 def build_messages(pack: dict) -> list[dict]:
