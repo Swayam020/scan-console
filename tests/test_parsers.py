@@ -68,3 +68,26 @@ def test_oui_vendor(tmp_path):
     assert oui.vendor("02:11:22:33:44:55", table) == oui.PRIVATE      # locally administered
     assert oui.vendor("00:11:22:33:44:55", table) == "Unknown vendor"
     assert oui.vendor("", table) == ""
+
+
+# --- naabu (M5 Task 2) ----------------------------------------------------------------------
+from helpers import FIXTURES                                       # noqa: E402
+from scanengine.parsers import jsonl, parse_naabu                  # noqa: E402
+
+
+def test_parse_naabu_sorts_and_dedupes_and_skips_torn_lines():
+    # the recorded shape: {"ip","port": int,"protocol","tls","timestamp"} per line; the fixture
+    # also holds a duplicate, a string port, a garbage line, a list, an out-of-range port and a
+    # line cut off mid-write
+    assert parse_naabu(FIXTURES / "m5" / "naabu.json") == {
+        "192.0.2.2": [22, 445], "192.0.2.3": [443, 8080]}
+
+
+def test_jsonl_counts_what_it_could_not_use():
+    objs, bad = jsonl(FIXTURES / "m5" / "naabu.json")
+    assert len(objs) == 6 and bad == 3          # garbage, the list, the torn last line
+
+
+def test_parse_naabu_of_a_missing_file_is_empty(tmp_path):
+    # naabu writes no -o file at all when it finds nothing open
+    assert parse_naabu(tmp_path / "naabu.json") == {}

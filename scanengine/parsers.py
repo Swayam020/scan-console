@@ -67,3 +67,43 @@ def parse_nuclei(path: Path) -> list[dict]:
                         "matched": f.get("matched-at", f.get("host", "")),
                         "extracted": f.get("extracted-results", [])})
     return results
+
+
+def jsonl(path: Path) -> tuple[list[dict], int]:
+    """The JSON objects of a one-object-per-line file, and how many non-blank lines were not one.
+    A run stopped mid-write leaves a torn last line; a missing file (the ProjectDiscovery tools
+    write no -o file when they find nothing) is no objects and nothing unparsed."""
+    if not path.exists():
+        return [], 0
+    objs, bad = [], 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if isinstance(obj, dict):
+            objs.append(obj)
+        else:
+            bad += 1
+    return objs, bad
+
+
+def _port_number(value) -> int | None:
+    """A TCP port from a tool's JSON (naabu writes an int, httpx a string); None if it is not one."""
+    if type(value) is int or (isinstance(value, str) and value.isdigit()):
+        port = int(value)
+        return port if 1 <= port <= 65535 else None
+    return None
+
+
+def parse_naabu(path: Path) -> dict[str, list[int]]:
+    """naabu -json: ip -> sorted unique open ports. Objects without a usable ip/port are dropped."""
+    found: dict[str, set[int]] = {}
+    for obj in jsonl(path)[0]:
+        ip, port = obj.get("ip"), _port_number(obj.get("port"))
+        if isinstance(ip, str) and ip and port is not None:
+            found.setdefault(ip, set()).add(port)
+    return {ip: sorted(ps) for ip, ps in found.items()}

@@ -1,14 +1,15 @@
-# Stage selection and settings per profile. M1 keeps top_ports at 100 for standard: a top-1000
-# connect scan stalled over Wi-Fi on 12 Nov. It rises to 1000 when naabu lands (M5).
+# Stage selection and settings per profile. top_ports: 100 | 1000 | full. naabu (M5) finds the
+# open ports, so standard can afford the top 1000 that stalled an nmap connect scan on 12 Nov.
+# Without naabu the ports stage falls back to nmap and caps `full` at the top 1000.
 quick:
   stages: [discover, ports, wazuh]
   top_ports: 100
   nuclei: false
 standard:
   stages: [discover, ports, versions, web, wazuh]
-  top_ports: 100
+  top_ports: 1000
   nuclei: true
 full:
   stages: [discover, ports, versions, web, wazuh]
-  top_ports: 1000
+  top_ports: full
   nuclei: true

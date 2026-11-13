@@ -576,3 +576,15 @@ def test_report_of_a_run_never_analysed_is_exit_2_with_the_reason(site, tmp_path
     (run_dir / "inventory.json").unlink()
     assert cli.main(["report", str(run_dir)]) == 2
     assert "run analysis first" in capsys.readouterr().err
+
+
+def test_the_stages_see_the_probed_inventory(site, monkeypatch):
+    """A stage chooses naabu or nmap, httpx or not, from the same probed inventory the guard's
+    paths came from, so a rejected binary is a fallback or a skip, never a guard refusal."""
+    infos = dict(INFOS, naabu=tools.ToolInfo("naabu", "/opt/naabu", False, None,
+                                             "not naabu: identity check failed"))
+    monkeypatch.setattr(cli.tools, "inventory", lambda search=None, probe=False: dict(infos))
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    assert seen["ctx"].tools == infos

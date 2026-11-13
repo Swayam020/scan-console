@@ -34,7 +34,7 @@ def test_ports_uses_profile_top_ports(tmp_path):
     args = guard.calls[0][1]
     assert args[args.index("--top-ports") + 1] == "1000"
     assert read(tmp_path, "ports.json")["192.0.2.2"][0]["port"] == 22
-    assert result.counts == {"hosts": 1, "with_open": 1, "open_ports": 1}
+    assert result.counts == {"hosts": 1, "with_open": 1, "open_ports": 1, "scanner": "nmap"}
 
 
 def test_versions_skips_fragile_and_portless(tmp_path):
@@ -90,3 +90,137 @@ def test_web_runs_nuclei_with_detection_dirs(tmp_path):
     assert args[:2] == ["-u", "http://192.0.2.2:80"]
     assert args.count("-t") == len(web.NUCLEI_DIRS)
     assert result.counts == {"urls": 1, "findings": 1}
+
+
+# --- ports via naabu, then nmap on the open ports only (M5 Task 2) ---------------------------
+from helpers import tool_infos, vet_calls                          # noqa: E402
+
+LIVE = [{"ip": ip, "mac": "", "seen_by": "tcp"} for ip in ("192.0.2.2", "192.0.2.3", "192.0.2.4")]
+
+
+def naabu_line(ip, port):
+    return json.dumps({"ip": ip, "port": port, "protocol": "tcp", "tls": False,
+                       "timestamp": "2026-11-13T10:01:02+05:30"}) + "\n"
+
+
+def naabu_then_nmap(tmp_path, found, naabu_rc=0, xml=None):
+    """Plays naabu (writes `found` as its -o file, or nothing when found is None) and then nmap."""
+    def handler(tool, args, log):
+        if tool == "naabu":
+            if found is not None:
+                (tmp_path / "naabu.json").write_text("".join(naabu_line(*f) for f in found))
+            return naabu_rc
+        (tmp_path / "ports.xml").write_text(xml or nmap_xml())
+        return 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_ports_naabu_then_nmap_on_the_union_of_open_ports(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(445, "microsoft-ds")),
+                   xhost("192.0.2.3", ports=xport(443, "https")))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 445), ("192.0.2.2", 22),
+                                       ("192.0.2.3", 443)], xml=xml)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu")))
+    assert guard.calls == [
+        ("naabu", ["-host", "192.0.2.2,192.0.2.3,192.0.2.4", "-top-ports", "1000", "-s", "c",
+                   "-json", "-silent", "-nc", "-o", "naabu.json"]),
+        # only hosts with an open port, only the ports naabu saw anywhere
+        ("nmap", ["-sT", "-Pn", "-n", "-p", "22,443,445", "--max-retries", "1",
+                  "--stats-every", "30s", "192.0.2.2", "192.0.2.3", "-oX", "ports.xml"])]
+    assert guard.logs == ["naabu.log", "ports.log"]
+    vet_calls(guard)
+    saved = read(tmp_path, "ports.json")
+    assert [p["port"] for p in saved["192.0.2.2"]] == [22, 445]
+    assert saved["192.0.2.4"] == []                  # live, nothing open: still listed, as in M1
+    assert result.state == "done"
+    assert result.counts == {"hosts": 3, "with_open": 2, "open_ports": 3,
+                             "scanner": "naabu+nmap", "unparsed": 0}
+
+
+def test_ports_naabu_syn_scans_only_when_privileged(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 22)],
+                            xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                       tools=tool_infos("nmap", "naabu", privileged=("naabu",))))
+    args = guard.calls[0][1]
+    assert args[args.index("-s") + 1] == "s" and args[args.index("-top-ports") + 1] == "100"
+    # nmap with file caps alone still needs --privileged for -sS, which the grammar never allows;
+    # the confirmation touches only known-open ports, so a connect scan costs nothing there
+    assert guard.calls[1][1][0] == "-sT"
+
+
+def test_ports_full_profile_hands_naabu_the_full_range(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_then_nmap(tmp_path, [])
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": "full"},
+                       tools=tool_infos("nmap", "naabu")))
+    args = guard.calls[0][1]
+    assert args[args.index("-top-ports") + 1] == "full"
+    vet_calls(guard)
+
+
+def test_ports_nothing_open_anywhere_skips_nmap_and_is_done(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:2]))
+    guard = naabu_then_nmap(tmp_path, None)          # naabu writes no file when nothing is open
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                                tools=tool_infos("nmap", "naabu")))
+    assert [t for t, _ in guard.calls] == ["naabu"]
+    assert read(tmp_path, "ports.json") == {"192.0.2.2": [], "192.0.2.3": []}
+    assert result.state == "done"
+    assert result.counts == {"hosts": 2, "with_open": 0, "open_ports": 0,
+                             "scanner": "naabu+nmap", "unparsed": 0}
+
+
+def test_ports_naabu_failure_is_failed_and_nmap_never_runs(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 22)], naabu_rc=1)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                                tools=tool_infos("nmap", "naabu")))
+    assert result.state == "failed" and "naabu exited 1" in result.reason
+    assert [t for t, _ in guard.calls] == ["naabu"]
+
+
+def test_ports_naabu_answers_for_its_own_targets_only(tmp_path):
+    # an address naabu never got (or a torn line) is never handed on to nmap
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 22), ("192.0.2.9", 80)],
+                            xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                       tools=tool_infos("nmap", "naabu")))
+    nmap_args = guard.calls[1][1]
+    assert "192.0.2.9" not in nmap_args and nmap_args[nmap_args.index("-p") + 1] == "22"
+
+
+def m1_ports_argv(top):
+    return ["-sT", "-Pn", "-n", "--top-ports", top, "--max-retries", "1", "--stats-every", "30s",
+            "192.0.2.2", "-oX", "ports.xml"]
+
+
+def test_ports_without_naabu_is_the_m1_nmap_scan(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    for infos in (tool_infos("nmap"), tool_infos("nmap", rejected=("naabu",))):
+        guard = FakeGuard(tmp_path, {"ports.xml": nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")))})
+        result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000}, tools=infos))
+        assert guard.calls == [("nmap", m1_ports_argv("1000"))]
+        assert result.counts["scanner"] == "nmap"
+
+
+def test_ports_without_naabu_caps_the_full_profile_at_the_top_1000(tmp_path):
+    # an unprivileged nmap connect scan of all 65535 ports on a /24 is the 12 Nov stall times 65
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = FakeGuard(tmp_path, {"ports.xml": nmap_xml(xhost("192.0.2.2"))})
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": "full"},
+                                tools=tool_infos("nmap")))
+    assert guard.calls == [("nmap", m1_ports_argv("1000"))]
+    vet_calls(guard)
+    assert result.counts["capped"] == "full range needs naabu; nmap scanned the top 1000"
+
+
+def test_profiles_raise_top_ports_with_naabu():
+    import yaml
+    from pathlib import Path
+    profiles = yaml.safe_load((Path(ports.__file__).parents[2] / "config" / "profiles.yml").read_text())
+    assert [profiles[p]["top_ports"] for p in ("quick", "standard", "full")] == [100, 1000, "full"]
