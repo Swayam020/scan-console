@@ -5,6 +5,9 @@ from datetime import datetime
 from pathlib import Path
 
 HEADING = "## Authorized scan windows (scan-console)"
+# Written under a window whenever the run includes the smb stage (NetExec).
+SMB_ANON_NOTE = ("NetExec will attempt one anonymous (null-session) SMB login per host; "
+                 "any resulting anonymous-logon alerts in this window are expected.")
 
 
 def _path(path: Path | None) -> Path | None:
@@ -23,7 +26,7 @@ def path(path: Path | None = None) -> Path | None:
 
 def append_start(run_id: str, scanner_ip: str | None, target_range: str, profile: str,
                  started: str, *, tz_label: str, site: str = "",
-                 path: Path | None = None) -> None:
+                 path: Path | None = None, notes: list[str] | None = None) -> None:
     f = _path(path)
     if f is None:
         return                                    # no baseline file for this site: not an error
@@ -34,6 +37,9 @@ def append_start(run_id: str, scanner_ip: str | None, target_range: str, profile
     when = datetime.fromisoformat(started).strftime("%Y-%m-%d %H:%M")
     text += (f"- {when} {tz_label} · site {site} · run {run_id} · source {scanner_ip} · "
              f"{target_range} · profile {profile}\n")
+    for note in notes or []:
+        if note:
+            text += f"  {note}\n"
     f.write_text(text)
 
 

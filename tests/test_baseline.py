@@ -44,3 +44,24 @@ def test_no_resolvable_path_writes_no_file_and_is_not_an_error(tmp_path, monkeyp
                           "2026-11-12T14:50:00+05:30", tz_label="IST", site="example")
     baseline.mark_end("20261112_145000", "2026-11-12T15:30:00+05:30")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_append_start_writes_optional_notes_as_indented_lines(tmp_path):
+    f = tmp_path / "known-context.md"
+    baseline.append_start("20261112_145000", "192.0.2.83", "192.0.2.0/24", "standard",
+                          "2026-11-12T14:50:00+05:30", path=f, tz_label="IST", site="example",
+                          notes=[baseline.SMB_ANON_NOTE])
+    lines = f.read_text().splitlines()
+    window = next(l for l in lines if "run 20261112_145000 " in l)
+    assert window.endswith(" · profile standard")
+    assert "anonymous" not in window.lower()
+    note = next(l for l in lines if "anonymous" in l.lower())
+    assert note.startswith("  ")
+    assert "NetExec" in note and "SMB" in note
+    # mark_end still lands on the window line, not on the note
+    baseline.mark_end("20261112_145000", "2026-11-12T15:30:00+05:30", path=f)
+    lines = f.read_text().splitlines()
+    window = next(l for l in lines if "run 20261112_145000 " in l)
+    assert "finished 15:30" in window
+    note = next(l for l in lines if "anonymous" in l.lower())
+    assert "finished" not in note

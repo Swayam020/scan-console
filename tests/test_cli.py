@@ -588,3 +588,33 @@ def test_the_stages_see_the_probed_inventory(site, monkeypatch):
     seen = stub_pipeline(monkeypatch)
     assert cli.main(run_args()) == 0
     assert seen["ctx"].tools == infos
+
+
+def test_baseline_notes_netexec_anonymous_login_when_smb_is_in_the_run(tmp_path, monkeypatch):
+    """nxc tries one anonymous SMB login per host; the scan-window log has to say so, on its
+    own, whenever the smb stage is part of the run (standard and full). A quick run does not
+    run smb and must not claim it did."""
+    baseline_file = tmp_path / "known-context.md"
+    site = use_site(tmp_path, monkeypatch, baseline_file=baseline_file)
+    approve(site, profiles=("quick", "standard"))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "standard"]) == 0
+    text = baseline_file.read_text()
+    window = next(l for l in text.splitlines() if f"run {seen['state'].id} " in l)
+    assert "profile standard" in window
+    note = next(l for l in text.splitlines() if "anonymous" in l.lower())
+    assert note.startswith("  ")
+    assert "NetExec" in note and "SMB" in note
+    # a quick run on the same site writes no such note
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "quick"]) == 0
+    quick_lines = [l for l in baseline_file.read_text().splitlines()
+                   if "profile quick" in l or (l.startswith("  ") and "anonymous" in l.lower())]
+    # the standard note is still there, but no new note was added after the quick window
+    windows = [i for i, l in enumerate(baseline_file.read_text().splitlines())
+               if "profile quick" in l]
+    assert windows
+    after = baseline_file.read_text().splitlines()[windows[-1] + 1:] if windows else []
+    # the next line after the quick window is not a NetExec note (it may be empty/end)
+    assert not any("anonymous" in l.lower() and l.startswith("  ") for l in after[:1])

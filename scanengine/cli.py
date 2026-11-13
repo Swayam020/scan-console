@@ -187,9 +187,11 @@ def cmd_run(args) -> int:
                        site=site, analyst=not args.no_analyst, intensity=resolved,
                        templates_dir=site.nuclei_templates)
     if not args.no_baseline:
+        notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
         baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
                               _site_clock(state.started, site),
-                              tz_label=site.tz_label(now), site=site.name, path=site.baseline_file)
+                              tz_label=site.tz_label(now), site=site.name, path=site.baseline_file,
+                              notes=notes)
     install_stop_handler(guard)
     state = run_pipeline(state, ctx, _oui_table())
     if not args.no_baseline:
