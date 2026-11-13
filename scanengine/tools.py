@@ -18,6 +18,9 @@ RAW_TOOLS = {"nmap", "naabu", "arp-scan"}
 # The tools a stage calls: since M5, every tool in BINARIES. Only these are a gap worth
 # a dashboard warning (a test keeps this in step with the guard.call sites in stages/).
 STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc", "httpx", "testssl", "ssh-audit")
+# Guard tool names that run another tool's binary under their own grammar: testssl-mass is
+# testssl.sh in mass mode (one call over the tls stage's targets file, plan E).
+TOOL_ALIASES = {"testssl-mass": "testssl"}
 # Fixed local argv per tool, so a version probe can never reach the network: the ProjectDiscovery
 # tools get -duc, which switches their update-server check off, and every probe times out at 10 s.
 VERSION_ARGS = {"nmap": ["--version"], "nuclei": ["-version", "-duc"],
@@ -129,5 +132,6 @@ def inventory(search: str | None = None, probe: bool = False) -> dict[str, ToolI
 
 
 def paths(infos: dict[str, ToolInfo]) -> dict[str, str]:
-    """The tools the guard may start: found and not rejected."""
-    return {name: info.path for name, info in infos.items() if info.path and not info.rejected}
+    """The tools the guard may start: found and not rejected (an alias only with its binary)."""
+    found = {name: info.path for name, info in infos.items() if info.path and not info.rejected}
+    return found | {alias: found[name] for alias, name in TOOL_ALIASES.items() if name in found}

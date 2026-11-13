@@ -9,6 +9,9 @@ tools it left behind.
 Every tool inherits the engine's environment except where a tool would otherwise write outside the
 run folder: nxc keeps a host database under $NXC_PATH (default ~/.nxc), so it is pointed into the
 run folder, where the run's other raw output lives and nothing persists between runs.
+testssl-mass (one testssl.sh over the tls stage's targets file) gets its concurrency caps the same
+way: MAX_PARALLEL from the run's tls_parallel (never above the product ceiling) and MAX_WAIT_TEST,
+testssl's per-child timeout. Its children stay in its process group, so Stop reaches them all.
 """
 import json
 import os
@@ -19,8 +22,8 @@ import threading
 import time
 from pathlib import Path
 
-from scanengine.grammar import GRAMMARS, Ctx, Grammar, Refused
-from scanengine.intensity import DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
+from scanengine.grammar import GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused
+from scanengine.intensity import DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, tls_parallel_of
 
 
 class Stopped(Exception):
@@ -74,6 +77,9 @@ class Guard:
             home = self.ctx.run_dir / ".nxc"
             home.mkdir(exist_ok=True)
             return {**os.environ, "NXC_PATH": str(home)}
+        if tool == "testssl-mass":
+            return {**os.environ, "MAX_PARALLEL": str(tls_parallel_of(self.intensity)),
+                    "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
         return None
 
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:

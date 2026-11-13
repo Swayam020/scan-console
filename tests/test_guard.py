@@ -274,3 +274,90 @@ def test_guard_refuses_caller_rate_flags_for_nuclei(ctx, tmp_path):
 
 def test_guard_default_intensity_matches_today(ctx, tmp_path):
     assert nuclei_guard(ctx, tmp_path).intensity == DEFAULT_INTENSITY
+
+
+
+# --- testssl-mass: MAX_PARALLEL / MAX_WAIT_TEST from the run's intensity (plan E) ---------------
+from scanengine.grammar import mass_line, mass_targets_path    # noqa: E402
+from scanengine.intensity import Intensity as _Intensity       # noqa: E402
+
+
+def mass_env_tool(tmp_path):
+    script = tmp_path / "massenv.sh"
+    script.write_text('#!/bin/sh\necho "MAX_PARALLEL=${MAX_PARALLEL-unset} '
+                      'MAX_WAIT_TEST=${MAX_WAIT_TEST-unset}"\n')
+    script.chmod(0o755)
+    return str(script)
+
+
+def write_targets(ctx, *targets):
+    (ctx.run_dir / "tls").mkdir(exist_ok=True)
+    path = mass_targets_path(ctx)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, "".join(mass_line(t, None, ctx) + "\n" for t in targets).encode())
+    os.close(fd)
+    return str(path)
+
+
+@pytest.mark.parametrize("intensity,want", [(None, "4"), (_Intensity(50, 10, 6), "6"),
+                                            (_Intensity(50, 10, 20), "8"),
+                                            (_Intensity(50, 10, 1), "1")])
+def test_testssl_mass_gets_capped_max_parallel_and_max_wait(ctx, tmp_path, monkeypatch,
+                                                            intensity, want):
+    monkeypatch.setenv("MAX_PARALLEL", "64")        # an inherited value never survives
+    monkeypatch.setenv("MAX_WAIT_TEST", "99999")
+    path = write_targets(ctx, "192.0.2.5:443", "192.0.2.6:443")
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"testssl-mass": mass_env_tool(tmp_path)},
+              intensity=intensity)
+    assert g.call("testssl-mass", ["--quiet", "--file", path, "--mode", "parallel"],
+                  "tls/testssl-mass.log") == 0
+    out = (ctx.run_dir / "tls" / "testssl-mass.log").read_text().strip()
+    assert out == f"MAX_PARALLEL={want} MAX_WAIT_TEST=300"
+    record = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()][-1]
+    assert record["result"] == "ALLOWED" and record["tool"] == "testssl-mass"
+    assert record["targets"] == ["192.0.2.5:443", "192.0.2.6:443"]
+
+
+def test_other_tools_do_not_get_testssl_caps(ctx, tmp_path, monkeypatch):
+    monkeypatch.delenv("MAX_PARALLEL", raising=False)
+    g = make_guard(ctx, tmp_path, {"testssl": mass_env_tool(tmp_path)},
+                   {"testssl": Grammar(positional=target_ip)})
+    g.call("testssl", ["192.0.2.5"], "t.log")
+    assert (ctx.run_dir / "t.log").read_text().strip() == "MAX_PARALLEL=unset MAX_WAIT_TEST=unset"
+
+
+def test_stop_kills_a_mass_process_and_its_backgrounded_children(ctx, tmp_path):
+    # testssl --mode parallel starts its children with `&` from the parent shell: same pgid
+    path = write_targets(ctx, "192.0.2.5:443")
+    pids = tmp_path / "pids"
+    script = tmp_path / "fakemass.sh"
+    script.write_text(f"#!/bin/sh\nsleep 60 &\necho $! >> {pids}\nsleep 60 &\n"
+                      f"echo $! >> {pids}\nwait\n")
+    script.chmod(0o755)
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"testssl-mass": str(script)})
+    import threading as _t
+    done = []
+    th = _t.Thread(target=lambda: done.append(_call_quiet(g, path)))
+    th.start()
+    deadline = time.time() + 10
+    while (not pids.exists() or len(pids.read_text().split()) < 2) and time.time() < deadline:
+        time.sleep(0.05)
+    g.stop()
+    th.join(15)
+    assert not th.is_alive() and done == ["stopped"]
+    for pid in map(int, pids.read_text().split()):
+        try:
+            os.kill(pid, 0)
+            alive = True
+        except ProcessLookupError:
+            alive = False
+        assert not alive, pid
+
+
+def _call_quiet(g, path):
+    try:
+        g.call("testssl-mass", ["--quiet", "--file", path, "--mode", "parallel"],
+               "tls/testssl-mass.log")
+    except Stopped:
+        return "stopped"
+    return "returned"
