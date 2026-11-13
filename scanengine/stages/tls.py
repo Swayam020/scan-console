@@ -177,6 +177,9 @@ def _bump(errors: dict[str, int], name: str) -> None:
 MASS_UNKNOWN = "mass-mode: unknown"
 MASS_TIMEOUT = "mass-mode: timeout"
 MASS_SCANPROBLEM = "mass-mode: scanProblem"
+# the guard's timeout on the one call (mass_timeout) fired and killed the whole group: not the same
+# thing as testssl killing one child at MAX_WAIT_TEST (MASS_TIMEOUT)
+MASS_BUDGET = "mass-mode: batch budget exhausted"
 MASS_LOG = "tls/testssl-mass.log"
 
 
@@ -381,12 +384,15 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
                            counts=extra)
     written = hashlib.sha256(text.encode("ascii")).hexdigest()
     extra["targets_file_sha256"] = written
-    rc = None
+    rc, budget_out = None, False
     try:
         rc = ctx.guard.call("testssl-mass", ["--quiet", "--file", str(path), "--mode", "parallel"],
                             MASS_LOG, timeout=mass_timeout(len(start), parallel))
     except subprocess.TimeoutExpired:
-        pass                     # the guard killed the group; each target is judged below
+        budget_out = True        # the guard killed the group; each target is judged below
+        extra["batch_budget_exhausted"] = True
+        spent = f"batch budget of {mass_timeout(len(start), parallel)} s exhausted"
+        note = f"{note}; {spent}" if note else spent
     if isinstance(rc, int):      # the parent's own exit code, named as the sequential path does
         extra["mass_exit"] = rc
         if rc >= 240:
@@ -398,8 +404,13 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
                            "(sha256 tripwire); results not trusted", counts=extra)
     for ip, port, _ in start:
         json_path = ctx.run_dir / f"tls/{ip}_{port}.json"
+        if budget_out and (interrupted_testssl_json(json_path)
+                           or not usable_testssl_json(json_path)):
+            failed += 1             # the group TERM also runs a child's trap: can't tell apart
+            _bump(errors, MASS_BUDGET)
+            continue
         if interrupted_testssl_json(json_path):
-            failed += 1                             # killed at MAX_WAIT_TEST (or by Stop)
+            failed += 1                             # testssl killed it at MAX_WAIT_TEST
             _bump(errors, MASS_TIMEOUT)
             continue
         if not usable_testssl_json(json_path):

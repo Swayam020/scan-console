@@ -167,7 +167,7 @@ def test_a_timed_out_batch_counts_every_target_without_usable_json_failed(tmp_pa
                                               "192.0.2.6:8443": None}, timeout_all=True)
     result = run_mass(tmp_path, guard, seen)
     assert result.counts["checked"] == 1 and result.counts["failed"] == 2
-    assert result.counts["errors"] == {"mass-mode: timeout": 1, "mass-mode: unknown": 1}
+    assert result.counts["errors"] == {tls.MASS_BUDGET: 2}          # item 5
 
 
 def test_all_failed_in_mass_mode_is_failed(tmp_path):
@@ -417,3 +417,25 @@ def test_item4_a_findings_exit_of_the_parent_is_recorded_but_not_an_error(tmp_pa
     result = run_mass(tmp_path, guard, seen)
     assert result.counts["mass_exit"] == 3 and "errors" not in result.counts
     assert result.state == "done" and result.counts["checked"] == 3
+
+
+def test_item5_batch_budget_exhausted_is_its_own_error_name(tmp_path):
+    """Spark item 5: the guard's whole-call timeout (the batch budget) is not a per-child
+    MAX_WAIT_TEST kill. When the guard killed the group, every target without a usable JSON (an
+    interrupted footer included: the group TERM also runs the trap) counts as budget exhausted."""
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, bodies={"192.0.2.5:443": "INTERRUPTED",
+                                              "192.0.2.6:8443": None}, timeout_all=True)
+    result = run_mass(tmp_path, guard, seen)
+    assert result.counts["errors"] == {tls.MASS_BUDGET: 2}
+    assert tls.MASS_BUDGET == "mass-mode: batch budget exhausted" != tls.MASS_TIMEOUT
+    assert result.counts["batch_budget_exhausted"] is True
+    assert "batch budget" in result.reason
+
+
+def test_item5_without_a_guard_timeout_an_interrupted_child_is_max_wait_test(tmp_path):
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, bodies={"192.0.2.6:8443": "INTERRUPTED"})
+    result = run_mass(tmp_path, guard, seen)
+    assert result.counts["errors"] == {tls.MASS_TIMEOUT: 1}
+    assert "batch_budget_exhausted" not in result.counts
