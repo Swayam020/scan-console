@@ -78,6 +78,12 @@ class Guard:
             home.mkdir(exist_ok=True)
             return {**os.environ, "NXC_PATH": str(home)}
         if tool == "testssl-mass":
+            # Checked against testssl.sh 3.2.5 (the reviewer 20:54, re-read 13 Nov): `--mode parallel` is a
+            # mass-testing option (l.24613); MAX_PARALLEL and MAX_WAIT_TEST are read from the
+            # environment as defaults, ${MAX_PARALLEL:-20} / ${MAX_WAIT_TEST:-1200} (l.442-443); a child
+            # over MAX_WAIT_TEST is killed (l.23801-23804); children are started with a plain `&`
+            # (l.23759-23762, no setsid), so they share this call's process group and Stop's group
+            # kill reaches them. tests/test_tls_parallel.py re-checks this against an installed copy.
             return {**os.environ, "MAX_PARALLEL": str(tls_parallel_of(self.intensity)),
                     "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
         return None

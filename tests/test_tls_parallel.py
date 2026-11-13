@@ -320,3 +320,20 @@ def test_end_to_end_with_a_fake_testssl_through_the_real_guard(tmp_path, monkeyp
     audit = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()]
     assert [r["result"] for r in audit] == ["ALLOWED"] and audit[0]["tool"] == "testssl-mass"
     assert audit[0]["targets"] == [f"{ip}:443" for ip in ips] + ["192.0.2.20:9999"]
+
+
+def test_item1_installed_testssl_has_the_mass_mode_facts_the_guard_relies_on():
+    """Spark item 1 (cleared by the reviewer against 3.2.5): read-only grep of the installed script;
+    skipped where testssl.sh is not installed. Never runs it."""
+    import re
+    import shutil
+    found = shutil.which("testssl.sh") or shutil.which("testssl")
+    if found is None:
+        pytest.skip("testssl.sh not installed")
+    src = Path(found).resolve().read_text(errors="replace")
+    assert re.search(r"^\s*--mode\|--mode=\*\)", src, re.M)
+    assert re.search(r"^MAX_PARALLEL=\$\{MAX_PARALLEL:-\d+\}", src, re.M)
+    assert re.search(r"^MAX_WAIT_TEST=\$\{MAX_WAIT_TEST:-\d+\}", src, re.M)
+    assert re.search(r"-ge \$MAX_WAIT_TEST \]\]; then\s*\n(\s*#.*\n)*\s*kill \$\{PARALLEL_TESTING_PID", src)
+    assert re.search(r'CHILD_MASS_TESTING=true "\$0" .*&\s*$', src, re.M)
+    assert "setsid" not in src
