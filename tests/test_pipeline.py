@@ -118,3 +118,9 @@ def test_a_loaded_vendor_table_leaves_no_warning(tmp_path):
     run = setup(tmp_path)
     run_pipeline(new_state(["discover"]), make_ctx(run), {"0050C2": "Example"}, {"discover": ok()})
     assert json.loads((run / "findings.json").read_text())["warnings"] == []
+
+
+def test_smb_runs_after_versions_and_needs_ports():
+    from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
+    assert STAGE_ORDER.index("smb") == STAGE_ORDER.index("versions") + 1
+    assert DEPENDS["smb"] == "ports" and "smb" in default_registry()

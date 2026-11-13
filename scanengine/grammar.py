@@ -126,6 +126,9 @@ class Grammar:
     lead: tuple[str, ...] = ()                   # fixed leading tokens, e.g. nxc's "smb"
     required_any: frozenset[str] = frozenset()   # at least one of these flags must appear
     forced: tuple[str, ...] = ()                 # appended by the guard, never by the caller
+    # (flag, value) pairs the guard appends when the caller did not give that flag; a valued flag
+    # here may appear at most once, so a caller can lower the default but never stack a second one
+    defaults: tuple[tuple[str, str], ...] = ()
 
     def vet(self, args: list[str], ctx: Ctx) -> tuple[list[str], list[str]]:
         args = list(args)
@@ -140,6 +143,8 @@ class Grammar:
                 seen.add(token)
                 i += 1
             elif token in self.valued:
+                if token in seen and token in dict(self.defaults):
+                    raise Refused(f"{token} may be given once")
                 if i + 1 >= len(rest):
                     raise Refused(f"{token} needs a value")
                 if rest[i + 1].startswith("-"):   # parsers disagree on '-x' as a value: refuse
@@ -159,6 +164,9 @@ class Grammar:
             raise Refused(f"one of {', '.join(sorted(self.required_any))} is required")
         if not targets:
             raise Refused("no target")
+        for flag, value in self.defaults:
+            if flag not in seen:
+                out += [flag, value]
         return out + list(self.forced), targets
 
 
@@ -200,7 +208,9 @@ GRAMMARS.update({
         target_flags=frozenset({"-u"}),
         forced=("-rl", "50", "-t", "10")),
     # NetExec: unauthenticated SMB fingerprint only. No -u/-p/-H, no modules, no actions.
-    "nxc": Grammar(lead=("smb",), positional=target_ip),
+    # Threads: nxc's own default is 256 concurrent hosts; at most 32, 16 unless the caller says.
+    "nxc": Grammar(lead=("smb",), valued={"-t": int_between(1, 32)}, positional=target_ip,
+                   defaults=(("-t", "16"),)),
     "testssl": Grammar(
         bare=frozenset({"--quiet"}),
         valued={"--jsonfile": out_path},

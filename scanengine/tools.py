@@ -17,7 +17,7 @@ BINARIES = {"nmap": ("nmap",), "nuclei": ("nuclei",), "naabu": ("naabu",), "http
 RAW_TOOLS = {"nmap", "naabu", "arp-scan"}
 # The tools a stage calls today; the rest of BINARIES arrive with M5. Only these are a gap worth
 # a dashboard warning (a test keeps this in step with the guard.call sites in stages/).
-STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan")
+STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc")
 # Fixed local argv per tool, so a version probe can never reach the network: the ProjectDiscovery
 # tools get -duc, which switches their update-server check off, and every probe times out at 10 s.
 VERSION_ARGS = {"nmap": ["--version"], "nuclei": ["-version", "-duc"],

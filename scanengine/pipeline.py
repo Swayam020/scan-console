@@ -5,14 +5,14 @@ from scanengine.guard import Stopped
 from scanengine.run import RunState, now_iso
 from scanengine.stages import StageContext
 
-STAGE_ORDER = ("discover", "ports", "versions", "web", "wazuh")
-DEPENDS = {"ports": "discover", "versions": "ports", "web": "versions"}
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "wazuh")
+DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "versions"}
 
 
 def default_registry() -> dict:
-    from scanengine.stages import discover, ports, versions, web, wazuh
+    from scanengine.stages import discover, ports, smb, versions, web, wazuh
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
-            "web": web.run, "wazuh": wazuh.run}
+            "smb": smb.run, "web": web.run, "wazuh": wazuh.run}
 
 
 def _attempt(stage, func) -> None:

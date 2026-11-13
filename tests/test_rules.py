@@ -37,7 +37,11 @@ BAD_WHENS = [("ports_all", {"ports_all": []}),
              ("role_in", {"role_in": []}),
              ("role_in", {"role_in": "windows"}),
              ("wazuh", {"wazuh": "maybe"}),
-             ("smb_signing", {"smb_signing": "sometimes"})]
+             ("smb_signing", {"smb_signing": "sometimes"}),
+             ("smbv1", {"smbv1": "yes"}),
+             ("smbv1", {"smbv1": True}),
+             ("smb_dc", {"smb_dc": "true"}),
+             ("smb_dc", {"smb_dc": 1})]
 
 
 @pytest.mark.parametrize("key,when", BAD_WHENS)
@@ -305,3 +309,35 @@ def test_shipped_rules_name_no_client_distributor_or_org():
     text = CONFIG_RULES.read_text(encoding="utf-8").lower()
     for term in ("corp", "clientco", "198.51.100."):
         assert term not in text, term
+
+
+
+# --- NetExec facts (M5 Task 4) ---------------------------------------------------------------
+def with_smb(d, **smb):
+    return dict(d, smb={"domain": "corp.example", "os": "Windows", "smbv1": False,
+                        "null_auth": False, "dc": False} | smb)
+
+
+def test_smbv1_and_smb_dc_conditions():
+    assert _check_when({"smbv1": "enabled", "smb_dc": True}) is None
+    assert _check_when({"smbv1": "disabled", "smb_dc": False}) is None
+    old = with_smb(device("192.0.2.13", ports=(445,)), smbv1=True)
+    new = with_smb(device("192.0.2.11", ports=(445,)))
+    unknown = device("192.0.2.12", ports=(445,))           # no smb.json record: neither state
+    assert matches(old, {"smbv1": "enabled"}) and not matches(old, {"smbv1": "disabled"})
+    assert matches(new, {"smbv1": "disabled"}) and not matches(new, {"smbv1": "enabled"})
+    assert not matches(unknown, {"smbv1": "enabled"}) and not matches(unknown, {"smbv1": "disabled"})
+    dc = with_smb(device("192.0.2.10", ports=(445,)), dc=True)
+    assert matches(dc, {"smb_dc": True}) and not matches(new, {"smb_dc": True})
+    assert not matches(unknown, {"smb_dc": False})
+
+
+def test_shipped_rules_flag_smbv1_and_name_a_dc_from_nxc():
+    rs = load(CONFIG_RULES)
+    dc = with_smb(device("192.0.2.10", ports=(445,)), dc=True)    # no 53/88/389 seen
+    old = with_smb(device("192.0.2.13", ports=(445,)), smbv1=True)
+    devs = [dc, old]
+    assign_roles(devs, rs.roles)
+    assert dc["role"] == "domain-controller" and old["role"] == "windows"
+    smbv1 = next(f for f in evaluate(devs, rs.rules) if f["rule"] == "smbv1-enabled")
+    assert smbv1["severity"] == "high" and smbv1["devices"] == [{"id": "192.0.2.13", "name": ""}]

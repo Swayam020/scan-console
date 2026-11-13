@@ -132,3 +132,37 @@ def test_wazuh_coverage_is_checked_when_the_agents_file_exists(tmp_path):
               agents="6|pc1|192.0.2.10|any|active|0|Microsoft Windows 11 Pro\n")
     dev, = build(tmp_path, {}, SCOPE)
     assert dev["wazuh"]["name"] == "pc1" and dev["wazuh_checked"] is True
+
+
+# --- smb.json from the NetExec stage (M5 Task 4) -------------------------------------------
+def smb_entry(**over):
+    return {"name": "PC-11", "domain": "corp.example", "os": "Windows 10", "signing": True,
+            "smbv1": False, "null_auth": False, "dc": False} | over
+
+
+def test_smb_json_signing_beats_the_nmap_script(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.11", "mac": "", "seen_by": "tcp"},
+                         {"ip": "192.0.2.12", "mac": "", "seen_by": "tcp"}],
+              {"192.0.2.11": {"ports": [port(445)], "hostscripts": {
+                  "smb2-security-mode": "Message signing enabled and required"}},
+               "192.0.2.12": {"ports": [port(445)], "hostscripts": {
+                  "smb2-security-mode": "Message signing enabled but not required"}}})
+    (tmp_path / "smb.json").write_text(json.dumps({"192.0.2.11": smb_entry(signing=False)}))
+    a, b = build(tmp_path, {}, SCOPE)
+    assert a["smb_signing"] == "not-required"           # nxc says so, whatever nmap said
+    assert b["smb_signing"] == "not-required"           # no nxc record: the nmap script stands
+    assert a["smb"] == {"domain": "corp.example", "os": "Windows 10", "smbv1": False,
+                        "null_auth": False, "dc": False}
+    assert b["smb"] is None
+
+
+def test_smb_json_name_is_the_netbios_fallback(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.11", "mac": "", "seen_by": "tcp"},
+                         {"ip": "192.0.2.12", "mac": "", "seen_by": "tcp"}],
+              {"192.0.2.11": {"ports": [port(445)], "hostscripts": {}},
+               "192.0.2.12": {"ports": [port(445)], "hostscripts": nb("FROM-NMAP")}})
+    (tmp_path / "smb.json").write_text(json.dumps({"192.0.2.11": smb_entry(),
+                                                   "192.0.2.12": smb_entry(name="FROM-NXC")}))
+    a, b = build(tmp_path, {}, SCOPE)
+    assert a["names"]["netbios"] == "PC-11" and a["smb_signing"] == "required"
+    assert b["names"]["netbios"] == "FROM-NMAP"

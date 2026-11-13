@@ -9,12 +9,13 @@ from pathlib import Path
 import yaml
 
 CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
-              "role_in", "wazuh", "smb_signing"}
+              "role_in", "wazuh", "smb_signing", "smbv1", "smb_dc"}
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
 WAZUH_STATES = ("present", "absent")
 SMB_SIGNING_STATES = ("required", "not-required")   # what inventory.smb_signing can report
+SMBV1_STATES = ("enabled", "disabled")              # from the smb stage (NetExec)
 NOT_A_MAPPING = "must be a mapping"                 # a file whose whole document is a list or text
 
 
@@ -72,6 +73,10 @@ def _check_when(when) -> str | None:
         return f"wazuh must be one of {', '.join(WAZUH_STATES)}"
     if "smb_signing" in when and when["smb_signing"] not in SMB_SIGNING_STATES:
         return f"smb_signing must be one of {', '.join(SMB_SIGNING_STATES)}"
+    if "smbv1" in when and when["smbv1"] not in SMBV1_STATES:
+        return f"smbv1 must be one of {', '.join(SMBV1_STATES)}"
+    if "smb_dc" in when and type(when["smb_dc"]) is not bool:
+        return "smb_dc must be true or false"
     return None
 
 
@@ -158,6 +163,10 @@ def matches(device: dict, when: dict) -> bool:
             "wazuh": lambda: device.get("wazuh_checked", True)      # unchecked coverage proves nothing
             and (device["wazuh"] is None) == (want == "absent"),
             "smb_signing": lambda: device["smb_signing"] == want,
+            # a device the smb stage has no record for matches neither state
+            "smbv1": lambda: device.get("smb") is not None
+            and device["smb"].get("smbv1") is (want == "enabled"),
+            "smb_dc": lambda: device.get("smb") is not None and device["smb"].get("dc") is want,
         }[key]()
         if not ok:
             return False

@@ -1,9 +1,13 @@
 # Roles: first match wins, per device. Findings: one per rule, listing every matching device.
 # Conditions (all must hold): ports_all, ports_any, name_regex, vendor_regex, product_regex,
-# role_in, wazuh (present|absent), smb_signing (required|not-required).
+# role_in, wazuh (present|absent), smb_signing (required|not-required), and from the smb stage
+# (NetExec) smbv1 (enabled|disabled) and smb_dc (true|false); a device the smb stage has no
+# record for matches neither smbv1 nor smb_dc state.
 roles:
   - role: domain-controller
     when: { ports_all: [53, 88, 389, 445] }
+  - role: domain-controller                # NetExec reports a DC even when 53/88/389 were not seen
+    when: { smb_dc: true }
   # Tier-0 by name: any privileged-access vault, then session managers / jump hosts. The leading
   # boundary keeps PAMELA-PC, VAULTBOY-LAPTOP and DESKTOP-JUMPER7 out (tests pin both sides).
   - role: pam-vault
@@ -33,6 +37,11 @@ rules:
     title: "Privileged-access vault accepts RDP"
     when: { role_in: [pam-vault], ports_any: [3389] }
     action: "Block 3389 except from an admin jump host; apply the vault vendor's hardening guide."
+  - id: smbv1-enabled
+    severity: high
+    title: "SMBv1 enabled"
+    when: { smbv1: enabled }
+    action: "Disable SMBv1 (Remove-WindowsFeature FS-SMB1 / GPO); it is the EternalBlue protocol."
   - id: windows-no-agent
     severity: medium
     title: "Windows host has no SIEM agent"

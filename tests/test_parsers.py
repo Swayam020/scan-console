@@ -116,3 +116,21 @@ def test_parse_ip_addr_maps_each_address_to_its_interface_and_subnet():
     assert got["192.0.2.6"] == ("wlp2s0", ipaddress.IPv4Network("192.0.2.0/24"))
     assert got["100.64.0.9"] == ("tailscale0", ipaddress.IPv4Network("100.64.0.9/32"))
     assert len(got) == 3
+
+
+# --- NetExec smb (M5 Task 4) ---------------------------------------------------------------
+from scanengine.parsers import parse_nxc_smb                         # noqa: E402
+
+
+def test_parse_nxc_smb_reads_host_lines_through_colour_and_suffixes():
+    got = parse_nxc_smb((FIXTURES / "m5" / "nxc-smb.log").read_text())
+    assert got["192.0.2.10"] == {"name": "DC01", "domain": "corp.example",
+                                 "os": "Windows Server 2019 Standard 17763 x64", "signing": True,
+                                 "smbv1": False, "null_auth": True, "dc": True}
+    assert got["192.0.2.11"] == {"name": "PC-11", "domain": "corp.example",
+                                 "os": "Windows 10 / Server 2016 Build 19041 x64",
+                                 "signing": False, "smbv1": False, "null_auth": False, "dc": False}
+    assert got["192.0.2.12"]["smbv1"] is True and got["192.0.2.12"]["os"] == "Unix - Samba"
+    # the null-session [+] line, the error line, the progress bar and the torn line say nothing
+    # about signing: no host record from them; the stray address is the stage's to drop
+    assert sorted(got) == ["192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.200"]

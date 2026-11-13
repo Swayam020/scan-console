@@ -143,3 +143,31 @@ def parse_ip_addr(text: str) -> dict[str, tuple[str, ipaddress.IPv4Network]]:
                 continue
             found.setdefault(str(addr.ip), (fields[1], addr.network))
     return found
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+NXC_FIELD_RE = re.compile(r"\(([A-Za-z][A-Za-z0-9 ]*):([^()]*)\)")
+
+
+def parse_nxc_smb(text: str) -> dict[str, dict]:
+    """nxc smb host lines -> ip -> {name, domain, os, signing, smbv1, null_auth, dc}.
+    `SMB <ip> <port> <NAME> [*] <os> (name:N) (domain:D) (signing:True) (SMBv1:False) ...`;
+    only a line carrying a complete (signing:…) field is a host record (a torn line, the [+]
+    null-session line and the progress bar are not)."""
+    hosts = {}
+    for raw in text.splitlines():
+        line = ANSI_RE.sub("", raw)
+        fields = line.split()
+        if len(fields) < 6 or fields[0] != "SMB" or not _ipv4(fields[1]) or "[*]" not in fields:
+            continue
+        tags = {k.strip().lower(): v.strip() for k, v in NXC_FIELD_RE.findall(line)}
+        if tags.get("signing") not in ("True", "False"):
+            continue
+        detail = line.split("[*]", 1)[1]
+        os_name = detail.split(" (", 1)[0].strip()
+        hosts[fields[1]] = {"name": tags.get("name") or fields[3], "domain": tags.get("domain", ""),
+                            "os": os_name, "signing": tags["signing"] == "True",
+                            "smbv1": tags.get("smbv1") == "True",
+                            "null_auth": tags.get("null auth") == "True",
+                            "dc": tags.get("dc") == "True"}
+    return hosts

@@ -289,3 +289,68 @@ def test_discover_a_failed_arp_scan_leaves_the_sweep_standing(tmp_path):
                                    tools=tool_infos("nmap", "arp-scan", privileged=("arp-scan",))))
     assert result.state == "done" and result.counts["live"] == 1
     assert result.counts["arp_scan"] == "failed: arp-scan exited 1"
+
+
+# --- smb: unauthenticated NetExec fingerprint (M5 Task 4) ----------------------------------
+from helpers import FIXTURES                                       # noqa: E402
+from scanengine.stages import smb                                  # noqa: E402
+
+NXC_LOG = (FIXTURES / "m5" / "nxc-smb.log").read_text()
+
+
+def ports_json(tmp_path, table):
+    (tmp_path / "ports.json").write_text(json.dumps(
+        {ip: [{"port": p, "proto": "tcp", "service": "", "product": "", "scripts": {},
+               "cert_sha1": None} for p in ps] for ip, ps in table.items()}))
+
+
+def nxc_plays(tmp_path, text=NXC_LOG, rc=0):
+    def handler(tool, args, log):
+        with open(tmp_path / log, "a") as f:            # the guard appends to the log
+            f.write(text)
+        return rc
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_smb_fingerprints_non_fragile_hosts_with_445_open(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [88, 445], "192.0.2.11": [445], "192.0.2.12": [445],
+                          "192.0.2.13": [139], "192.0.2.40": [445]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = nxc_plays(tmp_path)
+    result = smb.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("nxc")))
+    assert guard.calls == [("nxc", ["smb", "192.0.2.10", "192.0.2.11", "192.0.2.12", "-t", "16"])]
+    assert guard.logs == ["smb.log"]
+    vet_calls(guard, scope=scope)
+    saved = read(tmp_path, "smb.json")
+    # only the addresses nxc was given: .13 (no 445 here) and the stray .200 are dropped
+    assert sorted(saved) == ["192.0.2.10", "192.0.2.11", "192.0.2.12"]
+    assert saved["192.0.2.10"]["dc"] is True and saved["192.0.2.11"]["signing"] is False
+    assert result.state == "done"
+    assert result.counts == {"hosts": 3, "fingerprinted": 3, "fragile_skipped": 1}
+
+
+def test_smb_without_targets_is_done_and_calls_nothing(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [22], "192.0.2.11": []})
+    guard = nxc_plays(tmp_path)
+    result = smb.run(make_ctx(tmp_path, guard, tools=tool_infos("nxc")))
+    assert guard.calls == [] and result.state == "done" and result.counts["hosts"] == 0
+    assert read(tmp_path, "smb.json") == {}
+
+
+def test_smb_skips_naming_the_tool_when_nxc_cannot_run(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [445]})
+    for infos, why in ((tool_infos("nmap"), "nxc is not installed"),
+                       (tool_infos(rejected=("nxc",)), "not nxc: identity check failed")):
+        guard = nxc_plays(tmp_path)
+        result = smb.run(make_ctx(tmp_path, guard, tools=infos))
+        assert guard.calls == [] and result.state == "skipped" and result.reason == why
+
+
+def test_smb_exit_code_fails_the_stage_only_when_nothing_was_read(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [445]})
+    result = smb.run(make_ctx(tmp_path, nxc_plays(tmp_path, text="boom\n", rc=1),
+                              tools=tool_infos("nxc")))
+    assert result.state == "failed" and "nxc exited 1" in result.reason
+    (tmp_path / "smb.log").unlink()
+    result = smb.run(make_ctx(tmp_path, nxc_plays(tmp_path, rc=1), tools=tool_infos("nxc")))
+    assert result.state == "done" and result.counts["fingerprinted"] == 1
