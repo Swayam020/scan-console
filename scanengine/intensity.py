@@ -1,7 +1,13 @@
-"""Per-run nuclei intensity: site default, optional engagement cap, product ceiling.
+"""Per-run intensity: site default, optional engagement cap, product ceiling.
 
-The guard is the last word: callers can never pass -rl/-c, and values above the
-product ceiling are clamped here and in the guard, never forwarded as-is.
+web_rps / web_concurrency: nuclei's -rl/-c. tls_parallel: how many testssl.sh children the tls
+stage's one mass-mode call may run at once (testssl's MAX_PARALLEL). The guard is the last word:
+callers can never pass -rl/-c or MAX_PARALLEL, and values above the product ceiling are clamped
+here and in the guard, never forwarded as-is.
+
+tls_parallel is optional everywhere: None on a site means the product default (4), None on an
+engagement means no cap. It stays None through resolve_intensity when neither sets it, so an
+engagement written before tls_parallel existed keeps its checksum.
 """
 from __future__ import annotations
 
@@ -11,12 +17,15 @@ WEB_RPS_DEFAULT = 50
 WEB_CONCURRENCY_DEFAULT = 10
 WEB_RPS_CEILING = 150
 WEB_CONCURRENCY_CEILING = 25
+TLS_PARALLEL_DEFAULT = 4
+TLS_PARALLEL_CEILING = 8
 
 
 @dataclass(frozen=True)
 class Intensity:
     web_rps: int
     web_concurrency: int
+    tls_parallel: int | None = None    # None: product default on a site, no cap on an engagement
 
 
 DEFAULT_INTENSITY = Intensity(WEB_RPS_DEFAULT, WEB_CONCURRENCY_DEFAULT)
@@ -40,21 +49,24 @@ def parse_intensity(block, where: str, *, required: bool) -> Intensity | None:
         return DEFAULT_INTENSITY if required else None
     if not isinstance(block, dict):
         raise ValueError(f"{where}: intensity must be a mapping of web_rps and web_concurrency")
-    unknown = set(block) - {"web_rps", "web_concurrency"}
+    unknown = set(block) - {"web_rps", "web_concurrency", "tls_parallel"}
     if unknown:
         key = sorted(unknown)[0]
         raise ValueError(f"{where}: intensity.{key}: unknown key")
+    tls = (None if "tls_parallel" not in block
+           else _positive_int(block["tls_parallel"], "intensity.tls_parallel", where))
     if required:
         rps = (WEB_RPS_DEFAULT if "web_rps" not in block
                else _positive_int(block["web_rps"], "intensity.web_rps", where))
         conc = (WEB_CONCURRENCY_DEFAULT if "web_concurrency" not in block
                 else _positive_int(block["web_concurrency"], "intensity.web_concurrency", where))
-        return Intensity(rps, conc)
+        return Intensity(rps, conc, tls)
     if "web_rps" not in block or "web_concurrency" not in block:
         missing = "web_rps" if "web_rps" not in block else "web_concurrency"
         raise ValueError(f"{where}: intensity.{missing}: missing required key")
     return Intensity(_positive_int(block["web_rps"], "intensity.web_rps", where),
-                     _positive_int(block["web_concurrency"], "intensity.web_concurrency", where))
+                     _positive_int(block["web_concurrency"], "intensity.web_concurrency", where),
+                     tls)
 
 
 def resolve_intensity(site: Intensity, engagement: Intensity | None = None
@@ -77,9 +89,26 @@ def resolve_intensity(site: Intensity, engagement: Intensity | None = None
         notes.append(f"web_concurrency {conc} exceeds product ceiling {WEB_CONCURRENCY_CEILING}; "
                      f"clamped to {WEB_CONCURRENCY_CEILING}")
         conc = WEB_CONCURRENCY_CEILING
-    return Intensity(rps, conc), notes
+    tls = site.tls_parallel
+    if engagement is not None and engagement.tls_parallel is not None:
+        current = TLS_PARALLEL_DEFAULT if tls is None else tls
+        if engagement.tls_parallel < current:
+            notes.append(f"engagement intensity tls_parallel {engagement.tls_parallel} caps the "
+                         f"site tls_parallel {current}")
+        tls = min(current, engagement.tls_parallel)
+    if tls is not None and tls > TLS_PARALLEL_CEILING:
+        notes.append(f"tls_parallel {tls} exceeds product ceiling {TLS_PARALLEL_CEILING}; "
+                     f"clamped to {TLS_PARALLEL_CEILING}")
+        tls = TLS_PARALLEL_CEILING
+    return Intensity(rps, conc, tls), notes
 
 
 def clamp_to_ceiling(intensity: Intensity) -> tuple[Intensity, list[str]]:
     """The guard's last cap: never inject above the product ceiling."""
     return resolve_intensity(intensity, None)
+
+
+def tls_parallel_of(intensity: Intensity) -> int:
+    """The testssl MAX_PARALLEL to use: the set value (default 4), never above the ceiling."""
+    n = TLS_PARALLEL_DEFAULT if intensity.tls_parallel is None else intensity.tls_parallel
+    return max(1, min(n, TLS_PARALLEL_CEILING))

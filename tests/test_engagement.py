@@ -448,3 +448,34 @@ def test_load_rejects_bad_intensity(site):
     write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 0, "web_concurrency": 8})]))
     with pytest.raises(EngagementError, match="positive integer"):
         load_engagement(site, EID)
+
+
+def test_engagement_checksum_unchanged_without_tls_parallel_and_covers_it(site):
+    # an approval written before tls_parallel existed keeps its checksum; setting it changes it
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8})]))
+    eng = load_engagement(site, EID)
+    assert eng.intensity == Intensity(40, 8) and eng.intensity.tls_parallel is None
+    before = engagement_checksum(eng)
+    import dataclasses
+    import hashlib
+    import json as _json
+    payload = {"id": eng.id, "site": eng.site, "ranges": list(eng.ranges),
+               "profiles": list(eng.profiles), "window": {"start": eng.start.isoformat(),
+                                                          "end": eng.end.isoformat()},
+               "scope_sha256": eng.scope_sha256,
+               "intensity": {"web_rps": 40, "web_concurrency": 8}}
+    old_rule = hashlib.sha256(_json.dumps(payload, sort_keys=True,
+                                          separators=(",", ":")).encode()).hexdigest()
+    assert before == old_rule
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8,
+                                                           "tls_parallel": 2})]))
+    capped = load_engagement(site, EID)
+    assert capped.intensity.tls_parallel == 2 and engagement_checksum(capped) != before
+    assert dataclasses.replace(capped.intensity, tls_parallel=None) == eng.intensity
+
+
+def test_new_engagement_writes_tls_parallel_only_when_set(site):
+    path = new(site, intensity=Intensity(40, 8, 3))
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert doc["intensity"] == {"web_rps": 40, "web_concurrency": 8, "tls_parallel": 3}
+    assert load_engagement(site, EID).intensity == Intensity(40, 8, 3)
