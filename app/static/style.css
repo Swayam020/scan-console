@@ -179,6 +179,18 @@ th[aria-sort="descending"] .sort::after { content: " \25BC"; font-size: .7em; }
 .finding:first-of-type { border-top: 0; }
 .finding p { margin: 0 0 .25rem; }
 
+/* The findings page (M3): a card's action line and the devices it names, and the KPI strip — one
+   cell per severity, its count under the badge it is a count of. All five cells, always, because a
+   zero is an answer and not a gap in the page. */
+.finding .detail, .finding .devices { font-size: .94rem; }
+.finding .devices a { color: var(--ink); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); gap: .6rem;
+        margin: 0 0 1.25rem; }
+.kpi { display: flex; flex-direction: column; align-items: flex-start; gap: .35rem;
+       background: var(--panel); border: 1px solid var(--rule); border-radius: 6px;
+       padding: .6rem .8rem; }
+.kpi-n { font: 600 1.7rem/1.1 var(--text); }
+
 /* Stage progress: full when the stage is done, sliding while it runs (Task 5 fills in the bars)
    and nothing when it never ran. */
 .stage-bar { height: .5rem; border-radius: 3px; background: var(--ear); overflow: hidden;
