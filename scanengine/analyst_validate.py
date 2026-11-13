@@ -164,11 +164,16 @@ def validate(raw: str, pack: dict, devices: list[dict], site_rules: Path | None)
                 result[section].append(kept)
 
     result["priorities"].sort(key=lambda p: p["rank"])
+    for n, p in enumerate(result["priorities"], 1):  # 1..n: a dropped rank leaves no hole
+        p["rank"] = n
     ranked = {p["finding"] for p in result["priorities"]}
+    tried = {d["item"] for d in dropped if d["section"] == "priorities"}
     for fid, fact in index.items():                 # every finding is in the list, ranked or not
         if fid.startswith("F:") and fid not in ranked:
+            note = ("ranked by the analyst, but its reasoning was dropped by validation"
+                    if any(fid in t for t in tried) else "not ranked by the analyst")
             result["priorities"].append({"finding": fid, "rank": None, "title": fact["data"]["title"],
-                                         "note": "not ranked by the analyst", "cites": [fid]})
+                                         "note": note, "cites": [fid]})
     result["dropped"] = dropped
     return result
 

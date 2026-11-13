@@ -171,3 +171,12 @@ def test_a_number_not_in_the_cited_facts_is_dropped(pack, site):
                                    {"text": "SMB signing is off on 1 host.", "cites": [F_SMB]}])
     assert [s["text"] for s in r["summary"]] == ["SMB signing is off on 1 host."]
     assert any("number 5" in x for x in reasons(r, "summary"))
+
+
+def test_ranks_are_renumbered_and_a_dropped_rank_is_labelled_as_dropped(pack, site):
+    r = check(pack, site, priorities=[
+        {"finding": F_SMB, "rank": 1, "why": "w", "first_step": "s", "cites": [F_SMB]},
+        {"finding": F_AGENT, "rank": 2, "why": "on 9 hosts", "first_step": "s", "cites": [F_AGENT]},
+        {"finding": F_WEB, "rank": 3, "why": "w", "first_step": "s", "cites": [F_WEB]}])
+    assert [(p["finding"], p["rank"]) for p in r["priorities"]] == [(F_SMB, 1), (F_WEB, 2), (F_AGENT, None)]
+    assert "dropped by validation" in r["priorities"][-1]["note"]
