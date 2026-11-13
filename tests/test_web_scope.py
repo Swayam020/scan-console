@@ -64,7 +64,7 @@ from scanengine.engagement import new_engagement
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState, StageState
 from scanengine.site import load_site, scope_sha256
-from scanengine.tools import BINARIES, RAW_TOOLS, ToolInfo
+from scanengine.tools import BINARIES, RAW_TOOLS, STAGE_TOOLS, ToolInfo
 
 SITE = "lab"
 GHOST = "ghost"                         # a site with runs and audit, but no site folder at all
@@ -564,14 +564,21 @@ def test_a_tool_that_is_not_installed_is_a_warning_on_the_dashboard(tmp_path, mo
     page says which tools are missing before a scan of any kind is started, and says nothing about
     the ones that were found."""
     _runs, _sites, _cred, made = build(tmp_path)
-    found = ("nmap", "nuclei", "naabu", "httpx")
+    found = ("nmap", "naabu", "httpx")
     fake_inventory(monkeypatch, found, raw=("nmap", "naabu"))
     body = made.get("/").text
     warnings = element_html(body, id="tool-warnings")
     assert body.count('id="tool-warnings"') == 1           # one page-level line, not one per site
     words = visible(warnings).lower()
-    for name in BINARIES:
-        assert (name in words) is (name not in found), name
+    for name in BINARIES:                                  # only a tool some stage calls is a gap
+        assert (name in words) is (name not in found and name in STAGE_TOOLS), name
+
+
+def test_a_tool_no_stage_calls_yet_is_not_a_warning(tmp_path, monkeypatch):
+    """Tools the engine knows but no stage runs yet (M5's) would be a warning nobody can act on."""
+    _runs, _sites, _cred, made = build(tmp_path)
+    fake_inventory(monkeypatch, tuple(STAGE_TOOLS), raw=("nmap",))
+    assert not has_element(made.get("/").text, id="tool-warnings")
 
 
 def test_no_tool_warning_when_every_tool_is_found(tmp_path, monkeypatch):

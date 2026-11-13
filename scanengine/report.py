@@ -1,0 +1,385 @@
+"""The report (M4): every figure the PDF will show, counted from one finished run folder, then that
+context as a house-format page and that page as a PDF.
+
+`build_context` reads `run.json`, `inventory.json` and `findings.json` — a folder that was never
+analysed is refused — plus, when this run wrote them, `diff.json` and `wazuh.json`. Nothing is
+typed in: the KPIs, the summary sentences, the service counts and the appendices are all counted
+from those files, so a number the run never proved cannot appear. Anything a run may be missing
+(no `wazuh.json`, no previous run, devices whose agent state was never looked up, an old run.json
+with no tool versions) reads here as an explicit "not checked"/"not recorded" value, never as a
+zero and never as a crash.
+
+`render_html` fills `scanengine/templates/report.html` with that context and nothing else — the
+page is standalone (the house stylesheet is inlined, no script, no external asset), and every value
+the run read off the wire is escaped. `render_pdf` prints that page with headless Chrome, and
+`generate` does both into the run folder it read. A missing browser, a Chrome that fails, hangs or
+leaves no PDF behind is a `ReportError`: a report that could not be printed is stated, not handed
+out half-made.
+"""
+import json
+import os
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup
+
+from scanengine.rules import SEVERITIES
+from scanengine.run import RunState
+from scanengine.scope import ip_key
+from scanengine.site import Site
+
+NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
+OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
+SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names one finding at a time
+
+
+class ReportError(Exception):
+    pass
+
+
+class PrintError(ReportError):
+    """The page was written but could not be printed: no browser, or one that failed."""
+
+
+def _required_json(run_dir: Path, name: str):
+    """A file the report cannot be written without: absent reads as "never analysed", corrupt as
+    a refusal naming the file, because half a report is worse than a refused one."""
+    path = run_dir / name
+    if not path.is_file():
+        raise ReportError(NO_ANALYSIS)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:
+        raise ReportError(f"{path}: unreadable {name} ({exc})") from exc
+
+
+def _optional_json(run_dir: Path, name: str):
+    """A file only this kind of run writes: absent means "not checked", which the caller shows."""
+    path = run_dir / name
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:
+        raise ReportError(f"{path}: unreadable {name} ({exc})") from exc
+
+
+def _run_state(run_dir: Path) -> RunState:
+    path = run_dir / "run.json"
+    if not path.is_file():
+        raise ReportError(f"{run_dir}: no run.json; not a run folder")
+    try:
+        return RunState.load(run_dir)
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        raise ReportError(f"{path}: unreadable run.json ({exc})") from exc
+
+
+def _stamp(value, site: Site | None) -> str:
+    """A stamp as the report prints it: site runs in the site's own zone with its label, so a
+    reader in that office reads their own clock; a run with no site keeps the raw ISO string."""
+    if site is None:
+        return value
+    try:
+        when = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return value                      # a stamp we cannot read is shown as it was written
+    local = when.astimezone(site.tz())
+    return f"{local.strftime('%Y-%m-%d %H:%M')} {site.tz_label(local)}"
+
+
+def _device_name(device: dict) -> str:
+    """The best name the run has for a device, falling back to the address it is known by."""
+    n = device.get("names") or {}
+    return n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or device["id"]
+
+
+def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None) -> dict:
+    # what the run itself claims, as app.rundata.kpis does: every device must say its agent state
+    # was looked up, and a run that found no devices proves nothing either
+    checked = bool(devices) and all(d.get("wazuh_checked") for d in devices)
+    agented = [d for d in devices if d.get("wazuh")] if checked else []
+    by_severity = dict.fromkeys(SEVERITIES, 0)     # all five, always, so the template can loop
+    for f in findings:
+        by_severity[f["severity"]] += 1
+    alerts = wazuh.get("alerts_from_scan") if isinstance(wazuh, dict) else None
+    return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
+            "agents": {"checked": checked, "devices": len(agented),
+                       "addresses": sum(len(d["ips"]) for d in agented)},
+            "findings_by_severity": by_severity,
+            "high_or_critical": by_severity["critical"] + by_severity["high"],
+            "alerts_from_scan": alerts if isinstance(alerts, int) and not isinstance(alerts, bool)
+            else None}
+
+
+def _expand_findings(findings: list[dict], devices: list[dict]) -> list[dict]:
+    """Worst first, each hit carrying the addresses its device answered on as well as the name."""
+    by_id = {d["id"]: d for d in devices}
+    expanded = []
+    for f in findings:
+        hits = [{"id": h["id"], "name": h.get("name") or h["id"],     # a nameless host: the address
+                 "ips": by_id.get(h["id"], {}).get("ips", [h["id"]])} for h in f["devices"]]
+        expanded.append({**f, "devices": hits})
+    return expanded
+
+
+def _summary_points(findings: list[dict], kpis: dict) -> list[str]:
+    """The sentences a reader skims: the worst findings by name, then what the run covered, then
+    what the SIEM saw. A device list too long to name in full is cut after three with an ellipsis,
+    so a point never runs over; anything the run did not check says so instead of counting zero."""
+    points = []
+    for f in findings:
+        if f["severity"] not in SUMMARY_SEVERITIES:
+            continue
+        names = [d["name"] for d in f["devices"]]
+        shown = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
+        points.append(f"{f['title']}: {len(names)} device(s) ({shown})")
+    sev = kpis["findings_by_severity"]
+    points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
+    agents = kpis["agents"]
+    points.append(f"{agents['devices']} of {kpis['devices']} devices run a Wazuh agent" if agents["checked"]
+                  else "Wazuh agent coverage was not checked in this run")
+    points.append(f"Wazuh raised {kpis['alerts_from_scan']} alert(s) about the scan"
+                  if kpis["alerts_from_scan"] is not None else "Wazuh alerts were not checked")
+    return points
+
+
+def _services(devices: list[dict]) -> list[dict]:
+    """One row per port/proto/service seen on any device, widest spread first, then by port, so
+    the table leads with what an attacker would try first; a few example ids per row."""
+    seen: dict[tuple, list[str]] = {}
+    for d in devices:
+        for p in d["ports"]:
+            ids = seen.setdefault((p["port"], p["proto"], p.get("service") or ""), [])
+            if d["id"] not in ids:
+                ids.append(d["id"])
+    rows = [{"port": port, "proto": proto, "service": service, "devices": len(ids),
+             "examples": sorted(ids, key=ip_key)[:5]} for (port, proto, service), ids in seen.items()]
+    rows.sort(key=lambda r: (-r["devices"], r["port"], r["proto"], r["service"]))
+    return rows
+
+
+def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None) -> dict:
+    """Who is monitored and who is not. Without a register neither state can be claimed, so the
+    lists stay empty and `checked` says why. Hosts whose role no one would ask about — a camera,
+    a printer, anything unrecognised — are listed as hosts, not under a role."""
+    checked = kpis["agents"]["checked"]
+    by_role: dict[str, list[str]] = {}
+    other: list[str] = []
+    if checked:
+        for d in devices:
+            if d.get("wazuh"):
+                continue
+            role = d.get("role") or "unknown"
+            if role in OTHER_ROLES:
+                other.append(d["id"])
+            else:
+                by_role.setdefault(role, []).append(d["id"])
+    return {"checked": checked,
+            "with_agent": [{"id": d["id"], "name": _device_name(d), "agent_name": d["wazuh"]["name"]}
+                           for d in devices if checked and d.get("wazuh")],
+            "without_agent_by_role": by_role, "without_agent_other": other,
+            "alerts": wazuh.get("alerts") if isinstance(wazuh, dict) else None}
+
+
+def _changes(diff) -> dict | None:
+    """The diff as the analyse stage wrote it, or None: no diff.json at all (an M1 run) and a
+    first run with nothing to compare against both mean there is nothing to show."""
+    if not isinstance(diff, dict) or diff.get("previous") is None:
+        return None
+    return {k: diff.get(k) for k in ("previous", "new", "gone", "changes", "agents")}
+
+
+def _site_scope(site: Site) -> dict:
+    """The three scope files as the site folder holds them, comments and blank lines dropped."""
+    out = {}
+    for fname in ("scope.allow", "scope.deny", "scope.fragile"):
+        path = site.dir / fname
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ReportError(f"{path}: {exc}") from exc
+        out[fname.split(".", 1)[1]] = [line for line in
+                                       (l.split("#", 1)[0].strip() for l in text.splitlines()) if line]
+    return out
+
+
+def _method(run: RunState, devices: list[dict], site: Site | None) -> dict:
+    """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
+    run whose engine recorded none, which the template states rather than leaves blank — the
+    hosts only ever listed, and the site's scope."""
+    return {
+        "stages": [{"name": name, "state": s.state, "reason": s.reason, "counts": s.counts}
+                   for name, s in run.stages.items()],
+        "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
+        "site_scope": _site_scope(site) if site else None}
+
+
+def _appendices(devices: list[dict]) -> tuple[list, list, list]:
+    """A: every device, its names, its agent state and its open ports. B: every port that gave a
+    product — a port that answered with nothing is not evidence of anything. C: web results."""
+    inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
+                  "name": _device_name(d), "vendor": d.get("vendor") or "",
+                  "role": d.get("role") or "unknown",
+                  "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say
+                            else d["wazuh"]["name"] if d.get("wazuh") else "no"),
+                  "ports": ", ".join(f"{p['port']}/{p['proto']}" for p in d["ports"])}
+                 for d in devices]
+    versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],
+                 "service": p.get("service") or "", "product": p["product"]}
+                for d in devices for p in d["ports"] if p.get("product")]
+    web = [{"id": d["id"], "name": _device_name(d), "templates": d["web"]}
+           for d in devices if d.get("web")]
+    return inventory, versions, web
+
+
+def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
+    """Everything the report template is filled from, counted from this run folder. `site` may be
+    None (an M1 run, or a folder whose site is gone): the report then knows no organisation, has
+    no scope to show and prints the stamps exactly as run.json holds them."""
+    run = _run_state(run_dir)
+    devices = _required_json(run_dir, "inventory.json")
+    report = _required_json(run_dir, "findings.json")
+    if not isinstance(devices, list) or not isinstance(report, dict):
+        raise ReportError(f"{run_dir}: inventory.json or findings.json is not shaped like one")
+    diff = _optional_json(run_dir, "diff.json")
+    wazuh = _optional_json(run_dir, "wazuh.json")
+    wazuh = wazuh if isinstance(wazuh, dict) else None
+    try:
+        return _context(run, devices, report, diff, wazuh, site, now)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
+        raise ReportError(f"{run_dir}: malformed record in the run files "
+                          f"({type(exc).__name__}: {exc})") from exc
+
+
+def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | None,
+             site: Site | None, now: datetime) -> dict:
+    findings = sorted(report.get("findings") or [],
+                      key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
+    expanded = _expand_findings(findings, devices)
+    kpis = _kpis(devices, findings, wazuh)
+    appendix_a, appendix_b, appendix_c = _appendices(devices)
+    org = site.report_org if site else "Unknown organisation"
+    return {
+        "meta": {"org": org, "footer": (site.report_footer or org) if site else org,
+                 "title": "Internal Network Scan", "site": run.site or None, "run_id": run.id,
+                 "range": run.range, "profile": run.profile, "engagement": run.engagement,
+                 "scanner_ip": run.scanner_ip, "started": _stamp(run.started, site),
+                 "finished": _stamp(run.finished, site), "generated": _stamp(now.isoformat(), site),
+                 "privileged": run.privileged},
+        "kpis": kpis,
+        "summary_points": _summary_points(expanded, kpis),
+        "findings": expanded,
+        "rule_errors": report.get("rule_errors") or [],
+        "warnings": [w for w in report.get("warnings") or [] if isinstance(w, str)],
+        "services": _services(devices),
+        "coverage": _coverage(devices, kpis, wazuh),
+        "changes": _changes(diff),
+        "actions": [{"severity": f["severity"], "title": f["title"], "action": f["action"],
+                     "devices": len(f["devices"])} for f in expanded],
+        "method": _method(run, devices, site),
+        "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c}
+
+
+# --- the context as a page, the page as a PDF ----------------------------------------------------
+
+TEMPLATES = Path(__file__).resolve().parent / "templates"
+CHROME_ENV = "CHROME_PATH"            # a machine whose browser is not on PATH points at it here
+# The four names the plan pins, in order: a Debian/Ubuntu box with the Google package, the same
+# package's other name, the distro build, and the distro build's other name.
+CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+NO_CHROME = "no Chrome found: install google-chrome or chromium, or point CHROME_PATH at one"
+# The print flags are pinned by the plan and take no caller input: no GPU (a headless box has no
+# useful one), no sandbox (the browser is started by a scan user, not by a desktop session), no
+# browser-drawn header or footer (the page numbers come from the CSS `@page` margin boxes), and a
+# virtual time budget so a page that never settles still prints instead of hanging the report.
+PDF_FLAGS = ("--headless=new", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer")
+PDF_BUDGET = "--virtual-time-budget=10000"
+PDF_TIMEOUT = 120                     # a browser that hangs must not hang the report with it
+
+
+CSS_PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;_()/'·-")
+
+
+def _css_string(value) -> Markup:
+    """A context value as the inside of a CSS string literal, the way a `@page` box wants one.
+    Inside a `<style>` block an HTML entity is printed as its characters, so anything but plain
+    text becomes a CSS hex escape: a quote cannot end the string, a newline cannot break it, and
+    a `<` cannot close the style element (the value comes from site.yml, which is hand-edited)."""
+    return Markup("".join(ch if ch in CSS_PLAIN else f"\\{ord(ch):x} " for ch in str(value)))
+
+
+# One environment for the whole process: the autoescape of a template is decided by its extension,
+# so the stylesheet this file fills in is escaped on the way out too. The block tags are trimmed so
+# the template can be laid out readably without the page inheriting the layout's whitespace.
+_ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
+                   autoescape=select_autoescape(("html", "htm", "css", "xml")),
+                   trim_blocks=True, lstrip_blocks=True)
+_ENV.filters["css"] = _css_string
+
+
+def render_html(ctx: dict) -> str:
+    """The context as one standalone printable page. Two things are added to it, neither of them a
+    figure: the two stylesheets, inlined because the page has to print with nothing fetched, and a
+    device id -> name map so the service table can name a host as the inventory knows it. The house
+    stylesheet is a file of this package, not run data, so it goes in as it stands; everything read
+    out of a run folder is escaped by the autoescape."""
+    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
+    extra = _ENV.get_template("report-extra.css").render(meta=ctx["meta"])
+    return _ENV.get_template("report.html").render(
+        ctx, names=names, extra_css=extra,
+        house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"))
+
+
+def find_chrome() -> str | None:
+    """The browser to print with, or None: `CHROME_PATH` wins — a blank one is no path, so it means
+    the same as an unset one — and otherwise the four names are looked for in order. None is an
+    answer, not a failure: the caller says in words that this machine cannot print."""
+    path = os.environ.get(CHROME_ENV)
+    if path:
+        return path
+    for name in CHROME_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
+               timeout: int = PDF_TIMEOUT, run=subprocess.run) -> Path:
+    """Print an already-written page to `pdf_path` and hand the path back. Every way the print can
+    fail is a `ReportError` naming the file: no browser to ask, a browser that could not be started
+    or that hung past its timeout, a browser that said it failed, and — the one a caller would
+    otherwise never notice — a browser that exited 0 and left no PDF, or an empty one, behind."""
+    chrome = chrome or find_chrome()
+    if not chrome:
+        raise PrintError(NO_CHROME)
+    target = pdf_path.resolve()
+    target.unlink(missing_ok=True)       # an earlier print must not pass for this one
+    argv = [chrome, *PDF_FLAGS, f"--print-to-pdf={target}", PDF_BUDGET,
+            html_path.resolve().as_uri()]
+    try:
+        printed = run(argv, capture_output=True, text=True, timeout=timeout,
+                      stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as exc:
+        raise PrintError(f"{target}: Chrome did not finish in {timeout} s") from exc
+    except OSError as exc:
+        raise PrintError(f"{target}: cannot run {chrome} ({exc})") from exc
+    if printed.returncode != 0:
+        raise PrintError(f"{target}: Chrome exited {printed.returncode}")
+    if not target.is_file() or target.stat().st_size == 0:
+        raise PrintError(f"{target}: Chrome left no PDF behind")
+    return pdf_path
+
+
+def generate(run_dir: Path, site: Site | None, now: datetime,
+             chrome: str | None = None) -> tuple[Path, Path]:
+    """The report of one finished run, written beside the files it was counted from: the page
+    first, so a machine with no browser still leaves a reader something to open, then the PDF.
+    Returns both paths."""
+    html_path = run_dir / "report.html"
+    html_path.write_text(render_html(build_context(run_dir, site, now)), encoding="utf-8")
+    return html_path, render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)

@@ -1,0 +1,18 @@
+/* Only the page boxes this report fills from its own context: a running header naming the run, the
+   site's signature, and "Page N of M" — the three things a printed report must show on every page,
+   which only an `@page` margin box can do (a block pinned with `fixed` is painted once). Every string
+   is a CSS string, so it is escaped with the `css` filter: a quote is escaped with a backslash,
+   because inside a `<style>` block an HTML entity would be printed as the characters it is made of. */
+@page {
+  @top-left { content: "{{ (meta.title ~ " · " ~ meta.org) | css }}";
+              font-family: "Segoe UI", Arial, sans-serif; font-size: 8.5pt; color: #5a6b7d }
+  @bottom-left { content: "{{ meta.footer | css }}";
+                 font-family: "Segoe UI", Arial, sans-serif; font-size: 8.5pt; color: #5a6b7d }
+  @bottom-right { content: "Page " counter(page) " of " counter(pages);
+                  font-family: "Segoe UI", Arial, sans-serif; font-size: 8.5pt; color: #5a6b7d }
+}
+
+/* Appendix A: the port list is the widest column; without a floor auto layout squeezes it to one
+   port per line and the inventory runs to twice the pages. */
+table.inventory td:last-child { min-width: 11em }
+table.inventory td:nth-child(2) { max-width: 7em }

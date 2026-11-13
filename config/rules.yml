@@ -4,14 +4,17 @@
 roles:
   - role: domain-controller
     when: { ports_all: [53, 88, 389, 445] }
-  - role: cyberark-vault
-    when: { name_regex: "(?i)vault.*cyberark|cyberark.*vault" }
-  - role: cyberark-psm
-    when: { name_regex: "(?i)\\bpsm\\b" }
+  # Tier-0 by name: any privileged-access vault, then session managers / jump hosts. The leading
+  # boundary keeps PAMELA-PC, VAULTBOY-LAPTOP and DESKTOP-JUMPER7 out (tests pin both sides).
+  - role: pam-vault
+    when: { name_regex: "(?i)(^|[^a-z0-9])(vault([^a-z]|$)|cyberark|beyondtrust|thycotic|delinea)" }
+  - role: jump-server
+    when: { name_regex: "(?i)(^|[^a-z0-9])(psm|jumphost|jump([^a-z]|$)|bastion)" }
   - role: camera
     when: { ports_any: [554] }
   - role: camera
-    when: { vendor_regex: "(?i)hikvision|aditya infotech" }
+    # IEEE registry names of camera/NVR makers; Aditya Infotech registers the CP PLUS brand
+    when: { vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus" }
   - role: printer
     when: { ports_any: [515, 631, 9100] }
   - role: windows
@@ -22,19 +25,19 @@ roles:
 rules:
   - id: tier0-no-agent
     severity: high
-    title: "Tier-0 server has no Wazuh agent"
-    when: { role_in: [domain-controller, cyberark-vault, cyberark-psm], wazuh: absent }
-    action: "Deploy the Wazuh agent (CyberArk Vault: forward its audit log by syslog instead)."
+    title: "Tier-0 server has no SIEM agent"
+    when: { role_in: [domain-controller, pam-vault, jump-server], wazuh: absent }
+    action: "Deploy the SIEM agent; an appliance that cannot run one (e.g. a PAM vault) forwards its audit log by syslog."
   - id: rdp-on-vault
     severity: high
-    title: "CyberArk Vault accepts RDP"
-    when: { role_in: [cyberark-vault], ports_any: [3389] }
-    action: "Block 3389 except from an admin jump host; verify Vault hardening."
+    title: "Privileged-access vault accepts RDP"
+    when: { role_in: [pam-vault], ports_any: [3389] }
+    action: "Block 3389 except from an admin jump host; apply the vault vendor's hardening guide."
   - id: windows-no-agent
     severity: medium
-    title: "Windows host has no Wazuh agent"
+    title: "Windows host has no SIEM agent"
     when: { role_in: [windows], wazuh: absent }
-    action: "Deploy the Wazuh agent."
+    action: "Deploy the SIEM agent."
   - id: vnc-exposed
     severity: medium
     title: "VNC server reachable on the LAN"

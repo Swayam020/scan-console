@@ -7,6 +7,12 @@ from scanengine.diff import diff, previous_run
 from scanengine.scope import Scope
 
 
+# Without the IEEE table every vendor reads unknown, so a role given by vendor (a camera by its
+# maker) cannot be given: said in the findings, never left for the reader to infer.
+NO_VENDOR_TABLE = ("IEEE vendor table missing: every vendor reads unknown and roles given by vendor "
+                   "(e.g. cameras by maker) were not assigned; run `scan update-oui` and rebuild")
+
+
 def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
             target_range: str, profile: str, site_rules: Path | None = None) -> dict:
     """site_rules: a site's rules.yml, layered over config/rules.yml (spec §8b); None = default."""
@@ -16,7 +22,8 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     findings = rules.evaluate(devices, ruleset.rules)
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
-        {"findings": findings, "rule_errors": ruleset.errors}, indent=1))
+        {"findings": findings, "rule_errors": ruleset.errors,
+         "warnings": [] if oui_table else [NO_VENDOR_TABLE]}, indent=1))
     prev = previous_run(run_dir, target_range, profile)
     result = {"previous": prev.name if prev else None}
     if prev:

@@ -72,9 +72,10 @@ def site_board(c: Console, site: str) -> dict | None:
 
 
 def missing_tools() -> list[str]:
-    """The tools this machine does not have, as the dashboard's one warning line names them.
-    Reached through the module, as everywhere the inventory is read."""
-    return sorted(name for name, info in tools.inventory().items() if not info.path)
+    """The tools some stage calls that this machine does not have, as the dashboard's one warning
+    line names them. Reached through the module, as everywhere the inventory is read."""
+    return sorted(name for name, info in tools.inventory().items()
+                  if not info.path and name in tools.STAGE_TOOLS)
 
 
 def create_app(runs_root: Path, sites_root: Path, launcher=None,

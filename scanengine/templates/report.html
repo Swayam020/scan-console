@@ -1,0 +1,216 @@
+<!doctype html>
+<!-- The house-format report (M4). Everything between the two <style> blocks is computed from one
+     run folder by scanengine/report.py: no figure here is typed in, and every value the run read off
+     the wire arrives escaped (autoescape is on). No script, no inline handler, no external asset:
+     this page has to print the same way on an isolated network as it does anywhere else. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ meta.title }} · {{ meta.org }}</title>
+<style>
+{{ house_css | safe }}
+</style>
+<style>
+{{ extra_css | safe }}
+</style>
+</head>
+<body>
+{% macro counts_cell(counts) -%}
+{% if counts %}{% for k, v in counts.items() %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}
+{%- endmacro %}
+{% macro host(ip) -%}
+{{ ip }}{%- set name = names.get(ip) %}{% if name and name != ip %} ({{ name }}){% endif %}
+{%- endmacro %}
+
+<header class="cover">
+  <h1>{{ meta.title }}</h1>
+  <p class="org">{{ meta.org }}{% if meta.site %} · site {{ meta.site }}{% endif %}</p>
+  <div class="meta-grid">
+    <div><span>Run</span><b>{{ meta.run_id }}</b></div>
+    <div><span>Range scanned</span><b>{{ meta.range }}</b></div>
+    <div><span>Profile</span><b>{{ meta.profile }}</b></div>
+    <div><span>Engagement</span><b>{{ meta.engagement or "no engagement recorded" }}</b></div>
+    <div><span>Scanner address</span><b>{{ meta.scanner_ip }}</b></div>
+    <div><span>Run window</span><b>{{ meta.started }} to {{ meta.finished }}{% if meta.privileged %} (privileged){% endif %}</b></div>
+    <div><span>Site folder</span><b>{{ meta.site or "no site recorded for this run" }}</b></div>
+    <div><span>Report generated</span><b>{{ meta.generated }}</b></div>
+  </div>
+</header>
+
+<h2>1 Executive summary</h2>
+<div class="kpis">
+  <div class="kpi"><span class="v">{{ kpis.devices }}</span><span class="l">Devices found</span></div>
+  <div class="kpi"><span class="v">{% if kpis.agents.checked %}{{ kpis.agents.devices }}/{{ kpis.devices }}{% else %}not checked{% endif %}</span><span class="l">Wazuh agent coverage</span></div>
+  <div class="kpi"><span class="v">{{ kpis.high_or_critical }}</span><span class="l">High and critical findings</span></div>
+  <div class="kpi"><span class="v">{{ findings | length }}</span><span class="l">Findings, all severities</span></div>
+  <div class="kpi"><span class="v">{{ kpis.alerts_from_scan if kpis.alerts_from_scan is not none else "—" }}</span><span class="l">Wazuh alerts about this scan</span></div>
+</div>
+<p class="quiet">{{ kpis.addresses }} addresses answered on these {{ kpis.devices }} devices{% if kpis.agents.checked %}; {{ kpis.agents.addresses }} of them run a Wazuh agent{% endif %}.</p>
+<ul class="points">
+{% for point in summary_points %}<li>{{ point }}</li>
+{% endfor %}</ul>
+
+<h2>2 Findings</h2>
+{% if warnings %}
+<div class="note" id="engine-warnings">{% for w in warnings %}<p>{{ w }}</p>{% endfor %}</div>
+{% endif %}
+{% for f in findings %}
+<div class="finding f-{{ f.severity }}">
+  <p><span class="badge b-{{ f.severity }}">{{ f.severity }}</span> <span class="rule">{{ f.rule }}</span></p>
+  <p class="ftitle">{{ f.title }}</p>
+  <p>Affects {% for d in f.devices %}{{ d.name }} ({{ d.ips | join(", ") }}){% if not loop.last %}, {% endif %}{% endfor %}.</p>
+  <p>Action: {{ f.action }}</p>
+</div>
+{% else %}
+<p class="empty">Nothing was found: no rule matched anything in this run.</p>
+{% endfor %}
+{% if rule_errors %}
+<div class="note">These rules could not be read, so what they would have caught is unknown:
+<ul>
+{% for error in rule_errors %}<li>{{ error }}</li>
+{% endfor %}</ul>
+</div>
+{% endif %}
+
+<h2>3 Exposed services</h2>
+<p class="quiet">Each service is listed once, however many devices answered on it, widest spread first.</p>
+{% if services %}
+<table class="grid">
+<thead><tr><th>Port</th><th>Proto</th><th>Service</th><th>Devices</th><th>Seen on</th></tr></thead>
+<tbody>
+{% for s in services %}<tr><td>{{ s.port }}</td><td>{{ s.proto }}</td><td>{{ s.service or "not named" }}</td><td class="num">{{ s.devices }}</td><td>{% for ip in s.examples %}{{ host(ip) }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% else %}
+<p class="empty">Nothing was found: no device answered on an open port.</p>
+{% endif %}
+
+<h2>4 Monitoring coverage</h2>
+{% if coverage.checked %}
+<p>The run looked every device up in the Wazuh register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an agent.</p>
+{% if coverage.with_agent %}
+<table class="grid">
+<thead><tr><th>Device</th><th>Name</th><th>Wazuh agent</th></tr></thead>
+<tbody>
+{% for a in coverage.with_agent %}<tr><td>{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% if coverage.without_agent_by_role %}
+<p class="quiet">Agents missing, grouped by the role this run gave the host:</p>
+<ul>
+{% for role, ids in coverage.without_agent_by_role | dictsort %}<li>{{ role }}: {{ ids | join(", ") }}</li>
+{% endfor %}</ul>
+{% endif %}
+{% if coverage.without_agent_other %}<p class="quiet">No role worth grouping — these are hosts, listed one at a time: {{ coverage.without_agent_other | join(", ") }}.</p>{% endif %}
+{% else %}
+<p>Wazuh agent coverage was not checked in this run, so it can claim neither a monitored host nor an unmonitored one.</p>
+{% endif %}
+{% if coverage.alerts %}
+<p class="quiet">Wazuh raised these alerts about the scan window, grouped by rule and agent:</p>
+<table class="grid">
+<thead><tr><th>Rule</th><th>Level</th><th>Description</th><th>Agent</th><th>Events</th></tr></thead>
+<tbody>
+{% for a in coverage.alerts %}<tr><td>{{ a.rule }}</td><td>{{ a.level }}</td><td>{{ a.description }}</td><td>{{ a.agent }}</td><td class="num">{{ a.count }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% else %}
+<p>Wazuh alerts were not checked in this run, so this report says nothing about whether the SIEM saw the scan.</p>
+{% endif %}
+
+<h2>5 Changes since the previous run</h2>
+{% if changes %}
+<p>Compared with run {{ changes.previous }}:</p>
+<ul>
+<li>New devices: {{ changes.new | join(", ") if changes.new else "none" }}</li>
+<li>Devices no longer seen: {{ changes.gone | join(", ") if changes.gone else "none" }}</li>
+{% for c in changes.changes %}<li>{{ c.device }}: {{ c.opened | join(", ") if c.opened else "no port" }} opened, {{ c.closed | join(", ") if c.closed else "no port" }} closed{% for v in c.versions %}; {{ v }}{% endfor %}</li>
+{% endfor %}
+{% if changes.agents %}<li>Agent coverage: {{ changes.agents.before }} agented before, {{ changes.agents.after }} now</li>{% endif %}
+</ul>
+{% else %}
+<p>First comparable run — nothing to compare</p>
+{% endif %}
+
+<h2>6 Recommended actions</h2>
+<table class="grid">
+<thead><tr><th>Severity</th><th>Finding</th><th>Action</th><th>Devices</th></tr></thead>
+<tbody>
+{% for a in actions %}<tr><td><span class="badge b-{{ a.severity }}">{{ a.severity }}</span></td><td>{{ a.title }}</td><td>{{ a.action }}</td><td class="num">{{ a.devices }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% if not actions %}<p class="empty">Nothing was found, so there is nothing to action.</p>{% endif %}
+
+<h2>7 Methodology and scope</h2>
+<p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
+same stages with the same forced flags, with no judgement calls and nothing carried over from an
+earlier answer. What a stage did not look at is named below rather than left out.</p>
+{% if method.stages %}
+<table class="grid">
+<thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
+<tbody>
+{% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.reason or "—" }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% set skipped = method.stages | selectattr("state", "ne", "done") | list %}
+<p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% elif skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.reason %} — {{ st.reason }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>
+<p>{{ method.fragile_devices }} host(s) on the site's fragile list were discovered and port-listed
+only, never probed for versions, web or TLS.</p>
+{% if method.tools %}
+<p class="quiet">The exact tools this run called, taken from run.json:</p>
+<table class="grid">
+<thead><tr><th>Tool</th><th>Version</th><th>Path</th><th>Ran privileged</th></tr></thead>
+<tbody>
+{% for name, t in method.tools | dictsort %}<tr><td>{{ name }}</td><td>{{ t.version or "not recorded" }}</td><td class="mono">{{ t.path }}</td><td>{{ "yes" if t.privileged else "no" }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% else %}
+<p>Tool versions were not recorded: this run was made before the engine wrote versions into
+run.json, so the build each tool ran as is not available here.</p>
+{% endif %}
+{% if method.site_scope %}
+<p class="quiet">Scope, exactly as the site folder holds it: allow {{ method.site_scope.allow | join(", ") }}; deny {{ method.site_scope.deny | join(", ") or "nothing" }}; fragile {{ method.site_scope.fragile | join(", ") or "nothing" }}. Deny beats allow, and anything outside allow was never sent a packet.</p>
+{% else %}
+<p class="quiet">This run recorded no site, so the site's allow, deny and fragile files are not available here; only the range run.json names was scanned.</p>
+{% endif %}
+
+<h2 class="pb">Appendix A — Inventory</h2>
+{% if appendix_inventory %}
+<table class="grid inventory">
+<thead><tr><th>Device</th><th>Other addresses</th><th>Name</th><th>Vendor</th><th>Role</th><th>Wazuh agent</th><th>Open ports</th></tr></thead>
+<tbody>
+{% for d in appendix_inventory %}<tr><td>{{ d.id }}</td><td>{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}</td><td>{{ d.vendor or "not identified" }}</td><td>{{ d.role }}</td><td>{{ d.agent }}</td><td>{{ d.ports }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% else %}
+<p class="empty">Nothing was found: this run's inventory is empty.</p>
+{% endif %}
+
+<h2 class="pb">Appendix B — Service versions</h2>
+{% if appendix_versions %}
+<table class="grid">
+<thead><tr><th>Device</th><th>Port</th><th>Proto</th><th>Service</th><th>Product</th></tr></thead>
+<tbody>
+{% for v in appendix_versions %}<tr><td>{{ v.id }}</td><td>{{ v.port }}</td><td>{{ v.proto }}</td><td>{{ v.service or "not named" }}</td><td>{{ v.product }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% else %}
+<p class="empty">Nothing was found: no open port answered with a product name, so no version is evidence.</p>
+{% endif %}
+
+<h2 class="pb">Appendix C — Web results</h2>
+{% if appendix_web %}
+<table class="grid">
+<thead><tr><th>Device</th><th>Name</th><th>Templates that matched</th></tr></thead>
+<tbody>
+{% for w in appendix_web %}<tr><td>{{ w.id }}</td><td>{{ w.name }}</td><td>{{ w.templates | join(", ") }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% else %}
+<p class="empty">Nothing was found: no web template matched any device.</p>
+{% endif %}
+
+<p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>
+</body>
+</html>

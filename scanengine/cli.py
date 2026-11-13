@@ -8,6 +8,7 @@
   scan engagement check --site S --id ID --range CIDR --profile P
   scan rebuild RUN_DIR [--site S]     re-run inventory/rules/diff on existing raw files, in the
                                       site run.json records (--site only for an M1 run, or the same)
+  scan report RUN_DIR [--site S]      write report.html and report.pdf into the run folder
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan tools                          which tools are installed / privileged
   scan update-oui                     download the IEEE OUI registry
@@ -34,8 +35,8 @@ from pathlib import Path
 
 import yaml
 
-from scanengine import baseline, engagement, oui, siem, tools
-from scanengine.analyse import analyse
+from scanengine import baseline, engagement, oui, report, siem, tools
+from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
 from scanengine.pipeline import STAGE_ORDER, run_pipeline
@@ -141,7 +142,7 @@ def cmd_run(args) -> int:
             (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
         # a scan without its baseline window looks like an incident, so refuse before starting
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
-    infos = tools.inventory()
+    infos = tools.inventory(probe=True)
     site_runs = runs_dir() / site.name              # one client's runs never sit beside another's
     if args.run_id is None:
         run_dir = new_run_dir(site_runs, now)
@@ -154,7 +155,11 @@ def cmd_run(args) -> int:
     state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
                      stages={s: StageState() for s in STAGE_ORDER if s in selected} | {"analyse": StageState()},
-                     site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir))
+                     site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir),
+                     # what built this run, for the report: found tools only, version included
+                     tools={i.name: {"path": i.path, "version": i.version,
+                                     "privileged": i.privileged}
+                            for i in infos.values() if i.path})
     state.save(run_dir)
     guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
                   tools.paths(infos),
@@ -169,7 +174,7 @@ def cmd_run(args) -> int:
                               _site_clock(state.started, site),
                               tz_label=site.tz_label(now), site=site.name, path=site.baseline_file)
     install_stop_handler(guard)
-    state = run_pipeline(state, ctx, oui.load_oui())
+    state = run_pipeline(state, ctx, _oui_table())
     if not args.no_baseline:
         baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)
     for name, s in state.stages.items():
@@ -180,18 +185,49 @@ def cmd_run(args) -> int:
 
 def cmd_rebuild(args) -> int:
     run_dir = Path(args.run_dir)
-    state = RunState.load(run_dir)
-    if state.site and args.site and args.site != state.site:
-        # the raw files were scanned under one client's scope and rules; another's would misread them
-        return _refused(f"run {state.id} belongs to site {state.site}; refusing --site {args.site}")
-    name = state.site or args.site
-    if not name:                    # an M1 run.json carries no site: the caller has to say
-        return _refused(f"{run_dir / 'run.json'}: no site recorded (an M1 run); pass --site SITE")
+    name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
+    if error:
+        return _refused(error)
     site = load_site(name)
-    analyse(run_dir, CONFIG, site.scope(), oui.load_oui(), state.range, state.profile,
+    state = RunState.load(run_dir)
+    analyse(run_dir, CONFIG, site.scope(), _oui_table(), state.range, state.profile,
             site_rules=site.rules_file())
     print(summary(run_dir))
     return 0 if (run_dir / "inventory.json").exists() else 1
+
+
+def _run_site(run_dir: Path, state: RunState, given: str | None):
+    """The site a run belongs to: run.json's own; --site only names one for an M1 run, and a
+    different one is refused (the raw files were read under that site's scope and rules).
+    Returns the site name, or an error message."""
+    if state.site and given and given != state.site:
+        return None, f"run {state.id} belongs to site {state.site}; refusing --site {given}"
+    name = state.site or given
+    if not name:                    # an M1 run.json carries no site: the caller has to say
+        return None, f"{run_dir / 'run.json'}: no site recorded (an M1 run); pass --site SITE"
+    return name, None
+
+
+def _oui_table(path: Path | None = None) -> dict:
+    """The IEEE vendor table, with a warning on stderr when there is none (analyse records it)."""
+    table = oui.load_oui(path) if path else oui.load_oui()
+    if not table:
+        print(f"scan: warning: {NO_VENDOR_TABLE}", file=sys.stderr)
+    return table
+
+
+def cmd_report(args) -> int:
+    run_dir = Path(args.run_dir)
+    name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
+    if error:
+        return _refused(error)
+    try:
+        html_path, pdf_path = report.generate(run_dir, load_site(name), datetime.now().astimezone())
+    except report.ReportError as exc:
+        return _refused(str(exc))
+    print(html_path)
+    print(pdf_path)
+    return 0
 
 
 def cmd_import(args) -> int:
@@ -211,7 +247,7 @@ def cmd_import(args) -> int:
     RunState(id=run_dir.name, range=args.range, profile="imported", started=args.started,
              scanner_ip=args.scanner_ip, privileged=False, stages={}, state="done",
              finished=args.started, site=site.name).save(run_dir)
-    table = oui.load_oui(Path(args.oui)) if args.oui else oui.load_oui()
+    table = _oui_table(Path(args.oui) if args.oui else None)
     analyse(run_dir, CONFIG, site.scope(), table, args.range, "imported",
             site_rules=site.rules_file())
     print(summary(run_dir))
@@ -300,6 +336,10 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("run_dir")
     b.add_argument("--site")                            # for an M1 run, or to repeat a recorded site
     b.set_defaults(func=cmd_rebuild)
+    r = sub.add_parser("report")
+    r.add_argument("run_dir")
+    r.add_argument("--site")                            # only for an M1 run that recorded none
+    r.set_defaults(func=cmd_report)
     i = sub.add_parser("import-harness")
     i.add_argument("harness_run")
     i.add_argument("--site", required=True)
