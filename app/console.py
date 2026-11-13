@@ -1,0 +1,114 @@
+"""What every page needs: the two roots, the run manager, the run listing and rendering.
+
+Everything is re-read per request, so a site added on disk or a run the engine just wrote shows
+up without a restart."""
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from fastapi import Request
+from fastapi.templating import Jinja2Templates
+
+from app import views
+from scanengine.run import RUN_ID_RE, RunState
+from scanengine.site import NAME_RE, SiteError, load_site
+
+if TYPE_CHECKING:
+    from app.manager import ScanManager      # Task 3; the shell works without it
+
+APP_DIR = Path(__file__).resolve().parent
+NAV = (("/", "Dashboard"), ("/scans/new", "New scan"), ("/runs", "Runs"))
+
+
+def make_templates() -> Jinja2Templates:
+    templates = Jinja2Templates(directory=APP_DIR / "templates")
+    templates.env.filters.update(when=views.when, took=views.took, exact=views.exact,
+                                 day_label=views.day_label, clock=views.clock,
+                                 counts_line=views.counts_line)
+    templates.env.globals.update(run_labels=views.RUN_LABELS, stage_labels=views.STAGE_LABELS,
+                                 lights=views.LIGHTS, run_label=views.run_label,
+                                 stage_label=views.stage_label, light=views.light)
+    return templates
+
+
+def nav_for(path: str) -> list[dict]:
+    """The sidebar entries with the one for this page marked; the nav is fixed, so the path
+    alone decides and a page cannot forget to say which one it is."""
+    return [{"href": href, "label": label,
+             "active": path == href if href == "/" else path.startswith(href)}
+            for href, label in NAV]
+
+
+def load_run(run_dir: Path) -> RunState | None:
+    """One run folder's run.json, or None: a folder that is not a run, is half-written, or comes
+    from an engine version whose run.json we cannot read is not a run we can show."""
+    if not run_dir.is_dir() or not RUN_ID_RE.fullmatch(run_dir.name):
+        return None
+    try:
+        return RunState.load(run_dir)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def runs_under(runs_root: Path, site: str) -> list[RunState]:
+    """Every readable run of one site, newest first: a run id starts with its start time, so the
+    names sort in the order we want. audit.jsonl and junk folders are simply not run ids."""
+    base = runs_root / site
+    if not base.is_dir():
+        return []
+    return [run for folder in sorted(base.iterdir(), reverse=True) if (run := load_run(folder))]
+
+
+@dataclass
+class Console:
+    runs_root: Path
+    sites_root: Path
+    manager: "ScanManager | None" = None
+    templates: Jinja2Templates = field(default_factory=make_templates)
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+
+    def site_names(self) -> list[str]:
+        """Every site we know about: a folder under sites_root, or one that has runs."""
+        names: set[str] = set()
+        for root in (self.sites_root, self.runs_root):
+            if root.is_dir():
+                names.update(d.name for d in root.iterdir()
+                             if d.is_dir() and NAME_RE.fullmatch(d.name))
+        return sorted(names)
+
+    def runs(self, site: str) -> list[RunState]:
+        return runs_under(self.runs_root, site)
+
+    def overview(self) -> list[dict]:
+        """One row per site for the dashboard: its newest run, what that run found, and why the
+        site may not be usable. A site that will not load still gets a row and a reason."""
+        rows = []
+        for name in self.site_names():
+            row = {"site": name, "display_name": name, "error": None, "run": None,
+                   "counts": None, "runs": 0}
+            try:
+                row["display_name"] = load_site(name, self.sites_root).display_name
+            except (SiteError, OSError) as exc:     # a bad or unreadable site is a row, not a 500
+                row["error"] = str(exc)
+            runs = self.runs(name)
+            if runs:
+                newest = runs[0]
+                row["run"], row["runs"] = newest, len(runs)
+                analyse = newest.stages.get("analyse")
+                row["counts"] = analyse.counts if analyse is not None else None
+            rows.append(row)
+        return rows
+
+    def active_run(self) -> "tuple[str, str] | None":
+        """The (site, run id) of the scan this console is running, if there is one."""
+        return self.manager.active() if self.manager is not None else None
+
+    def render(self, request: Request, name: str, context: dict, status_code: int = 200):
+        context = {"active_run": self.active_run(), "token": self.token,
+                   "nav": nav_for(request.url.path), **context}
+        return self.templates.TemplateResponse(request, name, context, status_code=status_code)
+
+
+def console(request: Request) -> Console:
+    return request.app.state.console

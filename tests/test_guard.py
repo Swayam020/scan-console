@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import threading
 import time
 
@@ -25,6 +26,24 @@ def audit_lines(tmp_path):
     return [json.loads(l) for l in (tmp_path / "audit.jsonl").read_text().splitlines()]
 
 
+def pgid_tool(tmp_path):
+    """A harmless tool that appends its own process group to a file: run in its own session
+    (start_new_session=True) its pgid is its pid, so the file says what tool-pgids must hold.
+    Returns (where it wrote its pgids, the tool path)."""
+    seen = tmp_path / "own-pgids"
+    script = tmp_path / "pgidder.py"
+    script.write_text("#!" + sys.executable + "\n"
+                      "import os\n"
+                      f"with open({str(seen)!r}, 'a') as f:\n"
+                      "    f.write(str(os.getpgid(0)) + '\\n')\n", encoding="utf-8")
+    script.chmod(0o755)
+    return seen, script
+
+
+def pgid_lines(ctx):
+    return (ctx.run_dir / "tool-pgids").read_text().splitlines()
+
+
 def test_unknown_tool_refused_and_audited(ctx, tmp_path):
     g = make_guard(ctx, tmp_path, {}, {})
     with pytest.raises(Refused):
@@ -46,6 +65,64 @@ def test_call_runs_tool_and_logs_output(ctx, tmp_path):
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
         "ts": None, "run": "run", "result": "ALLOWED", "tool": "echoer",
         "args": ["192.0.2.5"], "targets": ["192.0.2.5"]}
+
+
+# --- tool-pgids: what Stop kills when the engine itself will not die (spec §7) ----
+
+def test_call_appends_one_tool_pgid_line_per_started_tool(ctx, tmp_path):
+    seen, script = pgid_tool(tmp_path)
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    assert g.call("pgidder", ["192.0.2.5"], "p1.log") == 0
+    assert g.call("pgidder", ["192.0.2.6"], "p2.log") == 0
+    lines = pgid_lines(ctx)
+    assert len(lines) == 2 and all(l.isdigit() for l in lines)
+    assert lines == seen.read_text().splitlines()   # each line is that tool's own process group
+
+
+def test_a_refused_call_starts_no_tool_and_adds_no_pgid_line(ctx, tmp_path):
+    seen, script = pgid_tool(tmp_path)
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    g.call("pgidder", ["192.0.2.5"], "p1.log")
+    with pytest.raises(Refused):
+        g.call("pgidder", ["192.0.2.999"], "p2.log")    # refused by the scope before Popen
+    assert pgid_lines(ctx) == [seen.read_text().strip()]
+
+
+def test_a_stopped_run_keeps_the_pgid_lines_it_already_wrote(ctx, tmp_path):
+    """Stop kills the groups but never rewrites the file: the console re-reads it later."""
+    _, script = pgid_tool(tmp_path)
+    g = make_guard(ctx, tmp_path, {"pgidder": str(script)},
+                   {"pgidder": Grammar(positional=target_ip)})
+    g.call("pgidder", ["192.0.2.5"], "p1.log")
+    written = (ctx.run_dir / "tool-pgids").read_text()
+    g.stop()
+    with pytest.raises(Stopped):
+        g.call("pgidder", ["192.0.2.6"], "p2.log")
+    assert (ctx.run_dir / "tool-pgids").read_text() == written
+
+
+def test_audit_extra_keys_are_on_every_record(ctx, tmp_path):
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"echoer": "/usr/bin/echo"},
+              {"echoer": Grammar(positional=target_ip)},
+              audit_extra={"site": "example", "engagement": "2026-11-office-lan"})
+    g.vet("echoer", ["192.0.2.5"])
+    with pytest.raises(Refused):
+        g.vet("masscan", ["192.0.2.5"])
+    lines = audit_lines(tmp_path)
+    assert len(lines) == 2
+    for rec in lines:
+        assert rec["site"] == "example" and rec["engagement"] == "2026-11-office-lan"
+        assert list(rec)[:4] == ["ts", "run", "site", "engagement"]   # site data sits first
+    assert {r["result"] for r in lines} == {"ALLOWED", "REFUSED"}
+
+
+def test_no_audit_extra_adds_no_keys(ctx, tmp_path):
+    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+                   {"echoer": Grammar(positional=target_ip)})
+    g.vet("echoer", ["192.0.2.5"])
+    assert set(audit_lines(tmp_path)[-1]) == {"ts", "run", "result", "tool", "args", "targets"}
 
 
 def test_stop_kills_tool_and_its_children(ctx, tmp_path):
@@ -92,3 +169,36 @@ def test_call_after_stop_is_refused(ctx, tmp_path):
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
         "ts": None, "run": "run", "result": "REFUSED", "tool": "echoer",
         "args": ["192.0.2.5"], "reason": "run was stopped"}
+
+
+def test_sigint_in_the_main_thread_stops_the_tool_without_deadlock(ctx, tmp_path):
+    """A real SIGINT lands in the main thread while it waits on the tool (Popen.wait holds the
+    Popen's wait lock). The handler must not wait on that Popen itself, or the engine hangs:
+    found 13 Nov when the console's Stop needed its forced kill."""
+    import signal
+    from scanengine.cli import install_stop_handler
+
+    class Hung(Exception):
+        pass
+
+    def alarm(*_):
+        raise Hung("SIGINT did not stop the call within 20 s (deadlock)")
+
+    script = tmp_path / "sleeper.sh"
+    script.write_text('#!/bin/sh\nsleep "$1" &\nwait\n')
+    script.chmod(0o755)
+    g = make_guard(ctx, tmp_path, {"sleeper": str(script)},
+                   {"sleeper": Grammar(positional=int_between(1, 60))})
+    old_int, old_alrm = signal.getsignal(signal.SIGINT), signal.signal(signal.SIGALRM, alarm)
+    try:
+        install_stop_handler(g)
+        threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+        signal.alarm(20)
+        started = time.time()
+        with pytest.raises(Stopped):
+            g.call("sleeper", ["30"], "sleep.log")
+        assert time.time() - started < 15
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGINT, old_int)
+        signal.signal(signal.SIGALRM, old_alrm)

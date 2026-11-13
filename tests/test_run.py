@@ -1,3 +1,5 @@
+import dataclasses
+import json
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -12,6 +14,45 @@ def test_save_load_round_trip(tmp_path):
     state.save(tmp_path)
     loaded = RunState.load(tmp_path)
     assert loaded == state and not (tmp_path / "run.json.tmp").exists()
+
+
+def test_load_gives_the_new_fields_defaults_so_m1_run_json_still_loads(tmp_path):
+    (tmp_path / "run.json").write_text(json.dumps({
+        "id": "20261112_145000", "range": "192.0.2.0/24", "profile": "quick",
+        "started": "2026-11-12T14:50:00+05:30", "scanner_ip": "192.0.2.83",
+        "privileged": False, "stages": {"discover": {"state": "done", "reason": None, "started": None,
+                                                     "finished": None, "progress": None,
+                                                     "counts": {"live": 3}}},
+        "state": "running", "finished": None}))
+    loaded = RunState.load(tmp_path)
+    assert loaded.site == "" and loaded.engagement is None and loaded.scope_sha256 is None
+    assert loaded.stages["discover"].counts == {"live": 3}
+
+
+def test_load_ignores_an_unknown_top_level_key(tmp_path):
+    state = RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
+                     started="2026-11-12T14:50:00+05:30", scanner_ip=None, privileged=False,
+                     stages={}, site="example", engagement="2026-11-office-lan",
+                     scope_sha256="3f1c")
+    state.save(tmp_path)
+    raw = json.loads((tmp_path / "run.json").read_text())
+    raw["future_field"] = {"a": 1}          # written by a newer version of the tool
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    assert RunState.load(tmp_path) == state
+
+
+def test_new_fields_round_trip(tmp_path):
+    state = RunState(id="20261112_145000", range="192.0.2.0/24", profile="standard",
+                     started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.83", privileged=True,
+                     stages={"discover": StageState(state="queued")},
+                     site="example", engagement="2026-11-office-lan", scope_sha256="3f1c")
+    state.save(tmp_path)
+    assert RunState.load(tmp_path) == state
+
+
+def test_the_new_fields_are_the_last_fields_of_the_dataclass():
+    assert [f.name for f in dataclasses.fields(RunState)][-3:] == ["site", "engagement",
+                                                                   "scope_sha256"]
 
 
 def test_new_run_dir_adds_suffix_on_clash(tmp_path):

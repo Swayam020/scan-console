@@ -1,0 +1,225 @@
+"""The run page: one run as it stands, its log tail, and Stop while it is going.
+
+Everything here is read from the run folder through the manager (`status`, `log_tail`,
+`history`), so a run another console started reads the same, and a run whose engine died reads
+as `interrupted` rather than as a lie. The page is rendered complete in one go; while its state
+is `running`, app.js patches the stage rows, the clock and the tail from the status endpoint and
+then reloads, so the finished page — summary, downloads, no Stop button — is always what the
+server would have written, not what a script left behind. A run this console launched a second ago
+has no run.json yet: it renders and polls as `starting`, which the poller treats as still running,
+so the page a POST redirects to is never missing.
+
+Artefacts are served from a fixed allow-list: a run folder also holds `audit.jsonl` and the
+tools' raw output, and this page has no business handing those out.
+
+State words, lights and labels come from app/views.py, the same maps the dashboard uses, so a
+`stopped` run is grey in the list and on its own page."""
+from dataclasses import asdict
+from datetime import datetime
+
+from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.responses import RedirectResponse, Response
+
+from app import views
+from app.console import Console, console
+from app.security import check_token
+from scanengine.run import RUN_ID_RE
+from scanengine.site import NAME_RE
+
+router = APIRouter()
+
+# What /files may serve, in the order the page lists them. Everything else a run folder holds —
+# audit.jsonl, the stage logs, run.json.tmp — stays inside it.
+RUN_FILES = ("run.json", "inventory.json", "findings.json", "diff.json", "wazuh.json")
+LOG_TAIL_BYTES = 16384            # the same window the manager tails for the status endpoint
+
+
+def _run_dir(c: Console, site: str, run_id: str):
+    """runs_root/<site>/<run id> for names that cannot climb or smuggle; anything else is a 404."""
+    if not (NAME_RE.fullmatch(site) and RUN_ID_RE.fullmatch(run_id)):
+        raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
+    return c.runs_root / site / run_id
+
+
+def _status(c: Console, site: str, run_id: str) -> dict:
+    """The manager's status for this run, or a 404: a bad name, no folder, unreadable run.json."""
+    status = c.manager.status(site, run_id) if c.manager is not None else None
+    if status is None:
+        raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
+    return status
+
+
+def _starting(c: Console, site: str, run_id: str) -> dict | None:
+    """The status of a run this console launched a moment ago whose engine has written no run.json
+    yet. For that moment the page the POST redirected to would 404 on its own author, so the run
+    reads as `starting`: no stages, no elapsed time, nothing claimed. None — a 404, or the
+    manager's own status — for any other run, and for ours once run.json exists."""
+    run_dir = _run_dir(c, site, run_id)          # a name that cannot be a run is still a 404
+    if c.manager is None or c.manager.active() != (site, run_id):
+        return None
+    if (run_dir / "run.json").exists():          # from here on run.json is the truth
+        return None
+    return {"state": "starting", "stages": {}, "elapsed_s": 0, "current_stage": None}
+
+
+def _between(started: str | None, finished: str | None) -> str:
+    """Two ISO stamps as m:ss; "" when either is missing or cannot be read."""
+    if not started or not finished:
+        return ""
+    try:
+        began, ended = datetime.fromisoformat(started), datetime.fromisoformat(finished)
+    except ValueError:
+        return ""
+    if began.tzinfo is None:
+        began = began.astimezone()                 # a naive stamp is this machine's time
+    if ended.tzinfo is None:
+        ended = ended.astimezone()
+    secs = max(int((ended - began).total_seconds()), 0)
+    return f"{secs // 60}:{secs % 60:02d}"
+
+
+def _elapsed_text(status: dict) -> str:
+    """The header's clock: how long the run has been going, or how long it took once run.json has
+    a finish stamp. app.js keeps counting from status.elapsed_s while the run is running."""
+    elapsed = status.get("elapsed_s") or 0
+    return _between(status.get("started"), status.get("finished")) \
+        or f"{elapsed // 60}:{elapsed % 60:02d}"
+
+
+def _stage_rows(status: dict) -> list[dict]:
+    """One row per stage, in the order run.json holds them. `counts` spells the pairs out as
+    text — "live 3 · ports 2" — because that is what app.js writes back after each poll."""
+    rows = []
+    for name, stage in (status.get("stages") or {}).items():
+        counts = stage.get("counts") or {}
+        rows.append({"name": name, "state": stage.get("state") or "queued",
+                     "reason": stage.get("reason") or "",
+                     "counts": " · ".join(f"{key} {value}" for key, value in counts.items())})
+    return rows
+
+
+def _summary(status: dict) -> str:
+    """The finished run's headline line, from the analyse stage's counts."""
+    analyse = (status.get("stages") or {}).get("analyse") or {}
+    return views.counts_line(analyse.get("counts"))
+
+
+def _rows(c: Console, site: str | None) -> list[dict]:
+    """One row per run, newest first, over one site or all of them: the manager's history when
+    this console has one, and the same rows built from run.json when it does not."""
+    if c.manager is not None:
+        rows = c.manager.history(site)
+    else:
+        rows = []
+        for name in ([site] if site else c.site_names()):
+            for run in c.runs(name):
+                row = asdict(run)
+                row["site"], row["run_id"] = name, run.id
+                rows.append(row)
+        rows.sort(key=lambda row: row["run_id"], reverse=True)
+    for row in rows:
+        analyse = (row.get("stages") or {}).get("analyse") or {}
+        row["counts"] = views.counts_line(analyse.get("counts"))
+        row["took"] = _between(row.get("started"), row.get("finished"))
+    return rows
+
+
+def _day(row: dict) -> str:
+    """The heading a row belongs under; a run.json whose start time we cannot read is undated,
+    not a 500 on the list page."""
+    try:
+        return views.day_label(row["started"])
+    except (KeyError, TypeError, ValueError):
+        return "Undated"
+
+
+def _day_groups(rows: list[dict]) -> list[dict]:
+    """Rows under day headers (Today, Yesterday, 3 Nov): a run id starts with its start time, so
+    newest-first rows land in consecutive days and one pass is enough."""
+    groups: list[dict] = []
+    for row in rows:
+        day = _day(row)
+        if not groups or groups[-1]["day"] != day:
+            groups.append({"day": day, "rows": []})
+        groups[-1]["rows"].append(row)
+    return groups
+
+
+@router.get("/runs")
+def runs_index(request: Request, site: str = ""):
+    """Every run on record, newest first, all sites or the one ?site= names."""
+    c = console(request)
+    return c.render(request, "runs.html",
+                    {"site": site, "sites": c.site_names(),
+                     "groups": _day_groups(_rows(c, site or None))})
+
+
+@router.get("/runs/{site}/{run_id}")
+def run_page(request: Request, site: str, run_id: str):
+    """The run itself: its facts, one row per stage, the log tail, Stop while it runs, and the
+    artefacts it left once it does not. A run this console started a second ago has no run.json
+    to read yet, so it is rendered as starting rather than 404: the redirect target must exist."""
+    c = console(request)
+    status = _starting(c, site, run_id)
+    if status is not None:
+        return c.render(request, "run.html", {
+            "site": site, "run_id": run_id, "run": status, "state": "starting",
+            "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
+            "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
+            "summary": "", "artefacts": [],
+        })
+    status = _status(c, site, run_id)
+    running = status["state"] == "running"
+    # The page offers Stop whenever the run is going; whether this console can actually stop it is
+    # the POST's answer (409 when it is not the run this console launched).
+    artefacts = [] if running else [n for n in RUN_FILES
+                                    if (_run_dir(c, site, run_id) / n).is_file()]
+    tail = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager is not None else ""
+    return c.render(request, "run.html", {
+        "site": site, "run_id": run_id, "run": status, "state": status["state"],
+        "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
+        "current": status.get("current_stage"), "log_tail": tail,
+        "summary": _summary(status), "artefacts": artefacts,
+    })
+
+
+@router.get("/runs/{site}/{run_id}/status")
+def run_status(request: Request, site: str, run_id: str):
+    """What app.js polls: the manager's status dict plus the log tail, so one fetch per 2 s can
+    refresh the rows, the clock and the tail together. `starting` is the one state the manager
+    cannot report: our own run, launched, with no run.json to read yet."""
+    c = console(request)
+    status = _starting(c, site, run_id)
+    if status is None:
+        status = _status(c, site, run_id)
+    status["log_tail"] = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager else ""
+    return status
+
+
+@router.get("/runs/{site}/{run_id}/files/{name}")
+def run_file(request: Request, site: str, run_id: str, name: str):
+    """A run's artefact as JSON, for the page's download links — the allow-list only, so a run's
+    audit log and a smuggled "../" are both just a 404."""
+    c = console(request)
+    if name not in RUN_FILES:
+        raise HTTPException(status_code=404, detail=f"{name} is not a file this console serves")
+    try:
+        body = (_run_dir(c, site, run_id) / name).read_bytes()
+    except OSError:                                  # a name on the list this run did not write
+        raise HTTPException(status_code=404, detail=f"this run has no {name}")
+    return Response(content=body, media_type="application/json")
+
+
+@router.post("/runs/{site}/{run_id}/stop")
+def stop_run(request: Request, site: str, run_id: str, token: str = Form(default="")):
+    """Stop the run this console is running: SIGINT, then the kill the manager does after its
+    grace. Back to the page, which now says stopped; any other run is a 409."""
+    c = console(request)
+    check_token(c, token)                            # a foreign page is refused before anything
+    if c.manager is None or c.manager.active() != (site, run_id):
+        raise HTTPException(status_code=409,
+                            detail=f"run {site}/{run_id} is not the scan this console is running")
+    if not c.manager.stop(site, run_id):             # it finished between the check and the call
+        raise HTTPException(status_code=409,
+                            detail=f"run {site}/{run_id} had already finished")
+    return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)

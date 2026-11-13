@@ -1,0 +1,54 @@
+{% macro token_field() -%}
+{# Put one of these in every POST form: a page on another origin can read neither this value nor
+   the cookie-free request, so a foreign page cannot post at us. Usage:
+   {% from "base.html" import token_field %} … {{ token_field() }} #}
+<input type="hidden" name="token" value="{{ token }}">
+{%- endmacro %}
+{% macro run_links(site, run_id, here="") -%}
+{# The pages a finished run has, the same row wherever you are on one of them: nothing else on the
+   console gets you from a run to its devices, and the sidebar cannot hold a link per run. `here` is
+   this page's own slug, so the page you are on is named rather than linked. The Compare link picks
+   this run as the newer half of the pair; a later task adds Scope. #}
+<nav class="run-links">
+  {% for slug, label, href in (("run", "Run", "/runs/" ~ site ~ "/" ~ run_id),
+                               ("hosts", "Devices", "/runs/" ~ site ~ "/" ~ run_id ~ "/hosts"),
+                               ("findings", "Findings",
+                                "/runs/" ~ site ~ "/" ~ run_id ~ "/findings"),
+                               ("compare", "Compare",
+                                "/sites/" ~ site ~ "/compare?b=" ~ run_id)) %}
+  {%- if slug == here %}<span class="label">{{ label }}</span>
+  {%- else %}<a href="{{ href }}">{{ label }}</a>{% endif %}
+  {% endfor %}
+</nav>
+{%- endmacro %}
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Scan console{% endblock %}</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <a class="product" href="/">Scan console</a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+    </div>
+    <nav id="nav" aria-label="Main">
+      {% for item in nav %}
+      <a href="{{ item.href }}" {% if item.active %}aria-current="page"{% endif %}>{{ item.label }}</a>
+      {% endfor %}
+    </nav>
+    {% if active_run %}
+    {# active_run is the (site, run id) pair of the scan this console started. #}
+    <a class="live" href="/runs/{{ active_run[0] }}/{{ active_run[1] }}"><span class="light light-busy" aria-hidden="true"></span>Scan in progress · {{ active_run[1] }}</a>
+    {% endif %}
+  </aside>
+  <main>{% block content %}{% endblock %}</main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

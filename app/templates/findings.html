@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{# Every finding one run's rules made, one card each, worst first. The strip at the top is this run's
+   five counts whichever way the filter below it is set, every card names the rule its finding came
+   from so a finding stays traceable, and the block at the bottom is the engine's own words about the
+   rules it would not run. id="kpis", id="no-findings", id="rule-errors" and each card's data-rule are
+   the hooks the tests read, the same kind of hook id="history" is on a device's page. #}
+{% from "base.html" import run_links %}
+{% block title %}Findings · {{ run_id }} · {{ site }} · Scan console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/runs">Runs</a> ·
+    <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · findings</p>
+  <h1>Findings · {{ site }}</h1>
+  <p class="lede">{{ cards|length }} of {{ total }} findings{% if filtered %} at severity
+    <strong>{{ severity }}</strong>{% endif %}.</p>
+</div>
+
+{{ run_links(site, run_id, "findings") }}
+
+{% if run.state != "done" %}
+<p class="notice notice-warn">This run is {{ run_label(run.state) }}: what is listed here is what its
+  analyse stage had written when this page was read.</p>
+{% endif %}
+
+{# All five cells, always, zero-filled: a strip that leaves a severity out because this run found
+   none of it reads as a clean network rather than as a run that looked and did not find. #}
+<section class="kpis" id="kpis">
+  {% for s in severities %}
+  <div class="kpi" data-severity="{{ s }}" data-value="{{ kpis[s] }}">
+    <span class="kpi-n">{{ kpis[s] }}</span>
+    <span class="badge sev-{{ s }}">{{ s }}</span>
+  </div>
+  {% endfor %}
+</section>
+
+<form method="get" action="/runs/{{ site }}/{{ run_id }}/findings" class="filters" data-autosubmit>
+  <label>Severity
+    <select name="severity">
+      <option value="">All severities</option>
+      {% for s in severities %}
+      <option value="{{ s }}" {% if s == severity %}selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button class="secondary" type="submit">Filter</button>
+</form>
+
+{% if cards %}
+<section class="panel">
+  <div class="panel-head"><h2>Findings</h2>
+    <p class="quiet">Worst first: critical, high, medium, low, info.</p>
+  </div>
+  {% for f in cards %}
+  {# One card is one finding and nothing else: its own badge, its own action, its own devices and
+     its own evidence, so no card borrows another's proof. #}
+  <article class="finding" data-rule="{{ f.rule }}">
+    {# A severity word from a newer rules engine is shown as it stands, badged in the fallback grey.
+       #}
+    <p><span class="badge sev-{{ f.severity or "unknown" }}">{{ f.severity or "unknown" }}</span>
+      <strong>{{ f.title or "–" }}</strong>
+      <span class="quiet">{{ f.rule }}</span></p>
+    <p class="detail">{{ f.action }}</p>
+    {% if f.devices %}
+    {# A device this run never named is linked by its address, which is still a way to the page that
+       says why nothing named it. #}
+    <p class="devices">Devices:
+      {%- for d in f.devices %}
+      <a href="/runs/{{ site }}/{{ run_id }}/hosts/{{ d.id }}">{{ d.name }}</a>
+      {%- if not loop.last %} ·{% endif %}
+      {%- endfor %}</p>
+    {% endif %}
+    {% if f.evidence %}
+    <ul class="evidence">{% for line in f.evidence %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% elif not total %}
+{# How many rules ran is not in findings.json, so this page promises no number it does not have: it
+   counts its own nothing and shows the rules that broke. A run that never reached analyse wrote no
+   findings.json at all, and a half-written one is a file this run never wrote — from here both are
+   the same fact, honestly told. #}
+<section class="panel" id="no-findings">
+  <div class="panel-head"><h2>No findings</h2></div>
+  <p class="empty">No findings: 0 findings on record for this run — it never reached its analyse
+    stage and wrote no <code>findings.json</code>, or wrote one this page cannot read, or wrote one
+    that lists nothing{% if rule_errors %}, and the rules below never ran at all{% else %}, and none
+    of this run's rules was malformed either{% endif %}.</p>
+</section>
+{% else %}
+{# Cards empty with a run that has findings: the filter named nothing, which is a fact about the
+   filter, so the page says so and hands back the way to everything. #}
+<p class="empty">No finding in this run is at that severity.
+  <a href="/runs/{{ site }}/{{ run_id }}/findings">Show all {{ total }}</a>.</p>
+{% endif %}
+
+{# Below the cards, and only when there is one: a page that listed nothing about its malformed rules
+   would read as a complete answer. The engine's own words, unedited. #}
+{% if rule_errors %}
+<section class="panel" id="rule-errors">
+  <div class="panel-head"><h2>Rules skipped because they are malformed</h2>
+    <p class="quiet">{{ rule_errors|length }} rule{{ "" if rule_errors|length == 1 else "s" }} of
+      this run's rules never ran.</p>
+  </div>
+  <ul class="evidence">{% for line in rule_errors %}<li>{{ line }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}

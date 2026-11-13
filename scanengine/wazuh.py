@@ -2,7 +2,8 @@
 
 Uses the triage skill's SSH_ASKPASS method. The askpass helper reads the password file in
 place; the password never enters argv, the repo, the run folder or a log. Scripts are sent on
-stdin to `sudo python3 -` and only read (global.db is opened mode=ro).
+stdin to `sudo python3 -` and only read (global.db is opened mode=ro). The host and the
+credential file come from the site (see scanengine.siem), so nothing here names one deployment.
 """
 import os
 import shlex
@@ -10,9 +11,6 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-
-HOST = "siem-user@198.51.100.2.226"
-DEFAULT_PASS_FILE = Path.home() / ".config" / "wazuh-triage" / "ssh-pass"
 
 AGENTS_PY = """\
 import sqlite3
@@ -79,7 +77,7 @@ def parse_agents(text: str) -> list[dict]:
 
 
 class SshRunner:
-    def __init__(self, host: str = HOST, pass_file: Path = DEFAULT_PASS_FILE, timeout: int = 120):
+    def __init__(self, host: str, pass_file: Path, timeout: int = 120):
         self.host, self.pass_file, self.timeout = host, pass_file, timeout
 
     def __call__(self, script: str, args: list[str]) -> str:

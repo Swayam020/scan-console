@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 from dataclasses import asdict, dataclass, field
+from dataclasses import fields as dataclass_fields
 from datetime import datetime
 from pathlib import Path
 
@@ -33,6 +34,9 @@ class RunState:
     stages: dict[str, StageState]
     state: str = "running"   # running | done | stopped | interrupted
     finished: str | None = None
+    site: str = ""           # site name, "" for an M1 run with no site
+    engagement: str | None = None
+    scope_sha256: str | None = None   # the scope the engagement approved
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
@@ -43,7 +47,8 @@ class RunState:
     def load(cls, run_dir: Path) -> "RunState":
         raw = json.loads((run_dir / "run.json").read_text())
         raw["stages"] = {name: StageState(**s) for name, s in raw["stages"].items()}
-        return cls(**raw)
+        known = {f.name for f in dataclass_fields(cls)}   # a key from a newer version is ignored
+        return cls(**{k: v for k, v in raw.items() if k in known})
 
 
 def now_iso() -> str:

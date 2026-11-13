@@ -1,0 +1,2 @@
+# Addresses never scanned, even inside scope.allow. One CIDR per line; '#' starts a comment.
+192.0.2.1/32   # gateway

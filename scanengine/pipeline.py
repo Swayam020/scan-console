@@ -54,7 +54,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     state.save(ctx.run_dir)
     try:
         final.counts = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
-                               state.range, state.profile)
+                               state.range, state.profile, site_rules=ctx.site_rules)
         final.state = "done"
     except Exception as exc:
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"

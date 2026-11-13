@@ -1,0 +1,159 @@
+"""The run-file loader: one read of a run folder, in one place.
+
+Every M3 page shows a run that has already finished, and every number it shows is counted here,
+from the files the engine left, at request time — nothing is remembered from the last request and
+nothing is typed in. This is the only module in the app that opens a run's `inventory.json`,
+`findings.json`, `diff.json` and `wazuh.json`; pages get plain dicts and lists and the KPIs, so two
+pages cannot disagree about how many findings were high or how many devices were seen with an
+agent.
+
+What a run may be missing is most of the care taken here. An M1 run wrote no `diff.json` and no
+`wazuh.json`, and an inventory written before agent coverage was checked says nothing about it, so
+`load_run` hands back empty lists and `None` rather than raising, and `kpis` reports coverage as
+not checked rather than claiming every device was looked at. `run.json` is the one file we cannot
+do without: a folder whose run.json is missing or unreadable is not a run at all, exactly as
+`app.console.load_run` already reads a run folder, so a half-written folder never reaches a page as
+a run whose everything is empty.
+
+Names are validated before the disk is touched — a site must be a site name and a run id must be an
+id the engine could have written — so a URL can neither climb out of the runs tree nor ask for a
+folder the engine never made.
+"""
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from scanengine.rules import SEVERITIES
+from scanengine.run import RUN_ID_RE
+from scanengine.site import NAME_RE
+
+INVENTORY_FILE, FINDINGS_FILE, DIFF_FILE, WAZUH_FILE = (
+    "inventory.json", "findings.json", "diff.json", "wazuh.json")
+DONE = "done"           # the one run state whose artefacts are all there
+
+
+@dataclass(frozen=True)
+class RunData:
+    """One run folder read once. `state` is run.json as it stands, keys and all; the rest are the
+    artefacts, empty or None when this run did not write them."""
+    site: str
+    run_id: str
+    dir: Path
+    state: dict
+    devices: list[dict] = field(default_factory=list)
+    findings: list[dict] = field(default_factory=list)
+    rule_errors: list[str] = field(default_factory=list)
+    diff: dict | None = None
+    wazuh: dict | None = None
+
+
+def run_dir_for(runs_root: Path, site: str, run_id: str) -> Path | None:
+    """runs_root/<site>/<run id> for names that cannot climb or smuggle; None for anything else."""
+    if not (NAME_RE.fullmatch(site) and RUN_ID_RE.fullmatch(run_id)):
+        return None
+    return runs_root / site / run_id
+
+
+def _read_json(path: Path):
+    """A run file as parsed JSON, or None: a file that is missing, half-written, truncated or not
+    JSON at all reads as a file this run never wrote, so a page says "not available" instead of
+    failing. The caller decides what shape it wanted."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):        # JSONDecodeError and UnicodeDecodeError are ValueErrors
+        return None
+
+
+def _read_state(run_dir: Path) -> dict | None:
+    """A folder's run.json as a dict, or None if the folder is not a readable run."""
+    state = _read_json(run_dir / "run.json")
+    return state if isinstance(state, dict) else None
+
+
+def load_run(runs_root: Path, site: str, run_id: str) -> RunData | None:
+    """Everything an M3 page needs about one run, or None for a run there is nothing to show: a
+    name that cannot be one, no folder, no readable run.json. Artefacts that are not there, or not
+    readable, come back as nothing rather than as a guess."""
+    run_dir = run_dir_for(runs_root, site, run_id)
+    if run_dir is None or not run_dir.is_dir():
+        return None
+    state = _read_state(run_dir)
+    if state is None:
+        return None
+    devices = _read_json(run_dir / INVENTORY_FILE)
+    block = _read_json(run_dir / FINDINGS_FILE)
+    found = block.get("findings") if isinstance(block, dict) else None
+    errors = block.get("rule_errors") if isinstance(block, dict) else None
+    diff = _read_json(run_dir / DIFF_FILE)
+    wazuh = _read_json(run_dir / WAZUH_FILE)
+    return RunData(
+        site=site, run_id=run_id, dir=run_dir, state=state,
+        devices=devices if isinstance(devices, list) else [],
+        findings=found if isinstance(found, list) else [],
+        rule_errors=[e for e in errors if isinstance(e, str)] if isinstance(errors, list) else [],
+        diff=diff if isinstance(diff, dict) else None,
+        wazuh=wazuh if isinstance(wazuh, dict) else None)
+
+
+def device_findings(rd: RunData, device_id: str) -> list[dict]:
+    """The findings that name this device, in the order findings.json holds them (worst first)."""
+    named = []
+    for finding in rd.findings:
+        hits = finding.get("devices") if isinstance(finding, dict) else None
+        if isinstance(hits, list) and any(isinstance(h, dict) and h.get("id") == device_id
+                                          for h in hits):
+            named.append(finding)
+    return named
+
+
+def kpis(rd: RunData) -> dict:
+    """The counts a page puts in its KPI strip, recounted from this run's files on every request.
+
+    `agents_checked` is what the run itself claims: every device must say its agent state was
+    looked up, so a skipped or failed wazuh stage — and an inventory written before that key
+    existed — reads as not checked. A run that found no devices proves nothing either, so it reads
+    as not checked too, rather than as coverage of nothing. `alerts_from_scan` is wazuh.json's own
+    total, and None when there is no wazuh.json to take it from: unknown, not zero.
+    """
+    devices = [d for d in rd.devices if isinstance(d, dict)]
+    by_severity = dict.fromkeys(SEVERITIES, 0)      # all five, always, so a page can loop
+    for finding in rd.findings:
+        severity = finding.get("severity") if isinstance(finding, dict) else None
+        if severity in by_severity:
+            by_severity[severity] += 1
+    alerts = rd.wazuh.get("alerts_from_scan") if rd.wazuh is not None else None
+    counted = alerts if isinstance(alerts, int) and not isinstance(alerts, bool) else None
+    return {
+        "devices": len(devices),
+        "addresses": sum(len(d["ips"]) for d in devices if isinstance(d.get("ips"), list)),
+        "agents_checked": bool(devices) and all(d.get("wazuh_checked") for d in devices),
+        "agented_devices": sum(1 for d in devices if d.get("wazuh")),
+        "findings_by_severity": by_severity,
+        "alerts_from_scan": counted}
+
+
+def comparable_runs(runs_root: Path, site: str, run_id: str) -> list[str]:
+    """Run ids this run may be diffed against: other finished runs of the same site, on the same
+    range, with the same profile — so a difference between two of them means a change on the
+    network and not a different scan — newest first, the run itself left out. A folder that is not
+    a run, or a run.json we cannot read, is not a candidate; a run that is not there has nothing to
+    compare to, which is an empty list rather than an error."""
+    run_dir = run_dir_for(runs_root, site, run_id)
+    ours = _read_state(run_dir) if run_dir is not None else None
+    if ours is None:
+        return []
+    site_dir = run_dir.parent                       # runs_root/<site>
+    try:
+        folders = sorted(site_dir.iterdir(), reverse=True)   # a run id starts with its date
+    except OSError:                                 # the site folder went away under us
+        return []
+    ids = []
+    for folder in folders:
+        if folder.name == run_id or not RUN_ID_RE.fullmatch(folder.name):
+            continue                                # audit.jsonl, a notes folder, junk
+        state = _read_state(folder)
+        if state is None or state.get("state") != DONE:       # running or stopped: not analysed
+            continue
+        if state.get("range") == ours.get("range") and state.get("profile") == ours.get("profile"):
+            ids.append(folder.name)
+    return ids

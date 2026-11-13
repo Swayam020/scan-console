@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{# The new-scan form. Every fact on it was read this request: sites, engagements in window,
+   the stage list of the chosen profile, and the target preview for the typed range. A refused
+   POST re-renders this same page with its errors on top and the posted values in the fields. #}
+{% from "base.html" import token_field %}
+{% block title %}New scan · Scan console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>New scan</h1>
+  <p class="lede">Everything is checked against the site, the engagement and the scope files
+    before anything starts — the engine checks it all again when it runs.</p>
+</div>
+
+{% if errors %}
+<div class="notice notice-bad" role="alert">
+  <p class="notice-errors">This scan cannot start:</p>
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if running %}
+<div class="notice notice-warn">
+  <p>A scan is already running: <a href="{{ running.link }}">{{ running.site }} ·
+     {{ running.run_id }}</a>. One scan at a time — open it to watch or stop it.</p>
+</div>
+{% endif %}
+
+<section class="panel step">
+  <h2><span class="step-no">1</span>Site</h2>
+  <form method="get" action="/scans/new" class="filters">
+    <label>Site
+      <select name="site">
+        <option value="">Choose a site…</option>
+        {% for s in sites %}
+        <option value="{{ s.name }}" {% if s.name == site_name %}selected{% endif %}>{{ s.display_name }} ({{ s.name }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="secondary" type="submit">Load site</button>
+  </form>
+  {% if broken %}
+  <p class="help">These site folders are listed but cannot be scanned:</p>
+  <ul class="help">{% for b in broken %}<li><strong>{{ b.site }}</strong>: {{ b.error }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+
+{% if site %}
+<form method="post" action="/scans">
+  {{ token_field() }}
+  <input type="hidden" name="site" value="{{ site.name }}">
+
+  <section class="panel step">
+    <h2><span class="step-no">2</span>Engagement</h2>
+    {% if engagements %}
+    <div class="input">
+      <label for="engagement">Engagement (approved, in window)</label>
+      <select id="engagement" name="engagement">
+        {% for e in engagements %}{% if e.selectable %}
+        <option value="{{ e.id }}" {% if e.id == values.engagement %}selected{% endif %}>{{ e.id }}</option>
+        {% endif %}{% endfor %}
+      </select>
+    </div>
+    {% for e in engagements %}{% if e.problems %}
+    <p class="help">{{ e.id }} is not selectable: {{ e.problems | join(" · ") }}</p>
+    {% endif %}{% endfor %}
+    {% else %}
+    <p class="help">This site has no engagements. Approve one with
+      <code>scan engagement new --site {{ site.name }} …</code> and reload this page.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel step">
+    <h2><span class="step-no">3</span>Range and profile</h2>
+    <div class="inputs">
+      <div class="input">
+        <label for="range">Range (IPv4 CIDR)</label>
+        <input id="range" name="range" value="{{ values.range }}" autocomplete="off">
+        <p class="help">Must sit inside the engagement's approved ranges.</p>
+      </div>
+      <div class="input">
+        <label for="profile">Profile</label>
+        <select id="profile" name="profile">
+          {% for p in profiles %}
+          <option value="{{ p }}" {% if p == values.profile %}selected{% endif %}>{{ p }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    {% if preview %}
+    <p class="help">{{ preview.text }}</p>
+    {% for line in preview.lines %}<p class="help">{{ line }}</p>{% endfor %}
+    {% endif %}
+  </section>
+
+  <section class="panel step">
+    <h2><span class="step-no">4</span>Stages</h2>
+    <div class="choice">
+      {% for st in stage_options %}
+      <label class="check"><input type="checkbox" name="stages" value="{{ st.name }}"
+        {% if st.checked %}checked{% endif %}>{{ st.name }}</label>
+      {% endfor %}
+    </div>
+    {% if show_baseline %}
+    <label class="check"><input type="checkbox" name="baseline" value="on"
+      {% if values.baseline %}checked{% endif %}> Log the window to the triage baseline</label>
+    {% endif %}
+    <p><button class="primary" type="submit">Start scan</button></p>
+  </section>
+</form>
+{% endif %}
+{% endblock %}

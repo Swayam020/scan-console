@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{# One site as the engine sees it: the site.yml summary, the three scope files as they read right
+   now, the hash every engagement is bound to, the approvals and whether each covers a run started
+   this instant, the tool status of this machine, and the tail of the guard's log. Every block is
+   read per request and nothing posts: this page cannot change a site. id="site-summary" is the
+   summary and id="site-error" the panel a site that will not load gets in its place; each scope
+   file is the element carrying its own data-file; id="scope-sha256" carries the current hash;
+   id="engagements", id="tools" and id="audit" are the three tables, each row carrying its own
+   data-engagement, data-tool and data-ts. The hooks the tests read, the same kind of hook
+   id="kpis" is on the findings page. #}
+{% block title %}Scope · {{ site }} · Scan console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/">Dashboard</a> · {{ site }} · scope</p>
+  <h1>Scope · {{ site }}</h1>
+  <p class="lede">What this site is, what it has been approved to do, what this machine can run,
+    and what the guard last allowed or refused. This page reads; it changes nothing.</p>
+</div>
+
+{% if error %}
+{# The engine's own refusal, where the summary would be: the tool status and the audit tail below
+   belong to no site file, and they are often exactly what the reader came for. #}
+<section class="notice notice-bad" id="site-error">
+  <p>This site will not load, so its summary, scope files and approvals cannot be shown:
+    {{ error }}</p>
+</section>
+{% else %}
+<section class="panel" id="site-summary">
+  <div class="panel-head">
+    <h2>{{ info.display_name }}</h2>
+    <p class="quiet">Site <code>{{ site }}</code>, timezone {{ info.timezone }}.</p>
+  </div>
+  <p>SIEM: <strong>{{ info.siem_type }}</strong>
+    {%- if info.siem_host %} · host {{ info.siem_host }}{% endif %}
+    {%- if info.credential %} · credentials in <code>{{ info.credential }}</code> — the file is
+    named, its contents never shown here{% endif %}</p>
+</section>
+
+<section class="panel" id="scope-files">
+  <div class="panel-head">
+    <h2>Scope files</h2>
+    <p class="quiet">As they read right now, straight from <code>sites/{{ site }}</code>.</p>
+  </div>
+  {% for f in files %}
+  <div class="scope-file" data-file="{{ f.name }}">
+    <h3><code>{{ f.name }}</code></h3>
+    <pre>{{ f.text }}</pre>
+  </div>
+  {% endfor %}
+  {# The hash is what an engagement's scope_sha256 is compared against: shown as text, because a
+     reader who cannot see it cannot tell a fresh approval from a stale one. #}
+  <p class="quiet" id="scope-sha256" data-sha256="{{ sha }}">Current scope hash
+    (<code>scope_sha256</code>): <code>{{ sha }}</code> — every engagement above is bound to this
+    value, and one that does not match it is stale until it is rewritten.</p>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Engagements</h2>
+    <p class="quiet">Written approvals, read the way <code>scan engagement check</code> reads
+      them, at this instant.</p>
+  </div>
+  <table class="grid engagements-table" id="engagements">
+    <thead>
+      <tr><th>Engagement</th><th>Approver</th><th>Window (ISO)</th><th>Ranges</th>
+          <th>Profiles</th><th>Valid now?</th></tr>
+    </thead>
+    <tbody>
+      {% for e in engagements %}
+      <tr data-engagement="{{ e.id }}" data-valid="{{ "yes" if e.valid else "no" }}"
+          {% if e.window_start %}data-window-start="{{ e.window_start }}"
+          data-window-end="{{ e.window_end }}"{% endif %}>
+        <td>{{ e.id }}</td>
+        <td>{{ e.approver_name }}
+          {%- if e.approver_role %} · {{ e.approver_role }}{% endif %}
+          {%- if e.approver_email %} · {{ e.approver_email }}{% endif %}</td>
+        <td>{{ e.window_start }} → {{ e.window_end }}</td>
+        <td>{{ e.ranges|join(", ") or "–" }}</td>
+        <td>{{ e.profiles|join(", ") or "–" }}</td>
+        {# Invalid gets the engine's own reasons, not a bare no: a stale approval that says why is
+           an actionable fact, one that says "no" is a wall. #}
+        <td>{% if e.valid %}valid{% else %}{{ e.reasons|join("; ") }}{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td class="empty" colspan="6">No engagement files: a scan of this site will be refused
+        until <code>scan engagement new</code> writes one.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Tools on this machine</h2>
+    <p class="quiet">The inventory a run would have started with. A missing scanner is a stage a
+      run will quietly skip.</p>
+  </div>
+  <table class="grid tools-table" id="tools">
+    <thead>
+      <tr><th>Tool</th><th>Status</th><th>Path</th><th>Raw sockets</th></tr>
+    </thead>
+    <tbody>
+      {% for t in tools %}
+      <tr data-tool="{{ t.name }}" data-found="{{ "yes" if t.found else "no" }}"
+          data-privileged="{{ "yes" if t.privileged else "no" }}">
+        <td>{{ t.name }}</td>
+        <td class="status">{{ "found" if t.found else "missing" }}</td>
+        <td>{{ t.path or "–" }}</td>
+        <td>{{ "yes" if t.privileged else "no" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Guard audit tail</h2>
+    <p class="quiet">Up to the last 50 records of
+      <code>runs/{{ site }}/audit.jsonl</code>, oldest first, newest last.</p>
+  </div>
+  <table class="grid audit-table" id="audit">
+    <thead>
+      <tr><th>When</th><th>Result</th><th>Tool</th><th>Targets / reason</th></tr>
+    </thead>
+    <tbody>
+      {% for r in audit %}
+      {# An allowed call counts its targets, a refusal gives its reason: the two kinds of record
+         are read each in its own way, and a refusal's row carries no count to be mistaken for
+         one. The stamp is shown as the log wrote it, not re-clocked by this page. #}
+      <tr data-ts="{{ r.ts }}" data-result="{{ r.result }}"
+          {% if r.targets is not none %}data-targets="{{ r.targets }}"{% endif %}>
+        <td>{{ r.ts }}</td>
+        <td class="status">{{ r.result }}</td>
+        <td>{{ r.tool }}</td>
+        <td>{{ r.targets if r.targets is not none else r.reason or "–" }}</td>
+      </tr>
+      {% else %}
+      <tr><td class="empty" colspan="4">No guard calls recorded for this site yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

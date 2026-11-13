@@ -1,5 +1,7 @@
 """rules.yml -> device roles and findings. Deterministic: roles and rules are data, not code.
-A malformed entry is reported in RuleSet.errors and skipped; it never raises."""
+A malformed entry, or a whole document that is not a mapping, is reported in RuleSet.errors and
+skipped; it never raises.
+load_layers() puts an optional per-site rules.yml on top of the product default (spec §8b)."""
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +15,7 @@ RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
 WAZUH_STATES = ("present", "absent")
 SMB_SIGNING_STATES = ("required", "not-required")   # what inventory.smb_signing can report
+NOT_A_MAPPING = "must be a mapping"                 # a file whose whole document is a list or text
 
 
 @dataclass(frozen=True)
@@ -72,8 +75,7 @@ def _check_when(when) -> str | None:
     return None
 
 
-def load(path: Path) -> RuleSet:
-    raw = yaml.safe_load(path.read_text()) or {}
+def _parse(raw: dict) -> RuleSet:
     rs = RuleSet()
     for i, item in enumerate(raw.get("roles") or []):
         problem = ("must be a mapping" if not isinstance(item, dict)
@@ -94,6 +96,47 @@ def load(path: Path) -> RuleSet:
             rs.errors.append(f"rules[{i}] ({item.get('id', '?')}): {problem}")
             continue
         rs.rules.append(Rule(*(item[k] for k in RULE_KEYS)))
+    return rs
+
+
+def load(path: Path) -> RuleSet:
+    """The rules in one file; a document whose top level is not a mapping is one error, no rules."""
+    raw = yaml.safe_load(Path(path).read_text()) or {}
+    if not isinstance(raw, dict):
+        return RuleSet(errors=[f"{Path(path).name}: {NOT_A_MAPPING}"])
+    return _parse(raw)
+
+
+def load_layers(default: Path, site: Path | None) -> RuleSet:
+    """config/rules.yml as the product default with an optional site rules.yml on top (spec §8b).
+
+    Roles: site roles first, so they win. Rules: the defaults minus anything named in the site's
+    `disable`, then each site rule replaces the default rule of the same id in its position or is
+    appended. Site problems are reported after the default ones, prefixed `site: `."""
+    base = load(default)
+    if site is None:
+        return base
+    site_raw = yaml.safe_load(Path(site).read_text()) or {}
+    if not isinstance(site_raw, dict):        # a list, a string, a number: the layer holds nothing
+        return RuleSet(roles=list(base.roles), rules=list(base.rules),
+                       errors=[*base.errors, f"site: {Path(site).name}: {NOT_A_MAPPING}"])
+    top = _parse(site_raw)
+    rs = RuleSet(roles=[*top.roles, *base.roles], rules=list(base.rules),
+                 errors=[*base.errors, *(f"site: {e}" for e in top.errors)])
+    disable = site_raw.get("disable") or []
+    if not isinstance(disable, list) or not all(isinstance(x, str) for x in disable):
+        rs.errors.append("site: disable must be a list of rule ids")
+        disable = []
+    for rule_id in disable:
+        if not any(r.id == rule_id for r in rs.rules):
+            rs.errors.append(f"site: disable: unknown rule id {rule_id!r}")
+    rs.rules = [r for r in rs.rules if r.id not in set(disable)]
+    for rule in top.rules:
+        at = next((i for i, r in enumerate(rs.rules) if r.id == rule.id), None)
+        if at is None:
+            rs.rules.append(rule)
+        else:
+            rs.rules[at] = rule
     return rs
 
 

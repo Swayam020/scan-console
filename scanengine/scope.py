@@ -1,10 +1,15 @@
 """Scope files: which addresses may be scanned, never scanned, or only listed (fragile).
 
 Same format as the harness: one CIDR per line, '#' comments. Deny beats allow.
+
+`limit` is not read from a file: it is the engagement's approved ranges, applied to a copy of the
+site scope before a run starts (spec §8b). An address is allowed only when it is inside allow,
+outside deny and, when a limit exists, inside one of the approved ranges.
 """
 import ipaddress
 import re
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 Net = ipaddress.IPv4Network
@@ -44,6 +49,7 @@ class Scope:
     allow: tuple[Net, ...]
     deny: tuple[Net, ...]
     fragile: tuple[Net, ...]
+    limit: tuple[Net, ...] = ()        # engagement ranges; () = the whole site scope is approved
 
     @classmethod
     def load(cls, config_dir: Path) -> "Scope":
@@ -55,7 +61,13 @@ class Scope:
         addr = parse_ipv4(ip)
         if addr is None or any(addr in d for d in self.deny):
             return False
+        if self.limit and not any(addr in r for r in self.limit):
+            return False
         return any(addr in a for a in self.allow)
+
+    def narrowed(self, ranges: Iterable[str]) -> "Scope":
+        """This scope, only over an engagement's ranges: it can shrink what a run may touch."""
+        return replace(self, limit=tuple(ipaddress.IPv4Network(r) for r in ranges))
 
     def is_fragile(self, ip: str) -> bool:
         addr = parse_ipv4(ip)

@@ -1,0 +1,3 @@
+# Fragile devices: discovery and port listing only, never version, web or TLS probes.
+# One CIDR per line; '#' starts a comment.
+192.0.2.50/32   # printer

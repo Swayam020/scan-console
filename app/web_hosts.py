@@ -1,0 +1,268 @@
+"""The hosts pages: every device one run saw, and everything that run knows about one of them.
+
+Both pages read the run through app/rundata.py, so the count on a row and the list on the device's
+own page come from the same read of the same files, recounted on every request: the table can never
+disagree with the inventory it was built from, and a run folder that changed while a page was open
+shows the new numbers on the next reload instead of the ones this process happened to remember.
+Nothing here writes, launches or caches.
+
+The table filters in the query string — `role`, `agent` and a free-text `q` — because a filtered
+list has to stay a link someone can paste, and the role select offers only the roles this run
+actually assigned. An agent has three states, not two: `wazuh_checked` is the whole difference
+between "this device has no agent" and "nobody looked", so a run that skipped the wazuh stage, and
+an inventory written before that key existed, read as `not checked` rather than as an unmonitored
+network.
+
+A device's own page ends with its history: its presence and open ports in every run this one may
+be compared with (same range, same profile, finished), matched by MAC when the device shows one —
+an address changes, a hardware address rarely does — and by its id when it shows none. So a device
+that moved between runs reads as the same device having moved, which is a fact worth seeing, rather
+than as two devices, one of them new.
+
+`device_id` is checked as a dotted quad before anything is opened, so a URL can name neither a
+folder above the run nor a device the run never saw; both are a 404, as everywhere else in the
+console. Everything a run file holds is text a tool parsed off a scanner and is escaped by the
+template, a vendor string from an OUI lookup as much as a finding's title.
+"""
+from fastapi import APIRouter, HTTPException, Request
+
+from app import rundata, views
+from app.console import Console, console
+from scanengine.rules import SEVERITIES
+from scanengine.scope import parse_ipv4
+
+router = APIRouter()
+
+PORTS_SHOWN = 8             # a row counts every open port and lists the first eight
+AGENT_STATES = ("yes", "no", "not-checked")     # the three agent states, as URL words
+# The column says the briefed words; the select's values are slugs, because "not checked" in a URL
+# is a space waiting to be lost.
+AGENT_LABELS = {"yes": "yes", "no": "no", "not-checked": "not checked"}
+
+
+def _run(c: Console, site: str, run_id: str) -> rundata.RunData:
+    """The run's files, or a 404: a name that cannot be one, no folder, an unreadable run.json."""
+    rd = rundata.load_run(c.runs_root, site, run_id)
+    if rd is None:
+        raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
+    return rd
+
+
+def _text(item: dict, key: str) -> str:
+    """A run file's string field, or "": a device may hold a null, a list or nothing at all."""
+    value = item.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _str_list(item: dict, key: str) -> list[str]:
+    """A run file's list-of-strings field, junk and all: only the strings survive."""
+    values = item.get(key)
+    return [v for v in values if isinstance(v, str)] if isinstance(values, list) else []
+
+
+def _devices(rd: rundata.RunData) -> list[dict]:
+    """The run's devices, in the order the inventory holds them, minus anything that is not a
+    device: an inventory left by a half-finished analyse stage is a list of things."""
+    return [d for d in rd.devices if isinstance(d, dict) and isinstance(d.get("id"), str)]
+
+
+def _names(device: dict) -> list[str]:
+    """Every name this run has for the device, netbios first, then rdp, then the TLS names — the
+    order the page shows them in. An inventory written before devices carried names has none."""
+    names = device.get("names")
+    if not isinstance(names, dict):
+        return []
+    got = [names.get("netbios"), names.get("rdp")]
+    got += _str_list(names, "tls")
+    return [n for n in got if isinstance(n, str) and n]
+
+
+def _macs(device: dict) -> list[str]:
+    """Hardware addresses, lower-cased: the inventory writes them lower-case and a MAC is matched
+    case-insensitively, so a device is not a different device because a tool printed capitals."""
+    return [m.lower() for m in _str_list(device, "macs")]
+
+
+def _ports(device: dict) -> list[dict]:
+    ports = device.get("ports")
+    return [p for p in ports if isinstance(p, dict)] if isinstance(ports, list) else []
+
+
+def _port_text(port: dict) -> str:
+    """One open port as one string: `2222/tcp`, plus what answered on it when the run learnt
+    that, which is the difference between a port and a service."""
+    proto = _text(port, "proto")
+    label = f"{port.get('port', '?')}/{proto}" if proto else str(port.get("port", "?"))
+    product = _text(port, "product")
+    return f"{label} · {product}" if product else label
+
+
+def _agent_state(device: dict) -> str:
+    """`yes`, `no`, or `not-checked` — the last of them for every run that did not look, a skipped
+    wazuh stage and an inventory predating the key alike, so no page can report "no agent" as a
+    fact about a device nobody looked at."""
+    if not device.get("wazuh_checked"):
+        return "not-checked"
+    return "yes" if device.get("wazuh") else "no"
+
+
+def _role(device: dict) -> str:
+    """The role the rules assigned; a run that assigned none, or an inventory that predates roles,
+    says `unknown` — which is a role of its own, and filterable as one."""
+    return _text(device, "role") or "unknown"
+
+
+def _haystack(device: dict) -> str:
+    """What `q` may match: every address, every name, the vendor and the product strings the run
+    read off its ports. Lower-cased, because a search box is not case-sensitive."""
+    parts = (_str_list(device, "ips") + _names(device) + [_text(device, "vendor")]
+             + [_text(p, "product") for p in _ports(device)])
+    return " ".join(p for p in parts if p).lower()
+
+
+def _worst(findings: list[dict]) -> str | None:
+    """The highest severity among these findings, for the row's badge; None when there are
+    none, so a device nothing flagged carries no badge at all."""
+    ranks = [SEVERITIES.index(f["severity"]) for f in findings
+             if isinstance(f.get("severity"), str) and f.get("severity") in SEVERITIES]
+    return SEVERITIES[min(ranks)] if ranks else None
+
+
+def _row(rd: rundata.RunData, device: dict) -> dict:
+    """One device as the table shows it: what it is called, its three-state agent, how many ports
+    are open and the first eight of them, and how many findings name it, badged at its worst."""
+    ports = _ports(device)
+    named = rundata.device_findings(rd, device["id"])
+    names = _names(device)
+    return {
+        "id": device["id"],
+        "other": [ip for ip in _str_list(device, "ips") if ip != device["id"]],
+        "name": names[0] if names else "",
+        "vendor": _text(device, "vendor"), "role": _role(device),
+        "agent": AGENT_LABELS[_agent_state(device)],
+        "port_count": len(ports), "ports_shown": [_port_text(p) for p in ports[:PORTS_SHOWN]],
+        "ports_more": max(len(ports) - PORTS_SHOWN, 0),
+        "findings": len(named), "worst": _worst(named),
+        "fragile": bool(device.get("fragile"))}
+
+
+def _kept(device: dict, role: str, agent: str, needle: str) -> bool:
+    """Whether a device survives all three filters; every one left empty passes, and an agent word
+    that is not one of the three states simply names no device."""
+    return ((not role or _role(device) == role)
+            and (not agent or _agent_state(device) == agent)
+            and (not needle or needle in _haystack(device)))
+
+
+def _agent_info(device: dict) -> dict:
+    """The agent register's own words about this device, as far as they go: an entry that names no
+    OS shows a blank, not a guess."""
+    wazuh = device.get("wazuh")
+    info = wazuh if isinstance(wazuh, dict) else {}
+    return {"id": _text(info, "id"), "name": _text(info, "name"), "os": _text(info, "os")}
+
+
+def _detail(device: dict) -> dict:
+    """One device as its own page shows it: everything the inventory holds about it, in the order
+    the page tells it, with the fields an older inventory never wrote shown as nothing."""
+    ips = _str_list(device, "ips")
+    return {
+        "id": device["id"], "ips": ips or [device["id"]], "macs": _macs(device),
+        "names": _names(device), "vendor": _text(device, "vendor"), "role": _role(device),
+        "fragile": bool(device.get("fragile")), "smb_signing": _text(device, "smb_signing"),
+        "agent": _agent_state(device), "agent_label": AGENT_LABELS[_agent_state(device)],
+        "agent_info": _agent_info(device),
+        "ports": [{"port": p.get("port", "?"), "proto": _text(p, "proto"),
+                   "service": _text(p, "service"), "product": _text(p, "product")}
+                  for p in _ports(device)],
+        "web": _str_list(device, "web"), "evidence": _str_list(device, "evidence")}
+
+
+def _when(state: dict) -> str:
+    """A comparable run's start time as a date line; a run.json whose stamp we cannot read leaves
+    the row undated rather than raising a 500 on a device's page."""
+    try:
+        return views.when(state.get("started"))
+    except (TypeError, ValueError):
+        return ""
+
+
+def _match(devices: list[dict], device_id: str, macs: set[str]) -> dict | None:
+    """The device in another run that is this one: the same MAC when this device shows one, its
+    address when it does not. A device that shows a MAC is never matched on address alone — that is
+    how a printer that moved reads as the printer having moved, and not as two devices."""
+    for candidate in devices:
+        if macs:
+            if macs & set(_macs(candidate)):
+                return candidate
+        elif candidate["id"] == device_id:
+            return candidate
+    return None
+
+
+def _history(c: Console, rd: rundata.RunData, device: dict) -> list[dict]:
+    """This device in every run it can be compared with, newest first: seen at which addresses with
+    what open, or not seen at all — which is as much of a fact as a port that has closed."""
+    macs, device_id = set(_macs(device)), device["id"]
+    rows = []
+    for run_id in rundata.comparable_runs(c.runs_root, rd.site, rd.run_id):
+        past = rundata.load_run(c.runs_root, rd.site, run_id)
+        match = _match(_devices(past), device_id, macs) if past is not None else None
+        rows.append({
+            "run_id": run_id, "seen": match is not None,
+            "when": _when(past.state) if past is not None else "",
+            "ids": _str_list(match, "ips") if match is not None else [],
+            "ports": [_port_text(p) for p in _ports(match)] if match is not None else []})
+    return rows
+
+
+def _find(rd: rundata.RunData, device_id: str) -> dict | None:
+    """The device this address belongs to, by its id or by any other address it was merged under:
+    opening a merged device's second address opens the device, rather than a 404."""
+    for device in _devices(rd):
+        if device["id"] == device_id or device_id in _str_list(device, "ips"):
+            return device
+    return None
+
+
+@router.get("/runs/{site}/{run_id}/hosts")
+def hosts_table(request: Request, site: str, run_id: str, role: str = "", agent: str = "",
+                q: str = ""):
+    """One row per device this run saw. The role select holds the roles this run assigned, the
+    agent select the three states, and `q` searches addresses, names, vendors and product
+    strings; the counts line always says how many rows are shown out of how many there are."""
+    c = console(request)
+    rd = _run(c, site, run_id)
+    devices = _devices(rd)
+    needle = q.strip().lower()
+    kept = [d for d in devices if _kept(d, role, agent, needle)]
+    return c.render(request, "hosts.html", {
+        "site": site, "run_id": run_id, "run": rd.state,
+        "rows": [_row(rd, d) for d in kept], "total": len(devices),
+        "roles": sorted({_role(d) for d in devices}),
+        "agents": AGENT_STATES, "agent_labels": AGENT_LABELS,
+        "role": role, "agent": agent, "q": q,
+        "filters_on": bool(role or agent or needle),
+        "coverage": rundata.kpis(rd)})
+
+
+@router.get("/runs/{site}/{run_id}/hosts/{device_id}")
+def host_page(request: Request, site: str, run_id: str, device_id: str):
+    """One device: its identity, its agent (or either of the two reasons it may not have one),
+    its ports, the web templates that hit it, the findings that name it, the evidence behind its
+    identity, and its history in the runs of this site it can be compared with."""
+    c = console(request)
+    if parse_ipv4(device_id) is None:
+        raise HTTPException(status_code=404,
+                            detail=f"{device_id} is not an address this console can name")
+    rd = _run(c, site, run_id)
+    device = _find(rd, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail=f"this run saw no device at {device_id}")
+    return c.render(request, "host.html", {
+        "site": site, "run_id": run_id, "run": rd.state, "device": _detail(device),
+        "findings": [{"severity": _text(f, "severity") or "unknown", "rule": _text(f, "rule"),
+                      "title": _text(f, "title"), "action": _text(f, "action"),
+                      "evidence": _str_list(f, "evidence")}
+                     for f in rundata.device_findings(rd, device["id"])],
+        "history": _history(c, rd, device)})

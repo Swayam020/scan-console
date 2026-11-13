@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from scanengine.rules import _check_when, assign_roles, evaluate, load, matches
+from scanengine.rules import _check_when, assign_roles, evaluate, load, load_layers, matches
 
 CONFIG_RULES = Path(__file__).resolve().parents[1] / "config" / "rules.yml"
+EXAMPLE_SITE_RULES = Path(__file__).resolve().parents[1] / "sites" / "example" / "rules.yml"
 
 
 def device(id, ports=(), netbios=None, rdp=None, tls=(), vendor="", wazuh=None,
@@ -107,3 +108,155 @@ def test_evaluate_groups_devices_and_orders_by_severity():
 def test_shipped_rules_file_is_valid():
     rs = load(CONFIG_RULES)
     assert rs.errors == [] and rs.rules and rs.roles
+
+
+# --- load_layers: config/rules.yml as the product default, a site rules.yml on top -------
+
+DEFAULT_YAML = ("roles:\n"
+                "  - role: windows\n"
+                "    when: {ports_any: [445]}\n"
+                "  - role: linux\n"
+                "    when: {ports_any: [22]}\n"
+                "rules:\n"
+                "  - {id: r1, severity: high, title: default one, when: {ports_any: [445]}, action: a}\n"
+                "  - {id: r2, severity: low, title: default two, when: {ports_any: [22]}, action: a}\n")
+
+
+def rules_file(tmp_path, name, text):
+    f = tmp_path / name
+    f.write_text(text)
+    return f
+
+
+def test_site_roles_are_evaluated_before_default_roles(tmp_path):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    site = rules_file(tmp_path, "site.yml", "roles:\n"
+                                            "  - role: file-server\n"
+                                            "    when: {ports_any: [445]}\n")
+    rs = load_layers(default, site)
+    assert [r.role for r in rs.roles] == ["file-server", "windows", "linux"]
+    devs = [device("192.0.2.5", ports=(445,))]
+    assign_roles(devs, rs.roles)                   # the site role is listed first, so it wins
+    assert devs[0]["role"] == "file-server"
+
+
+def test_site_rule_replaces_the_default_rule_in_its_position(tmp_path):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    site = rules_file(tmp_path, "site.yml", "rules:\n"
+                                           "  - {id: r1, severity: critical, title: site one,"
+                                           " when: {ports_any: [443]}, action: block}\n")
+    rs = load_layers(default, site)
+    assert [r.id for r in rs.rules] == ["r1", "r2"]          # replaced, not moved to the end
+    assert rs.rules[0].title == "site one" and rs.rules[0].severity == "critical"
+    assert rs.rules[0].when == {"ports_any": [443]} and rs.rules[0].action == "block"
+    assert rs.rules[1].title == "default two"
+    assert rs.errors == []
+
+
+def test_new_site_rule_is_appended_after_the_default_rules(tmp_path):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    site = rules_file(tmp_path, "site.yml", "rules:\n"
+                                           "  - {id: r3, severity: info, title: site three,"
+                                           " when: {ports_any: [8443]}, action: a}\n")
+    rs = load_layers(default, site)
+    assert [r.id for r in rs.rules] == ["r1", "r2", "r3"]
+    assert rs.rules[2].title == "site three" and rs.errors == []
+
+
+def test_disable_removes_a_default_rule(tmp_path):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    site = rules_file(tmp_path, "site.yml", "rules: []\ndisable: [r1]\n")
+    rs = load_layers(default, site)
+    assert [r.id for r in rs.rules] == ["r2"]
+    assert rs.errors == []
+
+
+def test_unknown_disable_id_is_reported_not_raised(tmp_path):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    site = rules_file(tmp_path, "site.yml", "rules: []\ndisable: [nope]\n")
+    rs = load_layers(default, site)
+    assert rs.errors == ["site: disable: unknown rule id 'nope'"]
+    assert [r.id for r in rs.rules] == ["r1", "r2"]           # the rest of the layer still applies
+
+
+DISABLE_NOT_IDS = ['"x"', "[1]", "{r1: true}"]      # a list of str, or it is an error
+
+
+@pytest.mark.parametrize("value", DISABLE_NOT_IDS)
+def test_disable_must_be_a_list_of_rule_ids(tmp_path, value):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    site = rules_file(tmp_path, "site.yml", f"rules: []\ndisable: {value}\n")
+    rs = load_layers(default, site)
+    assert len(rs.errors) == 1 and rs.errors[0].startswith("site: disable")
+    assert [r.id for r in rs.rules] == ["r1", "r2"]
+
+
+def test_layer_errors_are_default_first_then_prefixed_site_errors(tmp_path):
+    default = rules_file(tmp_path, "default.yml",
+                         "roles: []\n"
+                         "rules:\n"
+                         "  - {id: r1, severity: urgent, title: t, when: {ports_any: [1]}, action: a}\n")
+    site = rules_file(tmp_path, "site.yml",
+                      "roles:\n"
+                      "  - role: x\n"
+                      "    when: {bogus: 1}\n"
+                      "rules:\n"
+                      "  - {id: r9, severity: low, title: t, when: {ports_any: [1]}}\n"
+                      "disable: [nope]\n")
+    rs = load_layers(default, site)
+    assert len(rs.errors) == 4
+    assert rs.errors[0].startswith("rules[0] (r1)") and not rs.errors[0].startswith("site:")
+    site_errors = [e for e in rs.errors if e.startswith("site: ")]
+    assert len(site_errors) == 3                             # every site error is prefixed
+    assert "site: roles[0]: unknown condition 'bogus'" in site_errors
+    assert "site: rules[0] (r9): missing action" in site_errors
+    assert "site: disable: unknown rule id 'nope'" in site_errors
+    assert [r.id for r in rs.rules] == []                    # the bad site rule is skipped
+
+
+def test_site_none_is_just_the_default_file(tmp_path):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    assert load_layers(default, None) == load(default)
+
+
+def test_load_ignores_a_top_level_disable_key(tmp_path):
+    f = rules_file(tmp_path, "site.yml", "roles: []\nrules: []\ndisable: [r1]\n")
+    assert load(f).errors == []                              # a site file is valid on its own
+
+
+NOT_MAPPINGS = ["- id: r1\n- id: r2\n", "just a string\n", "42\n"]
+
+
+@pytest.mark.parametrize("text", NOT_MAPPINGS)
+def test_load_reports_a_file_whose_top_level_is_not_a_mapping(tmp_path, text):
+    f = rules_file(tmp_path, "site.yml", text)
+    rs = load(f)                                     # one error naming the file, never a raise
+    assert rs.errors == ["site.yml: must be a mapping"]
+    assert rs.roles == [] and rs.rules == []
+
+
+@pytest.mark.parametrize("text", NOT_MAPPINGS)
+def test_load_layers_reports_a_site_file_whose_top_level_is_not_a_mapping(tmp_path, text):
+    default = rules_file(tmp_path, "default.yml", DEFAULT_YAML)
+    site = rules_file(tmp_path, "site.yml", text)
+    rs = load_layers(default, site)
+    assert rs.errors == ["site: site.yml: must be a mapping"]
+    assert [r.id for r in rs.rules] == ["r1", "r2"]   # the default layer still applies in full
+    assert [r.role for r in rs.roles] == ["windows", "linux"]
+
+
+@pytest.mark.parametrize("text", NOT_MAPPINGS)
+def test_load_layers_reports_a_default_file_whose_top_level_is_not_a_mapping(tmp_path, text):
+    default = rules_file(tmp_path, "default.yml", text)
+    site = rules_file(tmp_path, "site.yml", "rules: []\n")
+    rs = load_layers(default, site)
+    assert rs.errors == ["default.yml: must be a mapping"]   # not prefixed: it is not a site file
+    assert rs.rules == [] and rs.roles == []
+
+
+def test_committed_default_and_example_site_rules_layer_without_errors():
+    rs = load_layers(CONFIG_RULES, EXAMPLE_SITE_RULES)
+    assert rs.errors == []
+    assert rs.roles[0].role == "example-app"                 # site roles come first
+    assert "domain-controller" in [r.role for r in rs.roles]
+    assert len(rs.rules) == len(load(CONFIG_RULES).rules)    # the example site disables nothing

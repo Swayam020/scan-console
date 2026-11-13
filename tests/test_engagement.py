@@ -1,0 +1,404 @@
+"""Engagements: sites/<site>/engagements/<id>.yml, the pre-run check and new_engagement.
+
+Synthetic data only (documentation ranges); no real network.
+"""
+import dataclasses
+import re
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scanengine.engagement import (Engagement, EngagementError, check, load_engagement,
+                                   new_engagement)
+from scanengine.site import load_site, scope_sha256
+
+IST = timezone(timedelta(hours=5, minutes=30))
+START = datetime(2026, 11, 12, 9, 0, tzinfo=IST)
+END = datetime(2026, 12, 31, 19, 0, tzinfo=IST)
+APPROVED = date(2026, 11, 12)
+NOW = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
+EID = "2026-11-lab"
+APPROVER = ("Ada Ray", "CISO", "ada@example.com")
+SHA = re.compile(r"^[0-9a-f]{64}$")
+
+# the default scope.deny sits outside every range used here; the one test that approves a range
+# covering a denied host writes its own scope files
+SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n",
+               "scope.fragile": "192.0.2.50/32\n"}
+
+
+def make_site(root: Path, name: str = "lab", scopes: dict | None = None) -> Path:
+    """Write a minimal valid site folder under root; return the site dir."""
+    d = Path(root) / name
+    d.mkdir(parents=True)
+    cfg = {"name": name, "display_name": "Lab Org", "timezone": "UTC",
+           "siem": {"type": "none"}, "nuclei_templates": "~/nuclei-templates",
+           "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
+    (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    for fname, text in (SCOPE_FILES if scopes is None else scopes).items():
+        (d / fname).write_text(text, encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def site(tmp_path):
+    make_site(tmp_path)
+    return load_site("lab", root=tmp_path)
+
+
+# --- engagement documents ----------------------------------------------------
+
+def base_doc(site) -> dict:
+    """A valid engagement document, shaped as spec §8b shows it."""
+    return {"id": EID, "site": site.name,
+            "approver": {"name": APPROVER[0], "role": APPROVER[1], "email": APPROVER[2]},
+            "approved_on": APPROVED,
+            "window": {"start": "2026-11-12T09:00:00+05:30", "end": "2026-12-31T19:00:00+05:30"},
+            "ranges": ["192.0.2.0/25"], "profiles": ["quick", "standard"],
+            "scope_sha256": scope_sha256(site.dir)}
+
+
+def write_doc(site, doc: dict, eid: str = EID) -> Path:
+    d = site.dir / "engagements"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{eid}.yml"
+    f.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return f
+
+
+def load_doc(site, edits=()) -> Engagement:
+    """Write an engagement file (a valid document with these key edits applied) and load it."""
+    write_doc(site, edited(base_doc(site), edits))
+    return load_engagement(site, EID)
+
+
+DEL = object()
+
+
+def apply_edit(doc: dict, path: str, value):
+    """Set or (with DEL) remove a dotted key path in a document."""
+    *parents, last = path.split(".")
+    node = doc
+    for key in parents:
+        node = node[key]
+    if value is DEL:
+        node.pop(last, None)
+    else:
+        node[last] = value
+
+
+def edited(doc: dict, edits) -> dict:
+    for path, value in edits:
+        apply_edit(doc, path, value)
+    return doc
+
+
+def new(site, ranges=("192.0.2.0/25",), profiles=("quick", "standard"),
+        start=START, end=END, eid=EID, approved_on=APPROVED, approver=APPROVER) -> Path:
+    return new_engagement(site, eid, approver[0], approver[1], approver[2], list(ranges),
+                          list(profiles), start, end, approved_on)
+
+
+# --- the error type ----------------------------------------------------------
+
+def test_engagement_error_is_a_value_error():
+    assert issubclass(EngagementError, ValueError)
+
+
+# --- round trip --------------------------------------------------------------
+
+def test_new_then_load_round_trip(site):
+    path = new(site)
+    assert path == site.engagements_dir() / f"{EID}.yml" and path.is_file()
+    eng = load_engagement(site, EID)
+    assert eng.id == EID and eng.site == "lab"
+    assert eng.approver_name == APPROVER[0] and eng.approver_role == APPROVER[1]
+    assert eng.approver_email == APPROVER[2]
+    assert eng.approved_on == APPROVED
+    assert eng.start == START and eng.end == END
+    assert eng.start.utcoffset() == IST.utcoffset(START)      # the offset survives the file
+    assert eng.end.utcoffset() == IST.utcoffset(END)
+    assert eng.ranges == ("192.0.2.0/25",) and eng.profiles == ("quick", "standard")
+    assert eng.scope_sha256 == scope_sha256(site.dir)
+    assert check(eng, site, "192.0.2.16/28", "quick", NOW) == []
+
+
+def test_new_engagement_writes_the_spec_shape(site):
+    path = new(site)
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert doc["id"] == EID and doc["site"] == "lab"
+    assert doc["approver"] == {"name": APPROVER[0], "role": APPROVER[1], "email": APPROVER[2]}
+    assert doc["approved_on"] == APPROVED
+    assert isinstance(doc["window"], dict)
+    assert datetime.fromisoformat(str(doc["window"]["start"])) == START     # carries the offset
+    assert datetime.fromisoformat(str(doc["window"]["end"])) == END
+    assert doc["ranges"] == ["192.0.2.0/25"] and doc["profiles"] == ["quick", "standard"]
+    assert SHA.fullmatch(str(doc["scope_sha256"]))
+
+
+def test_new_engagement_creates_the_engagements_dir(site):
+    assert not site.engagements_dir().exists()
+    assert new(site).is_file()
+    assert site.engagements_dir().is_dir()
+
+
+# --- load --------------------------------------------------------------------
+
+def test_load_valid(site):
+    write_doc(site, base_doc(site))
+    eng = load_engagement(site, EID)
+    assert eng.id == EID and eng.site == "lab" and eng.approved_on == APPROVED
+    assert eng.start == START and eng.end == END
+    assert eng.ranges == ("192.0.2.0/25",) and eng.profiles == ("quick", "standard")
+    assert eng.scope_sha256 == scope_sha256(site.dir)
+
+
+def test_engagement_dataclass_is_frozen(site):
+    write_doc(site, base_doc(site))
+    eng = load_engagement(site, EID)
+    assert dataclasses.is_dataclass(eng) and eng.__dataclass_params__.frozen
+
+
+def test_load_from_the_sites_engagements_dir(site):
+    write_doc(site, base_doc(site))
+    assert load_engagement(site, EID).id == EID      # site.engagements_dir()/<eid>.yml
+    assert (site.engagements_dir() / f"{EID}.yml").is_file()
+
+
+def test_load_normalises_ranges(site):
+    eng = load_doc(site, [("ranges", ["192.0.2.0/255.255.255.128", "192.0.2.128/25"])])
+    assert eng.ranges == ("192.0.2.0/25", "192.0.2.128/25")
+
+
+def test_load_keeps_every_requested_profile(site):
+    eng = load_doc(site, [("profiles", ["full", "quick"])])
+    assert eng.profiles == ("full", "quick")
+
+
+def test_load_missing_file(site):
+    with pytest.raises(EngagementError, match=r"2026-11-lab\.yml"):
+        load_engagement(site, EID)
+
+
+def test_load_not_a_mapping(site):
+    f = write_doc(site, base_doc(site))
+    f.write_text("just a string\n", encoding="utf-8")
+    with pytest.raises(EngagementError) as exc:
+        load_engagement(site, EID)
+    assert "2026-11-lab.yml" in str(exc.value)
+
+
+@pytest.mark.parametrize("eid", ["", "_leading", "-dash", "with space", "up/../down", "x" * 62])
+def test_load_rejects_bad_ids(site, eid):
+    with pytest.raises(EngagementError):
+        load_engagement(site, eid)
+
+
+BAD_DOCS = [
+    ("no-id", [("id", DEL)], r"\bid\b"),
+    ("id-mismatch", [("id", "2026-11-other")], r"\bid\b"),
+    ("no-site", [("site", DEL)], r"\bsite\b"),
+    ("site-mismatch", [("site", "clientco")], r"\bsite\b"),
+    ("no-approver", [("approver", DEL)], r"approver"),
+    ("approver-not-a-mapping", [("approver", "Ada Ray")], r"approver"),
+    ("approver-no-name", [("approver.name", DEL)], r"approver"),
+    ("approver-empty-name", [("approver.name", "   ")], r"approver"),
+    ("approver-no-role", [("approver.role", DEL)], r"approver"),
+    ("approver-empty-role", [("approver.role", "")], r"approver"),
+    ("approver-no-email", [("approver.email", DEL)], r"approver"),
+    ("approver-empty-email", [("approver.email", "")], r"approver"),
+    ("no-approved-on", [("approved_on", DEL)], r"approved_on"),
+    ("approved-on-not-a-date", [("approved_on", "last tuesday")], r"approved_on"),
+    ("no-window", [("window", DEL)], r"window"),
+    ("window-not-a-mapping", [("window", "2026-11-12T09:00:00+05:30")], r"window"),
+    ("no-window-start", [("window.start", DEL)], r"window"),
+    ("no-window-end", [("window.end", DEL)], r"window"),
+    ("naive-window-start", [("window.start", "2026-11-12T09:00:00")], r"window"),
+    ("naive-window-end", [("window.end", "2026-12-31T19:00:00")], r"window"),
+    ("window-date-only", [("window.start", "2026-11-12")], r"window"),
+    ("window-not-iso", [("window.start", "12 November 2026")], r"window"),
+    ("window-reversed", [("window", {"start": "2026-12-31T19:00:00+05:30",
+                                     "end": "2026-11-12T09:00:00+05:30"})], r"window"),
+    ("window-equal", [("window", {"start": "2026-11-12T09:00:00+05:30",
+                                  "end": "2026-11-12T09:00:00+05:30"})], r"window"),
+    ("no-ranges", [("ranges", DEL)], r"ranges"),
+    ("ranges-empty", [("ranges", [])], r"ranges"),
+    ("ranges-not-a-list", [("ranges", "192.0.2.0/25")], r"ranges"),
+    ("ranges-bad-cidr", [("ranges", ["not-a-range"])], r"ranges"),
+    ("ranges-prefix-too-long", [("ranges", ["192.0.2.0/33"])], r"ranges"),
+    ("ranges-host-bits", [("ranges", ["192.0.2.5/24"])], r"ranges"),
+    ("ranges-ipv6", [("ranges", ["2001:db8::/64"])], r"ranges"),
+    ("ranges-blank-entry", [("ranges", [""])], r"ranges"),
+    ("no-profiles", [("profiles", DEL)], r"profiles"),
+    ("profiles-empty", [("profiles", [])], r"profiles"),
+    ("profiles-unknown", [("profiles", ["quick", "deep"])], r"profiles"),
+    ("profiles-not-a-list", [("profiles", "quick")], r"profiles"),
+    ("no-scope-sha256", [("scope_sha256", DEL)], r"scope_sha256"),
+    ("sha256-too-short", [("scope_sha256", "3f1c")], r"scope_sha256"),
+    ("sha256-uppercase", [("scope_sha256", "A" * 64)], r"scope_sha256"),
+    ("sha256-not-hex", [("scope_sha256", "z" * 64)], r"scope_sha256"),
+]
+
+
+@pytest.mark.parametrize("case, edits, field_re", BAD_DOCS, ids=[c for c, _, _ in BAD_DOCS])
+def test_load_refusals_name_the_file_and_the_field(site, case, edits, field_re):
+    write_doc(site, edited(base_doc(site), edits))
+    with pytest.raises(EngagementError) as exc:
+        load_engagement(site, EID)
+    msg = str(exc.value)
+    assert "2026-11-lab.yml" in msg, (case, msg)         # which file
+    assert re.search(field_re, msg), (case, msg)         # which field
+
+
+# --- check -------------------------------------------------------------------
+
+def test_check_ok(site):
+    eng = load_doc(site)
+    assert check(eng, site, "192.0.2.16/28", "quick", NOW) == []
+    assert check(eng, site, "192.0.2.0/25", "standard", NOW) == []   # a range covers itself
+
+
+def test_check_window_boundaries_are_inclusive(site):
+    eng = load_doc(site)
+    assert check(eng, site, "192.0.2.16/28", "quick", START) == []
+    assert check(eng, site, "192.0.2.16/28", "quick", END) == []
+
+
+def test_check_window_before(site):
+    eng = load_doc(site)
+    problems = check(eng, site, "192.0.2.16/28", "quick", START - timedelta(minutes=1))
+    assert len(problems) == 1, problems
+    assert "engagement window is" in problems[0] and "now is" in problems[0]
+    assert "2026-11-12" in problems[0] and "2026-12-31" in problems[0]
+
+
+def test_check_window_after(site):
+    eng = load_doc(site)
+    problems = check(eng, site, "192.0.2.16/28", "quick", END + timedelta(minutes=1))
+    assert len(problems) == 1, problems
+    assert "engagement window is" in problems[0] and "now is" in problems[0]
+
+
+def test_check_uncovered_range(site):
+    eng = load_doc(site)
+    assert check(eng, site, "192.0.2.200/29", "quick", NOW) == [
+        f"range 192.0.2.200/29 is not covered by engagement {EID}"]
+
+
+def test_check_bigger_target_than_engagement_range(site):
+    eng = load_doc(site, [("ranges", ["192.0.2.0/24"])])
+    assert check(eng, site, "192.0.2.0/23", "quick", NOW) == [
+        f"range 192.0.2.0/23 is not covered by engagement {EID}"]
+
+
+def test_check_target_must_sit_in_one_range(site):
+    eng = load_doc(site, [("ranges", ["192.0.2.0/25", "192.0.2.128/25"])])
+    assert check(eng, site, "192.0.2.160/27", "quick", NOW) == []   # inside the second range
+    assert check(eng, site, "192.0.2.0/24", "quick", NOW) == [
+        f"range 192.0.2.0/24 is not covered by engagement {EID}"]   # split across two
+
+
+def test_check_unlisted_profile(site):
+    eng = load_doc(site)
+    problems = check(eng, site, "192.0.2.16/28", "full", NOW)
+    assert len(problems) == 1, problems
+    assert "profile" in problems[0] and "full" in problems[0]
+
+
+def test_check_edited_scope_file(site):
+    eng = load_doc(site)
+    assert check(eng, site, "192.0.2.16/28", "quick", NOW) == []
+    (site.dir / "scope.fragile").write_text("192.0.2.51/32\n", encoding="utf-8")
+    assert check(eng, site, "192.0.2.16/28", "quick", NOW) == [
+        f"scope files changed since engagement {EID} was approved; write a new engagement"]
+
+
+def test_check_of_a_missing_scope_file_is_one_problem(site):
+    eng = load_doc(site)
+    (site.dir / "scope.fragile").unlink()
+    missing = site.dir / "scope.fragile"
+    assert check(eng, site, "192.0.2.16/28", "quick", NOW) == [
+        f"scope files changed since engagement {EID} was approved ({missing}: not found); "
+        "write a new engagement"]
+
+
+def test_check_reports_every_problem(site):
+    eng = load_doc(site)
+    (site.dir / "scope.deny").write_text("192.0.2.200/32\n", encoding="utf-8")
+    problems = check(eng, site, "192.0.2.200/29", "full", END + timedelta(days=1))
+    assert len(problems) == 4, problems          # window, range, profile and hash, all at once
+    assert any("window" in p for p in problems)
+    assert any("not covered" in p for p in problems)
+    assert any("profile" in p for p in problems)
+    assert any("scope files changed" in p for p in problems)
+
+
+# --- new_engagement ----------------------------------------------------------
+
+def test_new_engagement_refuses_overwrite(site):
+    assert new(site).is_file()
+    with pytest.raises(EngagementError, match=r"exists|overwrite|already|written|present"):
+        new(site)
+    assert load_engagement(site, EID).scope_sha256 == scope_sha256(site.dir)
+
+
+def test_new_engagement_refuses_a_range_outside_scope_allow(site):
+    with pytest.raises(EngagementError) as exc:
+        new(site, ranges=["198.51.100.0/24"])
+    msg = str(exc.value)
+    assert "198.51.100.0/24" in msg and "scope.allow" in msg, msg
+
+
+def test_new_engagement_refuses_a_partly_outside_range_list(site):
+    with pytest.raises(EngagementError) as exc:
+        new(site, ranges=["192.0.2.0/25", "198.51.100.7/32"])
+    msg = str(exc.value)
+    assert "198.51.100.7/32" in msg and "scope.allow" in msg, msg
+
+
+def test_new_engagement_allows_a_range_covering_a_denied_address(tmp_path):
+    """An office /24 always contains denied hosts: deny is removed when the run builds its targets,
+    so an approval that overlaps it is normal rather than a refusal."""
+    make_site(tmp_path, scopes={"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.9/32\n",
+                                "scope.fragile": ""})
+    lab = load_site("lab", root=tmp_path)
+    assert new(lab, ranges=["192.0.2.0/25"]).is_file()
+    assert load_engagement(lab, EID).ranges == ("192.0.2.0/25",)
+
+
+def test_new_engagement_allows_a_fragile_address_in_range(tmp_path):
+    make_site(tmp_path, scopes={"scope.allow": "192.0.2.0/24\n", "scope.deny": "",
+                                "scope.fragile": "192.0.2.50/32\n"})
+    lab = load_site("lab", root=tmp_path)
+    assert new(lab, ranges=["192.0.2.0/25"]).is_file()
+
+
+def test_new_engagement_rejects_naive_window_times(site):
+    with pytest.raises(EngagementError, match=r"window|offset|naive"):
+        new(site, start=START.replace(tzinfo=None))
+    with pytest.raises(EngagementError, match=r"window|offset|naive"):
+        new(site, end=END.replace(tzinfo=None))
+    assert not (site.engagements_dir() / f"{EID}.yml").exists()      # nothing half-written
+
+
+def test_new_engagement_rejects_start_not_before_end(site):
+    with pytest.raises(EngagementError, match=r"window"):
+        new(site, start=END, end=END)
+
+
+@pytest.mark.parametrize("case, kwargs", [
+    ("bad-id", {"eid": "_lab"}),
+    ("empty-ranges", {"ranges": []}),
+    ("bad-range", {"ranges": ["192.0.2.5/24"]}),
+    ("unknown-profile", {"profiles": ["quick", "deep"]}),
+    ("empty-profiles", {"profiles": []}),
+    ("empty-approver-name", {"approver": ("", "CISO", "ada@example.com")}),
+    ("empty-approver-role", {"approver": ("Ada Ray", "", "ada@example.com")}),
+    ("empty-approver-email", {"approver": ("Ada Ray", "CISO", "")}),
+], ids=["bad-id", "empty-ranges", "bad-range", "unknown-profile", "empty-profiles",
+        "empty-approver-name", "empty-approver-role", "empty-approver-email"])
+def test_new_engagement_validates_like_load(site, case, kwargs):
+    with pytest.raises(EngagementError):
+        new(site, **kwargs)

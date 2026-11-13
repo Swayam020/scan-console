@@ -2,7 +2,9 @@
 it to the audit log, and run it in its own process group so Stop kills it and every child.
 
 Stopping the parent alone is not enough. A child already scanning keeps going
-(the 12 Nov §7.1 lesson), so stop() signals the whole group.
+(the 12 Nov §7.1 lesson), so stop() signals the whole group. Every group started is listed in the
+run folder's tool-pgids as it starts, so a caller that has to kill this engine can still reach the
+tools it left behind.
 """
 import json
 import os
@@ -21,11 +23,12 @@ class Stopped(Exception):
 
 class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
-                 grammars: dict[str, Grammar] | None = None):
+                 grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None):
         self.ctx = ctx
         self.audit_path = audit_path
         self.tool_paths = tool_paths
         self.grammars = GRAMMARS if grammars is None else grammars
+        self.audit_extra = dict(audit_extra or {})   # site / engagement, on every record
         self.stopped = False
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
@@ -56,6 +59,11 @@ class Guard:
         with open(self.ctx.run_dir / log_name, "ab") as log:
             proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
+            # the pid is also the process group (start_new_session=True): the console reads
+            # tool-pgids to kill what this engine left behind, so every started tool is recorded
+            # and no line is ever removed.
+            with open(self.ctx.run_dir / "tool-pgids", "a") as pgids:
+                pgids.write(f"{proc.pid}\n")
             with self._lock:
                 self._procs.add(proc)
                 raced = self.stopped
@@ -82,7 +90,7 @@ class Guard:
 
     def _audit(self, record: dict) -> None:
         record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run": self.ctx.run_dir.name,
-                  **record}
+                  **self.audit_extra, **record}
         self.audit_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.audit_path, "a") as f:
             f.write(json.dumps(record) + "\n")

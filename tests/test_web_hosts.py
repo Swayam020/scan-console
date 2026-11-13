@@ -1,0 +1,461 @@
+"""The M3 hosts pages (Task 2): the device table over one finished run, and one device's page.
+
+Runs are planted the way the analyse stage writes them — `run.json`, `inventory.json` and
+`findings.json` in a run folder under tmp_path, all on RFC 5737 addresses — so these tests cover
+what the two pages promise and nothing else: which rows and columns a table of synthetic devices
+shows, how each filter narrows it and what the counts line says, what a device's own page tells
+about its identity, agent, ports, web hits, findings, merge evidence and its history in the runs
+this one can be compared with, and which requests are a 404 rather than a page. No scanner runs,
+no socket is opened, and no site folder is needed: these pages read run files and nothing else.
+
+Hooks the templates have to expose, because a test can only check what it can point at (the same
+kind of hook `id="run"` is on the M2 run page):
+
+* the table element carries `data-sortable`, and a sortable column is a `<th data-sort="text">`
+  (or `"number"`) holding a `<button class="sort">` — exactly what app/static/app.js looks for;
+* a device's row is the row carrying the link to `/runs/SITE/RUN/hosts/ID`;
+* the filter block is a GET form to the hosts URL holding `select name="role"`, `select
+  name="agent"` and `input type="search" name="q"`; the agent option *values* are the slugs
+  `yes`, `no` and `not-checked` (a URL word with a space in it is a nuisance), while the agent
+  *column* says the briefed words `yes`, `no` and `not checked`;
+* a counted column's cell carries `data-value="N"`, which is what app.js sorts on;
+* the counts line reads "N of M devices";
+* a severity badge carries the class `sev-<severity>`;
+* the device page's history block is an element with `id="history"`, one row per comparable run.
+"""
+import json
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from scanengine.run import RunState, StageState
+
+SITE = "lab"
+RANGE = "192.0.2.0/29"
+PROFILE = "standard"
+RUN_ID = "20261112_140000"                  # the run every page here is opened on
+MID_ID = "20261111_100000"                  # an older comparable run: the server only
+PREV_ID = "20261110_140000"                 # an older one: the printer at another address
+LEGACY_ID = "20261109_100000"               # a run whose inventory predates names/web/evidence
+HOSTILE_ID = "20261109_120000"              # a run whose vendor string is a live attack
+STARTED = "2026-11-12T13:58:00+05:30"
+FINISHED = "2026-11-12T14:05:00+05:30"
+HOSTS_URL = f"/runs/{SITE}/{RUN_ID}/hosts"
+OTHER_RANGE = "198.51.100.0/29"
+
+# Three devices: three roles, three agent states, three different port and finding counts. A's
+# vendor is deliberately nothing like its product strings, so a `q` test can tell "matched the
+# vendor" from "matched a product".
+DEVICE_A = {"id": "192.0.2.10", "ips": ["192.0.2.10", "192.0.2.11"],
+            "macs": ["aa:00:00:00:00:0a"], "vendor": "Apple, Inc.",
+            "names": {"netbios": None, "rdp": None, "tls": ["printer-01.lab"]},
+            "ports": [{"port": 443, "proto": "tcp", "service": "https",
+                       "product": "Canon iR-ADV"},
+                      {"port": 80, "proto": "tcp", "service": "http", "product": ""},
+                      {"port": 631, "proto": "tcp", "service": "ipp", "product": "CUPS 2.4"}],
+            "smb_signing": None,
+            "wazuh": {"id": "3", "name": "PRINTER01", "os": "Linux"}, "wazuh_checked": True,
+            "web": ["http-printer-default-creds", "http-title-site-login"],
+            "fragile": False, "role": "printer",
+            "evidence": ["192.0.2.11 merged with 192.0.2.10: same MAC aa:00:00:00:00:0a"]}
+DEVICE_B = {"id": "192.0.2.20", "ips": ["192.0.2.20"], "macs": [], "vendor": "",
+            "names": {"netbios": "SRV01", "rdp": None, "tls": ["srv01.lab"]},
+            "ports": [{"port": 22, "proto": "tcp", "service": "ssh", "product": "OpenSSH 8.9"}],
+            "smb_signing": "required", "wazuh": None, "wazuh_checked": True, "web": [],
+            "fragile": False, "role": "server", "evidence": []}
+# Ten ports, so the row has to stop at eight; its agent state was never looked up; fragile.
+DEVICE_C = {"id": "192.0.2.30", "ips": ["192.0.2.30"], "macs": ["aa:00:00:00:00:0c"],
+            "vendor": "HPE, Inc.", "names": {"netbios": None, "rdp": None, "tls": []},
+            "ports": [{"port": 2222 + n, "proto": "tcp", "service": "tcpwrapped", "product": ""}
+                      for n in range(10)],
+            "smb_signing": None, "wazuh": None, "wazuh_checked": False, "web": [],
+            "fragile": True, "role": "unknown", "evidence": []}
+DEVICES = [DEVICE_A, DEVICE_B, DEVICE_C]
+
+# findings.json as the rules engine writes it, worst first; nothing names DEVICE_C.
+FINDINGS = [
+    {"rule": "web-panel", "severity": "high", "title": "Web panel exposed",
+     "action": "confirm it should be reachable", "evidence": ["443/tcp on 192.0.2.10"],
+     "devices": [{"id": "192.0.2.10", "name": "printer-01.lab"}]},
+    {"rule": "no-agent", "severity": "medium", "title": "No Wazuh agent",
+     "action": "enrol the host", "evidence": [],
+     "devices": [{"id": "192.0.2.20", "name": "SRV01"}]},
+    {"rule": "http-management", "severity": "info", "title": "Management over HTTP",
+     "action": "enable TLS", "evidence": [],
+     "devices": [{"id": "192.0.2.10", "name": "printer-01.lab"}]},
+]
+
+# The same printer one run earlier: same MAC, another address, 9100 open and 631 not.
+PREV_A = dict(DEVICE_A, id="192.0.2.99", ips=["192.0.2.99"], evidence=[],
+              ports=[{"port": 443, "proto": "tcp", "service": "https",
+                      "product": "Canon iR-ADV"},
+                     {"port": 9100, "proto": "tcp", "service": "printer", "product": ""}])
+PREV_B = dict(DEVICE_B, ports=[{"port": 22, "proto": "tcp", "service": "ssh",
+                                "product": "OpenSSH 8.2"}])
+# An inventory written before devices carried names, web hits or evidence, and before an agent
+# register ever said anything about coverage.
+LEGACY = {"id": "198.51.100.7", "ips": ["198.51.100.7"], "macs": [], "vendor": "",
+          "ports": [{"port": 443, "proto": "tcp", "service": "https", "product": ""}],
+          "role": "unknown", "wazuh": None, "fragile": False}
+HOSTILE_VENDOR = 'Canon <script>alert(1)</script>" onmouseover="alert(2)'
+HOSTILE = [dict(DEVICE_B, id="192.0.2.40", macs=["aa:00:00:00:00:0d"],
+                names={"netbios": None, "rdp": None, "tls": []}, vendor=HOSTILE_VENDOR)]
+
+
+def no_launch(argv, log_path, env):
+    """The manager's launcher: these pages launch nothing, so nothing may call it."""
+    raise AssertionError(f"the hosts pages started something: {argv}")
+
+
+def build(tmp_path):
+    """A runs root to plant into, and a client over an app with nothing planted yet."""
+    runs_root = tmp_path / "runs"
+    (runs_root / SITE).mkdir(parents=True, exist_ok=True)
+    sites_root = tmp_path / "sites"
+    sites_root.mkdir(exist_ok=True)
+    app = create_app(runs_root, sites_root, launcher=no_launch)
+    return runs_root, TestClient(app, base_url="http://127.0.0.1:8765")
+
+
+def plant(runs_root, run_id, *, devices, findings=(), site=SITE, rng=RANGE,
+          profile=PROFILE, state="done", run_json=None):
+    """One finished run as analyse leaves it: run.json, `inventory.json`, `findings.json`.
+    `devices=None` writes no inventory at all — a run that never reached analyse — and `run_json`
+    replaces run.json's body, so a test can plant an unreadable one."""
+    run_dir = runs_root / site / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    RunState(id=run_id, range=rng, profile=profile, started=STARTED, scanner_ip="192.0.2.6",
+             privileged=False,
+             stages={"analyse": StageState(state="done", counts={"devices": 3, "findings": 3,
+                                                                  "rule_errors": 0})},
+             state=state, finished=None if state == "running" else FINISHED,
+             site=site).save(run_dir)
+    if run_json is not None:
+        (run_dir / "run.json").write_text(run_json, encoding="utf-8")
+    if devices is not None:
+        (run_dir / "inventory.json").write_text(json.dumps(devices), encoding="utf-8")
+    (run_dir / "findings.json").write_text(
+        json.dumps({"findings": list(findings), "rule_errors": []}), encoding="utf-8")
+    return run_dir
+
+
+def history_runs(runs_root):
+    """Plant the three comparable runs the history block has to walk: this one, one where only the
+    server was seen, and one where the printer sat behind its own MAC at another address."""
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS)
+    plant(runs_root, MID_ID, devices=[PREV_B])
+    plant(runs_root, PREV_ID, devices=[PREV_A, PREV_B])
+
+
+@pytest.fixture
+def client(tmp_path):
+    """A client over the standard run: the three devices, the three findings, nothing else."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS)
+    return made
+
+
+def row_html(body: str, device_id: str) -> str:
+    """One device's row: the `<tr>` whose link names that device. A test reads a row, not the
+    page, so a word like "fragile" or a port number can only mean one thing."""
+    for row in re.findall(r"<tr\b.*?</tr>", body, re.S):
+        if re.search(rf"/hosts/{re.escape(device_id)}['\"]", row):
+            return row
+    raise AssertionError(f"no row on the page links to {HOSTS_URL}/{device_id}")
+
+
+def select_html(body: str, name: str) -> str:
+    """One named select's own markup, so a test can read its options and its echoed choice."""
+    match = re.search(rf'<select\b[^>]*\bname="{name}"[^>]*>.*?</select>', body, re.S)
+    assert match, f'no <select name="{name}"> on the page'
+    return match.group(0)
+
+
+def input_html(body: str, name: str) -> str:
+    """One named input's own tag."""
+    match = re.search(rf'<input\b[^>]*\bname="{name}"[^>]*>', body)
+    assert match, f'no <input name="{name}"> on the page'
+    return match.group(0)
+
+
+def history_slice(body: str) -> str:
+    """The device page from its history block on: the rows are what these tests read, and what
+    the page says above them is its own business."""
+    match = re.search(r'<[a-z]+\b[^>]*\bid="history"', body)
+    assert match, 'no element with id="history" on the device page'
+    return body[match.start():]
+
+
+# --- the table --------------------------------------------------------------------------------
+
+def test_the_hosts_table_lists_every_device_once_with_a_counts_line(client):
+    resp = client.get(HOSTS_URL)
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    body = resp.text
+    assert f'href="{HOSTS_URL}/192.0.2.10"' in body
+    assert f'href="{HOSTS_URL}/192.0.2.20"' in body
+    assert f'href="{HOSTS_URL}/192.0.2.30"' in body
+    assert "3 of 3 devices" in body                               # the counts line, always there
+    assert re.search(r"<table\b[^>]*\bdata-sortable", body)       # app.js sorts it
+    assert f'href="/runs/{SITE}/{RUN_ID}"' in body                # a way back to the run
+
+
+def test_the_hosts_table_offers_only_the_filters_this_run_can_use(client):
+    body = client.get(HOSTS_URL).text
+    form = re.search(fr'<form\b[^>]*action="{HOSTS_URL}"[^>]*>', body)
+    assert form, "no filter form pointing at this run's hosts table"
+    assert 'method="get"' in form.group(0)                        # read-only pages
+    roles, agents = select_html(body, "role"), select_html(body, "agent")
+    for role in ("printer", "server", "unknown"):                 # the roles actually present
+        assert f'value="{role}"' in roles
+    assert 'value="workstation"' not in roles                     # a role this run never assigned
+    assert 'value=""' in roles and 'value=""' in agents           # a way back to "everything"
+    for value in ("yes", "no", "not-checked"):
+        assert f'value="{value}"' in agents
+    assert 'type="search"' in input_html(body, "q")
+
+
+def test_a_sortable_column_is_a_data_sort_heading_holding_a_sort_button(client):
+    body = client.get(HOSTS_URL).text
+    assert re.search(r'<th\b[^>]*\bdata-sort="text"[^>]*>\s*<button\b[^>]*class="sort"', body)
+    assert re.search(r'<th\b[^>]*\bdata-sort="number"', body)     # ports and findings count up
+
+
+def test_each_row_shows_the_device_as_the_brief_lists_it(client):
+    body = client.get(HOSTS_URL).text
+    a, b, c = (row_html(body, i) for i in ("192.0.2.10", "192.0.2.20", "192.0.2.30"))
+    assert "Apple, Inc." in a and "printer" in a                  # vendor and role
+    assert "192.0.2.11" in a                                      # the other address, same device
+    assert "printer-01.lab" in a                                  # name: only tls has one
+    assert "SRV01" in b                                           # name: netbios comes first
+    assert "srv01.lab" not in b                                   # so the tls name is not shown
+    assert re.search(r">\s*yes\s*<", a)                           # agent: yes
+    assert re.search(r">\s*no\s*<", b)                            # agent: looked for, no agent
+    assert re.search(r">\s*not checked\s*<", c)                   # agent: never looked for
+    assert not re.search(r"not checked", a, re.I)                  # .30 is the only device whose
+    assert not re.search(r"not checked", b, re.I)                  # agent state was never looked up
+    assert 'data-value="3"' in a and "443" in a and "631" in a    # three open ports, all listed
+    assert "80" in a
+    assert "22" in b                                              # the server's one open port
+    assert 'data-value="10"' in c and 'data-value="0"' in c       # ten ports, nothing found
+    assert re.search(r'class="[^"]*\bsev-high\b', a)               # 2 findings, the worst is high
+    assert "sev-medium" in b and "sev-high" not in b               # 1 finding, medium
+    assert "sev-" not in c                                        # nothing found, nothing to badge
+
+
+def test_the_ports_column_gives_the_count_and_the_first_eight_ports_only(client):
+    row = row_html(client.get(HOSTS_URL).text, "192.0.2.30")
+    assert 'data-value="10"' in row                               # all ten of them counted
+    for port in (2222, 2223, 2224, 2225, 2226, 2227, 2228, 2229):
+        assert str(port) in row                                   # the first eight, listed
+    for port in (2230, 2231):
+        assert str(port) not in row                               # and never more than eight
+
+
+def test_a_fragile_device_is_marked_and_another_is_not(client):
+    body = client.get(HOSTS_URL).text
+    assert "fragile" in row_html(body, "192.0.2.30")               # the marker, on the fragile one
+    assert "fragile" not in row_html(body, "192.0.2.10")
+
+
+# --- the filters ------------------------------------------------------------------------------
+
+def test_the_role_filter_narrows_the_table_to_that_role(client):
+    resp = client.get(HOSTS_URL, params={"role": "printer"})
+    assert resp.status_code == 200
+    body = resp.text
+    assert "1 of 3 devices" in body
+    assert "192.0.2.11" in body                                   # the printer's row is still here
+    assert "/hosts/192.0.2.20" not in body and "/hosts/192.0.2.30" not in body
+    assert re.search(r'<option\b[^>]*value="printer"[^>]*\bselected\b', select_html(body, "role"))
+
+
+@pytest.mark.parametrize("value, shown, hidden", [
+    ("yes", "192.0.2.10", "192.0.2.20"),
+    ("no", "192.0.2.20", "192.0.2.30"),
+    ("not-checked", "192.0.2.30", "192.0.2.10"),
+])
+def test_the_agent_filter_narrows_the_table_by_agent_state(client, value, shown, hidden):
+    body = client.get(HOSTS_URL, params={"agent": value}).text
+    assert "1 of 3 devices" in body
+    assert f"/hosts/{shown}" in body
+    assert f"/hosts/{hidden}" not in body
+
+
+@pytest.mark.parametrize("q, device", [
+    ("192.0.2.11", "192.0.2.10"),        # an address that is not the device's id
+    ("printer-01", "192.0.2.10"),        # a name
+    ("srv01", "192.0.2.20"),             # a name, matched case-insensitively
+    ("apple", "192.0.2.10"),             # a vendor, matched case-insensitively
+    ("OpenSSH", "192.0.2.20"),           # a product string off a port
+])
+def test_q_matches_addresses_names_vendors_and_product_strings(client, q, device):
+    body = client.get(HOSTS_URL, params={"q": q}).text
+    assert "1 of 3 devices" in body, q
+    assert f"/hosts/{device}" in body, q
+    for other in ("192.0.2.10", "192.0.2.20", "192.0.2.30"):
+        if other != device:
+            assert f"/hosts/{other}" not in body, f"{q} also matched {other}"
+
+
+def test_filters_narrow_together_and_the_search_is_echoed_back(client):
+    body = client.get(HOSTS_URL, params={"role": "server", "q": "OpenSSH"}).text
+    assert "1 of 3 devices" in body and "/hosts/192.0.2.20" in body
+    assert 'value="OpenSSH"' in input_html(body, "q")              # the box holds what was typed
+    assert re.search(r'<option\b[^>]*value="server"[^>]*\bselected\b', select_html(body, "role"))
+    gone = client.get(HOSTS_URL, params={"role": "printer", "q": "OpenSSH"}).text
+    assert "0 of 3 devices" in gone                                # a role and a word nothing fits
+    for device in ("192.0.2.10", "192.0.2.20", "192.0.2.30"):
+        assert f"/hosts/{device}" not in gone
+
+
+# --- the device page ---------------------------------------------------------------------------
+
+def test_a_device_page_shows_identity_agent_ports_web_hits_and_evidence(client):
+    resp = client.get(f"{HOSTS_URL}/192.0.2.10")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "192.0.2.10" in body and "192.0.2.11" in body           # every address it answers for
+    assert "aa:00:00:00:00:0a" in body                             # and its hardware address
+    assert "Apple, Inc." in body and "printer" in body             # vendor, role
+    assert "printer-01.lab" in body                                # the name it is known by
+    assert "PRINTER01" in body and "Linux" in body                 # the agent: name and OS
+    assert "443" in body and "https" in body and "Canon iR-ADV" in body    # port, service, product
+    assert "80" in body and "http" in body and "tcp" in body       # the next row, and its protocol
+    assert "631" in body and "ipp" in body and "CUPS 2.4" in body
+    assert "http-printer-default-creds" in body                    # the web templates it was hit on
+    assert "http-title-site-login" in body
+    assert "192.0.2.11 merged with 192.0.2.10: same MAC aa:00:00:00:00:0a" in body
+    assert f'href="{HOSTS_URL}"' in body                           # back to the table
+
+
+def test_a_device_page_lists_the_findings_that_name_the_device(client):
+    body = client.get(f"{HOSTS_URL}/192.0.2.10").text
+    assert "Web panel exposed" in body and "confirm it should be reachable" in body
+    assert "Management over HTTP" in body and "enable TLS" in body
+    assert re.search(r'class="[^"]*\bsev-high\b', body)            # each with its severity
+    assert "No Wazuh agent" not in body                            # another device's finding
+    other = client.get(f"{HOSTS_URL}/192.0.2.20").text
+    assert "No Wazuh agent" in other and "enrol the host" in other
+    assert "Web panel exposed" not in other
+
+
+def test_an_agent_that_was_never_checked_is_not_reported_as_no_agent(client):
+    """`wazuh_checked` is the whole difference between "this device has no agent" and "nobody
+    looked": a run that skipped the wazuh stage may not claim the first."""
+    checked = client.get(f"{HOSTS_URL}/192.0.2.20").text           # looked for, not found
+    assert re.search(r"no agent", checked, re.I)
+    assert not re.search(r"not checked", checked, re.I)
+    unchecked = client.get(f"{HOSTS_URL}/192.0.2.30").text         # never looked for at all
+    assert re.search(r"not checked", unchecked, re.I)
+    assert not re.search(r"no agent", unchecked, re.I)
+    assert "fragile" in unchecked                                  # its own page marks it too
+
+
+def test_a_device_whose_inventory_predates_names_web_and_evidence_still_opens(tmp_path):
+    """An M1 run wrote none of those keys, and no device says its agent was looked up: the pages
+    say what they can and show nothing for the rest, rather than failing."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, LEGACY_ID, devices=[LEGACY], rng=OTHER_RANGE)
+    url = f"/runs/{SITE}/{LEGACY_ID}/hosts"
+    body = made.get(url).text
+    assert "1 of 1 devices" in body
+    assert re.search(r">\s*not checked\s*<", row_html(body, "198.51.100.7"))
+    detail = made.get(f"{url}/198.51.100.7")
+    assert detail.status_code == 200
+    assert "443" in detail.text and "https" in detail.text
+
+
+def test_history_follows_a_device_that_changed_address_by_its_mac(tmp_path):
+    """The printer sat at .99 a run earlier, behind the same MAC, with 9100 open and 631 shut: its
+    page has to say so, newest comparable run first, and say it was absent from the run between
+    the two."""
+    runs_root, made = build(tmp_path)
+    history_runs(runs_root)
+    history = history_slice(made.get(f"{HOSTS_URL}/192.0.2.10").text)
+    assert PREV_ID in history and MID_ID in history                # both comparable runs are named
+    assert history.index(MID_ID) < history.index(PREV_ID)          # newest first
+    then = history[history.index(PREV_ID):]
+    assert "192.0.2.99" in then and "9100" in then                 # where it was, what was open
+    between = history[history.index(MID_ID):history.index(PREV_ID)]
+    assert re.search(r"not seen", between, re.I)                   # the run in between did not see it
+
+
+def test_history_matches_a_device_with_no_mac_address_by_its_id(tmp_path):
+    """The server has never shown a MAC, so the id is the only thing to go on — and it is in both
+    of the older runs, so nothing on its page may claim it was missing from either."""
+    runs_root, made = build(tmp_path)
+    history_runs(runs_root)
+    history = history_slice(made.get(f"{HOSTS_URL}/192.0.2.20").text)
+    assert PREV_ID in history and MID_ID in history
+    assert not re.search(r"not seen", history, re.I)               # present in every one of them
+    assert "OpenSSH 8.2" in history[history.index(MID_ID):]        # what it ran then, too
+
+
+# --- what is not there -------------------------------------------------------------------------
+
+def test_a_device_this_run_never_saw_is_a_404(client):
+    assert client.get(f"{HOSTS_URL}/192.0.2.10").status_code == 200     # the page does exist …
+    assert client.get(f"{HOSTS_URL}/192.0.2.99").status_code == 404     # … for a device it has,
+    assert client.get(f"{HOSTS_URL}/198.51.100.7").status_code == 404   # not another run's
+
+
+@pytest.mark.parametrize("device_id", ["192.0.2", "192.0.2.10.local", "localhost", "10",
+                                       "192.0.2.10%2f..", "%2e%2e"])
+def test_a_device_id_that_is_not_a_dotted_quad_is_a_404(client, device_id):
+    """Checked as a dotted quad before the inventory is read, so a smuggled `..` cannot name a
+    folder and a name cannot name a device."""
+    assert client.get(HOSTS_URL).status_code == 200            # there is a page to answer at all
+    assert client.get(f"{HOSTS_URL}/{device_id}").status_code == 404
+
+
+def test_a_run_with_no_inventory_is_an_empty_table_not_an_error(tmp_path):
+    """A run whose analyse stage never ran wrote no inventory: the page opens, counts nothing, and
+    still links back to the run it came from."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=None)
+    body = made.get(HOSTS_URL).text
+    assert "0 of 0 devices" in body
+    assert "/hosts/192.0.2." not in body
+    assert f'href="/runs/{SITE}/{RUN_ID}"' in body
+    assert made.get(f"{HOSTS_URL}/192.0.2.10").status_code == 404
+
+
+def test_hosts_pages_of_a_run_that_is_not_there_are_404(client):
+    assert client.get(HOSTS_URL).status_code == 200                  # this run has a hosts page …
+    assert client.get(f"/runs/{SITE}/20261112_160000/hosts").status_code == 404
+    assert client.get(f"/runs/{SITE}/20261112_160000/hosts/192.0.2.10").status_code == 404
+    assert client.get("/runs/Lab/20261112_160000/hosts").status_code == 404       # not a site name
+    assert client.get("/runs/%2e%2e/20261112_160000/hosts").status_code == 404    # not a climb
+    assert client.get(f"/runs/{SITE}/2026-11-12_140000/hosts").status_code == 404  # not a run id
+
+
+def test_hosts_pages_of_a_run_folder_we_cannot_read_are_404(tmp_path):
+    """A half-written run.json is not a run with nothing in it: a 404, as everywhere else."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, run_json="{ truncated")
+    assert made.get(HOSTS_URL).status_code == 404
+    assert made.get(f"{HOSTS_URL}/192.0.2.10").status_code == 404
+
+
+def test_a_hostile_vendor_string_is_escaped_on_both_hosts_pages(tmp_path):
+    """A vendor string is text a tool parsed out of an OUI lookup: text on a page, never markup."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, HOSTILE_ID, devices=HOSTILE)
+    for body in (made.get(f"/runs/{SITE}/{HOSTILE_ID}/hosts").text,
+                 made.get(f"/runs/{SITE}/{HOSTILE_ID}/hosts/192.0.2.40").text):
+        assert "192.0.2.40" in body
+        assert "<script>alert(1)</script>" not in body
+        assert "&lt;script&gt;" in body                            # shown, as text
+        assert 'onmouseover="' not in body                         # not rejoined into an attribute
+
+
+def test_the_run_page_links_to_its_hosts_page(tmp_path):
+    """Nothing else on the console gets you to a finished run's devices, so the run page carries
+    the link (the dashboard may too, but this is the page that knows which run it is on)."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS)
+    assert f'href="{HOSTS_URL}"' in made.get(f"/runs/{SITE}/{RUN_ID}").text

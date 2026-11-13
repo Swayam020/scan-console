@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{# Every device one run saw, one row each, filtered by what this run can answer for. The table
+   carries data-sortable and every counted cell carries the number app.js sorts on, so a sort is on
+   the number and not on its markup; with JS off this is the same list in inventory order and the
+   filter form keeps its button. A device's row is the row whose address is a link: everything about
+   the device is on the page that link opens. #}
+{% from "base.html" import run_links %}
+{% block title %}Devices · {{ run_id }} · {{ site }} · Scan console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/runs">Runs</a> ·
+    <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · devices</p>
+  <h1>Devices · {{ site }}</h1>
+  <p class="lede">{{ rows|length }} of {{ total }} devices{% if filters_on %} matching the
+    filters{% endif %}.</p>
+</div>
+
+{{ run_links(site, run_id, "hosts") }}
+
+{% if run.state != "done" %}
+<p class="notice notice-warn">This run is {{ run_label(run.state) }}. Its devices are written by the
+  analyse stage, so what is listed here is what that stage has finished with so far.</p>
+{% endif %}
+{% if total and not coverage.agents_checked %}
+<p class="notice notice-warn">This run read no register of agents, or not one covering every
+  address, so the agent column says <em>not checked</em> for the devices nobody looked at — that is
+  not the same as a device without an agent.</p>
+{% endif %}
+
+<form method="get" action="/runs/{{ site }}/{{ run_id }}/hosts" class="filters" data-autosubmit>
+  <label>Role
+    <select name="role">
+      <option value="">All roles</option>
+      {% for r in roles %}
+      <option value="{{ r }}" {% if r == role %}selected{% endif %}>{{ r }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Wazuh agent
+    <select name="agent">
+      <option value="">Any</option>
+      {% for a in agents %}
+      <option value="{{ a }}" {% if a == agent %}selected{% endif %}>{{ agent_labels[a] }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Search
+    <input type="search" name="q" value="{{ q }}"
+           placeholder="address, name, vendor, product">
+  </label>
+  <button class="secondary" type="submit">Filter</button>
+</form>
+
+<section class="panel">
+  <table class="grid hosts-table" data-sortable>
+    <thead>
+      <tr>
+        <th data-sort="text"><button class="sort" type="button">Device</button></th>
+        <th data-sort="text"><button class="sort" type="button">Name</button></th>
+        <th data-sort="text"><button class="sort" type="button">Vendor</button></th>
+        <th data-sort="text"><button class="sort" type="button">Role</button></th>
+        <th data-sort="text"><button class="sort" type="button">Agent</button></th>
+        <th class="num-col" data-sort="number"><button class="sort" type="button">Open
+          ports</button></th>
+        <th class="num-col" data-sort="number"><button class="sort" type="button">Findings</button></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for d in rows %}
+      <tr>
+        <td><a href="/runs/{{ site }}/{{ run_id }}/hosts/{{ d.id }}">{{ d.id }}</a>
+          {% if d.other %}<span class="sub">also {{ d.other|join(", ") }}</span>{% endif %}
+          {# The marker is the row's own: a fragile device got discovery and port listing only, and
+             a page that said nothing would read as a device with nothing wrong with it. #}
+          {% if d.fragile %}<span class="label">fragile</span>{% endif %}</td>
+        <td>{{ d.name or "–" }}</td>
+        <td>{{ d.vendor or "–" }}</td>
+        <td>{{ d.role }}</td>
+        <td class="status">{{ d.agent }}</td>
+        <td class="num num-col" data-value="{{ d.port_count }}">{{ d.port_count }}
+          {% if d.ports_shown %}<span class="sub">{{ d.ports_shown|join(", ") }}{% if d.ports_more %}
+            +{{ d.ports_more }} more{% endif %}</span>{% endif %}</td>
+        {# The badge is the worst finding on this device, not the number of them: one high is worth
+           seeing in a list of dozens of infos. #}
+        <td class="num num-col" data-value="{{ d.findings }}">{% if d.findings %}{{ d.findings }}
+          <span class="badge sev-{{ d.worst }}">{{ d.worst }}</span>{% else %}0{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td class="empty" colspan="7">
+        {% if filters_on %}No device in this run fits those filters.
+          <a href="/runs/{{ site }}/{{ run_id }}/hosts">Show all {{ total }}</a>.
+        {% else %}This run recorded no devices: its analyse stage wrote no inventory.{% endif %}
+      </td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

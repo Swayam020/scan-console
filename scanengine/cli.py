@@ -1,10 +1,23 @@
 """scan: command line for the engine.
 
-  scan run --range CIDR --profile quick|standard|full [--stages a,b] [--no-baseline]
-  scan rebuild RUN_DIR                re-run inventory/rules/diff on existing raw files
-  scan import-harness DIR --range CIDR --scanner-ip IP --started ISO [--oui CSV]
+  scan run --site S --engagement ID --range CIDR --profile quick|standard|full
+           [--stages a,b] [--no-baseline] [--run-id ID]
+  scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
+                      --ranges A,B --profiles quick,standard --from ISO --to ISO
+                      [--approved-on YYYY-MM-DD]
+  scan engagement check --site S --id ID --range CIDR --profile P
+  scan rebuild RUN_DIR [--site S]     re-run inventory/rules/diff on existing raw files, in the
+                                      site run.json records (--site only for an M1 run, or the same)
+  scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan tools                          which tools are installed / privileged
   scan update-oui                     download the IEEE OUI registry
+
+A run needs a site and a written engagement (spec §8b): every refusal below is one stderr line
+and exit 2, before any run folder exists. Runs live in runs/<site>/<run id>/, audit in
+runs/<site>/audit.jsonl — or under SCAN_RUNS_DIR, which is how the console points the engine at
+the same tree it reads (see runs_dir()). --run-id lets the console pick the id (spec §7 "M2
+decisions") so it can watch that folder from the moment it starts the child; every run folder also
+carries engine.pid, the pid a caller uses to stop an engine that will not die on its own.
 
 Exit codes: 0 the run finished, 1 a stage failed or the run stopped, 2 the request was refused.
 """
@@ -14,27 +27,35 @@ import os
 import shutil
 import signal
 import sys
+import threading
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import yaml
 
-from scanengine import baseline, oui, tools
+from scanengine import baseline, engagement, oui, siem, tools
 from scanengine.analyse import analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
 from scanengine.pipeline import STAGE_ORDER, run_pipeline
-from scanengine.run import RunState, StageState, local_ips, new_run_dir, now_iso, scanner_ip_for
-from scanengine.scope import Scope
+from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
+                            scanner_ip_for)
+from scanengine.site import Site, load_site, scope_sha256
 from scanengine.stages import StageContext, discover, ports, versions
-from scanengine.wazuh import SshRunner
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = ROOT / "config"
-RUNS = ROOT / "runs"
-TEMPLATES = Path.home() / "nuclei-templates"
+CONFIG = ROOT / "config"           # product defaults: rules.yml and profiles.yml only
+RUNS = ROOT / "runs"               # the default runs root: an unset SCAN_RUNS_DIR keeps it
 HARNESS_FILES = ("discover.xml", "ports.xml", "versions.xml", "nuclei.jsonl", "wazuh_agents.txt")
+
+
+def runs_dir() -> Path:
+    """Where run folders and per-site audit logs live, read at call time: SCAN_RUNS_DIR when the
+    caller set it — app/manager.py sets it for the engine it launches, so the engine writes into
+    the very tree the console reads — and this repo's runs/ otherwise."""
+    override = os.environ.get("SCAN_RUNS_DIR")
+    return Path(override) if override else RUNS
 
 
 def summary(run_dir: Path) -> str:
@@ -63,46 +84,94 @@ def exit_code(state: RunState) -> int:
     return 0
 
 
+def _refused(line: str) -> int:
+    print(line, file=sys.stderr)
+    return 2
+
+
+def _site_clock(state_time: str, site: Site) -> str:
+    """A run timestamp as the site's own clock reads it, so a baseline line and its tz label
+    agree with the client's wall clock rather than with the scanner's."""
+    return datetime.fromisoformat(state_time).astimezone(site.tz()).isoformat()
+
+
+def install_stop_handler(guard) -> None:
+    """Ctrl-C / SIGINT (also the console's Stop) stops the run. The handler only starts a thread:
+    a signal handler runs in the main thread, which is usually blocked in the tool's Popen.wait()
+    holding that Popen's wait lock, so a stop that waits on the same Popen inside the handler
+    deadlocks (found 13 Nov by the M2 Stop test). Not a daemon thread: the escalation to SIGKILL
+    must finish even if the main thread is already on its way out."""
+    signal.signal(signal.SIGINT,
+                  lambda *_: threading.Thread(target=guard.stop, name="stop").start())
+
+
 def cmd_run(args) -> int:
-    scope = Scope.load(CONFIG)
+    site = load_site(args.site)                     # a bad site is a message and exit 2
     profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
     profile = profiles[args.profile]
     selected = args.stages.split(",") if args.stages else profile["stages"]
     unknown = sorted(set(selected) - set(STAGE_ORDER))
     if unknown:
-        print(f"unknown stage {unknown[0]!r}; choose from {', '.join(STAGE_ORDER)}", file=sys.stderr)
-        return 2
+        return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(STAGE_ORDER)}")
+    if args.run_id is not None and not RUN_ID_RE.match(args.run_id):
+        return _refused(f"run id {args.run_id!r} is not a run id: 20261112_145000, "
+                        f"or 20261112_145000-2 for a second run in the same second")
+    scope = site.scope()
     mine = local_ips()
     try:
         targets = scope.hosts(args.range, exclude=mine)
     except ValueError as exc:
-        print(exc, file=sys.stderr)
-        return 2
+        return _refused(str(exc))
     if not targets:
-        print("no in-scope addresses in that range", file=sys.stderr)
+        return _refused("no in-scope addresses in that range")
+    # the engagement gate (spec §8b): the approval, the window, the range, the profile and the
+    # scope hash. Every problem is printed; nothing below runs until there are none.
+    eng = engagement.load_engagement(site, args.engagement)
+    now = datetime.now().astimezone()
+    problems = engagement.check(eng, site, args.range, args.profile, now=now)
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems:
         return 2
-    window = baseline.path()
-    if not args.no_baseline and (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
+    # the approval narrows the scope from here on: the guard and the stages see the engagement's
+    # ranges only, so a host inside scope.allow but never approved can no longer be scanned.
+    scope = scope.narrowed(eng.ranges)
+    window = baseline.path(site.baseline_file)
+    if site.baseline_file is not None and not args.no_baseline and \
+            (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
         # a scan without its baseline window looks like an incident, so refuse before starting
-        print(f"baseline file {window} is not writable; fix it or pass --no-baseline", file=sys.stderr)
-        return 2
+        return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
     infos = tools.inventory()
-    run_dir = new_run_dir(RUNS, datetime.now())
+    site_runs = runs_dir() / site.name              # one client's runs never sit beside another's
+    if args.run_id is None:
+        run_dir = new_run_dir(site_runs, now)
+    else:   # the console picked the id, so it knows the folder to watch before run.json appears
+        run_dir = site_runs / args.run_id
+        if run_dir.exists():
+            return _refused(f"run {args.run_id} already exists under {site_runs}")
+        run_dir.mkdir(parents=True)                 # a racing same-id start raises and exits 2
+    (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
     state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
-                     stages={s: StageState() for s in STAGE_ORDER if s in selected} | {"analyse": StageState()})
+                     stages={s: StageState() for s in STAGE_ORDER if s in selected} | {"analyse": StageState()},
+                     site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir))
     state.save(run_dir)
-    guard = Guard(Ctx(scope, run_dir, TEMPLATES), RUNS / "audit.jsonl", tools.paths(infos))
+    guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
+                  tools.paths(infos),
+                  audit_extra={"site": site.name, "engagement": eng.id})
     ctx = StageContext(run_dir=run_dir, target_range=args.range, scope=scope, guard=guard,
                        profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
                        started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
-                       wazuh=SshRunner() if "wazuh" in selected else None)
+                       siem=siem.for_site(site) if "wazuh" in selected else None,
+                       site_rules=site.rules_file())
     if not args.no_baseline:
-        baseline.append_start(state.id, state.scanner_ip, args.range, args.profile, state.started)
-    signal.signal(signal.SIGINT, lambda *_: guard.stop())
+        baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
+                              _site_clock(state.started, site),
+                              tz_label=site.tz_label(now), site=site.name, path=site.baseline_file)
+    install_stop_handler(guard)
     state = run_pipeline(state, ctx, oui.load_oui())
     if not args.no_baseline:
-        baseline.mark_end(state.id, state.finished)
+        baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)
     for name, s in state.stages.items():
         print(f"{name:<9} {s.state:<8} {s.reason or ''} {s.counts or ''}")
     print(summary(run_dir))
@@ -112,14 +181,23 @@ def cmd_run(args) -> int:
 def cmd_rebuild(args) -> int:
     run_dir = Path(args.run_dir)
     state = RunState.load(run_dir)
-    analyse(run_dir, CONFIG, Scope.load(CONFIG), oui.load_oui(), state.range, state.profile)
+    if state.site and args.site and args.site != state.site:
+        # the raw files were scanned under one client's scope and rules; another's would misread them
+        return _refused(f"run {state.id} belongs to site {state.site}; refusing --site {args.site}")
+    name = state.site or args.site
+    if not name:                    # an M1 run.json carries no site: the caller has to say
+        return _refused(f"{run_dir / 'run.json'}: no site recorded (an M1 run); pass --site SITE")
+    site = load_site(name)
+    analyse(run_dir, CONFIG, site.scope(), oui.load_oui(), state.range, state.profile,
+            site_rules=site.rules_file())
     print(summary(run_dir))
     return 0 if (run_dir / "inventory.json").exists() else 1
 
 
 def cmd_import(args) -> int:
+    site = load_site(args.site)
     src = Path(args.harness_run)
-    run_dir = new_run_dir(RUNS, datetime.now())
+    run_dir = new_run_dir(runs_dir() / site.name, datetime.now())
     for name in HARNESS_FILES:
         if (src / name).exists():
             shutil.copy(src / name, run_dir / name)
@@ -132,11 +210,37 @@ def cmd_import(args) -> int:
         versions.derive(run_dir)
     RunState(id=run_dir.name, range=args.range, profile="imported", started=args.started,
              scanner_ip=args.scanner_ip, privileged=False, stages={}, state="done",
-             finished=args.started).save(run_dir)
+             finished=args.started, site=site.name).save(run_dir)
     table = oui.load_oui(Path(args.oui)) if args.oui else oui.load_oui()
-    analyse(run_dir, CONFIG, Scope.load(CONFIG), table, args.range, "imported")
+    analyse(run_dir, CONFIG, site.scope(), table, args.range, "imported",
+            site_rules=site.rules_file())
     print(summary(run_dir))
     return 0 if (run_dir / "inventory.json").exists() else 1
+
+
+def cmd_engagement_new(args) -> int:
+    site = load_site(args.site)
+    approved_on = date.fromisoformat(args.approved_on) if args.approved_on \
+        else datetime.now().astimezone().date()
+    # --from/--to reach engagement.new_engagement as written: it parses them and refuses a time
+    # without a UTC offset rather than guessing the site's.
+    f = engagement.new_engagement(site, args.id, args.approver_name, args.approver_role,
+                                  args.approver_email, args.ranges.split(","),
+                                  args.profiles.split(","), args.start, args.end, approved_on)
+    print(f)
+    return 0
+
+
+def cmd_engagement_check(args) -> int:
+    site = load_site(args.site)
+    eng = engagement.load_engagement(site, args.id)
+    problems = engagement.check(eng, site, args.range, args.profile,
+                                now=datetime.now().astimezone())
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if not problems:
+        print("OK")
+    return 0 if not problems else 2
 
 
 def cmd_tools(args) -> int:
@@ -164,16 +268,41 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="scan", description="Deterministic, scope-guarded network scan engine")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
+    r.add_argument("--site", required=True)
+    r.add_argument("--engagement", required=True)
     r.add_argument("--range", required=True)
     r.add_argument("--profile", choices=("quick", "standard", "full"), default="quick")
     r.add_argument("--stages")
     r.add_argument("--no-baseline", action="store_true")
+    r.add_argument("--run-id")                      # the console names the run (20261112_145000)
     r.set_defaults(func=cmd_run)
+    e = sub.add_parser("engagement")
+    esub = e.add_subparsers(dest="engagement_cmd", required=True)
+    n = esub.add_parser("new")
+    n.add_argument("--site", required=True)
+    n.add_argument("--id", required=True)
+    n.add_argument("--approver-name", required=True)
+    n.add_argument("--approver-role", required=True)
+    n.add_argument("--approver-email", required=True)
+    n.add_argument("--ranges", required=True)          # CIDRs this engagement covers, comma-separated
+    n.add_argument("--profiles", required=True)        # profiles it covers, comma-separated
+    n.add_argument("--from", dest="start", required=True)
+    n.add_argument("--to", dest="end", required=True)
+    n.add_argument("--approved-on")                     # defaults to today
+    n.set_defaults(func=cmd_engagement_new)
+    c = esub.add_parser("check")
+    c.add_argument("--site", required=True)
+    c.add_argument("--id", required=True)
+    c.add_argument("--range", required=True)
+    c.add_argument("--profile", choices=("quick", "standard", "full"), required=True)
+    c.set_defaults(func=cmd_engagement_check)
     b = sub.add_parser("rebuild")
     b.add_argument("run_dir")
+    b.add_argument("--site")                            # for an M1 run, or to repeat a recorded site
     b.set_defaults(func=cmd_rebuild)
     i = sub.add_parser("import-harness")
     i.add_argument("harness_run")
+    i.add_argument("--site", required=True)
     i.add_argument("--range", required=True)
     i.add_argument("--scanner-ip", required=True)
     i.add_argument("--started", required=True)
@@ -184,9 +313,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         return args.func(args)
-    except (ValueError, OSError) as exc:        # bad scope line, unreadable run folder, failed download
-        print(f"scan: {exc}", file=sys.stderr)  # a message and exit 2, never a traceback
-        return 2
+    except (ValueError, OSError) as exc:        # bad site, scope line or engagement, unreadable
+        print(f"scan: {exc}", file=sys.stderr)  # run folder, failed download: a message and exit 2,
+        return 2                               # never a traceback
 
 
 if __name__ == "__main__":
