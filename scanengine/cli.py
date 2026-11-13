@@ -141,7 +141,7 @@ def cmd_run(args) -> int:
             (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
         # a scan without its baseline window looks like an incident, so refuse before starting
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
-    infos = tools.inventory()
+    infos = tools.inventory(probe=True)
     site_runs = runs_dir() / site.name              # one client's runs never sit beside another's
     if args.run_id is None:
         run_dir = new_run_dir(site_runs, now)

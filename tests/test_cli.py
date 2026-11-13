@@ -56,7 +56,7 @@ def use_site(tmp_path, monkeypatch, load=True, **over):
     monkeypatch.setenv("SCAN_SITES_DIR", str(tmp_path / "sites"))
     monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(cli, "local_ips", lambda: set())        # this host excludes no address
-    monkeypatch.setattr(cli.tools, "inventory", lambda search=None: dict(INFOS))
+    monkeypatch.setattr(cli.tools, "inventory", lambda search=None, probe=False: dict(INFOS))
     config = tmp_path / "config"                                # product rules.yml + profiles.yml
     shutil.copytree(cli.CONFIG, config)
     monkeypatch.setattr(cli, "CONFIG", config)
@@ -239,7 +239,9 @@ def test_run_records_the_tools_and_their_versions_in_run_json(site, tmp_path, mo
     infos = dict(INFOS,
                  nmap=tools.ToolInfo("nmap", "/usr/bin/nmap", True, "7.95"),
                  nuclei=tools.ToolInfo("nuclei", "/usr/bin/nuclei", False, "3.4.10"))
-    monkeypatch.setattr(cli.tools, "inventory", lambda search=None: dict(infos))
+    asked = []
+    monkeypatch.setattr(cli.tools, "inventory",
+                        lambda search=None, probe=False: asked.append(probe) or dict(infos))
     approve(site)
     seen = stub_pipeline(monkeypatch)
     assert cli.main(run_args()) == 0
@@ -247,6 +249,7 @@ def test_run_records_the_tools_and_their_versions_in_run_json(site, tmp_path, mo
     assert saved["tools"] == {
         "nmap": {"path": "/usr/bin/nmap", "version": "7.95", "privileged": True},
         "nuclei": {"path": "/usr/bin/nuclei", "version": "3.4.10", "privileged": False}}
+    assert asked == [True]                       # only a run probes versions; the console never does
 
 
 def test_baseline_times_are_written_on_the_site_clock(tmp_path, monkeypatch):

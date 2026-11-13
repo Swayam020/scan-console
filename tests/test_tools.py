@@ -1,6 +1,8 @@
 import subprocess
 from types import SimpleNamespace
 
+import pytest
+
 from scanengine import tools
 
 
@@ -86,9 +88,28 @@ def test_every_version_argv_names_a_binary_the_engine_knows():
     assert set(tools.VERSION_ARGS) <= set(tools.BINARIES)
 
 
+def test_every_known_tool_has_a_version_argv():
+    assert set(tools.VERSION_ARGS) == set(tools.BINARIES)
+
+
+@pytest.mark.parametrize("name", ["nuclei", "naabu", "httpx"])
+def test_projectdiscovery_version_probes_skip_the_update_check(name):
+    assert "-duc" in tools.VERSION_ARGS[name]   # without it the probe reaches the update server
+
+
+def test_inventory_runs_no_binary_unless_asked_to_probe(tmp_path, monkeypatch):
+    # the console reads the inventory on every page view; it must never execute a scanning tool
+    make_exe(tmp_path, "nmap")
+    def boom(*a, **kw):
+        raise AssertionError("version probed")
+    monkeypatch.setattr(tools, "version", boom)
+    infos = tools.inventory(search=str(tmp_path))
+    assert infos["nmap"].path and infos["nmap"].version is None
+
+
 def test_inventory_records_the_version_of_a_found_tool_only(tmp_path, monkeypatch):
     make_exe(tmp_path, "nmap")
     monkeypatch.setattr(tools, "version", lambda name, path, **kw: "7.95")
-    infos = tools.inventory(search=str(tmp_path))
+    infos = tools.inventory(search=str(tmp_path), probe=True)
     assert infos["nmap"].version == "7.95"
     assert infos["nuclei"].version is None       # not found: probed never, version never

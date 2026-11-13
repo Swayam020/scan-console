@@ -79,13 +79,15 @@ def version(name: str, path: str, run=subprocess.run) -> str | None:
     return fallback
 
 
-def inventory(search: str | None = None) -> dict[str, ToolInfo]:
+def inventory(search: str | None = None, probe: bool = False) -> dict[str, ToolInfo]:
+    """`probe` runs each found tool's version argv; only a run asks for it, because the console
+    reads the inventory on every page view and must never execute a scanning tool."""
     infos = {}
     for name in BINARIES:
         path = find(name, search)
         privileged = bool(path) and name in RAW_TOOLS and has_raw_caps(path)
         infos[name] = ToolInfo(name, path, privileged,
-                               version(name, path) if path else None)
+                               version(name, path) if path and probe else None)
     return infos
 
 
