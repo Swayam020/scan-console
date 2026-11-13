@@ -10,6 +10,7 @@ import pytest
 from scanengine.vulnkb.match_banner import match_banner_layer
 from scanengine.vulnkb.match_distro import (
     UBUNTU_PACKAGE_BY_SERVICE,
+    decide_ubuntu,
     infer_ubuntu_release,
     match_distro_layer,
     parse_ubuntu_banner,
@@ -179,3 +180,78 @@ def test_infer_release_unique_none_and_several(tmp_path):
     parsed = parse_ubuntu_banner("WidgetD 9.9p9 Ubuntu-1ubuntu0.5")
     assert infer_ubuntu_release(store, "widgetd", parsed) == "jammy"
     assert infer_ubuntu_release(store, "widgetd", replace(parsed, full="9.9p9-9ubuntu9")) is None
+
+
+# --- the upstream-version fallback (no release records the banner's exact version) ----------------
+
+# (release, cve, fixed_version, status) for package 'widgetd', synthetic only
+UPSTREAM_ROWS = [
+    ("jammy", "CVE-0000-0501", "1:8.9p1-3ubuntu0.5", "vulnerable"),
+    ("jammy", "CVE-0000-0502", "1:8.9p1-3ubuntu0.6", "vulnerable"),
+    ("jammy", "CVE-0000-0503", None, "vulnerable-nofix"),
+    ("focal", "CVE-0000-0504", "1:8.2p1-4ubuntu0.9", "vulnerable"),
+    ("noble", "CVE-0000-0505", "1:9.6p1-3ubuntu13.5", "vulnerable"),
+]
+
+# a widgetd build no release lists exactly: its revision (.18) is in no OVAL row
+GUESS = "WidgetD 8.9p1 Ubuntu 3ubuntu0.18"
+
+
+def _store_upstream(tmp_path, extra=()) -> VulnStore:
+    """The fixture store (the same NVD rows) with UPSTREAM_ROWS, plus extra rows, as the package's
+    real OVAL states; the statuses come from the rows, not from the fixture's 'vulnerable'."""
+    store = _store(tmp_path, oval=[])
+    for release, cve, fixed, status in (*UPSTREAM_ROWS, *extra):
+        store.upsert_oval(OvalPackageState(release, "widgetd", cve, fixed, None, status))
+    return store
+
+
+def test_upstream_matches_the_stored_epoch_and_gives_the_one_release(tmp_path):
+    store = _store_upstream(tmp_path)
+    parsed = parse_ubuntu_banner(GUESS)
+    assert store.releases_with_package_version("widgetd", parsed.full) == []   # no exact match
+    assert store.releases_with_package_upstream("widgetd", parsed.upstream) == ["jammy"]
+    # the epoch is ignored on both sides, so a banner that does carry one matches too
+    assert store.releases_with_package_upstream("widgetd", "1:8.9p1") == ["jammy"]
+    svc = _svc(banner=GUESS, distro_release=None)
+    assert infer_ubuntu_release(store, resolve_ubuntu_package(svc), parsed) == "jammy"
+
+
+def test_upstream_inference_decides_each_cve(tmp_path):
+    store = _store_upstream(tmp_path)
+    svc = _svc(banner=GUESS, distro_release=None)
+    got = {d.cve_id: (d.decision, d.fixed_version, d.release)
+           for d in (decide_ubuntu(svc, cve, store)
+                     for cve in ("CVE-0000-0501", "CVE-0000-0502", "CVE-0000-0503"))}
+    assert got == {"CVE-0000-0501": ("fixed", "1:8.9p1-3ubuntu0.5", "jammy"),
+                   # observed 3ubuntu0.18 is newer than both fixes
+                   "CVE-0000-0502": ("fixed", "1:8.9p1-3ubuntu0.6", "jammy"),
+                   "CVE-0000-0503": ("vulnerable-nofix", None, "jammy")}
+
+
+def test_upstream_inference_below_the_fix_is_vulnerable(tmp_path):
+    store = _store_upstream(tmp_path)
+    svc = _svc(banner="WidgetD 8.9p1 Ubuntu 3ubuntu0.4", distro_release=None)
+    d = decide_ubuntu(svc, "CVE-0000-0501", store)
+    assert (d.decision, d.fixed_version, d.release) == (
+        "vulnerable", "1:8.9p1-3ubuntu0.5", "jammy")
+
+
+def test_upstream_in_two_releases_is_unverified(tmp_path):
+    store = _store_upstream(
+        tmp_path, extra=[("focal", "CVE-0000-0506", "1:8.9p1-1ubuntu1", "vulnerable")])
+    svc = _svc(banner=GUESS, distro_release=None)
+    assert store.releases_with_package_upstream("widgetd", "8.9p1") == ["focal", "jammy"]
+    assert infer_ubuntu_release(store, "widgetd", parse_ubuntu_banner(GUESS)) is None
+    assert decide_ubuntu(svc, "CVE-0000-0501", store).decision == "unverified"
+
+
+def test_exact_version_still_wins_over_the_upstream_fallback(tmp_path):
+    """'8.9p1' is in two releases now; the exact version only jammy lists still decides."""
+    store = _store_upstream(
+        tmp_path, extra=[("focal", "CVE-0000-0506", "1:8.9p1-1ubuntu1", "vulnerable")])
+    parsed = parse_ubuntu_banner("WidgetD 8.9p1 Ubuntu 3ubuntu0.5")
+    assert store.releases_with_package_upstream("widgetd", parsed.upstream) == ["focal", "jammy"]
+    assert infer_ubuntu_release(store, "widgetd", parsed) == "jammy"
+    assert decide_ubuntu(_svc(banner="WidgetD 8.9p1 Ubuntu 3ubuntu0.5", distro_release=None),
+                         "CVE-0000-0501", store).decision == "fixed"

@@ -2,7 +2,8 @@
 
 An unauthenticated scan has no OS inventory, so the Ubuntu release is taken
 from svc.distro_release when it is a loaded release, else inferred from the
-exact package version across the loaded releases' OVAL rows. Anything this
+exact package version across the loaded releases' OVAL rows, falling back to
+the upstream version alone when no release lists that exact build. Anything this
 layer cannot decide safely is 'unverified' (never an NVD finding). No network.
 """
 from __future__ import annotations
@@ -84,8 +85,17 @@ def resolve_ubuntu_package(svc: ObservedService) -> str | None:
 def infer_ubuntu_release(store: VulnStore, package: str, parsed: UbuntuBannerVersion) -> str | None:
     """The exact package version (full, epoch-prefixed, or the bare Ubuntu
     revision) looked up across the loaded releases' OVAL rows: exactly one
-    release -> its codename, none or several -> None."""
+    release -> its codename, none or several -> None.
+
+    Only when NO release records that exact version (an empty list) does the
+    upstream version alone get a look (releases_with_package_upstream), the
+    Ubuntu revision ignored: a banner revision no release lists (a -security
+    or proposed build) can still place the host when exactly one loaded release
+    carries that upstream version. Anything else — no release, or several — is
+    None, which the caller turns into 'unverified'."""
     releases = store.releases_with_package_version(package, parsed.full)
+    if not releases:
+        releases = store.releases_with_package_upstream(package, parsed.upstream)
     return releases[0] if len(releases) == 1 else None
 
 
