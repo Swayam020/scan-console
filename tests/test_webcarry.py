@@ -11,6 +11,7 @@ from scanengine.run import RunState, StageState
 
 NOW = datetime.fromisoformat("2026-11-13T12:00:00+05:30")
 NUCLEI = "3.11.1"
+MACS = {"192.0.2.2": "02:00:5e:00:00:02", "192.0.2.3": "02:00:5e:00:00:03"}
 
 
 def hx(ip="192.0.2.2", port=80, scheme="http", **over):
@@ -34,9 +35,15 @@ def write_jsonl(path, objs):
     path.write_text("".join(json.dumps(o) + "\n" for o in objs))
 
 
+def write_hosts(run_dir, macs):
+    """hosts.json as the discover stage writes it: [{ip, mac, seen_by}]."""
+    (run_dir / "hosts.json").write_text(json.dumps(
+        [{"ip": ip, "mac": mac, "seen_by": "tcp+arp"} for ip, mac in macs.items()]))
+
+
 def make_run(root, run_id, *, httpx=(), nuclei=(), profile="standard", rng="192.0.2.0/29",
              web_state="done", web_counts=None, nuclei_version=NUCLEI, ports=None,
-             versions=None, services=None, started=None, state="done"):
+             versions=None, services=None, started=None, state="done", macs=None):
     d = root / run_id
     d.mkdir(parents=True)
     counts = {"findings": len(nuclei), "pass_a_rule": PASS_A_RULE} if web_counts is None \
@@ -51,6 +58,7 @@ def make_run(root, run_id, *, httpx=(), nuclei=(), profile="standard", rng="192.
              tools={"nuclei": {"path": "/opt/nuclei", "version": nuclei_version,
                                "privileged": False}} if nuclei_version else {}).save(d)
     (d / "inventory.json").write_text("[]")
+    write_hosts(d, MACS if macs is None else macs)
     write_jsonl(d / "httpx.json", httpx)
     write_jsonl(d / "nuclei.jsonl", nuclei)
     (d / "ports.json").write_text(json.dumps(ports if ports is not None
@@ -183,19 +191,19 @@ U80, U8080 = "http://192.0.2.2:80", "http://192.0.2.2:8080"
 def test_unchanged_is_carried_changed_and_new_are_scanned(tmp_path):
     base = _base(tmp_path)
     fps = {U80: webcarry.fingerprint(hx()), U8080: webcarry.fingerprint(hx(port=8080))}
-    plan = webcarry.plan_carry([U80, U8080], fps, base, NOW)
+    plan = webcarry.plan_carry([U80, U8080], fps, base, NOW, current_macs=MACS)
     assert plan.carried == [U80] and plan.scan == [U8080]
     assert plan.reasons == {U8080: "new service"}
     changed = {U80: webcarry.fingerprint(hx(title="new"))}
-    plan = webcarry.plan_carry([U80], changed, base, NOW)
+    plan = webcarry.plan_carry([U80], changed, base, NOW, current_macs=MACS)
     assert plan.scan == [U80] and plan.reasons[U80] == "changed"
 
 
 def test_no_baseline_or_forced_scans_everything(tmp_path):
     fps = {U80: webcarry.fingerprint(hx())}
-    assert webcarry.plan_carry([U80], fps, None, NOW).scan == [U80]
+    assert webcarry.plan_carry([U80], fps, None, NOW, current_macs=MACS).scan == [U80]
     base = _base(tmp_path)
-    plan = webcarry.plan_carry([U80], fps, base, NOW, full=True)
+    plan = webcarry.plan_carry([U80], fps, base, NOW, full=True, current_macs=MACS)
     assert plan.scan == [U80] and plan.carried == []
     assert plan.reasons[U80] == "full web check forced"
 
@@ -204,10 +212,10 @@ def test_a_baseline_without_body_hash_is_rescanned(tmp_path):
     old = hx()
     old.pop("hash")
     base = _base(tmp_path, rows=[old])
-    plan = webcarry.plan_carry([U80], {U80: webcarry.fingerprint(hx())}, base, NOW)
+    plan = webcarry.plan_carry([U80], {U80: webcarry.fingerprint(hx())}, base, NOW, current_macs=MACS)
     assert plan.scan == [U80] and plan.reasons[U80] == "no body hash to compare"
     # and a current row without one is never carried either
-    plan = webcarry.plan_carry([U80], {U80: None}, base, NOW)
+    plan = webcarry.plan_carry([U80], {U80: None}, base, NOW, current_macs=MACS)
     assert plan.scan == [U80]
 
 
@@ -215,14 +223,14 @@ def test_seven_day_limit(tmp_path):
     week = NOW - timedelta(days=7)
     fps = {U80: webcarry.fingerprint(hx())}
     inside = _base(tmp_path / "a", checked_at=(week + timedelta(seconds=1)).isoformat())
-    assert webcarry.plan_carry([U80], fps, inside, NOW).carried == [U80]
+    assert webcarry.plan_carry([U80], fps, inside, NOW, current_macs=MACS).carried == [U80]
     outside = _base(tmp_path / "b", checked_at=(week - timedelta(seconds=1)).isoformat())
-    plan = webcarry.plan_carry([U80], fps, outside, NOW)
+    plan = webcarry.plan_carry([U80], fps, outside, NOW, current_macs=MACS)
     assert plan.scan == [U80] and "7 days" in plan.reasons[U80]
     broken = _base(tmp_path / "c", checked_at="not a time")
-    assert webcarry.plan_carry([U80], fps, broken, NOW).scan == [U80]
+    assert webcarry.plan_carry([U80], fps, broken, NOW, current_macs=MACS).scan == [U80]
     future = _base(tmp_path / "d", checked_at=(NOW + timedelta(hours=1)).isoformat())
-    assert webcarry.plan_carry([U80], fps, future, NOW).scan == [U80]
+    assert webcarry.plan_carry([U80], fps, future, NOW, current_macs=MACS).scan == [U80]
 
 
 def test_chained_carry_keeps_the_original_check(tmp_path):
@@ -232,19 +240,20 @@ def test_chained_carry_keeps_the_original_check(tmp_path):
     make_run(tmp_path, "20261113_100000", httpx=rows, services=services)
     base = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI)[0]
     fps = {U80: webcarry.fingerprint(hx())}
-    plan = webcarry.plan_carry([U80], fps, base, NOW)
+    plan = webcarry.plan_carry([U80], fps, base, NOW, current_macs=MACS)
     recs = webcarry.service_records("20261113_120000", NOW.isoformat(), fps, plan, base)
     assert recs[U80] == {"fingerprint": fps[U80], "checked_in": "20261110_090000",
                          "checked_at": "2026-11-10T09:00:00+05:30",
                          "carried_from": "20261113_100000"}
     # three days later than that first check it is still carried; after 7 it is not
     assert webcarry.plan_carry([U80], fps, base,
-                               datetime.fromisoformat("2026-11-17T10:00:00+05:30")).scan == [U80]
+                               datetime.fromisoformat("2026-11-17T10:00:00+05:30"),
+                               current_macs=MACS).scan == [U80]
 
 
 def test_scanned_service_records_this_run(tmp_path):
     fps = {U80: "f"}
-    plan = webcarry.plan_carry([U80], fps, None, NOW)
+    plan = webcarry.plan_carry([U80], fps, None, NOW, current_macs=MACS)
     assert webcarry.service_records("20261113_120000", NOW.isoformat(), fps, plan, None) == {
         U80: {"fingerprint": "f", "checked_in": "20261113_120000",
               "checked_at": NOW.isoformat(), "carried_from": None}}
@@ -373,3 +382,28 @@ def test_item2_line_service_url_reads_the_scheme_it_matched_on():
     assert webcarry.line_service_url({"template-id": "x", "info": {}, "host":
                                       "https://192.0.2.2", "matched-at": "https://192.0.2.2/x"}) \
         == "https://192.0.2.2:443"
+
+
+def test_item3_a_replaced_device_at_the_same_ip_is_scanned(tmp_path):
+    """Spark item 3: same IP, identical root page, different MAC = a different device."""
+    base = _base(tmp_path)
+    fps = {U80: webcarry.fingerprint(hx())}
+    assert webcarry.plan_carry([U80], fps, base, NOW, current_macs=MACS).carried == [U80]
+    swapped = MACS | {"192.0.2.2": "02:00:5e:00:00:99"}
+    plan = webcarry.plan_carry([U80], fps, base, NOW, current_macs=swapped)
+    assert plan.scan == [U80] and plan.reasons[U80] == "different device at this IP (MAC changed)"
+
+
+@pytest.mark.parametrize("now_macs,base_macs", [
+    ({}, MACS), ({"192.0.2.2": ""}, MACS), (MACS, {}), (MACS, {"192.0.2.2": ""})])
+def test_item3_an_unknown_mac_on_either_side_is_scanned(tmp_path, now_macs, base_macs):
+    base = _base(tmp_path, macs=base_macs)
+    plan = webcarry.plan_carry([U80], {U80: webcarry.fingerprint(hx())}, base, NOW,
+                               current_macs=now_macs)
+    assert plan.scan == [U80] and plan.reasons[U80] == "device identity unknown (no MAC)"
+
+
+@pytest.mark.parametrize("text", ["{torn", "{}", "[1, \"x\", {\"ip\": 5}]"])
+def test_item3_host_macs_tolerates_a_bad_hosts_json(tmp_path, text):
+    (tmp_path / "hosts.json").write_text(text)
+    assert webcarry.host_macs(tmp_path) == {}

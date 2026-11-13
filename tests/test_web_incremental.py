@@ -6,7 +6,7 @@ from helpers import FakeGuard, make_ctx, vet_calls
 from scanengine.stages import web
 from scanengine.tools import ToolInfo
 from scanengine import webcarry
-from test_webcarry import NUCLEI, hx, make_run, nl, write_jsonl
+from test_webcarry import MACS, NUCLEI, hx, make_run, nl, write_hosts, write_jsonl
 
 RUN = "20261113_120000"
 BASE = "20261113_100000"
@@ -27,6 +27,7 @@ def setup(tmp_path, base_rows=None, base_lines=None, base=True):
     run_dir = root / RUN
     run_dir.mkdir(parents=True)
     (run_dir / "ports.json").write_text(json.dumps(PORTS))
+    write_hosts(run_dir, MACS)
     return run_dir
 
 
@@ -107,6 +108,7 @@ def test_host_partly_rescanned_does_not_carry_its_non_web_findings(tmp_path):
     make_run(root, BASE, httpx=rows, nuclei=[nl("a"), nl("ssh-weak", port=22)], ports=ports)
     run_dir = root / RUN
     run_dir.mkdir()
+    write_hosts(run_dir, MACS)
     (run_dir / "ports.json").write_text(json.dumps(ports))
     fresh = {("http://192.0.2.2:8080", True): [nl("ssh-weak", port=22)]}
     guard = player(run_dir, [hx(), hx(port=8080, title="changed")], fresh)
@@ -163,3 +165,13 @@ def test_merge_drops_a_carried_line_found_afresh(tmp_path):
     assert web._merge_findings(tmp_path) == 3
     ids = [json.loads(x)["template-id"] for x in (tmp_path / "nuclei.jsonl").read_text().splitlines()]
     assert ids == ["a", "b", "c"]
+
+
+def test_item3_a_swapped_device_is_scanned_not_carried(tmp_path):
+    """Only the MAC for 192.0.2.2 differs between the runs: that service is scanned."""
+    run_dir = setup(tmp_path, base_lines=[nl("a")])
+    write_hosts(run_dir, MACS | {"192.0.2.2": "02:00:5e:00:00:99"})
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    result = web.run(ctx_for(run_dir, guard))
+    assert nuclei_urls(guard) == [[A], [A]]
+    assert result.counts["carried"] == 1 and result.counts["scanned"] == 1

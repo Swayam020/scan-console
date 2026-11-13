@@ -14,7 +14,8 @@ check>. A service whose last full check is more than 7 days old is scanned anywa
 scans everything. A finding of the host on a port that is not a web service (Pass B's network
 templates) is carried only when every web service of that host is carried AND the host's open
 ports and nmap products equal the baseline's; otherwise the host's -as pass runs again and would
-produce it afresh. Every miss errs towards a rescan: it costs time, never a check.
+produce it afresh. The device must be the same: the MAC for the IP (hosts.json) of both runs must
+be known and equal, so a host seen without a MAC (routed, no ARP) is always scanned. Every miss errs towards a rescan: it costs time, never a check.
 """
 import hashlib
 import json
@@ -96,6 +97,20 @@ def host_ports(run_dir: Path) -> dict[str, dict]:
             for ip, r in out.items()}
 
 
+def host_macs(run_dir: Path) -> dict[str, str]:
+    """ip -> MAC (lower case) from the run's hosts.json; a host without a MAC is left out, and an
+    unreadable or malformed file is {}: no device identity, so nothing on it is carried."""
+    try:
+        data = json.loads((run_dir / "hosts.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, list):
+        return {}
+    return {h["ip"]: h["mac"].lower() for h in data
+            if isinstance(h, dict) and isinstance(h.get("ip"), str)
+            and isinstance(h.get("mac"), str) and h["mac"]}
+
+
 @dataclass
 class Baseline:
     run_id: str
@@ -103,6 +118,7 @@ class Baseline:
     services: dict[str, dict]          # url -> {fingerprint, checked_in, checked_at}
     lines: list[dict]                  # the baseline's merged nuclei.jsonl objects
     hosts: dict[str, dict]             # host_ports() of the baseline
+    macs: dict[str, str] = field(default_factory=dict)   # host_macs() of the baseline
 
 
 def _valid_line(obj: dict) -> bool:
@@ -153,7 +169,7 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     else:
         return None, f"run {prev.name} has no httpx.json"
     lines = [o for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
-    return Baseline(prev.name, prev, services, lines, host_ports(prev)), None
+    return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
 
 
 @dataclass
@@ -172,10 +188,15 @@ def _age(checked_at: str, now: datetime) -> timedelta | None:
 
 
 def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: Baseline | None,
-               now: datetime, full: bool = False, max_age: timedelta = MAX_AGE) -> Plan:
+               now: datetime, full: bool = False, max_age: timedelta = MAX_AGE,
+               current_macs: dict[str, str] | None = None) -> Plan:
     """Split this run's confirmed urls (order kept) into the ones nuclei scans and the ones it
-    skips. A url is carried only when every test passes; any doubt scans it."""
+    skips. A url is carried only when every test passes; any doubt scans it. The device must be
+    the same one: the MAC for the url's IP in this run (current_macs, host_macs of this run) and in
+    the baseline must both be known and equal, else a swapped device with a byte-identical root
+    page would inherit the old device's findings."""
     plan = Plan([], [])
+    macs_now = current_macs or {}
     for url in urls:
         base = baseline.services.get(url) if baseline is not None else None
         fp = fingerprints.get(url)
@@ -196,7 +217,14 @@ def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: B
             elif age > max_age:
                 why = "last full check over 7 days ago"
             else:
-                why = None
+                ip = urlsplit(url).hostname or ""
+                now_mac, base_mac = macs_now.get(ip), baseline.macs.get(ip)
+                if not now_mac or not base_mac:
+                    why = "device identity unknown (no MAC)"
+                elif now_mac != base_mac:
+                    why = "different device at this IP (MAC changed)"
+                else:
+                    why = None
         if why is None:
             plan.carried.append(url)
         else:

@@ -135,7 +135,9 @@ def _plan_carry(ctx: StageContext, urls: list[str]):
     except (TypeError, ValueError):
         baseline, why = None, "run start time unreadable"
         now = datetime.now().astimezone()
-    return webcarry.plan_carry(urls, fps, baseline, now, full=ctx.full_web), baseline, why, fps
+    return (webcarry.plan_carry(urls, fps, baseline, now, full=ctx.full_web,
+                                current_macs=webcarry.host_macs(ctx.run_dir)),
+            baseline, why, fps)
 
 
 def _pass_b_skips(run_dir: Path) -> int:
