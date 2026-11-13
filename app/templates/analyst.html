@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{# The analyst's validated notes (M4b). Advisory: the findings page is the record. Every value here
+   came from a model reading scanned data, so it is autoescaped like everything else. #}
+{% from "base.html" import run_links %}
+{% macro cites(list) %}{% for c in list %} {% set href = link(c) %}{% if href %}<a class="cite" href="{{ href }}">[{{ c }}]</a>{% else %}<span class="cite">[{{ c }}]</span>{% endif %}{% endfor %}{% endmacro %}
+{% block title %}Analyst · {{ run_id }} · {{ site }} · Scan console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/runs">Runs</a> · <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · analyst</p>
+  <h1>Analyst notes</h1>
+</div>
+<p class="notice notice-warn" id="advisory">AI-generated, advisory — the deterministic findings are the record.
+  Model {{ a.meta.model }}, {{ a.meta.generated }}. Items dropped by validation: {{ a.dropped | length }}.</p>
+{% if a.summary %}<section class="panel"><h2>Summary</h2><ul>
+{% for s in a.summary %}<li>{{ s.text }}{{ cites(s.cites) }}</li>{% endfor %}</ul></section>{% endif %}
+{% if a.chains %}<section class="panel"><h2>Risks that combine findings</h2>
+{% for ch in a.chains %}<h3>{{ ch.title }}</h3><p>{{ ch.text }}{{ cites(ch.cites) }}</p>{% endfor %}</section>{% endif %}
+<section class="panel"><h2>Remediation order</h2><ol>
+{% for p in a.priorities %}<li>{% if p.rank is none %}{{ p.title }} — {{ p.note }}{{ cites(p.cites) }}{% else %}<strong>{{ p.title }}</strong> — {{ p.why }} First step: {{ p.first_step }}{{ cites(p.cites) }}{% endif %}</li>{% endfor %}
+</ol></section>
+{% if a.gaps %}<section class="panel"><h2>What this run could not see</h2><ul>
+{% for g in a.gaps %}<li>{{ g.text }}{{ cites(g.cites) }}</li>{% endfor %}</ul></section>{% endif %}
+{% if a.rule_proposals %}<section class="panel"><h2>Proposed rules — a person decides</h2><ul>
+{% for r in a.rule_proposals %}<li><code>{{ r.rule.id }}</code> ({{ r.rule.severity }}): {{ r.rule.title }} — would match {{ r.matches | join(", ") }}. {{ r.why }}{{ cites(r.cites) }}<br><code>when: {{ r.rule.when | tojson }}</code></li>{% endfor %}</ul></section>{% endif %}
+{% if a.dropped %}<details class="panel"><summary>Dropped by validation ({{ a.dropped | length }})</summary><ul>
+{% for d in a.dropped %}<li>{{ d.section }}: {{ d.reason }}</li>{% endfor %}</ul></details>{% endif %}
+{% endblock %}

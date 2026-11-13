@@ -165,6 +165,20 @@ def _report_info(run_dir) -> dict | None:
             "pdf": (run_dir / "report.pdf").is_file()}
 
 
+def _analyst_info(c, site: str, run_dir) -> dict:
+    """Whether this site has an analyst, and where this run's analysis stands."""
+    try:
+        configured = load_site(site, c.sites_root).analyst is not None
+    except (SiteError, OSError):
+        configured = False
+    try:
+        status = (run_dir / "analyst.status").read_text(encoding="utf-8").strip() or None
+    except OSError:
+        status = None
+    return {"configured": configured, "status": status,
+            "notes": (run_dir / "analyst.json").is_file()}
+
+
 @router.get("/runs/{site}/{run_id}")
 def run_page(request: Request, site: str, run_id: str):
     """The run itself: its facts, one row per stage, the log tail, Stop while it runs, and the
@@ -197,6 +211,7 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         "current": status.get("current_stage"), "log_tail": tail,
         "summary": _summary(status), "artefacts": artefacts,
         "report": None if running else _report_info(_run_dir(c, site, run_id)),
+        "analyst": None if running else _analyst_info(c, site, _run_dir(c, site, run_id)),
         "report_error": report_error,
     }, status_code=status_code)
 

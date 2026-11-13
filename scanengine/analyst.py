@@ -111,3 +111,30 @@ def _dedupe(facts: list[dict]) -> list[dict]:
         if n > 1:
             f["id"] = f"{f['id']}#{n}"
     return facts
+
+
+def run_analyst(run_dir: Path, site: Site | None, now: datetime, *, ask=None, messages=None) -> dict:
+    """Facts → model → validator → analyst.json + analyst.md beside the run. `ask` and `messages`
+    default to the Spark client and prompt (`analyst_prompt`); tests pass fakes. An answer the
+    validator cannot read is kept as analyst.raw.txt and raised, never half-written."""
+    from scanengine.analyst_validate import AnalystError, render_markdown, validate
+    if site is None or site.analyst is None:
+        raise AnalystError(f"no analyst configured for site {site.name if site else '?'}: "
+                           "add an analyst block (url, model) to its site.yml")
+    if ask is None or messages is None:
+        from scanengine import analyst_prompt
+        ask = ask or analyst_prompt.ask
+        messages = messages or analyst_prompt.build_messages
+    pack = build_facts(run_dir, site, now)
+    raw = ask(site.analyst, messages(pack))
+    try:
+        result = validate(raw, pack, _read_inventory(run_dir), site.rules_file())
+    except AnalystError:
+        (run_dir / "analyst.raw.txt").write_text(raw or "", encoding="utf-8")
+        raise
+    meta = {"run_id": run_dir.name, "model": site.analyst.model,
+            "generated": now.astimezone(site.tz()).strftime("%Y-%m-%d %H:%M ") + site.tz_label(now)}
+    result = {"meta": meta, **result}
+    (run_dir / "analyst.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+    (run_dir / "analyst.md").write_text(render_markdown(result, meta), encoding="utf-8")
+    return result
