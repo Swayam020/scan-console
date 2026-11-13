@@ -439,3 +439,12 @@ def test_item5_without_a_guard_timeout_an_interrupted_child_is_max_wait_test(tmp
     result = run_mass(tmp_path, guard, seen)
     assert result.counts["errors"] == {tls.MASS_TIMEOUT: 1}
     assert "batch_budget_exhausted" not in result.counts
+
+
+def test_item6_the_stage_takes_parallel_from_the_guard_not_its_own_intensity(tmp_path):
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path)
+    guard.intensity = Intensity(50, 10, 8)       # what the guard applies; ctx.intensity stays default
+    result = run_mass(tmp_path, guard, seen)
+    assert result.counts["parallel"] == 8
+    assert guard.timeouts == [tls.mass_timeout(3, 8)]

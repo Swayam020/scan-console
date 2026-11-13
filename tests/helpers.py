@@ -46,6 +46,12 @@ class FakeGuard:
         self.logs: list[str] = []
         self.timeouts: list[float | None] = []
         self.stopped = False
+        self.intensity = None        # like Guard.intensity; None = the product default
+
+    def mass_parallel(self) -> int:
+        """What the real Guard injects as testssl-mass MAX_PARALLEL for self.intensity."""
+        from scanengine.intensity import DEFAULT_INTENSITY, tls_parallel_of
+        return tls_parallel_of(self.intensity or DEFAULT_INTENSITY)
 
     def call(self, tool, args, log_name, timeout=None):
         self.calls.append((tool, list(args)))
@@ -71,6 +77,9 @@ def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None,
     kw = {}
     if intensity is not None:
         kw["intensity"] = intensity
+        # the cli hands the same resolved Intensity to the Guard and the context: mirror that
+        if guard is not None and getattr(guard, "intensity", "absent") is None:
+            guard.intensity = intensity
     if report_counts is not None:
         kw["report_counts"] = report_counts
     if templates_dir is not None:

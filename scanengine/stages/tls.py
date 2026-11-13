@@ -41,7 +41,6 @@ from pathlib import Path
 
 from scanengine.grammar import (TESTSSL_LINE_TOKEN, TESTSSL_MASS_MAX_WAIT, TESTSSL_STARTTLS, Ctx,
                                 mass_line, mass_targets_path)
-from scanengine.intensity import tls_parallel_of
 from scanengine.parsers import parse_httpx, parse_testssl
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, unusable_reason, usable
@@ -277,7 +276,7 @@ def run(ctx: StageContext) -> StageResult:
     if todo is None:
         return StageResult("skipped", reason="no versions or httpx output to find TLS ports in")
     (ctx.run_dir / "tls").mkdir(exist_ok=True)
-    parallel = tls_parallel_of(ctx.intensity)
+    parallel = ctx.guard.mass_parallel()    # what the guard injects as MAX_PARALLEL (one value)
     start, *_ = _plan(ctx, todo, mass=True)
     if parallel > 1 and len(start) >= 2:
         why = _mass_unwritable(ctx, start)

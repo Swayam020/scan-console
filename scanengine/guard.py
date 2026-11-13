@@ -71,6 +71,11 @@ class Guard:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
         return [*final, "-rl", str(capped.web_rps), "-c", str(capped.web_concurrency)]
 
+    def mass_parallel(self) -> int:
+        """The MAX_PARALLEL this guard injects for testssl-mass: the one value the tls stage also
+        sizes its batch budget and counts from, so the two can never disagree."""
+        return tls_parallel_of(self.intensity)
+
     def env(self, tool: str) -> dict[str, str] | None:
         """The environment a tool starts with; None = inherit the engine's unchanged."""
         if tool == "nxc":
@@ -84,7 +89,7 @@ class Guard:
             # over MAX_WAIT_TEST is killed (l.23801-23804); children are started with a plain `&`
             # (l.23759-23762, no setsid), so they share this call's process group and Stop's group
             # kill reaches them. tests/test_tls_parallel.py re-checks this against an installed copy.
-            return {**os.environ, "MAX_PARALLEL": str(tls_parallel_of(self.intensity)),
+            return {**os.environ, "MAX_PARALLEL": str(self.mass_parallel()),
                     "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
         return None
 

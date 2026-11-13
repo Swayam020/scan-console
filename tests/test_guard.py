@@ -361,3 +361,11 @@ def _call_quiet(g, path):
     except Stopped:
         return "stopped"
     return "returned"
+
+
+@pytest.mark.parametrize("intensity,want", [(None, 4), (_Intensity(50, 10, 6), 6),
+                                            (_Intensity(50, 10, 20), 8), (_Intensity(50, 10, 1), 1)])
+def test_item6_the_guard_reports_the_max_parallel_it_applies(ctx, tmp_path, intensity, want):
+    """Spark item 6: ONE value. The stage sizes its budget from what the guard injects."""
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"testssl-mass": "/bin/true"}, intensity=intensity)
+    assert g.mass_parallel() == want == int(g.env("testssl-mass")["MAX_PARALLEL"])
