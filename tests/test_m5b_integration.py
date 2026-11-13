@@ -55,3 +55,156 @@ def test_a_versions_json_without_the_new_keys_still_builds(tmp_path):
            "scripts": {}, "cert_sha1": None}
     dev, = inventory.build(plant_versions(tmp_path / "run", {"192.0.2.11": [old]}), {}, SCOPE)
     assert dev["ports"][0]["version"] == "" and dev["ports"][0]["cpes"] == []
+
+
+# --- 2. the vulns step: after the scan stages, before analyse, local only -------------------------
+
+import pytest  # noqa: E402
+
+import scanengine.vulnkb.http as vulnkb_http  # noqa: E402
+from vuln_fixture import EXPECTED, build_store, empty_store, plant_run  # noqa: E402
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    def blocked(*_a, **_k):
+        raise AssertionError("the vulns step must not touch the network")
+    monkeypatch.setattr("socket.socket", blocked)
+    monkeypatch.setattr(vulnkb_http, "https_get", blocked)
+
+
+def rows(run_dir):
+    return [(r["device"], r["port"], r["cve"], r["confidence"], r["status"])
+            for r in json.loads((run_dir / "vulns.json").read_text())]
+
+
+def test_the_services_come_from_the_inventory_ports_with_something_to_match(tmp_path):
+    from scanengine.vulns import observed_services
+    devices = inventory.build(plant_run(tmp_path / "run"), {}, SCOPE)
+    svcs = observed_services(devices)
+    assert [(s.device, s.port) for s in svcs] == [("192.0.2.10", 80), ("192.0.2.21", 22),
+                                                 ("192.0.2.30", 80)]      # 9100: no product, no cpe
+    ssh = svcs[1]
+    assert ssh.banner == "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5" and ssh.service == "ssh"
+    assert ssh.cpes == ("cpe:/a:openbsd:openssh:9.9p9", "cpe:/o:canonical:ubuntu_linux")
+    assert ssh.version == "9.9p9 Ubuntu 1ubuntu0.5" and ssh.cpe is None and ssh.package is None
+
+
+def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
+    from scanengine.vulns import run_vulns
+    run = plant_run(tmp_path / "run")
+    kb = build_store(tmp_path / "kb.sqlite")
+    res = run_vulns(run, inventory.build(run, {}, SCOPE), kb)
+    assert res.state == "done" and res.reason is None
+    assert rows(run) == EXPECTED
+    assert res.counts == {"services": 3, "cves": 6, "kev": 1, "distro": 3, "banner": 3}
+
+
+def test_a_missing_kb_skips_the_step_with_a_note_and_creates_nothing(tmp_path, no_network):
+    from scanengine.vulns import run_vulns
+    run = plant_run(tmp_path / "run")
+    kb = tmp_path / "nowhere" / "kb.sqlite"
+    res = run_vulns(run, inventory.build(run, {}, SCOPE), kb)
+    assert res.state == "skipped" and "no vulnerability knowledge base" in res.reason
+    assert "scan update-kb" in res.reason and "scan import-kb" in res.reason
+    assert not (run / "vulns.json").exists() and not kb.parent.exists()
+
+
+def test_an_empty_kb_skips_the_step_with_a_note(tmp_path, no_network):
+    from scanengine.vulns import run_vulns
+    run = plant_run(tmp_path / "run")
+    res = run_vulns(run, inventory.build(run, {}, SCOPE), empty_store(tmp_path / "kb.sqlite"))
+    assert res.state == "skipped" and "holds no CVEs" in res.reason
+    assert not (run / "vulns.json").exists()
+
+
+def test_a_file_that_is_not_a_kb_fails_the_step_without_raising(tmp_path, no_network):
+    import sqlite3
+    from scanengine.vulns import run_vulns
+    run = plant_run(tmp_path / "run")
+    junk = tmp_path / "junk.sqlite"
+    junk.write_text("not a database at all")
+    other = tmp_path / "other.sqlite"
+    sqlite3.connect(other).execute("CREATE TABLE t (x)").connection.close()
+    for path in (junk, other):
+        res = run_vulns(run, inventory.build(run, {}, SCOPE), path)
+        assert res.state == "failed" and str(path) in res.reason
+    assert not (run / "vulns.json").exists()
+
+
+def test_the_vulns_step_never_writes_to_the_kb(tmp_path, no_network):
+    from scanengine.vulns import run_vulns
+    import hashlib
+    run = plant_run(tmp_path / "run")
+    kb = build_store(tmp_path / "kb.sqlite")
+    before = hashlib.sha256(kb.read_bytes()).hexdigest()
+    run_vulns(run, inventory.build(run, {}, SCOPE), kb)
+    assert hashlib.sha256(kb.read_bytes()).hexdigest() == before
+
+
+def _pipeline(tmp_path, kb, stages=("vulns", "analyse")):
+    import shutil
+    from helpers import make_ctx
+    from scanengine.pipeline import run_pipeline
+    from scanengine.run import RunState, StageState
+    run = plant_run(tmp_path / "20261113_100000")
+    shutil.copy(Path(__file__).resolve().parents[1] / "config" / "rules.yml", run / "rules.yml")
+    ctx = make_ctx(run, scope=SCOPE)
+    ctx.vulnkb = kb
+    assert ctx.siem is None                                   # works with siem: none
+    state = RunState(id=run.name, range="192.0.2.0/24", profile="standard",
+                     started="2026-11-13T10:00:00+05:30", scanner_ip="192.0.2.2", privileged=False,
+                     stages={"discover": StageState()} | {s: StageState() for s in stages})
+    ok = lambda c: __import__("scanengine.stages", fromlist=["StageResult"]).StageResult("done")  # noqa: E731
+    return run, run_pipeline(state, ctx, {}, {"discover": ok})
+
+
+def test_the_pipeline_runs_vulns_before_analyse_and_analyse_sees_them(tmp_path, no_network):
+    run, state = _pipeline(tmp_path, build_store(tmp_path / "kb.sqlite"))
+    v = state.stages["vulns"]
+    assert v.state == "done" and v.counts["cves"] == 6
+    assert state.stages["analyse"].state == "done"
+    assert list(state.stages) == ["discover", "vulns", "analyse"]
+    assert v.finished <= state.stages["analyse"].started
+    devices = {d["id"]: d for d in json.loads((run / "inventory.json").read_text())}
+    assert [x["cve"] for x in devices["192.0.2.21"]["vulns"]] == [
+        "CVE-0000-0201", "CVE-0000-0202", "CVE-0000-0203"]
+    assert devices["192.0.2.40"]["vulns"] == []
+
+
+def test_the_pipeline_records_a_skipped_vulns_step_and_still_analyses(tmp_path, no_network):
+    run, state = _pipeline(tmp_path, tmp_path / "absent.sqlite")
+    v = state.stages["vulns"]
+    assert v.state == "skipped" and "no vulnerability knowledge base" in v.reason
+    assert state.stages["analyse"].state == "done"
+    saved = json.loads((run / "run.json").read_text())
+    assert saved["stages"]["vulns"]["reason"] == v.reason       # what the run page shows
+    devices = json.loads((run / "inventory.json").read_text())
+    assert all("vulns" not in d for d in devices)                # not looked up: no claim
+
+
+def test_the_run_page_shows_the_skipped_vulns_note(tmp_path, no_network):
+    from app.web_runs import _stage_rows
+    run, state = _pipeline(tmp_path, tmp_path / "absent.sqlite")
+    rows_ = _stage_rows(json.loads((run / "run.json").read_text()))
+    v = next(r for r in rows_ if r["name"] == "vulns")
+    assert v["state"] == "skipped" and "scan update-kb" in v["reason"]
+
+
+def test_rebuild_reruns_the_vulns_step_and_records_it(tmp_path, monkeypatch, no_network):
+    import argparse
+    from scanengine import cli
+    from scanengine.run import RunState
+    from test_report_context import make_site
+    sites = tmp_path / "sites"
+    make_site(sites, name="lab")
+    monkeypatch.setenv("SCAN_SITES_DIR", str(sites))
+    monkeypatch.setenv("SCAN_VULNKB", str(build_store(tmp_path / "kb.sqlite")))
+    monkeypatch.setattr(cli, "_oui_table", lambda path=None: {})
+    run = plant_run(tmp_path / "runs" / "lab" / "20261113_100000")
+    RunState(id=run.name, range="192.0.2.0/24", profile="standard",
+             started="2026-11-13T10:00:00+05:30", scanner_ip=None, privileged=False, stages={},
+             state="done", site="lab").save(run)
+    assert cli.cmd_rebuild(argparse.Namespace(run_dir=str(run), site=None)) == 0
+    assert rows(run) == EXPECTED
+    assert RunState.load(run).stages["vulns"].state == "done"

@@ -9,7 +9,7 @@ neither."""
 import threading
 from datetime import datetime
 
-from scanengine import analyst, report
+from scanengine import analyst, inventory, report, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -76,6 +76,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         stage.finished = now_iso()
         state.save(ctx.run_dir)
 
+    if "vulns" in state.stages:
+        _vulns_stage(state, ctx, oui_table)
     final = state.stages["analyse"]
     final.state, final.started = "running", now_iso()
     state.save(ctx.run_dir)
@@ -94,6 +96,22 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     state.finished = now_iso()
     state.save(ctx.run_dir)
     return state
+
+
+def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:
+    """The local KB lookup between the scan stages and analyse (scanengine.vulns): done, skipped
+    (no KB, an empty KB) or failed with a reason, never raised; analyse runs whatever it says."""
+    stage = state.stages["vulns"]
+    stage.state, stage.started = "running", now_iso()
+    state.save(ctx.run_dir)
+    try:
+        res = vulns.run_vulns(ctx.run_dir, inventory.build(ctx.run_dir, oui_table, ctx.scope),
+                              ctx.vulnkb)
+        stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
+    except Exception as exc:
+        stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
+    stage.finished = now_iso()
+    state.save(ctx.run_dir)
 
 
 def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:

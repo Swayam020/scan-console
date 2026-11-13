@@ -636,6 +636,15 @@ def test_baseline_notes_netexec_anonymous_login_when_smb_is_in_the_run(tmp_path,
     assert not any("anonymous" in l.lower() and l.startswith("  ") for l in after[:1])
 
 
+def test_a_run_plans_the_vulns_step_between_the_scan_stages_and_analyse(site, monkeypatch):
+    """m5b integration: every run looks its services up in the local KB (siem: none included)."""
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    names = list(json.loads((seen["ctx"].run_dir / "run.json").read_text())["stages"])
+    assert names[names.index("vulns") + 1] == "analyse" and seen["ctx"].siem is None
+
+
 def test_item5_the_stage_context_carries_the_approved_scope_hash(site, monkeypatch):
     """Incremental web binds its baseline to the approval: the stages see run.json's scope_sha256."""
     approve(site)

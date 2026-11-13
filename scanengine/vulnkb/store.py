@@ -315,6 +315,25 @@ class VulnStore:
             self._conn = conn
         return self._conn
 
+    @classmethod
+    def open_readonly(cls, path: Path) -> VulnStore:
+        """The store for reading only (the scan's vulns step): SQLite mode=ro, no schema, no
+        pragma, no directory made. sqlite3.Error if the file cannot be opened as a database."""
+        store = cls(path)
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        conn.isolation_level = None
+        conn.create_function("dpkg_higher", 2, highest_fix, deterministic=True)
+        conn.create_aggregate("dpkg_max", 1, _DpkgMax)
+        store._conn = conn
+        return store
+
+    def table_names(self) -> set[str]:
+        return {r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def has_cves(self) -> bool:
+        return self._db.execute("SELECT 1 FROM cves LIMIT 1").fetchone() is not None
+
     @property
     def _db(self) -> sqlite3.Connection:
         if self._conn is None:

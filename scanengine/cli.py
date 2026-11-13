@@ -41,7 +41,8 @@ from pathlib import Path
 
 import yaml
 
-from scanengine import analyst, baseline, engagement, oui, report, siem, tools
+from scanengine import (analyst, baseline, engagement, inventory, oui, report, siem, tools,
+                        vulns)
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
@@ -165,7 +166,7 @@ def cmd_run(args) -> int:
     state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
                      stages={s: StageState() for s in STAGE_ORDER if s in selected}
-                     | {s: StageState() for s in ("analyse", *POST_STAGES)},
+                     | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
                      site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir),
                      full_web=args.full_web,
                      # what built this run, for the report: found tools only, version included;
@@ -216,10 +217,27 @@ def cmd_rebuild(args) -> int:
         return _refused(error)
     site = load_site(name)
     state = RunState.load(run_dir)
-    analyse(run_dir, CONFIG, site.scope(), _oui_table(), state.range, state.profile,
+    table = _oui_table()
+    _vulns_step(run_dir, site.scope(), table)
+    analyse(run_dir, CONFIG, site.scope(), table, state.range, state.profile,
             site_rules=site.rules_file())
     print(summary(run_dir))
     return 0 if (run_dir / "inventory.json").exists() else 1
+
+
+def _vulns_step(run_dir: Path, scope, oui_table: dict) -> None:
+    """rebuild / import: the pipeline's vulns step, recorded in run.json just before analyse."""
+    started = now_iso()
+    res = vulns.run_vulns(run_dir, inventory.build(run_dir, oui_table, scope))
+    state = RunState.load(run_dir)
+    stage = StageState(state=res.state, reason=res.reason, started=started, finished=now_iso(),
+                       counts=res.counts)
+    later = ("analyse", *POST_STAGES)
+    state.stages = ({k: v for k, v in state.stages.items() if k != "vulns" and k not in later}
+                    | {"vulns": stage}
+                    | {k: v for k, v in state.stages.items() if k in later})
+    state.save(run_dir)
+    print(f"vulns     {res.state:<8} {res.reason or ''} {res.counts or ''}")
 
 
 def _run_site(run_dir: Path, state: RunState, given: str | None):
@@ -288,6 +306,7 @@ def cmd_import(args) -> int:
              scanner_ip=args.scanner_ip, privileged=False, stages={}, state="done",
              finished=args.started, site=site.name).save(run_dir)
     table = _oui_table(Path(args.oui) if args.oui else None)
+    _vulns_step(run_dir, site.scope(), table)
     analyse(run_dir, CONFIG, site.scope(), table, args.range, "imported",
             site_rules=site.rules_file())
     print(summary(run_dir))
