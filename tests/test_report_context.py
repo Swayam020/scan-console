@@ -163,7 +163,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
-                        "analyst", "fleet"}
+                        "analyst", "fleet", "web_carry"}
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -311,8 +311,9 @@ def test_appendix_b_lists_every_port_that_gave_a_product(tmp_path, site):
 def test_appendix_c_lists_the_web_results_of_each_device(tmp_path, site):
     ctx = build_ctx(tmp_path, site)
     assert ctx["appendix_web"] == [
-        {"id": "192.0.2.5", "name": "FILE01", "templates": ["apache-verify"]},
-        {"id": "192.0.2.7", "name": "CAM01", "templates": ["tech-detect"]}]
+        {"id": "192.0.2.5", "name": "FILE01", "templates": ["apache-verify"], "carried": {}},
+        {"id": "192.0.2.7", "name": "CAM01", "templates": ["tech-detect"], "carried": {}}]
+    assert ctx["web_carry"] is None                    # nothing carried: no line, no mark
 
 
 # --- what a run may be missing ------------------------------------------------------------------

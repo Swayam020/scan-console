@@ -223,6 +223,18 @@ def _ssh(device: dict) -> list[dict]:
              "cves": _str_list(a, "cves")} for a in _dicts(device, "ssh")]
 
 
+def _web_carried(device: dict) -> dict:
+    """{template: {carried_from, checked_in}} for matches copied from an earlier run (incremental
+    web); an inventory from before it, or anything malformed, carries nothing."""
+    raw = device.get("web_carried")
+    if not isinstance(raw, dict):
+        return {}
+    return {t: {"carried_from": tag["carried_from"], "checked_in": tag.get("checked_in")
+                or tag["carried_from"]}
+            for t, tag in raw.items() if isinstance(t, str) and isinstance(tag, dict)
+            and isinstance(tag.get("carried_from"), str)}
+
+
 def _detail(device: dict) -> dict:
     """One device as its own page shows it: everything the inventory holds about it, in the order
     the page tells it, with the fields an older inventory never wrote shown as nothing."""
@@ -237,6 +249,7 @@ def _detail(device: dict) -> dict:
                    "service": _text(p, "service"), "product": _text(p, "product")}
                   for p in _ports(device)],
         "web": _str_list(device, "web"), "evidence": _str_list(device, "evidence"),
+        "web_carried": _web_carried(device),
         # M5 stages; an inventory written before them holds none of these, and shows none
         "smb": _smb(device), "http": _http(device), "tls_issues": _tls_issues(device),
         "ssh": _ssh(device)}

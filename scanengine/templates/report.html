@@ -166,8 +166,12 @@
 
 <h2>7 Methodology and scope</h2>
 <p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
-same stages with the same forced flags, with no judgement calls and nothing carried over from an
-earlier answer. What a stage did not look at is named below rather than left out.</p>
+same stages with the same forced flags, with no judgement calls{% if web_carry %}. One thing is
+carried over: {{ web_carry.carried }} of {{ web_carry.total }} web services were unchanged since run
+{{ web_carry.from }} (same page fingerprint, last full check at most 7 days ago), so nuclei did not
+re-check them and their findings were carried forward, each marked in Appendix C{% else %} and
+nothing carried over from an earlier answer{% endif %}. What a stage did not look at is named below
+rather than left out.</p>
 {% if method.stages %}
 <table class="grid">
 <thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
@@ -266,11 +270,13 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endif %}
 
 <h2 class="pb">Appendix C — Web results</h2>
+{% if web_carry %}<p>{{ web_carry.carried }} of {{ web_carry.total }} web services unchanged since run {{ web_carry.from }}; findings carried forward.</p>
+{% endif %}
 {% if appendix_web %}
 <table class="grid">
 <thead><tr><th>Device</th><th>Name</th><th>Templates that matched</th></tr></thead>
 <tbody>
-{% for w in appendix_web %}<tr><td>{{ w.id }}</td><td>{{ w.name }}</td><td>{{ w.templates | join(", ") }}</td></tr>
+{% for w in appendix_web %}<tr><td>{{ w.id }}</td><td>{{ w.name }}</td><td>{% for t in w.templates %}{{ t }}{% if t in w.carried %} (carried from run {{ w.carried[t].carried_from }}, last checked in run {{ w.carried[t].checked_in }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}
