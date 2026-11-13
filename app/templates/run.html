@@ -103,7 +103,7 @@
     <button type="submit" class="button">{% if report %}Generate again{% else %}Generate report{% endif %}</button>
     {% if report %}
     <a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report">Open report</a>
-    {% if report.pdf %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report.pdf">Download PDF</a>{% endif %}
+    {% if report.pdf %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report.pdf">Open PDF</a>{% endif %}
     <span class="quiet">generated {{ report.generated }}</span>
     {% endif %}
   </form>
