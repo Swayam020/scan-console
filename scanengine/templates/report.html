@@ -74,13 +74,14 @@
   <table class="grid">
   <thead><tr><th>Agent</th><th>Last address</th><th>Status</th><th>Last keepalive</th><th>Silent for</th><th>Scope</th></tr></thead>
   <tbody>
-  {% for a in f.agents %}<tr><td>{{ a.name }}</td><td>{{ a.ip }}</td><td>{{ a.status }}</td><td>{{ a.last_seen }}</td><td>{% if a.age_days is none %}unknown{% else %}{{ a.age_days }} day{{ "" if a.age_days == 1 else "s" }}{% endif %}</td><td>{{ {"in": "in scope", "out": "outside scope"}.get(a.scope, "address unknown") }}</td></tr>
+  {% for a in f.agents %}<tr><td>{{ a.name or a.id or "unknown" }}</td><td>{{ a.ip or "unknown" }}</td><td>{{ a.status or "unknown" }}</td><td>{{ a.last_seen }}</td><td>{% if a.age_days is none %}unknown{% else %}{{ a.age_days }} day{{ "" if a.age_days == 1 else "s" }}{% endif %}</td><td>{{ {"in": "in scope", "out": "outside scope"}.get(a.scope, "address unknown") }}</td></tr>
   {% endfor %}</tbody>
   </table>
   {% else %}
   <p>Affects {% for d in f.devices %}{{ d.name }} ({{ d.ips | join(", ") }}){% if not loop.last %}, {% endif %}{% endfor %}.</p>
   {% endif %}
   <p>Action: {{ f.action }}</p>
+  {% if f.classified_with is defined and f.classified_with.scope_changed_since_approval %}<p class="note">Scope files changed since this run was approved; classification uses the current files.</p>{% endif %}
 </div>
 {% else %}
 <p class="empty">Nothing was found: no rule matched anything in this run.</p>

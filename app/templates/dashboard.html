@@ -114,6 +114,10 @@
             <p class="fix-title">{{ f.title }}</p>
             {% if f.action %}<p class="detail">{{ f.action }}</p>{% endif %}
             <p class="fix-devices">{% for d in f.devices if d.id is defined %}<a class="addr" href="/runs/{{ row.site }}/{{ b.run_id }}/hosts/{{ d.id }}">{{ d.id }}{% if d.name %} <span>{{ d.name }}</span>{% endif %}</a>{% endfor %}</p>
+            {% if f.agent_rows %}
+            <p class="fix-devices">{{ f.agent_rows|length }} agent{{ "" if f.agent_rows|length == 1 else "s" }}:
+              {% for a in f.agent_rows[:3] %}<span class="addr">{{ a.name }} <span>{{ a.ip }} · {{ a.status }} · {{ a.age }} · {{ a.scope }}</span></span>{% if not loop.last %} {% endif %}{% endfor %}{% if f.agent_rows|length > 3 %} <span class="quiet">+{{ f.agent_rows|length - 3 }} more</span>{% endif %}</p>
+            {% endif %}
           </div>
         </div>
         {% else %}

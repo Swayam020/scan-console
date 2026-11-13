@@ -97,6 +97,39 @@ def load_run(runs_root: Path, site: str, run_id: str) -> RunData | None:
         wazuh=wazuh if isinstance(wazuh, dict) else None)
 
 
+AGENT_SCOPE = {"in": "in scope", "out": "outside scope"}
+
+
+def _word(value) -> str:
+    """A register field as the page prints it: a string or a number as written, else unknown."""
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return "unknown"
+
+
+def agent_rows(finding) -> list[dict]:
+    """A device-less fleet finding's agents as the console shows them (name, last address,
+    status, silent for, scope), the same evidence the report prints; [] for any other finding."""
+    if not isinstance(finding, dict) or finding.get("devices"):
+        return []
+    agents = finding.get("agents")
+    if not isinstance(agents, list):
+        return []
+    rows = []
+    for a in agents:
+        if not isinstance(a, dict):
+            continue
+        age = a.get("age_days")
+        known = isinstance(age, int) and not isinstance(age, bool)
+        rows.append({"name": _word(a.get("name")) if a.get("name") else _word(a.get("id")),
+                     "ip": _word(a.get("ip")), "status": _word(a.get("status")),
+                     "age": (f"{age} day{'' if age == 1 else 's'}" if known else "unknown"),
+                     "scope": AGENT_SCOPE.get(a.get("scope"), "address unknown")})
+    return rows
+
+
 def device_findings(rd: RunData, device_id: str) -> list[dict]:
     """The findings that name this device, in the order findings.json holds them (worst first)."""
     named = []

@@ -237,7 +237,8 @@ def cmd_rebuild(args) -> int:
     scope = site.scope().narrowed(state.ranges) if state.ranges else site.scope()
     _vulns_step(run_dir, scope, table)
     analyse(run_dir, CONFIG, scope, table, state.range, state.profile,
-            site_rules=site.rules_file(), coverage=site.coverage)
+            site_rules=site.rules_file(), coverage=site.coverage,
+            scope_sha256=scope_sha256(site.dir))
     print(summary(run_dir))
     return 0 if (run_dir / "inventory.json").exists() else 1
 
@@ -325,7 +326,8 @@ def cmd_import(args) -> int:
     table = _oui_table(Path(args.oui) if args.oui else None)
     _vulns_step(run_dir, site.scope(), table)
     analyse(run_dir, CONFIG, site.scope(), table, args.range, "imported",
-            site_rules=site.rules_file(), coverage=site.coverage)
+            site_rules=site.rules_file(), coverage=site.coverage,
+            scope_sha256=scope_sha256(site.dir))
     print(summary(run_dir))
     return 0 if (run_dir / "inventory.json").exists() else 1
 

@@ -27,6 +27,7 @@ DAY = 86400
 RULE_IN = "fleet-agent-dark-inscope"
 RULE_OUT = "fleet-agent-dark-offscope"
 RULE_UNKNOWN = "fleet-agent-dark-address-unknown"
+FLEET_RULES = (RULE_IN, RULE_OUT, RULE_UNKNOWN)   # built in, not in rules.yml
 UNKNOWN_SEVERITY = "info"           # not a site knob (yet): an address we cannot place is no gap claim
 COVERAGE_KEYS = ("dark_agent_severity_inscope", "dark_agent_severity_offscope",
                  "ignore_dark_older_than_days")
@@ -37,9 +38,9 @@ TEXT = {
               "re-enrol it, or retire the registration if the host is decommissioned. A live host "
               "with a dark agent is unmonitored."),
     RULE_OUT: ("SIEM agents registered outside the assessed scope are not reporting",
-               "Check each remote or roaming endpoint (VPN, home or other-site address) with its "
-               "owner: restart or re-enrol the agent, or retire the registration if the endpoint "
-               "is gone. This scan could not reach these addresses."),
+               "Outside this engagement's approved scope (remote, roaming, denied or not approved "
+               "addresses). Locate each with its owner: restart or re-enrol the agent, or retire "
+               "the registration if the endpoint is gone."),
     RULE_UNKNOWN: ("SIEM agents with no usable registered address are not reporting",
                    "Find each endpoint by its agent name (it may never have connected) and enrol "
                    "it properly, or retire the registration. Its address cannot be placed in or "
@@ -106,10 +107,15 @@ def run_epoch(started) -> int | None:
 
 
 def fleet_findings(fleet_data: dict | None, scope: Scope, cfg: CoverageConfig, *,
-                   reference: int | None, scope_sha256: str | None) -> list[dict]:
+                   reference: int | None, scope_sha256: str | None,
+                   approved_sha256: str | None = None) -> list[dict]:
     """One finding per non-empty group, in the order in, out, unknown. fleet_data None (the run
     read no register) is no claim at all: []. The evidence names the scope it was judged by: the
-    approval's scope hash and the ranges the scope was narrowed to (None: the whole site scope)."""
+    hash of the scope files it was classified with and the ranges the scope was narrowed to (None:
+    the whole site scope). When that hash differs from the run's approval hash, it says so:
+    approved_scope_sha256 + scope_changed_since_approval (an import has no approval: no flag)."""
+    changed = (isinstance(scope_sha256, str) and isinstance(approved_sha256, str)
+               and scope_sha256 != approved_sha256)
     ranges = [str(n) for n in scope.limit] if scope.limit else None
     if not fleet_data:
         return []
@@ -137,8 +143,9 @@ def fleet_findings(fleet_data: dict | None, scope: Scope, cfg: CoverageConfig, *
         title, action = TEXT[rule[where]]
         f = {"rule": rule[where], "severity": severity[where], "title": title, "action": action,
              "devices": [], "count": len(agents), "agents": agents,
-             "classified_with": {"scope_sha256": scope_sha256,
-                                 "ranges": ranges}}
+             "classified_with": {"scope_sha256": scope_sha256, "ranges": ranges}
+             | ({"approved_scope_sha256": approved_sha256, "scope_changed_since_approval": True}
+                if changed else {})}
         if cutoff is not None:
             f["ignored_older_than_days"] = {"days": cutoff, "agents": ignored[where]}
         out.append(f)

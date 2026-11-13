@@ -73,7 +73,8 @@ def fleet(run_dir: Path, devices: list[dict]) -> dict | None:
                "last_keepalive": a.get("last_keepalive"), "seen_online": a["ip"] in owner,
                "device": owner.get(a["ip"])}
               for a in agents if a.get("status") != ACTIVE]
-    silent.sort(key=lambda a: (not a["seen_online"], a["status"], a["name"].lower()))
+    silent.sort(key=lambda a: (not a["seen_online"], str(a["status"] or ""),
+                               str(a["name"] or "").lower()))
     return {"registered": len(agents), "active": len(agents) - len(silent),
             "not_reporting": len(silent), "seen_online": sum(a["seen_online"] for a in silent),
             "agents": silent}

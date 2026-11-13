@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from scanengine import coverage as cov
 from scanengine import rules
 from scanengine.report import build_context
 from scanengine.scope import ip_key
@@ -118,8 +119,16 @@ def _read_inventory(run_dir: Path) -> list:
 
 
 def _effective_rules(site: Site | None) -> list[dict]:
+    """rules.yml (product + site) and the built-in fleet-coverage findings, which are no rules.yml
+    rule: listed with an empty condition and built_in, so a proposal cannot duplicate their ids."""
     rs = rules.load_layers(PRODUCT_RULES, site.rules_file() if site else None)
-    return [{"id": r.id, "severity": r.severity, "title": r.title, "when": r.when} for r in rs.rules]
+    cfg = getattr(site, "coverage", None) or cov.CoverageConfig()
+    severity = {cov.RULE_IN: cfg.severity_inscope, cov.RULE_OUT: cfg.severity_offscope,
+                cov.RULE_UNKNOWN: cov.UNKNOWN_SEVERITY}
+    return ([{"id": r.id, "severity": r.severity, "title": r.title, "when": r.when}
+             for r in rs.rules]
+            + [{"id": rid, "severity": severity[rid], "title": cov.TEXT[rid][0], "when": {},
+                "built_in": True} for rid in cov.FLEET_RULES])
 
 
 def _dedupe(facts: list[dict]) -> list[dict]:

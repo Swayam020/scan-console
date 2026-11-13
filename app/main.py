@@ -69,7 +69,8 @@ def site_board(c: Console, site: str) -> dict | None:
                 return None
             found = [f for f in rd.findings if isinstance(f, dict)]   # worst first, as written
             return {"run_id": run.id, "kpis": rundata.kpis(rd), "map": addrmap.address_map(rd),
-                    "fix_next": found[:FIX_NEXT], "more_findings": max(len(found) - FIX_NEXT, 0)}
+                    "fix_next": [dict(f, agent_rows=rundata.agent_rows(f)) for f in found[:FIX_NEXT]],
+                    "more_findings": max(len(found) - FIX_NEXT, 0)}
     return None
 
 

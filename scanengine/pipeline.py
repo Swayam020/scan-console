@@ -15,6 +15,7 @@ from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.run import RunState, now_iso
+from scanengine.site import SiteError, scope_sha256
 from scanengine.stages import StageContext
 
 STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
@@ -84,7 +85,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     try:
         final.counts = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
                                state.range, state.profile, site_rules=ctx.site_rules,
-                               coverage=getattr(ctx.site, "coverage", None))
+                               coverage=getattr(ctx.site, "coverage", None),
+                               scope_sha256=_scope_now(ctx.site))
         final.state = "done"
     except Exception as exc:
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
@@ -113,6 +115,17 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
     stage.finished = now_iso()
     state.save(ctx.run_dir)
+
+
+def _scope_now(site) -> str | None:
+    """The site's scope files hashed as analyse reads them; None without a site (or its files)."""
+    site_dir = getattr(site, "dir", None)
+    if site_dir is None:
+        return None
+    try:
+        return scope_sha256(site_dir)
+    except (SiteError, OSError):
+        return None
 
 
 def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:

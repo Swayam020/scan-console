@@ -149,7 +149,8 @@ def _summary_points(findings: list[dict], kpis: dict) -> list[str]:
         if f["severity"] not in SUMMARY_SEVERITIES:
             continue
         if not f["devices"] and isinstance(f.get("agents"), list):   # a device-less fleet finding
-            names = [str(a.get("name") or a.get("id")) for a in f["agents"] if isinstance(a, dict)]
+            names = [str(a.get("name") or a.get("id") or "unknown") for a in f["agents"]
+                     if isinstance(a, dict)]
             unit = "agent(s)"
         else:
             names, unit = [d["name"] for d in f["devices"]], "device(s)"

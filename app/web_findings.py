@@ -82,7 +82,8 @@ def _card(finding: dict) -> dict:
     return {"rule": _text(finding, "rule"), "severity": severity,
             "rank": SEVERITIES.index(severity) if severity in SEVERITIES else UNKNOWN_RANK,
             "title": _text(finding, "title"), "action": _text(finding, "action"),
-            "evidence": _str_list(finding, "evidence"), "devices": _devices(finding)}
+            "evidence": _str_list(finding, "evidence"), "devices": _devices(finding),
+            "agents": rundata.agent_rows(finding)}
 
 
 def _cards(rd: rundata.RunData) -> list[dict]:

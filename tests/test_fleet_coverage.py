@@ -38,7 +38,7 @@ REGISTER = [
 ]
 
 
-def plant(tmp_path: Path, register=REGISTER, *, ranges=RANGES, site="lab") -> Path:
+def plant(tmp_path: Path, register=REGISTER, *, ranges=RANGES, site="lab", sha=SHA) -> Path:
     run_dir = tmp_path / "runs" / site / "20261113_100000"
     run_dir.mkdir(parents=True)
     (run_dir / "hosts.json").write_text(json.dumps(
@@ -49,7 +49,7 @@ def plant(tmp_path: Path, register=REGISTER, *, ranges=RANGES, site="lab") -> Pa
     (run_dir / "run.json").write_text(json.dumps({
         "id": run_dir.name, "range": "192.0.2.0/25", "profile": "standard", "started": STARTED,
         "scanner_ip": "192.0.2.2", "privileged": False, "stages": {}, "state": "done",
-        "finished": STARTED, "site": site, "engagement": "e-lab", "scope_sha256": SHA,
+        "finished": STARTED, "site": site, "engagement": "e-lab", "scope_sha256": sha,
         "ranges": ranges}))
     return run_dir
 
@@ -184,8 +184,11 @@ def test_a_rebuild_classifies_exactly_as_the_live_run_did(tmp_path, monkeypatch)
     (d / "scope.deny").write_text("192.0.2.250/32\n")
     monkeypatch.setenv("SCAN_SITES_DIR", str(sites))
     monkeypatch.setattr(cli, "_oui_table", lambda path=None: {})
-    run_dir = plant(tmp_path)
-    live = (live_analyse(run_dir), (run_dir / "findings.json").read_bytes())
+    from scanengine.site import scope_sha256
+    approved = scope_sha256(d)                # the live run's files are the ones on disk now
+    run_dir = plant(tmp_path, sha=approved)
+    live = (live_analyse(run_dir, scope_sha256=approved),
+            (run_dir / "findings.json").read_bytes())
     assert cli.cmd_rebuild(argparse.Namespace(run_dir=str(run_dir), site=None)) == 0
     assert (run_dir / "findings.json").read_bytes() == live[1]
     off = by_rule(json.loads(live[1]))["fleet-agent-dark-offscope"]
@@ -225,6 +228,8 @@ def test_the_pipeline_hands_analyse_the_site_coverage_config(tmp_path, monkeypat
     ctx.analyst = False
     pipeline.run_pipeline(new_state(post=("analyse",)), ctx, {}, {"discover": ok})
     assert seen["coverage"] == cfg
+    from scanengine.site import scope_sha256           # review 1: the hash at classification
+    assert seen["scope_sha256"] == scope_sha256(ctx.site.dir)
 
 
 # --- the site's coverage: block --------------------------------------------------------------------
@@ -350,3 +355,164 @@ def test_the_analyst_fact_counts_the_agents_and_carries_no_agent_address(tmp_pat
     fact = index["F:fleet-agent-dark-inscope"]["data"]
     assert fact["count"] == 0 and fact["agents"] == 1 and fact["devices"] == []
     assert "192.0.2.20" not in json.dumps(fact) and "pc-inside" not in json.dumps(fact)
+
+
+# --- review wave (the reviewer 23:01 IST + the Spark review) -------------------------------------------
+
+OTHER_SHA = "cd" * 32
+CHANGED_LINE = ("Scope files changed since this run was approved; classification uses the current "
+                "files.")
+
+
+def test_r1_classified_with_names_the_scope_used_and_flags_a_change_since_approval(tmp_path):
+    same = by_rule(live_analyse(plant(tmp_path / "a"), scope_sha256=SHA))
+    for f in same.values():
+        assert f["classified_with"] == {"scope_sha256": SHA, "ranges": RANGES}
+    changed = by_rule(live_analyse(plant(tmp_path / "b"), scope_sha256=OTHER_SHA))
+    for f in changed.values():
+        assert f["classified_with"] == {"scope_sha256": OTHER_SHA, "ranges": RANGES,
+                                        "approved_scope_sha256": SHA,
+                                        "scope_changed_since_approval": True}
+
+
+def test_r1_a_rebuild_after_a_scope_edit_says_so_under_each_fleet_finding(tmp_path, monkeypatch):
+    import argparse
+    from scanengine import cli, report
+    from scanengine.site import load_site, scope_sha256
+    from test_report_context import make_site
+    sites = tmp_path / "sites"
+    d = make_site(sites, name="lab")
+    monkeypatch.setenv("SCAN_SITES_DIR", str(sites))
+    monkeypatch.setattr(cli, "_oui_table", lambda path=None: {})
+    run_dir = plant(tmp_path, sha=scope_sha256(d))
+    (d / "scope.deny").write_text("192.0.2.250/32\n192.0.2.20/32\n")      # edited after approval
+    assert cli.cmd_rebuild(argparse.Namespace(run_dir=str(run_dir), site=None)) == 0
+    got = by_rule(json.loads((run_dir / "findings.json").read_text()))
+    assert all(f["classified_with"]["scope_changed_since_approval"] is True for f in got.values())
+    assert got["fleet-agent-dark-offscope"]["classified_with"]["scope_sha256"] == scope_sha256(d)
+    html = report.render_html(report.build_context(run_dir, load_site("lab", root=sites), NOW))
+    for rule in got:
+        card = html[html.index(f'<span class="rule">{rule}</span>'):]
+        assert CHANGED_LINE in card[:card.index("</div>")], rule
+    # an unchanged rebuild prints no such line
+    assert cli.cmd_rebuild(argparse.Namespace(run_dir=str(run_dir), site=None)) == 0
+
+
+def _fleet_finding(**over):
+    return dict({"rule": "fleet-agent-dark-inscope", "severity": "medium",
+                 "title": "SIEM agents last seen on the assessed network are not reporting",
+                 "action": "Locate each agent.", "devices": [], "count": 2,
+                 "agents": [{"id": "1", "name": "pc-inside", "ip": "192.0.2.20",
+                             "status": "disconnected", "last_keepalive": REF - 3 * DAY,
+                             "age_days": 3, "scope": "in"},
+                            {"id": None, "name": None, "ip": None, "status": None,
+                             "last_keepalive": None, "age_days": None, "scope": "unknown"}],
+                 "classified_with": {"scope_sha256": SHA, "ranges": RANGES}}, **over)
+
+
+def _console(tmp_path):
+    from test_web_findings import build
+    from test_web_findings import plant as web_plant
+    from test_report_context import make_site
+    runs_root, client = build(tmp_path)
+    make_site(tmp_path / "sites", name="lab")
+    web_plant(runs_root, "20261112_140000", devices=[], findings=[_fleet_finding()])
+    return client
+
+
+def test_r2_the_console_findings_page_shows_the_agents_evidence(tmp_path):
+    from test_web_findings import card_html, visible
+    body = _console(tmp_path).get("/runs/lab/20261112_140000/findings").text
+    card = visible(card_html(body, "fleet-agent-dark-inscope"))
+    for text in ("pc-inside", "192.0.2.20", "disconnected", "3 days", "in scope",
+                 "address unknown"):
+        assert text in card, text
+    assert "None" not in card and "unknown" in card
+
+
+def test_r2_fix_next_on_the_dashboard_shows_the_agents_too(tmp_path):
+    body = _console(tmp_path).get("/").text
+    panel = body[body.index("Fix next"):]
+    panel = panel[:panel.index("</section>")]
+    assert "pc-inside" in panel and "192.0.2.20" in panel and "2 agents" in panel
+    assert "None" not in panel
+
+
+def test_r3_the_analyst_is_told_about_device_less_findings_and_sees_the_fleet_ids(tmp_path):
+    from scanengine import analyst
+    prompt = (Path(analyst.__file__).parent / "templates" / "analyst-system.txt").read_text()
+    assert "no devices" in prompt and "rank it by its agents" in prompt
+    index = analyst.build_facts(_analysed(tmp_path), _lab(tmp_path), NOW)["index"]
+    listed = {r["id"]: r for r in index["R:rules"]["data"]["rules"]}
+    for rid in ("fleet-agent-dark-inscope", "fleet-agent-dark-offscope",
+                "fleet-agent-dark-address-unknown"):
+        assert rid in listed and listed[rid]["when"] == {} and listed[rid]["built_in"], rid
+    assert listed["fleet-agent-dark-inscope"]["severity"] == "medium"
+
+
+def test_r3_a_proposal_reusing_a_fleet_id_is_dropped(tmp_path):
+    from scanengine import analyst_validate
+    item = {"rule": {"id": "fleet-agent-dark-inscope", "severity": "low", "title": "dup",
+                     "when": {"ports_any": [22]}, "action": "a"}}
+    kept = {}
+    reason = analyst_validate._proposal(item, kept, [], [{"id": "192.0.2.10", "ports": [
+        {"port": 22, "proto": "tcp"}], "role": "linux"}])
+    assert reason == "already exists (id fleet-agent-dark-inscope)"
+
+
+def test_r4_the_off_scope_wording_does_not_assert_remoteness():
+    from scanengine.coverage import RULE_OUT, TEXT
+    _title, action = TEXT[RULE_OUT]
+    assert action.startswith("Outside this engagement's approved scope (remote, roaming, denied "
+                             "or not approved addresses). Locate each with its owner")
+    assert "Check each remote" not in action and "VPN" not in action
+
+
+def test_r5_import_harness_end_to_end_judges_by_the_site_scope_with_ranges_null(tmp_path,
+                                                                               monkeypatch):
+    from scanengine import cli
+    from test_cli import make_harness, use_site
+    use_site(tmp_path, monkeypatch)
+    harness = make_harness(tmp_path)
+    (harness / "wazuh_agents.txt").write_text(
+        f"001|pc-inside|192.0.2.20|x|disconnected|{REF - 3 * DAY}|Linux\n"
+        f"002|pc-roaming|198.51.100.7|x|disconnected|{REF - 40 * DAY}|Linux\n")
+    assert cli.main(["import-harness", str(harness), "--site", "lab", "--range", "192.0.2.0/24",
+                     "--scanner-ip", "192.0.2.83", "--started", STARTED]) == 0
+    run_dir, = (tmp_path / "runs" / "lab").iterdir()
+    got = by_rule(json.loads((run_dir / "findings.json").read_text()))
+    assert [a["name"] for a in got["fleet-agent-dark-inscope"]["agents"]] == ["pc-inside"]
+    assert [a["name"] for a in got["fleet-agent-dark-offscope"]["agents"]] == ["pc-roaming"]
+    assert got["fleet-agent-dark-inscope"]["agents"][0]["age_days"] == 3
+    cw = got["fleet-agent-dark-inscope"]["classified_with"]
+    assert cw["ranges"] is None and cw["scope_sha256"] is not None
+    assert "scope_changed_since_approval" not in cw          # an import has no approval to differ
+
+
+def test_r5_the_report_says_how_many_old_agents_were_left_out(tmp_path):
+    from scanengine import report
+    from scanengine.coverage import CoverageConfig
+    run_dir = _analysed(tmp_path, coverage=CoverageConfig(ignore_dark_older_than_days=30))
+    html = report.render_html(report.build_context(run_dir, _lab(tmp_path), NOW))
+    card = html[html.index('<span class="rule">fleet-agent-dark-offscope</span>'):]
+    card = card[:card.index("</div>")]
+    assert "(1 more silent for over 30 days left out, see Appendix F)" in card
+
+
+def test_r6_a_missing_name_id_or_address_reads_unknown_in_the_report_and_summary(tmp_path):
+    from scanengine import report
+    nameless = [agent("0", "mgr-lab", "192.0.2.11", "active", 0),
+                {"id": None, "name": None, "ip": None, "status": "disconnected", "os": "",
+                 "last_keepalive": None}]
+    run_dir = plant(tmp_path, register=nameless)
+    from scanengine.coverage import CoverageConfig
+    live_analyse(run_dir, coverage=CoverageConfig(severity_offscope="high"))
+    ctx = report.build_context(run_dir, _lab(tmp_path), NOW)
+    html = report.render_html(ctx)
+    card = html[html.index('<span class="rule">fleet-agent-dark-address-unknown</span>'):]
+    card = card[:card.index("</div>")]
+    assert "None" not in card and "<td>unknown</td>" in card
+    from scanengine.coverage import RULE_UNKNOWN
+    f = next(f for f in ctx["findings"] if f["rule"] == RULE_UNKNOWN)
+    assert report._summary_points([dict(f, severity="high")], ctx["kpis"])[0].endswith(
+        "1 agent(s) (unknown)")
