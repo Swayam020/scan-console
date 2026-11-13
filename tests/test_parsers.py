@@ -203,3 +203,23 @@ def test_parse_ssh_audit_reads_the_last_json_object_through_noise():
 def test_parse_ssh_audit_without_an_object_is_none():
     assert parse_ssh_audit("garbage\n[1, 2]\n{\"torn\": \n") is None
     assert parse_ssh_audit("") is None
+
+
+def test_parse_nmap_captures_service_cpes_and_version(tmp_path):
+    xml = nmap_xml(xhost("192.0.2.40", ports=xport(
+        2222, "ssh", "WidgetD", version="9.9p9",
+        cpes=("cpe:/a:acme:widget:9.9p9", "cpe:/o:example:os:1"))))
+    (tmp_path / "x.xml").write_text(xml)
+    port, = parse_nmap(tmp_path / "x.xml")["192.0.2.40"]["ports"]
+    assert port["cpes"] == ["cpe:/a:acme:widget:9.9p9", "cpe:/o:example:os:1"]
+    assert port["version"] == "9.9p9"
+    assert port["product"] == "WidgetD 9.9p9"
+
+
+def test_parse_nmap_port_without_cpe_has_empty_list(tmp_path):
+    xml = nmap_xml(xhost("192.0.2.41", ports=xport(80, "http", "Acme")
+                         + xport(81, "http", "Acme", cpes=("  ",))))
+    (tmp_path / "x.xml").write_text(xml)
+    ports = parse_nmap(tmp_path / "x.xml")["192.0.2.41"]["ports"]
+    assert [(p["cpes"], p["version"]) for p in ports] == [([], ""), ([], "")]
+    assert ports[0]["service"] == "http" and ports[0]["scripts"] == {} and ports[0]["cert_sha1"] is None

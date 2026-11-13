@@ -25,9 +25,14 @@ def _port(port: ET.Element) -> dict:
     scripts = {s.get("id"): (s.get("output") or "").strip() for s in port.findall("script")}
     sha1 = next((e.text for s in port.findall("script") if s.get("id") == "ssl-cert"
                  for e in s.iter("elem") if e.get("key") == "sha1"), None)
+    # Every non-empty <cpe> under <service>, in document order and un-normalised (nmap writes
+    # CPE 2.2, often an application and an OS one); the vulns banner layer picks the application CPE.
+    cpes = [c.text.strip() for c in (svc.findall("cpe") if svc is not None else [])
+            if c.text and c.text.strip()]
     return {"port": int(port.get("portid")), "proto": port.get("protocol", "tcp"),
             "service": attrs.get("name", ""),
             "product": " ".join(filter(None, (attrs.get(k) for k in ("product", "version", "extrainfo")))),
+            "version": attrs.get("version", ""), "cpes": cpes,
             "scripts": scripts, "cert_sha1": sha1}
 
 

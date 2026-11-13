@@ -796,3 +796,13 @@ def test_ssh_skips_naming_the_tool_and_is_done_without_targets(tmp_path):
     guard = play_ssh_audit(tmp_path)
     result = ssh.run(make_ctx(tmp_path, guard, tools=tool_infos("ssh-audit")))
     assert guard.calls == [] and result.state == "done" and result.counts["targets"] == 0
+
+
+def test_versions_json_preserves_cpes(tmp_path):
+    src = Path(__file__).resolve().parent / "fixtures" / "m5b" / "nmap" / "versions-synthetic.xml"
+    (tmp_path / "versions.xml").write_text(src.read_text())
+    versions.derive(tmp_path)
+    by_port = {p["port"]: p for p in read(tmp_path, "versions.json")["192.0.2.40"]["ports"]}
+    assert by_port[2222]["cpes"] == ["cpe:/a:acme:widget:9.9p9", "cpe:/o:example:os:1"]
+    assert by_port[2222]["version"] == "9.9p9"
+    assert (by_port[8081]["cpes"], by_port[8081]["version"]) == ([], "")

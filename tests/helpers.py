@@ -19,9 +19,15 @@ def xscript(id, output, elems=""):
     return f'<script id="{id}" output={quoteattr(output)}>{elems}</script>'
 
 
-def xport(n, service="", product="", scripts="", state="open", proto="tcp"):
-    return (f'<port protocol="{proto}" portid="{n}"><state state="{state}"/>'
-            f'<service name="{service}" product="{product}"/>{scripts}</port>')
+def xport(n, service="", product="", scripts="", state="open", proto="tcp", version=None,
+          cpes=()):
+    ver = f' version="{version}"' if version is not None else ""
+    if cpes:
+        svc = (f'<service name="{service}" product="{product}"{ver}>'
+               + "".join(f"<cpe>{c}</cpe>" for c in cpes) + "</service>")
+    else:
+        svc = f'<service name="{service}" product="{product}"{ver}/>'
+    return f'<port protocol="{proto}" portid="{n}"><state state="{state}"/>{svc}{scripts}</port>'
 
 
 def xhost(ip, state="up", ports="", hostscripts=""):

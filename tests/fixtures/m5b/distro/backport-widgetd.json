@@ -1,0 +1,12 @@
+{
+  "comment": "Synthetic backport case (plan Task 8). The Ubuntu build fixes CVE-0000-2001 without changing the upstream version, so a raw NVD match would be a false positive.",
+  "service": {"device": "192.0.2.21", "port": 22, "banner": "WidgetD 9.9p9 Ubuntu-1ubuntu0.5",
+              "cpes": ["cpe:/a:acme:widget:9.9p9"], "version": "9.9p9", "package": "widgetd",
+              "distro_release": "jammy"},
+  "nvd": [{"cve": "CVE-0000-2001", "cvss": 9.8, "cvss_version": "3.1",
+           "criteria": "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*", "end_including": "9.9p9"}],
+  "oval": [{"release": "jammy", "package": "widgetd", "cve": "CVE-0000-2001",
+            "fixed_version": "1:9.9p9-1ubuntu0.5", "usn": "USN-0002-1"},
+           {"release": "noble", "package": "widgetd", "cve": "CVE-0000-2001",
+            "fixed_version": "1:9.9p9-2ubuntu0.1", "usn": "USN-0002-2"}]
+}

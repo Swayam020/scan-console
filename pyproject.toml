@@ -3,8 +3,14 @@ name = "scan-console"
 version = "0.1.0"
 description = "Deterministic, scope-guarded network scan engine and console"
 requires-python = ">=3.13"
-dependencies = ["pyyaml>=6", "fastapi>=0.115", "uvicorn>=0.30", "jinja2>=3.1",
-                "python-multipart>=0.0.9"]
+dependencies = [
+    "pyyaml>=6",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.9",
+    "ijson>=3.6.0",
+]
 
 [project.scripts]
 scan = "scanengine.cli:main"

@@ -1,0 +1,105 @@
+"""Confidence model and vulns.json writer.
+
+Local and deterministic: no network, no SIEM required, never calls the
+Wazuh connector. Emission rules (plan Task 11):
+1. Unsuppressed NVD banner match -> source 'nvd', confidence 'banner'. Shown,
+   never auto-escalated, never confirmed (there is no confirmed field).
+2. Distro decision 'vulnerable' -> source 'oval', confidence 'distro'; the NVD
+   finding for the same (device, port, cve) is not also emitted. Decision
+   'vulnerable-nofix' (affected, no fix released) is the same with status
+   'vulnerable, no fix released'.
+3. Distro decision 'fixed' (the backport case) -> nothing.
+4. Distro-named banner the distro layer cannot verify -> at most one object,
+   status 'distro-patched, unverified', source 'oval', confidence 'banner'
+   (the lowest tier, so nothing can escalate it; cvss is context only).
+5. 'authenticated' is never assigned in M5b.
+6. Every finding is joined with KEV and EPSS.
+7. nuclei_hint comes from the local index and never changes confidence.
+8. cvss / cvss_version are the store's v4.0 > v3.1 > v3.0 > v2.0 choice.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from scanengine.vulnkb.hints import hint_for
+from scanengine.vulnkb.match_banner import match_banner_layer
+from scanengine.vulnkb.match_distro import match_distro_layer
+from scanengine.vulnkb.observe import ObservedService
+from scanengine.vulnkb.priority import join_priority
+from scanengine.vulnkb.store import Confidence, VulnStore
+
+UNVERIFIED = "distro-patched, unverified"
+NOFIX = "vulnerable, no fix released"
+
+
+@dataclass(frozen=True)
+class VulnFinding:
+    device: str
+    port: int | None
+    cve: str
+    source: str                  # 'nvd' | 'oval'
+    confidence: Confidence       # 'banner' | 'distro' | 'authenticated'
+    cvss: float | None
+    kev: bool
+    epss: float | None
+    status: Literal["vulnerable", "vulnerable, no fix released",
+                    "distro-patched, unverified"] = "vulnerable"
+    nuclei_hint: bool = False
+    cvss_version: str | None = None   # '4.0' | '3.1' | '3.0' | '2.0'
+
+    def to_json(self) -> dict:
+        return {"device": self.device, "port": self.port, "cve": self.cve,
+                "source": self.source, "confidence": self.confidence, "cvss": self.cvss,
+                "kev": self.kev, "epss": self.epss, "status": self.status,
+                "nuclei_hint": self.nuclei_hint, "cvss_version": self.cvss_version}
+
+
+def _sort_key(f: VulnFinding) -> tuple:
+    return (f.device, f.port is None, f.port or 0, f.cve)
+
+
+def analyse_vulns(services: list[ObservedService], store: VulnStore) -> list[VulnFinding]:
+    """Banner match, distro match, priority join and hint lookup, with the
+    rules in this module's docstring. Sorted by (device, port, cve)."""
+    banner = match_banner_layer(services, store)
+    decisions = {(d.service.device, d.service.port, d.cve_id): d
+                 for d in match_distro_layer(services, store, banner)}
+    out: dict[tuple, VulnFinding] = {}
+    for b in banner:
+        key = (b.service.device, b.service.port, b.cve_id)
+        if key in out:
+            continue
+        if not b.suppressed:
+            source, confidence, status = "nvd", "banner", "vulnerable"
+        else:
+            d = decisions.get(key)
+            if d is not None and d.decision == "fixed":
+                continue
+            if d is not None and d.decision == "vulnerable":
+                source, confidence, status = "oval", "distro", "vulnerable"
+            elif d is not None and d.decision == "vulnerable-nofix":
+                source, confidence, status = "oval", "distro", NOFIX
+            else:
+                source, confidence, status = "oval", "banner", UNVERIFIED
+        record = store.get_cve(b.cve_id)
+        prio = join_priority(b.cve_id, store)
+        out[key] = VulnFinding(
+            device=b.service.device, port=b.service.port, cve=b.cve_id, source=source,
+            confidence=confidence, cvss=record.cvss_score if record else None,
+            kev=prio.kev, epss=prio.epss, status=status,
+            nuclei_hint=hint_for(b.cve_id, store) is not None,
+            cvss_version=record.cvss_version if record else None)
+    return sorted(out.values(), key=_sort_key)
+
+
+def write_vulns_json(findings: list[VulnFinding], path: Path) -> None:
+    """Write a JSON array of to_json() objects, stable-sorted by (device, port, cve)."""
+    path = Path(path)
+    data = [f.to_json() for f in sorted(findings, key=_sort_key)]
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)

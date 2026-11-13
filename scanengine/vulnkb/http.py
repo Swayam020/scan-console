@@ -1,0 +1,333 @@
+"""Shared HTTPS client for knowledge-base fetchers.
+
+Certificate verification is always on and is not configurable off. Tests
+inject a stub opener or http_get and must not open a real socket.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import ssl
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlparse
+
+_CONTENT_LENGTH = re.compile(r"[0-9]{1,19}")   # RFC 9110: 1*DIGIT
+
+ALLOWED_HOSTS: frozenset[str] = frozenset({
+    "nvd.nist.gov",
+    "services.nvd.nist.gov",
+    "security-metadata.canonical.com",
+    "www.cisa.gov",
+    "epss.empiricalsecurity.com",
+})
+
+# Exact URL templates used by fetchers. No caller may pass a URL that is not
+# produced by these templates.
+NVD_FEED_GZ = "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-{name}.json.gz"
+NVD_FEED_META = "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-{name}.meta"
+NVD_API_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+OVAL_USN_BZ2 = "https://security-metadata.canonical.com/oval/com.ubuntu.{release}.usn.oval.xml.bz2"
+OVAL_CVE_BZ2 = "https://security-metadata.canonical.com/oval/com.ubuntu.{release}.cve.oval.xml.bz2"
+OVAL_LICENSE = "https://security-metadata.canonical.com/oval/LICENSE"
+KEV_JSON = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+KEV_LICENSE = "https://www.cisa.gov/sites/default/files/licenses/kev/license.txt"
+EPSS_CURRENT = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+
+_NVD_FEED_NAME = re.compile(r"(?:modified|recent|\d{4})$")
+_NVD_YEARLY_FEED_PATH = re.compile(r"/nvdcve-2\.0-\d{4}\.json\.gz$")
+_RELEASE = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*$")
+
+NVD_YEARLY_DEADLINE_S = 30 * 60
+DEFAULT_DEADLINE_S = 5 * 60
+
+_monotonic = time.monotonic
+
+
+def download_deadline_s(url: str) -> float:
+    """Overall per-download deadline: 30 min for an NVD yearly feed, 5 min otherwise."""
+    path = urlparse(url).path
+    if _NVD_YEARLY_FEED_PATH.search(path):
+        return NVD_YEARLY_DEADLINE_S
+    return DEFAULT_DEADLINE_S
+
+
+class HttpError(Exception):
+    pass
+
+
+class SizeLimitError(HttpError):
+    pass
+
+
+class UrlNotAllowedError(HttpError):
+    pass
+
+
+class RateLimitError(HttpError):
+    pass
+
+
+class DeadlineExceededError(HttpError):
+    """Raised when a download exceeds its overall deadline."""
+
+
+class NetworkDisabledError(HttpError):
+    """Raised when a fetcher is called with allow_network=False."""
+
+
+@dataclass(frozen=True)
+class HttpGetResult:
+    final_url: str
+    status: int
+    last_modified: str | None
+    sha256: str
+    byte_size: int
+
+
+def nvd_api_key_path() -> Path:
+    return Path.home() / ".config" / "scan-console" / "nvd-api-key"
+
+
+def load_nvd_api_key(path: Path | None = None) -> str | None:
+    """Return the key or None. Never raise if the file is absent. Reject keys
+    that contain whitespace/newlines other than a single trailing newline."""
+    key_path = nvd_api_key_path() if path is None else Path(path)
+    try:
+        text = key_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    if text.endswith("\n"):
+        text = text[:-1]
+    if not text or any(ch.isspace() for ch in text):
+        raise ValueError("nvd api key must be a single line without whitespace")
+    return text
+
+
+def url_is_allowed(url: str, *, redirect: bool = False) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.port not in (None, 443):
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_HOSTS:
+        return False
+    if redirect:
+        # Redirects: host allowlist only (EPSS current URL 302s to a dated
+        # filename on the same host).
+        return True
+    path = parsed.path
+    if host == "nvd.nist.gov":
+        prefix = "/feeds/json/cve/2.0/nvdcve-2.0-"
+        if path.startswith(prefix) and (
+            path.endswith(".json.gz") or path.endswith(".meta")
+        ):
+            name = path[len(prefix):]
+            name = name[: -len(".json.gz")] if name.endswith(".json.gz") else name[: -len(".meta")]
+            return bool(_NVD_FEED_NAME.fullmatch(name)) and not parsed.query
+        return False
+    if host == "services.nvd.nist.gov":
+        return path == "/rest/json/cves/2.0"
+    if host == "security-metadata.canonical.com":
+        if path == "/oval/LICENSE" and not parsed.query:
+            return True
+        m = re.fullmatch(
+            r"/oval/com\.ubuntu\.([a-z0-9]+(?:[.-][a-z0-9]+)*)\.(usn|cve)\.oval\.xml\.bz2",
+            path,
+        )
+        return bool(m) and not parsed.query
+    if host == "www.cisa.gov":
+        return path in {
+            "/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+            "/sites/default/files/licenses/kev/license.txt",
+        } and not parsed.query
+    if host == "epss.empiricalsecurity.com":
+        return path == "/epss_scores-current.csv.gz" and not parsed.query
+    return False
+
+
+def _drop_header(req: urllib.request.Request, name: str) -> None:
+    """Remove a header case-insensitively from a urllib Request."""
+    name_l = name.lower()
+    for store in (req.headers, getattr(req, "unredirected_hdrs", {})):
+        for key in list(store):
+            if key.lower() == name_l:
+                del store[key]
+    if hasattr(req, "remove_header"):
+        try:
+            req.remove_header(name)
+        except KeyError:
+            pass
+
+
+class AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not url_is_allowed(newurl, redirect=True):
+            raise UrlNotAllowedError(f"redirect not allowed: {newurl}")
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_host = (urlparse(req.full_url).hostname or "").lower()
+        new_host = (urlparse(newurl).hostname or "").lower()
+        if old_host != new_host:
+            # urllib forwards custom headers on redirect; never send the
+            # NVD apiKey to a different host.
+            _drop_header(new_req, "apiKey")
+        return new_req
+
+
+def _ssl_context() -> ssl.SSLContext:
+    # Verification is always on; this function must not take a disable flag.
+    context = ssl.create_default_context()
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def _build_opener(context: ssl.SSLContext) -> urllib.request.OpenerDirector:
+    https = urllib.request.HTTPSHandler(context=context)
+    return urllib.request.build_opener(https, AllowedRedirectHandler())
+
+
+def https_get(
+    url: str,
+    *,
+    dest: Path,
+    max_bytes: int,
+    timeout: float = 60.0,
+    api_key: str | None = None,
+    min_interval_s: float = 0.0,
+    deadline_s: float | None = None,
+) -> HttpGetResult:
+    """GET url over HTTPS with certificate verification enabled.
+    Write the body to dest as it arrives. Abort and delete dest if more than
+    max_bytes are received (honour Content-Length if present and too large,
+    and also count bytes actually read). Follow redirects only when the
+    redirected host is in ALLOWED_HOSTS. An overall per-download deadline
+    (default 30 min for an NVD yearly feed, 5 min otherwise) is checked in
+    the read loop, which reads with read1 (at most one recv per call), so a
+    slow-drip server cannot hold the download open indefinitely. No shell.
+    Returns headers plus sha256 of the written file and the final URL."""
+    if not url_is_allowed(url):
+        raise UrlNotAllowedError(f"url not allowed: {url}")
+    if min_interval_s > 0:
+        time.sleep(min_interval_s)
+    if deadline_s is None:
+        deadline_s = download_deadline_s(url)
+    deadline_at = _monotonic() + deadline_s
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    context = _ssl_context()
+    request = urllib.request.Request(url, method="GET")
+    request.add_header("User-Agent", "scan-console-vulnkb")
+    if api_key:
+        # NVD documents the apiKey HTTP header for the 2.0 API.
+        request.add_header("apiKey", api_key)
+    opener = _build_opener(context)
+    try:
+        response = opener.open(request, timeout=timeout)
+    except UrlNotAllowedError:
+        dest.unlink(missing_ok=True)
+        raise
+    except urllib.error.HTTPError as exc:
+        dest.unlink(missing_ok=True)
+        if exc.code == 429:
+            raise RateLimitError(f"http 429 for {url}") from exc
+        raise HttpError(f"http {exc.code} for {url}") from exc
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+    try:
+        with response:
+            status = getattr(response, "status", None) or response.getcode()
+            if status == 429:
+                raise RateLimitError(f"http 429 for {url}")
+            if status != 200:
+                raise HttpError(f"http {status} for {url}")
+            length = response.headers.get("Content-Length")
+            if length is not None and not _CONTENT_LENGTH.fullmatch(length):
+                # malformed ("1e6", "1 2", "") or negative: never a bare ValueError, never
+                # a skipped pre-check (fix wave 3 item 10)
+                raise HttpError(f"malformed content-length {length!r} for {url}")
+            if length is not None and int(length) > max_bytes:
+                raise SizeLimitError(f"content-length {length} exceeds {max_bytes}")
+            hasher = hashlib.sha256()
+            written = 0
+            with dest.open("wb") as out:
+                while True:
+                    if _monotonic() > deadline_at:
+                        raise DeadlineExceededError(
+                            f"download exceeded {deadline_s}s deadline for {url}"
+                        )
+                    # read1, not read: http.client's read(n) blocks until it has n bytes or
+                    # EOF, so a server dripping 1 byte per <timeout would keep one call (and
+                    # the deadline check) waiting for weeks. read1 returns after at most one
+                    # recv with whatever is buffered, chunked bodies included.
+                    chunk = response.read1(64 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise SizeLimitError(f"body exceeded {max_bytes} bytes")
+                    hasher.update(chunk)
+                    out.write(chunk)
+                    if _monotonic() > deadline_at:
+                        raise DeadlineExceededError(
+                            f"download exceeded {deadline_s}s deadline for {url}"
+                        )
+            last_modified = response.headers.get("Last-Modified")
+            final_url = response.geturl()
+            return HttpGetResult(
+                final_url=final_url,
+                status=int(status),
+                last_modified=last_modified,
+                sha256=hasher.hexdigest(),
+                byte_size=written,
+            )
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+
+
+class NvdRateLimiter:
+    def __init__(
+        self,
+        *,
+        has_api_key: bool,
+        clock: Callable[[], float] = time.monotonic,
+        sleeper: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._max = 50 if has_api_key else 5
+        self._window = 30.0
+        self._min_interval = 6.0
+        self._clock = clock
+        self._sleeper = sleeper
+        self._times: list[float] = []
+        self._last: float | None = None
+
+    def wait(self) -> None:
+        """Block until a request is permitted. Without a key: at most 5
+        requests per rolling 30 s, and at least 6 s since the last request.
+        With a key: at most 50 per rolling 30 s, and at least 6 s since the
+        last request."""
+        while True:
+            now = self._clock()
+            self._times = [t for t in self._times if now - t < self._window]
+            delay = 0.0
+            if self._last is not None:
+                delay = max(delay, self._min_interval - (now - self._last))
+            if len(self._times) >= self._max:
+                delay = max(delay, self._window - (now - self._times[0]))
+            if delay > 0:
+                self._sleeper(delay)
+                continue
+            self._times.append(now)
+            self._last = now
+            return

@@ -1,0 +1,685 @@
+"""Local SQLite vulnerability knowledge store.
+
+The store takes an explicit path. The later orchestrator (Task 6) places the
+file at ~/.local/share/scan-console/vulnkb.sqlite; that default is not
+hard-coded here. No network imports in this module.
+"""
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+Confidence = Literal["banner", "distro", "authenticated"]
+FeedName = str  # 'nvd', 'nvd-2024', 'oval-jammy-cve', 'kev', 'epss', ...
+
+_CPE23_SPLIT = re.compile(r"(?<!\\):")
+_EPOCH_PREFIX = re.compile(r"^\d+:")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    feed TEXT PRIMARY KEY,
+    source_url TEXT NOT NULL,
+    retrieved_at TEXT NOT NULL,
+    last_modified TEXT,
+    content_sha256 TEXT,
+    byte_size INTEGER,
+    license_name TEXT NOT NULL,
+    attribution TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cves (
+    cve_id TEXT PRIMARY KEY,
+    published TEXT,
+    last_modified TEXT,
+    description TEXT,
+    cvss_score REAL,
+    cvss_version TEXT,
+    cvss_vector TEXT,
+    rejected INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS nvd_cpe_matches (
+    id INTEGER PRIMARY KEY,
+    cve_id TEXT NOT NULL,
+    config_index INTEGER NOT NULL,
+    node_index INTEGER NOT NULL,
+    operator TEXT NOT NULL,
+    negate INTEGER NOT NULL,
+    parent_operator TEXT,
+    criteria TEXT NOT NULL,
+    vulnerable INTEGER NOT NULL,
+    version_start_including TEXT,
+    version_start_excluding TEXT,
+    version_end_including TEXT,
+    version_end_excluding TEXT,
+    vendor TEXT,
+    product TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_nvd_cpe_cve ON nvd_cpe_matches (cve_id);
+CREATE INDEX IF NOT EXISTS idx_nvd_cpe_vendor_product
+    ON nvd_cpe_matches (vendor, product);
+
+CREATE TABLE IF NOT EXISTS oval_package_states (
+    release TEXT NOT NULL,
+    package TEXT NOT NULL,
+    cve_id TEXT NOT NULL,
+    fixed_version TEXT,
+    usn_id TEXT,
+    status TEXT NOT NULL,
+    PRIMARY KEY (release, package, cve_id)
+);
+CREATE INDEX IF NOT EXISTS idx_oval_release_package
+    ON oval_package_states (release, package);
+CREATE INDEX IF NOT EXISTS idx_oval_cve ON oval_package_states (cve_id);
+
+-- What each OVAL feed (release, kind) said at its last import. begin_oval_feed() ..
+-- finish_oval_feed() swap one feed's rows in one transaction and rebuild
+-- oval_package_states for that release from them,
+-- so a withdrawn definition disappears (fix wave 3 item 5).
+CREATE TABLE IF NOT EXISTS oval_feed_rows (
+    release TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    package TEXT NOT NULL,
+    cve_id TEXT NOT NULL,
+    fixed_version TEXT,
+    usn_id TEXT,
+    status TEXT NOT NULL,
+    PRIMARY KEY (release, kind, package, cve_id)
+);
+
+CREATE TABLE IF NOT EXISTS kev (
+    cve_id TEXT PRIMARY KEY,
+    date_added TEXT,
+    vendor_project TEXT,
+    product TEXT,
+    known_ransomware TEXT
+);
+
+CREATE TABLE IF NOT EXISTS epss (
+    cve_id TEXT PRIMARY KEY,
+    score REAL NOT NULL,
+    percentile REAL,
+    model_version TEXT,
+    score_date TEXT
+);
+
+CREATE TABLE IF NOT EXISTS nuclei_hints (
+    cve_id TEXT PRIMARY KEY,
+    template_id TEXT NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class FeedMeta:
+    feed: FeedName
+    source_url: str
+    retrieved_at: str            # ISO-8601
+    last_modified: str | None
+    content_sha256: str | None
+    byte_size: int | None        # bytes of the file as downloaded (a .gz/.bz2 stays compressed),
+                                 # the same for every feed (fix wave 3 item 14)
+    license_name: str
+    attribution: str             # exact publisher text, not paraphrased
+
+
+@dataclass(frozen=True)
+class CveRecord:
+    cve_id: str
+    published: str | None
+    last_modified: str | None
+    description: str | None
+    cvss_score: float | None
+    cvss_version: str | None     # '4.0' | '3.1' | '3.0' | '2.0'
+    cvss_vector: str | None
+    rejected: bool = False
+
+
+@dataclass(frozen=True)
+class CpeMatch:
+    cve_id: str
+    config_index: int
+    node_index: int
+    operator: str                # 'AND' | 'OR'
+    negate: bool
+    parent_operator: str | None  # configuration-level operator, if present
+    criteria: str                # CPE 2.3 URI or well-formed criteria string
+    vulnerable: bool
+    version_start_including: str | None = None
+    version_start_excluding: str | None = None
+    version_end_including: str | None = None
+    version_end_excluding: str | None = None
+
+
+@dataclass(frozen=True)
+class OvalPackageState:
+    release: str                 # Ubuntu codename, e.g. 'jammy'
+    package: str
+    cve_id: str
+    fixed_version: str | None    # None if no fix in this release
+    usn_id: str | None
+    status: str                  # 'vulnerable' | 'vulnerable-nofix' (affected, no fix released)
+                                 # | 'unverified' (no <evr>: no version evidence, never a
+                                 # distro-confidence positive)
+
+
+@dataclass(frozen=True)
+class KevRecord:
+    cve_id: str
+    date_added: str | None
+    vendor_project: str | None
+    product: str | None
+    known_ransomware: str | None
+
+
+@dataclass(frozen=True)
+class EpssRecord:
+    cve_id: str
+    score: float                 # [0, 1]
+    percentile: float | None
+    model_version: str | None
+    score_date: str | None
+
+
+def _vendor_product(criteria: str) -> tuple[str | None, str | None]:
+    """Extract vendor and product from a CPE 2.3 (or CPE 2.2) criteria string."""
+    if criteria.startswith("cpe:2.3:"):
+        parts = _CPE23_SPLIT.split(criteria)
+        # cpe, 2.3, part, vendor, product, ...
+        if len(parts) >= 5:
+            return parts[3].lower() or None, parts[4].lower() or None
+        return None, None
+    if criteria.startswith("cpe:/") and len(criteria) > 5:
+        # cpe:/a:vendor:product:...
+        body = criteria[5:]
+        parts = _CPE23_SPLIT.split(body)
+        if len(parts) >= 3:
+            return parts[1].lower() or None, parts[2].lower() or None
+    return None, None
+
+
+def _version_forms(version: str) -> set[str]:
+    """Exact version plus epoch-stripped and debian/ubuntu-revision forms."""
+    forms = {version}
+    unepoch = _EPOCH_PREFIX.sub("", version, count=1)
+    forms.add(unepoch)
+    if "-" in unepoch:
+        forms.add(unepoch.rsplit("-", 1)[1])
+    return {form for form in forms if form}
+
+
+def _row_cve(row: sqlite3.Row) -> CveRecord:
+    return CveRecord(
+        cve_id=row["cve_id"],
+        published=row["published"],
+        last_modified=row["last_modified"],
+        description=row["description"],
+        cvss_score=row["cvss_score"],
+        cvss_version=row["cvss_version"],
+        cvss_vector=row["cvss_vector"],
+        rejected=bool(row["rejected"]),
+    )
+
+
+def _row_cpe(row: sqlite3.Row) -> CpeMatch:
+    return CpeMatch(
+        cve_id=row["cve_id"],
+        config_index=row["config_index"],
+        node_index=row["node_index"],
+        operator=row["operator"],
+        negate=bool(row["negate"]),
+        parent_operator=row["parent_operator"],
+        criteria=row["criteria"],
+        vulnerable=bool(row["vulnerable"]),
+        version_start_including=row["version_start_including"],
+        version_start_excluding=row["version_start_excluding"],
+        version_end_including=row["version_end_including"],
+        version_end_excluding=row["version_end_excluding"],
+    )
+
+
+def _row_meta(row: sqlite3.Row) -> FeedMeta:
+    return FeedMeta(
+        feed=row["feed"],
+        source_url=row["source_url"],
+        retrieved_at=row["retrieved_at"],
+        last_modified=row["last_modified"],
+        content_sha256=row["content_sha256"],
+        byte_size=row["byte_size"],
+        license_name=row["license_name"],
+        attribution=row["attribution"],
+    )
+
+
+def _row_oval(row: sqlite3.Row) -> OvalPackageState:
+    return OvalPackageState(
+        release=row["release"],
+        package=row["package"],
+        cve_id=row["cve_id"],
+        fixed_version=row["fixed_version"],
+        usn_id=row["usn_id"],
+        status=row["status"],
+    )
+
+
+def highest_fix(a: str | None, b: str | None) -> str | None:
+    """The higher of two fixed versions (dpkg order); None only when both are None."""
+    from scanengine.vulnkb.versions import debian_version_compare
+    if a is None or b is None:
+        return a if b is None else b
+    return a if debian_version_compare(a, b) >= 0 else b
+
+
+class _DpkgMax:
+    """SQLite aggregate: the highest non-NULL version in dpkg order (NULL if none)."""
+    def __init__(self) -> None:
+        self.best: str | None = None
+
+    def step(self, value: str | None) -> None:
+        self.best = highest_fix(self.best, value)
+
+    def finalize(self) -> str | None:
+        return self.best
+
+
+def _row_epss(row: sqlite3.Row) -> EpssRecord:
+    return EpssRecord(
+        cve_id=row["cve_id"],
+        score=row["score"],
+        percentile=row["percentile"],
+        model_version=row["model_version"],
+        score_date=row["score_date"],
+    )
+
+
+class VulnStore:
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._conn: sqlite3.Connection | None = None
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._conn is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(self.path)
+            conn.row_factory = sqlite3.Row
+            conn.isolation_level = None  # we issue BEGIN/COMMIT explicitly
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            # dpkg-order helpers for the OVAL merge (store.finish_oval_feed / add_oval_feed_row)
+            conn.create_function("dpkg_higher", 2, highest_fix, deterministic=True)
+            conn.create_aggregate("dpkg_max", 1, _DpkgMax)
+            self._conn = conn
+        return self._conn
+
+    @property
+    def _db(self) -> sqlite3.Connection:
+        if self._conn is None:
+            raise RuntimeError("store is closed; call initialize() first")
+        return self._conn
+
+    def initialize(self) -> None:
+        conn = self._connect()
+        conn.executescript(_SCHEMA)
+        conn.commit()
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def __enter__(self) -> VulnStore:
+        self.initialize()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def set_meta(self, meta: FeedMeta) -> None:
+        self._db.execute(
+            """
+            INSERT INTO meta (
+                feed, source_url, retrieved_at, last_modified,
+                content_sha256, byte_size, license_name, attribution
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(feed) DO UPDATE SET
+                source_url = excluded.source_url,
+                retrieved_at = excluded.retrieved_at,
+                last_modified = excluded.last_modified,
+                content_sha256 = excluded.content_sha256,
+                byte_size = excluded.byte_size,
+                license_name = excluded.license_name,
+                attribution = excluded.attribution
+            """,
+            (
+                meta.feed,
+                meta.source_url,
+                meta.retrieved_at,
+                meta.last_modified,
+                meta.content_sha256,
+                meta.byte_size,
+                meta.license_name,
+                meta.attribution,
+            ),
+        )
+        self._maybe_commit()
+
+    def delete_meta(self, feed: FeedName) -> None:
+        """Mark a feed incomplete: without its meta row the next update re-imports it."""
+        self._db.execute("DELETE FROM meta WHERE feed = ?", (feed,))
+        self._maybe_commit()
+
+    def get_meta(self, feed: FeedName) -> FeedMeta | None:
+        row = self._db.execute("SELECT * FROM meta WHERE feed = ?", (feed,)).fetchone()
+        return None if row is None else _row_meta(row)
+
+    def iter_meta(self) -> Iterator[FeedMeta]:
+        for row in self._db.execute("SELECT * FROM meta ORDER BY feed"):
+            yield _row_meta(row)
+
+    def upsert_cve(self, rec: CveRecord) -> None:
+        self._db.execute(
+            """
+            INSERT INTO cves (
+                cve_id, published, last_modified, description,
+                cvss_score, cvss_version, cvss_vector, rejected
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cve_id) DO UPDATE SET
+                published = excluded.published,
+                last_modified = excluded.last_modified,
+                description = excluded.description,
+                cvss_score = excluded.cvss_score,
+                cvss_version = excluded.cvss_version,
+                cvss_vector = excluded.cvss_vector,
+                rejected = excluded.rejected
+            """,
+            (
+                rec.cve_id,
+                rec.published,
+                rec.last_modified,
+                rec.description,
+                rec.cvss_score,
+                rec.cvss_version,
+                rec.cvss_vector,
+                int(rec.rejected),
+            ),
+        )
+        self._maybe_commit()
+
+    def replace_cpe_matches(self, cve_id: str, matches: list[CpeMatch]) -> None:
+        self._db.execute("DELETE FROM nvd_cpe_matches WHERE cve_id = ?", (cve_id,))
+        for match in matches:
+            vendor, product = _vendor_product(match.criteria)
+            self._db.execute(
+                """
+                INSERT INTO nvd_cpe_matches (
+                    cve_id, config_index, node_index, operator, negate,
+                    parent_operator, criteria, vulnerable,
+                    version_start_including, version_start_excluding,
+                    version_end_including, version_end_excluding,
+                    vendor, product
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cve_id,
+                    match.config_index,
+                    match.node_index,
+                    match.operator,
+                    int(match.negate),
+                    match.parent_operator,
+                    match.criteria,
+                    int(match.vulnerable),
+                    match.version_start_including,
+                    match.version_start_excluding,
+                    match.version_end_including,
+                    match.version_end_excluding,
+                    vendor,
+                    product,
+                ),
+            )
+        self._maybe_commit()
+
+    def upsert_oval(self, rec: OvalPackageState) -> None:
+        self._db.execute(
+            """
+            INSERT INTO oval_package_states (
+                release, package, cve_id, fixed_version, usn_id, status
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(release, package, cve_id) DO UPDATE SET
+                fixed_version = excluded.fixed_version,
+                usn_id = excluded.usn_id,
+                status = excluded.status
+            """,
+            (rec.release, rec.package, rec.cve_id, rec.fixed_version, rec.usn_id, rec.status),
+        )
+        self._maybe_commit()
+
+    def begin_oval_feed(self, release: str, kind: str) -> None:
+        """Start replacing what feed (release, kind) said: its old rows go. Call inside a batch
+        (begin_batch) so the delete, the new rows and finish_oval_feed() are one transaction;
+        a failed import rolls back to the previous rows (fix wave 3 item 5)."""
+        self._db.execute("DELETE FROM oval_feed_rows WHERE release = ? AND kind = ?",
+                         (release, kind))
+
+    def add_oval_feed_row(self, kind: str, rec: OvalPackageState) -> None:
+        """One (package, cve) of the feed being imported. A repeat merges in SQLite (no Python
+        dict of the whole feed): the highest fix (dpkg order), the first USN, and 'vulnerable'
+        if either says so."""
+        self._db.execute(
+            """
+            INSERT INTO oval_feed_rows (release, kind, package, cve_id, fixed_version, usn_id,
+                                        status) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(release, kind, package, cve_id) DO UPDATE SET
+                fixed_version = dpkg_higher(fixed_version, excluded.fixed_version),
+                usn_id = COALESCE(usn_id, excluded.usn_id),
+                status = CASE WHEN status = 'vulnerable' OR excluded.status = 'vulnerable'
+                              THEN 'vulnerable'
+                              WHEN status = 'vulnerable-nofix'
+                                   OR excluded.status = 'vulnerable-nofix'
+                              THEN 'vulnerable-nofix' ELSE 'unverified' END
+            """,
+            (rec.release, kind, rec.package, rec.cve_id, rec.fixed_version, rec.usn_id,
+             rec.status),
+        )
+
+    def finish_oval_feed(self, release: str, kind: str) -> tuple[int, int, int]:
+        """Rebuild oval_package_states for the release from every kind's rows, in SQL: the
+        highest known fix of a 'vulnerable' row wins (a host below it is still vulnerable);
+        with no fix, the best status any feed gives, in the order vulnerable,
+        vulnerable-nofix (affected, no fix released), unverified (no version evidence).
+        Returns (rows, nofix rows, unverified rows) of feed (release, kind)."""
+        db = self._db
+        db.execute("DELETE FROM oval_package_states WHERE release = ?", (release,))
+        db.execute(
+            """
+            INSERT INTO oval_package_states (release, package, cve_id, fixed_version, usn_id,
+                                             status)
+            SELECT release, package, cve_id,
+                   dpkg_max(CASE WHEN status = 'vulnerable' THEN fixed_version END),
+                   MAX(usn_id),
+                   CASE WHEN SUM(status = 'vulnerable') > 0 THEN 'vulnerable'
+                        WHEN SUM(status = 'vulnerable-nofix') > 0 THEN 'vulnerable-nofix'
+                        ELSE 'unverified' END
+            FROM oval_feed_rows WHERE release = ?
+            GROUP BY release, package, cve_id
+            """,
+            (release,),
+        )
+        row = db.execute(
+            """
+            SELECT COUNT(*) AS n,
+                   COALESCE(SUM(status = 'vulnerable-nofix'), 0) AS nofix,
+                   COALESCE(SUM(status = 'unverified'), 0) AS unverified
+            FROM oval_feed_rows WHERE release = ? AND kind = ?
+            """,
+            (release, kind),
+        ).fetchone()
+        self._maybe_commit()
+        return int(row["n"]), int(row["nofix"]), int(row["unverified"])
+
+    def upsert_kev(self, rec: KevRecord) -> None:
+        self._db.execute(
+            """
+            INSERT INTO kev (
+                cve_id, date_added, vendor_project, product, known_ransomware
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(cve_id) DO UPDATE SET
+                date_added = excluded.date_added,
+                vendor_project = excluded.vendor_project,
+                product = excluded.product,
+                known_ransomware = excluded.known_ransomware
+            """,
+            (rec.cve_id, rec.date_added, rec.vendor_project, rec.product, rec.known_ransomware),
+        )
+        self._maybe_commit()
+
+    def upsert_epss(self, rec: EpssRecord) -> None:
+        self._db.execute(
+            """
+            INSERT INTO epss (
+                cve_id, score, percentile, model_version, score_date
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(cve_id) DO UPDATE SET
+                score = excluded.score,
+                percentile = excluded.percentile,
+                model_version = excluded.model_version,
+                score_date = excluded.score_date
+            """,
+            (rec.cve_id, rec.score, rec.percentile, rec.model_version, rec.score_date),
+        )
+        self._maybe_commit()
+
+    def replace_nuclei_hints(self, pairs: list[tuple[str, str]]) -> None:
+        self._db.execute("DELETE FROM nuclei_hints")
+        self._db.executemany(
+            "INSERT INTO nuclei_hints (cve_id, template_id) VALUES (?, ?)",
+            pairs,
+        )
+        self._maybe_commit()
+
+    def get_cve(self, cve_id: str) -> CveRecord | None:
+        row = self._db.execute("SELECT * FROM cves WHERE cve_id = ?", (cve_id,)).fetchone()
+        return None if row is None else _row_cve(row)
+
+    def iter_cpe_matches_for_product(self, vendor: str, product: str) -> Iterator[CpeMatch]:
+        rows = self._db.execute(
+            """
+            SELECT * FROM nvd_cpe_matches
+            WHERE vendor = ? AND product = ?
+            ORDER BY cve_id, config_index, node_index, id
+            """,
+            (vendor.lower(), product.lower()),
+        )
+        for row in rows:
+            yield _row_cpe(row)
+
+    def iter_cpe_matches_for_cve(self, cve_id: str) -> Iterator[CpeMatch]:
+        """Every stored cpeMatch row of one CVE (all configurations), so the
+        banner matcher can evaluate the whole AND/OR tree."""
+        rows = self._db.execute(
+            """
+            SELECT * FROM nvd_cpe_matches
+            WHERE cve_id = ?
+            ORDER BY config_index, node_index, id
+            """,
+            (cve_id,),
+        )
+        for row in rows:
+            yield _row_cpe(row)
+
+    def get_oval(self, release: str, package: str, cve_id: str) -> OvalPackageState | None:
+        row = self._db.execute(
+            """
+            SELECT * FROM oval_package_states
+            WHERE release = ? AND package = ? AND cve_id = ?
+            """,
+            (release, package, cve_id),
+        ).fetchone()
+        return None if row is None else _row_oval(row)
+
+    def iter_oval_for_package(self, release: str, package: str) -> Iterator[OvalPackageState]:
+        rows = self._db.execute(
+            """
+            SELECT * FROM oval_package_states
+            WHERE release = ? AND package = ?
+            ORDER BY cve_id
+            """,
+            (release, package),
+        )
+        for row in rows:
+            yield _row_oval(row)
+
+    def iter_oval_for_package_all_releases(self, package: str) -> Iterator[OvalPackageState]:
+        rows = self._db.execute(
+            """
+            SELECT * FROM oval_package_states
+            WHERE package = ?
+            ORDER BY release, cve_id
+            """,
+            (package,),
+        )
+        for row in rows:
+            yield _row_oval(row)
+
+    def releases_with_package_version(self, package: str, version: str) -> list[str]:
+        """Codename list (stable order) of loaded releases whose OVAL rows for
+        this package record this exact version string (full version, optional
+        epoch-prefixed form, or debian/ubuntu revision). Used by Task 8 to
+        infer a release when OS inventory has none."""
+        wanted = _version_forms(version)
+        releases: list[str] = []
+        rows = self._db.execute(
+            """
+            SELECT DISTINCT release, fixed_version
+            FROM oval_package_states
+            WHERE package = ?
+            ORDER BY release
+            """,
+            (package,),
+        )
+        for row in rows:
+            fixed = row["fixed_version"]
+            if not fixed:
+                continue
+            if wanted & _version_forms(fixed):
+                if row["release"] not in releases:
+                    releases.append(row["release"])
+        return releases
+
+    def is_kev(self, cve_id: str) -> bool:
+        row = self._db.execute("SELECT 1 FROM kev WHERE cve_id = ?", (cve_id,)).fetchone()
+        return row is not None
+
+    def get_epss(self, cve_id: str) -> EpssRecord | None:
+        row = self._db.execute("SELECT * FROM epss WHERE cve_id = ?", (cve_id,)).fetchone()
+        return None if row is None else _row_epss(row)
+
+    def nuclei_hint(self, cve_id: str) -> str | None:
+        row = self._db.execute(
+            "SELECT template_id FROM nuclei_hints WHERE cve_id = ?", (cve_id,)
+        ).fetchone()
+        return None if row is None else row["template_id"]
+
+    def begin_batch(self) -> None:
+        conn = self._db
+        if not self._in_batch():
+            conn.execute("BEGIN")
+
+    def commit_batch(self) -> None:
+        if self._in_batch():
+            self._db.commit()
+
+    def rollback_batch(self) -> None:
+        if self._in_batch():
+            self._db.execute("ROLLBACK")
+
+    def _in_batch(self) -> bool:
+        # sqlite3: in_transaction is True after an explicit BEGIN
+        return bool(self._db.in_transaction)
+
+    def _maybe_commit(self) -> None:
+        if not self._in_batch():
+            self._db.commit()

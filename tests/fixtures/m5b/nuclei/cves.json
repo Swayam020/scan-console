@@ -1,0 +1,3 @@
+{"ID":"CVE-0000-0001","Info":{"Name":"Acme Widget synthetic check","Severity":"high"},"file_path":"http/cves/0000/CVE-0000-0001.yaml"}
+{"ID":"not-a-cve","Info":{},"file_path":"x.yaml"}
+this line is not json

@@ -1,0 +1,158 @@
+"""FIRST EPSS daily CSV fetcher.
+
+update-kb uses only the stable daily CSV; FIRST documents its API as lookup
+only, not for keeping a local copy. The feed has no META size, so the
+decompressed cap (EPSS_MAX_UNCOMPRESSED_BYTES) is the hard abort.
+"""
+from __future__ import annotations
+
+import codecs
+import csv
+import math
+from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
+from pathlib import Path
+
+from scanengine.vulnkb.extract import EPSS_MAX_UNCOMPRESSED_BYTES, open_gzip_stream
+from scanengine.vulnkb.http import EPSS_CURRENT, HttpGetResult, NetworkDisabledError
+from scanengine.vulnkb.store import EpssRecord, FeedMeta, VulnStore
+
+EPSS_MAX_GZ_BYTES = 50 * 1024 * 1024
+# Re-exported: 100 MiB hard cap on the decompressed CSV.
+EPSS_MAX_UNCOMPRESSED_BYTES = EPSS_MAX_UNCOMPRESSED_BYTES
+EPSS_MAX_LINE_CHARS = 4096
+_BATCH = 10_000
+
+EPSS_HOME = "https://www.first.org/epss/"
+EPSS_FAQ = "https://www.first.org/epss/faq"
+EPSS_LICENSE_NAME = "FIRST EPSS (free to use; attribution requested)"
+# From the FIRST EPSS FAQ, "Is EPSS free to use?", copied exactly (re-read 13 Nov 2026).
+# The Get the Data page had no usage agreement or citation sentence on that date.
+EPSS_FAQ_SENTENCE = (
+    "EPSS scores are published freely via CSV download and API with no registration "
+    "required. Attribution is requested when EPSS data is used in publications or products."
+)
+EPSS_FAQ_READ_ON = "2026-11-13"
+EPSS_ATTRIBUTION = (
+    f"{EPSS_FAQ_SENTENCE}\n"
+    f"Source: FIRST.org, {EPSS_HOME} (FAQ {EPSS_FAQ}, read {EPSS_FAQ_READ_ON}).\n"
+    "Report line: EPSS data: FIRST.org"
+)
+
+
+def _lines(fp) -> Iterator[str]:
+    """Decode a capped binary stream as UTF-8 lines, reading in bounded chunks."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+    pending = ""
+    while True:
+        chunk = fp.read(64 * 1024)
+        text = decoder.decode(chunk, final=not chunk)
+        pending += text
+        *complete, pending = pending.split("\n")
+        for line in complete:
+            yield line.rstrip("\r")
+        if len(pending) > EPSS_MAX_LINE_CHARS:
+            raise ValueError("epss csv line too long")
+        if not chunk:
+            break
+    if pending:
+        yield pending.rstrip("\r")
+
+
+def _header_fields(line: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for part in line.lstrip("#").split(","):
+        key, sep, value = part.partition(":")
+        if sep:
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def _probability(text: str | None) -> float | None:
+    try:
+        value = float(text) if text is not None else None
+    except ValueError:
+        return None
+    if value is None or math.isnan(value) or not 0.0 <= value <= 1.0:
+        return None
+    return value
+
+
+def stream_import_epss_csv(fp, store: VulnStore) -> tuple[int, str | None, str | None]:
+    """fp is a binary stream of the decompressed CSV, already capped at
+    EPSS_MAX_UNCOMPRESSED_BYTES (open_gzip_stream). Parse the leading '#...'
+    comment for model_version and score_date, then the columns cve, epss,
+    percentile, upserting as it streams. Scores outside [0, 1] are skipped; an
+    out-of-range percentile is stored as None. On any error the current batch
+    is rolled back. Return (rows, model_version, score_date)."""
+    lines = _lines(fp)
+    model_version: str | None = None
+    score_date: str | None = None
+    first = next(lines, None)
+    if first is not None and first.startswith("#"):
+        header = _header_fields(first)
+        model_version = header.get("model_version") or None
+        score_date = header.get("score_date") or None
+        first = next(lines, None)
+    if first is None or [c.strip() for c in first.split(",")][:3] != ["cve", "epss", "percentile"]:
+        raise ValueError("epss csv header must be cve,epss,percentile")
+    rows = 0
+    store.begin_batch()
+    try:
+        for record in csv.reader(lines):
+            if len(record) < 2 or not record[0].startswith("CVE-"):
+                continue
+            score = _probability(record[1])
+            if score is None:
+                continue
+            percentile = _probability(record[2]) if len(record) > 2 else None
+            store.upsert_epss(EpssRecord(cve_id=record[0], score=score, percentile=percentile,
+                                         model_version=model_version, score_date=score_date))
+            rows += 1
+            if rows % _BATCH == 0:
+                store.commit_batch()
+                store.begin_batch()
+        store.commit_batch()
+    except Exception:
+        store.rollback_batch()
+        raise
+    return rows, model_version, score_date
+
+
+def fetch_epss(
+    store: VulnStore,
+    *,
+    allow_network: bool,
+    http_get: Callable[..., HttpGetResult],
+    work_dir: Path,
+) -> FeedMeta:
+    """GET EPSS_CURRENT (the stable URL; https_get follows its same-host,
+    allowlisted redirect to the dated file). Stream-gunzip with
+    EPSS_MAX_UNCOMPRESSED_BYTES and stream-import. On a decompressed-size
+    abort (or any other failure) delete the dest and do not mark the feed
+    complete. Never calls the EPSS API."""
+    if not allow_network:
+        raise NetworkDisabledError("fetch_epss requires allow_network=True")
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dest = work_dir / "epss_scores-current.csv.gz"
+    try:
+        result = http_get(EPSS_CURRENT, dest=dest, max_bytes=EPSS_MAX_GZ_BYTES)
+        with open_gzip_stream(dest, max_bytes=EPSS_MAX_UNCOMPRESSED_BYTES) as fp:
+            _rows, _model, score_date = stream_import_epss_csv(fp, store)
+        meta = FeedMeta(
+            feed="epss",
+            source_url=EPSS_CURRENT,
+            retrieved_at=datetime.now(timezone.utc).isoformat(),
+            last_modified=score_date or result.last_modified,
+            content_sha256=result.sha256,
+            byte_size=result.byte_size,
+            license_name=EPSS_LICENSE_NAME,
+            attribution=EPSS_ATTRIBUTION,
+        )
+        store.set_meta(meta)
+    except Exception:
+        store.rollback_batch()
+        dest.unlink(missing_ok=True)
+        raise
+    return meta

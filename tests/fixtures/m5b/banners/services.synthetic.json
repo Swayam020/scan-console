@@ -1,0 +1,13 @@
+[
+  {"device": "192.0.2.10", "port": 443, "banner": "Acme Widget 1.2.3",
+   "cpes": ["cpe:/a:acme:widget:1.2.3"], "version": "1.2.3", "service": "https"},
+  {"device": "192.0.2.11", "port": 443, "banner": "Acme Widget 1.2.3 (Ubuntu)",
+   "cpes": ["cpe:/a:acme:widget:1.2.3", "cpe:/o:canonical:ubuntu_linux"], "version": "1.2.3",
+   "service": "https"},
+  {"device": "198.51.100.7", "port": 8080, "banner": "Acme Widget",
+   "cpes": ["cpe:/a:acme:widget"], "version": "", "service": "http"},
+  {"device": "203.0.113.9", "port": 22, "banner": "Acme Widget 1.2.3 Debian-1+deb0u1",
+   "cpes": ["cpe:/a:acme:widget:1.2.3"], "version": "1.2.3", "service": "ssh"},
+  {"device": "203.0.113.10", "port": 80, "banner": "Acme Widget 1.2.3 (el7)",
+   "cpes": ["cpe:/a:acme:widget:1.2.3"], "version": "1.2.3", "service": "http"}
+]

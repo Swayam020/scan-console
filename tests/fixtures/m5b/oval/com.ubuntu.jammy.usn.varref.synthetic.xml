@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic, in the shape Canonical's real feeds use: the dpkginfo_object names its
+     binary packages through a var_ref to a constant_variable, and the inventory
+     definition / extend_definition are present. Fictional package and ids only. -->
+<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"
+                  xmlns:ind-def="http://oval.mitre.org/XMLSchema/oval-definitions-5#independent"
+                  xmlns:linux-def="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux">
+  <definitions>
+    <definition id="oval:com.ubuntu.jammy:def:100" class="inventory" version="1">
+      <metadata><title>Check that Ubuntu 22.04 LTS (jammy) is installed.</title><description/></metadata>
+      <criteria>
+        <criterion test_ref="oval:com.ubuntu.jammy:tst:100" comment="The host is part of the unix family."/>
+      </criteria>
+    </definition>
+    <definition id="oval:com.ubuntu.jammy:def:3001" class="patch" version="1">
+      <metadata>
+        <title>USN-0003-1 -- WidgetD vulnerabilities</title>
+        <reference source="USN" ref_id="USN-0003-1" ref_url="https://ubuntu.com/security/notices/USN-0003-1"/>
+        <reference source="CVE" ref_id="CVE-0000-3101" ref_url="https://www.cve.org/CVERecord?id=CVE-0000-3101"/>
+        <reference source="CVE" ref_id="CVE-0000-3102" ref_url="https://www.cve.org/CVERecord?id=CVE-0000-3102"/>
+        <description>Synthetic.</description>
+      </metadata>
+      <criteria>
+        <extend_definition applicability_check="true" definition_ref="oval:com.ubuntu.jammy:def:100"/>
+        <criterion test_ref="oval:com.ubuntu.jammy:tst:3001" comment="widgetd source package in jammy, is affected and has been fixed."/>
+      </criteria>
+    </definition>
+  </definitions>
+  <tests>
+    <ind-def:family_test id="oval:com.ubuntu.jammy:tst:100" check="at least one" version="1">
+      <ind-def:object object_ref="oval:com.ubuntu.jammy:obj:100"/>
+      <ind-def:state state_ref="oval:com.ubuntu.jammy:ste:100"/>
+    </ind-def:family_test>
+    <linux-def:dpkginfo_test id="oval:com.ubuntu.jammy:tst:3001" version="1" check="at least one">
+      <linux-def:object object_ref="oval:com.ubuntu.jammy:obj:3001"/>
+      <linux-def:state state_ref="oval:com.ubuntu.jammy:ste:3001"/>
+    </linux-def:dpkginfo_test>
+  </tests>
+  <objects>
+    <ind-def:family_object id="oval:com.ubuntu.jammy:obj:100" version="1"/>
+    <linux-def:dpkginfo_object id="oval:com.ubuntu.jammy:obj:3001" version="1" comment="The 'widgetd' package binaries">
+      <linux-def:name var_ref="oval:com.ubuntu.jammy:var:3001" var_check="at least one"/>
+    </linux-def:dpkginfo_object>
+  </objects>
+  <states>
+    <ind-def:family_state id="oval:com.ubuntu.jammy:ste:100" version="1"><ind-def:family>unix</ind-def:family></ind-def:family_state>
+    <linux-def:dpkginfo_state id="oval:com.ubuntu.jammy:ste:3001" version="1">
+      <linux-def:evr datatype="debian_evr_string" operation="less than">1:9.9p9-1ubuntu0.5</linux-def:evr>
+    </linux-def:dpkginfo_state>
+  </states>
+  <variables>
+    <constant_variable id="oval:com.ubuntu.jammy:var:3001" version="1" datatype="string" comment="The 'widgetd' package binaries">
+      <value>widgetd</value>
+      <value>widgetd-client</value>
+    </constant_variable>
+  </variables>
+</oval_definitions>

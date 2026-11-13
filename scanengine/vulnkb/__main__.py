@@ -1,0 +1,135 @@
+"""Interim CLI for the local vulnerability knowledge base.
+
+    python -m scanengine.vulnkb update --download --i-understand-this-downloads-publisher-feeds \
+        [--feeds nvd,oval,kev,epss] [--releases focal,jammy,noble] [--store PATH] [--measure-memory]
+    python -m scanengine.vulnkb export --dest DIR [--store PATH]
+    python -m scanengine.vulnkb import --from DIR [--store PATH]
+
+`update` is the only subcommand that touches the internet, and only with BOTH flags. A full
+update downloads several hundred MB of public NVD, Canonical OVAL, CISA KEV and FIRST EPSS data.
+The first real download needed the project owner's explicit OK (given 13 Nov 2026). Unit tests
+never run it. export/import never touch the network. `scan update-kb` replaces this once wired.
+"""
+from __future__ import annotations
+
+import argparse
+import sqlite3
+import sys
+from pathlib import Path
+
+from scanengine.vulnkb.epss import EPSS_LICENSE_NAME
+from scanengine.vulnkb.http import (
+    EPSS_CURRENT,
+    KEV_JSON,
+    NVD_FEED_GZ,
+    OVAL_CVE_BZ2,
+    OVAL_USN_BZ2,
+)
+from scanengine.vulnkb.kev import KEV_LICENSE_NAME
+from scanengine.vulnkb.nvd import NVD_LICENSE_NAME
+from scanengine.vulnkb.oval import OVAL_LICENSE_NAME
+from scanengine.vulnkb.update import (
+    default_store_path,
+    export_kb,
+    import_kb,
+    parse_feeds,
+    parse_releases,
+    update_kb,
+)
+
+CONFIRM_FLAG = "--i-understand-this-downloads-publisher-feeds"
+
+
+def _sources(feeds: list[str], releases: tuple[str, ...]) -> list[str]:
+    lines = []
+    if "kev" in feeds:
+        lines.append(f"kev   {KEV_JSON}  [{KEV_LICENSE_NAME}]")
+    if "epss" in feeds:
+        lines.append(f"epss  {EPSS_CURRENT}  [{EPSS_LICENSE_NAME}]")
+    if "oval" in feeds:
+        for r in releases:
+            lines.append(f"oval  {OVAL_CVE_BZ2.format(release=r)}  [{OVAL_LICENSE_NAME}]")
+            lines.append(f"oval  {OVAL_USN_BZ2.format(release=r)}  [{OVAL_LICENSE_NAME}]")
+    if "nvd" in feeds:
+        lines.append(f"nvd   {NVD_FEED_GZ.format(name='<year|modified|recent>')} (+ .meta)"
+                     f"  [{NVD_LICENSE_NAME}]")
+    return lines
+
+
+def _mib(n: int) -> str:
+    return f"{n / (1024 * 1024):.1f} MiB"
+
+
+def _update(args: argparse.Namespace) -> int:
+    try:
+        feeds = parse_feeds(args.feeds)
+        releases = parse_releases(args.releases)
+    except ValueError as exc:
+        print(f"vulnkb: {exc}", file=sys.stderr)
+        return 2
+    if not args.download:
+        print("vulnkb: no network call made. `update` needs --download (and "
+              f"{CONFIRM_FLAG}) to fetch publisher feeds.", file=sys.stderr)
+        return 2
+    print("Sources and licences:")
+    for line in _sources(feeds, releases):
+        print(f"  {line}")
+    if not args.confirm:
+        print(f"vulnkb: no network call made. Add {CONFIRM_FLAG} to download.", file=sys.stderr)
+        return 2
+    store = Path(args.store) if args.store else default_store_path()
+    result = update_kb(store_path=store, allow_network=True, feeds=feeds,
+                       ubuntu_releases=releases)
+    total = sum(d.byte_size for d in result.downloads)
+    print(f"downloads ({len(result.downloads)} files, {_mib(total)} = {total} bytes):")
+    for d in result.downloads:
+        shown = d.url if d.final_url == d.url else f"{d.url} -> {d.final_url}"
+        print(f"  {d.sha256}  {d.byte_size:>11}  {d.seconds:8.1f}s  {shown}")
+    for note in result.notes:
+        print(f"note: {note}")
+    size = result.store_path.stat().st_size if result.store_path.exists() else 0
+    print(f"duration: {result.duration_s:.1f}s")
+    print(f"store: {result.store_path} ({_mib(size)})")
+    print(f"attribution: {result.attribution_path}")
+    if args.measure_memory:
+        print(f"peak RSS: {_mib(result.peak_rss_bytes)} ({result.peak_rss_bytes} bytes)")
+    if not result.ok:
+        print(f"vulnkb: failed feeds: {', '.join(result.failed)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m scanengine.vulnkb")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    up = sub.add_parser("update", help="refresh the local KB from publisher feeds")
+    up.add_argument("--download", action="store_true")
+    up.add_argument(CONFIRM_FLAG, dest="confirm", action="store_true")
+    up.add_argument("--feeds", help="comma list from nvd,oval,kev,epss (default: all)")
+    up.add_argument("--releases", help="comma list of Ubuntu codenames (default: focal,jammy,noble)")
+    up.add_argument("--store", help="store path (default: ~/.local/share/scan-console/vulnkb.sqlite)")
+    up.add_argument("--measure-memory", action="store_true")
+    ex = sub.add_parser("export", help="write an offline bundle (no network)")
+    ex.add_argument("--dest", required=True)
+    ex.add_argument("--store")
+    im = sub.add_parser("import", help="install an offline bundle (no network)")
+    im.add_argument("--from", dest="source", required=True)
+    im.add_argument("--store")
+    args = parser.parse_args(argv)
+    if args.cmd == "update":
+        return _update(args)
+    store = Path(args.store) if args.store else default_store_path()
+    try:
+        if args.cmd == "export":
+            print(export_kb(store, Path(args.dest)))
+        else:
+            import_kb(Path(args.source), store)
+            print(store)
+    except (OSError, ValueError, sqlite3.Error) as exc:   # sqlite3: fix wave 3 item 12
+        print(f"vulnkb: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

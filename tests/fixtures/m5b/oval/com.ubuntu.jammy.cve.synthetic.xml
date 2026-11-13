@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"
+                  xmlns:linux="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux">
+  <generator>
+    <schema_version>5.11.2</schema_version>
+    <timestamp>2026-01-15T00:00:00</timestamp>
+  </generator>
+  <definitions>
+    <definition id="oval:com.ubuntu.jammy:def:00002001000" version="1" class="vulnerability">
+      <metadata>
+        <title>CVE-0000-2001 on Ubuntu 22.04 LTS (jammy) - widgetd</title>
+        <description>Synthetic widgetd vulnerability for tests.</description>
+        <affected family="unix">
+          <platform>Ubuntu 22.04 LTS</platform>
+        </affected>
+        <reference source="CVE" ref_id="CVE-0000-2001"
+                   ref_url="https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-0000-2001"/>
+      </metadata>
+      <criteria operator="AND">
+        <criterion test_ref="oval:com.ubuntu.jammy:tst:2001"
+                   comment="widgetd package in jammy is affected and is less than 1.2.3-4ubuntu0.1"/>
+      </criteria>
+    </definition>
+    <definition id="oval:com.ubuntu.jammy:def:00002999000" version="1" class="vulnerability">
+      <metadata>
+        <title>CVE-0000-2999 unresolvable test</title>
+        <reference source="CVE" ref_id="CVE-0000-2999"/>
+      </metadata>
+      <criteria>
+        <criterion test_ref="oval:com.ubuntu.jammy:tst:missing"/>
+      </criteria>
+    </definition>
+  </definitions>
+  <tests>
+    <linux:dpkginfo_test id="oval:com.ubuntu.jammy:tst:2001" version="1"
+                         check="at least one" check_existence="at_least_one_exists">
+      <linux:object object_ref="oval:com.ubuntu.jammy:obj:2001"/>
+      <linux:state state_ref="oval:com.ubuntu.jammy:ste:2001"/>
+    </linux:dpkginfo_test>
+  </tests>
+  <objects>
+    <linux:dpkginfo_object id="oval:com.ubuntu.jammy:obj:2001" version="1">
+      <linux:name>widgetd</linux:name>
+    </linux:dpkginfo_object>
+  </objects>
+  <states>
+    <linux:dpkginfo_state id="oval:com.ubuntu.jammy:ste:2001" version="1">
+      <linux:evr datatype="debian_evr_string" operation="less than">0:1.2.3-4ubuntu0.1</linux:evr>
+    </linux:dpkginfo_state>
+  </states>
+</oval_definitions>

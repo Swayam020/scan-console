@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!-- Synthetic nmap -sV output (RFC 5737 address, fictional product). -->
+<nmaprun>
+  <host><status state="up"/><address addr="192.0.2.40" addrtype="ipv4"/>
+    <ports>
+      <port protocol="tcp" portid="2222"><state state="open"/>
+        <service name="ssh" product="WidgetD" version="9.9p9" extrainfo="protocol 2.0">
+          <cpe>cpe:/a:acme:widget:9.9p9</cpe>
+          <cpe>cpe:/o:example:os:1</cpe>
+        </service>
+      </port>
+      <port protocol="tcp" portid="8081"><state state="open"/><service name="http"/></port>
+    </ports>
+  </host>
+</nmaprun>
