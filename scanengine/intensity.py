@@ -69,9 +69,11 @@ def parse_intensity(block, where: str, *, required: bool) -> Intensity | None:
                      tls)
 
 
-def resolve_intensity(site: Intensity, engagement: Intensity | None = None
-                      ) -> tuple[Intensity, list[str]]:
-    """min(site, engagement if present, product ceiling). Notes describe every clamp."""
+def resolve_intensity(site: Intensity, engagement: Intensity | None = None,
+                      note_default: bool = True) -> tuple[Intensity, list[str]]:
+    """min(site, engagement if present, product ceiling). Notes describe every clamp, and (with
+    note_default) a tls_parallel that comes from the product default, so a run under an approval
+    written before tls_parallel existed says where its parallelism came from."""
     rps, conc = site.web_rps, site.web_concurrency
     notes: list[str] = []
     if engagement is not None:
@@ -100,12 +102,15 @@ def resolve_intensity(site: Intensity, engagement: Intensity | None = None
         notes.append(f"tls_parallel {tls} exceeds product ceiling {TLS_PARALLEL_CEILING}; "
                      f"clamped to {TLS_PARALLEL_CEILING}")
         tls = TLS_PARALLEL_CEILING
+    if tls is None and note_default:
+        notes.append(f"tls_parallel {TLS_PARALLEL_DEFAULT} = product default, not set in site or "
+                     "engagement")
     return Intensity(rps, conc, tls), notes
 
 
 def clamp_to_ceiling(intensity: Intensity) -> tuple[Intensity, list[str]]:
     """The guard's last cap: never inject above the product ceiling."""
-    return resolve_intensity(intensity, None)
+    return resolve_intensity(intensity, None, note_default=False)   # the run already noted it
 
 
 def tls_parallel_of(intensity: Intensity) -> int:

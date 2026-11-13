@@ -39,7 +39,9 @@ def test_parse_rejects_non_positive_and_unknown():
 
 def test_resolve_defaults_unchanged():
     got, notes = resolve_intensity(DEFAULT_INTENSITY)
-    assert got == DEFAULT_INTENSITY and notes == []
+    # item 9: the only note is where tls_parallel came from
+    assert got == DEFAULT_INTENSITY and notes == ["tls_parallel 4 = product default, not set in "
+                                                  "site or engagement"]
 
 
 def test_resolve_min_of_site_and_engagement():
@@ -52,7 +54,7 @@ def test_resolve_min_of_site_and_engagement():
 def test_resolve_engagement_higher_than_site_does_not_raise():
     got, notes = resolve_intensity(Intensity(40, 8), Intensity(80, 20))
     assert got == Intensity(40, 8)
-    assert notes == []   # min() keeps the site; no cap message, no ceiling
+    assert [n for n in notes if "tls_parallel" not in n] == []   # min() keeps the site; no cap
 
 
 def test_resolve_site_above_ceiling_is_clamped_and_noted():
@@ -120,3 +122,25 @@ def test_tls_parallel_of_never_exceeds_the_ceiling():
     # the guard's last cap, even for an Intensity built without resolve_intensity
     assert tls_parallel_of(Intensity(50, 10, 99)) == 8
     assert tls_parallel_of(Intensity(50, 10, 1)) == 1
+
+
+TLS_DEFAULT_NOTE = "tls_parallel 4 = product default, not set in site or engagement"
+
+
+def test_item9_a_product_default_tls_parallel_is_noted():
+    """Spark item 9: an engagement approved before tls_parallel existed gets 4 silently; the run
+    record (the engine's warnings) must say where the 4 came from."""
+    _, notes = resolve_intensity(DEFAULT_INTENSITY)
+    assert TLS_DEFAULT_NOTE in notes
+    _, notes = resolve_intensity(Intensity(50, 10), Intensity(40, 10))   # neither sets it
+    assert TLS_DEFAULT_NOTE in notes
+
+
+def test_item9_no_default_note_when_site_or_engagement_set_it():
+    assert TLS_DEFAULT_NOTE not in resolve_intensity(Intensity(50, 10, 4))[1]
+    assert TLS_DEFAULT_NOTE not in resolve_intensity(Intensity(50, 10), Intensity(50, 10, 2))[1]
+
+
+def test_item9_the_guards_ceiling_clamp_stays_quiet():
+    from scanengine.intensity import clamp_to_ceiling
+    assert clamp_to_ceiling(DEFAULT_INTENSITY)[1] == []     # printed on every nuclei call otherwise
