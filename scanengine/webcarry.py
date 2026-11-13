@@ -83,15 +83,19 @@ def host_ports(run_dir: Path) -> dict[str, dict]:
         except (OSError, ValueError):
             return None
     ports, versions = load("ports.json"), load("versions.json")
-    if ports is None or versions is None:
+    # valid JSON of the wrong shape (a truncated copy, a hand edit) loses the carry, never raises
+    if not isinstance(ports, dict) or not isinstance(versions, dict):
+        return {}
+    if not all(isinstance(e, list) for e in ports.values()) or not all(
+            isinstance(e, dict) and isinstance(e.get("ports", []), list) for e in versions.values()):
         return {}
     out: dict[str, dict] = {}
-    for ip, entries in (ports or {}).items():
+    for ip, entries in ports.items():
         rec = out.setdefault(ip, {"ports": set(), "products": {}})
-        rec["ports"] |= {p.get("port") for p in entries or [] if isinstance(p, dict)}
-    for ip, entry in (versions or {}).items():
+        rec["ports"] |= {p.get("port") for p in entries if isinstance(p, dict)}
+    for ip, entry in versions.items():
         rec = out.setdefault(ip, {"ports": set(), "products": {}})
-        for p in (entry or {}).get("ports") or []:
+        for p in entry.get("ports") or []:
             if isinstance(p, dict):
                 rec["ports"].add(p.get("port"))
                 rec["products"][str(p.get("port"))] = _product_key(p.get("product") or "")

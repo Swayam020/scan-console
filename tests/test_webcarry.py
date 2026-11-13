@@ -488,3 +488,16 @@ def test_item6_carried_nuclei_strings_are_bounded(tmp_path):
     assert max(len(t) for t in texts) <= SCANNED_TEXT_MAX
     assert len(json.dumps(line)) < 20_000
     assert line["template-id"] == "a" and line["matched-at"] == "http://192.0.2.2:80/a"
+
+
+@pytest.mark.parametrize("name", ["ports.json", "versions.json"])
+@pytest.mark.parametrize("text", ["[]", "null", "\"x\"", "5", "{\"192.0.2.2\": 7}",
+                                  "{\"192.0.2.2\": {\"ports\": 3}}", "{\"192.0.2.2\": [\"x\"]}"])
+def test_item7_host_ports_of_a_valid_but_wrong_shaped_json_never_raises(tmp_path, name, text):
+    """Spark item 7: a truncated or hand-edited baseline file loses the carry, never the web stage."""
+    (tmp_path / "ports.json").write_text(json.dumps({"192.0.2.2": [{"port": 80}]}))
+    (tmp_path / name).write_text(text)
+    got = webcarry.host_ports(tmp_path)
+    assert isinstance(got, dict)
+    if text in ("[]", "null", "\"x\"", "5"):
+        assert got == {}
