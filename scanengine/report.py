@@ -398,7 +398,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                         _fleet(run_dir, devices, site),
                         report_vulns.vulns_context(
                             vulns.load_vulns(run_dir), devices, run.stages.get("vulns"),
-                            site.vulns_hide_low_nofix if site else True))
+                            site.vulns_hide_low_nofix if site else True,
+                            (vulns.load_kb_as_of(run_dir) or {}).get("line")))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "

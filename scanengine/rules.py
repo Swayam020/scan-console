@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from scanengine.inventory import agent_active, agent_status
+from scanengine.vulnkb.model import UNVERIFIED
 
 CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
               "role_in", "wazuh", "wazuh_status", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
@@ -187,6 +188,8 @@ def _names(device: dict) -> list[str]:
 
 def _vuln_row_ok(row: dict, when: dict, critical: bool) -> bool:
     confidence = row.get("confidence")
+    if row.get("status") == UNVERIFIED:
+        return False                      # distro-named banner, likely backported: no rule fires
     if critical and confidence not in ("distro", "authenticated"):
         return False                      # a banner (or unverified) row never makes a critical
     if "vuln_kev" in when and bool(row.get("kev")) is not when["vuln_kev"]:

@@ -3,7 +3,13 @@
 Runs after the scan stages and before analyse (pipeline), and again on `scan rebuild` / `scan
 import-harness`. Local and deterministic: no network, no SIEM (works with `siem: none`); the KB is
 opened read-only. A missing or empty KB skips the step with a note that says how to get one; a
-file that is not a KB fails the step with the reason. Neither ever stops the run.
+file that is not a KB fails the step with the reason. Neither ever stops the run. A step that
+does not finish sets an earlier vulns.json aside as vulns.stale.json (renamed, not deleted), so a
+rebuild without a KB never attaches, renders or fires rules on rows from another lookup.
+
+vulns.json is {"knowledge_base": {...}, "vulns": [rows]}: the rows are
+scanengine.vulnkb.model's VulnFinding.to_json(), sorted; knowledge_base dates the KB's feeds
+from its meta rows. A bare array (written before the date line) still loads.
 
 The services are the inventory's port records (inventory.build): the nmap product string as the
 banner, nmap's CPEs and version. Matching, confidence and the KEV/EPSS join are
@@ -11,16 +17,19 @@ scanengine.vulnkb.model.analyse_vulns; nothing is decided here.
 """
 import json
 import os
+import re
 import sqlite3
+from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from scanengine.vulnkb.model import analyse_vulns, write_vulns_json
+from scanengine.vulnkb.model import analyse_vulns
 from scanengine.vulnkb.observe import ObservedService
 from scanengine.vulnkb.store import VulnStore
 from scanengine.vulnkb.update import VULNKB_TABLES, default_store_path
 
 VULNS_JSON = "vulns.json"
+STALE_JSON = "vulns.stale.json"
 KB_ENV = "SCAN_VULNKB"          # a KB somewhere else than ~/.local/share/scan-console/
 GET_A_KB = "run `scan update-kb` (online) or `scan import-kb` (offline bundle) first"
 
@@ -52,7 +61,72 @@ def observed_services(devices: list[dict]) -> list[ObservedService]:
     return out
 
 
+_ISO_DAY = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+
+def _day(meta) -> str | None:
+    """A feed's date: the publisher's (an ISO stamp, an HTTP Last-Modified date, EPSS's score
+    date) when the meta row has one, else the day it was retrieved."""
+    for value in (meta.last_modified, meta.retrieved_at):
+        if not value:
+            continue
+        m = _ISO_DAY.match(value.strip())
+        if m:
+            return m.group(1)
+        try:
+            return parsedate_to_datetime(value).date().isoformat()
+        except (TypeError, ValueError, IndexError):
+            continue
+    return None
+
+
+def kb_as_of(store: VulnStore) -> dict:
+    """The KB's feed dates from its meta rows. NVD: the newest of its feeds (the yearly files and
+    the modified feed); OVAL: one date per release and kind; KEV; EPSS (its score date)."""
+    nvd, oval, kev, epss = [], {}, None, None
+    for meta in store.iter_meta():
+        day = _day(meta)
+        if meta.feed == "nvd" or meta.feed.startswith("nvd-"):
+            nvd += [day] if day else []
+        elif meta.feed.startswith("oval-"):
+            oval[meta.feed[len("oval-"):]] = day
+        elif meta.feed == "kev":
+            kev = day
+        elif meta.feed == "epss":
+            epss = day
+    kb = {"nvd": max(nvd) if nvd else None, "oval": dict(sorted(oval.items())), "kev": kev,
+          "epss": epss}
+    na = "not loaded"
+    oval_text = ", ".join(f"{k} {v or 'undated'}" for k, v in kb["oval"].items()) or na
+    kb["line"] = (f"Knowledge base as of: NVD {kb['nvd'] or na}, OVAL {oval_text}, "
+                  f"KEV {kev or na}, EPSS {epss or na}")
+    return kb
+
+
+def _write(path: Path, findings, kb: dict) -> None:
+    data = {"knowledge_base": kb,
+            "vulns": [f.to_json() for f in findings]}     # analyse_vulns sorts (device, port, cve)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _set_aside(run_dir: Path, res: VulnsResult) -> VulnsResult:
+    """Not done: an earlier lookup's vulns.json becomes vulns.stale.json (kept for the record,
+    never loaded), so nothing downstream can read its rows as this run's."""
+    current = Path(run_dir) / VULNS_JSON
+    if current.exists():
+        os.replace(current, Path(run_dir) / STALE_JSON)
+        res.reason = f"{res.reason} (an earlier vulns.json was set aside as {STALE_JSON})"
+    return res
+
+
 def run_vulns(run_dir: Path, devices: list[dict], store_path: Path | None = None) -> VulnsResult:
+    res = _lookup(run_dir, devices, store_path)
+    return res if res.state == "done" else _set_aside(run_dir, res)
+
+
+def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> VulnsResult:
     path = Path(store_path) if store_path is not None else kb_path()
     if not path.is_file():
         return VulnsResult("skipped", f"no vulnerability knowledge base at {path}: {GET_A_KB}")
@@ -68,13 +142,14 @@ def run_vulns(run_dir: Path, devices: list[dict], store_path: Path | None = None
                                           f"CVEs: {GET_A_KB}")
         services = observed_services(devices)
         findings = analyse_vulns(services, store)
+        kb = kb_as_of(store)
     except sqlite3.Error as exc:
         return VulnsResult("failed", f"{path}: cannot read the vulnerability knowledge base "
                                      f"({exc})")
     finally:
         if store is not None:
             store.close()
-    write_vulns_json(findings, Path(run_dir) / VULNS_JSON)
+    _write(Path(run_dir) / VULNS_JSON, findings, kb)
     return VulnsResult("done", counts={
         "services": len(services), "cves": len(findings),
         "kev": sum(1 for f in findings if f.kev),
@@ -82,13 +157,25 @@ def run_vulns(run_dir: Path, devices: list[dict], store_path: Path | None = None
         "banner": sum(1 for f in findings if f.confidence == "banner")})
 
 
-def load_vulns(run_dir: Path) -> list[dict] | None:
-    """vulns.json's rows, or None when the run has none (step skipped, failed or never run)."""
+def _load(run_dir: Path):
     try:
-        rows = json.loads((Path(run_dir) / VULNS_JSON).read_text())
+        return json.loads((Path(run_dir) / VULNS_JSON).read_text())
     except (OSError, ValueError):
         return None
+
+
+def load_vulns(run_dir: Path) -> list[dict] | None:
+    """vulns.json's rows, or None when the run has none (step skipped, failed or never run).
+    vulns.stale.json is never read."""
+    data = _load(run_dir)
+    rows = data.get("vulns") if isinstance(data, dict) else data
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def load_kb_as_of(run_dir: Path) -> dict | None:
+    data = _load(run_dir)
+    kb = data.get("knowledge_base") if isinstance(data, dict) else None
+    return kb if isinstance(kb, dict) else None
 
 
 def attach(devices: list[dict], rows: list[dict] | None) -> None:

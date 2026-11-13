@@ -75,7 +75,7 @@ def no_network(monkeypatch):
 
 def rows(run_dir):
     return [(r["device"], r["port"], r["cve"], r["confidence"], r["status"])
-            for r in json.loads((run_dir / "vulns.json").read_text())]
+            for r in json.loads((run_dir / "vulns.json").read_text())["vulns"]]
 
 
 def test_the_services_come_from_the_inventory_ports_with_something_to_match(tmp_path):
@@ -333,7 +333,7 @@ def test_a_banner_alone_never_makes_a_critical():
     distro_kev = vdev({"kev": True, "confidence": "distro"})
     for d in (banner_kev, unverified_kev):
         assert rules_mod.evaluate([d], [_rule("critical", {"vuln_kev": True})]) == []
-        assert rules_mod.evaluate([d], [_rule("high", {"vuln_kev": True})]) != []
+    assert rules_mod.evaluate([banner_kev], [_rule("high", {"vuln_kev": True})]) != []
     assert rules_mod.evaluate([distro_kev], [_rule("critical", {"vuln_kev": True})]) != []
 
 
@@ -416,7 +416,8 @@ def test_the_site_vulns_option_defaults_on_and_is_checked(tmp_path):
 
 def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_network):
     v = _ctx(tmp_path)["vulns"]
-    assert v["status"] == "done" and v["total"] == 6 and v["shown"] == 5 and v["hidden_nofix"] == 1
+    assert v["status"] == "done" and v["total"] == 6 and v["shown"] == 4 and v["hidden_nofix"] == 1
+    assert v["unverified"] == 1
     c = v["cards"]
     assert c["worst_device"] == {"id": "192.0.2.21", "name": "192.0.2.21", "cvss_sum": 15.6,
                                  "count": 2}
@@ -424,7 +425,7 @@ def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_netw
     assert c["worst_cve"] == {"cve": "CVE-0000-0101", "cvss": 9.8, "epss": 0.91, "kev": True,
                               "confidence": ["banner (not confirmed)"]}
     dev = v["by_device"]
-    assert [r["id"] for r in dev["rows"]] == ["192.0.2.21", "192.0.2.10", "192.0.2.30"]
+    assert [r["id"] for r in dev["rows"]] == ["192.0.2.21", "192.0.2.10"]
     assert dev["more"] == 0
     ssh = dev["rows"][0]
     assert ssh["port"] == 22 and ssh["product"] == "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5"
@@ -432,17 +433,15 @@ def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_netw
     assert ssh["max_cvss"] == 8.1 and ssh["kev"] is False
     assert ssh["confidence"] == ["distro", "distro, no fix released"]
     assert [r["product"] for r in v["by_product"]["rows"]] == [
-        "Acme Widget 1.2.3", "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5", "Apache httpd 9.9.9 ((Ubuntu))"]
+        "Acme Widget 1.2.3", "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5"]
     assert [r["cve"] for r in v["by_cve"]["rows"]] == [
-        "CVE-0000-0101", "CVE-0000-0203", "CVE-0000-0201", "CVE-0000-0301", "CVE-0000-0102"]
-    unverified = next(r for r in v["by_cve"]["rows"] if r["cve"] == "CVE-0000-0301")
-    assert unverified["confidence"] == ["banner, distro-patched, unverified"]
+        "CVE-0000-0101", "CVE-0000-0203", "CVE-0000-0201", "CVE-0000-0102"]
     assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-0000-0202"]
 
 
 def test_with_the_option_off_no_fix_rows_stay_in_the_main_tables(tmp_path, no_network):
     v = _ctx(tmp_path, vulns_block={"hide_low_nofix": False})["vulns"]
-    assert v["shown"] == 6 and v["hidden_nofix"] == 0 and v["appendix_nofix"]["rows"] == []
+    assert v["shown"] == 5 and v["hidden_nofix"] == 0 and v["appendix_nofix"]["rows"] == []
     assert "CVE-0000-0202" in [r["cve"] for r in v["by_cve"]["rows"]]
 
 
@@ -492,5 +491,150 @@ def test_a_run_from_before_the_vulns_step_has_no_cve_section(tmp_path):
 
 def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_network):
     points = _ctx(tmp_path)["summary_points"]
-    assert ("5 CVEs matched on 3 devices (1 known-exploited); 3 from service banners only, "
-            "not confirmed; 1 Ubuntu no-fix CVE below CVSS 7 in Appendix G") in points
+    assert ("4 CVEs matched on 2 devices (1 known-exploited); 2 from service banners only, "
+            "not confirmed; 1 unverified, see Appendix H; "
+            "1 Ubuntu no-fix CVE below CVSS 7 in Appendix G") in points
+
+
+# --- review wave (the reviewer 22:59 IST): five changes ---------------------------------------------------
+
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+UNVERIFIED = "distro-patched, unverified"
+
+
+def _product_rule(rule_id):
+    return next(r for r in rules_mod.load(CONFIG_DIR / "rules.yml").rules if r.id == rule_id)
+
+
+def test_1_the_kev_banner_rule_ignores_distro_patched_unverified_rows():
+    rule = _product_rule("vuln-kev-banner")
+    unverified_kev = vdev({"kev": True, "confidence": "banner", "status": UNVERIFIED})
+    banner_kev = vdev({"kev": True, "confidence": "banner", "status": "vulnerable"})
+    assert rules_mod.evaluate([unverified_kev], [rule]) == []
+    assert rules_mod.evaluate([banner_kev], [rule]) != []
+    # an unverified row satisfies no vuln_* condition at all, whatever the rule asks
+    for when in ({"vuln_kev": True}, {"vuln_confidence_in": ["banner"]}, {"vuln_epss_min": 0.0}):
+        assert not rules_mod.matches(vdev({"kev": True, "epss": 0.9, "confidence": "banner",
+                                           "status": UNVERIFIED}), when)
+
+
+def _nofix(cve, cvss):
+    return {"device": "192.0.2.21", "port": 22, "cve": cve, "cvss": cvss, "kev": False,
+            "epss": None, "confidence": "distro", "status": "vulnerable, no fix released",
+            "source": "oval"}
+
+
+SSH_DEVICES = [{"id": "192.0.2.21", "ips": ["192.0.2.21"], "names": {},
+                "ports": [{"port": 22, "proto": "tcp", "service": "ssh", "product": "OpenSSH 9"}]}]
+
+
+def test_2_a_no_fix_row_without_cvss_stays_in_the_main_tables_as_cvss_unknown(tmp_path,
+                                                                              no_network):
+    from scanengine import report
+    from scanengine.report_vulns import vulns_context
+    v = vulns_context([_nofix("CVE-0000-0501", None), _nofix("CVE-0000-0502", 5.0)],
+                      SSH_DEVICES, stage=None, hide_low_nofix=True)
+    assert v["shown"] == 1 and v["hidden_nofix"] == 1
+    assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-0000-0502"]
+    row = v["by_cve"]["rows"][0]
+    assert row["cve"] == "CVE-0000-0501" and row["cvss"] is None
+    assert row["cvss_label"] == "CVSS unknown"
+    assert v["by_device"]["rows"][0]["max_cvss_label"] == "CVSS unknown"
+    ctx = _ctx(tmp_path)
+    ctx["vulns"] = v
+    html = report.render_html(ctx)
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert "CVE-0000-0501" in sec and "CVSS unknown" in sec
+
+
+def test_3_unverified_rows_leave_the_cards_and_tables_for_an_appendix(tmp_path, no_network):
+    from scanengine import report
+    ctx = _ctx(tmp_path)
+    v = ctx["vulns"]
+    assert v["unverified"] == 1
+    assert [r["cve"] for r in v["appendix_unverified"]["rows"]] == ["CVE-0000-0301"]
+    assert v["appendix_unverified"]["rows"][0]["product"] == "Apache httpd 9.9.9 ((Ubuntu))"
+    for table in ("by_device", "by_product", "by_cve"):
+        assert all("unverified" not in " ".join(r["confidence"]) for r in v[table]["rows"]), table
+    assert "192.0.2.30" not in json.dumps(v["cards"])
+    html = report.render_html(ctx)
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert "CVE-0000-0301" not in sec and "1 unverified, see Appendix H" in sec
+    appendix = html[html.index("Appendix H"):]
+    assert "CVE-0000-0301" in appendix and "distro-patched, unverified" in appendix
+
+
+def test_4_the_kb_date_line_is_in_vulns_json_and_the_cve_section(tmp_path, no_network):
+    from vuln_fixture import KB_LINE
+    from scanengine import report
+    from scanengine.vulns import load_kb_as_of, load_vulns
+    ctx = _ctx(tmp_path)
+    run = tmp_path / "runs" / "lab" / "20261113_100000"
+    data = json.loads((run / "vulns.json").read_text())
+    kb = data["knowledge_base"]
+    assert kb["line"] == KB_LINE
+    assert kb["nvd"] == "2026-11-12" and kb["kev"] == "2026-11-10" and kb["epss"] == "2026-11-12"
+    assert kb["oval"] == {"jammy-cve": "2026-11-11", "jammy-pkg": "2026-11-13"}
+    assert load_kb_as_of(run) == kb and len(load_vulns(run)) == 6
+    assert ctx["vulns"]["kb_as_of"] == KB_LINE
+    html = report.render_html(ctx)
+    assert KB_LINE in html[html.index('id="cves"'):html.index("3 Exposed services")]
+
+
+def test_4_a_kb_without_some_feeds_says_not_loaded(tmp_path, no_network):
+    from scanengine.vulnkb.store import VulnStore
+    from scanengine.vulns import kb_as_of
+    s = VulnStore(tmp_path / "kb.sqlite")
+    s.initialize()
+    kb = kb_as_of(s)
+    s.close()
+    assert kb["line"] == ("Knowledge base as of: NVD not loaded, OVAL not loaded, KEV not loaded, "
+                          "EPSS not loaded")
+
+
+def test_4_a_vulns_json_from_before_the_date_line_still_loads(tmp_path):
+    from scanengine.vulns import load_kb_as_of, load_vulns
+    (tmp_path / "vulns.json").write_text(json.dumps([_nofix("CVE-0000-0501", 9.0)]))
+    assert [r["cve"] for r in load_vulns(tmp_path)] == ["CVE-0000-0501"]
+    assert load_kb_as_of(tmp_path) is None
+
+
+def test_5_a_rebuild_that_skips_the_step_sets_the_old_rows_aside(tmp_path, monkeypatch,
+                                                                 no_network):
+    import argparse
+    from scanengine import cli, report
+    from scanengine.run import RunState
+    from test_report_context import make_site
+    from scanengine.site import load_site
+    sites = tmp_path / "sites"
+    make_site(sites, name="lab")
+    monkeypatch.setenv("SCAN_SITES_DIR", str(sites))
+    monkeypatch.setattr(cli, "_oui_table", lambda path=None: {})
+    run = plant_run(tmp_path / "runs" / "lab" / "20261113_100000")
+    (run / "rules.yml").write_text((CONFIG_DIR / "rules.yml").read_text())
+    RunState(id=run.name, range="192.0.2.0/24", profile="standard",
+             started="2026-11-13T10:00:00+05:30", scanner_ip=None, privileged=False, stages={},
+             state="done", site="lab").save(run)
+
+    def rebuild():
+        assert cli.cmd_rebuild(argparse.Namespace(run_dir=str(run), site=None)) == 0
+        return {f["rule"] for f in json.loads((run / "findings.json").read_text())["findings"]}
+
+    monkeypatch.setenv("SCAN_VULNKB", str(build_store(tmp_path / "kb.sqlite")))
+    assert "vuln-kev-banner" in rebuild()                     # the first rebuild found the KEV row
+    before = (run / "vulns.json").read_text()
+
+    monkeypatch.setenv("SCAN_VULNKB", str(tmp_path / "gone.sqlite"))
+    fired = rebuild()
+    assert not (run / "vulns.json").exists()
+    assert (run / "vulns.stale.json").read_text() == before    # renamed, not deleted
+    assert not any(r.startswith("vuln-") for r in fired)      # no vuln_* rule fires on stale rows
+    inv = json.loads((run / "inventory.json").read_text())
+    devices = inv["devices"] if isinstance(inv, dict) else inv
+    assert all("vulns" not in d for d in devices)
+    ctx = report.build_context(run, load_site("lab", root=sites), NOW)
+    assert ctx["vulns"]["status"] == "skipped"
+    html = report.render_html(ctx)
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert "CVEs were not looked up in this run (skipped): no vulnerability knowledge base" in sec
+    assert "CVE-0000-0101" not in html

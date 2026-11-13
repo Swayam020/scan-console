@@ -27,6 +27,20 @@ def _cpe(cve: str, vp: str) -> CpeMatch:
                     vulnerable=True, version_end_including="99.0")
 
 
+# (feed, retrieved_at, last_modified): the shapes the real importers write (NVD's ISO stamp,
+# an HTTP Last-Modified date, EPSS's score date, none at all)
+KB_META = [
+    ("nvd-2025", "2026-11-13T09:00:00+00:00", "2026-01-02T03:00:00.000"),
+    ("nvd-modified", "2026-11-13T09:00:00+00:00", "2026-11-12T23:10:00.000"),
+    ("oval-jammy-cve", "2026-11-13T09:00:00+00:00", "Wed, 11 Nov 2026 18:00:00 GMT"),
+    ("oval-jammy-pkg", "2026-11-13T09:05:00+00:00", None),
+    ("kev", "2026-11-13T09:00:00+00:00", "Tue, 10 Nov 2026 15:00:00 GMT"),
+    ("epss", "2026-11-13T09:00:00+00:00", "2026-11-12"),
+]
+KB_LINE = ("Knowledge base as of: NVD 2026-11-12, OVAL jammy-cve 2026-11-11, jammy-pkg 2026-11-13, "
+           "KEV 2026-11-10, EPSS 2026-11-12")
+
+
 def build_store(path: Path) -> Path:
     s = VulnStore(path)
     s.initialize()
@@ -41,8 +55,9 @@ def build_store(path: Path) -> Path:
     s.upsert_kev(KevRecord("CVE-0000-0101", None, None, None, None))
     s.upsert_epss(EpssRecord("CVE-0000-0101", 0.91, 0.99, "v0", None))
     s.upsert_epss(EpssRecord("CVE-0000-0201", 0.02, 0.5, "v0", None))
-    s.set_meta(FeedMeta("nvd", "https://example.invalid/nvd", "2026-11-13T10:00:00+00:00", None,
-                        None, None, "public domain", "synthetic"))
+    for feed, retrieved, modified in KB_META:
+        s.set_meta(FeedMeta(feed, f"https://example.invalid/{feed}", retrieved, modified, None,
+                            None, "synthetic", "synthetic"))
     s.close()
     return path
 

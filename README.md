@@ -36,7 +36,11 @@ announced version only: shown as "not confirmed", never raised to critical by a 
 (exact Ubuntu package version) or `authenticated`. Rules can use `vuln_kev`, `vuln_epss_min` and
 `vuln_confidence_in`; a critical rule cannot list `banner`. The report's CVE section has summary
 cards and tables by device, product and CVE. `vulns.hide_low_nofix` in site.yml (on by default)
-moves Ubuntu "no fix released" CVEs under CVSS 7 to Appendix G; they are still counted.
+moves Ubuntu "no fix released" CVEs with a known CVSS under 7 to Appendix G (no CVSS stays in the
+tables as "CVSS unknown"); "distro-patched, unverified" matches go to Appendix H and no rule
+fires on them. Both are still counted. The section and `vulns.json` (`{knowledge_base, vulns}`)
+carry a "Knowledge base as of: NVD …, OVAL …, KEV …, EPSS …" line from the KB's feed dates. A
+rebuild whose step is skipped renames an earlier `vulns.json` to `vulns.stale.json`, never read.
 
 ## Sites and engagements
 
