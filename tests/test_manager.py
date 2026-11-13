@@ -393,3 +393,21 @@ def test_log_tail_is_the_running_stage_log_then_the_engine_log(runs_root):
     assert manager.log_tail(SITE, "20261112_144500") == ""
     assert manager.log_tail("../x", RUN_ID) == ""             # a bad name tails nothing
     assert manager.log_tail(SITE, "20261112_160000") == ""    # nor does a run that is not there
+
+
+def test_log_tail_follows_the_newest_log_of_a_multi_tool_stage(runs_root):
+    """ports writes naabu.log then ports.log, tls and ssh one log per target under tls/ and ssh/:
+    the tail is whichever of the running stage's logs was written last."""
+    running = plant_run(runs_root, RUN_ID, state="running", pid=os.getpid(),
+                        stages={"tls": StageState(state="running")})
+    (running / "tls").mkdir()
+    (running / "tls" / "192.0.2.5_443.log").write_text("first target\n")
+    newer = running / "tls" / "192.0.2.6_443.log"
+    newer.write_text("second target\n")
+    os.utime(running / "tls" / "192.0.2.5_443.log", (1, 1))
+    manager = ScanManager(runs_root)
+    assert manager.log_tail(SITE, RUN_ID) == "second target\n"
+    ports = plant_run(runs_root, "20261112_150000", state="running", pid=os.getpid(),
+                      stages={"ports": StageState(state="running")})
+    (ports / "naabu.log").write_text("naabu found 3 ports\n")
+    assert manager.log_tail(SITE, "20261112_150000") == "naabu found 3 ports\n"

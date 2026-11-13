@@ -15,7 +15,7 @@ from itertools import combinations
 from pathlib import Path
 
 from scanengine.oui import vendor
-from scanengine.parsers import parse_nuclei
+from scanengine.parsers import parse_httpx, parse_nuclei
 from scanengine.scope import Scope, ip_key
 from scanengine.wazuh import parse_agents
 
@@ -45,11 +45,23 @@ def tls_names(ports: list[dict]) -> list[str]:
     return sorted(names)
 
 
-def smb_signing(hostscripts: dict) -> str | None:
+def smb_signing(hostscripts: dict, nxc: dict | None = None) -> str | None:
+    """NetExec's answer when the smb stage has one (it asks the server directly), else nmap's
+    smb2-security-mode script."""
+    if nxc is not None and isinstance(nxc.get("signing"), bool):
+        return "required" if nxc["signing"] else "not-required"
     out = hostscripts.get("smb2-security-mode", "")
     if "not required" in out:
         return "not-required"
     return "required" if "required" in out else None
+
+
+def smb_facts(nxc: dict | None) -> dict | None:
+    """The smb stage's fingerprint as a device carries it; None = no record (not checked, or no
+    answer), which rule conditions treat as neither state."""
+    if nxc is None:
+        return None
+    return {k: nxc.get(k) for k in ("domain", "os", "smbv1", "null_auth", "dc")}
 
 
 def _load(run_dir: Path, name: str, default):
@@ -78,25 +90,37 @@ def _merged_ports(versions_entry: dict, seen: list[dict]) -> list[dict]:
 def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     ports = _load(run_dir, "ports.json", {})
     versions = _load(run_dir, "versions.json", {})
+    smb = _load(run_dir, "smb.json", {})
+    tls_issues = _load(run_dir, "tls.json", {})
+    ssh = _load(run_dir, "ssh.json", {})
     agents = {a["ip"]: {"id": a["id"], "name": a["name"], "os": a["os"]}
               for a in (_agents(run_dir) or []) if a["status"] == "active"}
     web = defaultdict(set)
     for f in parse_nuclei(run_dir / "nuclei.jsonl"):
         web[f["ip"]].add(f["template"])
+    http = defaultdict(list)
+    for row in parse_httpx(run_dir / "httpx.json"):
+        http[row["ip"]].append({k: row[k] for k in ("port", "url", "status", "title", "webserver",
+                                                    "tech")})
     records = {}
     for h in _load(run_dir, "hosts.json", []):
         ip = h["ip"]
         v = versions.get(ip, {})
         vports = _merged_ports(v, ports.get(ip, []))
         hostscripts = v.get("hostscripts", {})
+        nxc = smb.get(ip)
         records[ip] = {"mac": h.get("mac", ""), "vendor": vendor(h.get("mac", ""), oui_table),
-                       "netbios": netbios_name(hostscripts), "rdp": rdp_name(vports),
+                       # nmap's nbstat first (it is the NetBIOS name service); nxc's SMB name next
+                       "netbios": netbios_name(hostscripts) or (nxc or {}).get("name") or None,
+                       "rdp": rdp_name(vports),
                        "tls": tls_names(vports),
                        "sha1": {p["cert_sha1"] for p in vports if p.get("cert_sha1")},
                        "ports": [{k: p.get(k, "") for k in ("port", "proto", "service", "product")}
                                  for p in vports],
-                       "smb_signing": smb_signing(hostscripts), "agent": agents.get(ip),
-                       "web": web.get(ip, set())}
+                       "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
+                       "agent": agents.get(ip),
+                       "web": web.get(ip, set()), "http": http.get(ip, []),
+                       "tls_issues": tls_issues.get(ip, []), "ssh": ssh.get(ip, [])}
     return records
 
 
@@ -169,8 +193,12 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
                       "tls": sorted({n for r in recs for n in r["tls"]})},
             "ports": sorted(ports, key=lambda p: (p["proto"], p["port"])),
             "smb_signing": _first(r["smb_signing"] for r in recs),
+            "smb": _first(r["smb"] for r in recs),
             "wazuh": _first(r["agent"] for r in recs), "wazuh_checked": wazuh_checked,
             "web": sorted({t for r in recs for t in r["web"]}),
+            "http": sorted((h for r in recs for h in r["http"]), key=lambda h: (h["port"], h["url"])),
+            "tls_issues": [i for r in recs for i in r["tls_issues"]],
+            "ssh": [a for r in recs for a in r["ssh"]],
             "fragile": any(scope.is_fragile(ip) for ip in ips),
             "role": None, "evidence": evidence})
     return sorted(devices, key=lambda d: ip_key(d["id"]))

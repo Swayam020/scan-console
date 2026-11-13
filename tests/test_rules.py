@@ -37,7 +37,11 @@ BAD_WHENS = [("ports_all", {"ports_all": []}),
              ("role_in", {"role_in": []}),
              ("role_in", {"role_in": "windows"}),
              ("wazuh", {"wazuh": "maybe"}),
-             ("smb_signing", {"smb_signing": "sometimes"})]
+             ("smb_signing", {"smb_signing": "sometimes"}),
+             ("smbv1", {"smbv1": "yes"}),
+             ("smbv1", {"smbv1": True}),
+             ("smb_dc", {"smb_dc": "true"}),
+             ("smb_dc", {"smb_dc": 1})]
 
 
 @pytest.mark.parametrize("key,when", BAD_WHENS)
@@ -305,3 +309,91 @@ def test_shipped_rules_name_no_client_distributor_or_org():
     text = CONFIG_RULES.read_text(encoding="utf-8").lower()
     for term in ("corp", "clientco", "198.51.100."):
         assert term not in text, term
+
+
+
+# --- NetExec facts (M5 Task 4) ---------------------------------------------------------------
+def with_smb(d, **smb):
+    return dict(d, smb={"domain": "corp.example", "os": "Windows", "smbv1": False,
+                        "null_auth": False, "dc": False} | smb)
+
+
+def test_smbv1_and_smb_dc_conditions():
+    assert _check_when({"smbv1": "enabled", "smb_dc": True}) is None
+    assert _check_when({"smbv1": "disabled", "smb_dc": False}) is None
+    old = with_smb(device("192.0.2.13", ports=(445,)), smbv1=True)
+    new = with_smb(device("192.0.2.11", ports=(445,)))
+    unknown = device("192.0.2.12", ports=(445,))           # no smb.json record: neither state
+    assert matches(old, {"smbv1": "enabled"}) and not matches(old, {"smbv1": "disabled"})
+    assert matches(new, {"smbv1": "disabled"}) and not matches(new, {"smbv1": "enabled"})
+    assert not matches(unknown, {"smbv1": "enabled"}) and not matches(unknown, {"smbv1": "disabled"})
+    dc = with_smb(device("192.0.2.10", ports=(445,)), dc=True)
+    assert matches(dc, {"smb_dc": True}) and not matches(new, {"smb_dc": True})
+    assert not matches(unknown, {"smb_dc": False})
+
+
+def test_shipped_rules_flag_smbv1_and_name_a_dc_from_nxc():
+    rs = load(CONFIG_RULES)
+    dc = with_smb(device("192.0.2.10", ports=(445,)), dc=True)    # no 53/88/389 seen
+    old = with_smb(device("192.0.2.13", ports=(445,)), smbv1=True)
+    devs = [dc, old]
+    assign_roles(devs, rs.roles)
+    assert dc["role"] == "domain-controller" and old["role"] == "windows"
+    smbv1 = next(f for f in evaluate(devs, rs.rules) if f["rule"] == "smbv1-enabled")
+    assert smbv1["severity"] == "high" and smbv1["devices"] == [{"id": "192.0.2.13", "name": ""}]
+
+
+# --- testssl.sh issues (M5 Task 6) -----------------------------------------------------------
+def with_tls(d, *issues):
+    return dict(d, tls_issues=[{"port": 443, "id": i, "kind": k, "severity": s, "finding": "",
+                                "cve": ""} for i, k, s in issues])
+
+
+def test_tls_conditions():
+    assert _check_when({"tls_ids_any": ["SSLv3"], "tls_severity_at_least": "high"}) is None
+    for bad in ({"tls_ids_any": []}, {"tls_ids_any": "SSLv3"}, {"tls_severity_at_least": "HIGH"},
+                {"tls_severity_at_least": "info"}):
+        assert _check_when(bad) is not None
+    d = with_tls(device("192.0.2.5", ports=(443,)), ("TLS1", "protocol", "LOW"),
+                 ("BREACH", "vulnerability", "MEDIUM"))
+    assert matches(d, {"tls_ids_any": ["SSLv3", "TLS1"]}) and not matches(d, {"tls_ids_any": ["RC4"]})
+    assert matches(d, {"tls_severity_at_least": "medium"})
+    assert not matches(d, {"tls_severity_at_least": "high"})
+    # a protocol row's severity is not a vulnerability: SSLv3 offered alone is the legacy rule's
+    sslv3 = with_tls(device("192.0.2.6", ports=(443,)), ("SSLv3", "protocol", "HIGH"))
+    assert not matches(sslv3, {"tls_severity_at_least": "high"})
+    assert not matches(device("192.0.2.7", ports=(443,)), {"tls_ids_any": ["TLS1"]})   # unchecked
+
+
+def test_shipped_tls_rules():
+    rs = load(CONFIG_RULES)
+    old = with_tls(device("192.0.2.5", ports=(443,)), ("TLS1_1", "protocol", "LOW"))
+    weak = with_tls(device("192.0.2.6", ports=(443,)), ("RC4", "vulnerability", "CRITICAL"))
+    devs = [old, weak]
+    assign_roles(devs, rs.roles)
+    found = {f["rule"]: f for f in evaluate(devs, rs.rules)}
+    assert found["tls-legacy-protocol"]["severity"] == "medium"
+    assert [d["id"] for d in found["tls-legacy-protocol"]["devices"]] == ["192.0.2.5"]
+    assert found["tls-known-weakness"]["severity"] == "high"
+    assert [d["id"] for d in found["tls-known-weakness"]["devices"]] == ["192.0.2.6"]
+
+
+# --- ssh-audit (M5 Task 7) -------------------------------------------------------------------
+def test_ssh_fail_condition_and_rule():
+    assert _check_when({"ssh_fail": "any"}) is None
+    assert _check_when({"ssh_fail": True}) is not None and _check_when({"ssh_fail": "all"}) is not None
+    weak = dict(device("192.0.2.5", ports=(22,)), ssh=[
+        {"port": 22, "software": "", "fail": ["ssh-rsa"], "warn": 0, "cves": ["CVE-2021-41617"]}])
+    clean = dict(device("192.0.2.6", ports=(22,)), ssh=[
+        {"port": 22, "software": "", "fail": [], "warn": 2, "cves": ["CVE-2021-41617"]}])
+    unchecked = device("192.0.2.7", ports=(22,))
+    assert matches(weak, {"ssh_fail": "any"})
+    assert not matches(clean, {"ssh_fail": "any"}) and not matches(unchecked, {"ssh_fail": "any"})
+    rs = load(CONFIG_RULES)
+    devs = [weak, clean, unchecked]
+    assign_roles(devs, rs.roles)
+    found = evaluate(devs, rs.rules)
+    rule = next(f for f in found if f["rule"] == "ssh-weak-algorithms")
+    assert rule["severity"] == "low" and [d["id"] for d in rule["devices"]] == ["192.0.2.5"]
+    # banner-based CVEs are recorded, never a finding of their own (spec §8a confidence)
+    assert not any("CVE" in f["title"] or "cve" in f["rule"] for f in found)

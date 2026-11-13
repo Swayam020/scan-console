@@ -1,10 +1,21 @@
 """Tool output -> plain dicts. Pure functions; nothing here runs a tool."""
+import ipaddress
 import json
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlsplit
 
 NEIGH_LIVE = {"REACHABLE", "STALE", "DELAY", "PROBE"}
+MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+
+
+def _ipv4(value: str) -> bool:
+    try:
+        ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _port(port: ET.Element) -> dict:
@@ -67,3 +78,205 @@ def parse_nuclei(path: Path) -> list[dict]:
                         "matched": f.get("matched-at", f.get("host", "")),
                         "extracted": f.get("extracted-results", [])})
     return results
+
+
+def jsonl(path: Path) -> tuple[list[dict], int]:
+    """The JSON objects of a one-object-per-line file, and how many non-blank lines were not one.
+    A run stopped mid-write leaves a torn last line; a missing file (the ProjectDiscovery tools
+    write no -o file when they find nothing) is no objects and nothing unparsed."""
+    if not path.exists():
+        return [], 0
+    objs, bad = [], 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if isinstance(obj, dict):
+            objs.append(obj)
+        else:
+            bad += 1
+    return objs, bad
+
+
+def _port_number(value) -> int | None:
+    """A TCP port from a tool's JSON (naabu writes an int, httpx a string); None if it is not one."""
+    if type(value) is int or (isinstance(value, str) and value.isdigit()):
+        port = int(value)
+        return port if 1 <= port <= 65535 else None
+    return None
+
+
+def parse_naabu(path: Path) -> dict[str, list[int]]:
+    """naabu -json: ip -> sorted unique open ports. Objects without a usable ip/port are dropped."""
+    found: dict[str, set[int]] = {}
+    for obj in jsonl(path)[0]:
+        ip, port = obj.get("ip"), _port_number(obj.get("port"))
+        if isinstance(ip, str) and ip and port is not None:
+            found.setdefault(ip, set()).add(port)
+    return {ip: sorted(ps) for ip, ps in found.items()}
+
+
+def parse_arp_scan(text: str) -> dict[str, str]:
+    """arp-scan --plain --quiet: "<ip>\t<mac>" per reply -> ip -> mac. The first reply wins (a
+    "(DUP: n)" line is a second answer for the same address); anything else is ignored."""
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and _ipv4(fields[0]) and MAC_RE.fullmatch(fields[1]):
+            found.setdefault(fields[0], fields[1].lower())
+    return found
+
+
+def parse_ip_addr(text: str) -> dict[str, tuple[str, ipaddress.IPv4Network]]:
+    """`ip -4 -o addr show` -> address -> (interface, the subnet it is on)."""
+    found = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[2] == "inet":
+            try:
+                addr = ipaddress.IPv4Interface(fields[3])
+            except ValueError:
+                continue
+            found.setdefault(str(addr.ip), (fields[1], addr.network))
+    return found
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+NXC_FIELD_RE = re.compile(r"\(([A-Za-z][A-Za-z0-9 ]*):([^()]*)\)")
+
+
+def parse_nxc_smb(text: str) -> dict[str, dict]:
+    """nxc smb host lines -> ip -> {name, domain, os, signing, smbv1, null_auth, dc}.
+    `SMB <ip> <port> <NAME> [*] <os> (name:N) (domain:D) (signing:True) (SMBv1:False) ...`;
+    only a line carrying a complete (signing:…) field is a host record (a torn line, the [+]
+    null-session line and the progress bar are not)."""
+    hosts = {}
+    for raw in text.splitlines():
+        line = ANSI_RE.sub("", raw)
+        fields = line.split()
+        if len(fields) < 6 or fields[0] != "SMB" or not _ipv4(fields[1]) or "[*]" not in fields:
+            continue
+        tags = {k.strip().lower(): v.strip() for k, v in NXC_FIELD_RE.findall(line)}
+        if tags.get("signing") not in ("True", "False"):
+            continue
+        detail = line.split("[*]", 1)[1]
+        os_name = detail.split(" (", 1)[0].strip()
+        hosts[fields[1]] = {"name": tags.get("name") or fields[3], "domain": tags.get("domain", ""),
+                            "os": os_name, "signing": tags["signing"] == "True",
+                            "smbv1": tags.get("smbv1") == "True",
+                            "null_auth": tags.get("null auth") == "True",
+                            "dc": tags.get("dc") == "True"}
+    return hosts
+
+
+SCANNED_TEXT_MAX = 200     # a page title or Server header is the target's to choose: bounded
+
+
+def _text(value) -> str:
+    return value[:SCANNED_TEXT_MAX] if isinstance(value, str) else ""
+
+
+def parse_httpx(path: Path) -> list[dict]:
+    """httpx -json: one row per answered URL, {ip, port: int, scheme, url, status, title,
+    webserver, tech}. `failed: true` rows and rows without a usable address or port are dropped;
+    title/webserver/tech, absent when the server sends none, are "" / []. Every string is the
+    scanned host's own text, so it is length-bounded and only ever rendered escaped."""
+    rows = []
+    for obj in jsonl(path)[0]:
+        if obj.get("failed") is True:
+            continue
+        url = obj.get("url") if isinstance(obj.get("url"), str) else ""
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue
+        host = obj.get("host") if isinstance(obj.get("host"), str) else ""
+        ip = host if _ipv4(host) else parts.hostname or ""
+        port = _port_number(obj.get("port"))
+        scheme = obj.get("scheme") if obj.get("scheme") in ("http", "https") else parts.scheme
+        if not _ipv4(ip) or port is None or scheme not in ("http", "https"):
+            continue
+        status = obj.get("status_code")
+        tech = obj.get("tech") if isinstance(obj.get("tech"), list) else []
+        rows.append({"ip": ip, "port": port, "scheme": scheme, "url": _text(url),
+                     "status": status if type(status) is int else None,
+                     "title": _text(obj.get("title")), "webserver": _text(obj.get("webserver")),
+                     "tech": [_text(t) for t in tech if isinstance(t, str)]})
+    return rows
+
+
+# testssl.sh ids we act on. Certificate trust, the grade, DNS CAA, HSTS and header rows are never
+# findings here: every internal self-signed device fails them (measured 13 Nov), and cmdline_*
+# rows describe the command, not the target.
+TESTSSL_LEGACY = ("SSLv2", "SSLv3", "TLS1", "TLS1_1")
+TESTSSL_VULNS = {"heartbleed", "CCS", "ticketbleed", "ROBOT", "secure_renego",
+                 "secure_client_renego", "CRIME_TLS", "BREACH", "POODLE_SSL", "SWEET32", "FREAK",
+                 "DROWN", "LOGJAM", "BEAST", "RC4", "LUCKY13", "winshock", "opossum"}
+TESTSSL_NEVER = ("cert_", "overall_grade", "DNS_CAArecord", "HSTS", "security_headers", "cmdline_")
+TESTSSL_ACT_SEVERITIES = ("MEDIUM", "HIGH", "CRITICAL")
+
+
+def parse_testssl(path: Path) -> list[dict]:
+    """testssl.sh --jsonfile (a JSON list) -> the rows we act on: a legacy protocol that is
+    offered (kind "protocol", any severity), or a known vulnerability at MEDIUM or above (kind
+    "vulnerability"). A file that is missing, torn or not a list is no rows."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return []
+    rows = []
+    for row in data if isinstance(data, list) else []:
+        if not isinstance(row, dict):
+            continue
+        rid, sev, finding = row.get("id"), row.get("severity"), row.get("finding")
+        if not all(isinstance(x, str) for x in (rid, sev, finding)) or rid.startswith(TESTSSL_NEVER):
+            continue
+        if rid in TESTSSL_LEGACY and finding.startswith("offered"):
+            kind = "protocol"
+        elif (rid in TESTSSL_VULNS or "cve" in row) and sev in TESTSSL_ACT_SEVERITIES:
+            kind = "vulnerability"
+        else:
+            continue
+        cve = row.get("cve")
+        rows.append({"port": _port_number(row.get("port")), "id": rid, "kind": kind,
+                     "severity": sev, "finding": _text(finding),
+                     "cve": cve if isinstance(cve, str) else ""})
+    return rows
+
+
+SSH_ALGORITHM_KINDS = ("kex", "key", "enc", "mac")
+
+
+def parse_ssh_audit(text: str) -> dict | None:
+    """ssh-audit -j -> {software, fail: [algorithm names with a fail note], warn: how many
+    algorithms carry a warn note, cves: [ids]}, from the last line that parses as a JSON object
+    (stderr noise can precede it); None when there is no report at all."""
+    obj = None
+    for line in reversed(text.splitlines()):
+        try:
+            candidate = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict):
+            obj = candidate
+            break
+    if obj is None:
+        return None
+    fail, warn = [], 0
+    for kind in SSH_ALGORITHM_KINDS:
+        for alg in obj.get(kind) or []:
+            if not isinstance(alg, dict) or not isinstance(alg.get("algorithm"), str):
+                continue
+            notes = alg.get("notes") if isinstance(alg.get("notes"), dict) else {}
+            if notes.get("fail") and alg["algorithm"] not in fail:
+                fail.append(_text(alg["algorithm"]))
+            warn += bool(notes.get("warn"))
+    banner = obj.get("banner") if isinstance(obj.get("banner"), dict) else {}
+    cves = [c.get("name") if isinstance(c, dict) else c for c in obj.get("cves") or []]
+    return {"software": _text(banner.get("software")) or _text(banner.get("raw")),
+            "fail": fail, "warn": warn,
+            "cves": [_text(c) for c in cves if isinstance(c, str) and c]}

@@ -1,0 +1,9 @@
+[1m[34mSMB[0m         192.0.2.10      445    DC01             [1m[34m[*][0m Windows Server 2019 Standard 17763 x64 (name:DC01) (domain:corp.example) (signing:True) (SMBv1:False) (Null Auth:True) (DC:True)
+[1m[34mSMB[0m         192.0.2.10      445    DC01             [1m[32m[+][0m corp.example\: 
+SMB         192.0.2.11      445    PC-11            [*] Windows 10 / Server 2016 Build 19041 x64 (name:PC-11) (domain:corp.example) (signing:False) (SMBv1:False)
+SMB         192.0.2.12      445    NAS01            [*] Unix - Samba (name:NAS01) (domain:WORKGROUP) (signing:False) (SMBv1:True) (Guest Auth:True)
+SMB         192.0.2.13      445    XP-OLD           [*] Windows 5.1 x32 (name:XP-OLD) (domain:xp-old) (signing:False) (SMBv1:True)
+[-] Error checking if user is admin on 192.0.2.14: timed out
+SMB         192.0.2.200     445    STRAY            [*] Windows 11 x64 (name:STRAY) (domain:x) (signing:True) (SMBv1:False)
+SMB         192.0.2.15      445    TORN             [*] Windows 11 x64 (name:TORN) (domain:x) (sign
+Running nxc against 6 targets ━━━━━━━━━━━━━━━━━ 100% 0:00:00

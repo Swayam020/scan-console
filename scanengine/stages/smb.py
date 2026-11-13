@@ -1,0 +1,44 @@
+"""smb: an unauthenticated SMB fingerprint with NetExec (name, domain, OS, signing, SMBv1, DC).
+
+No credentials, modules or actions: the grammar allows `nxc smb <ips> [-t N]` and nothing else.
+nxc still tries one anonymous (null-session) login per host, as nmap's default SMB scripts did
+on 12 Nov; the scan-window log says so. Fragile hosts are never touched. nxc's host database
+goes into the run folder (the guard sets NXC_PATH), never ~/.nxc.
+"""
+import json
+
+from scanengine.parsers import parse_nxc_smb
+from scanengine.scope import ip_key
+from scanengine.stages import StageContext, StageResult, unusable_reason, usable
+
+THREADS = "16"
+
+
+def _has_445(ports: list[dict]) -> bool:
+    return any(p.get("port") == 445 and p.get("proto", "tcp") == "tcp" for p in ports)
+
+
+def run(ctx: StageContext) -> StageResult:
+    if usable(ctx, "nxc") is None:
+        return StageResult("skipped", reason=unusable_reason(ctx, "nxc"))
+    ports = json.loads((ctx.run_dir / "ports.json").read_text())
+    with_445 = [ip for ip, ps in ports.items() if _has_445(ps)]
+    targets = sorted((ip for ip in with_445 if not ctx.scope.is_fragile(ip)), key=ip_key)
+    skipped = len(with_445) - len(targets)
+    if not targets:
+        (ctx.run_dir / "smb.json").write_text("{}")
+        return StageResult("done", counts={"hosts": 0, "fingerprinted": 0,
+                                           "fragile_skipped": skipped})
+    rc = ctx.guard.call("nxc", ["smb", *targets, "-t", THREADS], "smb.log")
+    log = ctx.run_dir / "smb.log"
+    wanted = set(targets)
+    found = {ip: h for ip, h in parse_nxc_smb(log.read_text(errors="replace") if log.exists() else "").items()
+             if ip in wanted}
+    # nxc exits non-zero for reasons that still leave good host lines (one host timing out);
+    # only an exit code with nothing read is a failed stage
+    if rc != 0 and not found:
+        return StageResult("failed", reason=f"nxc exited {rc}")
+    (ctx.run_dir / "smb.json").write_text(json.dumps(
+        {ip: found[ip] for ip in sorted(found, key=ip_key)}, indent=1))
+    return StageResult("done", counts={"hosts": len(targets), "fingerprinted": len(found),
+                                       "fragile_skipped": skipped})

@@ -1,16 +1,23 @@
 """discover: who is alive. Unprivileged nmap ping sweep (TCP 80/443) plus the kernel ARP table,
-which catches hosts that drop TCP (15 of 67 on 12 Nov). arp-scan is added in M5."""
+which catches hosts that drop TCP (15 of 67 on 12 Nov). arp-scan (M5) adds an active ARP sweep
+when it can run: raw-socket caps, and a range on the scanner's own subnet (ARP stops at a router).
+Its replies count as ARP sightings exactly as the kernel table's do."""
+import ipaddress
 import json
 import subprocess
 from pathlib import Path
 
-from scanengine.parsers import parse_ip_neigh, parse_nmap
+from scanengine.parsers import parse_arp_scan, parse_ip_addr, parse_ip_neigh, parse_nmap
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult
 
 
 def read_neigh() -> str:
     return subprocess.run(["ip", "-4", "neigh"], capture_output=True, text=True).stdout
+
+
+def read_addrs() -> str:
+    return subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True).stdout
 
 
 def run(ctx: StageContext) -> StageResult:
@@ -20,12 +27,49 @@ def run(ctx: StageContext) -> StageResult:
     rc = ctx.guard.call("nmap", ["-sn", "-n", *targets, "-oX", "discover.xml"], "discover.log")
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}")
-    return derive(ctx.run_dir, targets, ctx.read_neigh())
+    status, arp_scan = _arp_scan(ctx, targets)
+    result = derive(ctx.run_dir, targets, ctx.read_neigh(), arp_scan)
+    result.counts["arp_scan"] = status
+    return result
 
 
-def derive(run_dir: Path, targets: list[str], neigh_text: str) -> StageResult:
+def _on_link_iface(ctx: StageContext) -> str | None:
+    """The scanner's interface when the whole range sits on that interface's subnet, else None
+    (including when the scanner address is on no listed interface: never guess one)."""
+    entry = parse_ip_addr(ctx.read_addrs()).get(ctx.scanner_ip or "")
+    if entry is None:
+        return None
+    iface, net = entry
+    return iface if ipaddress.IPv4Network(ctx.target_range, strict=False).subnet_of(net) else None
+
+
+def _arp_scan(ctx: StageContext, targets: list[str]) -> tuple[str, dict[str, str]]:
+    """(why / whether arp-scan ran, its replies). Every target is named on the command line:
+    --localnet would also ARP the denied hosts. A failure leaves the sweep and the kernel table
+    standing, so it is noted, not a failed stage."""
+    info = ctx.tools.get("arp-scan")
+    if info is None or not info.path:
+        return "missing", {}
+    if info.rejected:
+        return "rejected", {}
+    if not info.privileged:
+        return "not privileged", {}
+    iface = _on_link_iface(ctx)
+    if iface is None:
+        return "off-link", {}
+    rc = ctx.guard.call("arp-scan", ["--plain", "--quiet", "-I", iface, *targets], "arp.txt")
+    if rc != 0:
+        return f"failed: arp-scan exited {rc}", {}
+    return "used", parse_arp_scan((ctx.run_dir / "arp.txt").read_text(errors="replace"))
+
+
+def derive(run_dir: Path, targets: list[str], neigh_text: str,
+           arp_scan: dict[str, str] | None = None) -> StageResult:
     up = {ip for ip, h in parse_nmap(run_dir / "discover.xml").items() if h["state"] == "up"}
-    arp = parse_ip_neigh(neigh_text, set(targets))
+    wanted = set(targets)
+    # a fresh arp-scan reply beats the kernel's cached entry for the same address
+    arp = parse_ip_neigh(neigh_text, wanted) | {ip: mac for ip, mac in (arp_scan or {}).items()
+                                                 if ip in wanted}
     hosts = []
     for ip in sorted(up | set(arp), key=ip_key):
         seen = "+".join(name for name, ok in (("tcp", ip in up), ("arp", ip in arp)) if ok)

@@ -118,3 +118,38 @@ def test_a_loaded_vendor_table_leaves_no_warning(tmp_path):
     run = setup(tmp_path)
     run_pipeline(new_state(["discover"]), make_ctx(run), {"0050C2": "Example"}, {"discover": ok()})
     assert json.loads((run / "findings.json").read_text())["warnings"] == []
+
+
+def test_smb_runs_after_versions_and_needs_ports():
+    from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
+    assert STAGE_ORDER.index("smb") == STAGE_ORDER.index("versions") + 1
+    assert DEPENDS["smb"] == "ports" and "smb" in default_registry()
+
+
+def test_web_needs_ports_only_so_quick_can_run_httpx():
+    from scanengine.pipeline import DEPENDS
+    assert DEPENDS["web"] == "ports"
+
+
+def test_tls_runs_after_web_and_needs_ports():
+    from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
+    assert STAGE_ORDER.index("tls") == STAGE_ORDER.index("web") + 1
+    assert DEPENDS["tls"] == "ports" and "tls" in default_registry()
+
+
+def test_ssh_runs_after_tls_and_needs_ports():
+    from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
+    assert STAGE_ORDER.index("ssh") == STAGE_ORDER.index("tls") + 1
+    assert DEPENDS["ssh"] == "ports" and "ssh" in default_registry()
+
+
+# --- M5 Task 8: the eight stages in the profiles ----------------------------------------------
+def test_profiles_select_the_m5_stages():
+    import yaml
+    from scanengine.pipeline import STAGE_ORDER
+    assert STAGE_ORDER == ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
+    profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
+    assert profiles["quick"] == {"stages": ["discover", "ports", "web", "wazuh"],
+                                 "top_ports": 100, "nuclei": False}      # web = httpx only
+    assert profiles["standard"] == {"stages": list(STAGE_ORDER), "top_ports": 1000, "nuclei": True}
+    assert profiles["full"] == {"stages": list(STAGE_ORDER), "top_ports": "full", "nuclei": True}

@@ -1,0 +1,9 @@
+{"ip":"192.0.2.2","port":445,"protocol":"tcp","tls":false,"timestamp":"2026-11-13T10:01:02.123456+05:30"}
+{"ip":"192.0.2.2","port":22,"protocol":"tcp","tls":false,"timestamp":"2026-11-13T10:01:02.223456+05:30"}
+{"ip":"192.0.2.3","port":443,"protocol":"tcp","tls":false,"timestamp":"2026-11-13T10:01:02.323456+05:30"}
+{"ip":"192.0.2.2","port":445,"protocol":"tcp","tls":false,"timestamp":"2026-11-13T10:01:03.123456+05:30"}
+not json at all
+{"ip":"192.0.2.3","port":"8080","protocol":"tcp","tls":false,"timestamp":"2026-11-13T10:01:04.0+05:30"}
+{"ip":"192.0.2.4","port":99999,"protocol":"tcp"}
+["a list", "not an object"]
+{"ip":"192.0.2.3","port":3389,"protocol":"tcp","tls":fal

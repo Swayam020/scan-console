@@ -5,14 +5,18 @@ from scanengine.guard import Stopped
 from scanengine.run import RunState, now_iso
 from scanengine.stages import StageContext
 
-STAGE_ORDER = ("discover", "ports", "versions", "web", "wazuh")
-DEPENDS = {"ports": "discover", "versions": "ports", "web": "versions"}
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
+# web needs ports only: it takes candidates from versions.json when that stage ran, else from
+# ports.json, so the quick profile (no versions) still runs httpx
+DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "ports",
+           "tls": "ports", "ssh": "ports"}
 
 
 def default_registry() -> dict:
-    from scanengine.stages import discover, ports, versions, web, wazuh
+    from scanengine.stages import discover, ports, smb, ssh, tls, versions, web, wazuh
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
-            "web": web.run, "wazuh": wazuh.run}
+            "smb": smb.run, "web": web.run, "tls": tls.run, "ssh": ssh.run,
+            "wazuh": wazuh.run}
 
 
 def _attempt(stage, func) -> None:

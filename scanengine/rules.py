@@ -9,12 +9,15 @@ from pathlib import Path
 import yaml
 
 CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
-              "role_in", "wazuh", "smb_signing"}
+              "role_in", "wazuh", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
+              "tls_severity_at_least", "ssh_fail"}
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
 WAZUH_STATES = ("present", "absent")
 SMB_SIGNING_STATES = ("required", "not-required")   # what inventory.smb_signing can report
+SMBV1_STATES = ("enabled", "disabled")              # from the smb stage (NetExec)
+TLS_SEVERITIES = ("low", "medium", "high", "critical")   # testssl.sh's, lower-cased, in order
 NOT_A_MAPPING = "must be a mapping"                 # a file whose whole document is a list or text
 
 
@@ -72,6 +75,16 @@ def _check_when(when) -> str | None:
         return f"wazuh must be one of {', '.join(WAZUH_STATES)}"
     if "smb_signing" in when and when["smb_signing"] not in SMB_SIGNING_STATES:
         return f"smb_signing must be one of {', '.join(SMB_SIGNING_STATES)}"
+    if "smbv1" in when and when["smbv1"] not in SMBV1_STATES:
+        return f"smbv1 must be one of {', '.join(SMBV1_STATES)}"
+    if "smb_dc" in when and type(when["smb_dc"]) is not bool:
+        return "smb_dc must be true or false"
+    if "tls_ids_any" in when and not _is_names(when["tls_ids_any"]):
+        return "tls_ids_any must be a non-empty list of testssl.sh ids"
+    if "tls_severity_at_least" in when and when["tls_severity_at_least"] not in TLS_SEVERITIES:
+        return f"tls_severity_at_least must be one of {', '.join(TLS_SEVERITIES)}"
+    if "ssh_fail" in when and when["ssh_fail"] != "any":
+        return "ssh_fail must be any"
     return None
 
 
@@ -158,6 +171,17 @@ def matches(device: dict, when: dict) -> bool:
             "wazuh": lambda: device.get("wazuh_checked", True)      # unchecked coverage proves nothing
             and (device["wazuh"] is None) == (want == "absent"),
             "smb_signing": lambda: device["smb_signing"] == want,
+            # a device the smb stage has no record for matches neither state
+            "smbv1": lambda: device.get("smb") is not None
+            and device["smb"].get("smbv1") is (want == "enabled"),
+            "smb_dc": lambda: device.get("smb") is not None and device["smb"].get("dc") is want,
+            "tls_ids_any": lambda: any(i["id"] in want for i in device.get("tls_issues") or []),
+            # vulnerabilities only: an offered protocol's severity is the legacy-protocol rule's
+            "tls_severity_at_least": lambda: any(
+                i["kind"] == "vulnerability" and i["severity"].lower() in TLS_SEVERITIES
+                and TLS_SEVERITIES.index(i["severity"].lower()) >= TLS_SEVERITIES.index(want)
+                for i in device.get("tls_issues") or []),
+            "ssh_fail": lambda: any(a.get("fail") for a in device.get("ssh") or []),
         }[key]()
         if not ok:
             return False

@@ -1,3 +1,4 @@
+import ipaddress
 import json
 
 from helpers import nmap_xml, xhost, xport, xscript
@@ -68,3 +69,137 @@ def test_oui_vendor(tmp_path):
     assert oui.vendor("02:11:22:33:44:55", table) == oui.PRIVATE      # locally administered
     assert oui.vendor("00:11:22:33:44:55", table) == "Unknown vendor"
     assert oui.vendor("", table) == ""
+
+
+# --- naabu (M5 Task 2) ----------------------------------------------------------------------
+from helpers import FIXTURES                                       # noqa: E402
+from scanengine.parsers import jsonl, parse_naabu                  # noqa: E402
+
+
+def test_parse_naabu_sorts_and_dedupes_and_skips_torn_lines():
+    # the recorded shape: {"ip","port": int,"protocol","tls","timestamp"} per line; the fixture
+    # also holds a duplicate, a string port, a garbage line, a list, an out-of-range port and a
+    # line cut off mid-write
+    assert parse_naabu(FIXTURES / "m5" / "naabu.json") == {
+        "192.0.2.2": [22, 445], "192.0.2.3": [443, 8080]}
+
+
+def test_jsonl_counts_what_it_could_not_use():
+    objs, bad = jsonl(FIXTURES / "m5" / "naabu.json")
+    assert len(objs) == 6 and bad == 3          # garbage, the list, the torn last line
+
+
+def test_parse_naabu_of_a_missing_file_is_empty(tmp_path):
+    # naabu writes no -o file at all when it finds nothing open
+    assert parse_naabu(tmp_path / "naabu.json") == {}
+
+
+# --- arp-scan and the scanner's own addresses (M5 Task 3) ----------------------------------
+from scanengine.parsers import parse_arp_scan, parse_ip_addr        # noqa: E402
+
+
+def test_parse_arp_scan_keeps_the_first_reply_and_skips_noise():
+    # --plain --quiet: "<ip>\t<mac>" per reply; a duplicate reply (DUP) keeps the first MAC, and
+    # banner/warning lines, bad MACs and bad addresses are ignored
+    text = (FIXTURES / "m5" / "arp-scan.txt").read_text()
+    assert parse_arp_scan(text) == {"192.0.2.3": "00:11:22:33:44:03",
+                                    "192.0.2.2": "00:11:22:33:44:02"}
+
+
+def test_parse_ip_addr_maps_each_address_to_its_interface_and_subnet():
+    text = ("1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n"
+            "3: wlp2s0    inet 192.0.2.6/24 brd 192.0.2.255 scope global dynamic wlp2s0\\       "
+            "valid_lft 85000sec preferred_lft 85000sec\n"
+            "7: tailscale0    inet 100.64.0.9/32 scope global tailscale0\n"
+            "garbage line\n")
+    got = parse_ip_addr(text)
+    assert got["192.0.2.6"] == ("wlp2s0", ipaddress.IPv4Network("192.0.2.0/24"))
+    assert got["100.64.0.9"] == ("tailscale0", ipaddress.IPv4Network("100.64.0.9/32"))
+    assert len(got) == 3
+
+
+# --- NetExec smb (M5 Task 4) ---------------------------------------------------------------
+from scanengine.parsers import parse_nxc_smb                         # noqa: E402
+
+
+def test_parse_nxc_smb_reads_host_lines_through_colour_and_suffixes():
+    got = parse_nxc_smb((FIXTURES / "m5" / "nxc-smb.log").read_text())
+    assert got["192.0.2.10"] == {"name": "DC01", "domain": "corp.example",
+                                 "os": "Windows Server 2019 Standard 17763 x64", "signing": True,
+                                 "smbv1": False, "null_auth": True, "dc": True}
+    assert got["192.0.2.11"] == {"name": "PC-11", "domain": "corp.example",
+                                 "os": "Windows 10 / Server 2016 Build 19041 x64",
+                                 "signing": False, "smbv1": False, "null_auth": False, "dc": False}
+    assert got["192.0.2.12"]["smbv1"] is True and got["192.0.2.12"]["os"] == "Unix - Samba"
+    # the null-session [+] line, the error line, the progress bar and the torn line say nothing
+    # about signing: no host record from them; the stray address is the stage's to drop
+    assert sorted(got) == ["192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.200"]
+
+
+# --- httpx (M5 Task 5) -----------------------------------------------------------------------
+from scanengine.parsers import parse_httpx                           # noqa: E402
+
+
+def test_parse_httpx_casts_the_port_and_drops_failed_and_torn_rows():
+    rows = parse_httpx(FIXTURES / "m5" / "httpx.json")
+    assert rows[0] == {"ip": "192.0.2.2", "port": 80, "scheme": "http", "url": "http://192.0.2.2:80",
+                       "status": 200, "title": "Router Login", "webserver": "nginx/1.18.0",
+                       "tech": ["Nginx:1.18.0"]}
+    # no title / server / tech from the server: empty, never absent
+    assert rows[1] == {"ip": "192.0.2.2", "port": 443, "scheme": "https",
+                       "url": "https://192.0.2.2:443", "status": 302, "title": "", "webserver": "",
+                       "tech": []}
+    # failed:true (8080), a list, a non-numeric port and the torn last line are dropped
+    assert [(r["ip"], r["port"]) for r in rows] == [("192.0.2.2", 80), ("192.0.2.2", 443),
+                                                    ("192.0.2.3", 8443)]
+    # scanned strings are untrusted: kept as text (the templates escape), bounded, strings only
+    assert len(rows[2]["title"]) == 200 and rows[2]["tech"] == ["Apache HTTP Server"]
+
+
+def test_parse_httpx_of_a_missing_file_is_empty(tmp_path):
+    assert parse_httpx(tmp_path / "httpx.json") == []
+
+
+# --- testssl.sh (M5 Task 6) ------------------------------------------------------------------
+from scanengine.parsers import parse_testssl                         # noqa: E402
+
+
+def test_parse_testssl_keeps_offered_legacy_protocols_and_real_weaknesses_only():
+    rows = parse_testssl(FIXTURES / "m5" / "testssl.json")
+    assert [(r["id"], r["severity"]) for r in rows] == [
+        ("SSLv3", "HIGH"), ("TLS1", "LOW"),                         # offered, any severity
+        ("secure_client_renego", "MEDIUM"), ("BREACH", "MEDIUM"), ("POODLE_SSL", "HIGH"),
+        ("RC4", "CRITICAL")]
+    poodle = rows[4]
+    assert poodle == {"port": 443, "id": "POODLE_SSL", "kind": "vulnerability", "severity": "HIGH",
+                      "finding": "VULNERABLE, uses SSLv3+CBC", "cve": "CVE-2014-3566"}
+    assert rows[0]["kind"] == "protocol" and rows[0]["cve"] == ""
+    # never: certificate trust on self-signed internal devices, the grade, headers, the IP
+    # warning, LOW weaknesses, "not offered" protocols, rows without a finding, non-objects
+    kept = {r["id"] for r in rows}
+    assert not kept & {"cert_chain_of_trust", "cert_expirationStatus", "overall_grade", "HSTS",
+                       "security_headers", "cmdline_ip-target", "SWEET32", "SSLv2", "TLS1_1"}
+
+
+def test_parse_testssl_of_garbage_or_a_missing_file_is_empty(tmp_path):
+    (tmp_path / "torn.json").write_text('[{"id": "SSLv3", "port": "443", "sever')
+    (tmp_path / "obj.json").write_text('{"id": "SSLv3"}')
+    for name in ("torn.json", "obj.json", "missing.json"):
+        assert parse_testssl(tmp_path / name) == []
+
+
+# --- ssh-audit (M5 Task 7) -------------------------------------------------------------------
+from scanengine.parsers import parse_ssh_audit                       # noqa: E402
+
+
+def test_parse_ssh_audit_reads_the_last_json_object_through_noise():
+    got = parse_ssh_audit((FIXTURES / "m5" / "ssh-audit.log").read_text())
+    assert got == {"software": "OpenSSH_8.9p1",
+                   "fail": ["diffie-hellman-group1-sha1", "ecdh-sha2-nistp256", "ssh-rsa",
+                            "3des-cbc", "hmac-sha1"],
+                   "warn": 3, "cves": ["CVE-2021-41617"]}
+
+
+def test_parse_ssh_audit_without_an_object_is_none():
+    assert parse_ssh_audit("garbage\n[1, 2]\n{\"torn\": \n") is None
+    assert parse_ssh_audit("") is None

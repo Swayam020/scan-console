@@ -26,7 +26,11 @@ from scanengine.run import RUN_ID_RE, RunState, now_iso
 from scanengine.site import NAME_RE
 
 REPO_ROOT = Path(__file__).resolve().parents[1]        # the engine is launched from the repo root
-STAGE_LOGS = ("discover", "ports", "versions", "web")  # stages whose own logs the page can tail
+# the logs a running stage writes, as run-folder globs: a stage that calls several tools, or one
+# tool per target, is tailed at whichever of its logs was written last
+STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "ports.log"),
+              "versions": ("versions.log",), "smb": ("smb.log",),
+              "web": ("httpx.log", "web.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
 
 
@@ -248,7 +252,10 @@ class ScanManager:
         stage = status.get("current_stage") if status else None
         paths = []
         if stage in STAGE_LOGS:                            # a stage name is still just a name
-            paths.append(run_dir / f"{stage}.log")
+            logs = [p for pattern in STAGE_LOGS[stage] for p in run_dir.glob(pattern)
+                    if p.is_file()]
+            if logs:
+                paths.append(max(logs, key=lambda p: p.stat().st_mtime))
         paths.append(self.runs_root / site / f".{run_id}.engine.log")
         for path in paths:
             try:

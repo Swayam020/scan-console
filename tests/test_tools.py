@@ -112,6 +112,7 @@ def test_inventory_runs_no_binary_unless_asked_to_probe(tmp_path, monkeypatch):
 def test_inventory_records_the_version_of_a_found_tool_only(tmp_path, monkeypatch):
     make_exe(tmp_path, "nmap")
     monkeypatch.setattr(tools, "version", lambda name, path, **kw: "7.95")
+    monkeypatch.setattr(tools, "identify", lambda name, path, **kw: True)
     infos = tools.inventory(search=str(tmp_path), probe=True)
     assert infos["nmap"].version == "7.95"
     assert infos["nuclei"].version is None       # not found: probed never, version never
@@ -123,3 +124,104 @@ def test_stage_tools_is_exactly_what_the_stages_call():
     for f in Path(tools.__file__).parent.joinpath("stages").glob("*.py"):
         called |= set(re.findall(r'guard\.call\(\s*"([^"]+)"', f.read_text(encoding="utf-8")))
     assert called and set(tools.STAGE_TOOLS) == called
+
+
+# --- binary identity (M5 Task 1: the wrong-binary risk parked in M1 Task 4) ---------------
+# Recorded first lines of each tool's own version/help output (13 Nov, the installed builds).
+GENUINE = {
+    "nmap": "Nmap version 7.92 ( https://nmap.org )\nPlatform: x86_64-redhat-linux-gnu\n",
+    "nuclei": "[INF] Nuclei Engine Version: v3.4.10\n",
+    "naabu": "\n                  __\n  ___  ___  ___ _/ /  __ __\n\n\t\tprojectdiscovery.io\n\n"
+             "[INF] Current Version: 2.7.0\n",
+    "httpx": "\n    __    __  __       _  __\n\n\t\tprojectdiscovery.io\n\n"
+             "[INF] Current Version: v1.12.0\n",
+    "arp-scan": "arp-scan 1.10.0\n\nCopyright (C) 2005-2023 Roy Hills\n",
+    "ssh-audit": "\x1b[0;36m# ssh-audit v3.9.0, https://github.com/jtesta/ssh-audit\x1b[0m\n",
+    "testssl": "\x1b[1m\n###########################################################\n"
+               "    testssl.sh version 3.2.5 from https://testssl.sh/\n",
+    "nxc": "usage: nxc [-h] [--version] [-t THREADS] ...\n\n     .   .\n"
+           "    Netexec: a network execution tool\n",
+}
+# What Fedora's /usr/bin/httpx (the Python HTTP client) and friends print instead.
+IMPOSTOR = {
+    "httpx": "Usage: httpx <URL> [OPTIONS]\n\nError: No such option: -version\n",
+    "nmap": "complete garbage\n",
+    "nuclei": "nuclei: command not found\n",
+    "naabu": "naabu 2.7.0\n",                     # the right number but not the right program
+    "arp-scan": "this is not arp-scan 1.10\n",     # the name, but not at the start of a line
+    "ssh-audit": "usage: ssh-audit\n",
+    "testssl": "testssl\n",
+    "nxc": "1.5.1 - Yippie-Ki-Yay - 0000000\n",   # nxc --version names no program at all
+}
+
+
+@pytest.mark.parametrize("name", sorted(GENUINE))
+def test_identify_accepts_the_genuine_tool(name):
+    run, _ = recorder(GENUINE[name])
+    assert tools.identify(name, f"/opt/{name}", run=run) is True
+
+
+@pytest.mark.parametrize("name", sorted(IMPOSTOR))
+def test_identify_rejects_a_binary_that_is_not_the_tool(name):
+    run, _ = recorder(IMPOSTOR[name])
+    assert tools.identify(name, f"/opt/{name}", run=run) is False
+
+
+def test_identify_reads_stderr_too():
+    run, _ = recorder("", GENUINE["nuclei"])
+    assert tools.identify("nuclei", "/opt/nuclei", run=run) is True
+
+
+def test_identify_uses_the_fixed_local_argv_and_caps_the_probe():
+    run, calls = recorder(GENUINE["nxc"])
+    tools.identify("nxc", "/opt/nxc", run=run)
+    argv, kwargs = calls[0]
+    assert argv == ["/opt/nxc", "--help"]                # nxc --version names no program
+    assert kwargs["timeout"] == 10 and kwargs["stdin"] is subprocess.DEVNULL
+    run, calls = recorder(GENUINE["httpx"])
+    tools.identify("httpx", "/opt/httpx", run=run)
+    assert calls[0][0] == ["/opt/httpx", *tools.VERSION_ARGS["httpx"]]   # None reuses VERSION_ARGS
+
+
+@pytest.mark.parametrize("exc", [OSError("Permission denied"),
+                                 subprocess.TimeoutExpired(["x"], 10)])
+def test_identify_is_false_on_any_error(exc):
+    def run(cmd, **kwargs):
+        raise exc
+    assert tools.identify("nmap", "/usr/bin/nmap", run=run) is False
+
+
+def test_every_known_tool_has_an_identity():
+    assert set(tools.IDENTITY) == set(tools.BINARIES)
+
+
+def test_a_found_impostor_is_rejected_and_left_out_of_paths(tmp_path, monkeypatch):
+    make_exe(tmp_path, "httpx")
+    make_exe(tmp_path, "nmap")
+    monkeypatch.setattr(tools, "version", lambda name, path, **kw: "1.0")
+    monkeypatch.setattr(tools, "identify", lambda name, path, **kw: name != "httpx")
+    infos = tools.inventory(search=str(tmp_path), probe=True)
+    assert infos["httpx"].path == str(tmp_path / "httpx")          # found, but
+    assert infos["httpx"].rejected == "not httpx: identity check failed"
+    assert infos["nmap"].rejected is None
+    assert tools.paths(infos) == {"nmap": str(tmp_path / "nmap")}   # its stage skips as missing
+
+
+def test_a_missing_tool_is_not_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "identify", lambda name, path, **kw: False)
+    infos = tools.inventory(search=str(tmp_path), probe=True)
+    assert all(i.rejected is None for i in infos.values())
+
+
+def test_inventory_checks_no_identity_unless_asked_to_probe(tmp_path, monkeypatch):
+    make_exe(tmp_path, "httpx")
+    def boom(*a, **kw):
+        raise AssertionError("identity probed")
+    monkeypatch.setattr(tools, "identify", boom)
+    infos = tools.inventory(search=str(tmp_path))
+    assert infos["httpx"].rejected is None and tools.paths(infos) == {"httpx": str(tmp_path / "httpx")}
+
+
+def test_every_known_tool_is_now_called_by_some_stage():
+    # M5 staged all eight: a tool in BINARIES that no stage calls would be dead weight on the PATH
+    assert set(tools.STAGE_TOOLS) == set(tools.BINARIES)

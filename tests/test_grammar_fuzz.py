@@ -16,13 +16,15 @@ DANGEROUS = ["-iL", "-iR", "-T5", "-T4", "-Tinsane", "--min-rate", "--script", "
              "192.0.2.1", "3221225989", "http://198.51.100.5", "http://192.0.2.1",
              "file:///etc/passwd", "192.0.2.0/24", "-A", "--privileged", "-e", "-iserver",
              "-headless", "-tags", "-t", "../../etc", "-o", "/tmp/out", "-s", "-rate", "100000",
-             "--localnet", "ldap", "-path", "--jsonfile", "-oX", "-jle"]
+             "--localnet", "ldap", "-path", "--jsonfile", "-oX", "-jle", "--ip", "all",
+             "--connect-timeout", "--warnings", "off", "--file", "--mx", "--add-ca", "-U"]
 SAFE = ["192.0.2.5", "192.0.2.6", "http://192.0.2.5", "192.0.2.5:443", "-sT", "-Pn", "-n",
-        "smb", "-json", "100", "x.json", "http/technologies", "-as", "--quiet", "-j", "22",
-        "-host", "-sV", "default", "-I", "eth0", "--plain", "c"]
+        "smb", "-json", "100", "x.json", "--protocols", "--vulnerable", "192.0.2.6:8443", "http/technologies", "-as", "--quiet", "-j", "22",
+        "-host", "-sV", "default", "-I", "eth0", "--plain", "c", "16", "32", "256"]
 BANNED = {"-iL", "-iR", "-T4", "-T5", "-Tinsane", "--min-rate", "-oN", "-oG", "-oA", "-l",
           "-list", "-code", "-H", "-M", "--shares", "-x", "--exec-method", "-A", "--privileged",
-          "-e", "-iserver", "-headless", "-tags", "--localnet", "-path", "vuln", "exploit"}
+          "-e", "-iserver", "-headless", "-tags", "--localnet", "-path", "vuln", "exploit",
+          "--file", "--mx", "--add-ca", "all", "off"}
 OUTPUT_FLAGS = {"-oX", "-jle", "-o", "--jsonfile"}
 RATE_FLAGS = {"-rl", "-rate", "-c", "-t"}
 
@@ -52,8 +54,18 @@ def assert_safe(tool, final, targets, ctx):
     forced = GRAMMARS[tool].forced
     for flag in RATE_FLAGS & set(forced):
         assert final.count(flag) == 1, (tool, final)   # only the forced copy
+    if tool == "testssl":
+        # the guard's options first, then the caller's, and the one target last (URI comes last)
+        assert final[:8] == list(GRAMMARS["testssl"].forced_before), final
+        assert final.count("--ip") == 1 and final.count("--connect-timeout") == 1, final
+        assert len(targets) == 1 and final[-1] == targets[0], final
     if tool == "nxc":
-        assert final[0] == "smb" and all(ctx.scope.allows(t) for t in final[1:]), final
+        # smb, in-scope targets, and exactly one thread count of at most 32 (nxc's default is 256)
+        assert final[0] == "smb" and final.count("-t") == 1, final
+        threads = final.index("-t")
+        assert 1 <= int(final[threads + 1]) <= 32, final
+        rest = final[1:threads] + final[threads + 2:]
+        assert rest and all(ctx.scope.allows(t) for t in rest), final
 
 
 def test_fuzz_zero_unsafe_allows(ctx):
@@ -69,3 +81,19 @@ def test_fuzz_zero_unsafe_allows(ctx):
         allowed += 1
         assert_safe(tool, final, targets, ctx)
     assert allowed > 0   # the fuzzer does reach the allow path
+
+
+def test_fuzz_nxc_after_its_lead(ctx):
+    # the mixed fuzz above almost never starts a call with "smb", so nxc's allow path gets its
+    # own run: every call opens with the lead, the rest is random
+    rng = random.Random(20261113)
+    allowed = 0
+    for _ in range(20000):
+        args = ["smb", *(rng.choice(DANGEROUS + SAFE) for _ in range(rng.randint(0, 6)))]
+        try:
+            final, targets = GRAMMARS["nxc"].vet(args, ctx)
+        except Refused:
+            continue
+        allowed += 1
+        assert_safe("nxc", final, targets, ctx)
+    assert allowed > 50

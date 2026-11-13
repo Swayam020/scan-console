@@ -1,9 +1,17 @@
 # Roles: first match wins, per device. Findings: one per rule, listing every matching device.
 # Conditions (all must hold): ports_all, ports_any, name_regex, vendor_regex, product_regex,
-# role_in, wazuh (present|absent), smb_signing (required|not-required).
+# role_in, wazuh (present|absent), smb_signing (required|not-required), and from the smb stage
+# (NetExec) smbv1 (enabled|disabled) and smb_dc (true|false); a device the smb stage has no
+# record for matches neither smbv1 nor smb_dc state. From the tls stage (testssl.sh): tls_ids_any
+# [ids] (any issue with one of these ids) and tls_severity_at_least (low|medium|high|critical; a
+# known vulnerability at or above it; an offered legacy protocol is not a vulnerability here).
+# From the ssh stage (ssh-audit): ssh_fail (any) - an SSH service offers an algorithm ssh-audit
+# fails. Banner-based SSH CVEs are recorded on the device, never a finding by themselves.
 roles:
   - role: domain-controller
     when: { ports_all: [53, 88, 389, 445] }
+  - role: domain-controller                # NetExec reports a DC even when 53/88/389 were not seen
+    when: { smb_dc: true }
   # Tier-0 by name: any privileged-access vault, then session managers / jump hosts. The leading
   # boundary keeps PAMELA-PC, VAULTBOY-LAPTOP and DESKTOP-JUMPER7 out (tests pin both sides).
   - role: pam-vault
@@ -33,6 +41,16 @@ rules:
     title: "Privileged-access vault accepts RDP"
     when: { role_in: [pam-vault], ports_any: [3389] }
     action: "Block 3389 except from an admin jump host; apply the vault vendor's hardening guide."
+  - id: smbv1-enabled
+    severity: high
+    title: "SMBv1 enabled"
+    when: { smbv1: enabled }
+    action: "Disable SMBv1 (Remove-WindowsFeature FS-SMB1 / GPO); it is the EternalBlue protocol."
+  - id: tls-known-weakness
+    severity: high
+    title: "TLS service has a known vulnerability"
+    when: { tls_severity_at_least: high }
+    action: "Patch or reconfigure the TLS service (the testssl.sh finding and CVE are in the appendix); then retest."
   - id: windows-no-agent
     severity: medium
     title: "Windows host has no SIEM agent"
@@ -48,6 +66,11 @@ rules:
     title: "SMB signing not required"
     when: { smb_signing: not-required }
     action: "GPO: Digitally sign communications (always) = Enabled; pilot first."
+  - id: tls-legacy-protocol
+    severity: medium
+    title: "Legacy SSL/TLS protocol offered"
+    when: { tls_ids_any: [SSLv2, SSLv3, TLS1, TLS1_1] }
+    action: "Disable SSLv2, SSLv3, TLS 1.0 and TLS 1.1 on the service; allow TLS 1.2 and 1.3 only."
   - id: rdp-exposed
     severity: medium
     title: "RDP reachable on the LAN"
@@ -63,6 +86,11 @@ rules:
     title: "AnyDesk running"
     when: { name_regex: "AnyDesk Client" }
     action: "Confirm AnyDesk is sanctioned; enforce password and allow-list, or remove it."
+  - id: ssh-weak-algorithms
+    severity: low
+    title: "SSH offers weak algorithms"
+    when: { ssh_fail: any }
+    action: "Remove the failing key-exchange, host-key, cipher and MAC algorithms from the SSH server configuration (see the ssh-audit list in the appendix)."
   - id: printer-on-lan
     severity: low
     title: "Printer management reachable on the user LAN"

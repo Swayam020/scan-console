@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scanengine.scope import Scope
+from scanengine.tools import ToolInfo
 
 
 @dataclass
@@ -21,6 +22,13 @@ class StageContext:
     config_dir: Path
     siem: object | None = None     # a scanengine.siem.Siem; None = the site has no SIEM
     site_rules: Path | None = None # the site's rules.yml, on top of config_dir/rules.yml (spec §8b)
+    # the run's probed tool inventory (tools.inventory(probe=True)): a stage asks it whether an
+    # optional tool can run before choosing a path, so a missing or rejected one is a skip or a
+    # fallback with a reason, never a guard refusal that reads as a failed stage
+    tools: dict[str, ToolInfo] = field(default_factory=dict)
+    # `ip -4 -o addr show` text: which interface and subnet the scanner address sits on, so
+    # discover can tell whether ARP reaches the range. "" (the default) means "cannot tell".
+    read_addrs: Callable[[], str] = lambda: ""
 
 
 @dataclass
@@ -28,3 +36,15 @@ class StageResult:
     state: str                     # done | skipped | failed
     counts: dict = field(default_factory=dict)
     reason: str | None = None
+
+
+def usable(ctx: StageContext, name: str) -> ToolInfo | None:
+    """The tool if this run may start it: found, and not rejected by the identity check."""
+    info = ctx.tools.get(name)
+    return info if info is not None and info.path and not info.rejected else None
+
+
+def unusable_reason(ctx: StageContext, name: str) -> str:
+    """Why a stage could not use a tool, naming it: the identity-check reason, or not installed."""
+    info = ctx.tools.get(name)
+    return info.rejected if info is not None and info.rejected else f"{name} is not installed"

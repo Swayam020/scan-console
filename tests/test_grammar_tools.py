@@ -17,7 +17,12 @@ ALLOWED = [
                "-o", "naabu.jsonl"]),
     ("httpx", ["-u", "http://192.0.2.5:8080", "-json", "-title", "-tech-detect", "-o", "httpx.jsonl"]),
     ("nxc", ["smb", "192.0.2.5", "192.0.2.6"]),
+    ("nxc", ["smb", "192.0.2.5", "192.0.2.6", "-t", "16"]),
+    ("nxc", ["smb", "192.0.2.5", "-t", "1"]),
+    ("nxc", ["smb", "-t", "32", "192.0.2.5"]),
     ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "192.0.2.5:443"]),
+    ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json", "--protocols", "--vulnerable",
+                 "192.0.2.5:443"]),
     ("ssh-audit", ["-j", "-p", "2222", "192.0.2.5"]),
 ]
 
@@ -48,8 +53,25 @@ REFUSED = [
     ("nxc", ["smb", "192.0.2.5", "--shares"]),
     ("nxc", ["ldap", "192.0.2.5"]),                            # only smb
     ("nxc", ["192.0.2.5"]),
+    ("nxc", ["smb", "192.0.2.5", "-t", "0"]),
+    ("nxc", ["smb", "192.0.2.5", "-t", "33"]),
+    ("nxc", ["smb", "192.0.2.5", "-t", "256"]),                # nxc's own default
+    ("nxc", ["smb", "192.0.2.5", "-t"]),
+    ("nxc", ["smb", "192.0.2.5", "--threads", "16"]),          # the long form is not allowed
+    ("nxc", ["smb", "192.0.2.5", "-t", "16", "-t", "32"]),     # one thread count, given once
     ("testssl", ["192.0.2.5:99999"]),
     ("testssl", ["--jsonfile", "/tmp/x.json", "192.0.2.5:443"]),
+    ("testssl", ["192.0.2.5:443", "--protocols"]),             # testssl: "URI comes last"
+    ("testssl", ["192.0.2.5:443", "192.0.2.6:443"]),           # one target per call
+    ("testssl", ["--ip", "all", "192.0.2.5:443"]),             # forced by the guard only
+    ("testssl", ["--connect-timeout", "600", "192.0.2.5:443"]),
+    ("testssl", ["--openssl-timeout", "600", "192.0.2.5:443"]),
+    ("testssl", ["--warnings", "off", "192.0.2.5:443"]),
+    ("testssl", ["-U", "192.0.2.5:443"]),                       # long forms only
+    ("testssl", ["-p", "192.0.2.5:443"]),
+    ("testssl", ["--file", "targets.txt"]),                     # no target files
+    ("testssl", ["--mx", "192.0.2.5"]),
+    ("testssl", ["--add-ca", "x.pem", "192.0.2.5:443"]),
     ("ssh-audit", ["198.51.100.5"]),
     ("ssh-audit", ["-p", "0", "192.0.2.5"]),
 ]
@@ -59,3 +81,23 @@ REFUSED = [
 def test_refused(tool, args, ctx):
     with pytest.raises(Refused):
         GRAMMARS[tool].vet(args, ctx)
+
+
+def test_nxc_threads_default_to_16_and_a_given_count_is_kept(ctx):
+    # nxc's own default is 256 threads; the guard adds -t 16 whenever the caller gives none
+    final, _ = GRAMMARS["nxc"].vet(["smb", "192.0.2.5"], ctx)
+    assert final == ["smb", "192.0.2.5", "-t", "16"]
+    final, _ = GRAMMARS["nxc"].vet(["smb", "192.0.2.5", "-t", "8"], ctx)
+    assert final == ["smb", "192.0.2.5", "-t", "8"]
+
+
+def test_testssl_forced_options_come_before_the_target(ctx):
+    # testssl.sh stops option parsing at the URI and exits "URI comes last" if anything follows
+    # it, so the guard's own options go first and the single target is the final token
+    final, targets = GRAMMARS["testssl"].vet(
+        ["--quiet", "--jsonfile", "tls/a.json", "--protocols", "--vulnerable", "192.0.2.5:443"], ctx)
+    assert final[:8] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
+                         "10", "--ip", "one"]
+    assert final[8:] == ["--quiet", "--jsonfile", str((ctx.run_dir / "tls/a.json").resolve()),
+                         "--protocols", "--vulnerable", "192.0.2.5:443"]
+    assert targets == ["192.0.2.5:443"]

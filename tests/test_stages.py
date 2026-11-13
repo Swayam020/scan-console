@@ -19,7 +19,8 @@ def test_discover_merges_tcp_and_arp(tmp_path):
     assert read(tmp_path, "hosts.json") == [
         {"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"},
         {"ip": "192.0.2.3", "mac": "aa:bb:cc:00:00:03", "seen_by": "arp"}]
-    assert result.counts == {"targets": 4, "live": 2, "tcp": 1, "arp_only": 1}
+    assert result.counts == {"targets": 4, "live": 2, "tcp": 1, "arp_only": 1,
+                             "arp_scan": "missing"}
 
 
 def test_discover_tool_failure_is_failed(tmp_path):
@@ -34,7 +35,7 @@ def test_ports_uses_profile_top_ports(tmp_path):
     args = guard.calls[0][1]
     assert args[args.index("--top-ports") + 1] == "1000"
     assert read(tmp_path, "ports.json")["192.0.2.2"][0]["port"] == 22
-    assert result.counts == {"hosts": 1, "with_open": 1, "open_ports": 1}
+    assert result.counts == {"hosts": 1, "with_open": 1, "open_ports": 1, "scanner": "nmap"}
 
 
 def test_versions_skips_fragile_and_portless(tmp_path):
@@ -90,3 +91,502 @@ def test_web_runs_nuclei_with_detection_dirs(tmp_path):
     assert args[:2] == ["-u", "http://192.0.2.2:80"]
     assert args.count("-t") == len(web.NUCLEI_DIRS)
     assert result.counts == {"urls": 1, "findings": 1}
+
+
+# --- ports via naabu, then nmap on the open ports only (M5 Task 2) ---------------------------
+from helpers import tool_infos, vet_calls                          # noqa: E402
+
+LIVE = [{"ip": ip, "mac": "", "seen_by": "tcp"} for ip in ("192.0.2.2", "192.0.2.3", "192.0.2.4")]
+
+
+def naabu_line(ip, port):
+    return json.dumps({"ip": ip, "port": port, "protocol": "tcp", "tls": False,
+                       "timestamp": "2026-11-13T10:01:02+05:30"}) + "\n"
+
+
+def naabu_then_nmap(tmp_path, found, naabu_rc=0, xml=None):
+    """Plays naabu (writes `found` as its -o file, or nothing when found is None) and then nmap."""
+    def handler(tool, args, log):
+        if tool == "naabu":
+            if found is not None:
+                (tmp_path / "naabu.json").write_text("".join(naabu_line(*f) for f in found))
+            return naabu_rc
+        (tmp_path / "ports.xml").write_text(xml or nmap_xml())
+        return 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_ports_naabu_then_nmap_on_the_union_of_open_ports(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(445, "microsoft-ds")),
+                   xhost("192.0.2.3", ports=xport(443, "https")))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 445), ("192.0.2.2", 22),
+                                       ("192.0.2.3", 443)], xml=xml)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu")))
+    assert guard.calls == [
+        ("naabu", ["-host", "192.0.2.2,192.0.2.3,192.0.2.4", "-top-ports", "1000", "-s", "c",
+                   "-json", "-silent", "-nc", "-o", "naabu.json"]),
+        # only hosts with an open port, only the ports naabu saw anywhere
+        ("nmap", ["-sT", "-Pn", "-n", "-p", "22,443,445", "--max-retries", "1",
+                  "--stats-every", "30s", "192.0.2.2", "192.0.2.3", "-oX", "ports.xml"])]
+    assert guard.logs == ["naabu.log", "ports.log"]
+    vet_calls(guard)
+    saved = read(tmp_path, "ports.json")
+    assert [p["port"] for p in saved["192.0.2.2"]] == [22, 445]
+    assert saved["192.0.2.4"] == []                  # live, nothing open: still listed, as in M1
+    assert result.state == "done"
+    assert result.counts == {"hosts": 3, "with_open": 2, "open_ports": 3,
+                             "scanner": "naabu+nmap", "unparsed": 0}
+
+
+def test_ports_naabu_syn_scans_only_when_privileged(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 22)],
+                            xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                       tools=tool_infos("nmap", "naabu", privileged=("naabu",))))
+    args = guard.calls[0][1]
+    assert args[args.index("-s") + 1] == "s" and args[args.index("-top-ports") + 1] == "100"
+    # nmap with file caps alone still needs --privileged for -sS, which the grammar never allows;
+    # the confirmation touches only known-open ports, so a connect scan costs nothing there
+    assert guard.calls[1][1][0] == "-sT"
+
+
+def test_ports_full_profile_hands_naabu_the_full_range(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_then_nmap(tmp_path, [])
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": "full"},
+                       tools=tool_infos("nmap", "naabu")))
+    args = guard.calls[0][1]
+    assert args[args.index("-top-ports") + 1] == "full"
+    vet_calls(guard)
+
+
+def test_ports_nothing_open_anywhere_skips_nmap_and_is_done(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:2]))
+    guard = naabu_then_nmap(tmp_path, None)          # naabu writes no file when nothing is open
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                                tools=tool_infos("nmap", "naabu")))
+    assert [t for t, _ in guard.calls] == ["naabu"]
+    assert read(tmp_path, "ports.json") == {"192.0.2.2": [], "192.0.2.3": []}
+    assert result.state == "done"
+    assert result.counts == {"hosts": 2, "with_open": 0, "open_ports": 0,
+                             "scanner": "naabu+nmap", "unparsed": 0}
+
+
+def test_ports_naabu_failure_is_failed_and_nmap_never_runs(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 22)], naabu_rc=1)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                                tools=tool_infos("nmap", "naabu")))
+    assert result.state == "failed" and "naabu exited 1" in result.reason
+    assert [t for t, _ in guard.calls] == ["naabu"]
+
+
+def test_ports_naabu_answers_for_its_own_targets_only(tmp_path):
+    # an address naabu never got (or a torn line) is never handed on to nmap
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 22), ("192.0.2.9", 80)],
+                            xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                       tools=tool_infos("nmap", "naabu")))
+    nmap_args = guard.calls[1][1]
+    assert "192.0.2.9" not in nmap_args and nmap_args[nmap_args.index("-p") + 1] == "22"
+
+
+def m1_ports_argv(top):
+    return ["-sT", "-Pn", "-n", "--top-ports", top, "--max-retries", "1", "--stats-every", "30s",
+            "192.0.2.2", "-oX", "ports.xml"]
+
+
+def test_ports_without_naabu_is_the_m1_nmap_scan(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    for infos in (tool_infos("nmap"), tool_infos("nmap", rejected=("naabu",))):
+        guard = FakeGuard(tmp_path, {"ports.xml": nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")))})
+        result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000}, tools=infos))
+        assert guard.calls == [("nmap", m1_ports_argv("1000"))]
+        assert result.counts["scanner"] == "nmap"
+
+
+def test_ports_without_naabu_caps_the_full_profile_at_the_top_1000(tmp_path):
+    # an unprivileged nmap connect scan of all 65535 ports on a /24 is the 12 Nov stall times 65
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = FakeGuard(tmp_path, {"ports.xml": nmap_xml(xhost("192.0.2.2"))})
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": "full"},
+                                tools=tool_infos("nmap")))
+    assert guard.calls == [("nmap", m1_ports_argv("1000"))]
+    vet_calls(guard)
+    assert result.counts["capped"] == "full range needs naabu; nmap scanned the top 1000"
+
+
+def test_profiles_raise_top_ports_with_naabu():
+    import yaml
+    from pathlib import Path
+    profiles = yaml.safe_load((Path(ports.__file__).parents[2] / "config" / "profiles.yml").read_text())
+    assert [profiles[p]["top_ports"] for p in ("quick", "standard", "full")] == [100, 1000, "full"]
+
+
+# --- discover with arp-scan when it can run (M5 Task 3) ------------------------------------
+ON_LINK = "3: eth0    inet 192.0.2.6/24 brd 192.0.2.255 scope global eth0\n"
+
+
+def sweep_then_arp(tmp_path, up=(), arp="", arp_rc=0):
+    def handler(tool, args, log):
+        if tool == "nmap":
+            (tmp_path / "discover.xml").write_text(nmap_xml(*(xhost(ip) for ip in up)))
+            return 0
+        (tmp_path / log).write_text(arp)                  # arp-scan prints to stdout -> its log
+        return arp_rc
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_discover_arp_scans_every_in_scope_target_on_the_scanner_interface(tmp_path):
+    guard = sweep_then_arp(tmp_path)
+    result = discover.run(make_ctx(tmp_path, guard, addrs=ON_LINK,
+                                   tools=tool_infos("nmap", "arp-scan", privileged=("arp-scan",))))
+    assert guard.calls[1] == ("arp-scan", ["--plain", "--quiet", "-I", "eth0", "192.0.2.2",
+                                           "192.0.2.3", "192.0.2.4", "192.0.2.5"])
+    assert guard.logs[1] == "arp.txt"
+    vet_calls(guard)                                     # explicit targets, never --localnet
+    assert result.counts["arp_scan"] == "used"
+
+
+def test_discover_merges_the_sweep_arp_scan_and_the_kernel_table(tmp_path):
+    guard = sweep_then_arp(tmp_path, up=("192.0.2.2",),
+                           arp="192.0.2.2\t00:11:22:33:44:02\n192.0.2.3\t00:11:22:33:44:03\n"
+                               "192.0.2.200\t00:11:22:33:44:c8\n")      # not a target: ignored
+    neigh = ("192.0.2.4 dev eth0 lladdr aa:bb:cc:00:00:04 REACHABLE\n"
+             "192.0.2.3 dev eth0 lladdr aa:bb:cc:00:00:03 STALE\n")
+    result = discover.run(make_ctx(tmp_path, guard, neigh=neigh, addrs=ON_LINK,
+                                   tools=tool_infos("nmap", "arp-scan", privileged=("arp-scan",))))
+    assert read(tmp_path, "hosts.json") == [
+        {"ip": "192.0.2.2", "mac": "00:11:22:33:44:02", "seen_by": "tcp+arp"},
+        {"ip": "192.0.2.3", "mac": "00:11:22:33:44:03", "seen_by": "arp"},   # the fresh reply wins
+        {"ip": "192.0.2.4", "mac": "aa:bb:cc:00:00:04", "seen_by": "arp"}]
+    assert result.counts == {"targets": 4, "live": 3, "tcp": 1, "arp_only": 2, "arp_scan": "used"}
+
+
+def test_discover_without_arp_scan_says_why(tmp_path):
+    cases = [(tool_infos("nmap", "arp-scan"), ON_LINK, "not privileged"),
+             (tool_infos("nmap"), ON_LINK, "missing"),
+             (tool_infos("nmap", rejected=("arp-scan",)), ON_LINK, "rejected"),
+             # the scanner sits on another subnet: ARP cannot cross a router
+             (tool_infos("nmap", "arp-scan", privileged=("arp-scan",)),
+              "3: eth0    inet 198.51.100.6/24 scope global eth0\n", "off-link"),
+             # the scanner address is on no interface the table lists: never guess one
+             (tool_infos("nmap", "arp-scan", privileged=("arp-scan",)), "", "off-link")]
+    for infos, addrs, why in cases:
+        guard = sweep_then_arp(tmp_path)
+        result = discover.run(make_ctx(tmp_path, guard, addrs=addrs, tools=infos))
+        assert [t for t, _ in guard.calls] == ["nmap"], why
+        assert result.counts["arp_scan"] == why
+
+
+def test_discover_a_failed_arp_scan_leaves_the_sweep_standing(tmp_path):
+    guard = sweep_then_arp(tmp_path, up=("192.0.2.2",), arp="arp-scan: pcap error\n", arp_rc=1)
+    result = discover.run(make_ctx(tmp_path, guard, addrs=ON_LINK,
+                                   tools=tool_infos("nmap", "arp-scan", privileged=("arp-scan",))))
+    assert result.state == "done" and result.counts["live"] == 1
+    assert result.counts["arp_scan"] == "failed: arp-scan exited 1"
+
+
+# --- smb: unauthenticated NetExec fingerprint (M5 Task 4) ----------------------------------
+from helpers import FIXTURES                                       # noqa: E402
+from scanengine.stages import smb                                  # noqa: E402
+
+NXC_LOG = (FIXTURES / "m5" / "nxc-smb.log").read_text()
+
+
+def ports_json(tmp_path, table):
+    (tmp_path / "ports.json").write_text(json.dumps(
+        {ip: [{"port": p, "proto": "tcp", "service": "", "product": "", "scripts": {},
+               "cert_sha1": None} for p in ps] for ip, ps in table.items()}))
+
+
+def nxc_plays(tmp_path, text=NXC_LOG, rc=0):
+    def handler(tool, args, log):
+        with open(tmp_path / log, "a") as f:            # the guard appends to the log
+            f.write(text)
+        return rc
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_smb_fingerprints_non_fragile_hosts_with_445_open(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [88, 445], "192.0.2.11": [445], "192.0.2.12": [445],
+                          "192.0.2.13": [139], "192.0.2.40": [445]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = nxc_plays(tmp_path)
+    result = smb.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("nxc")))
+    assert guard.calls == [("nxc", ["smb", "192.0.2.10", "192.0.2.11", "192.0.2.12", "-t", "16"])]
+    assert guard.logs == ["smb.log"]
+    vet_calls(guard, scope=scope)
+    saved = read(tmp_path, "smb.json")
+    # only the addresses nxc was given: .13 (no 445 here) and the stray .200 are dropped
+    assert sorted(saved) == ["192.0.2.10", "192.0.2.11", "192.0.2.12"]
+    assert saved["192.0.2.10"]["dc"] is True and saved["192.0.2.11"]["signing"] is False
+    assert result.state == "done"
+    assert result.counts == {"hosts": 3, "fingerprinted": 3, "fragile_skipped": 1}
+
+
+def test_smb_without_targets_is_done_and_calls_nothing(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [22], "192.0.2.11": []})
+    guard = nxc_plays(tmp_path)
+    result = smb.run(make_ctx(tmp_path, guard, tools=tool_infos("nxc")))
+    assert guard.calls == [] and result.state == "done" and result.counts["hosts"] == 0
+    assert read(tmp_path, "smb.json") == {}
+
+
+def test_smb_skips_naming_the_tool_when_nxc_cannot_run(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [445]})
+    for infos, why in ((tool_infos("nmap"), "nxc is not installed"),
+                       (tool_infos(rejected=("nxc",)), "not nxc: identity check failed")):
+        guard = nxc_plays(tmp_path)
+        result = smb.run(make_ctx(tmp_path, guard, tools=infos))
+        assert guard.calls == [] and result.state == "skipped" and result.reason == why
+
+
+def test_smb_exit_code_fails_the_stage_only_when_nothing_was_read(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [445]})
+    result = smb.run(make_ctx(tmp_path, nxc_plays(tmp_path, text="boom\n", rc=1),
+                              tools=tool_infos("nxc")))
+    assert result.state == "failed" and "nxc exited 1" in result.reason
+    (tmp_path / "smb.log").unlink()
+    result = smb.run(make_ctx(tmp_path, nxc_plays(tmp_path, rc=1), tools=tool_infos("nxc")))
+    assert result.state == "done" and result.counts["fingerprinted"] == 1
+
+
+# --- web: httpx in front of nuclei (M5 Task 5) ---------------------------------------------
+HTTPX_FLAGS = ["-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code", "-tls-grab",
+               "-web-server", "-o", "httpx.json"]
+
+
+def test_web_candidates_from_ports_json_when_versions_did_not_run():
+    ports_table = {"192.0.2.3": [{"port": 8443}, {"port": 22}],
+                   "192.0.2.2": [{"port": 80}, {"port": 443}, {"port": 3389}]}
+    assert web.candidate_urls(None, ports_table) == [
+        "http://192.0.2.2:80", "https://192.0.2.2:443", "http://192.0.2.2:443",
+        "https://192.0.2.3:8443", "http://192.0.2.3:8443"]
+
+
+def httpx_then_nuclei(tmp_path, httpx_text, nuclei_text=""):
+    def handler(tool, args, log):
+        name = "httpx.json" if tool == "httpx" else "nuclei.jsonl"
+        (tmp_path / name).write_text(httpx_text if tool == "httpx" else nuclei_text)
+        return 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_web_httpx_confirms_and_nuclei_gets_only_confirmed_urls(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80, 443], "192.0.2.3": [8080, 8443], "192.0.2.40": [80]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = httpx_then_nuclei(tmp_path, (FIXTURES / "m5" / "httpx.json").read_text())
+    result = web.run(make_ctx(tmp_path, guard, scope=scope, profile={"nuclei": True},
+                              tools=tool_infos("nmap", "nuclei", "httpx")))
+    tool, args = guard.calls[0]
+    assert tool == "httpx" and guard.logs[0] == "httpx.log"
+    assert args == ["-u", "http://192.0.2.2:80", "-u", "https://192.0.2.2:443",
+                    "-u", "http://192.0.2.2:443", "-u", "http://192.0.2.3:8080",
+                    "-u", "https://192.0.2.3:8443", "-u", "http://192.0.2.3:8443", *HTTPX_FLAGS]
+    tool, args = guard.calls[1]                       # the fragile .40 was never a candidate
+    assert tool == "nuclei"
+    assert [args[i + 1] for i, a in enumerate(args) if a == "-u"] == [
+        "http://192.0.2.2:80", "https://192.0.2.2:443", "https://192.0.2.3:8443"]
+    vet_calls(guard, scope=scope)
+    assert result.state == "done"
+    assert result.counts == {"urls": 6, "confirmed": 3, "unparsed": 2, "findings": 0}
+
+
+def test_web_quick_profile_runs_httpx_only(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    guard = httpx_then_nuclei(tmp_path, (FIXTURES / "m5" / "httpx.json").read_text())
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": False},
+                              tools=tool_infos("nmap", "nuclei", "httpx")))
+    assert [t for t, _ in guard.calls] == ["httpx"] and result.state == "done"
+    assert result.counts == {"urls": 1, "confirmed": 1, "unparsed": 2}
+
+
+def test_web_nothing_confirmed_means_no_nuclei(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    guard = httpx_then_nuclei(tmp_path, "")
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
+                              tools=tool_infos("nuclei", "httpx")))
+    assert [t for t, _ in guard.calls] == ["httpx"]
+    assert result.counts == {"urls": 1, "confirmed": 0, "unparsed": 0, "findings": 0}
+
+
+def test_web_httpx_failure_is_failed(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    result = web.run(make_ctx(tmp_path, FakeGuard(tmp_path, rc=2), profile={"nuclei": True},
+                              tools=tool_infos("nuclei", "httpx")))
+    assert result.state == "failed" and "httpx exited 2" in result.reason
+
+
+def test_web_without_httpx_runs_nuclei_on_the_candidates(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    for infos in (tool_infos("nuclei"), tool_infos("nuclei", rejected=("httpx",))):
+        guard = FakeGuard(tmp_path)
+        result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, tools=infos))
+        assert [t for t, _ in guard.calls] == ["nuclei"]
+        assert guard.calls[0][1][:2] == ["-u", "http://192.0.2.2:80"]
+        assert result.counts == {"urls": 1, "findings": 0}
+
+
+def test_web_without_httpx_or_nuclei_skips_naming_httpx(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    result = web.run(make_ctx(tmp_path, profile={"nuclei": False},
+                              tools=tool_infos(rejected=("httpx",))))
+    assert result.state == "skipped"
+    assert result.reason == "not httpx: identity check failed; this profile does not run nuclei"
+
+
+# --- tls: testssl.sh, one target at a time (M5 Task 6) -------------------------------------
+import subprocess                                                   # noqa: E402
+from pathlib import Path                                            # noqa: E402
+
+from scanengine.stages import tls                                   # noqa: E402
+
+TESTSSL_JSON = (FIXTURES / "m5" / "testssl.json").read_text()
+
+
+def versions_json(tmp_path, table):
+    (tmp_path / "versions.json").write_text(json.dumps(
+        {ip: {"ports": [{"port": n, "proto": "tcp", "service": svc, "product": "",
+                         "scripts": {"ssl-cert": "x"} if cert else {}, "cert_sha1": None}
+                        for n, svc, cert in ps], "hostscripts": {}} for ip, ps in table.items()}))
+
+
+def play_testssl(tmp_path, rcs=None, timeout_on=()):
+    """Writes the recorded JSON to the --jsonfile path; rcs maps a target to its exit code."""
+    def handler(tool, args, log):
+        target = args[-1]
+        if target in timeout_on:
+            raise subprocess.TimeoutExpired(["testssl"], 300)
+        out = Path(args[args.index("--jsonfile") + 1])
+        out = out if out.is_absolute() else tmp_path / out
+        out.write_text(TESTSSL_JSON)
+        return (rcs or {}).get(target, 0)
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (22, "ssh", False),
+                                           (3389, "ms-wbt-server", True)],
+                             "192.0.2.6": [(636, "ssl/ldap", False), (80, "http", False)],
+                             "192.0.2.40": [(443, "https", True)]})
+    (tmp_path / "httpx.json").write_text(
+        json.dumps({"url": "https://192.0.2.7:8443", "host": "192.0.2.7", "port": "8443",
+                    "scheme": "https", "status_code": 200}) + "\n" +
+        json.dumps({"url": "https://192.0.2.5:443", "host": "192.0.2.5", "port": "443",
+                    "scheme": "https", "status_code": 200}) + "\n")
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("testssl")))
+    assert [a[-1] for _, a in guard.calls] == ["192.0.2.5:443", "192.0.2.5:3389",
+                                               "192.0.2.6:636", "192.0.2.7:8443"]
+    assert guard.calls[0] == ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json",
+                                          "--protocols", "--vulnerable", "192.0.2.5:443"])
+    assert guard.logs[0] == "tls/192.0.2.5_443.log" and set(guard.timeouts) == {300}
+    vet_calls(guard, scope=scope)
+    saved = read(tmp_path, "tls.json")
+    assert sorted(saved) == ["192.0.2.5", "192.0.2.6", "192.0.2.7"]
+    assert {r["port"] for r in saved["192.0.2.5"]} == {443, 3389}    # the port is the target's
+    assert result.state == "done"
+    assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "issues": 24}
+
+
+def test_tls_one_failed_target_is_counted_and_all_failed_is_failed(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)]})
+    guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": 254}, timeout_on=())
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert result.state == "done" and result.counts["failed"] == 1 and result.counts["checked"] == 1
+    assert sorted(read(tmp_path, "tls.json")) == ["192.0.2.6"]
+    for f in (tmp_path / "tls").iterdir():
+        f.unlink()
+    guard = play_testssl(tmp_path, timeout_on=("192.0.2.5:443", "192.0.2.6:443"))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert result.state == "failed" and "all 2 TLS targets failed" in result.reason
+
+
+def test_tls_never_overwrites_an_earlier_result(tmp_path):
+    # testssl exits 253 rather than overwrite --jsonfile: such a target is not started at all
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)]})
+    (tmp_path / "tls").mkdir()
+    (tmp_path / "tls" / "192.0.2.5_443.json").write_text("[]")
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert [a[-1] for _, a in guard.calls] == ["192.0.2.6:443"]
+    assert result.counts["failed"] == 1
+
+
+def test_tls_skips_naming_the_tool_or_the_missing_input(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
+    result = tls.run(make_ctx(tmp_path, tools=tool_infos(rejected=("testssl",))))
+    assert result.state == "skipped" and result.reason == "not testssl: identity check failed"
+    result = tls.run(make_ctx(tmp_path, tools={}))
+    assert result.state == "skipped" and result.reason == "testssl is not installed"
+    (tmp_path / "versions.json").unlink()
+    # no versions and no httpx output: TLS ports are unknown, which is not "no TLS ports"
+    result = tls.run(make_ctx(tmp_path, tools=tool_infos("testssl")))
+    assert result.state == "skipped" and "versions" in result.reason and "httpx" in result.reason
+
+
+def test_tls_without_tls_ports_is_done_with_zero(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(22, "ssh", False)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert guard.calls == [] and result.state == "done" and result.counts["targets"] == 0
+
+
+# --- ssh: algorithm audit with ssh-audit (M5 Task 7) ---------------------------------------
+from scanengine.stages import ssh                                   # noqa: E402
+
+SSH_LOG = (FIXTURES / "m5" / "ssh-audit.log").read_text()
+
+
+def play_ssh_audit(tmp_path, rcs=None, texts=None):
+    def handler(tool, args, log):
+        target = f"{args[-1]}:{args[args.index('-p') + 1]}"
+        (tmp_path / log).write_text((texts or {}).get(target, SSH_LOG))
+        return (rcs or {}).get(target, 3)        # ssh-audit exits non-zero when it finds failures
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_ssh_audits_ssh_services_and_port_22_but_never_fragile_hosts(tmp_path):
+    ports_json(tmp_path, {"192.0.2.5": [22], "192.0.2.6": [2222, 80], "192.0.2.7": [443],
+                          "192.0.2.40": [22]})
+    versions_json(tmp_path, {"192.0.2.6": [(2222, "ssh", False), (80, "http", False)]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = play_ssh_audit(tmp_path)
+    result = ssh.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("ssh-audit")))
+    assert guard.calls == [("ssh-audit", ["-j", "-p", "22", "192.0.2.5"]),
+                           ("ssh-audit", ["-j", "-p", "2222", "192.0.2.6"])]
+    assert guard.logs == ["ssh/192.0.2.5_22.log", "ssh/192.0.2.6_2222.log"]
+    vet_calls(guard, scope=scope)
+    saved = read(tmp_path, "ssh.json")
+    assert saved["192.0.2.6"] == [{"port": 2222, "software": "OpenSSH_8.9p1",
+                                   "fail": ["diffie-hellman-group1-sha1", "ecdh-sha2-nistp256",
+                                            "ssh-rsa", "3des-cbc", "hmac-sha1"],
+                                   "warn": 3, "cves": ["CVE-2021-41617"]}]
+    assert result.state == "done"                 # exit 3 with a report is a completed audit
+    assert result.counts == {"targets": 2, "checked": 2, "failed": 0, "with_failures": 2}
+
+
+def test_ssh_a_target_without_a_report_is_counted_and_all_failed_is_failed(tmp_path):
+    ports_json(tmp_path, {"192.0.2.5": [22], "192.0.2.6": [22]})
+    guard = play_ssh_audit(tmp_path, texts={"192.0.2.5:22": "connection refused\n"})
+    result = ssh.run(make_ctx(tmp_path, guard, tools=tool_infos("ssh-audit")))
+    assert result.state == "done" and result.counts["failed"] == 1
+    assert sorted(read(tmp_path, "ssh.json")) == ["192.0.2.6"]
+    guard = play_ssh_audit(tmp_path, texts={"192.0.2.5:22": "", "192.0.2.6:22": "timeout\n"})
+    result = ssh.run(make_ctx(tmp_path, guard, tools=tool_infos("ssh-audit")))
+    assert result.state == "failed" and "all 2 SSH targets failed" in result.reason
+
+
+def test_ssh_skips_naming_the_tool_and_is_done_without_targets(tmp_path):
+    ports_json(tmp_path, {"192.0.2.5": [443]})
+    result = ssh.run(make_ctx(tmp_path, tools={}))
+    assert result.state == "skipped" and result.reason == "ssh-audit is not installed"
+    guard = play_ssh_audit(tmp_path)
+    result = ssh.run(make_ctx(tmp_path, guard, tools=tool_infos("ssh-audit")))
+    assert guard.calls == [] and result.state == "done" and result.counts["targets"] == 0

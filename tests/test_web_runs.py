@@ -324,3 +324,14 @@ def test_a_script_tag_in_a_stage_reason_is_escaped(tmp_path, monkeypatch):
     body = client.get(f"/runs/{SITE}/20261112_142000").text
     assert "<script>alert(1)</script>" not in body
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+
+def test_a_stage_skipped_for_a_missing_or_rejected_tool_shows_the_reason(tmp_path, monkeypatch):
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    stages = {"smb": StageState(state="skipped", reason="nxc is not installed"),
+              "tls": StageState(state="skipped", reason="not testssl: identity check failed"),
+              "ssh": StageState(state="done", counts={"targets": 1, "checked": 1})}
+    plant_run(tmp_path / "runs", "20261112_143000", stages=stages)
+    body = client.get(f"/runs/{SITE}/20261112_143000").text
+    for text in ('data-stage="smb"', "nxc is not installed", 'data-stage="tls"',
+                 "not testssl: identity check failed", 'data-stage="ssh"'):
+        assert text in body, text
