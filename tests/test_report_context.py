@@ -162,7 +162,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
-                        "analyst"}
+                        "analyst", "fleet"}
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -180,7 +180,7 @@ def test_kpis_are_counted_from_the_run_files(tmp_path, site):
     ctx = build_ctx(tmp_path, site)
     assert ctx["kpis"] == {
         "devices": 3, "addresses": 4,             # the two-NIC host: one device, two addresses
-        "agents": {"checked": True, "devices": 1, "addresses": 2},
+        "agents": {"checked": True, "devices": 1, "addresses": 2, "not_reporting": 0},
         "findings_by_severity": {"critical": 1, "high": 1, "medium": 0, "low": 0, "info": 1},
         "high_or_critical": 2, "alerts_from_scan": 7}
 
@@ -192,8 +192,8 @@ def test_the_summary_lists_worst_findings_then_coverage_then_alerts(tmp_path, si
         "SMB signing not required: 1 device(s) (FILE01)",
         "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
         "0 medium, 0 low, 1 info findings",
-        "1 of 3 devices run a Wazuh agent",
-        "Wazuh raised 7 alert(s) about the scan"]
+        "1 of 3 devices run an active SIEM agent",
+        "The SIEM raised 7 alert(s) about the scan"]
 
 
 def test_findings_carry_every_affected_device_with_its_addresses(tmp_path, site):
@@ -230,6 +230,7 @@ def test_coverage_lists_agents_and_hosts_without_one_grouped_by_role(tmp_path, s
     assert ctx["coverage"] == {
         "checked": True,
         "with_agent": [{"id": "192.0.2.5", "name": "FILE01", "agent_name": "file01.lab"}],
+        "not_reporting": [],
         "without_agent_by_role": {"workstation": ["192.0.2.9"]},
         "without_agent_other": ["192.0.2.7"],
         "alerts": ALERTS}
@@ -280,11 +281,12 @@ def test_appendix_a_lists_every_device_with_its_addresses_and_open_ports(tmp_pat
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.5", "other_ips": ["192.0.2.6"], "name": "FILE01",
          "vendor": "Apple, Inc.", "role": "server", "agent": "file01.lab",
-         "ports": "22/tcp, 445/tcp, 8000/tcp"},
+         "agent_status": "active", "ports": "22/tcp, 445/tcp, 8000/tcp"},
         {"id": "192.0.2.7", "other_ips": [], "name": "CAM01", "vendor": "Canon",
-         "role": "camera", "agent": "no", "ports": "80/tcp"},
+         "role": "camera", "agent": "no", "agent_status": "absent", "ports": "80/tcp"},
         {"id": "192.0.2.9", "other_ips": [], "name": "ADMIN", "vendor": "",
-         "role": "workstation", "agent": "no", "ports": "22/tcp, 3389/tcp"}]
+         "role": "workstation", "agent": "no", "agent_status": "absent",
+         "ports": "22/tcp, 3389/tcp"}]
 
 
 def test_appendix_b_lists_every_port_that_gave_a_product(tmp_path, site):
@@ -333,8 +335,8 @@ def test_a_run_with_no_wazuh_file_says_its_alerts_were_not_checked(tmp_path, sit
     ctx = build_ctx(tmp_path, site, over={"wazuh.json": None})
     assert ctx["kpis"]["alerts_from_scan"] is None         # unknown, not zero
     assert ctx["coverage"]["alerts"] is None
-    assert ctx["summary_points"][-2:] == ["1 of 3 devices run a Wazuh agent",
-                                         "Wazuh alerts were not checked"]
+    assert ctx["summary_points"][-2:] == ["1 of 3 devices run an active SIEM agent",
+                                         "SIEM alerts were not checked"]
     # the inventory still says every device's agent state was looked up, so coverage is a fact
     assert ctx["kpis"]["agents"]["checked"] is True
 
@@ -343,10 +345,11 @@ def test_hosts_whose_agent_state_was_never_looked_at_read_as_not_checked(tmp_pat
     """The wazuh stage was skipped: an inventory every device says nothing about proves nothing."""
     unchecked = [dict(d, wazuh=None, wazuh_checked=False) for d in DEVICES]
     ctx = build_ctx(tmp_path, site, over={"inventory.json": unchecked, "wazuh.json": None})
-    assert ctx["kpis"]["agents"] == {"checked": False, "devices": 0, "addresses": 0}
+    assert ctx["kpis"]["agents"] == {"checked": False, "devices": 0, "addresses": 0,
+                                     "not_reporting": 0}
     assert ctx["coverage"]["checked"] is False
     assert ctx["coverage"]["with_agent"] == []
-    assert "Wazuh agent coverage was not checked in this run" in ctx["summary_points"]
+    assert "SIEM agent coverage was not checked in this run" in ctx["summary_points"]
 
 
 @pytest.mark.parametrize("diff", [None, {"previous": None, "new": [], "gone": [],
@@ -388,8 +391,8 @@ def test_a_summary_point_that_names_five_devices_cuts_the_list_with_an_ellipsis(
     assert ctx["summary_points"] == [
         "Remote desktop exposed: 5 device(s) (N02, N03, N04…)",
         "0 medium, 0 low, 0 info findings",
-        "0 of 5 devices run a Wazuh agent",
-        "Wazuh alerts were not checked"]
+        "0 of 5 devices run an active SIEM agent",
+        "SIEM alerts were not checked"]
 
 
 def test_an_exposed_service_names_at_most_five_example_devices(tmp_path, site):
@@ -415,7 +418,7 @@ def test_a_device_that_sent_no_name_at_all_is_listed_by_its_address(tmp_path, si
     assert ctx["summary_points"][0] == "No Wazuh agent: 1 device(s) (192.0.2.7)"
     assert ctx["appendix_inventory"] == [
         {"id": "192.0.2.7", "other_ips": [], "name": "192.0.2.7", "vendor": "",
-         "role": "unknown", "agent": "no", "ports": "80/tcp"}]
+         "role": "unknown", "agent": "no", "agent_status": "absent", "ports": "80/tcp"}]
 
 
 # --- refusals ----------------------------------------------------------------------------------

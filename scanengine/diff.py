@@ -1,6 +1,7 @@
 """Compare two inventories. Devices are matched by MAC when known (DHCP moves IPs), else id."""
 from pathlib import Path
 
+from scanengine.inventory import agent_active
 from scanengine.run import RUN_ID_RE, RunState
 
 
@@ -13,7 +14,9 @@ def _agents(prev: list[dict], cur: list[dict]) -> dict | None:
     wazuh_checked False); counting them anyway would read as every agent dropping to zero."""
     if any(not d.get("wazuh_checked", True) for d in (*prev, *cur)):
         return None
-    return {"before": sum(1 for d in prev if d["wazuh"]), "after": sum(1 for d in cur if d["wazuh"])}
+    # active agents only: an installed agent that stopped reporting is a host the SIEM lost
+    return {"before": sum(1 for d in prev if agent_active(d)),
+            "after": sum(1 for d in cur if agent_active(d))}
 
 
 def diff(prev: list[dict], cur: list[dict]) -> dict:

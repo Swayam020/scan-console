@@ -64,17 +64,23 @@ def build_facts(run_dir: Path, site: Site | None, now: datetime) -> dict:
             "severity": f["severity"], "title": f["title"], "action": f["action"],
             "count": len(f["devices"]), "by_role": dict(sorted(by_role.items())),
             "without_agent": sum(1 for r in hit if r.get("agent") == "no"),
+            "agent_not_reporting": sum(1 for r in hit if r.get("agent_status") not in
+                                       (None, "active", "absent", "not checked")),
             "devices": [{"id": d["id"], "name": d["name"]} for d in f["devices"]]}))
     fragile = {d["id"] for d in devices if d.get("fragile")}
     for r in ctx["appendix_inventory"]:
         facts.append(_fact(f"D:{r['id']}", "device", {
             "name": r["name"], "other_ips": r["other_ips"], "vendor": r["vendor"], "role": r["role"],
-            "agent": r["agent"], "ports": r["ports"], "fragile": r["id"] in fragile,
+            "agent": r["agent"], "agent_status": r["agent_status"],
+            "ports": r["ports"], "fragile": r["id"] in fragile,
             "findings": [f"F:{f['rule']}" for f in ctx["findings"]
                          if any(d["id"] == r["id"] for d in f["devices"])]}))
     for name in ("devices", "addresses", "agents", "findings_by_severity", "high_or_critical",
                  "alerts_from_scan"):
         facts.append(_fact(f"K:{name}", "kpi", {"value": ctx["kpis"][name]}))
+    fleet = ctx["fleet"]          # the whole register, beside this scan; None = not checked
+    facts.append(_fact("K:siem_fleet", "kpi", {"value": None if fleet is None else {
+        k: fleet[k] for k in ("registered", "active", "not_reporting", "seen_online")}}))
     for st in ctx["method"]["stages"]:
         facts.append(_fact(f"S:{st['name']}", "stage", st))
     for n, gap in enumerate(_gaps(ctx, devices), 1):

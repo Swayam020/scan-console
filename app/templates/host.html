@@ -43,13 +43,24 @@
       listing{% else %}no{% endif %}</dd>
   </dl>
 
-  <h2>Wazuh agent</h2>
-  {% if device.agent == "yes" %}
+  <h2>SIEM agent</h2>
+  {% if device.agent in ("yes", "not-reporting") %}
+  {% if device.agent == "not-reporting" %}
+  {# Registered on this address but silent: the SIEM does not see this host, whatever is installed. #}
+  <p class="notice notice-warn" id="agent-not-reporting">Agent installed, not reporting — the
+    register lists an agent for this address, but its status is {{ device.agent_info.status }}.</p>
+  {% endif %}
   <dl class="facts">
     <dt>Agent id</dt><dd>{{ device.agent_info.id or "–" }}</dd>
     <dt>Agent name</dt><dd>{{ device.agent_info.name or "–" }}</dd>
     <dt>Agent OS</dt><dd>{{ device.agent_info.os or "–" }}</dd>
+    <dt>Status</dt><dd>{{ device.agent_info.status }}</dd>
+    <dt>Last keepalive</dt><dd>{{ device.agent_info.last_keepalive }}</dd>
   </dl>
+  {% if device.agent_info.others %}
+  <p class="help">Other registrations on the same address (stale ones a re-enrolment or DHCP left behind):</p>
+  <ul class="help">{% for a in device.agent_info.others %}<li>{{ a.name }} (id {{ a.id }}) — {{ a.status }}, last keepalive {{ a.last_keepalive }}</li>{% endfor %}</ul>
+  {% endif %}
   {% elif device.agent == "no" %}
   {# Checked and empty: the register this run read has nothing for these addresses. #}
   <p class="notice notice-warn">No agent — this run read the register and it has no entry for any of

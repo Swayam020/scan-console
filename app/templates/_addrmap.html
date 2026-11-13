@@ -1,6 +1,6 @@
 {# The address map: each /24 the run found addresses on, as 16 rows of 16 cells. A cell is filled
    when the address answered and coloured by the worst finding on its device; a dot is a confirmed
-   Wazuh agent, a dashed inset a fragile host. Expects `row` (the site) and `b` (its board). #}
+   active SIEM agent, a dashed inset a fragile host. Expects `row` (the site) and `b` (its board). #}
 <section class="addr-map" aria-label="Address map">
   {% for block in b.map.blocks %}
   <div class="map-block">
@@ -12,7 +12,7 @@
       {%- for cell in r.cells %}
       {%- if cell %}<a class="cell hit{{ ' s-' ~ cell.worst if cell.worst }}{{ ' agent' if cell.agent == 'yes' }}{{ ' fragile' if cell.fragile }}"
         href="/runs/{{ row.site }}/{{ b.run_id }}/hosts/{{ cell.device }}"
-        title="{{ cell.ip }} · {{ cell.label }}{{ ' · ' ~ cell.worst if cell.worst }}{{ ' · Wazuh agent' if cell.agent == 'yes' }}{{ ' · fragile' if cell.fragile }}"><span class="visually-hidden">{{ cell.ip }}</span></a>
+        title="{{ cell.ip }} · {{ cell.label }}{{ ' · ' ~ cell.worst if cell.worst }}{{ ' · SIEM agent' if cell.agent == 'yes' }}{{ ' · SIEM agent not reporting' if cell.agent == 'not-reporting' }}{{ ' · fragile' if cell.fragile }}"><span class="visually-hidden">{{ cell.ip }}</span></a>
       {%- else %}<span class="cell" title="{{ block.base }}{{ r.start + loop.index0 }}"></span>{% endif %}
       {%- endfor %}
       {% endfor %}
@@ -25,7 +25,7 @@
   <p class="map-key">
     <span><i class="cell hit s-critical"></i>Critical</span><span><i class="cell hit s-high"></i>High</span><span><i class="cell hit s-medium"></i>Medium</span>
     <span><i class="cell hit s-low"></i>Low</span><span><i class="cell hit s-info"></i>Info</span><span><i class="cell hit"></i>No finding</span>
-    <span><i class="cell hit agent"></i>Wazuh agent</span><span><i class="cell hit fragile"></i>Fragile</span>
+    <span><i class="cell hit agent"></i>Active SIEM agent</span><span><i class="cell hit fragile"></i>Fragile</span>
     <span><i class="cell"></i>Nothing found</span>
   </p>
 </section>

@@ -24,20 +24,25 @@ folder above the run nor a device the run never saw; both are a 404, as everywhe
 console. Everything a run file holds is text a tool parsed off a scanner and is escaped by the
 template, a vendor string from an OUI lookup as much as a finding's title.
 """
+from datetime import datetime
+
 from fastapi import APIRouter, HTTPException, Request
 
 from app import rundata, views
 from app.console import Console, console
+from scanengine.inventory import agent_active, agent_status
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
 
 router = APIRouter()
 
 PORTS_SHOWN = 8             # a row counts every open port and lists the first eight
-AGENT_STATES = ("yes", "no", "not-checked")     # the three agent states, as URL words
+# the agent states, as URL words: an active agent, one installed but silent, none, nobody looked
+AGENT_STATES = ("yes", "not-reporting", "no", "not-checked")
 # The column says the briefed words; the select's values are slugs, because "not checked" in a URL
 # is a space waiting to be lost.
-AGENT_LABELS = {"yes": "yes", "no": "no", "not-checked": "not checked"}
+AGENT_LABELS = {"yes": "yes", "not-reporting": "installed, not reporting", "no": "no",
+                "not-checked": "not checked"}
 
 
 def _run(c: Console, site: str, run_id: str) -> rundata.RunData:
@@ -98,12 +103,25 @@ def _port_text(port: dict) -> str:
 
 
 def _agent_state(device: dict) -> str:
-    """`yes`, `no`, or `not-checked` — the last of them for every run that did not look, a skipped
-    wazuh stage and an inventory predating the key alike, so no page can report "no agent" as a
-    fact about a device nobody looked at."""
+    """`yes` (an active agent), `not-reporting` (registered but silent), `no`, or `not-checked` —
+    the last of them for every run that did not look, a skipped wazuh stage and an inventory
+    predating the key alike, so no page can report "no agent" as a fact about a device nobody
+    looked at."""
     if not device.get("wazuh_checked"):
         return "not-checked"
-    return "yes" if device.get("wazuh") else "no"
+    if not isinstance(device.get("wazuh"), dict):
+        return "no"
+    return "yes" if agent_active(device) else "not-reporting"
+
+
+def _keepalive_text(epoch) -> str:
+    """The register's last keepalive (epoch seconds) on this machine's clock; none is "never"."""
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch <= 0:
+        return "never"
+    try:
+        return f"{datetime.fromtimestamp(epoch).astimezone():%Y-%m-%d %H:%M}"
+    except (OverflowError, OSError, ValueError):
+        return str(epoch)
 
 
 def _role(device: dict) -> str:
@@ -159,7 +177,14 @@ def _agent_info(device: dict) -> dict:
     OS shows a blank, not a guess."""
     wazuh = device.get("wazuh")
     info = wazuh if isinstance(wazuh, dict) else {}
-    return {"id": _text(info, "id"), "name": _text(info, "name"), "os": _text(info, "os")}
+    return {"id": _text(info, "id"), "name": _text(info, "name"), "os": _text(info, "os"),
+            "status": agent_status(device) if info else "",
+            "last_keepalive": _keepalive_text(info.get("last_keepalive")) if info else "",
+            # other registrations on the same address: stale ones a re-enrol or DHCP left behind
+            "others": [{"id": _text(a, "id"), "name": _text(a, "name"),
+                        "status": _text(a, "status"),
+                        "last_keepalive": _keepalive_text(a.get("last_keepalive"))}
+                       for a in _dicts(info, "other_agents")]}
 
 
 def _dicts(item: dict, key: str) -> list[dict]:

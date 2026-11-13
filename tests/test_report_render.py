@@ -218,7 +218,7 @@ def test_a_run_that_never_asked_the_siem_shows_a_dash_for_alerts(tmp_path, site)
     body = section(render_html(build_ctx(tmp_path, site, over={"wazuh.json": None})),
                    "Executive summary")
     assert "—" in body
-    assert "Wazuh alerts were not checked" in body
+    assert "SIEM alerts were not checked" in body
 
 
 # --- 2 findings ---------------------------------------------------------------------------------

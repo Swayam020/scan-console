@@ -507,8 +507,8 @@ def test_summary_says_wazuh_was_not_checked(tmp_path):
     write_analysis(tmp_path, [{"id": "192.0.2.5", "ips": ["192.0.2.5", "192.0.2.6"],
                                "wazuh": None, "wazuh_checked": False}])
     line = cli.summary(tmp_path).splitlines()[0]
-    assert line.endswith("· Wazuh agents not checked")
-    assert "with Wazuh agent" not in line
+    assert line.endswith("· SIEM agents not checked")
+    assert "with active SIEM agent" not in line
 
 
 def test_summary_counts_agents_when_wazuh_was_checked(tmp_path):
@@ -516,7 +516,7 @@ def test_summary_counts_agents_when_wazuh_was_checked(tmp_path):
                                "wazuh": {"id": "6"}, "wazuh_checked": True},
                               {"id": "192.0.2.7", "ips": ["192.0.2.7"], "wazuh": None}])
     line = cli.summary(tmp_path).splitlines()[0]        # the second device has no key: checked
-    assert line.endswith("· with Wazuh agent 1 devices / 2 addresses")
+    assert line.endswith("· with active SIEM agent 1 devices / 2 addresses")
 
 
 def run_state(stages, state="done"):

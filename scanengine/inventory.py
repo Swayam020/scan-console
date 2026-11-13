@@ -7,6 +7,10 @@ compared case-insensitively and reported as the host sent them.
 
 Wazuh coverage: every device carries `wazuh_checked`, whether this run wrote an agent register at
 all. A skipped or failed wazuh stage then reads as "unknown", not as "no agent" on every device.
+A device gets the registered agent whose address it answered on, whatever that agent's status, so
+"installed but not reporting" is visible; "monitored" means an active agent (agent_active). When
+several registrations share an address (DHCP hands it on, a PC is re-enrolled) the active one wins,
+then the freshest keepalive, and the rest are kept under `other_agents`, so stale ones show.
 """
 import json
 import re
@@ -21,6 +25,58 @@ from scanengine.wazuh import parse_agents
 
 AGENTS_JSON = "wazuh_agents.json"     # the wazuh stage writes it; absent means no coverage
 AGENTS_TXT = "wazuh_agents.txt"       # M1 runs and import-harness folders hold the raw register
+ACTIVE = "active"                     # the one connection status that means "monitored"
+
+
+def agent_status(device: dict) -> str:
+    """The device's agent state as the rules and pages name it: `absent` with no registered agent,
+    else its status. A record without one predates statuses, when only active agents were mapped."""
+    agent = device.get("wazuh")
+    if not isinstance(agent, dict):
+        return "absent"
+    status = agent.get("status")
+    return status if isinstance(status, str) and status else ACTIVE
+
+
+def agent_active(device: dict) -> bool:
+    """Monitored: an agent is registered on the device's address and reporting."""
+    return agent_status(device) == ACTIVE
+
+
+def _rank(agent: dict) -> tuple:
+    """Sort key, best first: the active registration, then the freshest keepalive."""
+    keep = agent.get("last_keepalive")
+    return (agent.get("status") != ACTIVE, -(keep if isinstance(keep, int) else 0))
+
+
+def _pick(candidates: list[dict]) -> dict | None:
+    """The registration a device is given, with the others it shares an address with."""
+    if not candidates:
+        return None
+    best, *rest = sorted(candidates, key=_rank)
+    return {"id": best["id"], "name": best["name"], "os": best.get("os", ""),
+            "status": best.get("status") or ACTIVE, "last_keepalive": best.get("last_keepalive"),
+            "other_agents": [{"id": a["id"], "name": a["name"], "status": a.get("status") or ACTIVE,
+                              "last_keepalive": a.get("last_keepalive")} for a in rest]}
+
+
+def fleet(run_dir: Path, devices: list[dict]) -> dict | None:
+    """The register as a whole, beside this scan: how many agents are registered, how many report,
+    and every one that does not — with whether its last address answered in this scan (its device
+    id, or None). None when the run holds no register: nothing can be claimed either way."""
+    agents = _agents(run_dir)
+    if agents is None:
+        return None
+    owner = {ip: d["id"] for d in devices if isinstance(d, dict)
+             for ip in d.get("ips") or [] if isinstance(ip, str)}
+    silent = [{"id": a["id"], "name": a["name"], "ip": a["ip"], "status": a.get("status") or "",
+               "last_keepalive": a.get("last_keepalive"), "seen_online": a["ip"] in owner,
+               "device": owner.get(a["ip"])}
+              for a in agents if a.get("status") != ACTIVE]
+    silent.sort(key=lambda a: (not a["seen_online"], a["status"], a["name"].lower()))
+    return {"registered": len(agents), "active": len(agents) - len(silent),
+            "not_reporting": len(silent), "seen_online": sum(a["seen_online"] for a in silent),
+            "agents": silent}
 
 
 def netbios_name(hostscripts: dict) -> str | None:
@@ -93,8 +149,9 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     smb = _load(run_dir, "smb.json", {})
     tls_issues = _load(run_dir, "tls.json", {})
     ssh = _load(run_dir, "ssh.json", {})
-    agents = {a["ip"]: {"id": a["id"], "name": a["name"], "os": a["os"]}
-              for a in (_agents(run_dir) or []) if a["status"] == "active"}
+    agents = defaultdict(list)            # every registration, by the address it last used
+    for a in _agents(run_dir) or []:
+        agents[a["ip"]].append(a)
     web = defaultdict(set)
     for f in parse_nuclei(run_dir / "nuclei.jsonl"):
         web[f["ip"]].add(f["template"])
@@ -118,7 +175,7 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
                        "ports": [{k: p.get(k, "") for k in ("port", "proto", "service", "product")}
                                  for p in vports],
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
-                       "agent": agents.get(ip),
+                       "agents": agents.get(ip, []),
                        "web": web.get(ip, set()), "http": http.get(ip, []),
                        "tls_issues": tls_issues.get(ip, []), "ssh": ssh.get(ip, [])}
     return records
@@ -194,7 +251,7 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
             "ports": sorted(ports, key=lambda p: (p["proto"], p["port"])),
             "smb_signing": _first(r["smb_signing"] for r in recs),
             "smb": _first(r["smb"] for r in recs),
-            "wazuh": _first(r["agent"] for r in recs), "wazuh_checked": wazuh_checked,
+            "wazuh": _pick([a for r in recs for a in r["agents"]]), "wazuh_checked": wazuh_checked,
             "web": sorted({t for r in recs for t in r["web"]}),
             "http": sorted((h for r in recs for h in r["http"]), key=lambda h: (h["port"], h["url"])),
             "tls_issues": [i for r in recs for i in r["tls_issues"]],

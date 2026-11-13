@@ -26,6 +26,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
+from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState
 from scanengine.scope import ip_key
@@ -101,14 +102,17 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None) -> dict
     # what the run itself claims, as app.rundata.kpis does: every device must say its agent state
     # was looked up, and a run that found no devices proves nothing either
     checked = bool(devices) and all(d.get("wazuh_checked") for d in devices)
-    agented = [d for d in devices if d.get("wazuh")] if checked else []
+    # monitored = an active agent; one installed but silent is its own count, never "covered"
+    agented = [d for d in devices if agent_active(d)] if checked else []
+    silent = [d for d in devices if d.get("wazuh") and not agent_active(d)] if checked else []
     by_severity = dict.fromkeys(SEVERITIES, 0)     # all five, always, so the template can loop
     for f in findings:
         by_severity[f["severity"]] += 1
     alerts = wazuh.get("alerts_from_scan") if isinstance(wazuh, dict) else None
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
             "agents": {"checked": checked, "devices": len(agented),
-                       "addresses": sum(len(d["ips"]) for d in agented)},
+                       "addresses": sum(len(d["ips"]) for d in agented),
+                       "not_reporting": len(silent)},
             "findings_by_severity": by_severity,
             "high_or_critical": by_severity["critical"] + by_severity["high"],
             "alerts_from_scan": alerts if isinstance(alerts, int) and not isinstance(alerts, bool)
@@ -140,10 +144,13 @@ def _summary_points(findings: list[dict], kpis: dict) -> list[str]:
     sev = kpis["findings_by_severity"]
     points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
     agents = kpis["agents"]
-    points.append(f"{agents['devices']} of {kpis['devices']} devices run a Wazuh agent" if agents["checked"]
-                  else "Wazuh agent coverage was not checked in this run")
-    points.append(f"Wazuh raised {kpis['alerts_from_scan']} alert(s) about the scan"
-                  if kpis["alerts_from_scan"] is not None else "Wazuh alerts were not checked")
+    silent = agents.get("not_reporting", 0)
+    points.append(f"{agents['devices']} of {kpis['devices']} devices run an active SIEM agent"
+                  + (f"; {silent} more {'has' if silent == 1 else 'have'} one installed but not "
+                     "reporting" if silent else "")
+                  if agents["checked"] else "SIEM agent coverage was not checked in this run")
+    points.append(f"The SIEM raised {kpis['alerts_from_scan']} alert(s) about the scan"
+                  if kpis["alerts_from_scan"] is not None else "SIEM alerts were not checked")
     return points
 
 
@@ -162,8 +169,19 @@ def _services(devices: list[dict]) -> list[dict]:
     return rows
 
 
-def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None) -> dict:
-    """Who is monitored and who is not. Without a register neither state can be claimed, so the
+def _keepalive(epoch, site: Site | None) -> str:
+    """A register keepalive (epoch seconds) as the report prints a stamp; none is "never"."""
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch <= 0:
+        return "never"
+    try:
+        return _stamp(datetime.fromtimestamp(epoch).astimezone().isoformat(), site)
+    except (OverflowError, OSError, ValueError):
+        return str(epoch)                 # a stamp we cannot read is shown as it was written
+
+
+def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | None) -> dict:
+    """Who is monitored and who is not, in three states: an active agent, an agent installed but
+    not reporting, and no agent registered. Without a register no state can be claimed, so the
     lists stay empty and `checked` says why. Hosts whose role no one would ask about — a camera,
     a printer, anything unrecognised — are listed as hosts, not under a role."""
     checked = kpis["agents"]["checked"]
@@ -180,9 +198,28 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None) -> dict:
                 by_role.setdefault(role, []).append(d["id"])
     return {"checked": checked,
             "with_agent": [{"id": d["id"], "name": _device_name(d), "agent_name": d["wazuh"]["name"]}
-                           for d in devices if checked and d.get("wazuh")],
+                           for d in devices if checked and agent_active(d)],
+            "not_reporting": [{"id": d["id"], "name": _device_name(d),
+                               "agent_name": d["wazuh"]["name"], "status": agent_status(d),
+                               "last_keepalive": _keepalive(d["wazuh"].get("last_keepalive"), site)}
+                              for d in devices if checked and d.get("wazuh")
+                              and not agent_active(d)],
             "without_agent_by_role": by_role, "without_agent_other": other,
             "alerts": wazuh.get("alerts") if isinstance(wazuh, dict) else None}
+
+
+def _fleet(run_dir: Path, devices: list[dict], site: Site | None) -> dict | None:
+    """The whole register beside this scan (inventory.fleet) with its one-line verdict and every
+    silent agent's keepalive on the site clock; None when the run read no register."""
+    f = fleet(run_dir, devices)
+    if f is None:
+        return None
+    seen = f["seen_online"]
+    line = (f"{f['not_reporting']} of {f['registered']} registered SIEM agents are not reporting; "
+            f"{seen} of them {'was' if seen == 1 else 'were'} seen online in this scan")
+    return {**f, "line": line,
+            "agents": [{**a, "last_keepalive": _keepalive(a["last_keepalive"], site)}
+                       for a in f["agents"]]}
 
 
 def _changes(diff) -> dict | None:
@@ -272,7 +309,10 @@ def _appendices(devices: list[dict]) -> tuple[list, list, list]:
                   "name": _device_name(d), "vendor": d.get("vendor") or "",
                   "role": d.get("role") or "unknown",
                   "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say
-                            else d["wazuh"]["name"] if d.get("wazuh") else "no"),
+                            else "no" if not d.get("wazuh")
+                            else d["wazuh"]["name"] if agent_active(d)
+                            else f"{d['wazuh']['name']} ({agent_status(d)})"),
+                  "agent_status": agent_status(d) if d.get("wazuh_checked") else "not checked",
                   "ports": ", ".join(f"{p['port']}/{p['proto']}" for p in d["ports"])}
                  for d in devices]
     versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],
@@ -330,7 +370,8 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     except ReportError:
         notes = None                      # advisory: an unreadable note is no section, not no report
     try:
-        return _context(run, devices, report, diff, wazuh, site, now, notes)
+        return _context(run, devices, report, diff, wazuh, site, now, notes,
+                        _fleet(run_dir, devices, site))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -347,7 +388,8 @@ def _finished(run: RunState) -> str | None:
 
 
 def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | None,
-             site: Site | None, now: datetime, notes: dict | None = None) -> dict:
+             site: Site | None, now: datetime, notes: dict | None = None,
+             fleet_ctx: dict | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     expanded = _expand_findings(findings, devices)
@@ -367,7 +409,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "rule_errors": report.get("rule_errors") or [],
         "warnings": [w for w in report.get("warnings") or [] if isinstance(w, str)],
         "services": _services(devices),
-        "coverage": _coverage(devices, kpis, wazuh),
+        "coverage": _coverage(devices, kpis, wazuh, site), "fleet": fleet_ctx,
         "changes": _changes(diff),
         "actions": [{"severity": f["severity"], "title": f["title"], "action": f["action"],
                      "devices": len(f["devices"])} for f in expanded],

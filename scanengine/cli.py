@@ -42,6 +42,7 @@ from scanengine import analyst, baseline, engagement, oui, report, siem, tools
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
+from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
@@ -68,10 +69,12 @@ def summary(run_dir: Path) -> str:
         return f"run {run_dir.name}: analysis produced no inventory (see run.json)"
     devices = json.loads(inv.read_text())
     findings = json.loads(fin.read_text())
-    agented = [d for d in devices if d["wazuh"]]
-    coverage = (" · Wazuh agents not checked" if any(not d.get("wazuh_checked", True) for d in devices)
-                else f" · with Wazuh agent {len(agented)} devices"
-                     f" / {sum(len(d['ips']) for d in agented)} addresses")
+    agented = [d for d in devices if agent_active(d)]       # monitored: an active agent only
+    silent = sum(1 for d in devices if d["wazuh"] and not agent_active(d))
+    coverage = (" · SIEM agents not checked" if any(not d.get("wazuh_checked", True) for d in devices)
+                else f" · with active SIEM agent {len(agented)} devices"
+                     f" / {sum(len(d['ips']) for d in agented)} addresses"
+                     + (f" · agent installed, not reporting {silent}" if silent else ""))
     lines = [f"run {run_dir.name}: addresses {sum(len(d['ips']) for d in devices)} · devices {len(devices)}"
              + coverage]
     for f in findings["findings"]:
