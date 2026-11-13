@@ -42,6 +42,7 @@ from scanengine import analyst, baseline, engagement, oui, report, siem, tools
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
+from scanengine.intensity import resolve_intensity
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
@@ -170,16 +171,20 @@ def cmd_run(args) -> int:
                                     | ({"rejected": i.rejected} if i.rejected else {})
                             for i in infos.values() if i.path})
     state.save(run_dir)
+    resolved, notes = resolve_intensity(site.intensity, eng.intensity)
+    for note in notes:
+        print(f"scan: warning: {note}", file=sys.stderr)
     guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
                   tools.paths(infos),
-                  audit_extra={"site": site.name, "engagement": eng.id})
+                  audit_extra={"site": site.name, "engagement": eng.id},
+                  intensity=resolved)
     ctx = StageContext(run_dir=run_dir, target_range=args.range, scope=scope, guard=guard,
                        profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
                        read_addrs=discover.read_addrs,
                        started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
                        siem=siem.for_site(site) if "wazuh" in selected else None,
                        site_rules=site.rules_file(), tools=infos,
-                       site=site, analyst=not args.no_analyst)
+                       site=site, analyst=not args.no_analyst, intensity=resolved)
     if not args.no_baseline:
         baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
                               _site_clock(state.started, site),

@@ -153,3 +153,26 @@ def test_profiles_select_the_m5_stages():
                                  "top_ports": 100, "nuclei": False}      # web = httpx only
     assert profiles["standard"] == {"stages": list(STAGE_ORDER), "top_ports": 1000, "nuclei": True}
     assert profiles["full"] == {"stages": list(STAGE_ORDER), "top_ports": "full", "nuclei": True}
+
+
+
+def test_pipeline_writes_counts_while_a_stage_is_running(tmp_path):
+    """A stage can publish counts mid-run: run.json shows them while state is still running."""
+    run = setup(tmp_path)
+    seen = {}
+
+    def ok(ctx):
+        return StageResult("done")
+
+    def web_stage(ctx):
+        ctx.report_counts({"total_requests": 106880, "eta_s": 2137.6})
+        data = json.loads((run / "run.json").read_text())
+        assert data["stages"]["web"]["state"] == "running"
+        seen.update(data["stages"]["web"]["counts"])
+        return StageResult("done", counts={"total_requests": 106880, "eta_s": 2137.6, "findings": 0})
+
+    state = run_pipeline(new_state(["discover", "ports", "web"]), make_ctx(run), {},
+                         registry={"discover": ok, "ports": ok, "web": web_stage})
+    assert seen == {"total_requests": 106880, "eta_s": 2137.6}
+    assert state.stages["web"].state == "done"
+    assert state.stages["web"].counts["total_requests"] == 106880

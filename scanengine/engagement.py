@@ -5,7 +5,9 @@ hash of the site's three scope files at approval time (spec §8b). The hash is a
 signature: any edit to a scope file makes the engagement stale until a new one is written.
 Every refusal is an EngagementError naming the file and the field.
 """
+import hashlib
 import ipaddress
+import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -13,6 +15,7 @@ from pathlib import Path
 
 import yaml
 
+from scanengine.intensity import Intensity, parse_intensity
 from scanengine.scope import Scope
 from scanengine.site import Site, SiteError, scope_sha256
 
@@ -39,6 +42,7 @@ class Engagement:
     ranges: tuple[str, ...]  # normalised IPv4 CIDRs
     profiles: tuple[str, ...]
     scope_sha256: str
+    intensity: Intensity | None = None   # optional cap; min() with the site, then the ceiling
 
 
 def _require(doc: dict, key: str, where: str):
@@ -152,9 +156,13 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     ranges = _cidrs(_require(doc, "ranges", where), where)
     profiles = _profiles(_require(doc, "profiles", where), where)
     sha = _sha(_require(doc, "scope_sha256", where), where)
+    try:
+        intensity = parse_intensity(doc.get("intensity"), where, required=False)
+    except ValueError as exc:
+        raise EngagementError(str(exc)) from exc
     return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
                       approver_email=email, approved_on=approved_on, start=start, end=end,
-                      ranges=ranges, profiles=profiles, scope_sha256=sha)
+                      ranges=ranges, profiles=profiles, scope_sha256=sha, intensity=intensity)
 
 
 def _engagement_path(site: Site, eid: str) -> Path:
@@ -187,9 +195,25 @@ def _in_scope(scope: Scope, ranges, site: Site, where: str) -> None:
                 f"{where}: ranges: {text} is not inside site {site.name}'s scope.allow")
 
 
+def engagement_checksum(eng: Engagement) -> str:
+    """Checksum of the approval, including the optional intensity cap.
+
+    scope_sha256 still binds the three scope files; this hash also covers intensity
+    so a cap cannot be edited without the checksum changing.
+    """
+    intensity = None if eng.intensity is None else {
+        "web_rps": eng.intensity.web_rps, "web_concurrency": eng.intensity.web_concurrency}
+    payload = {"id": eng.id, "site": eng.site, "ranges": list(eng.ranges),
+               "profiles": list(eng.profiles), "window": {"start": eng.start.isoformat(),
+                                                          "end": eng.end.isoformat()},
+               "scope_sha256": eng.scope_sha256, "intensity": intensity}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                    approver_email: str, ranges: list[str], profiles: list[str],
-                   start: datetime, end: datetime, approved_on: date) -> Path:
+                   start: datetime, end: datetime, approved_on: date,
+                   intensity: Intensity | None = None) -> Path:
     """Write engagements/<eid>.yml for an approved window; refuses to overwrite an existing one."""
     f = _engagement_path(site, eid)
     where = str(f)
@@ -204,7 +228,10 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                        "approved_on": approved_on,
                        "window": {"start": start, "end": end},
                        "ranges": list(ranges), "profiles": list(profiles),
-                       "scope_sha256": current})
+                       "scope_sha256": current,
+                       **({"intensity": {"web_rps": intensity.web_rps,
+                                         "web_concurrency": intensity.web_concurrency}}
+                          if intensity is not None else {})})
     _in_scope(site.scope(), eng.ranges, site, where)
     if f.exists():
         raise EngagementError(f"{f}: engagement already exists; write a new id rather than "
@@ -216,6 +243,9 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
            "window": {"start": eng.start.isoformat(), "end": eng.end.isoformat()},
            "ranges": list(eng.ranges), "profiles": list(eng.profiles),
            "scope_sha256": eng.scope_sha256}
+    if eng.intensity is not None:
+        doc["intensity"] = {"web_rps": eng.intensity.web_rps,
+                            "web_concurrency": eng.intensity.web_concurrency}
     f.parent.mkdir(parents=True, exist_ok=True)        # nothing is written until every check passes
     f.write_text("# Written approval to scan (spec §8b). Holds no secrets.\n"
                  + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")

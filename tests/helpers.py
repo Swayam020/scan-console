@@ -67,14 +67,19 @@ def tool_infos(*found: str, privileged=(), rejected=()) -> dict[str, ToolInfo]:
 
 
 def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None, site_rules=None,
-             tools=None, addrs=""):
+             tools=None, addrs="", intensity=None, report_counts=None):
+    kw = {}
+    if intensity is not None:
+        kw["intensity"] = intensity
+    if report_counts is not None:
+        kw["report_counts"] = report_counts
     return StageContext(run_dir=run_dir, target_range="192.0.2.0/29",
                         scope=scope or make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"]),
                         guard=guard or FakeGuard(run_dir), profile=profile or {},
                         local_ips={"192.0.2.6"}, read_neigh=lambda: neigh,
                         started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6",
                         config_dir=run_dir, siem=siem, site_rules=site_rules,
-                        tools=tools or {}, read_addrs=lambda: addrs)
+                        tools=tools or {}, read_addrs=lambda: addrs, **kw)
 
 
 def vet_calls(guard: "FakeGuard", scope=None, run_dir: Path | None = None) -> None:

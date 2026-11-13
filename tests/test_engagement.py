@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scanengine.engagement import (Engagement, EngagementError, check, load_engagement,
-                                   new_engagement)
+from scanengine.engagement import (Engagement, EngagementError, check, engagement_checksum,
+                                   load_engagement, new_engagement)
+from scanengine.intensity import Intensity
 from scanengine.site import load_site, scope_sha256
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -96,9 +97,10 @@ def edited(doc: dict, edits) -> dict:
 
 
 def new(site, ranges=("192.0.2.0/25",), profiles=("quick", "standard"),
-        start=START, end=END, eid=EID, approved_on=APPROVED, approver=APPROVER) -> Path:
+        start=START, end=END, eid=EID, approved_on=APPROVED, approver=APPROVER,
+        intensity=None) -> Path:
     return new_engagement(site, eid, approver[0], approver[1], approver[2], list(ranges),
-                          list(profiles), start, end, approved_on)
+                          list(profiles), start, end, approved_on, intensity=intensity)
 
 
 # --- the error type ----------------------------------------------------------
@@ -402,3 +404,47 @@ def test_new_engagement_rejects_start_not_before_end(site):
 def test_new_engagement_validates_like_load(site, case, kwargs):
     with pytest.raises(EngagementError):
         new(site, **kwargs)
+
+
+# --- intensity and engagement checksum --------------------------------------
+
+def test_new_engagement_without_intensity_omits_the_field(site):
+    doc = yaml.safe_load(new(site).read_text(encoding="utf-8"))
+    assert "intensity" not in doc
+    assert load_engagement(site, EID).intensity is None
+
+
+def test_new_engagement_writes_and_loads_intensity(site):
+    cap = Intensity(40, 8)
+    path = new(site, intensity=cap)
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert doc["intensity"] == {"web_rps": 40, "web_concurrency": 8}
+    assert load_engagement(site, EID).intensity == cap
+
+
+def test_load_intensity_from_hand_written_doc(site):
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 30, "web_concurrency": 5})]))
+    assert load_engagement(site, EID).intensity == Intensity(30, 5)
+
+
+def test_engagement_checksum_covers_intensity(site):
+    write_doc(site, base_doc(site))
+    plain = engagement_checksum(load_engagement(site, EID))
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8})]))
+    capped = engagement_checksum(load_engagement(site, EID))
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 80, "web_concurrency": 8})]))
+    raised = engagement_checksum(load_engagement(site, EID))
+    assert SHA.fullmatch(plain) and SHA.fullmatch(capped) and SHA.fullmatch(raised)
+    assert plain != capped != raised and plain != raised
+
+
+def test_engagement_checksum_stable_when_intensity_unchanged(site):
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8})]))
+    eng = load_engagement(site, EID)
+    assert engagement_checksum(eng) == engagement_checksum(eng)
+
+
+def test_load_rejects_bad_intensity(site):
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 0, "web_concurrency": 8})]))
+    with pytest.raises(EngagementError, match="positive integer"):
+        load_engagement(site, EID)
