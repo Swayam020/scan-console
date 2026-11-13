@@ -3,8 +3,7 @@
 {% block content %}
 <div class="page-head">
   <h1>Dashboard</h1>
-  <p class="lede">The last scan of every site, and what it found. Start one with
-    <a href="/scans/new">New scan</a>.</p>
+  <p class="lede">The last scan of every site, and what it found.</p>
 </div>
 
 {% if missing_tools %}
@@ -17,79 +16,110 @@
 {% endif %}
 
 {% for row in overview %}
-<section class="panel">
-  <div class="panel-head">
+{% set b = row.board %}
+{% set k = row.kpis %}
+<section class="site">
+  <div class="site-head">
     <h2>{{ row.display_name }}</h2>
-    <p class="quiet">{{ row.runs }} run{{ "" if row.runs == 1 else "s" }} on record</p>
-    {# The devices the site's newest run found: the dashboard's way into the M3 pages, which only
-       exist for a run that has finished and written an inventory. The scope page is the only way
-       to the site's approvals, tool status and audit log, so it is offered for a broken site
-       too — its audit tail is exactly what a load error left on record. #}
-    {% if row.run %}<a class="button secondary"
-      href="/runs/{{ row.site }}/{{ row.run.id }}/hosts">Devices</a>{% endif %}
-    <a class="button secondary" href="/sites/{{ row.site }}/scope">Scope</a>
-    <a class="button primary" href="/scans/new?site={{ row.site }}">New scan</a>
+    {% if row.run %}<span class="addr">{{ row.run.range }}</span>{% endif %}
+    <div class="site-actions">
+      {# The dashboard's way into the M3 pages, which only exist for a run that has finished. The
+         scope page is offered for a broken site too: its audit tail is what a load error left. #}
+      {% if b %}<a class="button secondary" href="/runs/{{ row.site }}/{{ b.run_id }}/hosts">Devices</a>{% endif %}
+      <a class="button secondary" href="/sites/{{ row.site }}/scope">Scope</a>
+      <a class="button primary" href="/scans/new?site={{ row.site }}">New scan</a>
+    </div>
   </div>
   {% if row.error %}
   <p class="notice notice-bad">This site will not load, so a scan of it cannot start:
     {{ row.error }}</p>
   {% endif %}
+
   {% if row.run %}
-  {# data-state keeps the raw state word on the row: what app.js switches on, and what a
-     screenshot or a bug report shows. The text next to the light is for people. #}
-  <table class="grid runs-table">
-    <thead>
-      <tr><th>Run</th><th>Profile</th><th>Started</th>
-          <th class="col-optional">Finished</th><th>State</th>
-          <th class="num-col">Found</th></tr>
-    </thead>
-    <tbody>
-      <tr data-state="{{ row.run.state }}">
-        <td><a href="/runs/{{ row.site }}/{{ row.run.id }}">{{ row.run.id }}</a>
-            <span class="sub">{{ row.run.range }}</span></td>
-        <td>{{ row.run.profile }}</td>
-        <td title="{{ row.run.started|exact }}">{{ row.run.started|when }}</td>
-        <td class="col-optional" title="{{ row.run.finished|exact }}">
-            {{ row.run.finished|when or "–" }}</td>
-        <td class="status"><span class="light light-{{ light(row.run.state) }}"
-              aria-hidden="true"></span>{{ run_label(row.run.state) }}</td>
-        <td class="num num-col">{{ row.counts|counts_line or "–" }}</td>
-      </tr>
-    </tbody>
-  </table>
+  {# The facts that say whether the numbers below can be trusted, before the numbers themselves:
+     how fresh the run is and what it could not check. data-state keeps the raw state word. #}
+  <dl class="trust">
+    <div data-state="{{ row.run.state }}"><dt>Latest run · {{ row.runs }} on record</dt>
+      <dd><a href="/runs/{{ row.site }}/{{ row.run.id }}">{{ row.run.id }}</a>
+        <span class="status"><span class="light light-{{ light(row.run.state) }}" aria-hidden="true"></span>{{ run_label(row.run.state) }}</span></dd>
+      <dd class="sub" title="{{ row.run.started|exact }}">{{ row.run.started|when }} · {{ row.run.profile }}</dd></div>
+    {% if k %}
+    <div><dt>Devices</dt><dd>{{ k.devices }} on {{ k.addresses }} address{{ "" if k.addresses == 1 else "es" }}</dd></div>
+    <div>
+      {% if k.agents_checked %}
+      <dt>Wazuh agent coverage</dt>
+      <dd id="coverage-{{ row.site }}" data-agents="{{ k.agented_devices }}" data-devices="{{ k.devices }}">
+        {{ k.agented_devices }} of {{ k.devices }} devices ran a confirmed agent</dd>
+      {% else %}
+      <dt>Wazuh agent coverage</dt>
+      <dd class="unknown" id="coverage-{{ row.site }}" title="This run read no register of agents covering every device, so no agent number here would be honest.">
+        Agent coverage not checked</dd>
+      {% endif %}
+    </div>
+    <div>
+      <dt>Wazuh alerts from this scan</dt>
+      {% if k.alerts_from_scan is not none %}
+      <dd id="alerts-{{ row.site }}" data-alerts="{{ k.alerts_from_scan }}">{{ k.alerts_from_scan }}</dd>
+      {% else %}
+      <dd class="unknown" id="alerts-{{ row.site }}" title="This run wrote no wazuh.json.">not checked</dd>
+      {% endif %}
+    </div>
+    {% endif %}
+  </dl>
+  {% if b and b.run_id != row.run.id %}
+  <p class="quiet small">The numbers below are from <a href="/runs/{{ row.site }}/{{ b.run_id }}">{{ b.run_id }}</a>,
+    the newest run that finished.</p>
+  {% endif %}
   {% else %}
   <p class="empty">No runs yet for this site.
     <a href="/scans/new?site={{ row.site }}">Start the first scan</a>.</p>
   {% endif %}
-  {% if row.kpis %}
-  {# The site's headline numbers, recounted from its newest run that finished: all five severity
-     cells, always, zero-filled, so a clean severity reads as looked-for-and-not-found, and the
-     two facts a run can honestly not have — an agent register it never read, a wazuh.json it
-     never wrote — said as not checked rather than as zero. #}
-  <section class="kpis" id="kpis-{{ row.site }}" data-devices="{{ row.kpis.devices }}"
-    data-addresses="{{ row.kpis.addresses }}">
-    {% for severity, n in row.kpis.findings_by_severity.items() %}
-    <div class="kpi" data-severity="{{ severity }}" data-value="{{ n }}">
-      <span class="kpi-n">{{ n }}</span>
-      <span class="badge sev-{{ severity }}">{{ severity }}</span>
+
+  {% if b %}
+  <p class="headline">{{ k.devices }} device{{ "" if k.devices == 1 else "s" }} found.
+    {% if k.agents_checked %}Wazuh watches {{ k.agented_devices }} of them.{% else %}Wazuh coverage was not checked.{% endif %}
+    {%- set crit, hi = k.findings_by_severity.critical, k.findings_by_severity.high %}
+    {% if crit and hi %}{{ crit }} critical and {{ hi }} high finding{{ "" if hi == 1 else "s" }} to act on.
+    {%- elif crit %}{{ crit }} critical finding{{ "" if crit == 1 else "s" }} to act on.
+    {%- elif hi %}{{ hi }} high finding{{ "" if hi == 1 else "s" }} to act on.
+    {%- else %}No critical or high findings.{% endif %}</p>
+
+  <div class="board">
+    {% include "_addrmap.html" %}
+    <div class="board-side">
+      {# All five severity cells, always, zero-filled, so a clean severity reads as looked-for and
+         not found. #}
+      <section class="kpis" id="kpis-{{ row.site }}" data-devices="{{ k.devices }}" data-addresses="{{ k.addresses }}">
+        {% for severity, n in k.findings_by_severity.items() %}
+        <a class="kpi" data-severity="{{ severity }}" data-value="{{ n }}"
+           href="/runs/{{ row.site }}/{{ b.run_id }}/findings"><span class="kpi-n">{{ n }}</span><span class="kpi-label">{{ severity|capitalize }}</span></a>
+        {% endfor %}
+      </section>
+      {% if k.agents_checked and 0 < k.devices <= 256 %}
+      {# One segment per device, agented first: the share of the network Wazuh can see. #}
+      <div class="coverage-bar" aria-label="{{ k.agented_devices }} of {{ k.devices }} devices have a Wazuh agent">
+        {% for i in range(k.devices) %}<i{% if i < k.agented_devices %} class="on"{% endif %}></i>{% endfor %}
+      </div>
+      <p class="bar-key"><span class="on">Wazuh agent</span><span>No agent</span></p>
+      {% endif %}
+      <h3 class="fix-head">Fix next</h3>
+      {% for f in b.fix_next %}
+      <div class="fix">
+        <span class="badge sev-{{ f.severity }}">{{ f.severity }}</span>
+        <div>
+          <p class="fix-title">{{ f.title }}</p>
+          {% if f.action %}<p class="detail">{{ f.action }}</p>{% endif %}
+          <p class="fix-devices">{% for d in f.devices if d.id is defined %}<a class="addr" href="/runs/{{ row.site }}/{{ b.run_id }}/hosts/{{ d.id }}">{{ d.id }}{% if d.name %} <span>{{ d.name }}</span>{% endif %}</a>{% endfor %}</p>
+        </div>
+      </div>
+      {% else %}
+      <p class="empty">No findings in this run.</p>
+      {% endfor %}
+      {% if b.more_findings %}
+      <p class="more"><a href="/runs/{{ row.site }}/{{ b.run_id }}/findings">All {{ b.fix_next|length + b.more_findings }} findings</a></p>
+      {% endif %}
     </div>
-    {% endfor %}
-    {% if row.kpis.agents_checked %}
-    <p class="quiet" id="coverage-{{ row.site }}" data-agents="{{ row.kpis.agented_devices }}"
-      data-devices="{{ row.kpis.devices }}">Agent coverage: {{ row.kpis.agented_devices }} of
-      {{ row.kpis.devices }} devices ran a confirmed agent.</p>
-    {% else %}
-    <p class="quiet" id="coverage-{{ row.site }}">Agent coverage: not checked — this run read no
-      register of agents covering every device, so no agent number here would be honest.</p>
-    {% endif %}
-    {% if row.kpis.alerts_from_scan is not none %}
-    <p class="quiet" id="alerts-{{ row.site }}" data-alerts="{{ row.kpis.alerts_from_scan }}">
-      Wazuh alerts from this scan: {{ row.kpis.alerts_from_scan }}.</p>
-    {% else %}
-    <p class="quiet" id="alerts-{{ row.site }}">Wazuh alerts from this scan: not checked — this
-      run wrote no <code>wazuh.json</code>.</p>
-    {% endif %}
-  </section>
+  </div>
   {% endif %}
 </section>
 {% else %}

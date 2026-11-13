@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import rundata
+from app import addrmap, rundata
 from app.console import APP_DIR, Console, console, make_templates
 from app.security import LocalOnly
 from app.web_compare import router as compare_router
@@ -52,14 +52,22 @@ def make_manager(runs_root: Path, launcher, clock: Callable[[], datetime]):
     return ScanManager(runs_root, **kwargs)
 
 
-def site_kpis(c: Console, site: str) -> dict | None:
-    """The site's headline numbers, recounted from the files of its newest run that finished:
-    a run still going has an inventory that grows while you watch, and a site with no finished
-    run has no numbers to show — None, which the template says as nothing, not as zeroes."""
+FIX_NEXT = 4             # the dashboard's short list; the findings page has the rest
+
+
+def site_board(c: Console, site: str) -> dict | None:
+    """The site's headline numbers, address map and first findings, recounted from the files of
+    its newest run that finished: a run still going has an inventory that grows while you watch,
+    and a site with no finished run has nothing to show — None, which the template says as
+    nothing, not as zeroes."""
     for run in c.runs(site):                        # newest first: a run id starts with its date
         if run.state == "done":
             rd = rundata.load_run(c.runs_root, site, run.id)
-            return rundata.kpis(rd) if rd is not None else None
+            if rd is None:
+                return None
+            found = [f for f in rd.findings if isinstance(f, dict)]   # worst first, as written
+            return {"run_id": run.id, "kpis": rundata.kpis(rd), "map": addrmap.address_map(rd),
+                    "fix_next": found[:FIX_NEXT], "more_findings": max(len(found) - FIX_NEXT, 0)}
     return None
 
 
@@ -91,7 +99,8 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
         c = console(request)
         overview = c.overview()
         for row in overview:                       # each site's own numbers, from its own files
-            row["kpis"] = site_kpis(c, row["site"])
+            row["board"] = site_board(c, row["site"])
+            row["kpis"] = row["board"]["kpis"] if row["board"] else None
         return c.render(request, "dashboard.html",
                         {"overview": overview, "sites_root": c.sites_root,
                          "missing_tools": missing_tools()})
