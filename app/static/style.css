@@ -154,11 +154,19 @@ th[aria-sort] .sort { color: var(--ink); }
 th[aria-sort="ascending"] .sort::after { content: " \25B2"; font-size: .7em; }
 th[aria-sort="descending"] .sort::after { content: " \25BC"; font-size: .7em; }
 
-/* The pages one run has (M3): the same row of links on the run, its devices and a device. */
+/* The pages one run has (M3): the same row of links on the run, its devices, a device and its
+   comparison. */
 .run-links { display: flex; align-items: baseline; gap: .9rem; flex-wrap: wrap;
              margin: 0 0 1.25rem; font-size: .95rem; font-weight: 500; }
 .run-links a { text-decoration: none; }
 .run-links .label { font-weight: 600; color: var(--ink); }
+
+/* The compare page (M3): one device per row, and the port and version marks inside a change row.
+   "Opened" is the one worth colour: a port that shut is already history. */
+.diff-row { padding: .35rem 0; border-bottom: 1px solid var(--rule); }
+.diff-row .sub, .diff-row .version { margin: .2rem 0 0; }
+.port-opened { color: var(--warn); font-weight: 600; }
+.port-closed { color: var(--steel); font-weight: 600; }
 
 /* Severity badges: the five words scanengine/rules.py knows, coloured the same everywhere. */
 .badge { display: inline-block; font: 600 .78rem/1.4 var(--text); letter-spacing: .03em;
