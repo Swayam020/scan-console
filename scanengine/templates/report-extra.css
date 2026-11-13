@@ -16,3 +16,9 @@
    port per line and the inventory runs to twice the pages. */
 table.inventory td:last-child { min-width: 11em }
 table.inventory td:nth-child(2) { max-width: 7em }
+
+/* Section 8 (analyst notes): one small footnote line under the heading, citations as small grey
+   text after each sentence, and a combined risk kept on one page with its explanation. */
+.footnote { font-size: 9pt; color: #5a6b7d; margin-top: 0 }
+.cite { font-size: 8.5pt; color: #5a6b7d; white-space: nowrap }
+.chain { page-break-inside: avoid; break-inside: avoid }

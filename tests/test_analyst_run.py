@@ -46,7 +46,7 @@ def test_run_analyst_writes_json_and_markdown_beside_the_run(tmp_path, lab):
     saved = json.loads((run_dir / "analyst.json").read_text())
     assert saved["summary"][0]["cites"] == ["F:smb-unsigned"] and saved == result
     assert saved["meta"]["model"] == "test/model" and saved["meta"]["run_id"] == RUN_ID
-    assert "AI-generated, advisory" in (run_dir / "analyst.md").read_text()
+    assert "the run's findings are the record" in (run_dir / "analyst.md").read_text()
     assert seen and seen[0][0] == lab.analyst
 
 
@@ -125,7 +125,8 @@ def test_console_runs_the_analyst_in_the_background_and_shows_the_page(tmp_path,
     assert resp.status_code == 303
     assert wait_status(run_dir) == "done"
     page = client.get(f"/runs/{SITE}/{DONE_ID}/analyst")
-    assert page.status_code == 200 and "AI-generated, advisory" in page.text
+    assert page.status_code == 200 and "the run's findings are the record" in page.text
+    assert "test/model" not in page.text and "AI-generated" not in page.text   # no model on the page
     assert f'href="/runs/{SITE}/{DONE_ID}/findings"' in page.text        # F: cites link to findings
     assert "SMB signing is off on FILE01." in page.text
 

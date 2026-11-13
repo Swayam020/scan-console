@@ -8,13 +8,17 @@ from pathlib import Path
 
 import yaml
 
+from scanengine.inventory import agent_active, agent_status
+
 CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
-              "role_in", "wazuh", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
+              "role_in", "wazuh", "wazuh_status", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
               "tls_severity_at_least", "ssh_fail"}
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
-WAZUH_STATES = ("present", "absent")
+WAZUH_STATES = ("present", "absent")      # an ACTIVE agent or not: what "monitored" means
+# wazuh_status: which state exactly — the register's connection statuses, or no agent registered
+WAZUH_STATUSES = ("active", "disconnected", "never_connected", "pending", "absent")
 SMB_SIGNING_STATES = ("required", "not-required")   # what inventory.smb_signing can report
 SMBV1_STATES = ("enabled", "disabled")              # from the smb stage (NetExec)
 TLS_SEVERITIES = ("low", "medium", "high", "critical")   # testssl.sh's, lower-cased, in order
@@ -73,6 +77,11 @@ def _check_when(when) -> str | None:
         return "role_in must be a non-empty list of role names"
     if "wazuh" in when and when["wazuh"] not in WAZUH_STATES:
         return f"wazuh must be one of {', '.join(WAZUH_STATES)}"
+    if "wazuh_status" in when:
+        want = when["wazuh_status"]
+        values = want if isinstance(want, list) else [want]
+        if not values or not all(isinstance(v, str) and v in WAZUH_STATUSES for v in values):
+            return f"wazuh_status must be one of {', '.join(WAZUH_STATUSES)}, or a list of them"
     if "smb_signing" in when and when["smb_signing"] not in SMB_SIGNING_STATES:
         return f"smb_signing must be one of {', '.join(SMB_SIGNING_STATES)}"
     if "smbv1" in when and when["smbv1"] not in SMBV1_STATES:
@@ -168,8 +177,12 @@ def matches(device: dict, when: dict) -> bool:
             "vendor_regex": lambda: bool(re.search(want, device["vendor"] or "")),
             "product_regex": lambda: any(re.search(want, p["product"] or "") for p in device["ports"]),
             "role_in": lambda: device["role"] in want,
+            # present = an active agent; an installed one that stopped reporting is absent here,
+            # because what this condition asks is whether the SIEM sees the host
             "wazuh": lambda: device.get("wazuh_checked", True)      # unchecked coverage proves nothing
-            and (device["wazuh"] is None) == (want == "absent"),
+            and agent_active(device) == (want == "present"),
+            "wazuh_status": lambda: device.get("wazuh_checked", True)
+            and agent_status(device) in (want if isinstance(want, list) else [want]),
             "smb_signing": lambda: device["smb_signing"] == want,
             # a device the smb stage has no record for matches neither state
             "smbv1": lambda: device.get("smb") is not None

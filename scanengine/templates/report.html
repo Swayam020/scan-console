@@ -40,12 +40,12 @@
 <h2>1 Executive summary</h2>
 <div class="kpis">
   <div class="kpi"><span class="v">{{ kpis.devices }}</span><span class="l">Devices found</span></div>
-  <div class="kpi"><span class="v">{% if kpis.agents.checked %}{{ kpis.agents.devices }}/{{ kpis.devices }}{% else %}not checked{% endif %}</span><span class="l">Wazuh agent coverage</span></div>
+  <div class="kpi"><span class="v">{% if kpis.agents.checked %}{{ kpis.agents.devices }}/{{ kpis.devices }}{% else %}not checked{% endif %}</span><span class="l">SIEM agent coverage (active){% if kpis.agents.checked and kpis.agents.not_reporting %}; {{ kpis.agents.not_reporting }} not reporting{% endif %}</span></div>
   <div class="kpi"><span class="v">{{ kpis.high_or_critical }}</span><span class="l">High and critical findings</span></div>
   <div class="kpi"><span class="v">{{ findings | length }}</span><span class="l">Findings, all severities</span></div>
-  <div class="kpi"><span class="v">{{ kpis.alerts_from_scan if kpis.alerts_from_scan is not none else "—" }}</span><span class="l">Wazuh alerts about this scan</span></div>
+  <div class="kpi"><span class="v">{{ kpis.alerts_from_scan if kpis.alerts_from_scan is not none else "—" }}</span><span class="l">SIEM alerts about this scan</span></div>
 </div>
-<p class="quiet">{{ kpis.addresses }} addresses answered on these {{ kpis.devices }} devices{% if kpis.agents.checked %}; {{ kpis.agents.addresses }} of them run a Wazuh agent{% endif %}.</p>
+<p class="quiet">{{ kpis.addresses }} addresses answered on these {{ kpis.devices }} devices{% if kpis.agents.checked %}; {{ kpis.agents.addresses }} of them run an active SIEM agent{% endif %}.</p>
 <ul class="points">
 {% for point in summary_points %}<li>{{ point }}</li>
 {% endfor %}</ul>
@@ -87,27 +87,39 @@
 
 <h2>4 Monitoring coverage</h2>
 {% if coverage.checked %}
-<p>The run looked every device up in the Wazuh register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an agent.</p>
+<p>The run looked every device up in the SIEM agent register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an active agent, {{ coverage.not_reporting | length }} have an agent installed but not reporting, and {{ kpis.devices - kpis.agents.devices - coverage.not_reporting | length }} have no agent registered.</p>
+{% if fleet %}<p id="fleet-line">{{ fleet.line }}{% if fleet.not_reporting %} (Appendix F){% endif %}.</p>{% endif %}
 {% if coverage.with_agent %}
+<h4>Active agent</h4>
 <table class="grid">
-<thead><tr><th>Device</th><th>Name</th><th>Wazuh agent</th></tr></thead>
+<thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th></tr></thead>
 <tbody>
 {% for a in coverage.with_agent %}<tr><td>{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% endif %}
+{% if coverage.not_reporting %}
+<h4>Agent installed, not reporting</h4>
+<table class="grid">
+<thead><tr><th>Device</th><th>Name</th><th>SIEM agent</th><th>Status</th><th>Last keepalive</th></tr></thead>
+<tbody>
+{% for a in coverage.not_reporting %}<tr><td>{{ a.id }}</td><td>{{ a.name }}</td><td>{{ a.agent_name }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% if coverage.without_agent_by_role or coverage.without_agent_other %}<h4>No agent</h4>{% endif %}
 {% if coverage.without_agent_by_role %}
-<p class="quiet">Agents missing, grouped by the role this run gave the host:</p>
+<p class="quiet">No agent registered, grouped by the role this run gave the host:</p>
 <ul>
 {% for role, ids in coverage.without_agent_by_role | dictsort %}<li>{{ role }}: {{ ids | join(", ") }}</li>
 {% endfor %}</ul>
 {% endif %}
 {% if coverage.without_agent_other %}<p class="quiet">No role worth grouping — these are hosts, listed one at a time: {{ coverage.without_agent_other | join(", ") }}.</p>{% endif %}
 {% else %}
-<p>Wazuh agent coverage was not checked in this run, so it can claim neither a monitored host nor an unmonitored one.</p>
+<p>SIEM agent coverage was not checked in this run, so it can claim neither a monitored host nor an unmonitored one.</p>
 {% endif %}
 {% if coverage.alerts %}
-<p class="quiet">Wazuh raised these alerts about the scan window, grouped by rule and agent:</p>
+<p class="quiet">The SIEM raised these alerts about the scan window, grouped by rule and agent:</p>
 <table class="grid">
 <thead><tr><th>Rule</th><th>Level</th><th>Description</th><th>Agent</th><th>Events</th></tr></thead>
 <tbody>
@@ -115,7 +127,7 @@
 {% endfor %}</tbody>
 </table>
 {% else %}
-<p>Wazuh alerts were not checked in this run, so this report says nothing about whether the SIEM saw the scan.</p>
+<p>SIEM alerts were not checked in this run, so this report says nothing about whether the SIEM saw the scan.</p>
 {% endif %}
 
 <h2>5 Changes since the previous run</h2>
@@ -169,16 +181,59 @@ only, never probed for versions, SMB, web, TLS or SSH.</p>
 <p>Tool versions were not recorded: this run was made before the engine wrote versions into
 run.json, so the build each tool ran as is not available here.</p>
 {% endif %}
+<p>{% if method.analyst.included %}Analyst notes (section 8) were written by an automated analysis of this run's files and checked against them before they were kept; they are advisory, and sections 1–7 are the record.{% else %}No analyst notes in this report: {{ method.analyst.why_not }}.{% endif %}</p>
 {% if method.site_scope %}
 <p class="quiet">Scope, exactly as the site folder holds it: allow {{ method.site_scope.allow | join(", ") }}; deny {{ method.site_scope.deny | join(", ") or "nothing" }}; fragile {{ method.site_scope.fragile | join(", ") or "nothing" }}. Deny beats allow, and anything outside allow was never sent a packet.</p>
 {% else %}
 <p class="quiet">This run recorded no site, so the site's allow, deny and fragile files are not available here; only the range run.json names was scanned.</p>
 {% endif %}
 
+{% if analyst %}
+{# Section 8: the analyst's validated notes (spec §8c). Advisory, so it comes after the record and
+   carries one footnote line; the model, the time and what validation dropped stay in analyst.json
+   (the audit trail), never on the page. Every value came from a model reading scanned data and is
+   autoescaped like everything else. #}
+{% macro cites(list) %}{% if list %} <span class="cite">{% for c in list %}[{{ c }}]{% if not loop.last %} {% endif %}{% endfor %}</span>{% endif %}{% endmacro %}
+<h2 class="pb">8 Analyst notes</h2>
+<p class="footnote">Automated analysis, checked against this scan's data; the findings in sections 1–7 are the record.</p>
+{% if analyst.summary %}
+<h4>Summary</h4>
+<ul class="points">
+{% for s in analyst.summary %}<li>{{ s.text }}{{ cites(s.cites) }}</li>
+{% endfor %}</ul>
+{% endif %}
+{% if analyst.chains %}
+<h4>Combined risks</h4>
+{% for ch in analyst.chains %}<div class="chain"><p><b>{{ ch.title }}</b></p><p>{{ ch.text }}{{ cites(ch.cites) }}</p></div>
+{% endfor %}
+{% endif %}
+{% if analyst.priorities %}
+<h4>Remediation order</h4>
+<ol class="order">
+{% for p in analyst.priorities %}<li>{% if p.rank is none %}{{ p.title }} — {{ p.note }}{% else %}<b>{{ p.title }}</b> — {{ p.why }} First step: {{ p.first_step }}{% endif %}{{ cites(p.cites) }}</li>
+{% endfor %}</ol>
+{% endif %}
+{% if analyst.gaps %}
+<h4>What this run could not see</h4>
+<ul>
+{% for g in analyst.gaps %}<li>{{ g.text }}{{ cites(g.cites) }}</li>
+{% endfor %}</ul>
+{% endif %}
+{% if analyst.rule_proposals %}
+<h4>Proposed rules (a person decides)</h4>
+<table class="grid">
+<thead><tr><th>Rule</th><th>Severity</th><th>Condition</th><th>Would match (computed)</th><th>Why</th></tr></thead>
+<tbody>
+{% for r in analyst.rule_proposals %}<tr><td>{{ r.rule.id }}: {{ r.rule.title }}</td><td>{{ r.rule.severity }}</td><td class="mono">{{ r.rule.when }}</td><td>{% for ip in r.matches %}{{ host(ip) }}{% if not loop.last %}, {% endif %}{% endfor %}</td><td>{{ r.why }}{{ cites(r.cites) }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endif %}
+
 <h2 class="pb">Appendix A — Inventory</h2>
 {% if appendix_inventory %}
 <table class="grid inventory">
-<thead><tr><th>Device</th><th>Other addresses</th><th>Name</th><th>Vendor</th><th>Role</th><th>Wazuh agent</th><th>Open ports</th></tr></thead>
+<thead><tr><th>Device</th><th>Other addresses</th><th>Name</th><th>Vendor</th><th>Role</th><th>SIEM agent</th><th>Open ports</th></tr></thead>
 <tbody>
 {% for d in appendix_inventory %}<tr><td>{{ d.id }}</td><td>{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}</td><td>{{ d.vendor or "not identified" }}</td><td>{{ d.role }}</td><td>{{ d.agent }}</td><td>{{ d.ports }}</td></tr>
 {% endfor %}</tbody>
@@ -251,6 +306,17 @@ run.json, so the build each tool ran as is not available here.</p>
 <p class="empty">Nothing was found: no SSH service offered an algorithm ssh-audit fails.</p>
 {% else %}
 <p class="empty">SSH was not checked in this run: the ssh stage did not run to the end (see the methodology).</p>
+{% endif %}
+
+{% if fleet and fleet.agents %}
+<h2 class="pb">Appendix F — SIEM agents not reporting</h2>
+<p class="quiet">{{ fleet.line }}. Every registered agent whose status is not active, with the address it last reported from; "seen online" means that address answered in this scan (it may since belong to another device).</p>
+<table class="grid">
+<thead><tr><th>Agent</th><th>Last address</th><th>Status</th><th>Last keepalive</th><th>Seen online in this scan</th></tr></thead>
+<tbody>
+{% for a in fleet.agents %}<tr><td>{{ a.name }}</td><td>{{ a.ip }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td><td>{% if a.seen_online %}yes ({{ host(a.device) }}){% else %}no{% endif %}</td></tr>
+{% endfor %}</tbody>
+</table>
 {% endif %}
 
 <p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>

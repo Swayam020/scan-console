@@ -9,8 +9,9 @@
   <p class="crumbs"><a href="/runs">Runs</a> · <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · analyst</p>
   <h1>Analyst notes</h1>
 </div>
-<p class="notice notice-warn" id="advisory">AI-generated, advisory — the deterministic findings are the record.
-  Model {{ a.meta.model }}, {{ a.meta.generated }}. Items dropped by validation: {{ a.dropped | length }}.</p>
+{# One footnote line; the model and the time stay in analyst.json (the audit trail), and what
+   validation dropped is only behind the collapsed details at the foot of the page. #}
+<p class="help" id="advisory">Automated analysis, checked against this scan's data; the run's findings are the record.</p>
 {% if a.summary %}<section class="panel"><h2>Summary</h2><ul>
 {% for s in a.summary %}<li>{{ s.text }}{{ cites(s.cites) }}</li>{% endfor %}</ul></section>{% endif %}
 {% if a.chains %}<section class="panel"><h2>Risks that combine findings</h2>

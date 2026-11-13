@@ -23,6 +23,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scanengine.inventory import agent_active
 from scanengine.rules import SEVERITIES
 from scanengine.run import RUN_ID_RE
 from scanengine.site import NAME_RE
@@ -127,7 +128,10 @@ def kpis(rd: RunData) -> dict:
         "devices": len(devices),
         "addresses": sum(len(d["ips"]) for d in devices if isinstance(d.get("ips"), list)),
         "agents_checked": bool(devices) and all(d.get("wazuh_checked") for d in devices),
-        "agented_devices": sum(1 for d in devices if d.get("wazuh")),
+        # monitored = an active agent; one installed but silent is counted on its own
+        "agented_devices": sum(1 for d in devices if agent_active(d)),
+        "agent_not_reporting": sum(1 for d in devices
+                                   if isinstance(d.get("wazuh"), dict) and not agent_active(d)),
         "findings_by_severity": by_severity,
         "alerts_from_scan": counted}
 

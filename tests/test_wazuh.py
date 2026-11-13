@@ -21,7 +21,7 @@ def test_parse_agents():
     agents = parse_agents(AGENTS + "garbage line\n")
     assert [a["name"] for a in agents] == ["wazuh-server", "pc-a", "pc-b"]
     assert agents[1] == {"id": "6", "name": "pc-a", "ip": "192.0.2.5", "status": "active",
-                         "os": "Microsoft Windows 11 Pro"}
+                         "os": "Microsoft Windows 11 Pro", "last_keepalive": 1794475000}
 
 
 def test_utc_since_converts_offset():

@@ -51,6 +51,7 @@ class ScanRequest:
     profile: str
     stages: list[str]
     baseline: bool
+    analyst: bool = True        # False passes --no-analyst: no model call, no notes in the report
 
 
 class Launcher(Protocol):
@@ -154,6 +155,8 @@ class ScanManager:
                     "--stages", ",".join(req.stages), "--run-id", run_id]
             if not req.baseline:
                 argv.append("--no-baseline")
+            if not req.analyst:
+                argv.append("--no-analyst")
             log_path = self.runs_root / req.site / f".{run_id}.engine.log"
             env = {**os.environ, "SCAN_RUNS_DIR": str(self.runs_root)}
             self.last_error = None             # this run is not the last one's refusal

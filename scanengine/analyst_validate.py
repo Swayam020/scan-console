@@ -182,7 +182,8 @@ def render_markdown(result: dict, meta: dict) -> str:
     """analyst.md: the kept items with their citations, under the advisory label."""
     cite = lambda c: " ".join(f"[{x}]" for x in c)   # noqa: E731
     out = [f"# Analyst notes — run {meta['run_id']}", "",
-           "*AI-generated, advisory — the deterministic findings are the record.* "
+           "*Automated analysis, checked against this scan's data; the run's findings are the "
+           "record.* "      # analyst.md is the audit artefact: it keeps the model and the drops
            f"Model {meta['model']}, {meta['generated']}; items dropped by validation: "
            f"dropped: {len(result['dropped'])}.", ""]
     if result["summary"]:

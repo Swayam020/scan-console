@@ -1,7 +1,9 @@
 """scan: command line for the engine.
 
   scan run --site S --engagement ID --range CIDR --profile quick|standard|full
-           [--stages a,b] [--no-baseline] [--run-id ID]
+           [--stages a,b] [--no-baseline] [--no-analyst] [--run-id ID]
+                                      after the scan, `analyse`, then `analyst` (only for a site
+                                      with an analyst block; --no-analyst skips it) and `report`
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
                       --ranges A,B --profiles quick,standard --from ISO --to ISO
                       [--approved-on YYYY-MM-DD]
@@ -40,7 +42,8 @@ from scanengine import analyst, baseline, engagement, oui, report, siem, tools
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
-from scanengine.pipeline import STAGE_ORDER, run_pipeline
+from scanengine.inventory import agent_active
+from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
 from scanengine.site import Site, load_site, scope_sha256
@@ -66,10 +69,12 @@ def summary(run_dir: Path) -> str:
         return f"run {run_dir.name}: analysis produced no inventory (see run.json)"
     devices = json.loads(inv.read_text())
     findings = json.loads(fin.read_text())
-    agented = [d for d in devices if d["wazuh"]]
-    coverage = (" · Wazuh agents not checked" if any(not d.get("wazuh_checked", True) for d in devices)
-                else f" · with Wazuh agent {len(agented)} devices"
-                     f" / {sum(len(d['ips']) for d in agented)} addresses")
+    agented = [d for d in devices if agent_active(d)]       # monitored: an active agent only
+    silent = sum(1 for d in devices if d["wazuh"] and not agent_active(d))
+    coverage = (" · SIEM agents not checked" if any(not d.get("wazuh_checked", True) for d in devices)
+                else f" · with active SIEM agent {len(agented)} devices"
+                     f" / {sum(len(d['ips']) for d in agented)} addresses"
+                     + (f" · agent installed, not reporting {silent}" if silent else ""))
     lines = [f"run {run_dir.name}: addresses {sum(len(d['ips']) for d in devices)} · devices {len(devices)}"
              + coverage]
     for f in findings["findings"]:
@@ -155,7 +160,8 @@ def cmd_run(args) -> int:
     (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
     state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
-                     stages={s: StageState() for s in STAGE_ORDER if s in selected} | {"analyse": StageState()},
+                     stages={s: StageState() for s in STAGE_ORDER if s in selected}
+                     | {s: StageState() for s in ("analyse", *POST_STAGES)},
                      site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir),
                      # what built this run, for the report: found tools only, version included;
                      # a found binary that failed its identity check says so (its stage skips)
@@ -172,7 +178,8 @@ def cmd_run(args) -> int:
                        read_addrs=discover.read_addrs,
                        started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
                        siem=siem.for_site(site) if "wazuh" in selected else None,
-                       site_rules=site.rules_file(), tools=infos)
+                       site_rules=site.rules_file(), tools=infos,
+                       site=site, analyst=not args.no_analyst)
     if not args.no_baseline:
         baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
                               _site_clock(state.started, site),
@@ -331,6 +338,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--profile", choices=("quick", "standard", "full"), default="quick")
     r.add_argument("--stages")
     r.add_argument("--no-baseline", action="store_true")
+    r.add_argument("--no-analyst", action="store_true")   # no model call: the report has no notes
     r.add_argument("--run-id")                      # the console names the run (20261112_145000)
     r.set_defaults(func=cmd_run)
     e = sub.add_parser("engagement")

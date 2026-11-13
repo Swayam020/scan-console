@@ -108,7 +108,7 @@
     {% endif %}
   </form>
   {% if analyst and analyst.configured %}
-  <h2>Analyst <span class="quiet">(AI, advisory)</span></h2>
+  <h2>Analyst notes <span class="quiet">(automated, advisory)</span></h2>
   {% if analyst.status and analyst.status.startswith("failed") %}
   <p class="notice notice-bad" id="analyst-error">Analyst {{ analyst.status }}</p>
   {% elif analyst.status == "running" %}

@@ -18,9 +18,9 @@ from scanengine.wazuh import AGENTS_PY, ALERTS_PY, WazuhError
 AGENTS_TEXT = ("0|wazuh-server|127.0.0.1|127.0.0.1|active|253402300799|Amazon Linux\n"
                "6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n")
 AGENTS = [{"id": "0", "name": "wazuh-server", "ip": "127.0.0.1", "status": "active",
-           "os": "Amazon Linux"},
+           "os": "Amazon Linux", "last_keepalive": 253402300799},
           {"id": "6", "name": "pc-a", "ip": "192.0.2.5", "status": "active",
-           "os": "Microsoft Windows 11 Pro"}]
+           "os": "Microsoft Windows 11 Pro", "last_keepalive": 1794475000}]
 ALERTS = [{"rule": "5710", "level": 5, "description": "sshd", "agent": "pc-a", "count": 2}]
 HOST = "siem-user@198.51.100.9"
 
@@ -140,7 +140,8 @@ def test_inventory_reads_the_agents_json_file(tmp_path):
     write_hosts(tmp_path, "192.0.2.5")
     (tmp_path / "wazuh_agents.json").write_text(json.dumps(AGENTS, indent=1))
     dev, = build(tmp_path, {}, make_scope(["192.0.2.0/24"]))
-    assert dev["wazuh"] == {"id": "6", "name": "pc-a", "os": "Microsoft Windows 11 Pro"}
+    assert dev["wazuh"] == {"id": "6", "name": "pc-a", "os": "Microsoft Windows 11 Pro",
+                            "status": "active", "last_keepalive": 1794475000, "other_agents": []}
     assert dev["wazuh_checked"] is True
 
 

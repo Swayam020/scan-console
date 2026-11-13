@@ -29,6 +29,11 @@ class StageContext:
     # `ip -4 -o addr show` text: which interface and subnet the scanner address sits on, so
     # discover can tell whether ARP reaches the range. "" (the default) means "cannot tell".
     read_addrs: Callable[[], str] = lambda: ""
+    # the post-scan stages (pipeline.POST_STAGES): the site the analyst and the report are written
+    # for (a scanengine.site.Site, or None), and whether this run asked for the analyst at all
+    # (`scan run --no-analyst` turns it off; a site without an analyst block skips it anyway)
+    site: object | None = None
+    analyst: bool = True
 
 
 @dataclass

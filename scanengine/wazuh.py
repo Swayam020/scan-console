@@ -67,12 +67,25 @@ def utc_since(started_iso: str) -> str:
     return datetime.fromisoformat(started_iso).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def _keepalive(value: str) -> int | None:
+    """global.db's last_keepalive as Wazuh stores it, epoch seconds; empty (NULL, an agent that
+    never connected) or 0 is no keepalive at all, not 1970."""
+    try:
+        epoch = int(value)
+    except ValueError:
+        return None
+    return epoch if epoch > 0 else None
+
+
 def parse_agents(text: str) -> list[dict]:
+    """The register as rows: every agent whatever its connection_status (active, disconnected,
+    never_connected, pending), so an installed agent that stopped reporting is still visible."""
     agents = []
     for line in text.splitlines():
         f = line.split("|")
         if len(f) == 7:
-            agents.append({"id": f[0], "name": f[1], "ip": f[2], "status": f[4], "os": f[6]})
+            agents.append({"id": f[0], "name": f[1], "ip": f[2], "status": f[4], "os": f[6],
+                           "last_keepalive": _keepalive(f[5])})
     return agents
 
 

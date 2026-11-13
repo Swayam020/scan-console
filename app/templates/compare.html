@@ -107,7 +107,7 @@
   {% if d.agents %}
   <p class="quiet" id="coverage" data-before="{{ d.agents.before }}"
      data-after="{{ d.agents.after }}">Agent coverage: {{ d.agents.before }} device{{ "" if d.agents.before == 1 else "s" }}
-     ran an agent in {{ a_run.id }}, {{ d.agents.after }} in {{ b_run.id }}.</p>
+     ran an active SIEM agent in {{ a_run.id }}, {{ d.agents.after }} in {{ b_run.id }}.</p>
   {% else %}
   <p class="quiet" id="coverage">Not comparable: coverage not checked in one of these two runs,
      so an agent count here would read as a fall that never happened.</p>

@@ -1,6 +1,7 @@
 # Roles: first match wins, per device. Findings: one per rule, listing every matching device.
 # Conditions (all must hold): ports_all, ports_any, name_regex, vendor_regex, product_regex,
-# role_in, wazuh (present|absent), smb_signing (required|not-required), and from the smb stage
+# role_in, wazuh (present|absent: an ACTIVE SIEM agent or not), wazuh_status (active|disconnected|
+# never_connected|pending|absent, or a list of them; absent = no agent registered at all), smb_signing (required|not-required), and from the smb stage
 # (NetExec) smbv1 (enabled|disabled) and smb_dc (true|false); a device the smb stage has no
 # record for matches neither smbv1 nor smb_dc state. From the tls stage (testssl.sh): tls_ids_any
 # [ids] (any issue with one of these ids) and tls_severity_at_least (low|medium|high|critical; a
@@ -34,8 +35,17 @@ rules:
   - id: tier0-no-agent
     severity: high
     title: "Tier-0 server has no SIEM agent"
-    when: { role_in: [domain-controller, pam-vault, jump-server], wazuh: absent }
+    # no agent registered at all; one installed but silent is agent-not-reporting (one finding)
+    when: { role_in: [domain-controller, pam-vault, jump-server], wazuh_status: absent }
     action: "Deploy the SIEM agent; an appliance that cannot run one (e.g. a PAM vault) forwards its audit log by syslog."
+  - id: agent-not-reporting
+    severity: high
+    title: "SIEM agent installed but not reporting"
+    # online in this scan (every inventory device answered) with a registered agent that is not
+    # active. Servers and workstations only: agent addresses drift with DHCP, so a stale
+    # registration now sitting on a camera, printer or unknown device must not fire.
+    when: { role_in: [windows, linux, domain-controller, pam-vault, jump-server], wazuh_status: [disconnected, never_connected, pending] }
+    action: "Restart the agent service and check connectivity to the manager (port 1514/1515); re-enrol if the key is stale."
   - id: rdp-on-vault
     severity: high
     title: "Privileged-access vault accepts RDP"
@@ -54,7 +64,7 @@ rules:
   - id: windows-no-agent
     severity: medium
     title: "Windows host has no SIEM agent"
-    when: { role_in: [windows], wazuh: absent }
+    when: { role_in: [windows], wazuh_status: absent }      # none registered; silent: see above
     action: "Deploy the SIEM agent."
   - id: vnc-exposed
     severity: medium

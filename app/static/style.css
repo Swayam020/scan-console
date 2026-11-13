@@ -309,6 +309,7 @@ a.cell:hover, a.cell:focus-visible { outline: 2px solid var(--ink); outline-offs
 .bar-key span::before { content: ""; display: inline-block; width: .75rem; height: .75rem; margin-right: .35rem;
                         vertical-align: -.08em; background: var(--empty); }
 .bar-key span.on::before { background: var(--ink); }
+.coverage-bar i.silent, .bar-key span.silent::before { background: var(--medium); }   /* agent, silent */
 .fix-head { margin: 1.5rem 0 .2rem; font-size: 1.3rem; }
 .fix { display: grid; grid-template-columns: 5.2rem minmax(0, 1fr); gap: 1rem; padding: .8rem 0;
        border-top: 1px solid var(--rule); }
