@@ -252,6 +252,22 @@ def test_run_records_the_tools_and_their_versions_in_run_json(site, tmp_path, mo
     assert asked == [True]                       # only a run probes versions; the console never does
 
 
+def test_run_full_web_sets_the_flag_and_run_json_records_it(site, monkeypatch):
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args("--full-web")) == 0
+    assert seen["ctx"].full_web is True and seen["ctx"].profile_name == "quick"
+    assert json.loads((seen["ctx"].run_dir / "run.json").read_text())["full_web"] is True
+
+
+def test_run_without_full_web_defaults_off(site, monkeypatch):
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    assert seen["ctx"].full_web is False and seen["ctx"].profile_name == "quick"
+    assert json.loads((seen["ctx"].run_dir / "run.json").read_text())["full_web"] is False
+
+
 def test_run_records_a_rejected_tool_and_the_guard_never_gets_it(site, monkeypatch):
     """A binary that fails the identity check is named in run.json (so the report and run page
     can say why its stage skipped) and is absent from the paths the guard may start."""

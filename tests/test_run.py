@@ -52,8 +52,20 @@ def test_new_fields_round_trip(tmp_path):
 
 
 def test_the_new_fields_are_the_last_fields_of_the_dataclass():
-    assert [f.name for f in dataclasses.fields(RunState)][-4:] == ["site", "engagement",
-                                                                   "scope_sha256", "tools"]
+    assert [f.name for f in dataclasses.fields(RunState)][-5:] == ["site", "engagement",
+                                                                   "scope_sha256", "tools",
+                                                                   "full_web"]
+
+
+def test_an_old_run_json_without_full_web_loads_as_off(tmp_path):
+    state = RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
+                     started="2026-11-12T14:50:00+05:30", scanner_ip=None, privileged=False,
+                     stages={})
+    state.save(tmp_path)
+    raw = json.loads((tmp_path / "run.json").read_text())
+    raw.pop("full_web")
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    assert RunState.load(tmp_path).full_web is False
 
 
 def test_tools_round_trip_and_default_to_empty(tmp_path):

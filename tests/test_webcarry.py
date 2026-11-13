@@ -141,7 +141,7 @@ def test_baseline_from_httpx_json_when_it_predates_web_services(tmp_path):
     ({"web_counts": {"urls": 1, "confirmed": 1}}, "did not run nuclei"),   # httpx only
     ({"web_counts": {"findings": 0, "pass_a_rule": "A-recommended/v0"}}, "Pass A rule"),
     ({"nuclei_version": "3.12.0"}, "nuclei version"),
-    ({"nuclei_version": None}, "nuclei version"),
+    ({"nuclei_version": None}, "nuclei version not recorded"),
 ])
 def test_runs_that_are_never_a_baseline(tmp_path, kw, reason):
     make_run(tmp_path, "20261113_100000", httpx=[hx()], **kw)

@@ -125,7 +125,9 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     if (web.counts or {}).get("pass_a_rule") != PASS_A_RULE:
         return None, f"run {prev.name} used another Pass A rule"
     before = ((state.tools or {}).get("nuclei") or {}).get("version")
-    if before is None or nuclei_version is None or before != nuclei_version:
+    if before is None or nuclei_version is None:
+        return None, f"nuclei version not recorded for run {prev.name} or this run"
+    if before != nuclei_version:
         return None, f"run {prev.name} used another nuclei version"
     if not (prev / "nuclei.jsonl").is_file():
         return None, f"run {prev.name} has no nuclei.jsonl"

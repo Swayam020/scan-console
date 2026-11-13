@@ -1,9 +1,12 @@
 """scan: command line for the engine.
 
   scan run --site S --engagement ID --range CIDR --profile quick|standard|full
-           [--stages a,b] [--no-baseline] [--no-analyst] [--run-id ID]
+           [--stages a,b] [--no-baseline] [--no-analyst] [--full-web] [--run-id ID]
                                       after the scan, `analyse`, then `analyst` (only for a site
-                                      with an analyst block; --no-analyst skips it) and `report`
+                                      with an analyst block; --no-analyst skips it) and `report`.
+                                      A repeat run skips nuclei on web services unchanged since
+                                      the previous same-profile run (at most 7 days) and carries
+                                      their findings, marked; --full-web scans every service.
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
                       --ranges A,B --profiles quick,standard --from ISO --to ISO
                       [--approved-on YYYY-MM-DD]
@@ -164,6 +167,7 @@ def cmd_run(args) -> int:
                      stages={s: StageState() for s in STAGE_ORDER if s in selected}
                      | {s: StageState() for s in ("analyse", *POST_STAGES)},
                      site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir),
+                     full_web=args.full_web,
                      # what built this run, for the report: found tools only, version included;
                      # a found binary that failed its identity check says so (its stage skips)
                      tools={i.name: {"path": i.path, "version": i.version,
@@ -185,7 +189,8 @@ def cmd_run(args) -> int:
                        siem=siem.for_site(site) if "wazuh" in selected else None,
                        site_rules=site.rules_file(), tools=infos,
                        site=site, analyst=not args.no_analyst, intensity=resolved,
-                       templates_dir=site.nuclei_templates)
+                       templates_dir=site.nuclei_templates,
+                       profile_name=args.profile, full_web=args.full_web)
     if not args.no_baseline:
         notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
         baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
@@ -347,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--stages")
     r.add_argument("--no-baseline", action="store_true")
     r.add_argument("--no-analyst", action="store_true")   # no model call: the report has no notes
+    r.add_argument("--full-web", action="store_true")     # nuclei on every web service, none carried
     r.add_argument("--run-id")                      # the console names the run (20261112_145000)
     r.set_defaults(func=cmd_run)
     e = sub.add_parser("engagement")
