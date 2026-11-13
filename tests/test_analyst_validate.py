@@ -162,3 +162,12 @@ def test_a_rule_proposals_title_and_action_pass_the_same_text_checks(pack, site)
     bad = rule(title="RDP ![x](http://198.51.100.9/a)", action="Restrict RDP.")
     r = check(pack, site, rule_proposals=[{"rule": bad, "why": "w", "cites": ["D:192.0.2.9"]}])
     assert r["rule_proposals"] == []
+
+
+def test_a_number_not_in_the_cited_facts_is_dropped(pack, site):
+    """Counts come from the facts; an invented one (5 hosts where the finding has 1) is dropped,
+    and the digits of an address in the fact do not count as a number it holds."""
+    r = check(pack, site, summary=[{"text": "SMB signing is off on 5 hosts.", "cites": [F_SMB]},
+                                   {"text": "SMB signing is off on 1 host.", "cites": [F_SMB]}])
+    assert [s["text"] for s in r["summary"]] == ["SMB signing is off on 1 host."]
+    assert any("number 5" in x for x in reasons(r, "summary"))

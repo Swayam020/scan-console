@@ -116,7 +116,8 @@ def _dedupe(facts: list[dict]) -> list[dict]:
 def run_analyst(run_dir: Path, site: Site | None, now: datetime, *, ask=None, messages=None) -> dict:
     """Facts → model → validator → analyst.json + analyst.md beside the run. `ask` and `messages`
     default to the Spark client and prompt (`analyst_prompt`); tests pass fakes. An answer the
-    validator cannot read is kept as analyst.raw.txt and raised, never half-written."""
+    validator cannot read is raised, never half-written; the raw answer is always kept beside
+    the run (analyst.raw.txt)."""
     from scanengine.analyst_validate import AnalystError, render_markdown, validate
     if site is None or site.analyst is None:
         raise AnalystError(f"no analyst configured for site {site.name if site else '?'}: "
@@ -127,11 +128,9 @@ def run_analyst(run_dir: Path, site: Site | None, now: datetime, *, ask=None, me
         messages = messages or analyst_prompt.build_messages
     pack = build_facts(run_dir, site, now)
     raw = ask(site.analyst, messages(pack))
-    try:
-        result = validate(raw, pack, _read_inventory(run_dir), site.rules_file())
-    except AnalystError:
-        (run_dir / "analyst.raw.txt").write_text(raw or "", encoding="utf-8")
-        raise
+    # kept every time: the record of what the model said, and a validator change can re-check it
+    (run_dir / "analyst.raw.txt").write_text(raw or "", encoding="utf-8")
+    result = validate(raw, pack, _read_inventory(run_dir), site.rules_file())
     meta = {"run_id": run_dir.name, "model": site.analyst.model,
             "generated": now.astimezone(site.tz()).strftime("%Y-%m-%d %H:%M ") + site.tz_label(now)}
     result = {"meta": meta, **result}

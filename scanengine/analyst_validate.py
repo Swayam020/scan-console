@@ -57,6 +57,12 @@ def _allowed_ips(cites: list[str], index: dict) -> set[str]:
     return found
 
 
+def _allowed_numbers(cites: list[str], index: dict) -> set[str]:
+    """Every number the cited facts hold, addresses taken out first so their octets do not count."""
+    text = IPV4.sub(" ", " ".join(json.dumps(index[c]["data"]) for c in cites))
+    return set(re.findall(r"\d+", text))
+
+
 def _common(item, section: str, index: dict, run_ips: set[str]) -> tuple[dict | None, str | None]:
     """The checks every item passes: an object, its text fields text, valid citations, and no
     address outside this run or outside the facts it cites. Returns (cleaned item, None) or
@@ -73,12 +79,16 @@ def _common(item, section: str, index: dict, run_ips: set[str]) -> tuple[dict | 
         return None, f"unknown citation {unknown[0]!r}"
     out = {"cites": list(dict.fromkeys(cites))}
     allowed = _allowed_ips(out["cites"], index)
+    numbers = _allowed_numbers(out["cites"], index)
     for key in TEXT_FIELDS[section]:
         value = item.get(key)
         if not isinstance(value, str) or not value.strip():
             return None, f"{key} is not text"
         if LINKISH.search(value):
             return None, f"{key} carries a link or markup"
+        for number in re.findall(r"\d+", IPV4.sub(" ", value)):
+            if number not in numbers:
+                return None, f"{key} states the number {number}, which the cited facts do not hold"
         for ip in IPV4.findall(value):
             if ip not in run_ips:
                 return None, f"names {ip}, which is not in this run"
