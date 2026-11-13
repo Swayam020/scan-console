@@ -579,3 +579,12 @@ def test_no_tool_warning_when_every_tool_is_found(tmp_path, monkeypatch):
     _runs, _sites, _cred, made = build(tmp_path)
     fake_inventory(monkeypatch, tuple(BINARIES), raw=tuple(RAW_TOOLS))
     assert not has_element(made.get("/").text, id="tool-warnings")
+
+
+def test_an_engagement_file_with_bad_bytes_is_an_invalid_row_not_a_crash(tmp_path):
+    """A half-written or binary approval file must not take the scope page down."""
+    _runs, sites_root, _cred, made = build(tmp_path)
+    eng_dir = sites_root / SITE / "engagements"
+    eng_dir.mkdir(exist_ok=True)
+    (eng_dir / "broken.yml").write_bytes(b"\xff\xfe\x00not utf-8")
+    assert "broken" in scope_body(made)

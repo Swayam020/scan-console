@@ -81,7 +81,7 @@ def _engagement_rows(site, now: datetime) -> list[dict]:
         eid = f.stem
         try:
             eng = engagement.load_engagement(site, eid)
-        except engagement.EngagementError as exc:
+        except (ValueError, OSError) as exc:     # EngagementError, bad bytes, unreadable file
             rows.append({"id": eid, "valid": False, "reasons": [str(exc)], "approver_name": "",
                          "approver_role": "", "approver_email": "", "window_start": "",
                          "window_end": "", "ranges": [], "profiles": []})

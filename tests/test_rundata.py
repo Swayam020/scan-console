@@ -214,6 +214,7 @@ def test_kpis_of_a_run_that_found_nothing_are_all_zero(runs_root):
     assert got["findings_by_severity"] == {"critical": 0, "high": 0, "medium": 0,
                                           "low": 0, "info": 0}
     assert got["alerts_from_scan"] is None                 # no wazuh.json: not zero, unknown
+    assert got["agents_checked"] is False                  # no devices: coverage not checked
 
 
 def test_kpis_report_agent_coverage_as_not_checked_when_a_device_says_so(runs_root):
