@@ -448,3 +448,15 @@ def test_item6_the_stage_takes_parallel_from_the_guard_not_its_own_intensity(tmp
     result = run_mass(tmp_path, guard, seen)
     assert result.counts["parallel"] == 8
     assert guard.timeouts == [tls.mass_timeout(3, 8)]
+
+
+def test_item8_a_tripwire_failure_keeps_the_counts_and_the_observed_sha256(tmp_path):
+    import hashlib
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, tamper=True)
+    result = run_mass(tmp_path, guard, seen)
+    c = result.counts
+    assert result.state == "failed" and "sha256 tripwire" in result.reason
+    assert c["targets"] == 3 and c["checked"] == 0 and c["failed"] == 3
+    observed = hashlib.sha256((tmp_path / "tls" / "targets.txt").read_bytes()).hexdigest()
+    assert c["targets_file_sha256_observed"] == observed != c["targets_file_sha256"]

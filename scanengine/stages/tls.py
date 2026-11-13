@@ -398,9 +398,12 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
             _bump(errors, f"mass parent: {testssl_err_name(rc)}")
             parent = f"testssl-mass exited {rc} ({testssl_err_name(rc)})"
             note = f"{note}; {parent}" if note else parent
-    if _sha256(path) != written:
+    observed = _sha256(path)
+    if observed != written:      # nothing from this call is trusted: every started target failed
+        counts = {"targets": len(todo), "checked": 0, "failed": failed + len(start),
+                  "skipped": skipped, "targets_file_sha256_observed": observed} | extra
         return StageResult("failed", reason="tls/targets.txt changed during the testssl call "
-                           "(sha256 tripwire); results not trusted", counts=extra)
+                           "(sha256 tripwire); results not trusted", counts=counts)
     for ip, port, _ in start:
         json_path = ctx.run_dir / f"tls/{ip}_{port}.json"
         if budget_out and (interrupted_testssl_json(json_path)
