@@ -3,7 +3,17 @@ uvicorn command: the port the host checks are built from has to be the port it l
 
 Task 2 is the shell: the dashboard and the localhost guards. The page routers — web_scans
 (Task 4), web_runs (Task 5), web_hosts (M3 Task 2), web_findings (M3 Task 3), web_compare
-(M3 Task 4) — are included here and take their token from app.state.console."""
+(M3 Task 4), web_scope (M3 Task 5) — are included here and take their token from
+app.state.console.
+
+The dashboard's KPI strip is computed here rather than in app/console.py because it is the
+dashboard's own view of the sites, not a fact about them: each site's newest run that finished
+(older than that is history, newer than that is still growing), read through app/rundata.py so
+every number is recounted from that run's files at request time and nothing is remembered from
+the last request. The missing-tool line is page-level and says nothing about a site: a scanner
+that is not installed is a stage every scan here will quietly skip, and which tools the inventory
+could not find is named once, at the top, rather than repeated per site. Like the scope page,
+the inventory is reached as `tools.inventory()` through the module, so one patch covers both."""
 import importlib.util
 from collections.abc import Callable
 from datetime import datetime
@@ -14,6 +24,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app import rundata
 from app.console import APP_DIR, Console, console, make_templates
 from app.security import LocalOnly
 from app.web_compare import router as compare_router
@@ -21,6 +32,8 @@ from app.web_findings import router as findings_router
 from app.web_hosts import router as hosts_router
 from app.web_runs import router as runs_router
 from app.web_scans import router as scans_router
+from app.web_scope import router as scope_router
+from scanengine import tools
 
 DEFAULT_PORT = 8765
 
@@ -39,6 +52,23 @@ def make_manager(runs_root: Path, launcher, clock: Callable[[], datetime]):
     return ScanManager(runs_root, **kwargs)
 
 
+def site_kpis(c: Console, site: str) -> dict | None:
+    """The site's headline numbers, recounted from the files of its newest run that finished:
+    a run still going has an inventory that grows while you watch, and a site with no finished
+    run has no numbers to show — None, which the template says as nothing, not as zeroes."""
+    for run in c.runs(site):                        # newest first: a run id starts with its date
+        if run.state == "done":
+            rd = rundata.load_run(c.runs_root, site, run.id)
+            return rundata.kpis(rd) if rd is not None else None
+    return None
+
+
+def missing_tools() -> list[str]:
+    """The tools this machine does not have, as the dashboard's one warning line names them.
+    Reached through the module, as everywhere the inventory is read."""
+    return sorted(name for name, info in tools.inventory().items() if not info.path)
+
+
 def create_app(runs_root: Path, sites_root: Path, launcher=None,
                clock: Callable[[], datetime] = datetime.now,
                port: int = DEFAULT_PORT) -> FastAPI:
@@ -54,12 +84,17 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.include_router(hosts_router)               # M3 Task 2: /hosts and one device's page
     app.include_router(findings_router)            # M3 Task 3: GET /findings, one card each
     app.include_router(compare_router)             # M3 Task 4: GET /sites/{site}/compare
+    app.include_router(scope_router)               # M3 Task 5: GET /sites/{site}/scope
 
     @app.get("/")
     def dashboard(request: Request):
         c = console(request)
+        overview = c.overview()
+        for row in overview:                       # each site's own numbers, from its own files
+            row["kpis"] = site_kpis(c, row["site"])
         return c.render(request, "dashboard.html",
-                        {"overview": c.overview(), "sites_root": c.sites_root})
+                        {"overview": overview, "sites_root": c.sites_root,
+                         "missing_tools": missing_tools()})
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):

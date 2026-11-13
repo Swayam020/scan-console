@@ -7,15 +7,27 @@
     <a href="/scans/new">New scan</a>.</p>
 </div>
 
+{% if missing_tools %}
+{# One page-level line, not one per site: a missing scanner is a fact about this machine, and a
+   run will skip its stage without failing, so the honest time to say it is before any scan. #}
+<section class="notice notice-warn" id="tool-warnings">
+  <p>Not available on this machine: {{ missing_tools|join(", ") }}. A scan will skip every stage
+    that uses one, so a quiet run here may be a gap and not a quiet network.</p>
+</section>
+{% endif %}
+
 {% for row in overview %}
 <section class="panel">
   <div class="panel-head">
     <h2>{{ row.display_name }}</h2>
     <p class="quiet">{{ row.runs }} run{{ "" if row.runs == 1 else "s" }} on record</p>
     {# The devices the site's newest run found: the dashboard's way into the M3 pages, which only
-       exist for a run that has finished and written an inventory. #}
+       exist for a run that has finished and written an inventory. The scope page is the only way
+       to the site's approvals, tool status and audit log, so it is offered for a broken site
+       too — its audit tail is exactly what a load error left on record. #}
     {% if row.run %}<a class="button secondary"
       href="/runs/{{ row.site }}/{{ row.run.id }}/hosts">Devices</a>{% endif %}
+    <a class="button secondary" href="/sites/{{ row.site }}/scope">Scope</a>
     <a class="button primary" href="/scans/new?site={{ row.site }}">New scan</a>
   </div>
   {% if row.error %}
@@ -48,6 +60,36 @@
   {% else %}
   <p class="empty">No runs yet for this site.
     <a href="/scans/new?site={{ row.site }}">Start the first scan</a>.</p>
+  {% endif %}
+  {% if row.kpis %}
+  {# The site's headline numbers, recounted from its newest run that finished: all five severity
+     cells, always, zero-filled, so a clean severity reads as looked-for-and-not-found, and the
+     two facts a run can honestly not have — an agent register it never read, a wazuh.json it
+     never wrote — said as not checked rather than as zero. #}
+  <section class="kpis" id="kpis-{{ row.site }}" data-devices="{{ row.kpis.devices }}"
+    data-addresses="{{ row.kpis.addresses }}">
+    {% for severity, n in row.kpis.findings_by_severity.items() %}
+    <div class="kpi" data-severity="{{ severity }}" data-value="{{ n }}">
+      <span class="kpi-n">{{ n }}</span>
+      <span class="badge sev-{{ severity }}">{{ severity }}</span>
+    </div>
+    {% endfor %}
+    {% if row.kpis.agents_checked %}
+    <p class="quiet" id="coverage-{{ row.site }}" data-agents="{{ row.kpis.agented_devices }}"
+      data-devices="{{ row.kpis.devices }}">Agent coverage: {{ row.kpis.agented_devices }} of
+      {{ row.kpis.devices }} devices ran a confirmed agent.</p>
+    {% else %}
+    <p class="quiet" id="coverage-{{ row.site }}">Agent coverage: not checked — this run read no
+      register of agents covering every device, so no agent number here would be honest.</p>
+    {% endif %}
+    {% if row.kpis.alerts_from_scan is not none %}
+    <p class="quiet" id="alerts-{{ row.site }}" data-alerts="{{ row.kpis.alerts_from_scan }}">
+      Wazuh alerts from this scan: {{ row.kpis.alerts_from_scan }}.</p>
+    {% else %}
+    <p class="quiet" id="alerts-{{ row.site }}">Wazuh alerts from this scan: not checked — this
+      run wrote no <code>wazuh.json</code>.</p>
+    {% endif %}
+  </section>
   {% endif %}
 </section>
 {% else %}
