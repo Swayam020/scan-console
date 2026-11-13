@@ -39,8 +39,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from scanengine.grammar import (TESTSSL_MASS_MAX_WAIT, TESTSSL_STARTTLS, Ctx, mass_line,
-                                mass_targets_path)
+from scanengine.grammar import (TESTSSL_LINE_TOKEN, TESTSSL_MASS_MAX_WAIT, TESTSSL_STARTTLS, Ctx,
+                                mass_line, mass_targets_path)
 from scanengine.intensity import tls_parallel_of
 from scanengine.parsers import parse_httpx, parse_testssl
 from scanengine.scope import ip_key
@@ -277,8 +277,32 @@ def run(ctx: StageContext) -> StageResult:
     parallel = tls_parallel_of(ctx.intensity)
     start, *_ = _plan(ctx, todo, mass=True)
     if parallel > 1 and len(start) >= 2:
-        return _run_mass(ctx, todo, parallel)
+        why = _mass_unwritable(ctx, start)
+        if why is None:
+            return _run_mass(ctx, todo, parallel)
+        result = _run_sequential(ctx, todo)       # slower, but the TLS stage still runs
+        result.counts["parallel_fallback"] = why
+        return _with_note(result, why)
     return _run_sequential(ctx, todo)
+
+
+MASS_UNWRITABLE = ("run path cannot be written as a testssl targets line (a space, '+', non-ASCII "
+                   "or another character outside [A-Za-z0-9._:/-]); ran one testssl per target")
+
+
+def _mass_unwritable(ctx: StageContext, start) -> str | None:
+    """Why the mass file cannot be written here, or None. Its lines carry the absolute run path,
+    which the testssl-mass grammar only accepts in [A-Za-z0-9._:/-]; the sequential path passes
+    relative paths, so it still works under such a folder."""
+    gctx = Ctx(ctx.scope, ctx.run_dir, ctx.templates_dir or ctx.run_dir)
+    tls_dir = str(mass_targets_path(gctx).parent)
+    if not tls_dir.isascii() or not TESTSSL_LINE_TOKEN.fullmatch(tls_dir):
+        return MASS_UNWRITABLE               # a space would also split the path into two tokens
+    for ip, port, proto in start:
+        line = mass_line(f"{ip}:{port}", proto, gctx)
+        if not line.isascii() or any(not TESTSSL_LINE_TOKEN.fullmatch(t) for t in line.split(" ")):
+            return MASS_UNWRITABLE
+    return None
 
 
 def _run_sequential(ctx: StageContext, todo) -> StageResult:

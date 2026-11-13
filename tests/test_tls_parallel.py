@@ -374,3 +374,25 @@ def test_item2_a_host_with_more_tls_ports_than_hosts_is_noted(tmp_path):
     assert result.counts["max_tls_ports_per_host"] == 3
     assert result.state == "done" and "192.0.2.5 has 3 TLS ports, more than the 2 hosts" \
         in result.reason and "tls_parallel" in result.reason
+
+
+@pytest.mark.parametrize("dirname", ["my scans", "copy+1", "scan-é"])
+def test_item3_a_run_path_that_cannot_be_a_targets_line_falls_back_to_sequential(tmp_path, dirname):
+    """Spark item 3: the mass lines embed the absolute run path; a space, '+' or non-ASCII in it
+    would make the grammar refuse the whole call. Fall back to one testssl per target, with a note."""
+    run_dir = tmp_path / dirname / "20261113_120000"
+    run_dir.mkdir(parents=True)
+    three_targets(run_dir)
+    inner = play_testssl(run_dir)
+    vctx = Ctx(make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"]), run_dir, run_dir / "tpl")
+
+    def vetted(tool, args, log):                     # what the real guard would do first
+        GRAMMARS[tool].vet(list(args), vctx)
+        return inner.handler(tool, args, log)
+    guard = FakeGuard(run_dir, handler=vetted)
+    result = tls.run(make_ctx(run_dir, guard, tools=tool_infos("testssl")))
+    assert [t for t, _ in guard.calls] == ["testssl"] * 3
+    assert result.state == "done" and result.counts["checked"] == 3
+    assert "cannot be written as a testssl targets line" in result.reason
+    assert result.counts["parallel_fallback"].startswith("run path")
+    assert not (run_dir / "tls" / "targets.txt").exists()
