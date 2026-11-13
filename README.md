@@ -20,7 +20,7 @@ uv run scan run --site example --engagement 2026-11-lab --range 127.0.0.1/32 \
 uv run scan rebuild RUN_DIR [--site S]        # re-run inventory/rules/diff on existing raw files
 uv run scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
 uv run scan update-kb --download --i-understand-this-downloads-publisher-feeds   # online: CVE KB
-uv run scan export-kb --out KB.tar.gz   |   uv run scan import-kb KB.tar.gz         # offline copy
+uv run scan export-kb --dest DIR   |   uv run scan import-kb --from DIR            # offline copy
 ```
 
 ## Known vulnerabilities (CVEs)
