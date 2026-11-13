@@ -140,3 +140,17 @@ def test_profiles_comparable_is_the_compare_page_rule():
     assert profiles_comparable("imported", "standard")
     assert profiles_comparable("standard", "imported")
     assert not profiles_comparable("quick", "standard")
+
+
+def test_item6_previous_run_never_follows_a_symlinked_run_folder(tmp_path):
+    """A dropped-in symlink (to outside runs/<site>/ or to a sibling) is never a baseline: since
+    incremental web it supplies findings, not only a comparison."""
+    runs, outside = tmp_path / "runs", tmp_path / "outside"
+    runs.mkdir()
+    outside.mkdir()
+    want = save_run(runs, "20261101_100000", "192.0.2.0/24", "standard")
+    elsewhere = save_run(outside, "20261105_100000", "192.0.2.0/24", "standard")
+    (runs / "20261105_100000").symlink_to(elsewhere, target_is_directory=True)
+    (runs / "20261106_100000").symlink_to(want, target_is_directory=True)     # a sibling, still a link
+    cur = save_run(runs, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want

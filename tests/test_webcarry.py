@@ -459,3 +459,32 @@ def test_item5_same_scope_is_a_baseline(tmp_path):
     base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI,
                                        TPL, scope_sha256=SCOPE)
     assert why is None and base is not None
+
+
+def test_item6_carried_nuclei_strings_are_bounded(tmp_path):
+    """A 200 KB extracted-results line in the baseline must not ride the carry chain run after run."""
+    from scanengine.parsers import SCANNED_TEXT_MAX
+    big = nl("a", **{"extracted-results": ["x" * 200_000] * 500, "curl-command": "c" * 50_000,
+                     "meta": {"deep": {"deeper": {"deepest": {"x": "y" * 10_000}}}}})
+    make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[big])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE)
+    assert why is None
+    line = base.lines[0]
+    texts = []
+
+    def walk(v):
+        if isinstance(v, str):
+            texts.append(v)
+        elif isinstance(v, list):
+            assert len(v) <= webcarry.CARRIED_LIST_MAX
+            for x in v:
+                walk(x)
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                texts.append(k)
+                walk(x)
+    walk(line)
+    assert max(len(t) for t in texts) <= SCANNED_TEXT_MAX
+    assert len(json.dumps(line)) < 20_000
+    assert line["template-id"] == "a" and line["matched-at"] == "http://192.0.2.2:80/a"

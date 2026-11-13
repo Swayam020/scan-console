@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
-from scanengine.parsers import httpx_pairs, jsonl
+from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
 from scanengine.run import RunState
 
 SERVICES_JSON = "web-services.json"     # this run's per-service record, written every nuclei run
@@ -127,6 +127,27 @@ def _valid_line(obj: dict) -> bool:
     return "template-id" in obj and isinstance(obj.get("info"), dict)
 
 
+CARRIED_LIST_MAX = 20    # items kept per list in a carried line (extracted-results and the like)
+_CARRIED_KEYS_MAX = 64   # keys kept per object
+_CARRIED_DEPTH = 4       # nesting kept; deeper containers become empty
+
+
+def _bounded(value, depth: int = 0):
+    """A baseline nuclei line bounded the way parse_httpx bounds scanned text: every string (keys
+    too) cut to SCANNED_TEXT_MAX, lists and objects capped, nesting capped. A carried line is
+    copied run after run, so whatever the target put in it must not grow the record."""
+    if isinstance(value, str):
+        return value[:SCANNED_TEXT_MAX]
+    if isinstance(value, list):
+        return [] if depth >= _CARRIED_DEPTH else \
+            [_bounded(v, depth + 1) for v in value[:CARRIED_LIST_MAX]]
+    if isinstance(value, dict):
+        return {} if depth >= _CARRIED_DEPTH else \
+            {str(k)[:SCANNED_TEXT_MAX]: _bounded(v, depth + 1)
+             for k, v in list(value.items())[:_CARRIED_KEYS_MAX]}
+    return value
+
+
 TEMPLATES_CHECKSUM = "templates-checksum.txt"   # shipped in every nuclei-templates release
 
 
@@ -200,7 +221,7 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
                     for url, fp in current_fingerprints(prev / "httpx.json").items()}
     else:
         return None, f"run {prev.name} has no httpx.json"
-    lines = [o for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
+    lines = [_bounded(o) for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
     return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
 
 
