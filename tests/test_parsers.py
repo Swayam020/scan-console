@@ -134,3 +134,27 @@ def test_parse_nxc_smb_reads_host_lines_through_colour_and_suffixes():
     # the null-session [+] line, the error line, the progress bar and the torn line say nothing
     # about signing: no host record from them; the stray address is the stage's to drop
     assert sorted(got) == ["192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.200"]
+
+
+# --- httpx (M5 Task 5) -----------------------------------------------------------------------
+from scanengine.parsers import parse_httpx                           # noqa: E402
+
+
+def test_parse_httpx_casts_the_port_and_drops_failed_and_torn_rows():
+    rows = parse_httpx(FIXTURES / "m5" / "httpx.json")
+    assert rows[0] == {"ip": "192.0.2.2", "port": 80, "scheme": "http", "url": "http://192.0.2.2:80",
+                       "status": 200, "title": "Router Login", "webserver": "nginx/1.18.0",
+                       "tech": ["Nginx:1.18.0"]}
+    # no title / server / tech from the server: empty, never absent
+    assert rows[1] == {"ip": "192.0.2.2", "port": 443, "scheme": "https",
+                       "url": "https://192.0.2.2:443", "status": 302, "title": "", "webserver": "",
+                       "tech": []}
+    # failed:true (8080), a list, a non-numeric port and the torn last line are dropped
+    assert [(r["ip"], r["port"]) for r in rows] == [("192.0.2.2", 80), ("192.0.2.2", 443),
+                                                    ("192.0.2.3", 8443)]
+    # scanned strings are untrusted: kept as text (the templates escape), bounded, strings only
+    assert len(rows[2]["title"]) == 200 and rows[2]["tech"] == ["Apache HTTP Server"]
+
+
+def test_parse_httpx_of_a_missing_file_is_empty(tmp_path):
+    assert parse_httpx(tmp_path / "httpx.json") == []

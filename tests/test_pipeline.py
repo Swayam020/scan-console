@@ -124,3 +124,8 @@ def test_smb_runs_after_versions_and_needs_ports():
     from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
     assert STAGE_ORDER.index("smb") == STAGE_ORDER.index("versions") + 1
     assert DEPENDS["smb"] == "ports" and "smb" in default_registry()
+
+
+def test_web_needs_ports_only_so_quick_can_run_httpx():
+    from scanengine.pipeline import DEPENDS
+    assert DEPENDS["web"] == "ports"

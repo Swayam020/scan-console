@@ -15,7 +15,7 @@ from itertools import combinations
 from pathlib import Path
 
 from scanengine.oui import vendor
-from scanengine.parsers import parse_nuclei
+from scanengine.parsers import parse_httpx, parse_nuclei
 from scanengine.scope import Scope, ip_key
 from scanengine.wazuh import parse_agents
 
@@ -96,6 +96,10 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     web = defaultdict(set)
     for f in parse_nuclei(run_dir / "nuclei.jsonl"):
         web[f["ip"]].add(f["template"])
+    http = defaultdict(list)
+    for row in parse_httpx(run_dir / "httpx.json"):
+        http[row["ip"]].append({k: row[k] for k in ("port", "url", "status", "title", "webserver",
+                                                    "tech")})
     records = {}
     for h in _load(run_dir, "hosts.json", []):
         ip = h["ip"]
@@ -113,7 +117,7 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
                                  for p in vports],
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
                        "agent": agents.get(ip),
-                       "web": web.get(ip, set())}
+                       "web": web.get(ip, set()), "http": http.get(ip, [])}
     return records
 
 
@@ -189,6 +193,7 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
             "smb": _first(r["smb"] for r in recs),
             "wazuh": _first(r["agent"] for r in recs), "wazuh_checked": wazuh_checked,
             "web": sorted({t for r in recs for t in r["web"]}),
+            "http": sorted((h for r in recs for h in r["http"]), key=lambda h: (h["port"], h["url"])),
             "fragile": any(scope.is_fragile(ip) for ip in ips),
             "role": None, "evidence": evidence})
     return sorted(devices, key=lambda d: ip_key(d["id"]))

@@ -6,7 +6,9 @@ from scanengine.run import RunState, now_iso
 from scanengine.stages import StageContext
 
 STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "wazuh")
-DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "versions"}
+# web needs ports only: it takes candidates from versions.json when that stage ran, else from
+# ports.json, so the quick profile (no versions) still runs httpx
+DEPENDS = {"ports": "discover", "versions": "ports", "smb": "ports", "web": "ports"}
 
 
 def default_registry() -> dict:

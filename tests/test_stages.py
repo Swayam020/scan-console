@@ -354,3 +354,87 @@ def test_smb_exit_code_fails_the_stage_only_when_nothing_was_read(tmp_path):
     (tmp_path / "smb.log").unlink()
     result = smb.run(make_ctx(tmp_path, nxc_plays(tmp_path, rc=1), tools=tool_infos("nxc")))
     assert result.state == "done" and result.counts["fingerprinted"] == 1
+
+
+# --- web: httpx in front of nuclei (M5 Task 5) ---------------------------------------------
+HTTPX_FLAGS = ["-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code", "-tls-grab",
+               "-web-server", "-o", "httpx.json"]
+
+
+def test_web_candidates_from_ports_json_when_versions_did_not_run():
+    ports_table = {"192.0.2.3": [{"port": 8443}, {"port": 22}],
+                   "192.0.2.2": [{"port": 80}, {"port": 443}, {"port": 3389}]}
+    assert web.candidate_urls(None, ports_table) == [
+        "http://192.0.2.2:80", "https://192.0.2.2:443", "http://192.0.2.2:443",
+        "https://192.0.2.3:8443", "http://192.0.2.3:8443"]
+
+
+def httpx_then_nuclei(tmp_path, httpx_text, nuclei_text=""):
+    def handler(tool, args, log):
+        name = "httpx.json" if tool == "httpx" else "nuclei.jsonl"
+        (tmp_path / name).write_text(httpx_text if tool == "httpx" else nuclei_text)
+        return 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_web_httpx_confirms_and_nuclei_gets_only_confirmed_urls(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80, 443], "192.0.2.3": [8080, 8443], "192.0.2.40": [80]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = httpx_then_nuclei(tmp_path, (FIXTURES / "m5" / "httpx.json").read_text())
+    result = web.run(make_ctx(tmp_path, guard, scope=scope, profile={"nuclei": True},
+                              tools=tool_infos("nmap", "nuclei", "httpx")))
+    tool, args = guard.calls[0]
+    assert tool == "httpx" and guard.logs[0] == "httpx.log"
+    assert args == ["-u", "http://192.0.2.2:80", "-u", "https://192.0.2.2:443",
+                    "-u", "http://192.0.2.2:443", "-u", "http://192.0.2.3:8080",
+                    "-u", "https://192.0.2.3:8443", "-u", "http://192.0.2.3:8443", *HTTPX_FLAGS]
+    tool, args = guard.calls[1]                       # the fragile .40 was never a candidate
+    assert tool == "nuclei"
+    assert [args[i + 1] for i, a in enumerate(args) if a == "-u"] == [
+        "http://192.0.2.2:80", "https://192.0.2.2:443", "https://192.0.2.3:8443"]
+    vet_calls(guard, scope=scope)
+    assert result.state == "done"
+    assert result.counts == {"urls": 6, "confirmed": 3, "unparsed": 2, "findings": 0}
+
+
+def test_web_quick_profile_runs_httpx_only(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    guard = httpx_then_nuclei(tmp_path, (FIXTURES / "m5" / "httpx.json").read_text())
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": False},
+                              tools=tool_infos("nmap", "nuclei", "httpx")))
+    assert [t for t, _ in guard.calls] == ["httpx"] and result.state == "done"
+    assert result.counts == {"urls": 1, "confirmed": 1, "unparsed": 2}
+
+
+def test_web_nothing_confirmed_means_no_nuclei(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    guard = httpx_then_nuclei(tmp_path, "")
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
+                              tools=tool_infos("nuclei", "httpx")))
+    assert [t for t, _ in guard.calls] == ["httpx"]
+    assert result.counts == {"urls": 1, "confirmed": 0, "unparsed": 0, "findings": 0}
+
+
+def test_web_httpx_failure_is_failed(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    result = web.run(make_ctx(tmp_path, FakeGuard(tmp_path, rc=2), profile={"nuclei": True},
+                              tools=tool_infos("nuclei", "httpx")))
+    assert result.state == "failed" and "httpx exited 2" in result.reason
+
+
+def test_web_without_httpx_runs_nuclei_on_the_candidates(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    for infos in (tool_infos("nuclei"), tool_infos("nuclei", rejected=("httpx",))):
+        guard = FakeGuard(tmp_path)
+        result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, tools=infos))
+        assert [t for t, _ in guard.calls] == ["nuclei"]
+        assert guard.calls[0][1][:2] == ["-u", "http://192.0.2.2:80"]
+        assert result.counts == {"urls": 1, "findings": 0}
+
+
+def test_web_without_httpx_or_nuclei_skips_naming_httpx(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    result = web.run(make_ctx(tmp_path, profile={"nuclei": False},
+                              tools=tool_infos(rejected=("httpx",))))
+    assert result.state == "skipped"
+    assert result.reason == "not httpx: identity check failed; this profile does not run nuclei"

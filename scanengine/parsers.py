@@ -171,3 +171,39 @@ def parse_nxc_smb(text: str) -> dict[str, dict]:
                             "null_auth": tags.get("null auth") == "True",
                             "dc": tags.get("dc") == "True"}
     return hosts
+
+
+SCANNED_TEXT_MAX = 200     # a page title or Server header is the target's to choose: bounded
+
+
+def _text(value) -> str:
+    return value[:SCANNED_TEXT_MAX] if isinstance(value, str) else ""
+
+
+def parse_httpx(path: Path) -> list[dict]:
+    """httpx -json: one row per answered URL, {ip, port: int, scheme, url, status, title,
+    webserver, tech}. `failed: true` rows and rows without a usable address or port are dropped;
+    title/webserver/tech, absent when the server sends none, are "" / []. Every string is the
+    scanned host's own text, so it is length-bounded and only ever rendered escaped."""
+    rows = []
+    for obj in jsonl(path)[0]:
+        if obj.get("failed") is True:
+            continue
+        url = obj.get("url") if isinstance(obj.get("url"), str) else ""
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue
+        host = obj.get("host") if isinstance(obj.get("host"), str) else ""
+        ip = host if _ipv4(host) else parts.hostname or ""
+        port = _port_number(obj.get("port"))
+        scheme = obj.get("scheme") if obj.get("scheme") in ("http", "https") else parts.scheme
+        if not _ipv4(ip) or port is None or scheme not in ("http", "https"):
+            continue
+        status = obj.get("status_code")
+        tech = obj.get("tech") if isinstance(obj.get("tech"), list) else []
+        rows.append({"ip": ip, "port": port, "scheme": scheme, "url": _text(url),
+                     "status": status if type(status) is int else None,
+                     "title": _text(obj.get("title")), "webserver": _text(obj.get("webserver")),
+                     "tech": [_text(t) for t in tech if isinstance(t, str)]})
+    return rows

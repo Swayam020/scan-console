@@ -166,3 +166,17 @@ def test_smb_json_name_is_the_netbios_fallback(tmp_path):
     a, b = build(tmp_path, {}, SCOPE)
     assert a["names"]["netbios"] == "PC-11" and a["smb_signing"] == "required"
     assert b["names"]["netbios"] == "FROM-NMAP"
+
+
+def test_httpx_rows_become_the_device_http_list(tmp_path):
+    from helpers import FIXTURES
+    write_run(tmp_path, [{"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"},
+                         {"ip": "192.0.2.5", "mac": "", "seen_by": "tcp"}], {})
+    (tmp_path / "httpx.json").write_text((FIXTURES / "m5" / "httpx.json").read_text())
+    a, b = build(tmp_path, {}, SCOPE)
+    assert [(h["port"], h["url"], h["status"]) for h in a["http"]] == [
+        (80, "http://192.0.2.2:80", 200), (443, "https://192.0.2.2:443", 302)]
+    assert a["http"][0] == {"port": 80, "url": "http://192.0.2.2:80", "status": 200,
+                            "title": "Router Login", "webserver": "nginx/1.18.0",
+                            "tech": ["Nginx:1.18.0"]}
+    assert b["http"] == []
