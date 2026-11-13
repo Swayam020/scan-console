@@ -84,6 +84,9 @@ def summary(run_dir: Path) -> str:
     lines = [f"run {run_dir.name}: addresses {sum(len(d['ips']) for d in devices)} · devices {len(devices)}"
              + coverage]
     for f in findings["findings"]:
+        if not f["devices"] and isinstance(f.get("agents"), list):   # a device-less fleet finding
+            lines.append(f"  [{f['severity']:<6}] {f['title']}: {len(f['agents'])} agent(s)")
+            continue
         lines.append(f"  [{f['severity']:<6}] {f['title']}: "
                      + ", ".join(d["id"] + (f" ({d['name']})" if d["name"] else "") for d in f["devices"]))
     lines += [f"  rule error: {e}" for e in findings["rule_errors"]]
@@ -169,6 +172,7 @@ def cmd_run(args) -> int:
                      stages={s: StageState() for s in STAGE_ORDER if s in selected}
                      | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
                      site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir),
+                     ranges=list(eng.ranges),
                      full_web=args.full_web,
                      # what built this run, for the report: found tools only, version included;
                      # a found binary that failed its identity check says so (its stage skips)
@@ -228,9 +232,13 @@ def cmd_rebuild(args) -> int:
         except Exception as exc:                          # noqa: BLE001 - half-written tool output
             print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
                   file=sys.stderr)
-    _vulns_step(run_dir, site.scope(), table)
-    analyse(run_dir, CONFIG, site.scope(), table, state.range, state.profile,
-            site_rules=site.rules_file())
+    # [SECURITY REVIEW] judged as the live run was: the site scope narrowed by the ranges the run
+    # recorded (cmd_run narrows by the engagement's); a run that recorded none gets the site scope
+    scope = site.scope().narrowed(state.ranges) if state.ranges else site.scope()
+    _vulns_step(run_dir, scope, table)
+    analyse(run_dir, CONFIG, scope, table, state.range, state.profile,
+            site_rules=site.rules_file(), coverage=site.coverage,
+            scope_sha256=scope_sha256(site.dir))
     print(summary(run_dir))
     return 0 if (run_dir / "inventory.json").exists() else 1
 
@@ -318,7 +326,8 @@ def cmd_import(args) -> int:
     table = _oui_table(Path(args.oui) if args.oui else None)
     _vulns_step(run_dir, site.scope(), table)
     analyse(run_dir, CONFIG, site.scope(), table, args.range, "imported",
-            site_rules=site.rules_file())
+            site_rules=site.rules_file(), coverage=site.coverage,
+            scope_sha256=scope_sha256(site.dir))
     print(summary(run_dir))
     return 0 if (run_dir / "inventory.json").exists() else 1
 

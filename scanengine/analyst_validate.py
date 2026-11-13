@@ -12,6 +12,7 @@ import json
 import re
 from pathlib import Path
 
+from scanengine import coverage as cov
 from scanengine import rules
 from scanengine.analyst import PRODUCT_RULES
 
@@ -110,6 +111,8 @@ def _proposal(item: dict, kept: dict, existing: list, devices: list[dict]) -> st
     for text in (new.id, new.title, new.action):
         if LINKISH.search(text) or IPV4.search(text):
             return "invalid: the rule's text carries a link, markup or an address"
+    if new.id in cov.FLEET_RULES:
+        return f"already exists (id {new.id})"
     for old in existing:
         if old.id == new.id:
             return f"already exists (id {old.id})"

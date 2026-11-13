@@ -133,6 +133,13 @@ def _expand_findings(findings: list[dict], devices: list[dict]) -> list[dict]:
     return expanded
 
 
+def _with_agent_stamps(findings: list[dict], site: Site | None) -> list[dict]:
+    """A device-less fleet finding's agents with their last keepalive on the site clock."""
+    return [{**f, "agents": [{**a, "last_seen": _keepalive(a.get("last_keepalive"), site)}
+                             for a in f["agents"] if isinstance(a, dict)]}
+            if not f["devices"] and isinstance(f.get("agents"), list) else f for f in findings]
+
+
 def _summary_points(findings: list[dict], kpis: dict) -> list[str]:
     """The sentences a reader skims: the worst findings by name, then what the run covered, then
     what the SIEM saw. A device list too long to name in full is cut after three with an ellipsis,
@@ -141,9 +148,14 @@ def _summary_points(findings: list[dict], kpis: dict) -> list[str]:
     for f in findings:
         if f["severity"] not in SUMMARY_SEVERITIES:
             continue
-        names = [d["name"] for d in f["devices"]]
+        if not f["devices"] and isinstance(f.get("agents"), list):   # a device-less fleet finding
+            names = [str(a.get("name") or a.get("id") or "unknown") for a in f["agents"]
+                     if isinstance(a, dict)]
+            unit = "agent(s)"
+        else:
+            names, unit = [d["name"] for d in f["devices"]], "device(s)"
         shown = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
-        points.append(f"{f['title']}: {len(names)} device(s) ({shown})")
+        points.append(f"{f['title']}: {len(names)} {unit} ({shown})")
     sev = kpis["findings_by_severity"]
     points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
     agents = kpis["agents"]
@@ -420,7 +432,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
              fleet_ctx: dict | None = None, vulns_ctx: dict | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
-    expanded = _expand_findings(findings, devices)
+    expanded = _with_agent_stamps(_expand_findings(findings, devices), site)
     kpis = _kpis(devices, findings, wazuh)
     appendix_a, appendix_b, appendix_c = _appendices(devices)
     org = site.report_org if site else "Unknown organisation"
@@ -446,7 +458,10 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "coverage": _coverage(devices, kpis, wazuh, site), "fleet": fleet_ctx,
         "changes": _changes(diff),
         "actions": [{"severity": f["severity"], "title": f["title"], "action": f["action"],
-                     "devices": len(f["devices"])} for f in expanded],
+                     "devices": len(f["devices"])}
+                    # a device-less fleet finding counts the agents it names instead
+                    | ({"agents": len(f["agents"])} if not f["devices"] and "agents" in f else {})
+                    for f in expanded],
         "method": _method(run, devices, site, notes), "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         "web_carry": _web_carry(run), "vulns": vulns_ctx,

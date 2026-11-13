@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from scanengine import coverage as cov
 from scanengine import rules
 from scanengine.report import build_context
 from scanengine.scope import ip_key
@@ -77,7 +78,11 @@ def build_facts(run_dir: Path, site: Site | None, now: datetime) -> dict:
             "without_agent": sum(1 for r in hit if r.get("agent") == "no"),
             "agent_not_reporting": sum(1 for r in hit if r.get("agent_status") not in
                                        (None, "active", "absent", "not checked")),
-            "devices": [{"id": d["id"], "name": d["name"]} for d in f["devices"]]}))
+            "devices": [{"id": d["id"], "name": d["name"]} for d in f["devices"]]}
+            # a device-less fleet finding: how many agents, never their names or addresses (an
+            # address in a fact becomes citable, analyst_validate._allowed_ips)
+            | ({"agents": len(f["agents"])} if not f["devices"] and isinstance(f.get("agents"), list)
+               else {})))
     fragile = {d["id"] for d in devices if d.get("fragile")}
     for r in ctx["appendix_inventory"]:
         facts.append(_fact(f"D:{r['id']}", "device", {
@@ -114,8 +119,16 @@ def _read_inventory(run_dir: Path) -> list:
 
 
 def _effective_rules(site: Site | None) -> list[dict]:
+    """rules.yml (product + site) and the built-in fleet-coverage findings, which are no rules.yml
+    rule: listed with an empty condition and built_in, so a proposal cannot duplicate their ids."""
     rs = rules.load_layers(PRODUCT_RULES, site.rules_file() if site else None)
-    return [{"id": r.id, "severity": r.severity, "title": r.title, "when": r.when} for r in rs.rules]
+    cfg = getattr(site, "coverage", None) or cov.CoverageConfig()
+    severity = {cov.RULE_IN: cfg.severity_inscope, cov.RULE_OUT: cfg.severity_offscope,
+                cov.RULE_UNKNOWN: cov.UNKNOWN_SEVERITY}
+    return ([{"id": r.id, "severity": r.severity, "title": r.title, "when": r.when}
+             for r in rs.rules]
+            + [{"id": rid, "severity": severity[rid], "title": cov.TEXT[rid][0], "when": {},
+                "built_in": True} for rid in cov.FLEET_RULES])
 
 
 def _dedupe(facts: list[dict]) -> list[dict]:

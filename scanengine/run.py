@@ -41,6 +41,9 @@ class RunState:
     # {} for a run whose engine recorded none (an old run.json): the report says "not available".
     tools: dict = field(default_factory=dict)
     full_web: bool = False   # `scan run --full-web`: no web service was carried from an earlier run
+    # the engagement's approved ranges the run's scope was narrowed to; None for an import or an
+    # older run.json. A rebuild narrows the site scope by them again, so it judges as the run did.
+    ranges: list[str] | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"

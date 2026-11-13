@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
+from scanengine.coverage import CoverageConfig, parse_coverage
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity, parse_intensity
 from scanengine.scope import Scope
 
@@ -151,6 +152,8 @@ class Site:
     # site.yml vulns.hide_low_nofix: Ubuntu "no fix released" CVEs under CVSS 7 leave the report's
     # main CVE tables (still counted, listed in an appendix); on unless a site turns it off
     vulns_hide_low_nofix: bool = True
+    # site.yml `coverage:` (the fleet-coverage finding); the product defaults when absent
+    coverage: CoverageConfig = CoverageConfig()
 
     def scope(self) -> Scope:
         return Scope.load(self.dir)
@@ -249,6 +252,11 @@ def load_site(name: str, root: Path | None = None) -> Site:
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
     hide_low_nofix = _vulns(cfg.get("vulns"), f)
+    try:
+        # read by hand like report.*, with its own unknown-key check (site.yml has none overall)
+        coverage = parse_coverage(cfg.get("coverage"), str(f))
+    except ValueError as exc:
+        raise SiteError(str(exc)) from exc
 
     for fname in SCOPE_FILES:
         if not (d / fname).is_file():
@@ -265,7 +273,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 theme=theme, report_marking=report_text["marking"],
                 report_cover_kicker=report_text["cover_kicker"],
                 report_cover_note=report_text["cover_note"],
-                vulns_hide_low_nofix=hide_low_nofix)
+                vulns_hide_low_nofix=hide_low_nofix, coverage=coverage)
 
 
 VULNS_KEYS = ("hide_low_nofix",)

@@ -75,6 +75,13 @@
     {% if f.evidence %}
     <ul class="evidence">{% for line in f.evidence %}<li>{{ line }}</li>{% endfor %}</ul>
     {% endif %}
+    {% if f.agents %}
+    {# A device-less fleet finding: its evidence is the agents themselves, as the report prints it. #}
+    <table class="grid agents">
+      <thead><tr><th>Agent</th><th>Last address</th><th>Status</th><th>Silent for</th><th>Scope</th></tr></thead>
+      <tbody>{% for a in f.agents %}<tr><td>{{ a.name }}</td><td>{{ a.ip }}</td><td>{{ a.status }}</td><td>{{ a.age }}</td><td>{{ a.scope }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endif %}
   </article>
   {% endfor %}
 </section>

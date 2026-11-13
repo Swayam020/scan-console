@@ -20,3 +20,7 @@ report: { org: "Example Org", footer: "Example Org · SOC" }
 # Optional CVE report option (default shown): Ubuntu "no fix released" CVEs under CVSS 7 leave the
 # report's main CVE tables and are listed (and counted) in Appendix G; false keeps them in place.
 # vulns: { hide_low_nofix: true }
+# Optional fleet-coverage finding (product defaults shown; an unknown key is a load error).
+# ignore_dark_older_than_days: a number leaves agents silent for longer out of the finding.
+# coverage: { dark_agent_severity_inscope: medium, dark_agent_severity_offscope: info,
+#             ignore_dark_older_than_days: null }

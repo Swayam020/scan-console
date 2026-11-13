@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from scanengine import coverage as cov
 from scanengine import inventory, rules, vulns
 from scanengine.diff import diff, previous_run
 from scanengine.scope import Scope
@@ -13,14 +14,45 @@ NO_VENDOR_TABLE = ("IEEE vendor table missing: every vendor reads unknown and ro
                    "(e.g. cameras by maker) were not assigned; run `scan update-oui` and rebuild")
 
 
+def _run_record(run_dir: Path) -> dict:
+    """run.json as written, or {}: the fleet finding needs only its start and scope hash."""
+    try:
+        raw = json.loads((run_dir / "run.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _with_fleet(findings: list[dict], run_dir: Path, devices: list[dict], scope: Scope,
+                cfg: cov.CoverageConfig, scope_now: str | None) -> list[dict]:
+    """[SECURITY REVIEW] The per-host findings plus the fleet-coverage ones, worst first (stable).
+    `scope` is the one this analyse was given: the engagement-narrowed scope for a live run and,
+    since rebuild narrows by run.json's ranges too, for its rebuild. `scope_now` is the scope
+    files' hash as they are read for this classification; None (a caller that cannot say) falls
+    back to the approval's hash, as before."""
+    run = _run_record(run_dir)
+    sha = run.get("scope_sha256")
+    approved = sha if isinstance(sha, str) else None
+    extra = cov.fleet_findings(inventory.fleet(run_dir, devices), scope, cfg,
+                               reference=cov.run_epoch(run.get("started")),
+                               scope_sha256=scope_now if scope_now is not None else approved,
+                               approved_sha256=approved)
+    return sorted(findings + extra, key=lambda f: rules.SEVERITIES.index(f["severity"]))
+
+
 def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
-            target_range: str, profile: str, site_rules: Path | None = None) -> dict:
-    """site_rules: a site's rules.yml, layered over config/rules.yml (spec §8b); None = default."""
+            target_range: str, profile: str, site_rules: Path | None = None,
+            coverage: cov.CoverageConfig | None = None, scope_sha256: str | None = None) -> dict:
+    """site_rules: a site's rules.yml, layered over config/rules.yml (spec §8b); None = default.
+    coverage: the site's `coverage:` config for the fleet finding; None = the product defaults.
+    scope_sha256: the site's scope files hashed now (site.scope_sha256), recorded with the fleet
+    findings and compared with run.json's approval hash."""
     devices = inventory.build(run_dir, oui_table, scope)
     vulns.attach(devices, vulns.load_vulns(run_dir))   # the vulns step's rows, for vuln_* rules
     ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
     rules.assign_roles(devices, ruleset.roles)
-    findings = rules.evaluate(devices, ruleset.rules)
+    findings = _with_fleet(rules.evaluate(devices, ruleset.rules), run_dir, devices, scope,
+                           coverage or cov.CoverageConfig(), scope_sha256)
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
         {"findings": findings, "rule_errors": ruleset.errors,
