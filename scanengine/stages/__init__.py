@@ -26,6 +26,9 @@ class StageContext:
     # optional tool can run before choosing a path, so a missing or rejected one is a skip or a
     # fallback with a reason, never a guard refusal that reads as a failed stage
     tools: dict[str, ToolInfo] = field(default_factory=dict)
+    # `ip -4 -o addr show` text: which interface and subnet the scanner address sits on, so
+    # discover can tell whether ARP reaches the range. "" (the default) means "cannot tell".
+    read_addrs: Callable[[], str] = lambda: ""
 
 
 @dataclass

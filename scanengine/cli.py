@@ -168,6 +168,7 @@ def cmd_run(args) -> int:
                   audit_extra={"site": site.name, "engagement": eng.id})
     ctx = StageContext(run_dir=run_dir, target_range=args.range, scope=scope, guard=guard,
                        profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
+                       read_addrs=discover.read_addrs,
                        started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
                        siem=siem.for_site(site) if "wazuh" in selected else None,
                        site_rules=site.rules_file(), tools=infos)

@@ -19,7 +19,8 @@ def test_discover_merges_tcp_and_arp(tmp_path):
     assert read(tmp_path, "hosts.json") == [
         {"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"},
         {"ip": "192.0.2.3", "mac": "aa:bb:cc:00:00:03", "seen_by": "arp"}]
-    assert result.counts == {"targets": 4, "live": 2, "tcp": 1, "arp_only": 1}
+    assert result.counts == {"targets": 4, "live": 2, "tcp": 1, "arp_only": 1,
+                             "arp_scan": "missing"}
 
 
 def test_discover_tool_failure_is_failed(tmp_path):
@@ -224,3 +225,67 @@ def test_profiles_raise_top_ports_with_naabu():
     from pathlib import Path
     profiles = yaml.safe_load((Path(ports.__file__).parents[2] / "config" / "profiles.yml").read_text())
     assert [profiles[p]["top_ports"] for p in ("quick", "standard", "full")] == [100, 1000, "full"]
+
+
+# --- discover with arp-scan when it can run (M5 Task 3) ------------------------------------
+ON_LINK = "3: eth0    inet 192.0.2.6/24 brd 192.0.2.255 scope global eth0\n"
+
+
+def sweep_then_arp(tmp_path, up=(), arp="", arp_rc=0):
+    def handler(tool, args, log):
+        if tool == "nmap":
+            (tmp_path / "discover.xml").write_text(nmap_xml(*(xhost(ip) for ip in up)))
+            return 0
+        (tmp_path / log).write_text(arp)                  # arp-scan prints to stdout -> its log
+        return arp_rc
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_discover_arp_scans_every_in_scope_target_on_the_scanner_interface(tmp_path):
+    guard = sweep_then_arp(tmp_path)
+    result = discover.run(make_ctx(tmp_path, guard, addrs=ON_LINK,
+                                   tools=tool_infos("nmap", "arp-scan", privileged=("arp-scan",))))
+    assert guard.calls[1] == ("arp-scan", ["--plain", "--quiet", "-I", "eth0", "192.0.2.2",
+                                           "192.0.2.3", "192.0.2.4", "192.0.2.5"])
+    assert guard.logs[1] == "arp.txt"
+    vet_calls(guard)                                     # explicit targets, never --localnet
+    assert result.counts["arp_scan"] == "used"
+
+
+def test_discover_merges_the_sweep_arp_scan_and_the_kernel_table(tmp_path):
+    guard = sweep_then_arp(tmp_path, up=("192.0.2.2",),
+                           arp="192.0.2.2\t00:11:22:33:44:02\n192.0.2.3\t00:11:22:33:44:03\n"
+                               "192.0.2.200\t00:11:22:33:44:c8\n")      # not a target: ignored
+    neigh = ("192.0.2.4 dev eth0 lladdr aa:bb:cc:00:00:04 REACHABLE\n"
+             "192.0.2.3 dev eth0 lladdr aa:bb:cc:00:00:03 STALE\n")
+    result = discover.run(make_ctx(tmp_path, guard, neigh=neigh, addrs=ON_LINK,
+                                   tools=tool_infos("nmap", "arp-scan", privileged=("arp-scan",))))
+    assert read(tmp_path, "hosts.json") == [
+        {"ip": "192.0.2.2", "mac": "00:11:22:33:44:02", "seen_by": "tcp+arp"},
+        {"ip": "192.0.2.3", "mac": "00:11:22:33:44:03", "seen_by": "arp"},   # the fresh reply wins
+        {"ip": "192.0.2.4", "mac": "aa:bb:cc:00:00:04", "seen_by": "arp"}]
+    assert result.counts == {"targets": 4, "live": 3, "tcp": 1, "arp_only": 2, "arp_scan": "used"}
+
+
+def test_discover_without_arp_scan_says_why(tmp_path):
+    cases = [(tool_infos("nmap", "arp-scan"), ON_LINK, "not privileged"),
+             (tool_infos("nmap"), ON_LINK, "missing"),
+             (tool_infos("nmap", rejected=("arp-scan",)), ON_LINK, "rejected"),
+             # the scanner sits on another subnet: ARP cannot cross a router
+             (tool_infos("nmap", "arp-scan", privileged=("arp-scan",)),
+              "3: eth0    inet 198.51.100.6/24 scope global eth0\n", "off-link"),
+             # the scanner address is on no interface the table lists: never guess one
+             (tool_infos("nmap", "arp-scan", privileged=("arp-scan",)), "", "off-link")]
+    for infos, addrs, why in cases:
+        guard = sweep_then_arp(tmp_path)
+        result = discover.run(make_ctx(tmp_path, guard, addrs=addrs, tools=infos))
+        assert [t for t, _ in guard.calls] == ["nmap"], why
+        assert result.counts["arp_scan"] == why
+
+
+def test_discover_a_failed_arp_scan_leaves_the_sweep_standing(tmp_path):
+    guard = sweep_then_arp(tmp_path, up=("192.0.2.2",), arp="arp-scan: pcap error\n", arp_rc=1)
+    result = discover.run(make_ctx(tmp_path, guard, addrs=ON_LINK,
+                                   tools=tool_infos("nmap", "arp-scan", privileged=("arp-scan",))))
+    assert result.state == "done" and result.counts["live"] == 1
+    assert result.counts["arp_scan"] == "failed: arp-scan exited 1"

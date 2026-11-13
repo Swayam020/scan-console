@@ -1,3 +1,4 @@
+import ipaddress
 import json
 
 from helpers import nmap_xml, xhost, xport, xscript
@@ -91,3 +92,27 @@ def test_jsonl_counts_what_it_could_not_use():
 def test_parse_naabu_of_a_missing_file_is_empty(tmp_path):
     # naabu writes no -o file at all when it finds nothing open
     assert parse_naabu(tmp_path / "naabu.json") == {}
+
+
+# --- arp-scan and the scanner's own addresses (M5 Task 3) ----------------------------------
+from scanengine.parsers import parse_arp_scan, parse_ip_addr        # noqa: E402
+
+
+def test_parse_arp_scan_keeps_the_first_reply_and_skips_noise():
+    # --plain --quiet: "<ip>\t<mac>" per reply; a duplicate reply (DUP) keeps the first MAC, and
+    # banner/warning lines, bad MACs and bad addresses are ignored
+    text = (FIXTURES / "m5" / "arp-scan.txt").read_text()
+    assert parse_arp_scan(text) == {"192.0.2.3": "00:11:22:33:44:03",
+                                    "192.0.2.2": "00:11:22:33:44:02"}
+
+
+def test_parse_ip_addr_maps_each_address_to_its_interface_and_subnet():
+    text = ("1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n"
+            "3: wlp2s0    inet 192.0.2.6/24 brd 192.0.2.255 scope global dynamic wlp2s0\\       "
+            "valid_lft 85000sec preferred_lft 85000sec\n"
+            "7: tailscale0    inet 100.64.0.9/32 scope global tailscale0\n"
+            "garbage line\n")
+    got = parse_ip_addr(text)
+    assert got["192.0.2.6"] == ("wlp2s0", ipaddress.IPv4Network("192.0.2.0/24"))
+    assert got["100.64.0.9"] == ("tailscale0", ipaddress.IPv4Network("100.64.0.9/32"))
+    assert len(got) == 3

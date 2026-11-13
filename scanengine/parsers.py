@@ -1,10 +1,21 @@
 """Tool output -> plain dicts. Pure functions; nothing here runs a tool."""
+import ipaddress
 import json
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlsplit
 
 NEIGH_LIVE = {"REACHABLE", "STALE", "DELAY", "PROBE"}
+MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+
+
+def _ipv4(value: str) -> bool:
+    try:
+        ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _port(port: ET.Element) -> dict:
@@ -107,3 +118,28 @@ def parse_naabu(path: Path) -> dict[str, list[int]]:
         if isinstance(ip, str) and ip and port is not None:
             found.setdefault(ip, set()).add(port)
     return {ip: sorted(ps) for ip, ps in found.items()}
+
+
+def parse_arp_scan(text: str) -> dict[str, str]:
+    """arp-scan --plain --quiet: "<ip>\t<mac>" per reply -> ip -> mac. The first reply wins (a
+    "(DUP: n)" line is a second answer for the same address); anything else is ignored."""
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and _ipv4(fields[0]) and MAC_RE.fullmatch(fields[1]):
+            found.setdefault(fields[0], fields[1].lower())
+    return found
+
+
+def parse_ip_addr(text: str) -> dict[str, tuple[str, ipaddress.IPv4Network]]:
+    """`ip -4 -o addr show` -> address -> (interface, the subnet it is on)."""
+    found = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[2] == "inet":
+            try:
+                addr = ipaddress.IPv4Interface(fields[3])
+            except ValueError:
+                continue
+            found.setdefault(str(addr.ip), (fields[1], addr.network))
+    return found
