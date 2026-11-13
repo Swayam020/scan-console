@@ -178,6 +178,10 @@ class Grammar:
 
 NUCLEI_EXCLUDED_TAGS = "intrusive,dos,fuzz,fuzzing,default-login,rce,sqli,oast,headless"
 
+# testssl --starttls protocols we allow: the documented values we chose to support
+# (testssl also documents lmtp, xmpp-server, telnet, nntp, sieve, irc — those are refused).
+TESTSSL_STARTTLS = ("ldap", "smtp", "imap", "pop3", "ftp", "xmpp", "postgres", "mysql")
+
 GRAMMARS: dict[str, Grammar] = {
     "nmap": Grammar(
         bare=frozenset({"-sT", "-sS", "-sU", "-sV", "-sn", "-Pn", "-n"}),
@@ -225,7 +229,7 @@ GRAMMARS.update({
     # only. Its own options must precede the target, so the guard's go first.
     "testssl": Grammar(
         bare=frozenset({"--quiet", "--protocols", "--vulnerable"}),
-        valued={"--jsonfile": out_path},
+        valued={"--jsonfile": out_path, "--starttls": one_of(*TESTSSL_STARTTLS)},
         positional=target_hostport,
         forced_before=("--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout", "10",
                        "--ip", "one"),
