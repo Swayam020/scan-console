@@ -615,3 +615,41 @@ def test_a_finished_runs_page_links_to_the_compare_page_with_that_run_picked(tmp
     body = made.get(f"/runs/{SITE}/{CUR_ID}").text
     assert f'href="/sites/{SITE}/compare?b={CUR_ID}"' in body
     assert re.search(r">\s*Compare\s*<", body)
+
+
+def test_comparing_an_imported_run_with_a_live_scan_warns_and_still_diffs(tmp_path):
+    """An imported harness run is profile 'imported', not 'standard'. Comparing the two used
+    to fail as 'not comparable' (or, when both were imported, to succeed silently). The page
+    now diffs them and shows a warning that one side was imported."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, PREV_ID, devices=PREV, profile="imported")
+    plant(runs_root, CUR_ID, devices=CUR, profile=PROFILE)
+    resp = made.get(COMPARE_URL, params={"a": PREV_ID, "b": CUR_ID})
+    assert resp.status_code == 200
+    body = resp.text
+    assert block_start(body, "diff") is not None
+    assert block_start(body, "notice") is None              # they are comparable, with a warning
+    warning = visible(block_html(body, "warning"))
+    assert re.search(r"imported", warning, re.I)
+    assert PREV_ID in warning
+    assert device_rows(body, "new") == ["192.0.2.30"]       # the real differences are still shown
+    assert selected_option(body, "a") == PREV_ID
+    assert selected_option(body, "b") == CUR_ID
+
+
+def test_comparing_two_imported_runs_warns_instead_of_comparing_silently(tmp_path):
+    runs_root, made = build(tmp_path)
+    plant(runs_root, PREV_ID, devices=PREV, profile="imported")
+    plant(runs_root, CUR_ID, devices=CUR, profile="imported")
+    body = diff_body(made, a=PREV_ID, b=CUR_ID)
+    warning = visible(block_html(body, "warning"))
+    assert re.search(r"imported", warning, re.I)
+    assert PREV_ID in warning and CUR_ID in warning
+    assert block_start(body, "notice") is None
+    assert device_rows(body, "new") == ["192.0.2.30"]
+
+
+def test_a_pair_of_live_scans_has_no_imported_warning(client):
+    body = diff_body(client)
+    assert block_start(body, "warning") is None
+    assert block_start(body, "notice") is None

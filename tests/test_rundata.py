@@ -263,3 +263,13 @@ def test_comparable_runs_of_a_run_that_is_not_there_is_empty(runs_root):
     assert comparable_runs(runs_root, SITE, "20261112_160000") == []   # valid id, no folder
     assert comparable_runs(runs_root, "..", RUN_ID) == []              # not a site name
     assert comparable_runs(runs_root, SITE, "..") == []                # not a run id
+
+
+def test_comparable_runs_include_an_imported_run_on_the_same_range(runs_root):
+    """An imported harness run does not share the live profile name, but it is still a look
+    at the same range: the compare page offers it and warns, rather than failing silently."""
+    plant(runs_root, "20261110_100000", profile="imported", artefacts=INV)
+    plant(runs_root, "20261111_110000", profile="quick", artefacts=INV)   # still not comparable
+    plant(runs_root, "20261111_100000", rng="198.51.100.0/29", profile="imported", artefacts=INV)
+    plant(runs_root, RUN_ID, artefacts=INV)                               # standard, same range
+    assert comparable_runs(runs_root, SITE, RUN_ID) == ["20261110_100000"]
