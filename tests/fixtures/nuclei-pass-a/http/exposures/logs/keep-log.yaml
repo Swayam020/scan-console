@@ -1,0 +1,6 @@
+id: keep-log
+info:
+  name: keep-log
+  author: fixture
+  severity: info
+  tags: exposure,generic

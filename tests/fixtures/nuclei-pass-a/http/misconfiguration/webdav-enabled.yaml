@@ -1,0 +1,6 @@
+id: webdav-enabled
+info:
+  name: webdav-enabled
+  author: fixture
+  severity: info
+  tags: misconfig,generic

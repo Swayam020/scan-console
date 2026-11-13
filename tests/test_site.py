@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scanengine.intensity import DEFAULT_INTENSITY, Intensity
 from scanengine.site import SiteError, load_site, scope_sha256, sites_dir
 
 REPO = Path(__file__).resolve().parents[1]
@@ -266,3 +267,32 @@ def test_a_bad_analyst_block_is_a_site_error(tmp_path, block):
     make_site(tmp_path, config=site_config(analyst=block))
     with pytest.raises(SiteError, match="analyst"):
         load_site("lab", root=tmp_path)
+
+
+# --- intensity ---------------------------------------------------------------
+
+def test_site_intensity_defaults_when_omitted(tmp_path):
+    make_site(tmp_path, "lab")
+    assert load_site("lab", root=tmp_path).intensity == DEFAULT_INTENSITY
+
+
+def test_site_intensity_is_loaded(tmp_path):
+    make_site(tmp_path, "lab",
+              config=site_config("lab", intensity={"web_rps": 80, "web_concurrency": 20}))
+    assert load_site("lab", root=tmp_path).intensity == Intensity(80, 20)
+
+
+def test_site_intensity_partial_uses_defaults(tmp_path):
+    make_site(tmp_path, "lab", config=site_config("lab", intensity={"web_rps": 80}))
+    assert load_site("lab", root=tmp_path).intensity == Intensity(80, 10)
+
+
+def test_site_intensity_rejects_bad_values(tmp_path):
+    make_site(tmp_path, "lab", config=site_config("lab", intensity={"web_rps": 0, "web_concurrency": 10}))
+    with pytest.raises(SiteError, match="positive integer"):
+        load_site("lab", root=tmp_path)
+
+
+def test_example_site_uses_default_intensity(monkeypatch):
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    assert load_site("example").intensity == DEFAULT_INTENSITY

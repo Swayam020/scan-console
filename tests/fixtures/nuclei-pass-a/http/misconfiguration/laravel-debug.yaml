@@ -1,0 +1,6 @@
+id: laravel-debug
+info:
+  name: laravel-debug
+  author: fixture
+  severity: info
+  tags: misconfig,laravel

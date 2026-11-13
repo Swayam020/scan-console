@@ -1,0 +1,6 @@
+id: swagger-api
+info:
+  name: swagger-api
+  author: fixture
+  severity: info
+  tags: exposure,api

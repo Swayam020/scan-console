@@ -2,8 +2,8 @@
 
 A call is accepted only if every token is explained by the tool's grammar. Targets must be
 literal in-scope IPv4 (scope.allow minus scope.deny); output paths must resolve inside the run
-folder; rate and concurrency flags are forced here and can never be supplied by a caller.
-Adding a flag means adding it here, with a test.
+folder; rate and concurrency flags are forced by the grammar or the guard and can never be
+supplied by a caller. Adding a flag means adding it here, with a test.
 """
 import re
 from collections.abc import Callable
@@ -191,7 +191,11 @@ GRAMMARS: dict[str, Grammar] = {
         valued={"-u": target_url, "-t": template, "-jle": out_path, "-si": int_between(5, 60)},
         target_flags=frozenset({"-u"}),
         required_any=frozenset({"-t", "-as"}),
-        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-rl", "50", "-c", "10")),
+        # -rl/-c are not in the grammar: the guard injects the run's capped limits.
+        # Callers can never pass them. -per-host-rate-limit is also refused: in nuclei
+        # v3.11.1 it makes the global rate limit unlimited, and there is no numeric
+        # per-host cap flag.
+        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc")),
 }
 
 GRAMMARS.update({

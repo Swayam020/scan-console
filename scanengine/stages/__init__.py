@@ -4,8 +4,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scanengine.intensity import DEFAULT_INTENSITY, Intensity
 from scanengine.scope import Scope
 from scanengine.tools import ToolInfo
+
+
+def _noop_counts(_counts: dict) -> None:
+    return None
 
 
 @dataclass
@@ -34,6 +39,11 @@ class StageContext:
     # (`scan run --no-analyst` turns it off; a site without an analyst block skips it anyway)
     site: object | None = None
     analyst: bool = True
+    intensity: Intensity = DEFAULT_INTENSITY
+    # pipeline sets this so a long-running stage can write counts into run.json mid-stage
+    report_counts: Callable[[dict], None] = _noop_counts
+    # site nuclei-templates root; Pass A walks it only to log the live selected count
+    templates_dir: Path | None = None
 
 
 @dataclass

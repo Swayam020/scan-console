@@ -9,6 +9,7 @@ import pytest
 from helpers import make_scope
 from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
+from scanengine.intensity import DEFAULT_INTENSITY, Intensity
 
 
 @pytest.fixture
@@ -231,3 +232,45 @@ def test_other_tools_keep_the_inherited_environment(ctx, tmp_path, monkeypatch):
     g.call("nmap", ["192.0.2.5"], "nmap.log")
     assert (ctx.run_dir / "nmap.log").read_text().strip() == "NXC_PATH=unset"
     assert not (ctx.run_dir / ".nxc").exists()
+
+
+# --- nuclei rate limits injected by the guard --------------------------------
+
+def nuclei_guard(ctx, tmp_path, intensity=None):
+    return Guard(ctx, tmp_path / "audit.jsonl", {"nuclei": "/bin/true"},
+                 intensity=intensity)
+
+
+def test_guard_injects_default_nuclei_limits(ctx, tmp_path):
+    g = nuclei_guard(ctx, tmp_path)
+    argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert argv[-4:] == ["-rl", "50", "-c", "10"]
+    assert argv.count("-rl") == 1 and argv.count("-c") == 1
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "ALLOWED" and rec["args"][-4:] == ["-rl", "50", "-c", "10"]
+
+
+def test_guard_injects_site_limits(ctx, tmp_path):
+    g = nuclei_guard(ctx, tmp_path, intensity=Intensity(80, 20))
+    argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert argv[-4:] == ["-rl", "80", "-c", "20"]
+
+
+def test_guard_clamps_and_logs_when_above_the_ceiling(ctx, tmp_path, capsys):
+    g = nuclei_guard(ctx, tmp_path, intensity=Intensity(200, 40))
+    argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert argv[-4:] == ["-rl", "150", "-c", "25"]
+    err = capsys.readouterr().err
+    assert "web_rps 200 exceeds product ceiling 150" in err
+    assert "web_concurrency 40 exceeds product ceiling 25" in err
+
+
+def test_guard_refuses_caller_rate_flags_for_nuclei(ctx, tmp_path):
+    g = nuclei_guard(ctx, tmp_path)
+    with pytest.raises(Refused):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-rl", "9999"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+def test_guard_default_intensity_matches_today(ctx, tmp_path):
+    assert nuclei_guard(ctx, tmp_path).intensity == DEFAULT_INTENSITY

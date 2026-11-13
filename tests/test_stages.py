@@ -77,20 +77,9 @@ def test_web_does_not_probe_fragile_hosts(tmp_path):
     result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, scope=scope))
     args = guard.calls[0][1]
     assert "http://192.0.2.2:80" in args and "http://192.0.2.4:80" not in args
-    assert result.counts == {"urls": 1, "findings": 0}
-
-
-def test_web_runs_nuclei_with_detection_dirs(tmp_path):
-    (tmp_path / "versions.json").write_text(json.dumps(
-        {"192.0.2.2": {"ports": [{"port": 80, "service": "http", "scripts": {}}], "hostscripts": {}}}))
-    line = json.dumps({"template-id": "tech-detect", "info": {"severity": "info", "name": "t"},
-                       "host": "http://192.0.2.2:80", "ip": "192.0.2.2", "port": "80"})
-    guard = FakeGuard(tmp_path, {"nuclei.jsonl": line + "\n"})
-    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}))
-    args = guard.calls[0][1]
-    assert args[:2] == ["-u", "http://192.0.2.2:80"]
-    assert args.count("-t") == len(web.NUCLEI_DIRS)
-    assert result.counts == {"urls": 1, "findings": 1}
+    assert result.counts["urls"] == 1 and result.counts["findings"] == 0
+    assert result.counts["pass_b_total_requests"] == "not available"
+    assert "eta_s" not in result.counts
 
 
 # --- ports via naabu, then nmap on the open ports only (M5 Task 2) ---------------------------
@@ -371,8 +360,13 @@ def test_web_candidates_from_ports_json_when_versions_did_not_run():
 
 def httpx_then_nuclei(tmp_path, httpx_text, nuclei_text=""):
     def handler(tool, args, log):
-        name = "httpx.json" if tool == "httpx" else "nuclei.jsonl"
-        (tmp_path / name).write_text(httpx_text if tool == "httpx" else nuclei_text)
+        if tool == "httpx":
+            (tmp_path / "httpx.json").write_text(httpx_text)
+            return 0
+        out = "nuclei.jsonl"
+        if "-jle" in args:
+            out = args[args.index("-jle") + 1]
+        (tmp_path / out).write_text(nuclei_text)
         return 0
     return FakeGuard(tmp_path, handler=handler)
 
@@ -392,9 +386,11 @@ def test_web_httpx_confirms_and_nuclei_gets_only_confirmed_urls(tmp_path):
     assert tool == "nuclei"
     assert [args[i + 1] for i, a in enumerate(args) if a == "-u"] == [
         "http://192.0.2.2:80", "https://192.0.2.2:443", "https://192.0.2.3:8443"]
+    assert [t for t, _ in guard.calls] == ["httpx", "nuclei", "nuclei"]
     vet_calls(guard, scope=scope)
     assert result.state == "done"
-    assert result.counts == {"urls": 6, "confirmed": 3, "unparsed": 2, "findings": 0}
+    assert result.counts["urls"] == 6 and result.counts["confirmed"] == 3
+    assert result.counts["unparsed"] == 2 and result.counts["findings"] == 0
 
 
 def test_web_quick_profile_runs_httpx_only(tmp_path):
@@ -427,9 +423,9 @@ def test_web_without_httpx_runs_nuclei_on_the_candidates(tmp_path):
     for infos in (tool_infos("nuclei"), tool_infos("nuclei", rejected=("httpx",))):
         guard = FakeGuard(tmp_path)
         result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, tools=infos))
-        assert [t for t, _ in guard.calls] == ["nuclei"]
+        assert [t for t, _ in guard.calls] == ["nuclei", "nuclei"]
         assert guard.calls[0][1][:2] == ["-u", "http://192.0.2.2:80"]
-        assert result.counts == {"urls": 1, "findings": 0}
+        assert result.counts["urls"] == 1 and result.counts["findings"] == 0
 
 
 def test_web_without_httpx_or_nuclei_skips_naming_httpx(tmp_path):
@@ -438,6 +434,99 @@ def test_web_without_httpx_or_nuclei_skips_naming_httpx(tmp_path):
                               tools=tool_infos(rejected=("httpx",))))
     assert result.state == "skipped"
     assert result.reason == "not httpx: identity check failed; this profile does not run nuclei"
+
+
+
+
+def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
+    """Pass A is the versioned generic set with -stats; Pass B is -as (estimate not available)."""
+    from helpers import FIXTURES
+    from scanengine.nuclei_pass_a import PASS_A_EXPOSURE_DIRS, pass_a_template_paths
+
+    (tmp_path / "versions.json").write_text(json.dumps(
+        {"192.0.2.2": {"ports": [{"port": 80, "service": "http", "scripts": {}}], "hostscripts": {}}}))
+    line_a = json.dumps({"template-id": "env-disclosure", "info": {"severity": "info", "name": "a"},
+                         "host": "http://192.0.2.2:80", "ip": "192.0.2.2", "port": "80"}) + "\n"
+    line_b = json.dumps({"template-id": "grafana-unauth", "info": {"severity": "medium", "name": "b"},
+                         "host": "http://192.0.2.2:80", "ip": "192.0.2.2", "port": "80"}) + "\n"
+    stats = ("[0:00:05] | Templates: 0/9 | Hosts: 0/1 | RPS: 50 | "
+             "Errors: 0 | Requests: 10/230 (4%)\n")
+    skip = "[INF] Skipping automatic scan since no tags were found\n"
+
+    def handler(tool, args, log):
+        assert tool == "nuclei"
+        if "-as" in args:
+            (tmp_path / "nuclei-pass-b.jsonl").write_text(line_b)
+            (tmp_path / log).write_text(skip)
+            return 0
+        (tmp_path / "nuclei-pass-a.jsonl").write_text(line_a)
+        (tmp_path / log).write_text(stats)
+        return 0
+
+    guard = FakeGuard(tmp_path, handler=handler)
+    tree = FIXTURES / "nuclei-pass-a"
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, templates_dir=tree))
+    assert [t for t, _ in guard.calls] == ["nuclei", "nuclei"]
+    assert guard.logs == ["web-pass-a.log", "web-pass-b.log"]
+
+    args_a, args_b = guard.calls[0][1], guard.calls[1][1]
+    assert args_a[:2] == ["-u", "http://192.0.2.2:80"]
+    t_vals = [args_a[i + 1] for i, a in enumerate(args_a) if a == "-t"]
+    assert t_vals == pass_a_template_paths()
+    assert t_vals[:5] == list(PASS_A_EXPOSURE_DIRS)
+    assert "http/technologies" not in t_vals and "http/exposed-panels" not in t_vals
+    assert "ssl" not in t_vals and "http/exposures" not in t_vals
+    assert "http/misconfiguration" not in t_vals
+    assert "-as" not in args_a and "-stats" in args_a and "-si" in args_a
+    assert args_a[args_a.index("-si") + 1] == "30"
+    assert args_a[args_a.index("-jle") + 1] == "nuclei-pass-a.jsonl"
+
+    assert "-as" in args_b and "-t" not in args_b and "-stats" not in args_b
+    assert args_b[args_b.index("-jle") + 1] == "nuclei-pass-b.jsonl"
+    vet_calls(guard)
+    assert result.state == "done"
+    assert result.counts["urls"] == 1
+    assert result.counts["findings"] == 2
+    assert result.counts["pass_a_rule"] == "A-recommended/v1"
+    assert result.counts["pass_a_templates_selected"] == 9
+    assert result.counts["pass_a_total_requests"] == 230
+    assert result.counts["pass_a_requests_per_service"] == 230
+    assert result.counts["pass_b_total_requests"] == "not available"
+    assert result.counts["pass_b_templates_selected"] == "not available"
+    assert result.counts["pass_b_services_without_tags"] == 1
+    assert "eta_s" not in result.counts
+    # inventory still reads the merged file
+    assert (tmp_path / "nuclei.jsonl").read_text() == line_a + line_b
+
+
+def test_web_publishes_requests_per_service_not_minutes(tmp_path):
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.2": {"ports": [{"port": 80, "service": "http", "scripts": {}}], "hostscripts": {}},
+        "192.0.2.3": {"ports": [{"port": 80, "service": "http", "scripts": {}}], "hostscripts": {}}}))
+    seen = []
+
+    def report(counts):
+        seen.append(dict(counts))
+
+    def handler(tool, args, log):
+        if "-as" in args:
+            (tmp_path / log).write_text("")
+            return 0
+        (tmp_path / log).write_text(
+            "[0:00:05] | Requests: 100/16600 (0%)\n")
+        return 0
+
+    from helpers import FIXTURES
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
+                              report_counts=report,
+                              templates_dir=FIXTURES / "nuclei-pass-a"))
+    assert result.counts["pass_a_total_requests"] == 16600
+    assert result.counts["pass_a_requests_per_service"] == 8300
+    assert "eta_s" not in result.counts
+    assert any(c.get("pass_a_total_requests") == 16600
+               and c.get("pass_a_requests_per_service") == 8300
+               and "eta_s" not in c for c in seen)
 
 
 # --- tls: testssl.sh, one target at a time (M5 Task 6) -------------------------------------

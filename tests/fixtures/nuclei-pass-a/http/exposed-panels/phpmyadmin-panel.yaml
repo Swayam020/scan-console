@@ -1,0 +1,6 @@
+id: phpmyadmin-panel
+info:
+  name: phpmyadmin-panel
+  author: fixture
+  severity: info
+  tags: panel,phpmyadmin

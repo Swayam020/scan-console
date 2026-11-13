@@ -1,0 +1,6 @@
+id: grafana-api
+info:
+  name: grafana-api
+  author: fixture
+  severity: info
+  tags: exposure,grafana,api

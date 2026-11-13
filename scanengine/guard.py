@@ -14,11 +14,13 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 
 from scanengine.grammar import GRAMMARS, Ctx, Grammar, Refused
+from scanengine.intensity import DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
 
 
 class Stopped(Exception):
@@ -27,12 +29,14 @@ class Stopped(Exception):
 
 class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
-                 grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None):
+                 grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None,
+                 intensity: Intensity | None = None):
         self.ctx = ctx
         self.audit_path = audit_path
         self.tool_paths = tool_paths
         self.grammars = GRAMMARS if grammars is None else grammars
         self.audit_extra = dict(audit_extra or {})   # site / engagement, on every record
+        self.intensity = intensity or DEFAULT_INTENSITY
         self.stopped = False
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
@@ -46,11 +50,23 @@ class Guard:
             if not path:
                 raise Refused(f"tool {tool!r} is not installed")
             final, targets = grammar.vet(list(args), self.ctx)
+            if tool == "nuclei":
+                final = self._nuclei_limits(final)
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
         self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets})
         return [path, *final]
+
+    def _nuclei_limits(self, final: list[str]) -> list[str]:
+        """Append the run's -rl/-c, always capped by the product ceiling. Callers never pass them."""
+        capped, notes = clamp_to_ceiling(self.intensity)
+        for note in notes:
+            print(f"scan: warning: {note}", file=sys.stderr)
+        # belt: refuse to stack a second copy if a grammar change ever put them back
+        if "-rl" in final or "-c" in final:
+            raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
+        return [*final, "-rl", str(capped.web_rps), "-c", str(capped.web_concurrency)]
 
     def env(self, tool: str) -> dict[str, str] | None:
         """The environment a tool starts with; None = inherit the engine's unchanged."""

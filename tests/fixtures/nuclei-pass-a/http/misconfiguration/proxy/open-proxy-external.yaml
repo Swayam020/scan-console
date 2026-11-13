@@ -1,0 +1,6 @@
+id: open-proxy-external
+info:
+  name: open-proxy-external
+  author: fixture
+  severity: info
+  tags: misconfig,proxy

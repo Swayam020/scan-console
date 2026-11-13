@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
+from scanengine.intensity import DEFAULT_INTENSITY, Intensity, parse_intensity
 from scanengine.scope import Scope
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +56,7 @@ class Site:
     report_footer: str
     dir: Path
     analyst: AnalystConfig | None = None
+    intensity: Intensity = DEFAULT_INTENSITY
 
     def scope(self) -> Scope:
         return Scope.load(self.dir)
@@ -141,6 +143,11 @@ def load_site(name: str, root: Path | None = None) -> Site:
 
     analyst = _analyst(cfg.get("analyst"), f) if "analyst" in cfg else None
 
+    try:
+        intensity = parse_intensity(cfg.get("intensity"), f, required=True)
+    except ValueError as exc:
+        raise SiteError(str(exc)) from exc
+
     for fname in SCOPE_FILES:
         if not (d / fname).is_file():
             raise SiteError(f"{d / fname}: not found")
@@ -152,7 +159,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     return Site(name=name, display_name=display_name, timezone=timezone, siem_type=siem_type,
                 siem_host=siem_host, credential_file=credential_file, baseline_file=baseline_file,
                 nuclei_templates=nuclei_templates, report_org=report_org,
-                report_footer=report_footer, dir=d, analyst=analyst)
+                report_footer=report_footer, dir=d, analyst=analyst, intensity=intensity)
 
 
 def _analyst(block, f) -> AnalystConfig:

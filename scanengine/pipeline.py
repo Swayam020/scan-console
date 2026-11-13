@@ -66,6 +66,12 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             continue
         stage.state, stage.started = "running", now_iso()
         state.save(ctx.run_dir)
+
+        def report_counts(counts, _stage=stage, _state=state, _dir=ctx.run_dir):
+            _stage.counts = dict(counts)
+            _state.save(_dir)
+
+        ctx.report_counts = report_counts
         _attempt(stage, lambda: registry[name](ctx))
         stage.finished = now_iso()
         state.save(ctx.run_dir)

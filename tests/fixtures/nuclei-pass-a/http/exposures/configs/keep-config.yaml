@@ -1,0 +1,6 @@
+id: keep-config
+info:
+  name: keep-config
+  author: fixture
+  severity: info
+  tags: exposure,generic

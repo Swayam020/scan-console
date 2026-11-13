@@ -1,0 +1,177 @@
+"""Pass A of the web stage: the versioned A-recommended generic template set.
+
+The rule is a path filter (exposure leak category dirs + explicit generic API-docs and
+generic misconfig paths), then the same forced -etags the grammar already applies.
+The live ~/nuclei-templates tree is not the source of truth: tests pin the count on a
+fixture tree. The web stage logs the live count each run so drift against a template
+update is visible. Rule id A-recommended/v1 is the set the reviewer approved on 2026-11-13
+(723 templates on nuclei-templates v10.5.2 after -etags).
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import yaml
+
+from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
+
+PASS_A_RULE = "A-recommended/v1"
+
+# Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
+PASS_A_EXPOSURE_DIRS = (
+    "http/exposures/files",
+    "http/exposures/configs",
+    "http/exposures/tokens",
+    "http/exposures/logs",
+    "http/exposures/backups",
+)
+
+# Generic API-docs only — product APIs (grafana, strapi, …) stay out of Pass A.
+PASS_A_API_DOCS = (
+    "http/exposures/apis/aspnet-soap-webservices-asmx.yaml",
+    "http/exposures/apis/asyncapi-inventory.yaml",
+    "http/exposures/apis/exposed-mcp-server.yaml",
+    "http/exposures/apis/exposed-mcp-sse-server.yaml",
+    "http/exposures/apis/mcp-streamable-http-exposure.yaml",
+    "http/exposures/apis/openapi.yaml",
+    "http/exposures/apis/postman-collection-exposure.yaml",
+    "http/exposures/apis/redoc-api-docs.yaml",
+    "http/exposures/apis/swagger-api.yaml",
+    "http/exposures/apis/wadl-api.yaml",
+)
+
+# Generic-named misconfig at the category root, plus the one generic proxy template.
+PASS_A_GENERIC_MISCONFIG = (
+    "http/misconfiguration/application-yaml.yaml",
+    "http/misconfiguration/browserconfig-xml.yaml",
+    "http/misconfiguration/buildpath-file-disclosure.yaml",
+    "http/misconfiguration/cookies-without-httponly.yaml",
+    "http/misconfiguration/cookies-without-secure.yaml",
+    "http/misconfiguration/csp-script-src-wildcard.yaml",
+    "http/misconfiguration/database-error.yaml",
+    "http/misconfiguration/directory-listing-no-host-header.yaml",
+    "http/misconfiguration/dont-panic-traceback.yaml",
+    "http/misconfiguration/eslint-ignore-exposure.yaml",
+    "http/misconfiguration/expect-ct-misconfigured.yaml",
+    "http/misconfiguration/git-web-interface.yaml",
+    "http/misconfiguration/http-missing-security-headers.yaml",
+    "http/misconfiguration/https-to-http-redirect.yaml",
+    "http/misconfiguration/info-cgi-env-leak.yaml",
+    "http/misconfiguration/internal-ip-disclosure.yaml",
+    "http/misconfiguration/less-history.yaml",
+    "http/misconfiguration/missing-cookie-samesite-strict.yaml",
+    "http/misconfiguration/missing-sri.yaml",
+    "http/misconfiguration/mixed-active-content.yaml",
+    "http/misconfiguration/mixed-passive-content.yaml",
+    "http/misconfiguration/mysql-history.yaml",
+    "http/misconfiguration/php-errors.yaml",
+    "http/misconfiguration/php-src-disclosure.yaml",
+    "http/misconfiguration/private-key-exposure.yaml",
+    "http/misconfiguration/proxy/open-proxy-external.yaml",
+    "http/misconfiguration/root-path-disclosure.yaml",
+    "http/misconfiguration/server-status.yaml",
+    "http/misconfiguration/shell-history.yaml",
+    "http/misconfiguration/stylelint-ignore-disclosure.yaml",
+    "http/misconfiguration/weak-csp-detect.yaml",
+    "http/misconfiguration/weak-hsts-detect.yaml",
+    "http/misconfiguration/webdav-enabled.yaml",
+    "http/misconfiguration/wildcard-postmessage.yaml",
+    "http/misconfiguration/x-backend-server-header-detect.yaml",
+    "http/misconfiguration/xss-deprecated-header.yaml",
+)
+
+_EXCLUDED_TAGS = {t.strip().lower() for t in NUCLEI_EXCLUDED_TAGS.split(",") if t.strip()}
+_YAML_SUFFIXES = {".yaml", ".yml"}
+STATS_REQUESTS = re.compile(r"Requests:\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+SKIP_NO_TAGS = re.compile(r"Skipping automatic scan since no tags were found", re.IGNORECASE)
+
+
+def pass_a_template_paths() -> list[str]:
+    """The -t values Pass A hands nuclei: category dirs plus the explicit allowlists."""
+    return [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG]
+
+
+def list_pass_a(templates_dir: Path | None) -> list[str]:
+    """Relative paths the rule selects in this tree, after dropping forced -etags matches."""
+    if templates_dir is None or not Path(templates_dir).is_dir():
+        return []
+    root = Path(templates_dir)
+    found: list[str] = []
+    for rel_dir in PASS_A_EXPOSURE_DIRS:
+        found.extend(_yaml_under(root, rel_dir))
+    for rel in (*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG):
+        path = root / rel
+        if path.is_file() and path.suffix.lower() in _YAML_SUFFIXES:
+            found.append(rel)
+    keep = []
+    seen: set[str] = set()
+    for rel in found:
+        if rel in seen:
+            continue
+        seen.add(rel)
+        if _tags(root / rel) & _EXCLUDED_TAGS:
+            continue
+        keep.append(rel)
+    return sorted(keep)
+
+
+def _yaml_under(root: Path, rel_dir: str) -> list[str]:
+    base = root / rel_dir
+    if not base.is_dir():
+        return []
+    out = []
+    for path in base.rglob("*"):
+        if path.is_file() and path.suffix.lower() in _YAML_SUFFIXES:
+            out.append(str(path.relative_to(root)).replace("\\", "/"))
+    return out
+
+
+def _tags(path: Path) -> set[str]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    info = data.get("info") or {}
+    raw = info.get("tags") if isinstance(info, dict) else None
+    if isinstance(raw, str):
+        return {t.strip().lower() for t in raw.split(",") if t.strip()}
+    if isinstance(raw, list):
+        return {str(t).strip().lower() for t in raw if str(t).strip()}
+    return set()
+
+
+def parse_nuclei_stats(line: str) -> tuple[int, int] | None:
+    """(done, total) from a nuclei -stats line; None for torn or odd lines."""
+    match = STATS_REQUESTS.search(line)
+    if not match:
+        return None
+    done, total = int(match.group(1)), int(match.group(2))
+    if total <= 0:
+        return None
+    return done, total
+
+
+def first_nuclei_stats(text: str, *, complete_lines_only: bool = False) -> tuple[int, int] | None:
+    """The first usable Requests: x/TOTAL in text. Mid-run, skip a torn last line."""
+    if complete_lines_only and text and not text.endswith("\n"):
+        text = text[: text.rfind("\n") + 1] if "\n" in text else ""
+    for line in text.splitlines():
+        got = parse_nuclei_stats(line)
+        if got is not None:
+            return got
+    return None
+
+
+def parse_services_without_tags(text: str) -> int:
+    """How many Pass B targets nuclei skipped because no tech tags were found."""
+    return len(SKIP_NO_TAGS.findall(text))
+
+
+def requests_per_service(total_requests: int, services: int) -> int | float:
+    if services <= 0:
+        return total_requests
+    quotient, remainder = divmod(total_requests, services)
+    return quotient if remainder == 0 else total_requests / services

@@ -1,0 +1,6 @@
+id: php-backup-fuzz
+info:
+  name: php-backup-fuzz
+  author: fixture
+  severity: info
+  tags: backup,fuzz,exposure

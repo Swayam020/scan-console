@@ -1,0 +1,6 @@
+id: keep-file-nested
+info:
+  name: keep-file-nested
+  author: fixture
+  severity: info
+  tags: exposure,generic
