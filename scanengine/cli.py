@@ -184,7 +184,8 @@ def cmd_run(args) -> int:
                        started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
                        siem=siem.for_site(site) if "wazuh" in selected else None,
                        site_rules=site.rules_file(), tools=infos,
-                       site=site, analyst=not args.no_analyst, intensity=resolved)
+                       site=site, analyst=not args.no_analyst, intensity=resolved,
+                       templates_dir=site.nuclei_templates)
     if not args.no_baseline:
         baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
                               _site_clock(state.started, site),

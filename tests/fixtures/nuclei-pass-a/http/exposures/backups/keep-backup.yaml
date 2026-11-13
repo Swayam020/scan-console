@@ -1,0 +1,6 @@
+id: keep-backup
+info:
+  name: keep-backup
+  author: fixture
+  severity: info
+  tags: exposure,generic

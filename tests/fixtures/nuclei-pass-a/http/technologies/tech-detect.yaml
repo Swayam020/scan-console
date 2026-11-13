@@ -1,0 +1,6 @@
+id: tech-detect
+info:
+  name: tech-detect
+  author: fixture
+  severity: info
+  tags: tech

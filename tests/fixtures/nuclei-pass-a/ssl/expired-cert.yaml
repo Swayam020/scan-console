@@ -1,0 +1,6 @@
+id: expired-cert
+info:
+  name: expired-cert
+  author: fixture
+  severity: info
+  tags: ssl

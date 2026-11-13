@@ -67,12 +67,14 @@ def tool_infos(*found: str, privileged=(), rejected=()) -> dict[str, ToolInfo]:
 
 
 def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None, site_rules=None,
-             tools=None, addrs="", intensity=None, report_counts=None):
+             tools=None, addrs="", intensity=None, report_counts=None, templates_dir=None):
     kw = {}
     if intensity is not None:
         kw["intensity"] = intensity
     if report_counts is not None:
         kw["report_counts"] = report_counts
+    if templates_dir is not None:
+        kw["templates_dir"] = templates_dir
     return StageContext(run_dir=run_dir, target_range="192.0.2.0/29",
                         scope=scope or make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"]),
                         guard=guard or FakeGuard(run_dir), profile=profile or {},

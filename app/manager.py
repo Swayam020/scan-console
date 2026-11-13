@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]        # the engine is launched 
 # tool per target, is tailed at whichever of its logs was written last
 STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "ports.log"),
               "versions": ("versions.log",), "smb": ("smb.log",),
-              "web": ("httpx.log", "web.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
+              "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
 
 

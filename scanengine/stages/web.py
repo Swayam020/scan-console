@@ -1,23 +1,42 @@
-"""web: httpx confirms which candidate URLs really serve HTTP(S), then nuclei detection-only
-templates run on those alone (the guard enforces tags, rate and no callbacks).
+"""web: httpx confirms which candidate URLs really serve HTTP(S), then two nuclei passes run on
+those alone (the guard enforces tags, rate and no callbacks).
+
+Pass A is the versioned A-recommended generic exposures/misconfig set, with -stats so the
+up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
+nuclei's automatic scan (-as) for tech-targeted checks; its estimate is recorded as not
+available, and services that yielded no tech tags are counted. Both passes use the same
+guard-injected rate limits. Findings are merged into nuclei.jsonl.
 
 Candidates come from versions.json when the versions stage ran (service names and ssl-cert tell
 http from https), else from ports.json by port number, so the quick profile (no versions stage)
 still gets httpx. Without httpx, nuclei runs on the candidates as in M1. Fragile hosts get no
 web probe of any kind.
 """
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
 import json
 
+from scanengine.nuclei_pass_a import (
+    PASS_A_RULE,
+    first_nuclei_stats,
+    list_pass_a,
+    parse_services_without_tags,
+    pass_a_template_paths,
+    requests_per_service,
+)
 from scanengine.parsers import jsonl, parse_httpx, parse_nuclei
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, unusable_reason, usable
 
 WEB_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8443, 8888}
 TLS_FIRST_PORTS = {443, 8443}          # by number alone: try https, then plain http
-NUCLEI_DIRS = ("http/technologies", "http/exposed-panels", "http/exposures",
-               "http/misconfiguration", "ssl")
 HTTPX_FLAGS = ("-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code", "-tls-grab",
                "-web-server")
+PASS_A_JSONL, PASS_B_JSONL = "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl"
+PASS_A_LOG, PASS_B_LOG = "web-pass-a.log", "web-pass-b.log"
+MERGED_JSONL = "nuclei.jsonl"
 
 
 def web_urls(versions: dict) -> list[str]:
@@ -52,6 +71,41 @@ def _read(ctx: StageContext, name: str) -> dict | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
+def _watch_stats(log_path: Path, counts: dict, n_services: int,
+                 report: Callable[[dict], None], stop: threading.Event):
+    while not stop.wait(0.05):
+        if not log_path.exists():
+            continue
+        got = first_nuclei_stats(log_path.read_text(errors="replace"), complete_lines_only=True)
+        if got is not None:
+            _record_pass_a_stats(counts, got[1], n_services, report)
+            return
+
+
+def _record_pass_a_stats(counts: dict, total: int, n_services: int,
+                         report: Callable[[dict], None]) -> None:
+    counts["pass_a_total_requests"] = total
+    counts["pass_a_requests_per_service"] = requests_per_service(total, n_services)
+    report(dict(counts))
+
+
+def _merge_findings(run_dir: Path) -> int:
+    parts = []
+    for name in (PASS_A_JSONL, PASS_B_JSONL):
+        path = run_dir / name
+        if path.exists():
+            parts.append(path.read_text())
+    (run_dir / MERGED_JSONL).write_text("".join(parts))
+    return len(parse_nuclei(run_dir / MERGED_JSONL))
+
+
+def _pass_b_skips(run_dir: Path) -> int:
+    path = run_dir / PASS_B_LOG
+    if not path.exists():
+        return 0
+    return parse_services_without_tags(path.read_text(errors="replace"))
+
+
 def run(ctx: StageContext) -> StageResult:
     nuclei = bool(ctx.profile.get("nuclei", False))
     httpx = usable(ctx, "httpx") is not None
@@ -81,12 +135,47 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("done", counts=counts)
     if not urls:
         return StageResult("done", counts=counts | {"findings": 0})
-    args = [a for url in urls for a in ("-u", url)]
-    for d in NUCLEI_DIRS:
-        args += ["-t", d]
-    args += ["-jle", "nuclei.jsonl", "-stats", "-si", "30", "-nc"]
-    rc = ctx.guard.call("nuclei", args, "web.log")
-    if rc != 0:
-        return StageResult("failed", reason=f"nuclei exited {rc}")
-    return StageResult("done", counts=counts | {
-        "findings": len(parse_nuclei(ctx.run_dir / "nuclei.jsonl"))})
+
+    selected = list_pass_a(ctx.templates_dir)
+    counts |= {
+        "pass_a_rule": PASS_A_RULE,
+        "pass_a_templates_selected": len(selected),
+        "pass_b_templates_selected": "not available",
+        "pass_b_total_requests": "not available",
+        "pass_b_services_without_tags": 0,
+    }
+    ctx.report_counts(dict(counts))
+
+    url_args = [a for url in urls for a in ("-u", url)]
+    args_a = list(url_args)
+    for path in pass_a_template_paths():
+        args_a += ["-t", path]
+    args_a += ["-jle", PASS_A_JSONL, "-stats", "-si", "30", "-nc"]
+
+    stop = threading.Event()
+    watcher = threading.Thread(target=_watch_stats,
+                               args=(ctx.run_dir / PASS_A_LOG, counts, len(urls),
+                                     ctx.report_counts, stop),
+                               daemon=True, name="nuclei-pass-a-stats")
+    watcher.start()
+    try:
+        rc_a = ctx.guard.call("nuclei", args_a, PASS_A_LOG)
+    finally:
+        stop.set()
+        watcher.join(timeout=1)
+    if "pass_a_total_requests" not in counts and (ctx.run_dir / PASS_A_LOG).exists():
+        got = first_nuclei_stats((ctx.run_dir / PASS_A_LOG).read_text(errors="replace"))
+        if got is not None:
+            _record_pass_a_stats(counts, got[1], len(urls), ctx.report_counts)
+    if rc_a != 0:
+        counts["findings"] = _merge_findings(ctx.run_dir)
+        return StageResult("failed", reason=f"nuclei pass A exited {rc_a}", counts=counts)
+
+    args_b = [*url_args, "-as", "-jle", PASS_B_JSONL, "-nc"]
+    rc_b = ctx.guard.call("nuclei", args_b, PASS_B_LOG)
+    counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
+    counts["findings"] = _merge_findings(ctx.run_dir)
+    ctx.report_counts(dict(counts))
+    if rc_b != 0:
+        return StageResult("failed", reason=f"nuclei pass B exited {rc_b}", counts=counts)
+    return StageResult("done", counts=counts)

@@ -1,0 +1,6 @@
+id: wp-debug
+info:
+  name: wp-debug
+  author: fixture
+  severity: info
+  tags: misconfig,wordpress

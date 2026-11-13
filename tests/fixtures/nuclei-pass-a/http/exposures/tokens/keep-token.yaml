@@ -1,0 +1,6 @@
+id: keep-token
+info:
+  name: keep-token
+  author: fixture
+  severity: info
+  tags: exposure,generic
