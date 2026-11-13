@@ -112,7 +112,9 @@
   {% if analyst.status and analyst.status.startswith("failed") %}
   <p class="notice notice-bad" id="analyst-error">Analyst {{ analyst.status }}</p>
   {% elif analyst.status == "running" %}
-  <p class="notice notice-warn" id="analyst-running">The analyst is reading this run (a few minutes). Reload to check.</p>
+  <p class="notice notice-warn" id="analyst-running"
+     data-analyst-status-url="/runs/{{ site }}/{{ run_id }}/analyst/status">The analyst is reading this
+    run — usually two to six minutes. This page updates itself when it is done.</p>
   {% endif %}
   <form method="post" action="/runs/{{ site }}/{{ run_id }}/analyst" class="actions">
     {{ token_field() }}
