@@ -44,7 +44,7 @@ from scanengine.stages import StageContext, StageResult, unusable_reason, usable
 WEB_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8443, 8888}
 TLS_FIRST_PORTS = {443, 8443}          # by number alone: try https, then plain http
 HTTPX_FLAGS = ("-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code", "-tls-grab",
-               "-web-server", "-hash", "sha256")
+               "-web-server", "-irh", "-hash", "sha256")
 PASS_A_JSONL, PASS_B_JSONL = "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl"
 PASS_A_LOG, PASS_B_LOG = "web-pass-a.log", "web-pass-b.log"
 MERGED_JSONL = "nuclei.jsonl"

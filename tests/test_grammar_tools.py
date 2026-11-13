@@ -134,3 +134,22 @@ def test_testssl_starttls_accepts_only_the_documented_protocols(ctx):
         with pytest.raises(Refused):
             GRAMMARS["testssl"].vet(
                 ["--jsonfile", "tls/a.json", "--starttls", bad, "192.0.2.5:389"], ctx)
+
+
+def test_q1_httpx_irh_is_a_bare_flag(ctx):
+    """-irh (include response headers, for the incremental-web header map) takes no value, is not
+    a target flag and names no path: it only adds a "header" object to httpx's own JSON row."""
+    g = GRAMMARS["httpx"]
+    assert "-irh" in g.bare and "-irh" not in g.valued and "-irh" not in g.target_flags
+    final, targets = g.vet(["-u", "http://192.0.2.5:8080", "-json", "-irh", "-hash", "sha256",
+                            "-o", "httpx.json"], ctx)
+    assert "-irh" in final and final.count("-irh") == 1
+    assert targets == g.vet(["-u", "http://192.0.2.5:8080", "-json", "-o", "httpx.json"], ctx)[1]
+    for bad in (["-u", "http://192.0.2.5", "-irh", "http://192.0.2.6"],   # no target after it
+                ["-u", "http://192.0.2.5", "-irh", "/tmp/headers.txt"],   # no path after it
+                ["-u", "http://192.0.2.5", "-irh", "true"],               # no value
+                ["-u", "http://192.0.2.5", "-irh=true"],
+                ["-u", "http://192.0.2.5", "-include-response-header"],   # the long form: no
+                ["-u", "http://192.0.2.5", "-irr"]):                      # nor the raw req/resp
+        with pytest.raises(Refused):
+            g.vet(bad, ctx)

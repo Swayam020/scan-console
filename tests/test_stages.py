@@ -347,7 +347,7 @@ def test_smb_exit_code_fails_the_stage_only_when_nothing_was_read(tmp_path):
 
 # --- web: httpx in front of nuclei (M5 Task 5) ---------------------------------------------
 HTTPX_FLAGS = ["-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code", "-tls-grab",
-               "-web-server", "-hash", "sha256", "-o", "httpx.json"]
+               "-web-server", "-irh", "-hash", "sha256", "-o", "httpx.json"]
 
 
 def test_web_candidates_from_ports_json_when_versions_did_not_run():

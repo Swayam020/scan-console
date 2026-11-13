@@ -7,8 +7,9 @@ same-range run (diff.previous_run, which never picks an imported or a failed run
 nuclei version and the same template set (templates_identity: the tree's templates-checksum.txt
 hash and the Pass A selected count). The fingerprint
 covers the status, title, Server header, tech list, redirect target, size/word/line counts, the
-TLS certificate hash and the body's and the raw headers' SHA-256 (httpx -hash sha256). A row
-without either hash has no fingerprint, so a baseline that predates -hash is rescanned, never carried.
+TLS certificate hash, the body's SHA-256 (httpx -hash sha256) and a canonical map of the response
+headers (httpx -irh; volatile ones such as Date/ETag dropped, cookies reduced to name + flags). A
+row without a body hash or a header object has no fingerprint, so a baseline that predates -hash is rescanned, never carried.
 
 An unchanged service skips both nuclei passes, and the baseline's findings on its ip:port are
 copied forward, each tagged carried_from=<baseline run id> and checked_in=<run of the last full
@@ -21,6 +22,7 @@ be known and equal, so a host seen without a MAC (routed, no ARP) is always scan
 """
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -40,14 +42,68 @@ def service_url(row: dict) -> str:
     return f"{row['scheme']}://{row['ip']}:{row['port']}"
 
 
+# Response headers that change on every request or on every cache hop without the service
+# changing (the reviewer 21:23). Dropped from the header map; an unlisted volatile header only means
+# "always rescan" (fail-safe). content_length is its own fingerprint field already.
+VOLATILE_HEADERS = frozenset({
+    "date", "expires", "age", "last_modified", "etag", "x_request_id", "request_id",
+    "x_amzn_trace_id", "x_amzn_requestid", "cf_ray", "x_runtime", "server_timing", "x_cache",
+    "x_cache_hits", "x_served_by", "x_timer", "report_to", "nel", "content_length"})
+MAX_HEADERS = 64
+_COOKIE_VALUED = ("samesite", "path", "domain")
+# httpx -irh joins several Set-Cookie headers into one string with ", " (seen on 127.0.0.1); split
+# only where a new name= follows, so an Expires date's comma stays inside its cookie
+_COOKIE_SPLIT = re.compile(r",\s*(?=[^;,=\s]+=)")
+
+
+def _cookie(value: str) -> str:
+    """One Set-Cookie reduced to its name and attribute flags: value, expires, max-age dropped."""
+    parts = [p.strip() for p in value.split(";")]
+    name = parts[0].split("=", 1)[0].strip()
+    attrs = []
+    for p in parts[1:]:
+        key, _, val = p.partition("=")
+        key = key.strip().lower()
+        if key in ("secure", "httponly"):
+            attrs.append(key)
+        elif key in _COOKIE_VALUED:
+            val = val.strip()
+            attrs.append(f"{key}={val if key == 'path' else val.lower()}")
+    return "; ".join([name, *sorted(attrs)])
+
+
+def header_map(headers) -> dict[str, list[str]] | None:
+    """httpx -irh's header object as a canonical map: names lower-cased and sorted, values sorted
+    and cut to SCANNED_TEXT_MAX, VOLATILE_HEADERS dropped, Set-Cookie reduced to name + flags.
+    None (never carried) when there is no header object or it has more than MAX_HEADERS names."""
+    if not isinstance(headers, dict) or len(headers) > MAX_HEADERS:
+        return None
+    out: dict[str, list[str]] = {}
+    for key, value in headers.items():
+        name = str(key).lower().replace("-", "_")
+        if name in VOLATILE_HEADERS:
+            continue
+        values = value if isinstance(value, list) else [value]
+        values = [v if isinstance(v, str) else json.dumps(v, sort_keys=True) for v in values]
+        if name == "set_cookie":
+            values = [_cookie(c) for v in values for c in _COOKIE_SPLIT.split(v) if c.strip()]
+        out.setdefault(name, []).extend(v[:SCANNED_TEXT_MAX] for v in values)
+    return {k: sorted(out[k]) for k in sorted(out)}
+
+
 def fingerprint(raw: dict) -> str | None:
     """sha256 over a canonical JSON of the fields that say what the service serves; None when the
-    row carries no body hash or no header hash (an older run, or httpx gave none): such a service is
-    never carried. The header hash is in because Pass A has header-only templates (Set-Cookie flags,
-    CSP, HSTS, X-Backend-Server): a header change with a byte-identical body must rescan."""
+    row carries no body hash or no usable header object (an older run, httpx without -irh, more
+    than MAX_HEADERS headers): such a service is never carried. The headers are in because Pass A
+    has header-only templates (Set-Cookie flags, CSP, HSTS, X-Backend-Server): a header change with
+    a byte-identical body must rescan. httpx's hash.header_sha256 is NOT used: it hashes the raw
+    headers, Date included, so it differs on every request (checked on 127.0.0.1, 13 Nov)."""
     hashes = raw.get("hash") if isinstance(raw.get("hash"), dict) else {}
-    body, header = hashes.get("body_sha256"), hashes.get("header_sha256")
-    if not isinstance(body, str) or not body or not isinstance(header, str) or not header:
+    body = hashes.get("body_sha256")
+    if not isinstance(body, str) or not body:
+        return None
+    headers = header_map(raw.get("header"))
+    if headers is None:
         return None
     tls = raw.get("tls") if isinstance(raw.get("tls"), dict) else None
     tech = raw.get("tech") if isinstance(raw.get("tech"), list) else []
@@ -57,7 +113,7 @@ def fingerprint(raw: dict) -> str | None:
              "location": raw.get("location"), "content_length": raw.get("content_length"),
              "words": raw.get("words"), "lines": raw.get("lines"),
              "tls": tls is not None, "tls_cert": tls.get("fingerprint_hash") if tls else None,
-             "body_sha256": body, "header_sha256": header}
+             "body_sha256": body, "headers": headers}
     return hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
 
 

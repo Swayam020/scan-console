@@ -23,7 +23,9 @@ def hx(ip="192.0.2.2", port=80, scheme="http", **over):
     row = {"url": f"{scheme}://{ip}:{port}", "host": ip, "port": str(port), "scheme": scheme,
            "status_code": 200, "title": "Login", "webserver": "nginx", "tech": ["Nginx", "PHP"],
            "location": "", "content_length": 1200, "words": 80, "lines": 20,
-           "hash": {"body_sha256": "a" * 64, "header_sha256": "b" * 64}}
+           "hash": {"body_sha256": "a" * 64, "header_sha256": "b" * 64},
+           "header": {"content_type": "text/html", "server": "nginx",
+                      "date": "Fri, 13 Nov 2026 06:00:00 GMT"}}
     if scheme == "https":
         row["tls"] = {"fingerprint_hash": {"sha256": "c" * 64}}
     row.update(over)
@@ -348,15 +350,21 @@ def test_parse_nuclei_keeps_carried_tags_only_when_they_are_run_ids(tmp_path):
 def test_item1_header_only_change_changes_the_fingerprint():
     """A proxy adds Set-Cookie / CSP / HSTS with a byte-identical body: Pass A's header templates
     could now match, so the service must be rescanned, not carried."""
-    changed = hx(hash={"body_sha256": "a" * 64, "header_sha256": "z" * 64})
+    # Q1: the header object (httpx -irh), not hash.header_sha256, carries the header change
+    changed = hx(header=hx()["header"] | {"set_cookie": "SESS=1; Path=/",
+                                          "x_backend_server": "api-3"})
     assert webcarry.fingerprint(changed) != webcarry.fingerprint(hx())
 
 
-@pytest.mark.parametrize("hash_value", [{"body_sha256": "a" * 64},
-                                        {"body_sha256": "a" * 64, "header_sha256": ""},
-                                        {"body_sha256": "a" * 64, "header_sha256": 5}])
-def test_item1_no_header_hash_means_no_fingerprint(hash_value):
-    assert webcarry.fingerprint(hx(hash=hash_value)) is None
+@pytest.mark.parametrize("header", [None, "x", [], 5])
+def test_item1_no_header_object_means_no_fingerprint(header):
+    """Q1 replaced the header hash rule: a row without -irh's header object is never carried."""
+    row = hx()
+    if header is None:
+        row.pop("header")
+    else:
+        row["header"] = header
+    assert webcarry.fingerprint(row) is None
 
 
 def test_item2_http_and_https_on_one_port_are_two_services(tmp_path):
@@ -501,3 +509,80 @@ def test_item7_host_ports_of_a_valid_but_wrong_shaped_json_never_raises(tmp_path
     assert isinstance(got, dict)
     if text in ("[]", "null", "\"x\"", "5"):
         assert got == {}
+
+
+# --- Q1 (the reviewer 21:23): a canonical header map instead of hash.header_sha256 --------------------
+
+def hdr(**over):
+    """httpx -irh's "header" object: lower-case, underscore names."""
+    h = {"content_type": "text/html", "server": "nginx", "date": "Fri, 13 Nov 2026 06:00:00 GMT",
+         "etag": "\"abc\"", "content_length": "1200",
+         "set_cookie": "SESS=v1; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600"}
+    h.update(over)
+    return {k: v for k, v in h.items() if v is not None}
+
+
+def hxh(**over):
+    """A row with -irh's header object and no header_sha256 (that is no longer used)."""
+    return hx(hash={"body_sha256": "a" * 64}, header=hdr(**over))
+
+
+def test_q1_date_and_etag_only_differences_give_the_same_fingerprint():
+    a = hxh()
+    b = hxh(date="Fri, 13 Nov 2026 06:00:07 GMT", etag="\"def\"", age="12", x_request_id="r-2",
+            cf_ray="8f-BOM", server_timing="app;dur=3", content_length="1201")
+    assert webcarry.fingerprint(a) is not None
+    assert webcarry.fingerprint(a) == webcarry.fingerprint(b)
+    # a different raw header hash no longer matters
+    c = dict(a, hash={"body_sha256": "a" * 64, "header_sha256": "z" * 64})
+    assert webcarry.fingerprint(c) == webcarry.fingerprint(a)
+
+
+def test_q1_set_cookie_value_and_expiry_do_not_matter_but_losing_secure_does():
+    base = webcarry.fingerprint(hxh())
+    same = hxh(set_cookie="SESS=v2; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=60; "
+                          "Expires=Sat, 14 Nov 2026 06:00:00 GMT")
+    assert webcarry.fingerprint(same) == base
+    assert webcarry.fingerprint(hxh(set_cookie="SESS=v1; Path=/; HttpOnly; SameSite=Lax")) != base
+    assert webcarry.fingerprint(hxh(set_cookie=["SESS=v1; Path=/; Secure; HttpOnly; SameSite=Lax",
+                                                "TRACK=1; Path=/"])) != base   # a new cookie
+
+
+def test_q1_a_new_csp_header_changes_the_fingerprint():
+    assert webcarry.fingerprint(hxh(content_security_policy="default-src 'self'")) != \
+        webcarry.fingerprint(hxh())
+
+
+def test_q1_no_header_object_or_more_than_64_headers_means_no_fingerprint():
+    row = hx(hash={"body_sha256": "a" * 64})
+    row.pop("header", None)
+    assert webcarry.fingerprint(row) is None
+    assert webcarry.fingerprint(dict(row, header="x")) is None
+    many = {f"x_h{i}": "v" for i in range(65)}
+    assert webcarry.fingerprint(hxh(**many)) is None
+    assert webcarry.fingerprint(hxh(**{f"x_h{i}": "v" for i in range(58)})) is not None  # 64 kept
+
+
+def test_q1_header_map_rules():
+    m = webcarry.header_map({"Server": "nginx", "x_multi": ["b", "a"], "date": "x",
+                             "x_long": "y" * 500,
+                             "set_cookie": ["b=2; secure", "A=1; Domain=Example.org; path=/x; "
+                                            "samesite=Strict; httponly; max-age=5"]})
+    assert list(m) == sorted(m) and "date" not in m
+    assert m["server"] == ["nginx"] and m["x_multi"] == ["a", "b"]
+    assert len(m["x_long"][0]) == 200
+    assert m["set_cookie"] == sorted(["A; domain=example.org; httponly; path=/x; samesite=strict",
+                                      "b; secure"])
+
+
+def test_q1_httpx_joins_several_set_cookies_with_a_comma():
+    """Seen on 127.0.0.1 (httpx v1.12.0 -irh): two Set-Cookie headers arrive as ONE string joined
+    by ", ". Each cookie must keep its own name; an Expires date's comma is not a separator."""
+    joined = ("SESS=44af; Path=/; Secure; HttpOnly; Max-Age=60, "
+              "TRACK=17945; Path=/; SameSite=Lax; Expires=Sat, 14 Nov 2026 06:00:00 GMT")
+    m = webcarry.header_map({"set_cookie": joined})
+    assert m["set_cookie"] == ["SESS; httponly; path=/; secure", "TRACK; path=/; samesite=lax"]
+    one = webcarry.fingerprint(hxh(set_cookie="SESS=1; Path=/; Secure; HttpOnly; Max-Age=60"))
+    two = webcarry.fingerprint(hxh(set_cookie="SESS=1; Path=/; Secure; HttpOnly; Max-Age=60, "
+                                              "TRACK=2; Path=/"))
+    assert one != two                       # a new cookie behind a comma is a change

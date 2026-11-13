@@ -35,8 +35,12 @@ Every tool call goes through `scanengine/guard.py`.
 ## Repeat runs: incremental web
 
 A repeat run of the same site, range and profile skips both nuclei passes on web services whose
-httpx fingerprint (status, title, server, tech, size counts, TLS certificate and body SHA-256) is
-unchanged since the previous run, and carries their findings forward, each marked with the run
-it came from; a service last fully checked more than 7 days ago is always rescanned. The report
-says how many services were carried. `scan run --full-web` (the console's "Full web check" box)
+httpx fingerprint (status, title, server, tech, size counts, TLS certificate, body SHA-256 and
+the response headers minus volatile ones such as Date and ETag; cookies by name and flags only)
+is unchanged since the previous run, and carries their findings forward, each marked with the
+run it came from; a service last fully checked more than 7 days ago is always rescanned. The
+baseline must also share the nuclei version and template set (`templates-checksum.txt`) and the
+approved scope. A service is carried only when its device has the same MAC in both runs, so on
+routed subnets (no ARP, no MAC) incremental web never carries: every service there is rescanned.
+The report says how many services were carried. `scan run --full-web` (the console's "Full web check" box)
 scans every service. Details: `scanengine/webcarry.py`.
