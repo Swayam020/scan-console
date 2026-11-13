@@ -90,4 +90,4 @@ def test_an_answer_cut_off_by_the_token_limit_says_so():
 def test_the_output_budget_leaves_room_for_reasoning_and_a_full_answer():
     post = FakePost(content="{}")
     ask(CFG, [], post=post)
-    assert post.calls[0][1]["max_tokens"] >= 32000
+    assert post.calls[0][1]["max_tokens"] >= 64000
