@@ -60,7 +60,9 @@ def test_the_report_and_pdf_are_404_until_generated_then_served(tmp_path, monkey
     assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
     pdf = client.get(f"/runs/{SITE}/{DONE_ID}/report.pdf")
     assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf"
-    assert pdf.headers["content-disposition"] == f'attachment; filename="Lab_Org_{DONE_ID}.pdf"'
+    # inline: opened in the browser's PDF viewer, which Chrome does not block over http on a LAN
+    # address the way it blocks a download; saving keeps the filename
+    assert pdf.headers["content-disposition"] == f'inline; filename="Lab_Org_{DONE_ID}.pdf"'
     assert pdf.content.startswith(b"%PDF")
 
 

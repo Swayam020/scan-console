@@ -304,4 +304,4 @@ def report_pdf(request: Request, site: str, run_id: str):
         org = site
     name = re.sub(r"[^A-Za-z0-9_-]+", "_", org).strip("_") or site
     return FileResponse(pdf, media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{name}_{run_id}.pdf"'})
+                        headers={"Content-Disposition": f'inline; filename="{name}_{run_id}.pdf"'})
