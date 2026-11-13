@@ -154,7 +154,11 @@ def cmd_run(args) -> int:
     state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
                      stages={s: StageState() for s in STAGE_ORDER if s in selected} | {"analyse": StageState()},
-                     site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir))
+                     site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir),
+                     # what built this run, for the report: found tools only, version included
+                     tools={i.name: {"path": i.path, "version": i.version,
+                                     "privileged": i.privileged}
+                            for i in infos.values() if i.path})
     state.save(run_dir)
     guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
                   tools.paths(infos),

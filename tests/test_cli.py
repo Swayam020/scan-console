@@ -233,6 +233,22 @@ def test_a_site_rules_file_reaches_the_analysis(site, monkeypatch):
     assert seen["ctx"].site_rules == site.rules_file() == rules
 
 
+def test_run_records_the_tools_and_their_versions_in_run_json(site, tmp_path, monkeypatch):
+    """The report (M4) has to say which tool built a run, so run.json carries path, version and
+    privilege for every tool that was found — nothing for one that was not."""
+    infos = dict(INFOS,
+                 nmap=tools.ToolInfo("nmap", "/usr/bin/nmap", True, "7.95"),
+                 nuclei=tools.ToolInfo("nuclei", "/usr/bin/nuclei", False, "3.4.10"))
+    monkeypatch.setattr(cli.tools, "inventory", lambda search=None: dict(infos))
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["tools"] == {
+        "nmap": {"path": "/usr/bin/nmap", "version": "7.95", "privileged": True},
+        "nuclei": {"path": "/usr/bin/nuclei", "version": "3.4.10", "privileged": False}}
+
+
 def test_baseline_times_are_written_on_the_site_clock(tmp_path, monkeypatch):
     """The client reads its own timezone in the baseline, whatever clock the scanner carries."""
     baseline_file = tmp_path / "known-context.md"

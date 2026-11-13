@@ -26,6 +26,7 @@ def test_load_gives_the_new_fields_defaults_so_m1_run_json_still_loads(tmp_path)
         "state": "running", "finished": None}))
     loaded = RunState.load(tmp_path)
     assert loaded.site == "" and loaded.engagement is None and loaded.scope_sha256 is None
+    assert loaded.tools == {}                    # an old run recorded no tool versions: not "0"
     assert loaded.stages["discover"].counts == {"live": 3}
 
 
@@ -51,8 +52,24 @@ def test_new_fields_round_trip(tmp_path):
 
 
 def test_the_new_fields_are_the_last_fields_of_the_dataclass():
-    assert [f.name for f in dataclasses.fields(RunState)][-3:] == ["site", "engagement",
-                                                                   "scope_sha256"]
+    assert [f.name for f in dataclasses.fields(RunState)][-4:] == ["site", "engagement",
+                                                                   "scope_sha256", "tools"]
+
+
+def test_tools_round_trip_and_default_to_empty(tmp_path):
+    state = RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
+                     started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.83", privileged=True,
+                     stages={}, tools={"nmap": {"path": "/usr/bin/nmap", "version": "7.95",
+                                                "privileged": True}})
+    state.save(tmp_path)
+    assert RunState.load(tmp_path) == state
+    assert json.loads((tmp_path / "run.json").read_text())["tools"] == {
+        "nmap": {"path": "/usr/bin/nmap", "version": "7.95", "privileged": True}}
+    plain = RunState(id="20261112_145001", range="192.0.2.0/24", profile="quick",
+                     started="2026-11-12T14:51:00+05:30", scanner_ip=None, privileged=False,
+                     stages={})
+    plain.save(tmp_path)
+    assert json.loads((tmp_path / "run.json").read_text())["tools"] == {}
 
 
 def test_new_run_dir_adds_suffix_on_clash(tmp_path):

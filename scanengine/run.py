@@ -37,6 +37,9 @@ class RunState:
     site: str = ""           # site name, "" for an M1 run with no site
     engagement: str | None = None
     scope_sha256: str | None = None   # the scope the engagement approved
+    # {name: {"path": str, "version": str | None, "privileged": bool}} for every found tool;
+    # {} for a run whose engine recorded none (an old run.json): the report says "not available".
+    tools: dict = field(default_factory=dict)
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
