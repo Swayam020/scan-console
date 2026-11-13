@@ -28,6 +28,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
+from scanengine import report_vulns, vulns
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState
@@ -394,7 +395,11 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         notes = None                      # advisory: an unreadable note is no section, not no report
     try:
         return _context(run, devices, report, diff, wazuh, site, now, notes,
-                        _fleet(run_dir, devices, site))
+                        _fleet(run_dir, devices, site),
+                        report_vulns.vulns_context(
+                            vulns.load_vulns(run_dir), devices, run.stages.get("vulns"),
+                            site.vulns_hide_low_nofix if site else True,
+                            (vulns.load_kb_as_of(run_dir) or {}).get("line")))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -412,7 +417,7 @@ def _finished(run: RunState) -> str | None:
 
 def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | None,
              site: Site | None, now: datetime, notes: dict | None = None,
-             fleet_ctx: dict | None = None) -> dict:
+             fleet_ctx: dict | None = None, vulns_ctx: dict | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     expanded = _expand_findings(findings, devices)
@@ -432,7 +437,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                                   else REPORT_TEXT_DEFAULTS["cover_kicker"]),
                  "cover_note": site.report_cover_note if site else REPORT_TEXT_DEFAULTS["cover_note"]},
         "kpis": kpis,
-        "summary_points": _summary_points(expanded, kpis),
+        "summary_points": _summary_points(expanded, kpis)
+        + [p for p in [report_vulns.summary_point(vulns_ctx)] if p],
         "findings": expanded,
         "rule_errors": report.get("rule_errors") or [],
         "warnings": [w for w in report.get("warnings") or [] if isinstance(w, str)],
@@ -443,7 +449,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                      "devices": len(f["devices"])} for f in expanded],
         "method": _method(run, devices, site, notes), "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
-        "web_carry": _web_carry(run),
+        "web_carry": _web_carry(run), "vulns": vulns_ctx,
         "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}
 
 

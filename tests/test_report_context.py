@@ -163,7 +163,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
-                        "analyst", "fleet", "web_carry"}
+                        "analyst", "fleet", "web_carry", "vulns"}
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):

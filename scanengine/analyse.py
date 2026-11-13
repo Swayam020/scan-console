@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from scanengine import inventory, rules
+from scanengine import inventory, rules, vulns
 from scanengine.diff import diff, previous_run
 from scanengine.scope import Scope
 
@@ -17,6 +17,7 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
             target_range: str, profile: str, site_rules: Path | None = None) -> dict:
     """site_rules: a site's rules.yml, layered over config/rules.yml (spec §8b); None = default."""
     devices = inventory.build(run_dir, oui_table, scope)
+    vulns.attach(devices, vulns.load_vulns(run_dir))   # the vulns step's rows, for vuln_* rules
     ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
     rules.assign_roles(devices, ruleset.roles)
     findings = rules.evaluate(devices, ruleset.rules)

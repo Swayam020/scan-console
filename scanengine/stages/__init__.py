@@ -52,6 +52,8 @@ class StageContext:
     full_web: bool = False
     # the scope the engagement approved (run.json scope_sha256): a web baseline must share it
     scope_sha256: str | None = None
+    # the vulnerability KB the vulns step reads (scanengine.vulns.kb_path() when None)
+    vulnkb: Path | None = None
 
 
 @dataclass

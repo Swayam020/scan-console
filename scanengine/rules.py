@@ -9,10 +9,16 @@ from pathlib import Path
 import yaml
 
 from scanengine.inventory import agent_active, agent_status
+from scanengine.vulnkb.model import UNVERIFIED
 
 CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
               "role_in", "wazuh", "wazuh_status", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
-              "tls_severity_at_least", "ssh_fail"}
+              "tls_severity_at_least", "ssh_fail", "vuln_kev", "vuln_epss_min", "vuln_confidence_in"}
+# The vulns step's rows (device["vulns"], scanengine/vulns.py): every vuln_* condition in a rule
+# must hold on ONE row. A device the step never looked up has no "vulns" key and matches none.
+VULN_KEYS = ("vuln_kev", "vuln_epss_min", "vuln_confidence_in")
+VULN_CONFIDENCES = ("banner", "distro", "authenticated")
+BANNER_NOT_CRITICAL = "banner alone never makes a critical: drop banner from vuln_confidence_in"
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
@@ -94,6 +100,16 @@ def _check_when(when) -> str | None:
         return f"tls_severity_at_least must be one of {', '.join(TLS_SEVERITIES)}"
     if "ssh_fail" in when and when["ssh_fail"] != "any":
         return "ssh_fail must be any"
+    if "vuln_kev" in when and type(when["vuln_kev"]) is not bool:
+        return "vuln_kev must be true or false"
+    if "vuln_epss_min" in when:
+        v = when["vuln_epss_min"]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
+            return "vuln_epss_min must be a number from 0 to 1"
+    if "vuln_confidence_in" in when:
+        v = when["vuln_confidence_in"]
+        if not _is_names(v) or not all(x in VULN_CONFIDENCES for x in v):
+            return f"vuln_confidence_in must be a non-empty list from {', '.join(VULN_CONFIDENCES)}"
     return None
 
 
@@ -114,6 +130,9 @@ def _parse(raw: dict) -> RuleSet:
         problem = (f"missing {missing[0]}" if missing
                    else f"severity must be one of {', '.join(SEVERITIES)}" if item["severity"] not in SEVERITIES
                    else _check_when(item["when"]))
+        if not problem and item["severity"] == "critical" \
+                and "banner" in (item["when"].get("vuln_confidence_in") or []):
+            problem = BANNER_NOT_CRITICAL
         if problem:
             rs.errors.append(f"rules[{i}] ({item.get('id', '?')}): {problem}")
             continue
@@ -167,9 +186,38 @@ def _names(device: dict) -> list[str]:
     return [x for x in (n["netbios"], n["rdp"], *n["tls"]) if x]
 
 
-def matches(device: dict, when: dict) -> bool:
+def _vuln_row_ok(row: dict, when: dict, critical: bool) -> bool:
+    confidence = row.get("confidence")
+    if row.get("status") == UNVERIFIED:
+        return False                      # distro-named banner, likely backported: no rule fires
+    if critical and confidence not in ("distro", "authenticated"):
+        return False                      # a banner (or unverified) row never makes a critical
+    if "vuln_kev" in when and bool(row.get("kev")) is not when["vuln_kev"]:
+        return False
+    if "vuln_epss_min" in when:
+        epss = row.get("epss")
+        if isinstance(epss, bool) or not isinstance(epss, (int, float)) \
+                or epss < when["vuln_epss_min"]:
+            return False                  # no score is no claim
+    if "vuln_confidence_in" in when and confidence not in when["vuln_confidence_in"]:
+        return False
+    return True
+
+
+def _vulns_match(device: dict, when: dict, critical: bool) -> bool:
+    rows = device.get("vulns")
+    return isinstance(rows, list) and any(isinstance(r, dict) and _vuln_row_ok(r, when, critical)
+                                          for r in rows)
+
+
+def matches(device: dict, when: dict, critical: bool = False) -> bool:
+    """critical: the rule is a critical one, so banner-confidence vuln rows do not count."""
     open_ports = {p["port"] for p in device["ports"]}
+    if any(k in when for k in VULN_KEYS) and not _vulns_match(device, when, critical):
+        return False
     for key, want in when.items():
+        if key in VULN_KEYS:
+            continue
         ok = {
             "ports_all": lambda: set(want) <= open_ports,
             "ports_any": lambda: bool(set(want) & open_ports),
@@ -209,7 +257,9 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
 def evaluate(devices: list[dict], rules: list[Rule]) -> list[dict]:
     findings = []
     for rule in rules:
-        hits = [{"id": d["id"], "name": (_names(d) or [""])[0]} for d in devices if matches(d, rule.when)]
+        critical = rule.severity == "critical"
+        hits = [{"id": d["id"], "name": (_names(d) or [""])[0]} for d in devices
+                if matches(d, rule.when, critical)]
         if hits:
             findings.append({"rule": rule.id, "severity": rule.severity, "title": rule.title,
                              "action": rule.action, "devices": hits})

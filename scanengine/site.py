@@ -148,6 +148,9 @@ class Site:
     report_marking: str = REPORT_TEXT_DEFAULTS["marking"]
     report_cover_kicker: str = REPORT_TEXT_DEFAULTS["cover_kicker"]
     report_cover_note: str = REPORT_TEXT_DEFAULTS["cover_note"]
+    # site.yml vulns.hide_low_nofix: Ubuntu "no fix released" CVEs under CVSS 7 leave the report's
+    # main CVE tables (still counted, listed in an appendix); on unless a site turns it off
+    vulns_hide_low_nofix: bool = True
 
     def scope(self) -> Scope:
         return Scope.load(self.dir)
@@ -245,6 +248,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
         intensity = parse_intensity(cfg.get("intensity"), f, required=True)
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
+    hide_low_nofix = _vulns(cfg.get("vulns"), f)
 
     for fname in SCOPE_FILES:
         if not (d / fname).is_file():
@@ -260,7 +264,27 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 report_footer=report_footer, dir=d, analyst=analyst, intensity=intensity,
                 theme=theme, report_marking=report_text["marking"],
                 report_cover_kicker=report_text["cover_kicker"],
-                report_cover_note=report_text["cover_note"])
+                report_cover_note=report_text["cover_note"],
+                vulns_hide_low_nofix=hide_low_nofix)
+
+
+VULNS_KEYS = ("hide_low_nofix",)
+
+
+def _vulns(block, f) -> bool:
+    """site.yml `vulns:` read by hand with its own unknown-key check; null or absent = defaults."""
+    if block is None:
+        return True
+    if not isinstance(block, dict):
+        raise SiteError(f"{f}: vulns must be a mapping")
+    unknown = sorted(str(k) for k in block if k not in VULNS_KEYS)
+    if unknown:
+        raise SiteError(f"{f}: vulns: unknown key(s) {', '.join(unknown)} "
+                        f"(known: {', '.join(VULNS_KEYS)})")
+    value = block.get("hide_low_nofix", True)
+    if type(value) is not bool:
+        raise SiteError(f"{f}: vulns.hide_low_nofix must be true or false")
+    return value
 
 
 def _theme(block, d: Path, f) -> Theme:
