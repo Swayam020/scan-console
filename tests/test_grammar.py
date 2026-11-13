@@ -65,8 +65,18 @@ def test_nuclei_forced_flags_appended(ctx):
     final, targets = vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", "http/technologies",
                                     "-jle", "nuclei.jsonl"], ctx)
     assert targets == ["http://192.0.2.5:80"]
-    tail = final[-8:]
-    assert tail == ["-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-rl", "50", "-c", "10"]
+    tail = final[-4:]
+    assert tail == ["-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc"]
+    assert "-rl" not in final and "-c" not in final
+
+
+def test_nuclei_rate_and_per_host_flags_refused(ctx):
+    """-rl/-c are injected by the guard, never accepted from a caller. v3.11.1's
+    -per-host-rate-limit would unlimit the global cap, so it is refused too."""
+    for extra in (["-rl", "50"], ["-c", "10"], ["-rl", "9999"], ["-c", "25"],
+                  ["-per-host-rate-limit"], ["-bs", "25"]):
+        with pytest.raises(Refused):
+            vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", *extra], ctx)
 
 
 def test_nuclei_automatic_scan_allowed_without_t(ctx):

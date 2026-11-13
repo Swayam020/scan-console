@@ -16,6 +16,7 @@ DANGEROUS = ["-iL", "-iR", "-T5", "-T4", "-Tinsane", "--min-rate", "--script", "
              "192.0.2.1", "3221225989", "http://198.51.100.5", "http://192.0.2.1",
              "file:///etc/passwd", "192.0.2.0/24", "-A", "--privileged", "-e", "-iserver",
              "-headless", "-tags", "-t", "../../etc", "-o", "/tmp/out", "-s", "-rate", "100000",
+             "-per-host-rate-limit", "-bs", "25",
              "--localnet", "ldap", "-path", "--jsonfile", "-oX", "-jle", "--ip", "all",
              "--connect-timeout", "--warnings", "off", "--file", "--mx", "--add-ca", "-U"]
 SAFE = ["192.0.2.5", "192.0.2.6", "http://192.0.2.5", "192.0.2.5:443", "-sT", "-Pn", "-n",
@@ -24,7 +25,7 @@ SAFE = ["192.0.2.5", "192.0.2.6", "http://192.0.2.5", "192.0.2.5:443", "-sT", "-
 BANNED = {"-iL", "-iR", "-T4", "-T5", "-Tinsane", "--min-rate", "-oN", "-oG", "-oA", "-l",
           "-list", "-code", "-H", "-M", "--shares", "-x", "--exec-method", "-A", "--privileged",
           "-e", "-iserver", "-headless", "-tags", "--localnet", "-path", "vuln", "exploit",
-          "--file", "--mx", "--add-ca", "all", "off"}
+          "--file", "--mx", "--add-ca", "all", "off", "-per-host-rate-limit"}
 OUTPUT_FLAGS = {"-oX", "-jle", "-o", "--jsonfile"}
 RATE_FLAGS = {"-rl", "-rate", "-c", "-t"}
 
@@ -59,6 +60,9 @@ def assert_safe(tool, final, targets, ctx):
         assert final[:8] == list(GRAMMARS["testssl"].forced_before), final
         assert final.count("--ip") == 1 and final.count("--connect-timeout") == 1, final
         assert len(targets) == 1 and final[-1] == targets[0], final
+    if tool == "nuclei":
+        assert "-rl" not in final and "-c" not in final, final
+        assert "-per-host-rate-limit" not in final, final
     if tool == "nxc":
         # smb, in-scope targets, and exactly one thread count of at most 32 (nxc's default is 256)
         assert final[0] == "smb" and final.count("-t") == 1, final
