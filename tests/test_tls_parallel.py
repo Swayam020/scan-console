@@ -26,7 +26,7 @@ def gctx(ctx):
     return Ctx(ctx.scope, ctx.run_dir, ctx.run_dir / "tpl")
 
 
-def play_mass(tmp_path, bodies=None, timeout_all=False, tamper=False, refuse_check=True):
+def play_mass(tmp_path, bodies=None, timeout_all=False, tamper=False, refuse_check=True, rc=0):
     """Plays testssl-mass: vets the call with the real grammar (which reads and re-validates the
     file), then writes each line's --jsonfile/--logfile. bodies: target -> JSON text, None = no
     file, "INTERRUPTED" = what a child killed at MAX_WAIT_TEST leaves."""
@@ -53,7 +53,7 @@ def play_mass(tmp_path, bodies=None, timeout_all=False, tamper=False, refuse_che
                 f.write("x\n")
         if timeout_all:
             raise subprocess.TimeoutExpired(["testssl"], 1)
-        return 0
+        return rc
     guard = FakeGuard(tmp_path, handler=handler)
     return guard, seen
 
@@ -135,7 +135,8 @@ def test_same_results_as_sequential_on_the_fixture_set(tmp_path):
     assert seen["targets"][0][:2] == ["192.0.2.5:389", "192.0.2.6:443"]
     assert "192.0.2.40" not in json.dumps(seen["targets"])           # fragile still excluded
     assert (seq_dir / "tls.json").read_text() == (par_dir / "tls.json").read_text()
-    drop = {"errors", "mode", "parallel", "targets_file_sha256", "max_tls_ports_per_host"}
+    drop = {"errors", "mode", "parallel", "targets_file_sha256", "max_tls_ports_per_host",
+            "mass_exit"}
     assert {k: v for k, v in seq.counts.items() if k not in drop} == {
         k: v for k, v in par.counts.items() if k not in drop}
     assert seq.state == par.state == "done"
@@ -144,7 +145,7 @@ def test_same_results_as_sequential_on_the_fixture_set(tmp_path):
     assert par.counts["errors"] == {"ERR_FCREATE": 1, "mass-mode: scanProblem": 1,
                                     "mass-mode: unknown": 2}
     assert set(par.counts) == set(seq.counts) | {"mode", "parallel", "targets_file_sha256",
-                                                 "max_tls_ports_per_host"}
+                                                 "max_tls_ports_per_host", "mass_exit"}
 
 
 def test_a_child_killed_at_max_wait_test_is_failed_not_missing(tmp_path):
@@ -396,3 +397,23 @@ def test_item3_a_run_path_that_cannot_be_a_targets_line_falls_back_to_sequential
     assert "cannot be written as a testssl targets line" in result.reason
     assert result.counts["parallel_fallback"].startswith("run path")
     assert not (run_dir / "tls" / "targets.txt").exists()
+
+
+def test_item4_the_mass_parents_exit_code_is_recorded(tmp_path):
+    """Spark item 4: a 254 (ERR_CMDLINE) parent must not read as 'every host is down'."""
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, bodies={t: None for t in
+                                              ("192.0.2.5:443", "192.0.2.5:389", "192.0.2.6:8443")},
+                            rc=254)
+    result = run_mass(tmp_path, guard, seen)
+    assert result.counts["mass_exit"] == 254
+    assert result.counts["errors"]["mass parent: ERR_CMDLINE"] == 1
+    assert result.state == "failed" and "testssl-mass exited 254 (ERR_CMDLINE)" in result.reason
+
+
+def test_item4_a_findings_exit_of_the_parent_is_recorded_but_not_an_error(tmp_path):
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, rc=3)
+    result = run_mass(tmp_path, guard, seen)
+    assert result.counts["mass_exit"] == 3 and "errors" not in result.counts
+    assert result.state == "done" and result.counts["checked"] == 3

@@ -381,11 +381,18 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
                            counts=extra)
     written = hashlib.sha256(text.encode("ascii")).hexdigest()
     extra["targets_file_sha256"] = written
+    rc = None
     try:
-        ctx.guard.call("testssl-mass", ["--quiet", "--file", str(path), "--mode", "parallel"],
-                       MASS_LOG, timeout=mass_timeout(len(start), parallel))
+        rc = ctx.guard.call("testssl-mass", ["--quiet", "--file", str(path), "--mode", "parallel"],
+                            MASS_LOG, timeout=mass_timeout(len(start), parallel))
     except subprocess.TimeoutExpired:
         pass                     # the guard killed the group; each target is judged below
+    if isinstance(rc, int):      # the parent's own exit code, named as the sequential path does
+        extra["mass_exit"] = rc
+        if rc >= 240:
+            _bump(errors, f"mass parent: {testssl_err_name(rc)}")
+            parent = f"testssl-mass exited {rc} ({testssl_err_name(rc)})"
+            note = f"{note}; {parent}" if note else parent
     if _sha256(path) != written:
         return StageResult("failed", reason="tls/targets.txt changed during the testssl call "
                            "(sha256 tripwire); results not trusted", counts=extra)
