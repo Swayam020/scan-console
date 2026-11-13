@@ -272,3 +272,81 @@ def test_a_bad_coverage_block_is_refused_naming_the_file_and_key(tmp_path):
         with pytest.raises(SiteError) as exc:
             _site_with(tmp_path / str(i), block)
         assert says in str(exc.value) and "site.yml" in str(exc.value), block
+
+
+# --- Task 2: the report, the summary, the cli line and the analyst facts ---------------------------
+
+NOW = datetime.fromisoformat("2026-11-13T12:00:00+05:30")
+
+
+def _lab(tmp_path):
+    from scanengine.site import load_site
+    from test_report_context import make_site
+    make_site(tmp_path / "sites", name="lab")
+    return load_site("lab", root=tmp_path / "sites")
+
+
+def _analysed(tmp_path, **kw) -> Path:
+    run_dir = plant(tmp_path)
+    live_analyse(run_dir, **kw)
+    return run_dir
+
+
+def test_the_report_counts_and_expands_a_device_less_fleet_finding(tmp_path):
+    from collections import Counter
+    from scanengine import report
+    ctx = report.build_context(_analysed(tmp_path), _lab(tmp_path), NOW)
+    fleet = [f for f in ctx["findings"] if f["rule"].startswith("fleet-")]
+    assert [f["devices"] for f in fleet] == [[], [], []]
+    per_host = Counter(f["severity"] for f in ctx["findings"] if not f["rule"].startswith("fleet-"))
+    sev = ctx["kpis"]["findings_by_severity"]
+    assert sev["medium"] - per_host["medium"] == 1 and sev["info"] - per_host["info"] == 2
+    inside = next(f for f in fleet if f["rule"] == "fleet-agent-dark-inscope")
+    assert inside["agents"][0]["name"] == "pc-inside" and inside["agents"][0]["last_seen"] != "never"
+    never = next(f for f in fleet if f["rule"] == "fleet-agent-dark-address-unknown")
+    assert never["agents"][0]["last_seen"] == "never"
+    acts = {a["title"]: a for a in ctx["actions"]}
+    assert acts[inside["title"]]["devices"] == 0 and acts[inside["title"]]["agents"] == 1
+    assert all("agents" not in a for a in ctx["actions"] if a["title"] != inside["title"]
+               and not a["title"].startswith("SIEM agents"))
+
+
+def test_a_device_less_finding_raised_to_high_reads_as_agents_in_the_summary(tmp_path):
+    from scanengine import report
+    from scanengine.coverage import CoverageConfig
+    run_dir = _analysed(tmp_path, coverage=CoverageConfig(severity_inscope="high"))
+    points = report.build_context(run_dir, _lab(tmp_path), NOW)["summary_points"]
+    assert ("SIEM agents last seen on the assessed network are not reporting: "
+            "1 agent(s) (pc-inside)") in points
+    assert not any("0 device(s)" in p for p in points)
+
+
+def test_the_report_page_shows_the_agent_evidence_not_an_empty_affects_line(tmp_path):
+    from scanengine import report
+    html = report.render_html(report.build_context(_analysed(tmp_path), _lab(tmp_path), NOW))
+    findings = html[html.index("2 Findings</h2>"):html.index("rule-errors") if "rule-errors" in html
+                    else None]
+    card = findings[findings.index("fleet-agent-dark-inscope"):]
+    card = card[:card.index("</div>")]
+    assert "Affects ." not in card and "Affects" not in card
+    assert "pc-inside" in card and "192.0.2.20" in card and "3 days" in card and "in scope" in card
+    unknown = findings[findings.index("fleet-agent-dark-address-unknown"):]
+    unknown = unknown[:unknown.index("</div>")]
+    assert "pc-never" in unknown and "address unknown" in unknown and "never" in unknown
+    assert "1 agent" in html[html.index("6 Recommended actions"):]
+
+
+def test_the_cli_summary_names_the_agent_count_for_a_fleet_finding(tmp_path):
+    from scanengine import cli
+    text = cli.summary(_analysed(tmp_path))
+    assert ("[medium] SIEM agents last seen on the assessed network are not reporting: "
+            "1 agent(s)") in text
+    assert not any(line.rstrip().endswith(":") for line in text.splitlines())
+
+
+def test_the_analyst_fact_counts_the_agents_and_carries_no_agent_address(tmp_path):
+    from scanengine import analyst
+    index = analyst.build_facts(_analysed(tmp_path), _lab(tmp_path), NOW)["index"]
+    fact = index["F:fleet-agent-dark-inscope"]["data"]
+    assert fact["count"] == 0 and fact["agents"] == 1 and fact["devices"] == []
+    assert "192.0.2.20" not in json.dumps(fact) and "pc-inside" not in json.dumps(fact)

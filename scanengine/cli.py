@@ -84,6 +84,9 @@ def summary(run_dir: Path) -> str:
     lines = [f"run {run_dir.name}: addresses {sum(len(d['ips']) for d in devices)} · devices {len(devices)}"
              + coverage]
     for f in findings["findings"]:
+        if not f["devices"] and isinstance(f.get("agents"), list):   # a device-less fleet finding
+            lines.append(f"  [{f['severity']:<6}] {f['title']}: {len(f['agents'])} agent(s)")
+            continue
         lines.append(f"  [{f['severity']:<6}] {f['title']}: "
                      + ", ".join(d["id"] + (f" ({d['name']})" if d["name"] else "") for d in f["devices"]))
     lines += [f"  rule error: {e}" for e in findings["rule_errors"]]

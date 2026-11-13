@@ -77,7 +77,11 @@ def build_facts(run_dir: Path, site: Site | None, now: datetime) -> dict:
             "without_agent": sum(1 for r in hit if r.get("agent") == "no"),
             "agent_not_reporting": sum(1 for r in hit if r.get("agent_status") not in
                                        (None, "active", "absent", "not checked")),
-            "devices": [{"id": d["id"], "name": d["name"]} for d in f["devices"]]}))
+            "devices": [{"id": d["id"], "name": d["name"]} for d in f["devices"]]}
+            # a device-less fleet finding: how many agents, never their names or addresses (an
+            # address in a fact becomes citable, analyst_validate._allowed_ips)
+            | ({"agents": len(f["agents"])} if not f["devices"] and isinstance(f.get("agents"), list)
+               else {})))
     fragile = {d["id"] for d in devices if d.get("fragile")}
     for r in ctx["appendix_inventory"]:
         facts.append(_fact(f"D:{r['id']}", "device", {

@@ -69,7 +69,17 @@
 <div class="finding f-{{ f.severity }}">
   <p><span class="badge b-{{ f.severity }}">{{ f.severity }}</span> <span class="rule">{{ f.rule }}</span></p>
   <p class="ftitle">{{ f.title }}</p>
+  {% if not f.devices and f.agents is defined %}
+  <p>{{ f.agents | length }} registered agent{{ "" if f.agents | length == 1 else "s" }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days }} days left out, see Appendix F){% endif %}:</p>
+  <table class="grid">
+  <thead><tr><th>Agent</th><th>Last address</th><th>Status</th><th>Last keepalive</th><th>Silent for</th><th>Scope</th></tr></thead>
+  <tbody>
+  {% for a in f.agents %}<tr><td>{{ a.name }}</td><td>{{ a.ip }}</td><td>{{ a.status }}</td><td>{{ a.last_seen }}</td><td>{% if a.age_days is none %}unknown{% else %}{{ a.age_days }} day{{ "" if a.age_days == 1 else "s" }}{% endif %}</td><td>{{ {"in": "in scope", "out": "outside scope"}.get(a.scope, "address unknown") }}</td></tr>
+  {% endfor %}</tbody>
+  </table>
+  {% else %}
   <p>Affects {% for d in f.devices %}{{ d.name }} ({{ d.ips | join(", ") }}){% if not loop.last %}, {% endif %}{% endfor %}.</p>
+  {% endif %}
   <p>Action: {{ f.action }}</p>
 </div>
 {% else %}
@@ -204,7 +214,7 @@
 <table class="grid">
 <thead><tr><th>Severity</th><th>Finding</th><th>Action</th><th>Devices</th></tr></thead>
 <tbody>
-{% for a in actions %}<tr><td><span class="badge b-{{ a.severity }}">{{ a.severity }}</span></td><td>{{ a.title }}</td><td>{{ a.action }}</td><td class="num">{{ a.devices }}</td></tr>
+{% for a in actions %}<tr><td><span class="badge b-{{ a.severity }}">{{ a.severity }}</span></td><td>{{ a.title }}</td><td>{{ a.action }}</td><td class="num">{% if a.agents is defined %}{{ a.agents }} agent{{ "" if a.agents == 1 else "s" }}{% else %}{{ a.devices }}{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if not actions %}<p class="empty">Nothing was found, so there is nothing to action.</p>{% endif %}
