@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{# One device, as this run's inventory describes it: what it is called and answers for, whether it
+   runs an agent, what was open on it, what the web probes hit, what the rules made of it and why
+   the run believes these addresses are one machine. The block at the bottom is the same device in
+   the runs this one may be compared with, which is the only way a page can say "that port was open
+   last week" — every number here is this run's, and no other run's numbers are mixed into them. #}
+{% from "base.html" import run_links %}
+{% block title %}{{ device.id }} · {{ run_id }} · {{ site }} · Scan console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/runs">Runs</a> ·
+    <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> ·
+    <a href="/runs/{{ site }}/{{ run_id }}/hosts">Devices</a></p>
+  <h1>{{ device.id }}{% if device.fragile %} <span class="label">fragile</span>{% endif %}</h1>
+  <p class="lede">{{ device.role }}{% if device.names %} · known as {{ device.names[0] }}{% endif %}
+    {% if device.vendor %} · {{ device.vendor }}{% endif %}.</p>
+</div>
+
+{{ run_links(site, run_id, "hosts") }}
+
+{% if run.state != "done" %}
+<p class="notice notice-warn">This run is {{ run_label(run.state) }}: what is written here is what
+  its analyse stage had finished with when this page was read.</p>
+{% endif %}
+
+<section class="panel">
+  <div class="panel-head"><h2>Identity</h2></div>
+  <dl class="facts">
+    <dt>Addresses</dt><dd>{{ device.ips|join(", ") }}</dd>
+    <dt>Hardware addresses</dt><dd>{{ device.macs|join(", ") or "–" }}</dd>
+    <dt>Names</dt><dd>{{ device.names|join(", ") or "–" }}</dd>
+    <dt>Vendor</dt><dd>{{ device.vendor or "–" }}</dd>
+    <dt>Role</dt><dd>{{ device.role }}</dd>
+    <dt>SMB signing</dt><dd>{{ device.smb_signing or "–" }}</dd>
+    <dt>Fragile</dt><dd>{% if device.fragile %}yes — probes were limited to discovery and port
+      listing{% else %}no{% endif %}</dd>
+  </dl>
+
+  <h2>Wazuh agent</h2>
+  {% if device.agent == "yes" %}
+  <dl class="facts">
+    <dt>Agent id</dt><dd>{{ device.agent_info.id or "–" }}</dd>
+    <dt>Agent name</dt><dd>{{ device.agent_info.name or "–" }}</dd>
+    <dt>Agent OS</dt><dd>{{ device.agent_info.os or "–" }}</dd>
+  </dl>
+  {% elif device.agent == "no" %}
+  {# Checked and empty: the register this run read has nothing for these addresses. #}
+  <p class="notice notice-warn">No agent — this run read the register and it has no entry for any of
+    these addresses. An agent that reports under an address this run did not merge in looks the same
+    from here.</p>
+  {% else %}
+  {# The other answer, and it is not the same one: nobody looked. #}
+  <p class="notice">Agent state not checked — this run read no register of agents, so nothing is
+    known about this device either way.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Open ports</h2>
+    <p class="quiet">{{ device.ports|length }} port{{ "" if device.ports|length == 1 else "s" }},
+      as this run saw them.</p>
+  </div>
+  {% if device.ports %}
+  <table class="grid">
+    <thead><tr><th class="num-col">Port</th><th>Protocol</th><th>Service</th>
+      <th>Product</th></tr></thead>
+    <tbody>
+      {% for p in device.ports %}
+      <tr><td class="num num-col">{{ p.port }}</td><td>{{ p.proto or "–" }}</td>
+        <td>{{ p.service or "–" }}</td><td>{{ p.product or "–" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">This run recorded no open ports on this device.</p>
+  {% endif %}
+
+  <h2>Web templates</h2>
+  {% if device.web %}
+  <ul class="tag-list">
+    {% for template in device.web %}<li><code>{{ template }}</code></li>{% endfor %}
+  </ul>
+  {% else %}
+  <p class="quiet">Nothing: no web template reported anything about this device.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Findings</h2>
+    <p class="quiet">{{ findings|length }} of the run's findings name this device.</p>
+  </div>
+  {% for f in findings %}
+  <div class="finding">
+    <p><span class="badge sev-{{ f.severity }}">{{ f.severity }}</span>
+      <strong>{{ f.title }}</strong>
+      <span class="quiet">{{ f.rule }}</span></p>
+    <p class="detail">{{ f.action }}</p>
+    {% if f.evidence %}
+    <ul class="evidence">{% for line in f.evidence %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="empty">No finding names this device.</p>
+  {% endfor %}
+
+  <h2>Identification</h2>
+  {% if device.evidence %}
+  {# The merge reasons, in the words the inventory stage wrote: without these, "these two addresses
+     are one device" is just an assertion. #}
+  <ul class="evidence">{% for line in device.evidence %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% else %}
+  <p class="quiet">Nothing to explain: this run saw this device at one address, so nothing was
+    merged into it.</p>
+  {% endif %}
+</section>
+
+{# id="history" is the hook the tests read; one row per comparable run, newest first, a row per run
+   that did not see the device too — its absence is the point of the block. #}
+<section class="panel" id="history">
+  <div class="panel-head"><h2>History</h2>
+    <p class="quiet">This device in every other run of {{ site }} it can be compared with — the
+      finished ones on the same range and profile — newest first. Matched by hardware address when
+      this device shows one and by its address when it does not.</p>
+  </div>
+  {% if history %}
+  <table class="grid history-table">
+    <thead><tr><th>Run</th><th>Seen as</th><th class="num-col">Open ports</th></tr></thead>
+    <tbody>
+      {% for h in history %}
+      <tr>
+        <td><a href="/runs/{{ site }}/{{ h.run_id }}">{{ h.run_id }}</a>
+          {% if h.when %}<span class="sub">{{ h.when }}</span>{% endif %}</td>
+        {% if h.seen %}
+        <td>{{ h.ids|join(", ") }}</td>
+        <td class="num num-col">{% if h.ports %}{{ h.ports|join(", ") }}{% else %}none{% endif %}</td>
+        {% else %}
+        <td colspan="2">not seen in this run</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No other finished run of {{ site }} on this range and profile to compare against,
+    so this device has no history to show yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

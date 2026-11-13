@@ -4,7 +4,7 @@
    the clock and the log tail from the status JSON without a re-render; when the run stops it
    reloads, and the finished page — summary, downloads, no Stop button — is the one the server
    renders. With JS off nothing updates by itself, but everything here is already on the page. #}
-{% from "base.html" import token_field %}
+{% from "base.html" import run_links, token_field %}
 {% block title %}Run {{ run_id }} · {{ site }} · Scan console{% endblock %}
 {% block content %}
 {# A `starting` run is one this console launched a second ago, before the engine wrote run.json.
@@ -80,7 +80,9 @@
   <pre class="log-tail">{{ log_tail }}</pre>
 
   {% if not live %}
-  {# The finished run's own summary, from the analyse stage's counts, and what it left behind. #}
+  {# The finished run's own summary, from the analyse stage's counts, and what it left behind. The
+     run's pages come first: while a run is going there is nothing in them to read yet. #}
+  {{ run_links(site, run_id, "run") }}
   <h2>What it found</h2>
   <p class="summary">{% if summary %}{{ summary }}{% else %}No summary: this run never reached
     the analyse stage.{% endif %}</p>

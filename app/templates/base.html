@@ -4,6 +4,19 @@
    {% from "base.html" import token_field %} … {{ token_field() }} #}
 <input type="hidden" name="token" value="{{ token }}">
 {%- endmacro %}
+{% macro run_links(site, run_id, here="") -%}
+{# The pages a finished run has, the same row wherever you are on one of them: nothing else on the
+   console gets you from a run to its devices, and the sidebar cannot hold a link per run. `here` is
+   this page's own slug, so the page you are on is named rather than linked. Task 3 and Task 4 add
+   Findings, Compare and Scope to this list. #}
+<nav class="run-links">
+  {% for slug, label, href in (("run", "Run", "/runs/" ~ site ~ "/" ~ run_id),
+                               ("hosts", "Devices", "/runs/" ~ site ~ "/" ~ run_id ~ "/hosts")) %}
+  {%- if slug == here %}<span class="label">{{ label }}</span>
+  {%- else %}<a href="{{ href }}">{{ label }}</a>{% endif %}
+  {% endfor %}
+</nav>
+{%- endmacro %}
 <!doctype html>
 <html lang="en" class="no-js">
 <head>

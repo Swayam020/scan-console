@@ -154,6 +154,31 @@ th[aria-sort] .sort { color: var(--ink); }
 th[aria-sort="ascending"] .sort::after { content: " \25B2"; font-size: .7em; }
 th[aria-sort="descending"] .sort::after { content: " \25BC"; font-size: .7em; }
 
+/* The pages one run has (M3): the same row of links on the run, its devices and a device. */
+.run-links { display: flex; align-items: baseline; gap: .9rem; flex-wrap: wrap;
+             margin: 0 0 1.25rem; font-size: .95rem; font-weight: 500; }
+.run-links a { text-decoration: none; }
+.run-links .label { font-weight: 600; color: var(--ink); }
+
+/* Severity badges: the five words scanengine/rules.py knows, coloured the same everywhere. */
+.badge { display: inline-block; font: 600 .78rem/1.4 var(--text); letter-spacing: .03em;
+         text-transform: uppercase; color: var(--panel); background: var(--idle);
+         border-radius: 3px; padding: .1rem .4rem; }
+.sev-critical { background: var(--bad);
+                box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 22%, transparent); }
+.sev-high { background: var(--bad); }
+.sev-medium { background: var(--warn); }
+.sev-low { background: var(--signal); }
+.sev-info { background: var(--steel); }
+
+/* A device's page: the templates it was hit on, and the reasons it is one device. */
+.tag-list { list-style: none; display: flex; flex-wrap: wrap; gap: .35rem; margin: .25rem 0 0;
+            padding: 0; }
+.evidence { margin: .25rem 0 .6rem; padding-left: 1.2rem; color: var(--steel); font-size: .92rem; }
+.finding { border-top: 1px solid var(--rule); padding: .6rem 0; }
+.finding:first-of-type { border-top: 0; }
+.finding p { margin: 0 0 .25rem; }
+
 /* Stage progress: full when the stage is done, sliding while it runs (Task 5 fills in the bars)
    and nothing when it never ran. */
 .stage-bar { height: .5rem; border-radius: 3px; background: var(--ear); overflow: hidden;

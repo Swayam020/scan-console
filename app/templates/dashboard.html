@@ -12,6 +12,10 @@
   <div class="panel-head">
     <h2>{{ row.display_name }}</h2>
     <p class="quiet">{{ row.runs }} run{{ "" if row.runs == 1 else "s" }} on record</p>
+    {# The devices the site's newest run found: the dashboard's way into the M3 pages, which only
+       exist for a run that has finished and written an inventory. #}
+    {% if row.run %}<a class="button secondary"
+      href="/runs/{{ row.site }}/{{ row.run.id }}/hosts">Devices</a>{% endif %}
     <a class="button primary" href="/scans/new?site={{ row.site }}">New scan</a>
   </div>
   {% if row.error %}
