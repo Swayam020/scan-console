@@ -260,3 +260,48 @@ def test_committed_default_and_example_site_rules_layer_without_errors():
     assert rs.roles[0].role == "example-app"                 # site roles come first
     assert "domain-controller" in [r.role for r in rs.roles]
     assert len(rs.rules) == len(load(CONFIG_RULES).rules)    # the example site disables nothing
+
+
+# --- the shipped rules are a product default: generic, never one client's names -------------------
+
+def _role_of(dev):
+    assign_roles([dev], load(CONFIG_RULES).roles)
+    return dev["role"]
+
+
+@pytest.mark.parametrize("name", ["PAM-VAULT01", "corp-vault01", "SRV-BEYONDTRUST", "delinea-ss",
+                                  "THYCOTIC-SS1", "hashi-vault"])
+def test_any_privileged_access_vault_is_a_pam_vault(name):
+    assert _role_of(device("192.0.2.10", ports=(443,), netbios=name)) == "pam-vault"
+
+
+@pytest.mark.parametrize("name", ["CORP-PSM", "PSM01", "jumphost-2", "BASTION"])
+def test_a_privileged_session_or_jump_host_is_a_jump_server(name):
+    assert _role_of(device("192.0.2.11", ports=(3389,), netbios=name)) == "jump-server"
+
+
+@pytest.mark.parametrize("name", ["PAMELA-PC", "VAULTBOY-LAPTOP", "XPSM", "DESKTOP-JUMPER7"])
+def test_a_user_pc_whose_name_merely_contains_the_word_is_not_tier0(name):
+    assert _role_of(device("192.0.2.12", ports=(445,), netbios=name)) == "windows"
+
+
+@pytest.mark.parametrize("vendor", ["Hangzhou Hikvision Digital Technology", "Zhejiang Dahua Technology",
+                                    "Axis Communications AB", "Hanwha Vision", "Zhejiang Uniview Technologies"])
+def test_well_known_camera_makers_are_cameras_without_rtsp(vendor):
+    assert _role_of(device("192.0.2.13", ports=(80,), vendor=vendor)) == "camera"
+
+
+@pytest.mark.parametrize("role_name", ["PAM-VAULT01", "CORP-PSM"])
+def test_tier0_without_an_agent_is_found_for_vaults_and_jump_servers(role_name):
+    devs = [device("192.0.2.14", ports=(3389,), netbios=role_name)]
+    rs = load(CONFIG_RULES)
+    assign_roles(devs, rs.roles)
+    assert "tier0-no-agent" in [f["rule"] for f in evaluate(devs, rs.rules)]
+
+
+def test_shipped_rules_name_no_client_distributor_or_org():
+    # a client's own names belong in sites/<name>/rules.yml; camera makers (incl. regional ones)
+    # are product knowledge
+    text = CONFIG_RULES.read_text(encoding="utf-8").lower()
+    for term in ("corp", "clientco", "198.51.100."):
+        assert term not in text, term
