@@ -338,7 +338,12 @@ def _web_carry(run: RunState) -> dict | None:
     return {"carried": carried, "total": carried + scanned,
             "from": str(counts.get("carried_from") or ""),
             "findings": counts.get("carried_findings") if type(counts.get("carried_findings"))
-            is int else 0}
+            is int else 0,
+            # web vs other-port (Pass B host rule) carried lines; None for a run before the split
+            "web_findings": counts.get("carried_web_findings")
+            if type(counts.get("carried_web_findings")) is int else None,
+            "other_findings": counts.get("carried_other_findings")
+            if type(counts.get("carried_other_findings")) is int else None}
 
 
 def _stage_done(run: RunState, name: str) -> bool:

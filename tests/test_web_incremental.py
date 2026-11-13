@@ -71,6 +71,8 @@ def test_all_unchanged_means_no_nuclei_call_and_findings_carried(tmp_path):
     assert result.state == "done"
     c = result.counts
     assert (c["carried"], c["scanned"], c["carried_from"], c["carried_findings"]) == (2, 0, BASE, 2)
+    # item 8: "a" on port 80 is a web finding, "ssh-weak" on port 22 is not
+    assert (c["carried_web_findings"], c["carried_other_findings"]) == (1, 1)
     assert c["findings"] == 2 and c["pass_a_total_requests"] == web.ALL_CARRIED
     merged = [json.loads(line) for line in (run_dir / "nuclei.jsonl").read_text().splitlines()]
     assert {o["carried_from"] for o in merged} == {BASE}

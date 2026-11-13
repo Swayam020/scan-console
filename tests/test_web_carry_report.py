@@ -37,7 +37,7 @@ def test_diff_ignores_carried_templates():
     assert diff(before, after) == diff(before, before)
 
 
-def _carried_run(tmp_path, carried_from=BASE):
+def _carried_run(tmp_path, carried_from=BASE, split=None):
     devices = [dict(d) for d in DEVICES]
     devices[0]["web"] = ["apache-verify", "fresh-one"]
     devices[0]["web_carried"] = {"apache-verify": dict(TAG, carried_from=carried_from)}
@@ -45,7 +45,7 @@ def _carried_run(tmp_path, carried_from=BASE):
     state = RunState.load(run_dir)
     state.stages["web"] = StageState(state="done", counts={
         "carried": 3, "scanned": 1, "carried_from": carried_from, "carried_findings": 5,
-        "findings": 6})
+        "findings": 6} | (split or {}))
     state.save(run_dir)
     return run_dir
 
@@ -53,7 +53,8 @@ def _carried_run(tmp_path, carried_from=BASE):
 def test_report_line_and_marks(tmp_path, site):  # noqa: F811
     run_dir = _carried_run(tmp_path)
     ctx = report.build_context(run_dir, site, NOW)
-    assert ctx["web_carry"] == {"carried": 3, "total": 4, "from": BASE, "findings": 5}
+    assert ctx["web_carry"] == {"carried": 3, "total": 4, "from": BASE, "findings": 5,
+                                "web_findings": None, "other_findings": None}
     html = report.render_html(ctx)
     assert f"3 of 4 web services unchanged since run {BASE}; findings carried forward." in html
     assert f"apache-verify (carried from run {BASE}, last checked in run 20261111_100000)" in html
@@ -77,7 +78,7 @@ def test_analyst_gap_says_what_was_carried(tmp_path, site):  # noqa: F811
     gaps = [f["data"] for f in facts if f["kind"] == "gap"]
     text = json.dumps(gaps)
     assert f"3 of 4 web services were unchanged since run {BASE}" in text
-    assert "5 web finding(s) were carried forward" in text
+    assert "5 finding(s) were carried forward" in text
 
 
 def test_host_page_detail_marks_carried(tmp_path):
@@ -86,3 +87,20 @@ def test_host_page_detail_marks_carried(tmp_path):
                                                               "bad": "x", 5: TAG})
     assert _detail(dev)["web_carried"] == {"apache-verify": TAG}
     assert _detail(dict(DEVICES[0]))["web_carried"] == {}
+
+
+def test_item8_analyst_gap_counts_web_and_non_web_carried_findings_apart(tmp_path, site):  # noqa: F811
+    """A port-22 line carried by the Pass B host rule is not a 'web finding'."""
+    run_dir = _carried_run(tmp_path, split={"carried_web_findings": 3, "carried_other_findings": 2})
+    text = json.dumps([f["data"] for f in analyst.build_facts(run_dir, site, NOW)["facts"]
+                       if f["kind"] == "gap"])
+    assert "3 web finding(s)" in text and "5 web finding(s)" not in text
+    assert "2 finding(s) on other ports of those hosts" in text
+    ctx = report.build_context(run_dir, site, NOW)
+    assert ctx["web_carry"]["web_findings"] == 3 and ctx["web_carry"]["other_findings"] == 2
+
+
+def test_item8_an_older_run_without_the_split_never_says_web(tmp_path, site):  # noqa: F811
+    text = json.dumps([f["data"] for f in analyst.build_facts(_carried_run(tmp_path), site, NOW)
+                       ["facts"] if f["kind"] == "gap"])
+    assert "5 finding(s) were carried forward" in text and "web finding(s)" not in text

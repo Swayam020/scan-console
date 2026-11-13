@@ -193,7 +193,12 @@ def run(ctx: StageContext) -> StageResult:
             indent=1))
         counts |= {"carried": len(plan.carried), "scanned": len(plan.scan),
                    "carried_from": baseline.run_id if plan.carried else None,
-                   "carried_findings": len(lines)}
+                   "carried_findings": len(lines),
+                   # item 8: a line on a carried web service vs one carried by the Pass B host rule
+                   "carried_web_findings": sum(1 for o in lines
+                                               if webcarry.line_service_url(o) in plan.carried),
+                   "carried_other_findings": sum(1 for o in lines
+                                                 if webcarry.line_service_url(o) not in plan.carried)}
         if ctx.full_web:
             counts["full_web"] = True
         elif not plan.carried and why:
