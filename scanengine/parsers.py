@@ -246,3 +246,37 @@ def parse_testssl(path: Path) -> list[dict]:
                      "severity": sev, "finding": _text(finding),
                      "cve": cve if isinstance(cve, str) else ""})
     return rows
+
+
+SSH_ALGORITHM_KINDS = ("kex", "key", "enc", "mac")
+
+
+def parse_ssh_audit(text: str) -> dict | None:
+    """ssh-audit -j -> {software, fail: [algorithm names with a fail note], warn: how many
+    algorithms carry a warn note, cves: [ids]}, from the last line that parses as a JSON object
+    (stderr noise can precede it); None when there is no report at all."""
+    obj = None
+    for line in reversed(text.splitlines()):
+        try:
+            candidate = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict):
+            obj = candidate
+            break
+    if obj is None:
+        return None
+    fail, warn = [], 0
+    for kind in SSH_ALGORITHM_KINDS:
+        for alg in obj.get(kind) or []:
+            if not isinstance(alg, dict) or not isinstance(alg.get("algorithm"), str):
+                continue
+            notes = alg.get("notes") if isinstance(alg.get("notes"), dict) else {}
+            if notes.get("fail") and alg["algorithm"] not in fail:
+                fail.append(_text(alg["algorithm"]))
+            warn += bool(notes.get("warn"))
+    banner = obj.get("banner") if isinstance(obj.get("banner"), dict) else {}
+    cves = [c.get("name") if isinstance(c, dict) else c for c in obj.get("cves") or []]
+    return {"software": _text(banner.get("software")) or _text(banner.get("raw")),
+            "fail": fail, "warn": warn,
+            "cves": [_text(c) for c in cves if isinstance(c, str) and c]}

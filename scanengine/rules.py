@@ -10,7 +10,7 @@ import yaml
 
 CONDITIONS = {"ports_all", "ports_any", "name_regex", "vendor_regex", "product_regex",
               "role_in", "wazuh", "smb_signing", "smbv1", "smb_dc", "tls_ids_any",
-              "tls_severity_at_least"}
+              "tls_severity_at_least", "ssh_fail"}
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 RULE_KEYS = ("id", "severity", "title", "when", "action")
 REGEX_KEYS = ("name_regex", "vendor_regex", "product_regex")
@@ -83,6 +83,8 @@ def _check_when(when) -> str | None:
         return "tls_ids_any must be a non-empty list of testssl.sh ids"
     if "tls_severity_at_least" in when and when["tls_severity_at_least"] not in TLS_SEVERITIES:
         return f"tls_severity_at_least must be one of {', '.join(TLS_SEVERITIES)}"
+    if "ssh_fail" in when and when["ssh_fail"] != "any":
+        return "ssh_fail must be any"
     return None
 
 
@@ -179,6 +181,7 @@ def matches(device: dict, when: dict) -> bool:
                 i["kind"] == "vulnerability" and i["severity"].lower() in TLS_SEVERITIES
                 and TLS_SEVERITIES.index(i["severity"].lower()) >= TLS_SEVERITIES.index(want)
                 for i in device.get("tls_issues") or []),
+            "ssh_fail": lambda: any(a.get("fail") for a in device.get("ssh") or []),
         }[key]()
         if not ok:
             return False

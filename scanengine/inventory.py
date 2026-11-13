@@ -92,6 +92,7 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     versions = _load(run_dir, "versions.json", {})
     smb = _load(run_dir, "smb.json", {})
     tls_issues = _load(run_dir, "tls.json", {})
+    ssh = _load(run_dir, "ssh.json", {})
     agents = {a["ip"]: {"id": a["id"], "name": a["name"], "os": a["os"]}
               for a in (_agents(run_dir) or []) if a["status"] == "active"}
     web = defaultdict(set)
@@ -119,7 +120,7 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
                        "agent": agents.get(ip),
                        "web": web.get(ip, set()), "http": http.get(ip, []),
-                       "tls_issues": tls_issues.get(ip, [])}
+                       "tls_issues": tls_issues.get(ip, []), "ssh": ssh.get(ip, [])}
     return records
 
 
@@ -197,6 +198,7 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
             "web": sorted({t for r in recs for t in r["web"]}),
             "http": sorted((h for r in recs for h in r["http"]), key=lambda h: (h["port"], h["url"])),
             "tls_issues": [i for r in recs for i in r["tls_issues"]],
+            "ssh": [a for r in recs for a in r["ssh"]],
             "fragile": any(scope.is_fragile(ip) for ip in ips),
             "role": None, "evidence": evidence})
     return sorted(devices, key=lambda d: ip_key(d["id"]))

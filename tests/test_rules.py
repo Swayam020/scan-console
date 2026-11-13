@@ -376,3 +376,24 @@ def test_shipped_tls_rules():
     assert [d["id"] for d in found["tls-legacy-protocol"]["devices"]] == ["192.0.2.5"]
     assert found["tls-known-weakness"]["severity"] == "high"
     assert [d["id"] for d in found["tls-known-weakness"]["devices"]] == ["192.0.2.6"]
+
+
+# --- ssh-audit (M5 Task 7) -------------------------------------------------------------------
+def test_ssh_fail_condition_and_rule():
+    assert _check_when({"ssh_fail": "any"}) is None
+    assert _check_when({"ssh_fail": True}) is not None and _check_when({"ssh_fail": "all"}) is not None
+    weak = dict(device("192.0.2.5", ports=(22,)), ssh=[
+        {"port": 22, "software": "", "fail": ["ssh-rsa"], "warn": 0, "cves": ["CVE-2021-41617"]}])
+    clean = dict(device("192.0.2.6", ports=(22,)), ssh=[
+        {"port": 22, "software": "", "fail": [], "warn": 2, "cves": ["CVE-2021-41617"]}])
+    unchecked = device("192.0.2.7", ports=(22,))
+    assert matches(weak, {"ssh_fail": "any"})
+    assert not matches(clean, {"ssh_fail": "any"}) and not matches(unchecked, {"ssh_fail": "any"})
+    rs = load(CONFIG_RULES)
+    devs = [weak, clean, unchecked]
+    assign_roles(devs, rs.roles)
+    found = evaluate(devs, rs.rules)
+    rule = next(f for f in found if f["rule"] == "ssh-weak-algorithms")
+    assert rule["severity"] == "low" and [d["id"] for d in rule["devices"]] == ["192.0.2.5"]
+    # banner-based CVEs are recorded, never a finding of their own (spec §8a confidence)
+    assert not any("CVE" in f["title"] or "cve" in f["rule"] for f in found)

@@ -135,3 +135,9 @@ def test_tls_runs_after_web_and_needs_ports():
     from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
     assert STAGE_ORDER.index("tls") == STAGE_ORDER.index("web") + 1
     assert DEPENDS["tls"] == "ports" and "tls" in default_registry()
+
+
+def test_ssh_runs_after_tls_and_needs_ports():
+    from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
+    assert STAGE_ORDER.index("ssh") == STAGE_ORDER.index("tls") + 1
+    assert DEPENDS["ssh"] == "ports" and "ssh" in default_registry()

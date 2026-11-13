@@ -5,6 +5,8 @@
 # record for matches neither smbv1 nor smb_dc state. From the tls stage (testssl.sh): tls_ids_any
 # [ids] (any issue with one of these ids) and tls_severity_at_least (low|medium|high|critical; a
 # known vulnerability at or above it; an offered legacy protocol is not a vulnerability here).
+# From the ssh stage (ssh-audit): ssh_fail (any) - an SSH service offers an algorithm ssh-audit
+# fails. Banner-based SSH CVEs are recorded on the device, never a finding by themselves.
 roles:
   - role: domain-controller
     when: { ports_all: [53, 88, 389, 445] }
@@ -84,6 +86,11 @@ rules:
     title: "AnyDesk running"
     when: { name_regex: "AnyDesk Client" }
     action: "Confirm AnyDesk is sanctioned; enforce password and allow-list, or remove it."
+  - id: ssh-weak-algorithms
+    severity: low
+    title: "SSH offers weak algorithms"
+    when: { ssh_fail: any }
+    action: "Remove the failing key-exchange, host-key, cipher and MAC algorithms from the SSH server configuration (see the ssh-audit list in the appendix)."
   - id: printer-on-lan
     severity: low
     title: "Printer management reachable on the user LAN"

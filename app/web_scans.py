@@ -30,7 +30,7 @@ router = APIRouter()
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_FILE = REPO_ROOT / "config" / "profiles.yml"
 # The same tuple scanengine/pipeline.py defines; see the docstring for why it is copied here.
-STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "wazuh")
+STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
 PREVIEW_LIST_LIMIT = 1024          # a wider range than this is counted, not listed host by host
 PREVIEW_NAMED = 8                  # excluded addresses named on the line before "… N more"
 

@@ -190,3 +190,12 @@ def test_tls_json_becomes_the_device_tls_issues(tmp_path):
     (tmp_path / "tls.json").write_text(json.dumps({"192.0.2.5": [issue]}))
     a, b = build(tmp_path, {}, SCOPE)
     assert a["tls_issues"] == [issue] and b["tls_issues"] == []
+
+
+def test_ssh_json_becomes_the_device_ssh_list(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.5", "mac": "", "seen_by": "tcp"},
+                         {"ip": "192.0.2.6", "mac": "", "seen_by": "tcp"}], {})
+    entry = {"port": 22, "software": "OpenSSH_8.9p1", "fail": ["ssh-rsa"], "warn": 1, "cves": []}
+    (tmp_path / "ssh.json").write_text(json.dumps({"192.0.2.5": [entry]}))
+    a, b = build(tmp_path, {}, SCOPE)
+    assert a["ssh"] == [entry] and b["ssh"] == []

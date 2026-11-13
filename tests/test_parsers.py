@@ -186,3 +186,20 @@ def test_parse_testssl_of_garbage_or_a_missing_file_is_empty(tmp_path):
     (tmp_path / "obj.json").write_text('{"id": "SSLv3"}')
     for name in ("torn.json", "obj.json", "missing.json"):
         assert parse_testssl(tmp_path / name) == []
+
+
+# --- ssh-audit (M5 Task 7) -------------------------------------------------------------------
+from scanengine.parsers import parse_ssh_audit                       # noqa: E402
+
+
+def test_parse_ssh_audit_reads_the_last_json_object_through_noise():
+    got = parse_ssh_audit((FIXTURES / "m5" / "ssh-audit.log").read_text())
+    assert got == {"software": "OpenSSH_8.9p1",
+                   "fail": ["diffie-hellman-group1-sha1", "ecdh-sha2-nistp256", "ssh-rsa",
+                            "3des-cbc", "hmac-sha1"],
+                   "warn": 3, "cves": ["CVE-2021-41617"]}
+
+
+def test_parse_ssh_audit_without_an_object_is_none():
+    assert parse_ssh_audit("garbage\n[1, 2]\n{\"torn\": \n") is None
+    assert parse_ssh_audit("") is None

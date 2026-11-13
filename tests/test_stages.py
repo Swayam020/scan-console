@@ -536,3 +536,57 @@ def test_tls_without_tls_ports_is_done_with_zero(tmp_path):
     guard = play_testssl(tmp_path)
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
     assert guard.calls == [] and result.state == "done" and result.counts["targets"] == 0
+
+
+# --- ssh: algorithm audit with ssh-audit (M5 Task 7) ---------------------------------------
+from scanengine.stages import ssh                                   # noqa: E402
+
+SSH_LOG = (FIXTURES / "m5" / "ssh-audit.log").read_text()
+
+
+def play_ssh_audit(tmp_path, rcs=None, texts=None):
+    def handler(tool, args, log):
+        target = f"{args[-1]}:{args[args.index('-p') + 1]}"
+        (tmp_path / log).write_text((texts or {}).get(target, SSH_LOG))
+        return (rcs or {}).get(target, 3)        # ssh-audit exits non-zero when it finds failures
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_ssh_audits_ssh_services_and_port_22_but_never_fragile_hosts(tmp_path):
+    ports_json(tmp_path, {"192.0.2.5": [22], "192.0.2.6": [2222, 80], "192.0.2.7": [443],
+                          "192.0.2.40": [22]})
+    versions_json(tmp_path, {"192.0.2.6": [(2222, "ssh", False), (80, "http", False)]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = play_ssh_audit(tmp_path)
+    result = ssh.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("ssh-audit")))
+    assert guard.calls == [("ssh-audit", ["-j", "-p", "22", "192.0.2.5"]),
+                           ("ssh-audit", ["-j", "-p", "2222", "192.0.2.6"])]
+    assert guard.logs == ["ssh/192.0.2.5_22.log", "ssh/192.0.2.6_2222.log"]
+    vet_calls(guard, scope=scope)
+    saved = read(tmp_path, "ssh.json")
+    assert saved["192.0.2.6"] == [{"port": 2222, "software": "OpenSSH_8.9p1",
+                                   "fail": ["diffie-hellman-group1-sha1", "ecdh-sha2-nistp256",
+                                            "ssh-rsa", "3des-cbc", "hmac-sha1"],
+                                   "warn": 3, "cves": ["CVE-2021-41617"]}]
+    assert result.state == "done"                 # exit 3 with a report is a completed audit
+    assert result.counts == {"targets": 2, "checked": 2, "failed": 0, "with_failures": 2}
+
+
+def test_ssh_a_target_without_a_report_is_counted_and_all_failed_is_failed(tmp_path):
+    ports_json(tmp_path, {"192.0.2.5": [22], "192.0.2.6": [22]})
+    guard = play_ssh_audit(tmp_path, texts={"192.0.2.5:22": "connection refused\n"})
+    result = ssh.run(make_ctx(tmp_path, guard, tools=tool_infos("ssh-audit")))
+    assert result.state == "done" and result.counts["failed"] == 1
+    assert sorted(read(tmp_path, "ssh.json")) == ["192.0.2.6"]
+    guard = play_ssh_audit(tmp_path, texts={"192.0.2.5:22": "", "192.0.2.6:22": "timeout\n"})
+    result = ssh.run(make_ctx(tmp_path, guard, tools=tool_infos("ssh-audit")))
+    assert result.state == "failed" and "all 2 SSH targets failed" in result.reason
+
+
+def test_ssh_skips_naming_the_tool_and_is_done_without_targets(tmp_path):
+    ports_json(tmp_path, {"192.0.2.5": [443]})
+    result = ssh.run(make_ctx(tmp_path, tools={}))
+    assert result.state == "skipped" and result.reason == "ssh-audit is not installed"
+    guard = play_ssh_audit(tmp_path)
+    result = ssh.run(make_ctx(tmp_path, guard, tools=tool_infos("ssh-audit")))
+    assert guard.calls == [] and result.state == "done" and result.counts["targets"] == 0
