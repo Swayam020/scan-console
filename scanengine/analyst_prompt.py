@@ -17,7 +17,7 @@ from scanengine.site import AnalystConfig
 SYSTEM_PROMPT = (Path(__file__).resolve().parent / "templates" / "analyst-system.txt").read_text(
     encoding="utf-8")
 TIMEOUT = 600                  # a reasoning model on a full /24 takes minutes
-MAX_TOKENS = 12000
+MAX_TOKENS = 32000             # reasoning + a full /24's answer; 12 000 cut the 12 Nov answer off
 
 
 def build_messages(pack: dict) -> list[dict]:
@@ -52,7 +52,10 @@ def ask(cfg: AnalystConfig, messages: list[dict], post=_post, timeout: int = TIM
     except (urllib.error.URLError, OSError, ValueError) as exc:   # TimeoutError is an OSError
         raise AnalystError(f"the model did not answer at {cfg.url}: {exc}") from exc
     try:
-        content = data["choices"][0]["message"]["content"] or ""
+        choice = data["choices"][0]
+        content = choice["message"]["content"] or ""
     except (KeyError, IndexError, TypeError) as exc:
         raise AnalystError("the model's reply had no answer in it") from exc
+    if choice.get("finish_reason") == "length":
+        raise AnalystError(f"the answer was cut off at the {MAX_TOKENS}-token limit")
     return content.split("</think>")[-1].strip()

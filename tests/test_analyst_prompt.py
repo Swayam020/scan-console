@@ -78,3 +78,16 @@ def test_an_unreachable_model_is_an_analyst_error(error):
 def test_a_reply_without_content_is_an_analyst_error():
     with pytest.raises(AnalystError):
         ask(CFG, [], post=lambda *a: {"choices": []})
+
+
+def test_an_answer_cut_off_by_the_token_limit_says_so():
+    post = lambda *a: {"choices": [{"message": {"content": '{"summary": [{"te'},
+                                    "finish_reason": "length"}]}
+    with pytest.raises(AnalystError, match="cut off"):
+        ask(CFG, [], post=post)
+
+
+def test_the_output_budget_leaves_room_for_reasoning_and_a_full_answer():
+    post = FakePost(content="{}")
+    ask(CFG, [], post=post)
+    assert post.calls[0][1]["max_tokens"] >= 32000
