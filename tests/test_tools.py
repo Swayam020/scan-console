@@ -1,4 +1,6 @@
+import re
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -113,3 +115,11 @@ def test_inventory_records_the_version_of_a_found_tool_only(tmp_path, monkeypatc
     infos = tools.inventory(search=str(tmp_path), probe=True)
     assert infos["nmap"].version == "7.95"
     assert infos["nuclei"].version is None       # not found: probed never, version never
+
+
+def test_stage_tools_is_exactly_what_the_stages_call():
+    # the dashboard warns only about these; a stage gaining a tool must update the set
+    called = set()
+    for f in Path(tools.__file__).parent.joinpath("stages").glob("*.py"):
+        called |= set(re.findall(r'guard\.call\(\s*"([^"]+)"', f.read_text(encoding="utf-8")))
+    assert called and set(tools.STAGE_TOOLS) == called
