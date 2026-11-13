@@ -1,8 +1,29 @@
 """Compare two inventories. Devices are matched by MAC when known (DHCP moves IPs), else id."""
+import re
 from pathlib import Path
 
 from scanengine.inventory import agent_active
 from scanengine.run import RUN_ID_RE, RunState
+
+IMPORTED = "imported"
+
+# nmap folds the KDC clock ("server time: YYYY-MM-DD HH:MM:SSZ", sometimes in parentheses)
+# into the product string (product + version + extrainfo). That clock changes every scan
+# and is not a software change, so it is stripped before two banners are compared.
+_SERVER_TIME_RE = re.compile(
+    r"\s*\(?server time:\s*\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}Z?\)?",
+    re.IGNORECASE,
+)
+
+
+def _product_key(product: str) -> str:
+    return _SERVER_TIME_RE.sub("", product or "").strip()
+
+
+def profiles_comparable(a: str, b: str) -> bool:
+    """Same profile, or either run was imported from a harness: those still share a range
+    and can be compared, with a warning on the compare page."""
+    return a == b or a == IMPORTED or b == IMPORTED
 
 
 def _key(device: dict) -> str:
@@ -29,8 +50,10 @@ def diff(prev: list[dict], cur: list[dict]) -> dict:
         versions = [{"port": port, "before": before[(port, proto)]["product"],
                      "after": after[(port, proto)]["product"]}
                     for port, proto in sorted(set(before) & set(after))
-                    if before[(port, proto)]["product"] and after[(port, proto)]["product"]
-                    and before[(port, proto)]["product"] != after[(port, proto)]["product"]]
+                    if _product_key(before[(port, proto)]["product"])
+                    and _product_key(after[(port, proto)]["product"])
+                    and _product_key(before[(port, proto)]["product"])
+                    != _product_key(after[(port, proto)]["product"])]
         opened = [port for port, _ in sorted(set(after) - set(before))]
         closed = [port for port, _ in sorted(set(before) - set(after))]
         if opened or closed or versions:
@@ -58,6 +81,7 @@ def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
             state = RunState.load(d)
         except (ValueError, TypeError, KeyError, OSError):
             continue                      # a half-written or corrupt run.json is not a baseline
-        if state.range == target_range and state.profile == profile and _comparable(state):
+        if (state.range == target_range and profiles_comparable(state.profile, profile)
+                and _comparable(state)):
             return d
     return None

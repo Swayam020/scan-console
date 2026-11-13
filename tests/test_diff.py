@@ -81,3 +81,52 @@ def test_previous_run_skips_an_incomplete_run(tmp_path):
 
 def test_previous_run_with_no_parent_dir(tmp_path):
     assert previous_run(tmp_path / "gone" / "20261112_100000", "192.0.2.0/24", "standard") is None
+
+
+def test_diff_ignores_the_clock_in_a_kerberos_banner():
+    """nmap folds the KDC's 'server time' into the product string; that clock changes every
+    scan and is not a software change, so two otherwise identical banners are not a version
+    change, and a device whose only difference is that clock has no row at all."""
+    earlier = "Microsoft Windows Kerberos server time: 2026-11-12 08:15:22Z"
+    later = "Microsoft Windows Kerberos server time: 2026-11-13 09:01:04Z"
+    paren = "Microsoft Windows Kerberos (server time: 2026-11-13 09:01:04Z)"
+    prev = [dev("192.0.2.10", "aa:00:00:00:00:0a", (88, 445), earlier)]
+    cur = [dev("192.0.2.10", "aa:00:00:00:00:0a", (88, 445), later)]
+    d = diff(prev, cur)
+    assert d["changes"] == []
+    assert d["new"] == [] and d["gone"] == []
+    # parentheses around the clock, the other form nmap uses, are also ignored
+    d = diff(prev, [dev("192.0.2.10", "aa:00:00:00:00:0a", (88, 445), paren)])
+    assert d["changes"] == []
+
+
+def test_diff_still_reports_a_real_version_change_beside_a_kerberos_clock():
+    """A software change on another port of the same device is still a change; the kerberos
+    clock is not listed among the version rows."""
+    prev = [dev("192.0.2.10", ports=())]
+    prev[0]["ports"] = [
+        {"port": 88, "proto": "tcp", "product": "Microsoft Windows Kerberos server time: 2026-11-12 08:15:22Z"},
+        {"port": 22, "proto": "tcp", "product": "OpenSSH 8.2"},
+    ]
+    cur = [dev("192.0.2.10", ports=())]
+    cur[0]["ports"] = [
+        {"port": 88, "proto": "tcp", "product": "Microsoft Windows Kerberos server time: 2026-11-13 09:01:04Z"},
+        {"port": 22, "proto": "tcp", "product": "OpenSSH 8.9"},
+    ]
+    change, = diff(prev, cur)["changes"]
+    assert change["device"] == "192.0.2.10"
+    assert change["versions"] == [{"port": 22, "before": "OpenSSH 8.2", "after": "OpenSSH 8.9"}]
+
+
+def test_previous_run_can_use_an_imported_run_on_the_same_range(tmp_path):
+    """An imported harness run is profile 'imported', not 'standard', but it is still a
+    finished look at the same range and is worth comparing — with a warning on the page."""
+    want = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "imported")
+    cur = save_run(tmp_path, "20261113_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+    # a different range still does not match, even if it is imported
+    save_run(tmp_path, "20261111_100000", "198.51.100.0/24", "imported")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+    # a quick run on the same range is still not a match for a standard scan
+    save_run(tmp_path, "20261112_120000", "192.0.2.0/24", "quick")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
