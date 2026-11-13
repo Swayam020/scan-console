@@ -32,6 +32,13 @@
     <dt>Vendor</dt><dd>{{ device.vendor or "–" }}</dd>
     <dt>Role</dt><dd>{{ device.role }}</dd>
     <dt>SMB signing</dt><dd>{{ device.smb_signing or "–" }}</dd>
+    {% if device.smb %}
+    <dt>SMB domain</dt><dd>{{ device.smb.domain or "–" }}</dd>
+    <dt>SMB OS</dt><dd>{{ device.smb.os or "–" }}</dd>
+    <dt>SMBv1</dt><dd>{{ "enabled" if device.smb.smbv1 else "disabled" }}</dd>
+    <dt>Anonymous SMB login</dt><dd>{{ "accepted" if device.smb.null_auth else "refused" }}</dd>
+    {% if device.smb.dc %}<dt>Domain controller</dt><dd>yes, by its own SMB answer</dd>{% endif %}
+    {% endif %}
     <dt>Fragile</dt><dd>{% if device.fragile %}yes — probes were limited to discovery and port
       listing{% else %}no{% endif %}</dd>
   </dl>
@@ -75,6 +82,22 @@
   <p class="empty">This run recorded no open ports on this device.</p>
   {% endif %}
 
+  {% if device.http %}
+  <h2>Web services</h2>
+  {# httpx's answers: title, server and technology are the host's own words, shown as text #}
+  <table class="grid">
+    <thead><tr><th>URL</th><th class="num-col">Status</th><th>Title</th><th>Server</th>
+      <th>Technology</th></tr></thead>
+    <tbody>
+      {% for h in device.http %}
+      <tr><td><code>{{ h.url }}</code></td><td class="num num-col">{{ h.status or "–" }}</td>
+        <td>{{ h.title or "–" }}</td><td>{{ h.webserver or "–" }}</td>
+        <td>{{ h.tech|join(", ") or "–" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
   <h2>Web templates</h2>
   {% if device.web %}
   <ul class="tag-list">
@@ -84,6 +107,40 @@
   <p class="quiet">Nothing: no web template reported anything about this device.</p>
   {% endif %}
 </section>
+
+{% if device.tls_issues or device.ssh %}
+<section class="panel">
+  <div class="panel-head"><h2>TLS and SSH</h2>
+    <p class="quiet">What testssl.sh and ssh-audit reported for this device's services.</p>
+  </div>
+  {% if device.tls_issues %}
+  <table class="grid">
+    <thead><tr><th class="num-col">Port</th><th>TLS check</th><th>Severity</th><th>Finding</th>
+      <th>CVE</th></tr></thead>
+    <tbody>
+      {% for i in device.tls_issues %}
+      <tr><td class="num num-col">{{ i.port }}</td><td>{{ i.id }}</td><td>{{ i.severity }}</td>
+        <td>{{ i.finding }}</td><td>{{ i.cve or "–" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if device.ssh %}
+  {# ssh-audit's CVEs come from the version banner alone: listed, never verified #}
+  <table class="grid">
+    <thead><tr><th class="num-col">Port</th><th>SSH software</th><th>Failing algorithms</th>
+      <th class="num-col">Warnings</th><th>Banner CVEs (unverified)</th></tr></thead>
+    <tbody>
+      {% for a in device.ssh %}
+      <tr><td class="num num-col">{{ a.port }}</td><td>{{ a.software or "–" }}</td>
+        <td>{{ a.fail|join(", ") or "none" }}</td><td class="num num-col">{{ a.warn }}</td>
+        <td>{{ a.cves|join(", ") or "–" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
 
 <section class="panel">
   <div class="panel-head"><h2>Findings</h2>

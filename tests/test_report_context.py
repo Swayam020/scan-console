@@ -161,7 +161,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     ctx = build_ctx(tmp_path, site)
     assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
-                        "appendix_versions", "appendix_web"}
+                        "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh"}
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -457,3 +457,47 @@ def test_a_malformed_record_is_a_refusal_naming_the_run_not_a_traceback(tmp_path
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ReportError, match="malformed"):
         build_context(run_dir, site, NOW)
+
+
+
+# --- M5 Task 8: appendix D (SMB fingerprint) and E (TLS and SSH weaknesses) --------------------
+SMB_FACTS = {"domain": "lab.example", "os": "Windows Server 2019", "smbv1": True,
+             "null_auth": False, "dc": True}
+TLS_ISSUE = {"port": 443, "id": "TLS1", "kind": "protocol", "severity": "LOW",
+             "finding": "offered (deprecated)", "cve": ""}
+SSH_AUDIT = {"port": 22, "software": "OpenSSH_8.9p1", "fail": ["ssh-rsa", "hmac-sha1"], "warn": 2,
+             "cves": ["CVE-2021-41617"]}
+M5_DEVICES = [dict(AGENTED, smb=SMB_FACTS, tls_issues=[TLS_ISSUE], ssh=[SSH_AUDIT]),
+              dict(CAMERA, smb=None, tls_issues=[], ssh=[]),
+              dict(WORKSTATION, smb=None, tls_issues=[],
+                   ssh=[dict(SSH_AUDIT, fail=[], warn=0, cves=[])])]     # clean: no row
+M5_STAGES = {**STAGES, "smb": StageState(state="done"), "tls": StageState(state="done"),
+             "ssh": StageState(state="done")}
+
+
+def test_appendix_d_lists_each_smb_fingerprint(tmp_path, site, monkeypatch):
+    monkeypatch.setitem(globals(), "STAGES", M5_STAGES)
+    ctx = build_ctx(tmp_path, site, over={"inventory.json": M5_DEVICES})
+    assert ctx["appendix_smb"] == {"checked": True, "rows": [
+        {"id": "192.0.2.5", "name": "FILE01", "domain": "lab.example", "os": "Windows Server 2019",
+         "signing": "not-required", "smbv1": "enabled", "dc": True}]}
+
+
+def test_appendix_e_lists_tls_issues_and_ssh_audits_with_something_to_say(tmp_path, site,
+                                                                           monkeypatch):
+    monkeypatch.setitem(globals(), "STAGES", M5_STAGES)
+    ctx = build_ctx(tmp_path, site, over={"inventory.json": M5_DEVICES})
+    e = ctx["appendix_tls_ssh"]
+    assert e["tls_checked"] and e["ssh_checked"]
+    assert e["tls"] == [{"id": "192.0.2.5", "name": "FILE01", "port": 443, "issue": "TLS1",
+                         "severity": "low", "finding": "offered (deprecated)", "cve": ""}]
+    assert e["ssh"] == [{"id": "192.0.2.5", "name": "FILE01", "port": 22,
+                         "software": "OpenSSH_8.9p1", "fail": "ssh-rsa, hmac-sha1", "warn": 2,
+                         "cves": "CVE-2021-41617"}]
+
+
+def test_appendices_d_and_e_of_a_run_that_never_ran_those_stages_say_not_checked(tmp_path, site):
+    ctx = build_ctx(tmp_path, site)                  # the M4 run: no smb, tls or ssh stage
+    assert ctx["appendix_smb"] == {"checked": False, "rows": []}
+    assert ctx["appendix_tls_ssh"] == {"tls_checked": False, "ssh_checked": False,
+                                       "tls": [], "ssh": []}

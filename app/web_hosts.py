@@ -162,6 +162,42 @@ def _agent_info(device: dict) -> dict:
     return {"id": _text(info, "id"), "name": _text(info, "name"), "os": _text(info, "os")}
 
 
+def _dicts(item: dict, key: str) -> list[dict]:
+    """A run file's list-of-records field: only the records survive."""
+    values = item.get(key)
+    return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
+
+
+def _smb(device: dict) -> dict | None:
+    """The smb stage's (NetExec) fingerprint, or None when this run holds none for the device."""
+    smb = device.get("smb")
+    if not isinstance(smb, dict):
+        return None
+    return {"domain": _text(smb, "domain"), "os": _text(smb, "os"),
+            "smbv1": smb.get("smbv1") is True, "null_auth": smb.get("null_auth") is True,
+            "dc": smb.get("dc") is True}
+
+
+def _http(device: dict) -> list[dict]:
+    return [{"port": h.get("port", "?"), "url": _text(h, "url"),
+             "status": h.get("status") if type(h.get("status")) is int else None,
+             "title": _text(h, "title"), "webserver": _text(h, "webserver"),
+             "tech": _str_list(h, "tech")} for h in _dicts(device, "http")]
+
+
+def _tls_issues(device: dict) -> list[dict]:
+    return [{"port": i.get("port", "?"), "id": _text(i, "id"), "severity": _text(i, "severity"),
+             "finding": _text(i, "finding"), "cve": _text(i, "cve")}
+            for i in _dicts(device, "tls_issues")]
+
+
+def _ssh(device: dict) -> list[dict]:
+    return [{"port": a.get("port", "?"), "software": _text(a, "software"),
+             "fail": _str_list(a, "fail"),
+             "warn": a.get("warn") if type(a.get("warn")) is int else 0,
+             "cves": _str_list(a, "cves")} for a in _dicts(device, "ssh")]
+
+
 def _detail(device: dict) -> dict:
     """One device as its own page shows it: everything the inventory holds about it, in the order
     the page tells it, with the fields an older inventory never wrote shown as nothing."""
@@ -175,7 +211,10 @@ def _detail(device: dict) -> dict:
         "ports": [{"port": p.get("port", "?"), "proto": _text(p, "proto"),
                    "service": _text(p, "service"), "product": _text(p, "product")}
                   for p in _ports(device)],
-        "web": _str_list(device, "web"), "evidence": _str_list(device, "evidence")}
+        "web": _str_list(device, "web"), "evidence": _str_list(device, "evidence"),
+        # M5 stages; an inventory written before them holds none of these, and shows none
+        "smb": _smb(device), "http": _http(device), "tls_issues": _tls_issues(device),
+        "ssh": _ssh(device)}
 
 
 def _when(state: dict) -> str:

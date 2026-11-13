@@ -235,6 +235,36 @@ def _appendices(devices: list[dict]) -> tuple[list, list, list]:
     return inventory, versions, web
 
 
+def _stage_done(run: RunState, name: str) -> bool:
+    """Whether this run's stage ran to the end: anything else means its appendix is "not checked",
+    never an empty "nothing found"."""
+    stage = run.stages.get(name)
+    return stage is not None and stage.state == "done"
+
+
+def _appendix_smb(run: RunState, devices: list[dict]) -> dict:
+    """D: every device the smb stage (NetExec) fingerprinted."""
+    rows = [{"id": d["id"], "name": _device_name(d), "domain": d["smb"].get("domain") or "",
+             "os": d["smb"].get("os") or "", "signing": d.get("smb_signing") or "not reported",
+             "smbv1": "enabled" if d["smb"].get("smbv1") else "disabled",
+             "dc": bool(d["smb"].get("dc"))}
+            for d in devices if isinstance(d.get("smb"), dict)]
+    return {"checked": _stage_done(run, "smb"), "rows": rows}
+
+
+def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
+    """E: each TLS issue testssl.sh reported, and each SSH service with a failing algorithm or a
+    banner CVE (a clean audit says nothing worth a row)."""
+    tls = [{"id": d["id"], "name": _device_name(d), "port": i["port"], "issue": i["id"],
+            "severity": str(i["severity"]).lower(), "finding": i["finding"], "cve": i["cve"]}
+           for d in devices for i in d.get("tls_issues") or []]
+    ssh = [{"id": d["id"], "name": _device_name(d), "port": a["port"], "software": a["software"],
+            "fail": ", ".join(a["fail"]), "warn": a["warn"], "cves": ", ".join(a["cves"])}
+           for d in devices for a in d.get("ssh") or [] if a["fail"] or a["cves"]]
+    return {"tls_checked": _stage_done(run, "tls"), "ssh_checked": _stage_done(run, "ssh"),
+            "tls": tls, "ssh": ssh}
+
+
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     """Everything the report template is filled from, counted from this run folder. `site` may be
     None (an M1 run, or a folder whose site is gone): the report then knows no organisation, has
@@ -281,7 +311,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "actions": [{"severity": f["severity"], "title": f["title"], "action": f["action"],
                      "devices": len(f["devices"])} for f in expanded],
         "method": _method(run, devices, site),
-        "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c}
+        "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
+        "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}
 
 
 # --- the context as a page, the page as a PDF ----------------------------------------------------

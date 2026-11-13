@@ -156,13 +156,13 @@ earlier answer. What a stage did not look at is named below rather than left out
 {% set skipped = method.stages | selectattr("state", "ne", "done") | list %}
 <p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% elif skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.reason %} — {{ st.reason }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>
 <p>{{ method.fragile_devices }} host(s) on the site's fragile list were discovered and port-listed
-only, never probed for versions, web or TLS.</p>
+only, never probed for versions, SMB, web, TLS or SSH.</p>
 {% if method.tools %}
 <p class="quiet">The exact tools this run called, taken from run.json:</p>
 <table class="grid">
 <thead><tr><th>Tool</th><th>Version</th><th>Path</th><th>Ran privileged</th></tr></thead>
 <tbody>
-{% for name, t in method.tools | dictsort %}<tr><td>{{ name }}</td><td>{{ t.version or "not recorded" }}</td><td class="mono">{{ t.path }}</td><td>{{ "yes" if t.privileged else "no" }}</td></tr>
+{% for name, t in method.tools | dictsort %}<tr><td>{{ name }}</td><td>{% if t.rejected %}rejected: {{ t.rejected }} (its stage did not use it){% else %}{{ t.version or "not recorded" }}{% endif %}</td><td class="mono">{{ t.path }}</td><td>{{ "yes" if t.privileged else "no" }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}
@@ -209,6 +209,48 @@ run.json, so the build each tool ran as is not available here.</p>
 </table>
 {% else %}
 <p class="empty">Nothing was found: no web template matched any device.</p>
+{% endif %}
+
+<h2 class="pb">Appendix D — SMB fingerprint</h2>
+{% if appendix_smb.rows %}
+<table class="grid">
+<thead><tr><th>Device</th><th>Name</th><th>Domain</th><th>OS</th><th>Signing</th><th>SMBv1</th></tr></thead>
+<tbody>
+{% for r in appendix_smb.rows %}<tr><td>{{ r.id }}</td><td>{{ r.name }}{% if r.dc %} (domain controller){% endif %}</td><td>{{ r.domain or "—" }}</td><td>{{ r.os or "not reported" }}</td><td>{{ r.signing }}</td><td>{{ r.smbv1 }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% elif appendix_smb.checked %}
+<p class="empty">Nothing was found: no host with 445/tcp open answered the SMB fingerprint.</p>
+{% else %}
+<p class="empty">SMB was not checked in this run: the smb stage did not run to the end (see the methodology).</p>
+{% endif %}
+
+<h2 class="pb">Appendix E — TLS and SSH weaknesses</h2>
+<h4>TLS (testssl.sh: offered legacy protocols and known vulnerabilities)</h4>
+{% if appendix_tls_ssh.tls %}
+<table class="grid">
+<thead><tr><th>Device</th><th>Port</th><th>Check</th><th>Severity</th><th>Finding</th><th>CVE</th></tr></thead>
+<tbody>
+{% for r in appendix_tls_ssh.tls %}<tr><td>{{ host(r.id) }}</td><td>{{ r.port }}</td><td>{{ r.issue }}</td><td>{{ r.severity }}</td><td>{{ r.finding }}</td><td>{{ r.cve or "—" }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% elif appendix_tls_ssh.tls_checked %}
+<p class="empty">Nothing was found: no TLS service offered a legacy protocol or showed a known weakness.</p>
+{% else %}
+<p class="empty">TLS was not checked in this run: the tls stage did not run to the end (see the methodology).</p>
+{% endif %}
+<h4>SSH (ssh-audit: algorithms it fails; CVEs are read from the version banner and are unverified)</h4>
+{% if appendix_tls_ssh.ssh %}
+<table class="grid">
+<thead><tr><th>Device</th><th>Port</th><th>Software</th><th>Failing algorithms</th><th>Warnings</th><th>Banner CVEs</th></tr></thead>
+<tbody>
+{% for r in appendix_tls_ssh.ssh %}<tr><td>{{ host(r.id) }}</td><td>{{ r.port }}</td><td>{{ r.software or "not reported" }}</td><td>{{ r.fail or "none" }}</td><td>{{ r.warn }}</td><td>{{ r.cves or "—" }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% elif appendix_tls_ssh.ssh_checked %}
+<p class="empty">Nothing was found: no SSH service offered an algorithm ssh-audit fails.</p>
+{% else %}
+<p class="empty">SSH was not checked in this run: the ssh stage did not run to the end (see the methodology).</p>
 {% endif %}
 
 <p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>

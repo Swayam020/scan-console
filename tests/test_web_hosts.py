@@ -459,3 +459,31 @@ def test_the_run_page_links_to_its_hosts_page(tmp_path):
     runs_root, made = build(tmp_path)
     plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS)
     assert f'href="{HOSTS_URL}"' in made.get(f"/runs/{SITE}/{RUN_ID}").text
+
+
+# --- M5 Task 8: the new stages' facts on a device's page ---------------------------------------
+M5_DEVICE = dict(DEVICE_B, id="192.0.2.50", macs=["aa:00:00:00:00:50"],
+                 smb={"domain": "lab.example", "os": "Windows Server 2019", "smbv1": True,
+                      "null_auth": True, "dc": False},
+                 http=[{"port": 8080, "url": "http://192.0.2.50:8080", "status": 401,
+                        "title": "<b>Admin</b>", "webserver": "Jetty", "tech": ["Java"]}],
+                 tls_issues=[{"port": 8443, "id": "SSLv3", "kind": "protocol", "severity": "HIGH",
+                              "finding": "offered (NOT ok)", "cve": ""}],
+                 ssh=[{"port": 22, "software": "OpenSSH_8.9p1", "fail": ["ssh-rsa"], "warn": 1,
+                       "cves": ["CVE-2021-41617"]}])
+
+
+def test_a_device_page_shows_smb_web_tls_and_ssh_facts(tmp_path):
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=[M5_DEVICE])
+    body = made.get(f"{HOSTS_URL}/192.0.2.50").text
+    for text in ("lab.example", "Windows Server 2019", "SMBv1", "enabled",
+                 "http://192.0.2.50:8080", "401", "Jetty", "Java",
+                 "SSLv3", "offered (NOT ok)", "OpenSSH_8.9p1", "ssh-rsa", "CVE-2021-41617"):
+        assert text in body, text
+    assert "<b>Admin</b>" not in body and "&lt;b&gt;Admin&lt;/b&gt;" in body
+
+
+def test_a_device_page_of_an_older_inventory_shows_none_of_the_new_blocks(client):
+    body = client.get(f"{HOSTS_URL}/192.0.2.20").text
+    assert "SMBv1" not in body and "ssh-audit" not in body

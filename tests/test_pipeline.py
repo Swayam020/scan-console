@@ -141,3 +141,15 @@ def test_ssh_runs_after_tls_and_needs_ports():
     from scanengine.pipeline import DEPENDS, STAGE_ORDER, default_registry
     assert STAGE_ORDER.index("ssh") == STAGE_ORDER.index("tls") + 1
     assert DEPENDS["ssh"] == "ports" and "ssh" in default_registry()
+
+
+# --- M5 Task 8: the eight stages in the profiles ----------------------------------------------
+def test_profiles_select_the_m5_stages():
+    import yaml
+    from scanengine.pipeline import STAGE_ORDER
+    assert STAGE_ORDER == ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
+    profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
+    assert profiles["quick"] == {"stages": ["discover", "ports", "web", "wazuh"],
+                                 "top_ports": 100, "nuclei": False}      # web = httpx only
+    assert profiles["standard"] == {"stages": list(STAGE_ORDER), "top_ports": 1000, "nuclei": True}
+    assert profiles["full"] == {"stages": list(STAGE_ORDER), "top_ports": "full", "nuclei": True}

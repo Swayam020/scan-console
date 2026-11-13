@@ -220,3 +220,8 @@ def test_inventory_checks_no_identity_unless_asked_to_probe(tmp_path, monkeypatc
     monkeypatch.setattr(tools, "identify", boom)
     infos = tools.inventory(search=str(tmp_path))
     assert infos["httpx"].rejected is None and tools.paths(infos) == {"httpx": str(tmp_path / "httpx")}
+
+
+def test_every_known_tool_is_now_called_by_some_stage():
+    # M5 staged all eight: a tool in BINARIES that no stage calls would be dead weight on the PATH
+    assert set(tools.STAGE_TOOLS) == set(tools.BINARIES)

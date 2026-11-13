@@ -15,7 +15,7 @@ BINARIES = {"nmap": ("nmap",), "nuclei": ("nuclei",), "naabu": ("naabu",), "http
             "arp-scan": ("arp-scan",), "nxc": ("nxc",), "testssl": ("testssl", "testssl.sh"),
             "ssh-audit": ("ssh-audit",)}
 RAW_TOOLS = {"nmap", "naabu", "arp-scan"}
-# The tools a stage calls today; the rest of BINARIES arrive with M5. Only these are a gap worth
+# The tools a stage calls: since M5, every tool in BINARIES. Only these are a gap worth
 # a dashboard warning (a test keeps this in step with the guard.call sites in stages/).
 STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc", "httpx", "testssl", "ssh-audit")
 # Fixed local argv per tool, so a version probe can never reach the network: the ProjectDiscovery

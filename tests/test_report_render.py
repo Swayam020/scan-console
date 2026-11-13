@@ -641,3 +641,50 @@ def test_engine_warnings_are_stated_on_the_findings_page(tmp_path, site):
     ctx = dict(ctx, warnings=["IEEE vendor table missing: every vendor reads unknown"])
     page = render_html(ctx)
     assert 'id="engine-warnings"' in page and "IEEE vendor table missing" in page
+
+
+# --- M5 Task 8: appendices D and E, rejected tools ---------------------------------------------
+import test_report_context as trc                                    # noqa: E402
+
+
+@pytest.fixture
+def m5_html(tmp_path, site, monkeypatch):
+    monkeypatch.setattr(trc, "STAGES", trc.M5_STAGES)
+    hostile = dict(trc.SSH_AUDIT, software=HOSTILE)
+    devices = [dict(trc.M5_DEVICES[0], ssh=[hostile]), *trc.M5_DEVICES[1:]]
+    tools = dict(trc.TOOL_VERSIONS, httpx={"path": "/usr/bin/httpx", "version": None,
+                                           "privileged": False,
+                                           "rejected": "not httpx: identity check failed"})
+    return render_html(build_ctx(tmp_path, site, tools=tools, over={"inventory.json": devices}))
+
+
+def test_appendix_d_is_the_smb_fingerprint_table(m5_html):
+    body = section(m5_html, "Appendix D — SMB fingerprint")
+    row = row_holding(body, "lab.example")
+    for value in ("192.0.2.5", "FILE01", "Windows Server 2019", "not-required", "enabled"):
+        assert value in row
+
+
+def test_appendix_e_holds_tls_and_ssh_weaknesses_escaped(m5_html):
+    body = section(m5_html, "Appendix E — TLS and SSH weaknesses")
+    assert "TLS1" in row_holding(body, "offered (deprecated)")
+    row = row_holding(body, "ssh-rsa, hmac-sha1")
+    assert "CVE-2021-41617" in row and "&lt;script&gt;" in row and HOSTILE not in m5_html
+
+
+def test_a_rejected_tool_is_named_in_the_methodology(m5_html):
+    row = row_holding(section(m5_html, "Methodology"), "/usr/bin/httpx")
+    assert "rejected" in row and "identity check failed" in row
+
+
+def test_appendices_d_and_e_say_nothing_was_found_or_not_checked(tmp_path, site, monkeypatch):
+    html = render_html(build_ctx(tmp_path, site))                 # no smb/tls/ssh stage ran
+    for heading in ("Appendix D — SMB fingerprint", "Appendix E — TLS and SSH weaknesses"):
+        assert "not checked" in section(html, heading)
+    monkeypatch.setattr(trc, "STAGES", trc.M5_STAGES)
+    clean = [dict(d, smb=None, tls_issues=[], ssh=[]) for d in DEVICES]
+    html = render_html(build_ctx(tmp_path / "2", site, over={"inventory.json": clean}))
+    for heading in ("Appendix D — SMB fingerprint", "Appendix E — TLS and SSH weaknesses"):
+        body = section(html, heading)
+        says_nothing(body)
+        assert "not checked" not in body
