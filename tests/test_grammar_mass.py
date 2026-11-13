@@ -57,7 +57,8 @@ def test_accepts_the_stage_written_file(ctx):
 
 
 def test_per_target_grammar_is_unchanged():
-    assert "--logfile" not in GRAMMARS["testssl"].valued and "--file" not in GRAMMARS["testssl"].valued
+    per_target = GRAMMARS["testssl"].valued
+    assert "--logfile" not in per_target and "--file" not in per_target
     assert "--logfile" in TESTSSL_LINE.valued and TESTSSL_LINE.forced_before == ()
 
 

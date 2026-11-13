@@ -14,5 +14,6 @@ report: { org: "Example Org", footer: "Example Org · SOC" }
 # Optional scan intensity (product defaults shown; values above the ceiling are clamped):
 #   nuclei -rl/-c: web_rps 50 (ceiling 150), web_concurrency 10 (ceiling 25);
 #   tls_parallel 4 (ceiling 8): testssl.sh targets run at once in the tls stage's one mass-mode
-#   call (1 = one testssl call per target, as before). An engagement's intensity can only lower these.
+#   call (1 = one testssl call per target, as before).
+# An engagement's intensity can only lower these.
 # intensity: { web_rps: 50, web_concurrency: 10, tls_parallel: 4 }

@@ -118,4 +118,5 @@ def test_tls_parallel_engagement_caps_the_site():
 
 def test_tls_parallel_of_never_exceeds_the_ceiling():
     # the guard's last cap, even for an Intensity built without resolve_intensity
-    assert tls_parallel_of(Intensity(50, 10, 99)) == 8 and tls_parallel_of(Intensity(50, 10, 1)) == 1
+    assert tls_parallel_of(Intensity(50, 10, 99)) == 8
+    assert tls_parallel_of(Intensity(50, 10, 1)) == 1

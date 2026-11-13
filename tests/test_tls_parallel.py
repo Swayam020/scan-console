@@ -272,7 +272,8 @@ child() {
   echo "child $tgt" > "$lg"
   case "$tgt" in
     *:9999) sleep 30 & sp=$!
-            trap 'kill $sp; printf "[{\"id\":\"scanTime\",\"severity\":\"WARN\",\"finding\":\"Scan interrupted\"}]\n" > "$js"; exit 0' TERM
+            row='{"id":"scanTime","severity":"WARN","finding":"Scan interrupted"}'
+            trap 'kill $sp; printf "[%s]\n" "$row" > "$js"; exit 0' TERM
             wait ;;
     *) sleep 0.3; cp "$FAKE_JSON" "$js" ;;
   esac

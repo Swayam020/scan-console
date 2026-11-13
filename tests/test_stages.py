@@ -578,7 +578,8 @@ def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
                     "scheme": "https", "status_code": 200}) + "\n")
     scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
     guard = play_testssl(tmp_path)
-    result = tls.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
+    result = tls.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("testssl"),
+                              intensity=SEQUENTIAL))
     assert [a[-1] for _, a in guard.calls] == ["192.0.2.5:443", "192.0.2.5:3389",
                                                "192.0.2.6:636", "192.0.2.7:8443"]
     assert guard.calls[0] == ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json",
