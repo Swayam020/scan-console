@@ -27,6 +27,9 @@ MAX_WAIT_TEST still writes a closing `scanTime: Scan interrupted` row (its TERM 
 footer), so such a JSON is failed (`mass-mode: timeout`), never silently checked. A non-empty
 existing per-target log would make the child exit ERR_FCREATE, so it is pre-checked like the JSON.
 tls.json and the counts keep their keys; counts gain mode, parallel and targets_file_sha256.
+Lines are written round robin by host (each host's 1st port, then each host's 2nd, ...), counts
+record max_tls_ports_per_host, and a host with more TLS ports than there are hosts is named in
+the reason (accepted residual risk; lower tls_parallel for the site).
 One target, or tls_parallel 1, uses the sequential path above unchanged.
 """
 import hashlib
@@ -224,7 +227,29 @@ def _plan(ctx: StageContext, todo, mass: bool):
     return start, failed, skipped, errors, skip_reasons
 
 
-def _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra=None):
+def round_robin_by_host(start: list[tuple[str, int, str | None]]) -> list[tuple[str, int, str | None]]:
+    """Each host's 1st port, then each host's 2nd port, ... (host order kept): testssl starts
+    children in file order, so the first MAX_PARALLEL of them spread over devices."""
+    by_host: dict[str, list] = {}
+    for t in start:
+        by_host.setdefault(t[0], []).append(t)
+    rounds = max((len(v) for v in by_host.values()), default=0)
+    return [v[i] for i in range(rounds) for v in by_host.values() if i < len(v)]
+
+
+def _with_note(result: StageResult, note: str | None) -> StageResult:
+    if note:
+        result.reason = f"{result.reason}; {note}" if result.reason else note
+    return result
+
+
+def _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra=None,
+            note=None):
+    return _with_note(_finish_counts(ctx, todo, issues, checked, failed, skipped, errors,
+                                     skip_reasons, extra), note)
+
+
+def _finish_counts(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra=None):
     counts: dict = {"targets": len(todo), "checked": checked, "failed": failed,
                     "skipped": skipped, "issues": sum(len(v) for v in issues.values())}
     if errors:
@@ -314,6 +339,16 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
     if tls_dir.is_symlink() or not tls_dir.is_dir():
         return StageResult("failed", reason="tls/ is not a real directory in the run folder",
                            counts=extra)
+    start = round_robin_by_host(start)
+    per_host: dict[str, int] = {}
+    for ip, _, _ in start:
+        per_host[ip] = per_host.get(ip, 0) + 1
+    most = max(per_host.values())
+    extra["max_tls_ports_per_host"] = most
+    crowded = [ip for ip in per_host if per_host[ip] > len(per_host)]
+    note = (f"{', '.join(f'{ip} has {per_host[ip]} TLS ports' for ip in crowded)}, more than the "
+            f"{len(per_host)} hosts in the batch: several of its testssl checks can run at once; "
+            "lower intensity.tls_parallel for this site to limit that") if crowded else None
     text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n" for ip, port, proto in start)
     try:
         _write_targets_file(path, text)
@@ -344,4 +379,5 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
         rows = [r | {"port": port} for r in parse_testssl(json_path)]
         if rows:
             issues.setdefault(ip, []).extend(rows)
-    return _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra)
+    return _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra,
+                   note=note)

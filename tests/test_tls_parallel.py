@@ -80,13 +80,14 @@ def test_one_mass_call_over_a_stage_written_file(tmp_path):
     assert tool == "testssl-mass" and args == ["--quiet", "--file", path, "--mode", "parallel"]
     assert guard.logs == ["tls/testssl-mass.log"]
     assert guard.timeouts == [tls.mass_timeout(3, 4)] == [360]
-    assert seen["targets"] == [["192.0.2.5:389", "192.0.2.5:443", "192.0.2.6:8443"]]
+    # round robin by host (item 2): each host's 1st port, then the 2nd
+    assert seen["targets"] == [["192.0.2.5:389", "192.0.2.6:8443", "192.0.2.5:443"]]
     assert seen["mode"] == "0o600"
     lines = Path(path).read_text().splitlines()
     tdir = str(mass_targets_path(seen["ctx"]).parent)
     assert lines[0] == (f"--jsonfile {tdir}/192.0.2.5_389.json --logfile {tdir}/192.0.2.5_389.log "
                         "--starttls ldap --protocols --vulnerable 192.0.2.5:389")
-    assert lines[1] == (f"--jsonfile {tdir}/192.0.2.5_443.json --logfile {tdir}/192.0.2.5_443.log "
+    assert lines[2] == (f"--jsonfile {tdir}/192.0.2.5_443.json --logfile {tdir}/192.0.2.5_443.log "
                         "--protocols --vulnerable 192.0.2.5:443")
     assert result.state == "done"
     c = result.counts
@@ -129,10 +130,12 @@ def test_same_results_as_sequential_on_the_fixture_set(tmp_path):
     pguard, seen = play_mass(par_dir, bodies=bodies)
     par = run_mass(par_dir, pguard, seen, scope=scope)
     assert len(sguard.calls) == 6 and len(pguard.calls) == 1
-    assert seen["targets"] == [[a[-1] for _, a in sguard.calls]]     # same targets, same order
+    # same targets; mass order is round robin by host (item 2)
+    assert sorted(seen["targets"][0]) == sorted(a[-1] for _, a in sguard.calls)
+    assert seen["targets"][0][:2] == ["192.0.2.5:389", "192.0.2.6:443"]
     assert "192.0.2.40" not in json.dumps(seen["targets"])           # fragile still excluded
     assert (seq_dir / "tls.json").read_text() == (par_dir / "tls.json").read_text()
-    drop = {"errors", "mode", "parallel", "targets_file_sha256"}
+    drop = {"errors", "mode", "parallel", "targets_file_sha256", "max_tls_ports_per_host"}
     assert {k: v for k, v in seq.counts.items() if k not in drop} == {
         k: v for k, v in par.counts.items() if k not in drop}
     assert seq.state == par.state == "done"
@@ -140,7 +143,8 @@ def test_same_results_as_sequential_on_the_fixture_set(tmp_path):
     assert seq.counts["errors"] == {"ERR_FCREATE": 1}
     assert par.counts["errors"] == {"ERR_FCREATE": 1, "mass-mode: scanProblem": 1,
                                     "mass-mode: unknown": 2}
-    assert set(par.counts) == set(seq.counts) | {"mode", "parallel", "targets_file_sha256"}
+    assert set(par.counts) == set(seq.counts) | {"mode", "parallel", "targets_file_sha256",
+                                                 "max_tls_ports_per_host"}
 
 
 def test_a_child_killed_at_max_wait_test_is_failed_not_missing(tmp_path):
@@ -337,3 +341,36 @@ def test_item1_installed_testssl_has_the_mass_mode_facts_the_guard_relies_on():
     assert re.search(r"-ge \$MAX_WAIT_TEST \]\]; then\s*\n(\s*#.*\n)*\s*kill \$\{PARALLEL_TESTING_PID", src)
     assert re.search(r'CHILD_MASS_TESTING=true "\$0" .*&\s*$', src, re.M)
     assert "setsid" not in src
+
+
+def _file_targets(seen):
+    return [line.split(" ")[-1] for line in
+            mass_targets_path(seen["ctx"]).read_text().splitlines()]
+
+
+def test_item2_targets_file_is_round_robin_by_host(tmp_path):
+    """Each host's 1st port, then each host's 2nd port...: the first MAX_PARALLEL children spread
+    over devices instead of piling onto one."""
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (8443, "https", True),
+                                           (9443, "https", True)],
+                             "192.0.2.6": [(443, "https", True), (8443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)]})
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert _file_targets(seen) == ["192.0.2.5:443", "192.0.2.6:443", "192.0.2.7:443",
+                                   "192.0.2.5:8443", "192.0.2.6:8443", "192.0.2.5:9443"]
+    assert result.counts["max_tls_ports_per_host"] == 3
+    assert result.reason is None            # 3 ports, 3 hosts: not more ports than hosts
+
+
+def test_item2_a_host_with_more_tls_ports_than_hosts_is_noted(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (8443, "https", True),
+                                           (9443, "https", True)],
+                             "192.0.2.6": [(443, "https", True)]})
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert _file_targets(seen) == ["192.0.2.5:443", "192.0.2.6:443", "192.0.2.5:8443",
+                                   "192.0.2.5:9443"]
+    assert result.counts["max_tls_ports_per_host"] == 3
+    assert result.state == "done" and "192.0.2.5 has 3 TLS ports, more than the 2 hosts" \
+        in result.reason and "tls_parallel" in result.reason
