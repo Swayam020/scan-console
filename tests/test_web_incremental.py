@@ -6,7 +6,7 @@ from helpers import FakeGuard, make_ctx, vet_calls
 from scanengine.stages import web
 from scanengine.tools import ToolInfo
 from scanengine import webcarry
-from test_webcarry import MACS, NUCLEI, hx, make_run, nl, write_hosts, write_jsonl
+from test_webcarry import MACS, NUCLEI, TPL_TEXT, hx, make_run, nl, write_hosts, write_jsonl
 
 RUN = "20261113_120000"
 BASE = "20261113_100000"
@@ -47,8 +47,11 @@ def player(run_dir, rows, fresh=None):
     return FakeGuard(run_dir, handler=handler)
 
 
-def ctx_for(run_dir, guard, full=False, profile_name="standard"):
-    ctx = make_ctx(run_dir, guard, profile={"nuclei": True}, tools=tools())
+def ctx_for(run_dir, guard, full=False, profile_name="standard", tpl_text=TPL_TEXT):
+    tpl = run_dir.parent.parent / "tpl"            # the site's template tree: only its checksum file
+    tpl.mkdir(exist_ok=True)
+    (tpl / "templates-checksum.txt").write_text(tpl_text)
+    ctx = make_ctx(run_dir, guard, profile={"nuclei": True}, tools=tools(), templates_dir=tpl)
     ctx.started, ctx.target_range = "2026-11-13T12:00:00+05:30", "192.0.2.0/29"
     ctx.profile_name, ctx.full_web = profile_name, full
     return ctx
@@ -175,3 +178,12 @@ def test_item3_a_swapped_device_is_scanned_not_carried(tmp_path):
     result = web.run(ctx_for(run_dir, guard))
     assert nuclei_urls(guard) == [[A], [A]]
     assert result.counts["carried"] == 1 and result.counts["scanned"] == 1
+
+
+def test_item4_a_template_update_rescans_everything_with_a_note(tmp_path):
+    run_dir = setup(tmp_path, base_lines=[nl("a")])
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    result = web.run(ctx_for(run_dir, guard, tpl_text=TPL_TEXT + "http/new.yaml:feedbeef\n"))
+    assert nuclei_urls(guard) == [[A, B], [A, B]]
+    assert result.counts["carried"] == 0 and "another nuclei template set" in result.counts["carry_note"]
+    assert result.counts["templates_sha256"] and result.counts["pass_a_templates_selected"] == 0

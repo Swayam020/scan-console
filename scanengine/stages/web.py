@@ -125,11 +125,11 @@ def _nuclei_version(ctx: StageContext) -> str | None:
     return info.version if info is not None else None
 
 
-def _plan_carry(ctx: StageContext, urls: list[str]):
+def _plan_carry(ctx: StageContext, urls: list[str], templates: dict):
     """(plan, baseline or None, why there is none, this run's fingerprints)."""
     fps = webcarry.current_fingerprints(ctx.run_dir / "httpx.json")
     baseline, why = (None, None) if ctx.full_web else webcarry.load_baseline(
-        ctx.run_dir, ctx.target_range, ctx.profile_name, _nuclei_version(ctx))
+        ctx.run_dir, ctx.target_range, ctx.profile_name, _nuclei_version(ctx), templates)
     try:
         now = datetime.fromisoformat(ctx.started)
     except (TypeError, ValueError):
@@ -177,8 +177,10 @@ def run(ctx: StageContext) -> StageResult:
     if not urls:
         return StageResult("done", counts=counts | {"findings": 0})
 
+    selected = list_pass_a(ctx.templates_dir)
+    templates = webcarry.templates_identity(ctx.templates_dir, len(selected))
     # incremental: only with httpx (no fingerprints without it)
-    carry = _plan_carry(ctx, urls) if httpx else None
+    carry = _plan_carry(ctx, urls, templates) if httpx else None
     if carry is not None:
         plan, baseline, why, fps = carry
         lines = webcarry.carry_findings(baseline, plan, webcarry.host_ports(ctx.run_dir)) \
@@ -197,10 +199,10 @@ def run(ctx: StageContext) -> StageResult:
             counts["carry_note"] = why
         urls = plan.scan
 
-    selected = list_pass_a(ctx.templates_dir)
     counts |= {
         "pass_a_rule": PASS_A_RULE,
         "pass_a_templates_selected": len(selected),
+        "templates_sha256": templates["templates_sha256"],
         "pass_b_templates_selected": "not available",
         "pass_b_total_requests": "not available",
         "pass_b_services_without_tags": 0,

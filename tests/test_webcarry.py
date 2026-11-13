@@ -1,5 +1,6 @@
 """Incremental web (speed option A): fingerprints, the baseline, the carry plan. Synthetic run
 folders with documentation addresses only; nothing runs a tool."""
+import hashlib
 import json
 from datetime import datetime, timedelta
 
@@ -11,6 +12,9 @@ from scanengine.run import RunState, StageState
 
 NOW = datetime.fromisoformat("2026-11-13T12:00:00+05:30")
 NUCLEI = "3.11.1"
+TPL_TEXT = "http/exposures/a.yaml:0123abcd\n"      # a release's templates-checksum.txt
+TPL = {"pass_a_templates_selected": 0,
+       "templates_sha256": hashlib.sha256(TPL_TEXT.encode()).hexdigest()}
 MACS = {"192.0.2.2": "02:00:5e:00:00:02", "192.0.2.3": "02:00:5e:00:00:03"}
 
 
@@ -46,7 +50,7 @@ def make_run(root, run_id, *, httpx=(), nuclei=(), profile="standard", rng="192.
              versions=None, services=None, started=None, state="done", macs=None):
     d = root / run_id
     d.mkdir(parents=True)
-    counts = {"findings": len(nuclei), "pass_a_rule": PASS_A_RULE} if web_counts is None \
+    counts = {"findings": len(nuclei), "pass_a_rule": PASS_A_RULE} | TPL if web_counts is None \
         else web_counts
     RunState(id=run_id, range=rng, profile=profile,
              started=started or f"{run_id[:4]}-{run_id[4:6]}-{run_id[6:8]}T"
@@ -125,13 +129,13 @@ def test_current_fingerprints_keys_are_the_urls_parse_httpx_keeps(tmp_path):
 # --- baseline ---------------------------------------------------------------------------------
 
 def test_no_previous_run_is_no_baseline(tmp_path):
-    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI)
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL)
     assert base is None and "no previous" in why
 
 
 def test_baseline_from_httpx_json_when_it_predates_web_services(tmp_path):
     make_run(tmp_path, "20261113_100000", httpx=[hx()], nuclei=[nl("a")])
-    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI)
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL)
     assert why is None and base.run_id == "20261113_100000"
     rec = base.services["http://192.0.2.2:80"]
     assert rec["checked_in"] == "20261113_100000"
@@ -154,7 +158,7 @@ def test_baseline_from_httpx_json_when_it_predates_web_services(tmp_path):
 ])
 def test_runs_that_are_never_a_baseline(tmp_path, kw, reason):
     make_run(tmp_path, "20261113_100000", httpx=[hx()], **kw)
-    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI)
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL)
     assert base is None and reason in why
 
 
@@ -162,17 +166,17 @@ def test_missing_or_corrupt_baseline_files_mean_full_scan(tmp_path):
     d = make_run(tmp_path, "20261113_100000", httpx=[hx()])
     (d / "nuclei.jsonl").unlink()
     cur = current(tmp_path)
-    assert "no nuclei.jsonl" in webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI)[1]
+    assert "no nuclei.jsonl" in webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL)[1]
     write_jsonl(d / "nuclei.jsonl", [])
     (d / "httpx.json").unlink()
-    assert "no httpx.json" in webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI)[1]
+    assert "no httpx.json" in webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL)[1]
     (d / webcarry.SERVICES_JSON).write_text("{torn")
-    assert "unreadable" in webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI)[1]
+    assert "unreadable" in webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL)[1]
 
 
 def test_no_profile_name_is_no_baseline(tmp_path):
     make_run(tmp_path, "20261113_100000", httpx=[hx()])
-    assert webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", None, NUCLEI)[0] is None
+    assert webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", None, NUCLEI, TPL)[0] is None
 
 
 # --- plan -------------------------------------------------------------------------------------
@@ -182,7 +186,7 @@ def _base(tmp_path, checked_at="2026-11-13T10:00:00+05:30", rows=None, **kw):
                 {"fingerprint": webcarry.fingerprint(r), "checked_in": "20261113_100000",
                  "checked_at": checked_at, "carried_from": None} for r in (rows or [hx()])}
     make_run(tmp_path, "20261113_100000", httpx=rows or [hx()], services=services, **kw)
-    return webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI)[0]
+    return webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL)[0]
 
 
 U80, U8080 = "http://192.0.2.2:80", "http://192.0.2.2:8080"
@@ -238,7 +242,7 @@ def test_chained_carry_keeps_the_original_check(tmp_path):
     services = {U80: {"fingerprint": webcarry.fingerprint(hx()), "checked_in": "20261110_090000",
                       "checked_at": "2026-11-10T09:00:00+05:30", "carried_from": "20261110_090000"}}
     make_run(tmp_path, "20261113_100000", httpx=rows, services=services)
-    base = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI)[0]
+    base = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL)[0]
     fps = {U80: webcarry.fingerprint(hx())}
     plan = webcarry.plan_carry([U80], fps, base, NOW, current_macs=MACS)
     recs = webcarry.service_records("20261113_120000", NOW.isoformat(), fps, plan, base)
@@ -407,3 +411,30 @@ def test_item3_an_unknown_mac_on_either_side_is_scanned(tmp_path, now_macs, base
 def test_item3_host_macs_tolerates_a_bad_hosts_json(tmp_path, text):
     (tmp_path / "hosts.json").write_text(text)
     assert webcarry.host_macs(tmp_path) == {}
+
+
+@pytest.mark.parametrize("now,reason", [
+    (TPL | {"templates_sha256": "f" * 64}, "another nuclei template set"),     # nuclei -ut, same binary
+    (TPL | {"pass_a_templates_selected": 40}, "another nuclei template set"),  # 0 -> 40 selected
+    (TPL | {"templates_sha256": None}, "template set not recorded"),
+    (None, "template set not recorded")])
+def test_item4_a_template_update_means_no_baseline(tmp_path, now, reason):
+    make_run(tmp_path, "20261113_100000", httpx=[hx()])
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI,
+                                       templates=now)
+    assert base is None and reason in why
+
+
+def test_item4_a_baseline_without_a_recorded_template_set_is_not_used(tmp_path):
+    make_run(tmp_path, "20261113_100000", httpx=[hx()],
+             web_counts={"findings": 0, "pass_a_rule": PASS_A_RULE})   # a run from before this fix
+    base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI,
+                                       templates=TPL)
+    assert base is None and "template set not recorded" in why
+
+
+def test_item4_templates_identity(tmp_path):
+    assert webcarry.templates_identity(None, 0) == {"pass_a_templates_selected": 0,
+                                                    "templates_sha256": None}
+    (tmp_path / "templates-checksum.txt").write_text(TPL_TEXT)
+    assert webcarry.templates_identity(tmp_path, 0) == TPL

@@ -3,7 +3,9 @@ which of the previous run's findings come with them. Pure: reads run folders, st
 
 A service (`scheme://ip:port` that httpx answered) is unchanged when its httpx fingerprint equals
 the one recorded for the same URL in the baseline: the previous finished, same-profile,
-same-range run (diff.previous_run, which never picks an imported or a failed run). The fingerprint
+same-range run (diff.previous_run, which never picks an imported or a failed run) with the same
+nuclei version and the same template set (templates_identity: the tree's templates-checksum.txt
+hash and the Pass A selected count). The fingerprint
 covers the status, title, Server header, tech list, redirect target, size/word/line counts, the
 TLS certificate hash and the body's and the raw headers' SHA-256 (httpx -hash sha256). A row
 without either hash has no fingerprint, so a baseline that predates -hash is rescanned, never carried.
@@ -125,9 +127,28 @@ def _valid_line(obj: dict) -> bool:
     return "template-id" in obj and isinstance(obj.get("info"), dict)
 
 
+TEMPLATES_CHECKSUM = "templates-checksum.txt"   # shipped in every nuclei-templates release
+
+
+def templates_identity(templates_dir: Path | None, selected: int) -> dict:
+    """What says which nuclei template set this run used. nuclei -version prints the engine only,
+    so the tree's own templates-checksum.txt (one checksum per template, rewritten by every
+    `nuclei -ut`) is hashed; with the count Pass A selected. No file = None = never carried."""
+    digest = None
+    if templates_dir is not None:
+        try:
+            digest = hashlib.sha256((Path(templates_dir) / TEMPLATES_CHECKSUM).read_bytes()).hexdigest()
+        except OSError:
+            digest = None
+    return {"pass_a_templates_selected": selected, "templates_sha256": digest}
+
+
 def load_baseline(run_dir: Path, target_range: str, profile: str | None,
-                  nuclei_version: str | None) -> tuple[Baseline | None, str | None]:
-    """The baseline, or None and why not (that reason goes into the stage counts)."""
+                  nuclei_version: str | None, templates: dict | None = None
+                  ) -> tuple[Baseline | None, str | None]:
+    """The baseline, or None and why not (that reason goes into the stage counts). `templates` is
+    templates_identity() of this run: a template update under the same nuclei binary is no
+    baseline, as is a run (either side) whose template set was not recorded."""
     if not profile:
         return None, "no profile name for this run"
     prev = previous_run(run_dir, target_range, profile)
@@ -147,6 +168,11 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         return None, f"nuclei version not recorded for run {prev.name} or this run"
     if before != nuclei_version:
         return None, f"run {prev.name} used another nuclei version"
+    then = {k: (web.counts or {}).get(k) for k in ("pass_a_templates_selected", "templates_sha256")}
+    if templates is None or not templates.get("templates_sha256") or not then["templates_sha256"]:
+        return None, f"nuclei template set not recorded for run {prev.name} or this run"
+    if then != {k: templates.get(k) for k in then}:
+        return None, f"run {prev.name} used another nuclei template set"
     if not (prev / "nuclei.jsonl").is_file():
         return None, f"run {prev.name} has no nuclei.jsonl"
     services: dict[str, dict] = {}
