@@ -26,7 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import addrmap, rundata
 from app.console import APP_DIR, Console, console, make_templates
-from app.security import LocalOnly
+from app.security import BasicPassword, LocalOnly, ReadOnlyLan
 from app.web_analyst import router as analyst_router
 from app.web_compare import router as compare_router
 from app.web_findings import router as findings_router
@@ -81,13 +81,21 @@ def missing_tools() -> list[str]:
 
 def create_app(runs_root: Path, sites_root: Path, launcher=None,
                clock: Callable[[], datetime] = datetime.now,
-               port: int = DEFAULT_PORT) -> FastAPI:
+               port: int = DEFAULT_PORT, *,
+               lan_addr: str | None = None,
+               lan_password: str | None = None) -> FastAPI:
     runs_root, sites_root = Path(runs_root), Path(sites_root)
     manager = make_manager(runs_root, launcher, clock)
+    readonly = lan_addr is not None
     app = FastAPI(title="Scan console", docs_url=None, redoc_url=None)
-    app.state.console = Console(runs_root, sites_root, manager, make_templates())
+    app.state.console = Console(runs_root, sites_root, manager, make_templates(),
+                                readonly=readonly)
     app.state.manager = manager
-    app.add_middleware(LocalOnly, port=port)
+    # Last added runs first: Host/Origin, then the shared password, then the write refusal.
+    app.add_middleware(ReadOnlyLan, enabled=readonly)
+    if readonly:
+        app.add_middleware(BasicPassword, password=lan_password)
+    app.add_middleware(LocalOnly, port=port, lan_addr=lan_addr)
     app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
     app.include_router(scans_router)               # Task 4: GET /scans/new and POST /scans
     app.include_router(runs_router)                # Task 5: /runs, the run page, its status, Stop

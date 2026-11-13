@@ -1,0 +1,338 @@
+"""Read-only LAN mode: a second instance bound to a given address, with a shared password.
+
+The loopback console is unchanged (starts scans, no login). `--lan ADDR` starts a second process
+bound to ADDR only (never hard-coded, never 0.0.0.0) that can show results and cannot act.
+Synthetic data only (RFC 5737 addresses); no real network, no engine child, no listening socket.
+"""
+import base64
+from pathlib import Path
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from app import security, server
+from app.main import create_app
+from scanengine.run import RunState, StageState
+
+SITE = "lab"
+RUN_ID = "20261112_145000"
+LAN = "192.0.2.83"
+PORT = 8765
+PASSWORD = "correct-horse-lan"
+LAN_BASE = f"http://{LAN}:{PORT}"
+SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n",
+               "scope.fragile": "192.0.2.50/32\n"}
+WRITE_ROUTES = (
+    ("/scans", {}),
+    (f"/runs/{SITE}/{RUN_ID}/stop", {}),
+    (f"/runs/{SITE}/{RUN_ID}/report", {}),
+    (f"/runs/{SITE}/{RUN_ID}/analyst", {}),
+)
+
+
+def make_site(sites_root: Path, name: str = SITE) -> Path:
+    d = sites_root / name
+    d.mkdir(parents=True)
+    cfg = {"name": name, "display_name": "Lab Org", "timezone": "Asia/Kolkata",
+           "siem": {"type": "none"}, "nuclei_templates": str(Path.home() / "nuclei-templates"),
+           "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
+    (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    for fname, text in SCOPE_FILES.items():
+        (d / fname).write_text(text, encoding="utf-8")
+    return d
+
+
+def plant_run(runs_root: Path):
+    run_dir = runs_root / SITE / RUN_ID
+    run_dir.mkdir(parents=True)
+    RunState(id=RUN_ID, range="192.0.2.0/29", profile="quick",
+             started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6", privileged=False,
+             stages={"discover": StageState(state="done", counts={"live": 3})},
+             state="done", finished="2026-11-12T14:52:00+05:30",
+             site=SITE, engagement="2026-11-lab", scope_sha256=None).save(run_dir)
+    return run_dir
+
+
+def roots(tmp_path):
+    runs_root, sites_root = tmp_path / "runs", tmp_path / "sites"
+    runs_root.mkdir()
+    sites_root.mkdir()
+    make_site(sites_root)
+    plant_run(runs_root)
+    return runs_root, sites_root
+
+
+def lan_client(tmp_path, *, password=PASSWORD, lan_addr=LAN, port=PORT):
+    """A TestClient talking to a read-only LAN app; the client does not listen on the network."""
+    runs_root, sites_root = roots(tmp_path)
+    app = create_app(runs_root, sites_root, port=port, lan_addr=lan_addr, lan_password=password)
+    return app, TestClient(app, base_url=f"http://{lan_addr}:{port}")
+
+
+def loopback_client(tmp_path):
+    runs_root, sites_root = roots(tmp_path)
+    app = create_app(runs_root, sites_root)
+    return app, TestClient(app, base_url="http://127.0.0.1:8765")
+
+
+def auth_header(password: str, user: str = "colleague") -> dict:
+    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    return {"authorization": f"Basic {token}"}
+
+
+# --- bind address and Host / Origin --------------------------------------------------------------
+
+@pytest.mark.parametrize("addr", ["0.0.0.0", "127.0.0.1", "255.255.255.255", "224.0.0.1",
+                                  "localhost", "not-an-ip", "2001:db8::1", ""])
+def test_lan_addr_rejects_anything_that_is_not_a_unicast_ipv4(addr):
+    with pytest.raises(ValueError):
+        security.validate_lan_addr(addr)
+
+
+def test_lan_addr_accepts_a_private_or_documentation_ipv4():
+    assert security.validate_lan_addr("192.0.2.83") == "192.0.2.83"
+    assert security.validate_lan_addr("10.0.0.5") == "10.0.0.5"
+
+
+def test_server_refuses_a_non_loopback_host_without_starting_uvicorn(monkeypatch):
+    """The existing refusal stays: --host 0.0.0.0 without --lan never starts the server."""
+    def boom(*args, **kwargs):
+        raise AssertionError("uvicorn.run must not be called for a refused host")
+
+    monkeypatch.setattr("uvicorn.run", boom)
+    with pytest.raises(SystemExit) as exc:
+        server.main(["--host", "0.0.0.0"])
+    assert exc.value.code == 2
+
+
+def test_server_refuses_lan_zero_zero_without_starting_uvicorn(monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("uvicorn.run must not be called for --lan 0.0.0.0")
+
+    monkeypatch.setattr("uvicorn.run", boom)
+    with pytest.raises(SystemExit) as exc:
+        server.main(["--lan", "0.0.0.0"])
+    assert exc.value.code == 2
+
+
+def test_server_lan_binds_to_the_address_on_the_command_line(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_run(app, host="127.0.0.1", port=8765, **kwargs):
+        captured.update(host=host, port=port, app=app)
+
+    monkeypatch.setattr("uvicorn.run", fake_run)
+    home = tmp_path / "home"
+    pwd = home / ".config" / "scan-console" / "lan-password"
+    pwd.parent.mkdir(parents=True)
+    pwd.write_text(PASSWORD + "\n", encoding="utf-8")
+    pwd.chmod(0o600)
+    monkeypatch.setattr(security, "lan_password_path", lambda: pwd)
+    runs_root, sites_root = roots(tmp_path)
+    assert server.main(["--lan", LAN, "--port", "8767",
+                        "--runs", str(runs_root), "--sites", str(sites_root)]) == 0
+    assert captured["host"] == LAN
+    assert captured["port"] == 8767
+    client = TestClient(captured["app"], base_url=f"http://{LAN}:8767")
+    resp = client.get("/", auth=("colleague", PASSWORD))
+    assert resp.status_code == 200
+
+
+def _planted_password(tmp_path, monkeypatch):
+    pwd = tmp_path / "home" / ".config" / "scan-console" / "lan-password"
+    pwd.parent.mkdir(parents=True)
+    pwd.write_text(PASSWORD + "\n", encoding="utf-8")
+    pwd.chmod(0o600)
+    monkeypatch.setattr(security, "lan_password_path", lambda: pwd)
+    return pwd
+
+
+def _running_run(runs_root: Path) -> Path:
+    """A run the loopback console is still working on: run.json running, analyst running."""
+    run_dir = runs_root / SITE / "20261112_150000"
+    run_dir.mkdir(parents=True)
+    RunState(id=run_dir.name, range="192.0.2.0/29", profile="quick",
+             started="2026-11-12T15:00:00+05:30", scanner_ip="192.0.2.6", privileged=False,
+             stages={"discover": StageState(state="running")}, state="running",
+             site=SITE, engagement="2026-11-lab", scope_sha256=None).save(run_dir)
+    (run_dir / "analyst.status").write_text("running", encoding="utf-8")
+    return run_dir
+
+
+@pytest.mark.parametrize("password_file", ["missing", "empty", "group-readable"])
+def test_server_lan_refuses_to_start_without_a_usable_password(tmp_path, monkeypatch,
+                                                               password_file):
+    """Fail loud: no usable password means exit 2, not a console that answers 401 to everyone."""
+    def boom(*args, **kwargs):
+        raise AssertionError("uvicorn.run must not be called without a LAN password")
+
+    monkeypatch.setattr("uvicorn.run", boom)
+    pwd = tmp_path / "lan-password"
+    if password_file == "empty":
+        pwd.write_text("", encoding="utf-8")
+        pwd.chmod(0o600)
+    elif password_file == "group-readable":
+        pwd.write_text(PASSWORD, encoding="utf-8")
+        pwd.chmod(0o640)
+    monkeypatch.setattr(security, "lan_password_path", lambda: pwd)
+    runs_root, sites_root = roots(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        server.main(["--lan", LAN, "--runs", str(runs_root), "--sites", str(sites_root)])
+    assert exc.value.code == 2
+
+
+def test_server_lan_start_never_writes_to_a_live_loopback_run(tmp_path, monkeypatch):
+    """I1: a LAN start must not run recover()/recover_analyst(): it does not own the loopback
+    console's engine or analyst, so it would mark a live run interrupted and its analyst failed."""
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: None)
+    _planted_password(tmp_path, monkeypatch)
+    runs_root, sites_root = roots(tmp_path)
+    run_dir = _running_run(runs_root)
+    before = {name: (run_dir / name).read_bytes() for name in ("run.json", "analyst.status")}
+    mtimes = {name: (run_dir / name).stat().st_mtime_ns for name in before}
+    assert server.main(["--lan", LAN, "--runs", str(runs_root), "--sites", str(sites_root)]) == 0
+    for name, data in before.items():
+        assert (run_dir / name).read_bytes() == data, name
+        assert (run_dir / name).stat().st_mtime_ns == mtimes[name], name
+
+
+def test_server_loopback_start_still_recovers_a_dead_analyst(tmp_path, monkeypatch):
+    """The loopback console keeps its recovery: an analyst no thread owns becomes failed."""
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: None)
+    runs_root, sites_root = roots(tmp_path)
+    run_dir = _running_run(runs_root)
+    assert server.main(["--runs", str(runs_root), "--sites", str(sites_root)]) == 0
+    assert (run_dir / "analyst.status").read_text(encoding="utf-8").startswith("failed")
+
+
+def test_server_lan_start_line_says_the_password_is_cleartext(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: None)
+    _planted_password(tmp_path, monkeypatch)
+    runs_root, sites_root = roots(tmp_path)
+    assert server.main(["--lan", LAN, "--runs", str(runs_root), "--sites", str(sites_root)]) == 0
+    out = capsys.readouterr().out
+    assert "cleartext" in out and "unique password" in out
+
+
+def test_lan_instance_accepts_only_the_given_addr_as_host(tmp_path):
+    _app, client = lan_client(tmp_path)
+    headers = auth_header(PASSWORD)
+    assert client.get("/", headers=headers).status_code == 200
+    bad = client.get("/", headers={**headers, "host": "127.0.0.1:8765"})
+    assert bad.status_code == 400
+    assert bad.text == "bad host"
+    evil = client.get("/", headers={**headers, "host": "evil.example:8765"})
+    assert evil.status_code == 400
+    assert evil.text == "bad host"
+
+
+def test_lan_instance_refuses_a_foreign_origin_on_a_write(tmp_path):
+    _app, client = lan_client(tmp_path)
+    resp = client.post("/scans", headers={**auth_header(PASSWORD),
+                                          "origin": "http://evil.example"})
+    assert resp.status_code == 403
+    assert "cross-origin request refused" in resp.text
+
+
+# --- password ------------------------------------------------------------------------------------
+
+def test_lan_request_without_a_password_is_401(tmp_path):
+    _app, client = lan_client(tmp_path)
+    resp = client.get("/")
+    assert resp.status_code == 401
+    assert "www-authenticate" in {k.lower() for k in resp.headers}
+    assert "Basic" in resp.headers["www-authenticate"]
+
+
+def test_lan_request_with_the_wrong_password_is_401(tmp_path):
+    _app, client = lan_client(tmp_path)
+    resp = client.get("/", headers=auth_header("wrong-password"))
+    assert resp.status_code == 401
+
+
+def test_lan_request_with_the_right_password_is_200(tmp_path):
+    _app, client = lan_client(tmp_path)
+    resp = client.get("/", headers=auth_header(PASSWORD, user="anybody"))
+    assert resp.status_code == 200
+    assert "Scan console" in resp.text
+
+
+def test_lan_instance_with_no_password_configured_is_401(tmp_path):
+    """create_app without a password is not an open console: every request is 401 (server.main
+    refuses to start in that case; this is the layer underneath)."""
+    _app, client = lan_client(tmp_path, password=None)
+    assert client.get("/").status_code == 401
+    assert client.get("/", headers=auth_header("anything")).status_code == 401
+
+
+def test_load_lan_password_reads_a_mode_600_file_and_strips_one_newline(tmp_path):
+    path = tmp_path / "lan-password"
+    path.write_text("s3cret\n", encoding="utf-8")
+    path.chmod(0o600)
+    assert security.load_lan_password(path) == "s3cret"
+
+
+def test_load_lan_password_rejects_a_world_or_group_readable_file(tmp_path):
+    path = tmp_path / "lan-password"
+    path.write_text("s3cret\n", encoding="utf-8")
+    path.chmod(0o644)
+    assert security.load_lan_password(path) is None
+    path.chmod(0o660)
+    assert security.load_lan_password(path) is None
+
+
+def test_load_lan_password_is_none_when_the_file_is_missing(tmp_path):
+    assert security.load_lan_password(tmp_path / "no-such") is None
+
+
+# --- write routes and the new-scan page ----------------------------------------------------------
+
+@pytest.mark.parametrize("path,data", WRITE_ROUTES)
+def test_every_write_route_is_403_in_lan_mode_before_the_handler(tmp_path, path, data):
+    """The body is the middleware's own line, not a handler's token or validation error."""
+    _app, client = lan_client(tmp_path)
+    resp = client.post(path, headers=auth_header(PASSWORD), data={"token": "x"})
+    assert resp.status_code == 403
+    assert resp.text == security.READ_ONLY
+
+
+def test_get_scans_new_is_404_in_lan_mode_and_its_nav_link_is_hidden(tmp_path):
+    _app, client = lan_client(tmp_path)
+    headers = auth_header(PASSWORD)
+    resp = client.get("/scans/new", headers=headers)
+    assert resp.status_code == 404
+    query = client.get("/scans/new", params={"site": SITE}, headers=headers)
+    assert query.status_code == 404
+    home = client.get("/", headers=headers)
+    assert home.status_code == 200
+    assert 'href="/scans/new"' not in home.text
+    assert "New scan" not in home.text
+    assert "internal and sensitive" in home.text
+
+
+# --- loopback instance unchanged -----------------------------------------------------------------
+
+def test_loopback_instance_needs_no_password_and_still_offers_a_new_scan(tmp_path):
+    _app, client = loopback_client(tmp_path)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "New scan" in resp.text
+    assert 'href="/scans/new"' in resp.text
+    assert "internal and sensitive" not in resp.text
+    assert client.get("/scans/new").status_code == 200
+    # a write is not refused as read-only: it reaches the handler (wrong token → 403 token)
+    stop = client.post(f"/runs/{SITE}/{RUN_ID}/stop", data={"token": "wrong"})
+    assert stop.status_code == 403
+    assert security.TOKEN_ERROR in stop.text or "token" in stop.text.lower()
+    assert stop.text != security.READ_ONLY
+
+
+def test_loopback_instance_still_rejects_a_wrong_host(tmp_path):
+    _app, client = loopback_client(tmp_path)
+    resp = client.get("/", headers={"host": "evil.example:8765"})
+    assert resp.status_code == 400
+    assert resp.text == "bad host"
+    # a LAN address is not accepted on the loopback instance
+    lan = client.get("/", headers={"host": f"{LAN}:8765"})
+    assert lan.status_code == 400

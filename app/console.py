@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 APP_DIR = Path(__file__).resolve().parent
 NAV = (("/", "Dashboard"), ("/scans/new", "New scan"), ("/runs", "Runs"))
+NAV_READONLY = (("/", "Dashboard"), ("/runs", "Runs"))
 
 
 def make_templates() -> Jinja2Templates:
@@ -32,12 +33,14 @@ def make_templates() -> Jinja2Templates:
     return templates
 
 
-def nav_for(path: str) -> list[dict]:
+def nav_for(path: str, readonly: bool = False) -> list[dict]:
     """The sidebar entries with the one for this page marked; the nav is fixed, so the path
-    alone decides and a page cannot forget to say which one it is."""
+    alone decides and a page cannot forget to say which one it is. The New scan link is
+    omitted in read-only LAN mode, where that page is a 404."""
+    items = NAV_READONLY if readonly else NAV
     return [{"href": href, "label": label,
              "active": path == href if href == "/" else path.startswith(href)}
-            for href, label in NAV]
+            for href, label in items]
 
 
 def load_run(run_dir: Path) -> RunState | None:
@@ -67,6 +70,7 @@ class Console:
     manager: "ScanManager | None" = None
     templates: Jinja2Templates = field(default_factory=make_templates)
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    readonly: bool = False
 
     def site_names(self) -> list[str]:
         """Every site we know about: a folder under sites_root, or one that has runs."""
@@ -106,7 +110,8 @@ class Console:
 
     def render(self, request: Request, name: str, context: dict, status_code: int = 200):
         context = {"active_run": self.active_run(), "token": self.token,
-                   "nav": nav_for(request.url.path), **context}
+                   "nav": nav_for(request.url.path, readonly=self.readonly),
+                   "readonly": self.readonly, **context}
         return self.templates.TemplateResponse(request, name, context, status_code=status_code)
 
 

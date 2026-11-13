@@ -1,15 +1,23 @@
-"""Localhost safety (spec §7 "M2 decisions").
+"""Localhost safety (spec §7 "M2 decisions"), and the read-only LAN mode.
 
-The console has no users and no login: it is for the machine that runs it, and that has to be
-enforced, not assumed.
+The console has no users and no login on the loopback instance: it is for the machine that
+runs it, and that has to be enforced, not assumed.
 
 * `LocalOnly` checks the Host header, so a page that rebound some other name onto 127.0.0.1
   cannot reach us, and it checks the Origin of every request that can change state, so a page in
-  the same browser cannot start a scan by posting at us.
-* `check_token` is the last layer: a page on our own origin would pass both header checks, so
-  every form also carries the token this process generated at startup.
+  the same browser cannot start a scan by posting at us. In `--lan` mode the accepted Host/Origin
+  is the address given on the command line, never hard-coded, and not loopback.
+* `check_token` is the last layer on the loopback instance: a page on our own origin would pass
+  both header checks, so every form also carries the token this process generated at startup.
+* `BasicPassword` and `ReadOnlyLan` apply only to the second instance started with `--lan ADDR`:
+  every request needs the shared password from ~/.config/scan-console/lan-password, and every
+  write is refused before a handler runs.
 """
+import base64
+import ipaddress
 import secrets
+import stat
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
@@ -23,15 +31,63 @@ WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 BAD_HOST = "bad host"
 CROSS_ORIGIN = "cross-origin request refused"
 TOKEN_ERROR = "missing or wrong form token"
+READ_ONLY = "this console is read-only"
+AUTH_REQUIRED = "password required"
+AUTH_REALM = 'Basic realm="scan-console"'
+
+
+def lan_password_path() -> Path:
+    """~/.config/scan-console/lan-password — never a path in the repo, never a CLI argument."""
+    return Path.home() / ".config" / "scan-console" / "lan-password"
+
+
+def validate_lan_addr(value: str) -> str:
+    """A concrete unicast IPv4 to bind the read-only instance to. Loopback, 0.0.0.0, multicast
+    and broadcast are refused: the address has to be the laptop's LAN IP, given on the command
+    line, so we never accidentally listen on every interface."""
+    try:
+        addr = ipaddress.IPv4Address(value)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"--lan needs an IPv4 address, not {value!r}") from exc
+    if addr.is_loopback or addr.is_unspecified or addr.is_multicast or int(addr) == 0xFFFFFFFF:
+        raise ValueError(f"--lan cannot bind to {addr}")
+    return str(addr)
+
+
+def load_lan_password(path: Path | None = None) -> str | None:
+    """The shared LAN password, or None if it cannot be used: missing, empty, a symlink, or
+    readable by group or other (the file must be chmod 600). A trailing newline is stripped so
+    a file created with `echo` still works; the password itself may contain spaces."""
+    path = Path(path) if path is not None else lan_password_path()
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        mode = path.stat().st_mode
+        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+            return None
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if text.endswith("\n"):
+        text = text[:-1]
+    if text.endswith("\r"):
+        text = text[:-1]
+    return text or None
+
+
+def _hosts_and_origins(port: int, lan_addr: str | None) -> tuple[frozenset[str], frozenset[str]]:
+    if lan_addr:
+        return frozenset((f"{lan_addr}:{port}",)), frozenset((f"http://{lan_addr}:{port}",))
+    return (frozenset((f"127.0.0.1:{port}", f"localhost:{port}")),
+            frozenset((f"http://127.0.0.1:{port}", f"http://localhost:{port}")))
 
 
 class LocalOnly:
-    """ASGI middleware: pass only requests that came from this machine's own browser."""
+    """ASGI middleware: pass only requests whose Host is this instance's own address."""
 
-    def __init__(self, app, port: int):
+    def __init__(self, app, port: int, lan_addr: str | None = None):
         self.app = app
-        self.hosts = frozenset((f"127.0.0.1:{port}", f"localhost:{port}"))
-        self.origins = frozenset((f"http://127.0.0.1:{port}", f"http://localhost:{port}"))
+        self.hosts, self.origins = _hosts_and_origins(port, lan_addr)
 
     async def __call__(self, scope: dict, receive, send) -> None:
         if scope["type"] == "http":
@@ -47,9 +103,74 @@ class LocalOnly:
         await self.app(scope, receive, send)
 
 
-async def _refuse(scope: dict, receive, send, status_code: int, message: str) -> None:
+class BasicPassword:
+    """HTTP Basic, shared password. Missing, unreadable or wrong → 401. The username is ignored."""
+
+    def __init__(self, app, password: str | None):
+        self.app = app
+        self.password = password
+
+    async def __call__(self, scope: dict, receive, send) -> None:
+        if scope["type"] == "http" and not _basic_ok(Headers(scope=scope), self.password):
+            await _refuse(scope, receive, send, 401, AUTH_REQUIRED,
+                          headers={"WWW-Authenticate": AUTH_REALM})
+            return
+        await self.app(scope, receive, send)
+
+
+class ReadOnlyLan:
+    """Refuse every write, and hide the new-scan form, before any handler runs."""
+
+    def __init__(self, app, enabled: bool = False):
+        self.app = app
+        self.enabled = enabled
+
+    async def __call__(self, scope: dict, receive, send) -> None:
+        if self.enabled and scope["type"] == "http":
+            path = _http_path(scope)
+            if scope["method"] in WRITE_METHODS:
+                await _refuse(scope, receive, send, 403, READ_ONLY)
+                return
+            if path == "/scans/new":
+                await _refuse(scope, receive, send, 404, "not found")
+                return
+        await self.app(scope, receive, send)
+
+
+def _http_path(scope: dict) -> str:
+    path = scope.get("path") or "/"
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
+    return path
+
+
+def _basic_ok(headers: Headers, password: str | None) -> bool:
+    if not password:
+        return False
+    header = headers.get("authorization") or ""
+    scheme, _, rest = header.partition(" ")
+    if scheme.lower() != "basic" or not rest:
+        return False
+    try:
+        decoded = base64.b64decode(rest.encode("ascii"), validate=True).decode("utf-8")
+    except (ValueError, UnicodeError):
+        return False
+    _user, sep, given = decoded.partition(":")
+    if not sep:
+        return False
+    left, right = given.encode("utf-8", "replace"), password.encode("utf-8", "replace")
+    if len(left) != len(right):
+        # compare_digest still runs, against a dummy of the same length, so a short guess
+        # does not fail faster than a long one; the result is discarded.
+        secrets.compare_digest(right, right)
+        return False
+    return secrets.compare_digest(left, right)
+
+
+async def _refuse(scope: dict, receive, send, status_code: int, message: str,
+                  headers: dict | None = None) -> None:
     """One line of plain text, no template: a refused request should cost nothing."""
-    await PlainTextResponse(message, status_code=status_code)(scope, receive, send)
+    await PlainTextResponse(message, status_code=status_code, headers=headers)(scope, receive, send)
 
 
 def check_token(console: "Console", form_token: str | None) -> None:
