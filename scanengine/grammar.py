@@ -5,9 +5,11 @@ literal in-scope IPv4 (scope.allow minus scope.deny); output paths must resolve 
 folder; rate and concurrency flags are forced by the grammar or the guard and can never be
 supplied by a caller. Adding a flag means adding it here, with a test.
 """
+import os
 import re
+import stat
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -245,3 +247,152 @@ GRAMMARS.update({
         valued={"-p": int_between(1, 65535)},
         positional=target_ip),
 })
+
+
+# --- testssl mass mode (plan E): one call over a targets file the tls stage wrote itself --------
+#
+# testssl 3.2.5 reads `--file` one command line per line and runs each as `$0 <globals> $line`:
+# the line is word-split UNQUOTED (so also glob-expanded), `#` starts a comment, a line `EOF` ends
+# the file, and a first line matching `Nmap [4-8] ... scan initiated` switches to grepable-nmap
+# parsing. So the file is accepted only at the run's own tls/targets.txt, as a regular file the
+# engine created (no symlink, owner-only), and EVERY line is re-validated here: a strict charset
+# with none of the shell's word-split or glob characters, single spaces, and the per-target
+# grammar (in-scope literal IPv4 target last, documented --starttls only), with --jsonfile and
+# --logfile pinned to tls/<ip>_<port>.json/.log for that line's own target. Any bad line refuses
+# the whole call.
+
+TESTSSL_MASS_FILE = ("tls", "targets.txt")
+TESTSSL_MASS_MAX_WAIT = 300          # testssl's MAX_WAIT_TEST per child: today's per-target timeout
+TESTSSL_MASS_MAX_LINES = 4096
+TESTSSL_MASS_MAX_LINE = 512          # characters; a real line is about 160
+TESTSSL_LINE_TOKEN = re.compile(r"[A-Za-z0-9._:/-]+")
+TESTSSL_NMAP_FIRST_LINE = re.compile(r"Nmap [4-8]|scan initiated")
+
+
+def mass_targets_path(ctx: Ctx) -> Path:
+    """The only --file testssl-mass accepts: <run>/tls/targets.txt."""
+    return ctx.run_dir.resolve().joinpath(*TESTSSL_MASS_FILE)
+
+
+def mass_line_outputs(target: str, ctx: Ctx) -> tuple[str, str]:
+    """The --jsonfile and --logfile a line for this ip:port must carry (absolute, resolved)."""
+    ip, _, port = target.partition(":")
+    tls_dir = mass_targets_path(ctx).parent
+    return str(tls_dir / f"{ip}_{port}.json"), str(tls_dir / f"{ip}_{port}.log")
+
+
+TESTSSL_MASS_CHECKS = ("--protocols", "--vulnerable")
+
+
+def mass_line(target: str, starttls: str | None, ctx: Ctx) -> str:
+    """The one canonical line for a target: what the tls stage writes and all this accepts."""
+    jsonfile, logfile = mass_line_outputs(target, ctx)
+    mid = ["--starttls", starttls] if starttls else []
+    return " ".join(["--jsonfile", jsonfile, "--logfile", logfile, *mid, *TESTSSL_MASS_CHECKS,
+                     target])
+
+
+def vet_testssl_line(line: str, ctx: Ctx, first: bool = False) -> str:
+    """One targets-file line; returns its ip:port target or raises Refused."""
+    if first and TESTSSL_NMAP_FIRST_LINE.search(line):
+        raise Refused("targets file: first line would switch testssl to nmap-file parsing")
+    if not line:
+        raise Refused("targets file: empty line")
+    if line == "EOF" or "#" in line:
+        raise Refused("targets file: EOF or comment line")
+    if len(line) > TESTSSL_MASS_MAX_LINE:
+        raise Refused("targets file: line too long")
+    tokens = line.split(" ")
+    if any(not TESTSSL_LINE_TOKEN.fullmatch(t) for t in tokens):
+        raise Refused(f"targets file: line {line[:80]!r} has a character outside [A-Za-z0-9._:/-]"
+                      " or a doubled, leading or trailing space")
+    _, targets = TESTSSL_LINE.vet(tokens, ctx)     # scope, outputs in the run, documented starttls
+    starttls = tokens[tokens.index("--starttls") + 1] if "--starttls" in tokens else None
+    if line != mass_line(targets[0], starttls, ctx):
+        raise Refused(f"targets file: line for {targets[0]} is not the canonical "
+                      "--jsonfile tls/<ip>_<port>.json --logfile tls/<ip>_<port>.log "
+                      "[--starttls p] --protocols --vulnerable <ip>:<port>")
+    return targets[0]
+
+
+def read_testssl_targets(value: str, ctx: Ctx) -> tuple[bytes, list[str]]:
+    """The --file value: exactly the run's tls/targets.txt, a regular owner-only file reached
+    without a symlink. Returns its bytes and the line targets (every line re-validated)."""
+    expected = mass_targets_path(ctx)
+    if value != str(expected):
+        raise Refused(f"--file must be exactly {expected}")
+    run_root = ctx.run_dir.resolve()
+    tls_dir = expected.parent
+    try:
+        dst = os.lstat(tls_dir)
+    except OSError:
+        raise Refused("targets file: tls/ is missing") from None
+    if not stat.S_ISDIR(dst.st_mode) or tls_dir.resolve() != run_root / TESTSSL_MASS_FILE[0]:
+        raise Refused("targets file: tls/ must be a real directory in the run folder")
+    try:
+        fd = os.open(expected, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Refused("targets file: missing, or a symlink") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("targets file: not a regular file")
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            raise Refused("targets file: must be owned by the engine and mode 0600")
+        cap = TESTSSL_MASS_MAX_LINES * (TESTSSL_MASS_MAX_LINE + 1)
+        data = os.read(fd, cap + 1)
+    finally:
+        os.close(fd)
+    if len(data) > cap:
+        raise Refused("targets file: too large")
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise Refused("targets file: not plain ASCII") from None
+    if not text.endswith("\n") or "\r" in text or "\x00" in text or "\t" in text:
+        raise Refused("targets file: one LF-terminated line per target, no CR, tab or NUL")
+    lines = text[:-1].split("\n")
+    if len(lines) > TESTSSL_MASS_MAX_LINES:
+        raise Refused("targets file: too many lines")
+    targets = [vet_testssl_line(line, ctx, first=(i == 0)) for i, line in enumerate(lines)]
+    if len(set(targets)) != len(targets):
+        raise Refused("targets file: a target appears twice")
+    return data, targets
+
+
+@dataclass(frozen=True)
+class MassTestsslGrammar(Grammar):
+    """`--quiet --file <run>/tls/targets.txt --mode parallel`, each flag exactly once, nothing
+    else. The audit's targets are the file's line targets, not the file name."""
+
+    def vet(self, args: list[str], ctx: Ctx) -> tuple[list[str], list[str]]:
+        args = list(args)
+        for flag in ("--file", "--mode"):
+            if args.count(flag) != 1:
+                raise Refused(f"{flag} is required, once")
+        if args.count("--quiet") > 1:
+            raise Refused("--quiet may be given once")
+        final, _ = super().vet(args, ctx)
+        _, targets = read_testssl_targets(final[final.index("--file") + 1], ctx)
+        return final, targets
+
+
+def _testssl_targets_file(value: str, ctx: Ctx) -> str:
+    # the path only; MassTestsslGrammar.vet then reads and re-validates the file once
+    if value != str(mass_targets_path(ctx)):
+        raise Refused(f"--file must be exactly {mass_targets_path(ctx)}")
+    return value
+
+
+# The per-line grammar: the per-target testssl grammar (untouched) plus --logfile, which the reviewer
+# asked for so each target keeps its own tls/<ip>_<port>.log; no forced globals (they are on the
+# parent's command line once, and testssl hands them to every child).
+TESTSSL_LINE = replace(GRAMMARS["testssl"],
+                       valued={**GRAMMARS["testssl"].valued, "--logfile": out_path},
+                       forced_before=())
+
+GRAMMARS["testssl-mass"] = MassTestsslGrammar(
+    bare=frozenset({"--quiet"}),
+    valued={"--file": _testssl_targets_file, "--mode": one_of("parallel")},
+    target_flags=frozenset({"--file"}),
+    forced_before=GRAMMARS["testssl"].forced_before)

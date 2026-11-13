@@ -45,7 +45,7 @@ from scanengine import analyst, baseline, engagement, oui, report, siem, tools
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
-from scanengine.intensity import resolve_intensity
+from scanengine.intensity import resolve_intensity, tls_parallel_source
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
@@ -189,6 +189,7 @@ def cmd_run(args) -> int:
                        siem=siem.for_site(site) if "wazuh" in selected else None,
                        site_rules=site.rules_file(), tools=infos,
                        site=site, analyst=not args.no_analyst, intensity=resolved,
+                       tls_parallel_source=tls_parallel_source(site.intensity, eng.intensity),
                        templates_dir=site.nuclei_templates,
                        profile_name=args.profile, full_web=args.full_web,
                        scope_sha256=state.scope_sha256)

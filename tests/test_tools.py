@@ -123,6 +123,7 @@ def test_stage_tools_is_exactly_what_the_stages_call():
     called = set()
     for f in Path(tools.__file__).parent.joinpath("stages").glob("*.py"):
         called |= set(re.findall(r'guard\.call\(\s*"([^"]+)"', f.read_text(encoding="utf-8")))
+    called = {tools.TOOL_ALIASES.get(name, name) for name in called}   # testssl-mass is testssl
     assert called and set(tools.STAGE_TOOLS) == called
 
 
@@ -225,3 +226,11 @@ def test_inventory_checks_no_identity_unless_asked_to_probe(tmp_path, monkeypatc
 def test_every_known_tool_is_now_called_by_some_stage():
     # M5 staged all eight: a tool in BINARIES that no stage calls would be dead weight on the PATH
     assert set(tools.STAGE_TOOLS) == set(tools.BINARIES)
+
+
+def test_testssl_mass_runs_the_testssl_binary_only_when_testssl_is_usable(tmp_path):
+    ok = {"testssl": tools.ToolInfo("testssl", "/opt/testssl.sh", False)}
+    assert tools.paths(ok) == {"testssl": "/opt/testssl.sh", "testssl-mass": "/opt/testssl.sh"}
+    bad = {"testssl": tools.ToolInfo("testssl", "/opt/testssl.sh", False, None, "not testssl")}
+    assert tools.paths(bad) == {}
+    assert set(tools.TOOL_ALIASES) == {"testssl-mass"}

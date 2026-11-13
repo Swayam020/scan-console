@@ -40,6 +40,8 @@ class StageContext:
     site: object | None = None
     analyst: bool = True
     intensity: Intensity = DEFAULT_INTENSITY
+    # intensity.tls_parallel_source(): "default" | "site" | "engagement cap", put in the tls counts
+    tls_parallel_source: str = "default"
     # pipeline sets this so a long-running stage can write counts into run.json mid-stage
     report_counts: Callable[[dict], None] = _noop_counts
     # site nuclei-templates root; Pass A walks it only to log the live selected count

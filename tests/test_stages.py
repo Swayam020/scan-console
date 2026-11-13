@@ -536,6 +536,11 @@ from pathlib import Path                                            # noqa: E402
 from scanengine.stages import tls                                   # noqa: E402
 
 TESTSSL_JSON = (FIXTURES / "m5" / "testssl.json").read_text()
+# these tests pin the sequential path (one call per target); plan E's parallel path, the default
+# for two or more targets, is tested in test_tls_parallel.py against the same scenarios
+from scanengine.intensity import Intensity                          # noqa: E402
+
+SEQUENTIAL = Intensity(50, 10, 1)
 
 
 def versions_json(tmp_path, table):
@@ -573,7 +578,8 @@ def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
                     "scheme": "https", "status_code": 200}) + "\n")
     scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
     guard = play_testssl(tmp_path)
-    result = tls.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("testssl"),
+                              intensity=SEQUENTIAL))
     assert [a[-1] for _, a in guard.calls] == ["192.0.2.5:443", "192.0.2.5:3389",
                                                "192.0.2.6:636", "192.0.2.7:8443"]
     assert guard.calls[0] == ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json",
@@ -584,19 +590,20 @@ def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
     assert sorted(saved) == ["192.0.2.5", "192.0.2.6", "192.0.2.7"]
     assert {r["port"] for r in saved["192.0.2.5"]} == {443, 3389}    # the port is the target's
     assert result.state == "done"
-    assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "skipped": 0, "issues": 24}
+    assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "skipped": 0, "issues": 24,
+                             "parallel_source": "default"}
 
 
 def test_tls_one_failed_target_is_counted_and_all_failed_is_failed(tmp_path):
     versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)]})
     guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": 254}, timeout_on=())
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert result.state == "done" and result.counts["failed"] == 1 and result.counts["checked"] == 1
     assert sorted(read(tmp_path, "tls.json")) == ["192.0.2.6"]
     for f in (tmp_path / "tls").iterdir():
         f.unlink()
     guard = play_testssl(tmp_path, timeout_on=("192.0.2.5:443", "192.0.2.6:443"))
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert result.state == "failed" and "all 2 TLS targets failed" in result.reason
 
 
@@ -606,7 +613,7 @@ def test_tls_never_overwrites_an_earlier_result(tmp_path):
     (tmp_path / "tls").mkdir()
     (tmp_path / "tls" / "192.0.2.5_443.json").write_text("[]")
     guard = play_testssl(tmp_path)
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert [a[-1] for _, a in guard.calls] == ["192.0.2.6:443"]
     assert result.counts["failed"] == 1 and result.counts["errors"] == {"ERR_FCREATE": 1}
 
@@ -619,14 +626,14 @@ def test_tls_skips_naming_the_tool_or_the_missing_input(tmp_path):
     assert result.state == "skipped" and result.reason == "testssl is not installed"
     (tmp_path / "versions.json").unlink()
     # no versions and no httpx output: TLS ports are unknown, which is not "no TLS ports"
-    result = tls.run(make_ctx(tmp_path, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert result.state == "skipped" and "versions" in result.reason and "httpx" in result.reason
 
 
 def test_tls_without_tls_ports_is_done_with_zero(tmp_path):
     versions_json(tmp_path, {"192.0.2.5": [(22, "ssh", False)]})
     guard = play_testssl(tmp_path)
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert guard.calls == [] and result.state == "done" and result.counts["targets"] == 0
 
 
@@ -647,7 +654,7 @@ def test_tls_findings_exit_is_checked_when_json_completed(tmp_path, rc):
     # testssl exits non-zero for findings too; rc < 240 with a completed JSON is success
     versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
     guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": rc})
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert result.state == "done"
     assert result.counts["checked"] == 1 and result.counts["failed"] == 0
     assert "192.0.2.5" in read(tmp_path, "tls.json")
@@ -663,7 +670,7 @@ def test_tls_findings_exit_is_checked_when_json_completed(tmp_path, rc):
 def test_tls_records_err_name_for_real_testssl_errors(tmp_path, rc, name):
     versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
     guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": rc})
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert result.state == "failed"
     assert result.counts["checked"] == 0 and result.counts["failed"] == 1
     assert result.counts["errors"] == {name: 1}
@@ -673,7 +680,7 @@ def test_tls_scanproblem_only_json_is_failed_even_on_a_zero_exit(tmp_path):
     versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
     guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": 0},
                          bodies={"192.0.2.5:443": SCANPROBLEM_ONLY})
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert result.state == "failed" and result.counts["checked"] == 0 and result.counts["failed"] == 1
 
 
@@ -681,7 +688,7 @@ def test_tls_missing_or_torn_json_is_failed_on_a_findings_exit(tmp_path):
     versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)]})
     guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": 1, "192.0.2.6:443": 1},
                          bodies={"192.0.2.5:443": None, "192.0.2.6:443": "{"})
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert result.state == "failed" and result.counts["checked"] == 0 and result.counts["failed"] == 2
 
 
@@ -689,7 +696,7 @@ def test_tls_passes_starttls_for_ldap_plain_ports_but_not_ldaps(tmp_path):
     versions_json(tmp_path, {"192.0.2.5": [(389, "ldap", True), (3268, "ldap", True),
                                            (636, "ldap", True), (3269, "ldap", True)]})
     guard = play_testssl(tmp_path)
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     by_target = {a[-1]: a for _, a in guard.calls}
     assert _starttls_of(by_target["192.0.2.5:389"]) == "ldap"
     assert _starttls_of(by_target["192.0.2.5:3268"]) == "ldap"
@@ -705,7 +712,7 @@ def test_tls_maps_nmap_services_to_documented_starttls_protocols(tmp_path):
         (110, "pop3", False), (21, "ftp", False), (5222, "xmpp", False),
         (5432, "postgresql", False), (3306, "mysql", False)]})
     guard = play_testssl(tmp_path)
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     got = {a[-1]: _starttls_of(a) for _, a in guard.calls}
     assert got == {"192.0.2.5:25": "smtp", "192.0.2.5:587": "smtp", "192.0.2.5:143": "imap",
                    "192.0.2.5:110": "pop3", "192.0.2.5:21": "ftp", "192.0.2.5:5222": "xmpp",
@@ -719,7 +726,7 @@ def test_tls_unknown_starttls_service_is_skipped_not_failed(tmp_path):
     versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (24, "lmtp", False),
                                            (119, "nntp", True)]})
     guard = play_testssl(tmp_path)
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert [a[-1] for _, a in guard.calls] == ["192.0.2.5:443"]
     assert result.state == "done"
     assert result.counts["targets"] == 3 and result.counts["checked"] == 1
@@ -730,7 +737,7 @@ def test_tls_unknown_starttls_service_is_skipped_not_failed(tmp_path):
 def test_tls_only_unknown_starttls_is_done_not_failed(tmp_path):
     versions_json(tmp_path, {"192.0.2.5": [(24, "lmtp", False)]})
     guard = play_testssl(tmp_path)
-    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=SEQUENTIAL))
     assert guard.calls == [] and result.state == "done"
     assert result.counts["checked"] == 0 and result.counts["failed"] == 0 and result.counts["skipped"] == 1
     assert "unknown STARTTLS service" in (result.reason or "")

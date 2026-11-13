@@ -9,6 +9,9 @@ tools it left behind.
 Every tool inherits the engine's environment except where a tool would otherwise write outside the
 run folder: nxc keeps a host database under $NXC_PATH (default ~/.nxc), so it is pointed into the
 run folder, where the run's other raw output lives and nothing persists between runs.
+testssl-mass (one testssl.sh over the tls stage's targets file) gets its concurrency caps the same
+way: MAX_PARALLEL from the run's tls_parallel (never above the product ceiling) and MAX_WAIT_TEST,
+testssl's per-child timeout. Its children stay in its process group, so Stop reaches them all.
 """
 import json
 import os
@@ -19,8 +22,8 @@ import threading
 import time
 from pathlib import Path
 
-from scanengine.grammar import GRAMMARS, Ctx, Grammar, Refused
-from scanengine.intensity import DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
+from scanengine.grammar import GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused
+from scanengine.intensity import DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, tls_parallel_of
 
 
 class Stopped(Exception):
@@ -68,12 +71,26 @@ class Guard:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
         return [*final, "-rl", str(capped.web_rps), "-c", str(capped.web_concurrency)]
 
+    def mass_parallel(self) -> int:
+        """The MAX_PARALLEL this guard injects for testssl-mass: the one value the tls stage also
+        sizes its batch budget and counts from, so the two can never disagree."""
+        return tls_parallel_of(self.intensity)
+
     def env(self, tool: str) -> dict[str, str] | None:
         """The environment a tool starts with; None = inherit the engine's unchanged."""
         if tool == "nxc":
             home = self.ctx.run_dir / ".nxc"
             home.mkdir(exist_ok=True)
             return {**os.environ, "NXC_PATH": str(home)}
+        if tool == "testssl-mass":
+            # Checked against testssl.sh 3.2.5 (the reviewer 20:54, re-read 13 Nov): `--mode parallel` is a
+            # mass-testing option (l.24613); MAX_PARALLEL and MAX_WAIT_TEST are read from the
+            # environment as defaults, ${MAX_PARALLEL:-20} / ${MAX_WAIT_TEST:-1200} (l.442-443); a child
+            # over MAX_WAIT_TEST is killed (l.23801-23804); children are started with a plain `&`
+            # (l.23759-23762, no setsid), so they share this call's process group and Stop's group
+            # kill reaches them. tests/test_tls_parallel.py re-checks this against an installed copy.
+            return {**os.environ, "MAX_PARALLEL": str(self.mass_parallel()),
+                    "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
         return None
 
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:

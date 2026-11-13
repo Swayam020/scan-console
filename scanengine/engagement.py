@@ -195,14 +195,22 @@ def _in_scope(scope: Scope, ranges, site: Site, where: str) -> None:
                 f"{where}: ranges: {text} is not inside site {site.name}'s scope.allow")
 
 
+def _intensity_doc(intensity: Intensity) -> dict:
+    """The intensity block as written and hashed. tls_parallel only when set, so an approval
+    written before it existed keeps the same checksum."""
+    doc = {"web_rps": intensity.web_rps, "web_concurrency": intensity.web_concurrency}
+    if intensity.tls_parallel is not None:
+        doc["tls_parallel"] = intensity.tls_parallel
+    return doc
+
+
 def engagement_checksum(eng: Engagement) -> str:
     """Checksum of the approval, including the optional intensity cap.
 
     scope_sha256 still binds the three scope files; this hash also covers intensity
     so a cap cannot be edited without the checksum changing.
     """
-    intensity = None if eng.intensity is None else {
-        "web_rps": eng.intensity.web_rps, "web_concurrency": eng.intensity.web_concurrency}
+    intensity = None if eng.intensity is None else _intensity_doc(eng.intensity)
     payload = {"id": eng.id, "site": eng.site, "ranges": list(eng.ranges),
                "profiles": list(eng.profiles), "window": {"start": eng.start.isoformat(),
                                                           "end": eng.end.isoformat()},
@@ -229,8 +237,7 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                        "window": {"start": start, "end": end},
                        "ranges": list(ranges), "profiles": list(profiles),
                        "scope_sha256": current,
-                       **({"intensity": {"web_rps": intensity.web_rps,
-                                         "web_concurrency": intensity.web_concurrency}}
+                       **({"intensity": _intensity_doc(intensity)}
                           if intensity is not None else {})})
     _in_scope(site.scope(), eng.ranges, site, where)
     if f.exists():
@@ -244,8 +251,7 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
            "ranges": list(eng.ranges), "profiles": list(eng.profiles),
            "scope_sha256": eng.scope_sha256}
     if eng.intensity is not None:
-        doc["intensity"] = {"web_rps": eng.intensity.web_rps,
-                            "web_concurrency": eng.intensity.web_concurrency}
+        doc["intensity"] = _intensity_doc(eng.intensity)
     f.parent.mkdir(parents=True, exist_ok=True)        # nothing is written until every check passes
     f.write_text("# Written approval to scan (spec §8b). Holds no secrets.\n"
                  + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
