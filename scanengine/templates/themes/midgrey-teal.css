@@ -1,0 +1,76 @@
+/* Report theme "midgrey-teal": inlined after house.css and report-extra.css when the run's
+   site has `theme: midgrey-teal` (scanengine/site.py). It only re-skins the house format —
+   same sections, same page boxes, same print rules — in the console's mid-grey + teal
+   palette (#161c23 ink, #12687a teal, #cdd1d6 / #e6e8eb greys) and the console's type
+   (Barlow, Barlow Condensed). The fonts below are inlined as data: URIs by report.py, so
+   the page still prints with nothing fetched. Every text colour clears WCAG AA on its
+   background. The client's logo is not here: it comes from the site folder, inline. */
+
+@font-face { font-family: "Barlow"; font-weight: 400; src: url(fonts/Barlow-400.woff2) format("woff2") }
+@font-face { font-family: "Barlow"; font-weight: 500; src: url(fonts/Barlow-500.woff2) format("woff2") }
+@font-face { font-family: "Barlow"; font-weight: 600; src: url(fonts/Barlow-600.woff2) format("woff2") }
+@font-face { font-family: "Barlow Condensed"; font-weight: 500; src: url(fonts/BarlowCondensed-500.woff2) format("woff2") }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; src: url(fonts/BarlowCondensed-600.woff2) format("woff2") }
+
+:root {
+  --navy: #161c23; --navy-ink: #f7f8f9; --ink: #161c23; --steel: #434d58; --rule: #d3d7dc;
+  --ear: #e6e8eb; --page: #ffffff; --note: #f6ecd9; --teal: #12687a; --teal-soft: #5aa7b6;
+  --critical: #951238; --high: #b83d0b; --medium: #9b5a00; --low: #1b58c2; --info: #58626d;
+  --text: "Barlow", "Segoe UI", Arial, sans-serif;
+  --head: "Barlow Condensed", "Barlow", "Segoe UI", Arial, sans-serif;
+}
+
+@page {
+  @top-left { font-family: "Barlow", "Segoe UI", Arial, sans-serif; color: #434d58 }
+  @bottom-left { font-family: "Barlow", "Segoe UI", Arial, sans-serif; color: #434d58 }
+  @bottom-right { font-family: "Barlow", "Segoe UI", Arial, sans-serif; color: #12687a }
+}
+
+body { font-family: var(--text); font-size: 11pt; line-height: 1.5 }
+h1, h2, h3 { font-family: var(--head); font-weight: 600; letter-spacing: 0.01em; color: var(--ink) }
+h1 { font-size: 24pt; line-height: 1.15 }
+h2 { font-size: 15pt; margin-top: 9mm; padding-bottom: 1.6mm; border-bottom: 0.3mm solid var(--rule);
+     position: relative }
+h2::after { content: ""; position: absolute; left: 0; bottom: -0.3mm; width: 14mm; height: 0.8mm;
+            border-radius: 1mm; background: var(--teal) }
+h3 { font-size: 12pt }
+a { color: var(--teal) }
+
+/* Cover: the client's logo top right, the organisation under the title, run facts in a muted card */
+.cover { border-bottom: 0; padding-bottom: 0; margin-bottom: 7mm; position: relative }
+.cover::after { content: ""; display: block; height: 0.8mm; border-radius: 1mm; margin-top: 5mm;
+                background: linear-gradient(90deg, var(--ink), var(--teal)) }
+.brand-logo { float: right; height: 16mm; width: auto; margin: -2mm 0 2mm 6mm }
+.cover .org { color: var(--teal); font-weight: 600 }
+.meta-grid { background: var(--ear); border: 0.3mm solid var(--rule); border-radius: 2mm;
+             padding: 4mm 5mm; gap: 2.5mm 8mm; clear: both }
+.meta-grid div { border-bottom: 0 }
+.meta-grid span { color: var(--teal); font-weight: 600; letter-spacing: 0.6pt; font-size: 7.5pt }
+.meta-grid b { font-weight: 600; color: var(--ink) }
+
+/* KPI strip: mid-grey cards with teal values (solid fills so Chrome prints them cleanly) */
+.kpis { gap: 3mm }
+.kpi { background: var(--navy); color: var(--navy-ink); border-radius: 2mm; padding: 3.5mm 3.5mm 3mm }
+.kpi .v { font-family: var(--head); letter-spacing: 0.01em; color: #7fc4d0 }
+.kpi .l { color: #c5ced6 }
+
+/* Findings: light cards with a severity-coloured edge */
+.finding { background: var(--page); border: 0.3mm solid var(--rule); border-radius: 2mm;
+           padding: 3mm 4mm 3mm 5.2mm; box-shadow: inset 1.4mm 0 0 var(--steel) }
+.f-critical { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--critical) }
+.f-high { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--high) }
+.f-medium { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--medium) }
+.f-low { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--low) }
+.f-info { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--info) }
+.finding .ftitle { font-family: var(--head); font-weight: 600 }
+.badge { border-radius: 1mm; padding: 0.5mm 2mm; letter-spacing: 0.4pt; font-size: 7.5pt }
+
+/* Tables: mid-grey header, muted zebra, light rules */
+table { font-size: 9.5pt }
+th { background: var(--navy); color: var(--navy-ink); font-weight: 600; font-size: 8pt; letter-spacing: 0.5pt }
+td { border-bottom: 0.2mm solid var(--rule) }
+tbody tr:nth-child(even) td { background: #f1f2f4 }
+
+.note { border-radius: 0 2mm 2mm 0 }
+.quiet, .footnote, .cite { color: var(--steel) }
+code, .mono { font-size: 9pt }

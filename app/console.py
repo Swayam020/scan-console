@@ -12,7 +12,7 @@ from fastapi.templating import Jinja2Templates
 
 from app import views
 from scanengine.run import RUN_ID_RE, RunState
-from scanengine.site import NAME_RE, SiteError, load_site
+from scanengine.site import NAME_RE, SiteError, Theme, load_site
 
 if TYPE_CHECKING:
     from app.manager import ScanManager      # Task 3; the shell works without it
@@ -63,6 +63,25 @@ def runs_under(runs_root: Path, site: str) -> list[RunState]:
     return [run for folder in sorted(base.iterdir(), reverse=True) if (run := load_run(folder))]
 
 
+LOGO_ROUTE = "/brand/logo"
+
+
+def logo_src(theme: Theme | None) -> str | None:
+    """Where a console page loads the theme's logo from: the one cacheable GET /brand/logo,
+    versioned by the file's size and mtime so a replaced logo is fetched again. None when there is
+    no logo or it is gone (the page then shows the plain product mark). Only a stat, no read: the
+    route itself re-checks the file (no symlink, size, magic bytes) when it serves it."""
+    if theme is None or theme.logo is None:
+        return None
+    try:
+        if theme.logo.is_symlink():
+            return None
+        st = theme.logo.stat()
+    except OSError:
+        return None
+    return f"{LOGO_ROUTE}?v={st.st_size:x}-{st.st_mtime_ns:x}"
+
+
 @dataclass
 class Console:
     runs_root: Path
@@ -108,10 +127,40 @@ class Console:
         """The (site, run id) of the scan this console is running, if there is one."""
         return self.manager.active() if self.manager is not None else None
 
+    def look(self) -> tuple[Theme | None, str | None]:
+        """The look of the whole console in ONE pass over the sites: (theme, brand).
+
+        theme: the one theme its sites name. A site with no theme does not veto it, a site that
+        will not load is ignored, and two sites naming different themes cancel out to the neutral
+        default, so the console never guesses whose brand to wear.
+        brand: the display name worn in the sidebar with that theme, if every site wearing it
+        agrees on one; two sites sharing a theme but not a name leave the product title alone."""
+        themes: dict[str, Theme] = {}
+        names: dict[str, set[str]] = {}
+        for name in self.site_names():
+            try:
+                site = load_site(name, self.sites_root)
+            except (SiteError, OSError):
+                continue
+            if site.theme is not None:
+                themes.setdefault(site.theme.name, site.theme)
+                names.setdefault(site.theme.name, set()).add(site.display_name)
+        if len(themes) != 1:
+            return None, None
+        (theme_name, theme), = themes.items()
+        brand = names[theme_name]
+        return theme, (next(iter(brand)) if len(brand) == 1 else None)
+
+    def theme(self) -> Theme | None:
+        return self.look()[0]
+
     def render(self, request: Request, name: str, context: dict, status_code: int = 200):
+        theme, brand = self.look()
         context = {"active_run": self.active_run(), "token": self.token,
                    "nav": nav_for(request.url.path, readonly=self.readonly),
-                   "readonly": self.readonly, **context}
+                   "readonly": self.readonly,
+                   "theme": theme.name if theme else None, "theme_logo": logo_src(theme),
+                   "theme_brand": brand, **context}
         return self.templates.TemplateResponse(request, name, context, status_code=status_code)
 
 

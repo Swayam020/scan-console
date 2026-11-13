@@ -12,116 +12,185 @@
    the value app.js looks for, while data-run-rendered-state tells it the honest word, so the page
    can reload itself once the engine has written the stage rows this one does not have. #}
 {% set live = state in ("running", "starting") %}
+{% set n_done = stages|selectattr("state", "equalto", "done")|list|length %}
 <div class="page-head">
   <p class="crumbs"><a href="/runs">Runs</a> · {{ site }}</p>
-  <h1>{{ site }} · {{ run_id }}</h1>
-  {% if run.range %}
-  <p class="lede">{{ run.range }} on the <strong>{{ run.profile }}</strong> profile, engagement
-    {{ run.engagement or "none" }}.</p>
-  {% endif %}
-</div>
-
-<section id="run" class="panel" data-site="{{ site }}" data-run-id="{{ run_id }}"
-         data-run-state="{{ 'running' if live else state }}" data-run-rendered-state="{{ state }}">
-  <div class="panel-head">
-    <h2><span class="light light-{{ light(state) }}" aria-hidden="true"></span>{{ run_label(state) }}</h2>
+  <div class="head-row">
+    <div>
+      <h1><span class="mono">{{ run_id }}</span>
+        <span class="chip chip-{{ light(state) }}"><span class="light light-{{ light(state) }}" aria-hidden="true"></span>{{ run_label(state) }}</span></h1>
+      {% if run.range %}
+      <p class="lede">{{ site }} · {{ run.range }} on the <strong>{{ run.profile }}</strong> profile, engagement
+        {{ run.engagement or "none" }}.</p>
+      {% else %}
+      <p class="lede">{{ site }}</p>
+      {% endif %}
+    </div>
     {% if live %}
-    <p class="quiet" aria-live="polite">
-      {% if state == "starting" %}Starting the engine…
-      {% elif current %}Now on {{ current }}{% else %}Waiting for the engine's first stage{% endif %}
-      · this page refreshes itself every two seconds.</p>
-    {% else %}
-    <p class="quiet">Finished {{ run.finished|when or "–" }} · {{ elapsed }} of work.</p>
-    {% endif %}
-    {% if live %}
-    <form method="post" action="/runs/{{ site }}/{{ run_id }}/stop" class="inline">
+    <form method="post" action="/runs/{{ site }}/{{ run_id }}/stop" class="inline head-actions">
       {{ token_field() }}
-      <button class="danger" type="submit">Stop</button>
+      <button class="danger" type="submit">Stop scan</button>
     </form>
     {% endif %}
   </div>
+</div>
 
-  <dl class="facts">
-    <dt>Site</dt><dd>{{ site }}</dd>
-    <dt>Range</dt><dd>{{ run.range }}</dd>
-    <dt>Profile</dt><dd>{{ run.profile }}</dd>
-    <dt>Engagement</dt><dd>{{ run.engagement or "–" }}</dd>
-    <dt>Scanner IP</dt><dd>{{ run.scanner_ip or "–" }}</dd>
-    <dt>Started</dt><dd title="{{ run.started|exact }}">{{ run.started|when }}</dd>
-    {# .elapsed is the clock app.js counts up from status.elapsed_s while the run is going. #}
-    <dt>Elapsed</dt><dd class="elapsed">{{ elapsed }}</dd>
-    <dt>Finished</dt><dd title="{{ run.finished|exact }}">{{ run.finished|when or "–" }}</dd>
-  </dl>
+{% if not live %}{{ run_links(site, run_id, "run") }}{% endif %}
 
-  <table class="grid stages-table">
-    <thead>
-      <tr><th>Stage</th><th>State</th><th class="col-optional">Progress</th>
-          <th>Reason</th><th class="num-col">Counts</th></tr>
-    </thead>
-    <tbody>
+<section id="run" class="run" data-site="{{ site }}" data-run-id="{{ run_id }}"
+     data-run-state="{{ 'running' if live else state }}" data-run-rendered-state="{{ state }}">
+
+  {# The summary strip: every number in it is on run.json already. .elapsed and .stages-done are
+     hooks app.js keeps current while the run is going. #}
+  <section class="stats" style="--n:5">
+    <div class="stat"><span class="k">State</span>
+      <span class="v">{{ run_label(state) }}</span>
+      <span class="s" aria-live="polite">{% if live %}{% if state == "starting" %}Starting the engine…
+        {% elif current %}now on <strong class="mono">{{ current }}</strong>{% else %}waiting for the first stage{% endif %}
+        {% else %}finished {{ run.finished|when or "–" }}{% endif %}</span></div>
+    <div class="stat"><span class="k">Stages</span>
+      <span class="v"><span class="stages-done">{{ n_done }}</span><small>of {{ stages|length }} done</small></span>
+      <span class="meter" aria-hidden="true"><i class="stages-meter" style="width: {{ (100 * n_done / stages|length)|round|int if stages else 0 }}%"></i></span></div>
+    <div class="stat"><span class="k">Elapsed</span>
+      <span class="v elapsed">{{ elapsed }}</span>
+      <span class="s" title="{{ run.started|exact }}">started {{ run.started|when or "–" }}</span></div>
+    <div class="stat"><span class="k">Profile</span>
+      <span class="v">{{ run.profile or "–" }}</span>
+      <span class="s mono">{{ run.range or "–" }}</span></div>
+    <div class="stat"><span class="k">Scanner</span>
+      <span class="v mono">{{ run.scanner_ip or "–" }}</span>
+      <span class="s">{{ run.engagement or "no engagement" }}</span></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Progress</h2>
+      {% if live %}
+      <p class="quiet" aria-live="polite">
+        {% if state == "starting" %}Starting the engine…
+        {% elif current %}Now on {{ current }}{% else %}Waiting for the engine's first stage{% endif %}
+        · this page refreshes itself every two seconds.</p>
+      {% else %}
+      <p class="quiet">Finished {{ run.finished|when or "–" }} · {{ elapsed }} of work.</p>
+      {% endif %}
+    </div>
+    {% if stages %}
+    {# One segment per stage, in run order; data-state drives the colour (style.css) and app.js
+       moves it with the stage rows below. #}
+    <ol class="track">
       {% for st in stages %}
-      {# data-stage plus .state/.light/.reason/.counts are the hooks app.js patches from the
-         status JSON; the bar's colour and width follow its data-state (see style.css). #}
-      <tr data-stage="{{ st.name }}">
-        <td>{{ st.name }}</td>
-        <td class="status"><span class="light light-{{ light(st.state) }}"
-              aria-hidden="true"></span><span class="state">{{ stage_label(st.state) }}</span></td>
-        <td class="col-optional"><div class="stage-bar" data-state="{{ st.state }}"><i></i></div></td>
-        <td class="reason">{{ st.reason }}</td>
-        <td class="num num-col counts">{{ st.counts }}</td>
-      </tr>
+      <li data-track-stage="{{ st.name }}" data-state="{{ st.state }}">
+        <span class="stage-bar" data-state="{{ st.state }}"><i></i></span>
+        <span class="name">{{ st.name }}</span>
+        <span class="when">{{ stage_label(st.state) }}</span>
+      </li>
       {% endfor %}
-    </tbody>
-  </table>
-
-  <h2>Log tail</h2>
-  <p class="help">The stage's own log while it runs, the engine's otherwise. app.js keeps this
-    pinned to the bottom; with JS off it is where it was when the page loaded.</p>
-  <pre class="log-tail">{{ log_tail }}</pre>
-
-  {% if not live %}
-  {# The finished run's own summary, from the analyse stage's counts, and what it left behind. The
-     run's pages come first: while a run is going there is nothing in them to read yet. #}
-  {{ run_links(site, run_id, "run") }}
-  <h2>What it found</h2>
-  <p class="summary">{% if summary %}{{ summary }}{% else %}No summary: this run never reached
-    the analyse stage.{% endif %}</p>
-  {% if artefacts %}
-  {# .actions is the existing row-of-buttons style: the artefacts a finished run left behind. #}
-  <p class="actions">
-    {% for name in artefacts %}<a class="button secondary"
-      href="/runs/{{ site }}/{{ run_id }}/files/{{ name }}">{{ name }}</a>
-    {% endfor %}
-  </p>
-  {% endif %}
-  <h2>Report</h2>
-  {% if report_error %}
-  <p class="notice notice-bad" id="report-error">No report: {{ report_error }}</p>
-  {% endif %}
-  <form method="post" action="/runs/{{ site }}/{{ run_id }}/report" class="actions">
-    {{ token_field() }}
-    <button type="submit" class="button">{% if report %}Generate again{% else %}Generate report{% endif %}</button>
-    {% if report %}
-    <a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report">Open report</a>
-    {% if report.pdf %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report.pdf">Open PDF</a>{% endif %}
-    <span class="quiet">generated {{ report.generated }}</span>
+    </ol>
+    {% else %}
+    <p class="empty">No stages yet: the engine has not written this run's plan.</p>
     {% endif %}
-  </form>
-  {% if analyst and analyst.configured %}
-  <h2>Analyst notes <span class="quiet">(automated, advisory)</span></h2>
-  {% if analyst.status and analyst.status.startswith("failed") %}
-  <p class="notice notice-bad" id="analyst-error">Analyst {{ analyst.status }}</p>
-  {% elif analyst.status == "running" %}
-  <p class="notice notice-warn" id="analyst-running"
-     data-analyst-status-url="/runs/{{ site }}/{{ run_id }}/analyst/status">The analyst is reading this
-    run — usually two to six minutes. This page updates itself when it is done.</p>
-  {% endif %}
-  <form method="post" action="/runs/{{ site }}/{{ run_id }}/analyst" class="actions">
-    {{ token_field() }}
-    {% if analyst.status != "running" %}<button type="submit" class="button">{% if analyst.notes %}Ask again{% else %}Ask the analyst{% endif %}</button>{% endif %}
-    {% if analyst.notes %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/analyst">Open analyst notes</a>{% endif %}
-  </form>
-  {% endif %}
-  {% endif %}
+  </section>
+
+  <div class="cols">
+    <div class="stack">
+      <section class="panel">
+        <div class="panel-head"><h2>Stages</h2><p class="quiet">counts as the engine reports them</p></div>
+        <table class="grid stages-table">
+          <thead>
+            <tr><th>Stage</th><th>State</th><th>Reason</th><th class="num-col">Counts</th></tr>
+          </thead>
+          <tbody>
+            {% for st in stages %}
+            {# data-stage plus .state/.light/.reason/.counts are the hooks app.js patches from the
+               status JSON; the chip's colour follows its light (see style.css). #}
+            <tr data-stage="{{ st.name }}">
+              <td>{{ st.name }}</td>
+              <td class="status"><span class="chip"><span class="light light-{{ light(st.state) }}"
+                    aria-hidden="true"></span><span class="state">{{ stage_label(st.state) }}</span></span></td>
+              <td class="reason">{{ st.reason }}</td>
+              <td class="num num-col counts">{{ st.counts }}</td>
+            </tr>
+            {% else %}
+            <tr><td class="empty" colspan="4">No stage rows yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+
+      <section class="panel log-panel">
+        <div class="panel-head"><h2>Log tail</h2>
+          {# The stage's own log while it runs, the engine's otherwise; app.js keeps it pinned to the
+             bottom, and with JS off it is where it was when the page loaded. #}
+          <p class="quiet">Latest output from the running stage, or the engine's own log.</p></div>
+        <pre class="log-tail">{{ log_tail }}</pre>
+      </section>
+    </div>
+
+    <div class="stack">
+      <section class="panel">
+        <div class="panel-head"><h2>Run</h2></div>
+        <dl class="facts">
+          <dt>Site</dt><dd>{{ site }}</dd>
+          <dt>Range</dt><dd class="mono">{{ run.range }}</dd>
+          <dt>Profile</dt><dd>{{ run.profile }}</dd>
+          <dt>Engagement</dt><dd>{{ run.engagement or "–" }}</dd>
+          <dt>Scanner IP</dt><dd class="mono">{{ run.scanner_ip or "–" }}</dd>
+          <dt>Started</dt><dd title="{{ run.started|exact }}">{{ run.started|when }}</dd>
+          <dt>Elapsed</dt><dd class="elapsed">{{ elapsed }}</dd>
+          <dt>Finished</dt><dd title="{{ run.finished|exact }}">{{ run.finished|when or "–" }}</dd>
+        </dl>
+      </section>
+
+      {% if not live %}
+      {# The finished run's own summary, from the analyse stage's counts, and what it left behind. #}
+      <section class="panel">
+        <div class="panel-head"><h2>What it found</h2></div>
+        <p class="summary">{% if summary %}{{ summary }}{% else %}No summary: this run never reached
+          the analyse stage.{% endif %}</p>
+        {% if artefacts %}
+        <p class="actions files">
+          {% for name in artefacts %}<a class="button secondary"
+            href="/runs/{{ site }}/{{ run_id }}/files/{{ name }}">{{ name }}</a>
+          {% endfor %}
+        </p>
+        {% endif %}
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Report</h2>
+          {% if report %}<p class="quiet">generated {{ report.generated }}</p>{% endif %}</div>
+        {% if report_error %}
+        <p class="notice notice-bad" id="report-error">No report: {{ report_error }}</p>
+        {% endif %}
+        <form method="post" action="/runs/{{ site }}/{{ run_id }}/report" class="actions">
+          {{ token_field() }}
+          <button type="submit" class="button">{% if report %}Generate again{% else %}Generate report{% endif %}</button>
+          {% if report %}
+          <a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report">Open report</a>
+          {% if report.pdf %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report.pdf">Open PDF</a>{% endif %}
+          {% endif %}
+        </form>
+      </section>
+
+      {% if analyst and analyst.configured %}
+      <section class="panel">
+        <div class="panel-head"><h2>Analyst notes</h2><p class="quiet">automated, advisory</p></div>
+        {% if analyst.status and analyst.status.startswith("failed") %}
+        <p class="notice notice-bad" id="analyst-error">Analyst {{ analyst.status }}</p>
+        {% elif analyst.status == "running" %}
+        <p class="notice notice-warn" id="analyst-running"
+           data-analyst-status-url="/runs/{{ site }}/{{ run_id }}/analyst/status">The analyst is reading this
+          run — usually two to six minutes. This page updates itself when it is done.</p>
+        {% endif %}
+        <form method="post" action="/runs/{{ site }}/{{ run_id }}/analyst" class="actions">
+          {{ token_field() }}
+          {% if analyst.status != "running" %}<button type="submit" class="button">{% if analyst.notes %}Ask again{% else %}Ask the analyst{% endif %}</button>{% endif %}
+          {% if analyst.notes %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/analyst">Open analyst notes</a>{% endif %}
+        </form>
+      </section>
+      {% endif %}
+      {% endif %}
+    </div>
+  </div>
 </section>
 {% endblock %}

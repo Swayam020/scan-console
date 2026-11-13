@@ -6,3 +6,8 @@ siem:
   type: none
 nuclei_templates: ~/nuclei-templates
 report: { org: "Example Org", footer: "Example Org · SOC" }
+# Optional look for the console and this site's reports; absent = the neutral default.
+# theme: navy                                   # or, with a logo kept in this site folder:
+# theme: { name: navy, logo: brand/logo.png }    # (png, jpg, webp or svg, at most 512 KB; no symlink)
+# Optional words a themed report shows (neutral defaults otherwise), under report:
+#   marking: "Confidential · internal"   cover_kicker: "Security assessment"   cover_note: "..."

@@ -1,0 +1,268 @@
+"""Site themes: a site may name one of the product's look-and-feel themes in its site.yml, plus a
+logo that stays in the site folder (never in the repo). The default, no `theme:` key, is the neutral
+look; nothing client-specific is shown unless a site asks for it.
+
+    theme: navy                                  # short form
+    theme: {name: navy, logo: brand/logo.png}    # with a logo, relative to the site folder
+
+The console takes its theme from the sites it serves (one theme named by any site; two different
+themes cancel out to the neutral look), and a report takes the theme of its own run's site. The report
+inlines the logo as a data: URI (it prints with nothing fetched); the console serves it once from
+GET /brand/logo, cached, instead of repeating it in every page."""
+import base64
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from scanengine import report
+from scanengine.report import build_context, generate, render_html
+from scanengine.site import REPORT_TEXT_DEFAULTS, THEMES, SiteError, Theme, load_site
+from test_report_context import SITE, NOW, plant
+from test_site import make_site, site_config
+
+PNG = base64.b64decode(  # a 1x1 transparent PNG
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+
+
+def themed(root: Path, theme, name: str = "lab", logo: str | None = None) -> Path:
+    d = make_site(root, name, config=site_config(name, theme=theme))
+    if logo:
+        (d / logo).parent.mkdir(parents=True, exist_ok=True)
+        (d / logo).write_bytes(PNG)
+    return d
+
+
+# --- site.yml -----------------------------------------------------------------------------------
+
+def test_a_site_without_a_theme_key_keeps_the_neutral_look(tmp_path):
+    make_site(tmp_path)
+    assert load_site("lab", root=tmp_path).theme is None
+
+
+def test_the_committed_example_site_names_no_theme(monkeypatch):
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    assert load_site("example").theme is None
+
+
+def test_the_short_form_names_a_theme_without_a_logo(tmp_path):
+    themed(tmp_path, "navy")
+    assert load_site("lab", root=tmp_path).theme == Theme(name="navy", logo=None)
+    assert "navy" in THEMES
+
+
+def test_a_logo_is_read_from_the_site_folder_and_inlined(tmp_path):
+    d = themed(tmp_path, {"name": "navy", "logo": "brand/logo.png"}, logo="brand/logo.png")
+    theme = load_site("lab", root=tmp_path).theme
+    assert theme.name == "navy" and theme.logo == d / "brand" / "logo.png"
+    assert theme.logo_uri() == "data:image/png;base64," + base64.b64encode(PNG).decode()
+
+
+@pytest.mark.parametrize("theme, error", [
+    ("nope", "theme"),                                        # not a theme the product ships
+    ({"logo": "logo.png"}, "theme.name"),                      # a logo with no theme
+    ({"name": "navy", "logo": "missing.png"}, "theme.logo"),  # no such file
+    ({"name": "navy", "logo": "site.yml"}, "theme.logo"),     # not an image
+    (["navy"], "theme"),                                      # neither a name nor a mapping
+])
+def test_a_theme_the_product_cannot_show_is_refused_naming_the_file(tmp_path, theme, error):
+    themed(tmp_path, theme)
+    with pytest.raises(SiteError, match=error) as exc:
+        load_site("lab", root=tmp_path)
+    assert "site.yml" in str(exc.value)
+
+
+# --- the report -----------------------------------------------------------------------------------
+
+def test_an_unthemed_report_carries_no_theme(tmp_path):
+    make_site(tmp_path, SITE)
+    page = render_html(build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW))
+    assert 'data-theme' not in page and "font/woff2" not in page
+
+
+def test_a_themed_report_inlines_its_stylesheet_fonts_and_logo(tmp_path):
+    make_site(tmp_path, SITE)
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(PNG)
+    page = render_html(ctx, theme=Theme(name="navy", logo=logo))
+    assert '<html lang="en" data-theme="navy">' in page
+    assert "data:font/woff2;base64," in page and "url(fonts/" not in page   # nothing fetched
+    assert 'class="brand-logo" src="data:image/png;base64,' in page
+    assert "<script" not in page
+
+
+def test_generate_uses_the_theme_of_the_runs_own_site(tmp_path, monkeypatch):
+    d = make_site(tmp_path, SITE)
+    (d / "site.yml").write_text((d / "site.yml").read_text() + "theme: navy\n")
+    monkeypatch.setattr(report, "render_pdf", lambda html, pdf, chrome=None: pdf)
+    html_path, _ = generate(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    assert 'data-theme="navy"' in html_path.read_text(encoding="utf-8")
+
+
+# --- the console -----------------------------------------------------------------------------------
+
+def client_over(tmp_path, monkeypatch):
+    (tmp_path / "runs").mkdir()
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    return TestClient(create_app(tmp_path / "runs", tmp_path / "sites"),
+                      base_url="http://127.0.0.1:8765")
+
+
+def test_the_console_stays_neutral_when_no_site_names_a_theme(tmp_path, monkeypatch):
+    make_site(tmp_path / "sites")
+    page = client_over(tmp_path, monkeypatch).get("/").text
+    assert "/static/themes/" not in page and "data-theme" not in page
+
+
+def test_one_themed_site_themes_the_whole_console_with_its_logo(tmp_path, monkeypatch):
+    themed(tmp_path / "sites", {"name": "navy", "logo": "logo.png"}, name="office", logo="logo.png")
+    make_site(tmp_path / "sites", "lab")                       # an unthemed site does not veto it
+    client = client_over(tmp_path, monkeypatch)
+    for path in ("/", "/runs", "/scans/new"):
+        page = client.get(path).text
+        assert 'data-theme="navy"' in page, path
+        assert '<link rel="stylesheet" href="/static/themes/navy.css">' in page, path
+        assert 'class="brand-logo" src="/brand/logo?v=' in page, path    # one cached route
+        assert "data:image/png;base64," not in page, path                  # not inlined per page
+    assert client.get("/static/themes/navy.css").status_code == 200
+    logo = client.get("/brand/logo")
+    assert logo.status_code == 200 and logo.content == PNG
+    assert logo.headers["content-type"] == "image/png"
+    assert "max-age" in logo.headers["cache-control"]
+    assert "sandbox" in logo.headers["content-security-policy"]
+    assert logo.headers["x-content-type-options"] == "nosniff"
+    again = client.get("/brand/logo", headers={"if-none-match": logo.headers["etag"]})
+    assert again.status_code == 304
+
+
+def test_two_sites_naming_different_themes_fall_back_to_neutral(tmp_path, monkeypatch, ):
+    themed(tmp_path / "sites", "navy", name="one")
+    themed(tmp_path / "sites", "navy", name="two")
+    client = client_over(tmp_path, monkeypatch)
+    assert 'data-theme="navy"' in client.get("/").text        # the same theme twice is one theme
+    monkeypatch.setattr("scanengine.site.THEMES", ("navy", "other"))
+    (tmp_path / "sites" / "two" / "site.yml").write_text(
+        (tmp_path / "sites" / "two" / "site.yml").read_text().replace("theme: navy", "theme: other"))
+    assert "data-theme" not in client.get("/").text
+
+
+# --- review 17:32: one pass, the logo route, logo checks, a vanished logo -----------------------
+
+JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 60
+WEBP = b"RIFF\x10\0\0\0WEBPVP8 " + b"\0" * 52
+SVG = b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'
+
+
+@pytest.mark.parametrize("fname, data", [("logo.png", PNG), ("logo.jpg", JPEG),
+                                         ("logo.jpeg", JPEG), ("logo.webp", WEBP),
+                                         ("logo.svg", SVG), ("logo.svg", b"  <svg/>")])
+def test_a_logo_whose_magic_bytes_match_its_extension_is_accepted(tmp_path, fname, data):
+    d = make_site(tmp_path, "lab", config=site_config("lab", theme={"name": "navy", "logo": fname}))
+    (d / fname).write_bytes(data)
+    assert load_site("lab", root=tmp_path).theme.logo == d / fname
+
+
+@pytest.mark.parametrize("fname, data", [
+    ("logo.png", JPEG),                                   # a jpeg named .png
+    ("logo.png", b"-----BEGIN OPENSSH PRIVATE KEY-----"), # a key file named .png
+    ("logo.svg", b"<html><script>x</script></html>"),     # not an svg
+    ("logo.webp", b"RIFF\x10\0\0\0WAVEfmt "),              # RIFF but not WEBP
+])
+def test_a_logo_whose_bytes_are_not_its_type_is_refused(tmp_path, fname, data):
+    d = make_site(tmp_path, "lab", config=site_config("lab", theme={"name": "navy", "logo": fname}))
+    (d / fname).write_bytes(data)
+    with pytest.raises(SiteError, match="theme.logo") as exc:
+        load_site("lab", root=tmp_path)
+    assert "site.yml" in str(exc.value)
+
+
+def test_a_symlinked_logo_is_refused_even_if_it_points_at_a_real_png(tmp_path):
+    secret = tmp_path / "key.png"
+    secret.write_bytes(PNG)
+    d = make_site(tmp_path, "lab", config=site_config("lab", theme={"name": "navy",
+                                                                   "logo": "logo.png"}))
+    (d / "logo.png").symlink_to(secret)
+    with pytest.raises(SiteError, match="symlink"):
+        load_site("lab", root=tmp_path)
+
+
+def test_a_logo_swapped_for_a_symlink_after_load_is_not_served_or_inlined(tmp_path, monkeypatch):
+    d = themed(tmp_path / "sites", {"name": "navy", "logo": "logo.png"}, name="office",
+               logo="logo.png")
+    client = client_over(tmp_path, monkeypatch)
+    theme = load_site("office", root=tmp_path / "sites").theme
+    secret = tmp_path / "secret.png"
+    secret.write_bytes(PNG)
+    (d / "logo.png").unlink()
+    (d / "logo.png").symlink_to(secret)
+    with pytest.raises(OSError, match="symlink"):
+        theme.logo_uri()
+    # the site no longer loads, so the console is neutral and the route has nothing to serve
+    assert client.get("/brand/logo").status_code == 404
+
+
+def test_the_logo_route_is_404_without_a_themed_logo(tmp_path, monkeypatch):
+    make_site(tmp_path / "sites")
+    assert client_over(tmp_path, monkeypatch).get("/brand/logo").status_code == 404
+
+
+def test_render_loads_the_sites_once_per_page(tmp_path, monkeypatch):
+    themed(tmp_path / "sites", {"name": "navy", "logo": "logo.png"}, name="office",
+           logo="logo.png")
+    make_site(tmp_path / "sites", "lab")
+    client = client_over(tmp_path, monkeypatch)
+    calls = []
+    import app.console as console_module
+    real = console_module.load_site
+    monkeypatch.setattr(console_module, "load_site",
+                        lambda name, root=None: calls.append(name) or real(name, root))
+    client.get("/runs")
+    # one pass over the two sites for the look (the page itself may load sites for its own rows)
+    from collections import Counter
+    look_calls = Counter(calls)
+    assert calls and max(look_calls.values()) <= 2, calls   # was 3+ per site: theme() twice + brand
+    calls.clear()
+    console_module.Console.look(client.app.state.console)
+    assert sorted(calls) == ["lab", "office"]
+
+
+def test_a_report_whose_logo_vanished_prints_without_it(tmp_path):
+    make_site(tmp_path, SITE)
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    page = render_html(ctx, theme=Theme(name="navy", logo=tmp_path / "gone.png"))
+    assert 'data-theme="navy"' in page and '<img class="brand-logo"' not in page
+
+
+def test_the_navy_report_takes_its_words_from_the_site_not_its_css(tmp_path):
+    css = (Path(report.__file__).parent / "templates" / "themes" / "navy.css").read_text()
+    for text in REPORT_TEXT_DEFAULTS.values():
+        assert text not in css
+    make_site(tmp_path, SITE, config=site_config(SITE, report={
+        "org": "Lab Org", "footer": "Lab Org · SOC", "marking": "Restricted",
+        "cover_kicker": "Network review", "cover_note": 'Quote " and </style> stay text'}))
+    site = load_site(SITE, root=tmp_path)
+    assert (site.report_marking, site.report_cover_kicker) == ("Restricted", "Network review")
+    page = render_html(build_context(plant(tmp_path), site, NOW), theme=Theme(name="navy"))
+    assert '--report-marking: "Restricted"' in page
+    assert '--cover-kicker: "Network review"' in page
+    assert "var(--cover-kicker)" in page and "var(--report-marking)" in page
+    assert "</style> stay text" not in page and 'Quote " and' not in page   # CSS-escaped
+    assert "Security assessment" not in page
+
+
+def test_a_report_text_that_is_not_a_string_is_refused(tmp_path):
+    make_site(tmp_path, SITE, config=site_config(SITE, report={
+        "org": "Lab Org", "footer": "Lab Org · SOC", "marking": ["no"]}))
+    with pytest.raises(SiteError, match="report.marking"):
+        load_site(SITE, root=tmp_path)
+
+
+def test_report_text_defaults_are_neutral_and_overridable(tmp_path):
+    make_site(tmp_path, SITE)
+    site = load_site(SITE, root=tmp_path)
+    assert site.report_marking == REPORT_TEXT_DEFAULTS["marking"]
+    assert site.report_cover_kicker == REPORT_TEXT_DEFAULTS["cover_kicker"]
+    page = render_html(build_context(plant(tmp_path), site, NOW), theme=Theme(name="navy"))
+    assert "Security assessment" in page            # the neutral default, from the site layer

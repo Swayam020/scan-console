@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scanengine.site import REPORT_TEXT_DEFAULTS
 from scanengine.report import ReportError, build_context
 from scanengine.run import RunState, StageState
 from scanengine.site import load_site
@@ -173,7 +174,11 @@ def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
         "scanner_ip": SCANNER,
         "started": "2026-11-12 14:50 IST", "finished": "2026-11-12 15:30 IST",
         "generated": "2026-11-13 14:30 IST",       # NOW, shown in the site's zone
-        "privileged": True}
+        "privileged": True,
+        # a themed cover's words: site.yml report.* or the neutral defaults
+        "marking": REPORT_TEXT_DEFAULTS["marking"],
+        "cover_kicker": REPORT_TEXT_DEFAULTS["cover_kicker"],
+        "cover_note": REPORT_TEXT_DEFAULTS["cover_note"]}
 
 
 def test_kpis_are_counted_from_the_run_files(tmp_path, site):

@@ -26,10 +26,13 @@
    none of it reads as a clean network rather than as a run that looked and did not find. #}
 <section class="kpis" id="kpis">
   {% for s in severities %}
-  <div class="kpi" data-severity="{{ s }}" data-value="{{ kpis[s] }}">
+  {# Each cell is also the filter for its severity: the same link the select below builds. #}
+  <a class="kpi" data-severity="{{ s }}" data-value="{{ kpis[s] }}"
+     href="/runs/{{ site }}/{{ run_id }}/findings{% if s != severity %}?severity={{ s }}{% endif %}"
+     {% if s == severity %}aria-current="true"{% endif %}>
     <span class="kpi-n">{{ kpis[s] }}</span>
     <span class="badge sev-{{ s }}">{{ s }}</span>
-  </div>
+  </a>
   {% endfor %}
 </section>
 

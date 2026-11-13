@@ -3,7 +3,7 @@
      run folder by scanengine/report.py: no figure here is typed in, and every value the run read off
      the wire arrives escaped (autoescape is on). No script, no inline handler, no external asset:
      this page has to print the same way on an isolated network as it does anywhere else. -->
-<html lang="en">
+<html lang="en"{% if theme %} data-theme="{{ theme }}"{% endif %}>
 <head>
 <meta charset="utf-8">
 <title>{{ meta.title }} · {{ meta.org }}</title>
@@ -13,6 +13,16 @@
 <style>
 {{ extra_css | safe }}
 </style>
+{% if theme %}
+<style>
+{{ theme_css | safe }}
+</style>
+<style>
+/* The theme's words come from the site (site.yml report.*), never from the theme's CSS. */
+:root { --report-marking: "{{ meta.marking | css }}"; --cover-kicker: "{{ meta.cover_kicker | css }}";
+        --cover-note: "{{ meta.cover_note | css }}" }
+</style>
+{% endif %}
 </head>
 <body>
 {% macro counts_cell(counts) -%}
@@ -23,6 +33,7 @@
 {%- endmacro %}
 
 <header class="cover">
+  {% if theme_logo %}<img class="brand-logo" src="{{ theme_logo }}" alt="{{ meta.org }}">{% endif %}
   <h1>{{ meta.title }}</h1>
   <p class="org">{{ meta.org }}{% if meta.site %} · site {{ meta.site }}{% endif %}</p>
   <div class="meta-grid">

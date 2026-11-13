@@ -1,0 +1,46 @@
+/* Site theme "midgrey-teal" — selected by `theme: midgrey-teal` in a site's site.yml
+   (scanengine/site.py), never by default. Loaded after style.css and only adds the site's
+   brand to the already-shipped mid-grey / sidebar / comfortable / teal look: same tokens
+   (--shell #cdd1d6, --signal #12687a), same type (Barlow, Barlow Condensed, JetBrains Mono),
+   same layout and density. The client's logo is not here: it comes from the site folder,
+   inline. Text colours already clear WCAG AA on --panel, --bg and --ear in style.css. */
+
+/* Brand in the mid-grey sidebar: the mark sits on a white plate (it is drawn for a light
+   field) with a hairline and a short teal rule, and the site name in Barlow Condensed
+   sits under it so a long display name can wrap without shoving the nav. */
+.product.has-brand,
+.product.has-logo { flex-direction: column; align-items: stretch; gap: .55rem; width: 100%; }
+.sidebar-head:has(.has-brand),
+.sidebar-head:has(.has-logo) { align-items: flex-start; padding: .15rem .35rem .85rem;
+                               border-bottom: 2px solid var(--signal); margin-bottom: .2rem; }
+.brand-plate { display: flex; align-items: center; justify-content: center;
+               background: #ffffff; border: 1px solid var(--shell-border);
+               border-radius: var(--r); padding: .55rem .8rem;
+               box-shadow: 0 1px 2px rgb(22 28 35 / .07); }
+.brand-logo { display: block; height: 2.8rem; width: auto; max-width: 100%; }
+.product-copy { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.product.has-brand .product-name,
+.product.has-logo .product-name { padding: 0 .1rem; font: 600 1.2rem/1.2 var(--head);
+                                   color: var(--shell-ink); letter-spacing: .015em;
+                                   overflow-wrap: anywhere; }
+.product-sub { padding: 0 .1rem; font: 500 var(--fs-xs)/1.2 var(--text);
+               letter-spacing: .08em; text-transform: uppercase; color: var(--shell-ink-2); }
+
+@media (prefers-color-scheme: dark) {
+  /* Mid-grey is a light theme; in dark mode the plate stays white so a dark-drawn logo
+     remains legible, and the name keeps the shell ink (already light on the slate frame). */
+  .brand-plate { background: #ffffff; border-color: var(--shell-border); }
+}
+
+@media (max-width: 760px) {
+  .product.has-brand,
+  .product.has-logo { flex-direction: row; flex-wrap: wrap; align-items: center;
+                      gap: .5rem .65rem; width: auto; }
+  .brand-plate { padding: .25rem .5rem; }
+  .brand-logo { height: 1.6rem; }
+  .product.has-brand .product-name,
+  .product.has-logo .product-name { font-size: 1.067rem; }
+  .sidebar-head:has(.has-brand),
+  .sidebar-head:has(.has-logo) { align-items: center; border-bottom: 0;
+                                 padding: .25rem .55rem; margin-bottom: 0; }
+}

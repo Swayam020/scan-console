@@ -34,13 +34,13 @@
       {% for group in groups %}
       <tr class="day"><th colspan="8">{{ group.day }}</th></tr>
       {% for row in group.rows %}
-      <tr data-state="{{ row.state }}">
+      <tr data-state="{{ row.state }}"{% if row.state == "running" %} class="live-row"{% endif %}>
         <td><a href="/runs/{{ row.site }}/{{ row.run_id }}">{{ row.run_id }}</a></td>
         <td>{{ row.site }}</td>
         <td class="col-optional">{{ row.range }}</td>
         <td>{{ row.profile }}</td>
-        <td class="status"><span class="light light-{{ light(row.state) }}"
-              aria-hidden="true"></span>{{ run_label(row.state) }}</td>
+        <td class="status"><span class="chip"><span class="light light-{{ light(row.state) }}"
+              aria-hidden="true"></span>{{ run_label(row.state) }}</span></td>
         <td class="col-optional" title="{{ row.started|exact }}">{{ row.started|when }}</td>
         <td class="num num-col">{{ row.counts or "–" }}</td>
         <td class="num num-col">{{ row.took or "–" }}</td>

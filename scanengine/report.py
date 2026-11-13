@@ -16,8 +16,10 @@ the run read off the wire is escaped. `render_pdf` prints that page with headles
 leaves no PDF behind is a `ReportError`: a report that could not be printed is stated, not handed
 out half-made.
 """
+import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime
@@ -30,7 +32,7 @@ from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState
 from scanengine.scope import ip_key
-from scanengine.site import Site
+from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
 OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
@@ -402,7 +404,12 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                  "range": run.range, "profile": run.profile, "engagement": run.engagement,
                  "scanner_ip": run.scanner_ip, "started": _stamp(run.started, site),
                  "finished": _stamp(_finished(run), site), "generated": _stamp(now.isoformat(), site),
-                 "privileged": run.privileged},
+                 "privileged": run.privileged,
+                 # a themed cover / running header shows these; site.yml report.* or neutral defaults
+                 "marking": site.report_marking if site else REPORT_TEXT_DEFAULTS["marking"],
+                 "cover_kicker": (site.report_cover_kicker if site
+                                  else REPORT_TEXT_DEFAULTS["cover_kicker"]),
+                 "cover_note": site.report_cover_note if site else REPORT_TEXT_DEFAULTS["cover_note"]},
         "kpis": kpis,
         "summary_points": _summary_points(expanded, kpis),
         "findings": expanded,
@@ -455,7 +462,21 @@ _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
 _ENV.filters["css"] = _css_string
 
 
-def render_html(ctx: dict) -> str:
+FONT_URL = re.compile(r"url\(fonts/([A-Za-z0-9_.-]+\.woff2)\)")
+
+
+def _theme_css(name: str) -> str:
+    """A site theme's report stylesheet with its fonts inlined: the page prints with nothing
+    fetched, so every `url(fonts/X.woff2)` becomes the font itself as a data: URI."""
+    folder = TEMPLATES / "themes"
+
+    def inline(m: re.Match) -> str:
+        data = base64.b64encode((folder / "fonts" / m.group(1)).read_bytes()).decode("ascii")
+        return f"url(data:font/woff2;base64,{data})"
+    return FONT_URL.sub(inline, (folder / f"{name}.css").read_text(encoding="utf-8"))
+
+
+def render_html(ctx: dict, theme: Theme | None = None) -> str:
     """The context as one standalone printable page. Two things are added to it, neither of them a
     figure: the two stylesheets, inlined because the page has to print with nothing fetched, and a
     device id -> name map so the service table can name a host as the inventory knows it. The house
@@ -465,7 +486,21 @@ def render_html(ctx: dict) -> str:
     extra = _ENV.get_template("report-extra.css").render(meta=ctx["meta"])
     return _ENV.get_template("report.html").render(
         ctx, names=names, extra_css=extra,
-        house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"))
+        house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"),
+        theme=theme.name if theme else None,
+        theme_css=_theme_css(theme.name) if theme else "",
+        theme_logo=_logo_or_none(theme))
+
+
+def _logo_or_none(theme: Theme | None) -> str | None:
+    """The theme's logo as a data: URI, or None: a logo deleted, swapped for a symlink or for a
+    non-image since the site loaded prints the report without it rather than failing it."""
+    if theme is None:
+        return None
+    try:
+        return theme.logo_uri()
+    except OSError:
+        return None
 
 
 def find_chrome() -> str | None:
@@ -515,5 +550,6 @@ def generate(run_dir: Path, site: Site | None, now: datetime,
     first, so a machine with no browser still leaves a reader something to open, then the PDF.
     Returns both paths."""
     html_path = run_dir / "report.html"
-    html_path.write_text(render_html(build_context(run_dir, site, now)), encoding="utf-8")
+    html_path.write_text(render_html(build_context(run_dir, site, now),
+                                     theme=site.theme if site else None), encoding="utf-8")
     return html_path, render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)

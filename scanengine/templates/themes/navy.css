@@ -1,0 +1,141 @@
+/* Report theme "navy": inlined after house.css and report-extra.css when the run's site has
+   `theme: navy` (scanengine/site.py). It only re-skins the house format — same sections, same
+   running header and page numbers, same print rules — in a navy design system: navy
+   #0A1628, blue #0070B3, cyan #00A0FF, muted #F5F5F5, borders #E5E5E5/#DADADA; Sora semibold
+   headings, DM Sans body; 12px (3.2mm) cards, pill badges, the blue uppercase section label led by
+   seven rising bars. The first page is a full-bleed cover (navy band, the client's logo as a white
+   knockout, the run facts as a white card); the report proper starts on page 2.
+   The fonts below are inlined as data: URIs by report.py, so the page still prints with nothing
+   fetched. Every text colour clears WCAG AA on its background. */
+
+@font-face { font-family: "Sora"; font-weight: 100 800; src: url(fonts/Sora.woff2) format("woff2") }
+@font-face { font-family: "DM Sans"; font-weight: 100 1000; src: url(fonts/DMSans.woff2) format("woff2") }
+
+:root {
+  --navy: #0A1628; --navy-ink: #EDEDED; --ink: #0A1628; --steel: #545E6B; --rule: #E5E5E5;
+  --ear: #F5F5F5; --page: #FFFFFF; --note: #FBF1E6; --blue: #0070B3; --cyan: #00A0FF;
+  --critical: #A3123A; --high: #B7410E; --medium: #8F5500; --low: #0063A0; --info: #5C6470;
+  --text: "DM Sans", "Segoe UI", Arial, sans-serif; --head: "Sora", "DM Sans", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Consolas, monospace;
+  --bars: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='12'%3E%3Cg fill='%230070B3'%3E%3Crect x='0' y='2' width='2' height='8' opacity='.16'/%3E%3Crect x='4' y='2' width='2' height='8' opacity='.32'/%3E%3Crect x='8' y='2' width='2' height='8' opacity='.48'/%3E%3Crect x='12' y='2' width='2' height='8' opacity='.64'/%3E%3Crect x='16' y='2' width='2' height='8' opacity='.8'/%3E%3Crect x='20' y='1' width='2' height='10' opacity='.96'/%3E%3Crect x='24' y='0' width='2' height='12'/%3E%3C/g%3E%3C/svg%3E");
+  --bars-cyan: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='12'%3E%3Cg fill='%2300A0FF'%3E%3Crect x='0' y='2' width='2' height='8' opacity='.16'/%3E%3Crect x='4' y='2' width='2' height='8' opacity='.32'/%3E%3Crect x='8' y='2' width='2' height='8' opacity='.48'/%3E%3Crect x='12' y='2' width='2' height='8' opacity='.64'/%3E%3Crect x='16' y='2' width='2' height='8' opacity='.8'/%3E%3Crect x='20' y='1' width='2' height='10' opacity='.96'/%3E%3Crect x='24' y='0' width='2' height='12'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+@page { margin: 22mm 16mm 20mm;
+  @top-left { font-family: "DM Sans", Arial, sans-serif; font-size: 8pt; color: #666666; vertical-align: bottom; padding-bottom: 3mm }
+  @top-right { content: var(--report-marking); font-family: "DM Sans", Arial, sans-serif; font-size: 7.5pt;
+               color: #0070B3; font-weight: 700; letter-spacing: 0.8pt; text-transform: uppercase;
+               vertical-align: bottom; padding-bottom: 3mm }
+  @bottom-left { font-family: "DM Sans", Arial, sans-serif; font-size: 8pt; color: #666666; vertical-align: top; padding-top: 3mm }
+  @bottom-right { font-family: "DM Sans", Arial, sans-serif; font-size: 8pt; color: #0070B3; font-weight: 600;
+                  vertical-align: top; padding-top: 3mm }
+}
+/* The cover is the whole first page: no margins, no running header or footer */
+@page :first { margin: 0;
+  @top-left { content: none } @top-right { content: none }
+  @bottom-left { content: none } @bottom-right { content: none } }
+
+body { font-weight: 450; font-size: 10.5pt; line-height: 1.55; font-variant-numeric: normal; letter-spacing: -0.005em }
+.num, td.num, .kpi .v { font-variant-numeric: tabular-nums }
+h1, h2, h3, h4 { font-family: var(--head); font-weight: 600; letter-spacing: -0.02em; color: var(--navy) }
+h2 { font-size: 15pt; line-height: 1.25; margin: 10mm 0 4mm; padding: 0 0 2mm; border-bottom: 0.3mm solid #DADADA;
+     position: relative; break-after: avoid; page-break-after: avoid }
+h2::after { content: ""; position: absolute; left: 0; bottom: -0.3mm; width: 16mm; height: 0.8mm;
+            border-radius: 1mm; background: linear-gradient(90deg, var(--blue), var(--cyan)) }
+h2.pb { margin-top: 0 }
+/* the page's own sub-heads are the design system's section label */
+h4 { font: 700 8pt/1.2 var(--text); letter-spacing: 0.9pt; text-transform: uppercase; color: var(--blue);
+     margin: 6mm 0 2.5mm; display: flex; align-items: center; gap: 2.4mm;
+     break-after: avoid; page-break-after: avoid }
+h4::before { content: ""; width: 6.9mm; height: 3.2mm; flex: none; background: var(--bars) no-repeat; background-size: contain }
+h4 + *, h2 + * { break-before: avoid; page-break-before: avoid }
+/* a line that introduces a table or a list stays with it */
+p:has(+ table), p:has(+ ul), p:has(+ ol) { break-after: avoid; page-break-after: avoid }
+h3 { font-size: 11.5pt }
+p, ul, ol { margin: 0 0 3mm }
+a { color: var(--blue) }
+.quiet, .footnote, .cite { color: #5C6470 }
+code, .mono { font-family: var(--mono); font-size: 8.5pt; letter-spacing: -0.01em }
+
+/* ---- Cover ---- */
+.cover { position: relative; height: 296mm; margin: 0; padding: 26mm 18mm 0; border: 0; overflow: hidden;
+         break-after: page; page-break-after: always;
+         background: linear-gradient(var(--navy), var(--navy)) top / 100% 138mm no-repeat, #FFFFFF }
+/* a soft brand glow in the band's corner */
+.cover::before { content: ""; position: absolute; right: -40mm; top: -50mm; width: 150mm; height: 150mm; border-radius: 50%;
+                 background: radial-gradient(closest-side, rgb(0 160 255 / .28), rgb(0 112 179 / .10) 60%, transparent) }
+.cover::after { content: var(--cover-note);
+                position: absolute; left: 18mm; right: 18mm; bottom: 16mm; padding-top: 4mm;
+                border-top: 0.9mm solid; border-image: linear-gradient(90deg, var(--navy), var(--blue) 55%, var(--cyan)) 1;
+                font: 450 8.5pt/1.5 var(--text); color: #5C6470 }
+.cover .brand-logo { position: relative; float: none; display: block; height: 15mm; width: auto; margin: 0 0 30mm;
+                     filter: brightness(0) invert(1) }
+.cover h1 { position: relative; font-size: 34pt; line-height: 1.08; letter-spacing: -0.03em; color: #FFFFFF; margin: 0 0 3mm;
+            padding-top: 7mm }
+.cover h1::before { content: var(--cover-kicker); position: absolute; top: 0; left: 0; display: flex; align-items: center;
+                    padding-left: 9.3mm; font: 700 8pt/3.2mm var(--text); letter-spacing: 1pt; text-transform: uppercase; color: var(--cyan);
+                    background: var(--bars-cyan) left center / 6.9mm 3.2mm no-repeat }
+.cover .org { position: relative; font: 500 13pt/1.4 var(--text); color: #C5D0DD; margin: 0 }
+.meta-grid { position: absolute; left: 18mm; right: 18mm; top: 118mm; clear: both;
+             grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10mm;
+             background: #FFFFFF; border: 0.3mm solid var(--rule); border-radius: 3.2mm; padding: 4mm 7mm;
+             box-shadow: 0 0.6mm 1.2mm rgb(0 0 0 / .24) }
+.meta-grid div { border-bottom: 0.25mm solid var(--rule); padding: 3.2mm 0 }
+.meta-grid div:nth-last-child(-n+2) { border-bottom: 0 }
+.meta-grid span { color: var(--blue); font-weight: 700; letter-spacing: 0.8pt; font-size: 7pt; margin-bottom: 0.8mm }
+.meta-grid b { font-weight: 600; color: var(--navy); font-size: 10.5pt }
+
+/* ---- KPI strip: the design system's dark cards, gradient-free cyan values ---- */
+.kpis { gap: 3mm; margin: 0 0 5mm }
+.kpi { display: flex; flex-direction: column; justify-content: space-between; background: var(--navy); border-radius: 3.2mm;
+       padding: 4mm 3.5mm 3.5mm; min-height: 25mm; box-shadow: 0 0.5mm 1mm rgb(0 0 0 / .24) }
+.kpi .v { font: 600 21pt/1 var(--head); letter-spacing: -0.03em; color: #5CC3FF }
+.kpi .l { font-size: 7.5pt; line-height: 1.35; color: #C5D0DD; margin-top: 2.5mm }
+.points { padding-left: 0; list-style: none }
+.points li { position: relative; padding-left: 5mm; margin-bottom: 1.8mm }
+.points li::before { content: ""; position: absolute; left: 0.6mm; top: 2.1mm; width: 1.6mm; height: 1.6mm; border-radius: 50%;
+                     background: linear-gradient(135deg, var(--blue), var(--cyan)) }
+
+/* ---- Findings: white cards, the severity as a coloured edge and a pill ---- */
+.finding { background: var(--page); border: 0.3mm solid var(--rule); border-radius: 3.2mm;
+           padding: 3.5mm 4.5mm 3mm 6mm; margin: 0 0 3mm; box-shadow: inset 1.4mm 0 0 var(--steel) }
+.finding p { margin: 0 0 1.4mm }
+.finding p:last-child { margin-bottom: 0 }
+.f-critical { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--critical) }
+.f-high { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--high) }
+.f-medium { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--medium) }
+.f-low { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--low) }
+.f-info { border-left-color: var(--rule); box-shadow: inset 1.4mm 0 0 var(--info) }
+.finding .ftitle { font: 600 11pt/1.35 var(--head); letter-spacing: -0.015em; color: var(--navy) }
+.finding .rule { font-size: 8pt; color: #5C6470; margin-left: 1.5mm }
+.badge { border-radius: 10mm; padding: 0.55mm 2.6mm; letter-spacing: 0.5pt; font-size: 7pt; vertical-align: 0.2mm }
+
+/* ---- Tables: a navy header row, muted zebra, light rules; rounded top corners ---- */
+table { font-size: 9pt; border-collapse: separate; border-spacing: 0; margin: 0 0 4mm; line-height: 1.4 }
+th { background: var(--navy); color: var(--navy-ink); font-weight: 700; font-size: 7pt; letter-spacing: 0.7pt;
+     padding: 2mm 2.2mm; vertical-align: middle }
+td { padding: 1.7mm 2.2mm; border-bottom: 0.2mm solid var(--rule) }
+thead th:first-child { border-top-left-radius: 2mm }
+thead th:last-child { border-top-right-radius: 2mm }
+tbody tr:nth-child(even) td { background: #F7F7F7 }
+td .badge { white-space: nowrap }
+/* Appendix A: addresses and ports are read character by character; the ports column gets the room */
+table.inventory { font-size: 8.5pt; table-layout: fixed }
+table.inventory th:nth-child(1) { width: 24mm } table.inventory th:nth-child(2) { width: 22mm }
+table.inventory th:nth-child(3) { width: 26mm } table.inventory th:nth-child(4) { width: 28mm }
+table.inventory th:nth-child(5) { width: 20mm } table.inventory th:nth-child(6) { width: 20mm }
+table.inventory td { overflow-wrap: break-word }
+table.inventory td:nth-child(5) { overflow-wrap: normal; hyphens: none }
+table.inventory td:first-child, table.inventory td:nth-child(2), table.inventory td:last-child {
+         font-family: var(--mono); font-size: 7.5pt; letter-spacing: -0.02em }
+table.inventory td:first-child, table.inventory td:nth-child(2) { overflow-wrap: normal; white-space: nowrap }
+table.inventory td:last-child { min-width: 0 }
+table.inventory td:nth-child(2) { max-width: none }
+
+.note { border-radius: 0 2mm 2mm 0; font-size: 9.5pt }
+.chain { border: 0.3mm solid var(--rule); border-radius: 3.2mm; padding: 3mm 4mm; margin: 0 0 3mm; background: #FAFAFA }
+.chain p { margin: 0 0 1.2mm } .chain p:last-child { margin: 0 }
+.chain b { font-family: var(--head); font-weight: 600; letter-spacing: -0.01em; color: var(--navy) }
+ol.order { padding-left: 5.5mm } ol.order li { margin-bottom: 2mm }
+.cite { font-size: 7.5pt; color: #0063A0 }
+.footnote { font-size: 8.5pt }

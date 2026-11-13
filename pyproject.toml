@@ -21,7 +21,7 @@ build-backend = "hatchling.build"
 packages = ["scanengine", "app"]
 # scanengine.report reads its template and its two stylesheets out of the package at print time,
 # so they have to be in the wheel and not only in the source tree.
-artifacts = ["scanengine/templates/*"]
+artifacts = ["scanengine/templates/*", "scanengine/templates/themes/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

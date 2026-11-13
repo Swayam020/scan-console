@@ -28,6 +28,7 @@ from app import addrmap, rundata
 from app.console import APP_DIR, Console, console, make_templates
 from app.security import BasicPassword, LocalOnly, ReadOnlyLan
 from app.web_analyst import router as analyst_router
+from app.web_brand import router as brand_router
 from app.web_compare import router as compare_router
 from app.web_findings import router as findings_router
 from app.web_hosts import router as hosts_router
@@ -104,6 +105,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.include_router(compare_router)             # M3 Task 4: GET /sites/{site}/compare
     app.include_router(scope_router)               # M3 Task 5: GET /sites/{site}/scope
     app.include_router(analyst_router)             # M4b Task 4: the advisory analyst
+    app.include_router(brand_router)               # site theme: GET /brand/logo, cached
 
     @app.get("/")
     def dashboard(request: Request):

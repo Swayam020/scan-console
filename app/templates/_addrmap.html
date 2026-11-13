@@ -2,6 +2,7 @@
    when the address answered and coloured by the worst finding on its device; a dot is a confirmed
    active SIEM agent, a dashed inset a fragile host. Expects `row` (the site) and `b` (its board). #}
 <section class="addr-map" aria-label="Address map">
+  <div class="map-head"><h2>Address map</h2><a href="/runs/{{ row.site }}/{{ b.run_id }}/hosts">All devices</a></div>
   {% for block in b.map.blocks %}
   <div class="map-block">
     <h3>{{ block.network }}</h3>

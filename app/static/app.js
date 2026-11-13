@@ -64,7 +64,9 @@ if (run) {
   const pageState = run.dataset.runRenderedState || run.dataset.runState;
   const base = `/runs/${run.dataset.site}/${run.dataset.runId}`;
   const tail = document.querySelector(".log-tail");
-  const clock = document.querySelector(".elapsed");
+  const clocks = document.querySelectorAll(".elapsed");   // the summary strip and the facts list
+  const done = document.querySelector(".stages-done");
+  const meter = document.querySelector(".stages-meter");
   const clockText = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
   const countsText = (counts) =>
     Object.entries(counts || {}).map(([key, value]) => `${key} ${value}`).join(" · ");
@@ -86,7 +88,25 @@ if (run) {
         const stage = stages[row.dataset.stage];
         if (stage) patch(row, stage);              // a stage this run has no row for: leave it
       }
-      if (clock && status.elapsed_s !== null) clock.textContent = clockText(status.elapsed_s);
+      // The progress track: one segment per stage, coloured by style.css from data-state.
+      for (const seg of document.querySelectorAll("[data-track-stage]")) {
+        const stage = stages[seg.dataset.trackStage];
+        if (!stage) continue;
+        seg.dataset.state = stage.state;
+        const bar = seg.querySelector(".stage-bar");
+        if (bar) bar.dataset.state = stage.state;
+        const when = seg.querySelector(".when");
+        if (when) when.textContent = STAGE_LABELS[stage.state] || stage.state;
+      }
+      const all = Object.values(stages);
+      if (done && all.length) {
+        const n = all.filter((s) => s.state === "done").length;
+        done.textContent = n;
+        if (meter) meter.style.width = `${Math.round((100 * n) / all.length)}%`;
+      }
+      if (status.elapsed_s !== null && status.elapsed_s !== undefined) {
+        clocks.forEach((c) => { c.textContent = clockText(status.elapsed_s); });
+      }
       if (tail) {
         tail.textContent = status.log_tail || "";
         tail.scrollTop = tail.scrollHeight;        // stay pinned to the newest line

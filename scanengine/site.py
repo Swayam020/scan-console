@@ -4,6 +4,7 @@ A site folder is gitignored (client ranges never enter the product repo) except 
 SCAN_SITES_DIR overrides where sites live. site.yml holds no secrets: the SIEM credential file
 must resolve outside the repo. Every refusal is a SiteError naming the offending file.
 """
+import base64
 import hashlib
 import os
 import re
@@ -21,6 +22,70 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 SCOPE_FILES = ("scope.allow", "scope.deny", "scope.fragile")
 SIEM_TYPES = ("wazuh", "none")
+# The looks the product ships besides its neutral default: app/static/themes/<name>.css for the
+# console, scanengine/templates/themes/<name>.css for the report. A site picks one; none is the default.
+THEMES = ("navy", "midgrey-teal")
+LOGO_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+              ".webp": "image/webp", ".svg": "image/svg+xml"}
+LOGO_MAX_BYTES = 512 * 1024
+# Optional report strings a themed cover and running header show; neutral unless a site sets them.
+REPORT_TEXT_DEFAULTS = {
+    "marking": "Confidential · internal",
+    "cover_kicker": "Security assessment",
+    "cover_note": ("Prepared from one scan run's own files. Internal and sensitive: share it "
+                   "deliberately, and only as the redacted version outside the security team."),
+}
+
+
+def _logo_mime(head: bytes) -> str | None:
+    """The image type the file's first bytes say it is, or None: the extension is not trusted."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    text = head.lstrip(b"\xef\xbb\xbf").lstrip()
+    if text.startswith(b"<svg") or text.startswith(b"<?xml"):
+        return "image/svg+xml"
+    return None
+
+
+def _checked_mime(path: Path, head: bytes, size: int) -> str:
+    expected = LOGO_TYPES.get(path.suffix.lower())
+    if size > LOGO_MAX_BYTES:
+        raise OSError(f"logo {path} is larger than {LOGO_MAX_BYTES} bytes")
+    actual = _logo_mime(head)
+    if expected is None or actual != expected:
+        raise OSError(f"logo {path} is not a {path.suffix} image (its first bytes say {actual})")
+    return actual
+
+
+def _not_a_link(path: Path) -> None:
+    if path.is_symlink():
+        raise OSError(f"logo {path} is a symlink")
+    if not path.is_file():
+        raise OSError(f"logo {path} is not a file")
+
+
+def check_logo(path: Path) -> str:
+    """Cheap check at site load (a stat and 64 bytes): not a symlink (a logo.png linked to a key
+    file must never be inlined), a regular file of at most LOGO_MAX_BYTES, and magic bytes that
+    match its extension. Returns the MIME type; OSError naming the reason otherwise."""
+    path = Path(path)
+    _not_a_link(path)
+    with path.open("rb") as fh:
+        head = fh.read(64)
+    return _checked_mime(path, head, path.stat().st_size)
+
+
+def read_logo(path: Path) -> tuple[bytes, str]:
+    """A logo's bytes and MIME type, with every check_logo rule applied again to the bytes actually
+    read (the file may have changed since the site loaded). OSError otherwise."""
+    path = Path(path)
+    _not_a_link(path)
+    data = path.read_bytes()
+    return data, _checked_mime(path, data[:64], len(data))
 
 
 class SiteError(ValueError):
@@ -43,6 +108,27 @@ class AnalystConfig:
 
 
 @dataclass(frozen=True)
+class Theme:
+    """A site's chosen look: one of THEMES, and optionally its logo, which lives in the site folder
+    (or anywhere outside the repo) so no client's mark is ever committed with the product."""
+    name: str
+    logo: Path | None = None
+
+    def logo_bytes(self) -> tuple[bytes, str] | None:
+        """The logo's bytes and MIME type, re-checked (read_logo); OSError if it no longer passes."""
+        return read_logo(self.logo) if self.logo is not None else None
+
+    def logo_uri(self) -> str | None:
+        """The logo inline, for the printed report, which must fetch nothing. The console serves
+        it from GET /brand/logo instead, so it is not repeated in every page."""
+        got = self.logo_bytes()
+        if got is None:
+            return None
+        data, mime = got
+        return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+@dataclass(frozen=True)
 class Site:
     name: str
     display_name: str
@@ -57,6 +143,11 @@ class Site:
     dir: Path
     analyst: AnalystConfig | None = None
     intensity: Intensity = DEFAULT_INTENSITY
+    theme: Theme | None = None
+    # report.marking / cover_kicker / cover_note in site.yml; REPORT_TEXT_DEFAULTS when absent
+    report_marking: str = REPORT_TEXT_DEFAULTS["marking"]
+    report_cover_kicker: str = REPORT_TEXT_DEFAULTS["cover_kicker"]
+    report_cover_note: str = REPORT_TEXT_DEFAULTS["cover_note"]
 
     def scope(self) -> Scope:
         return Scope.load(self.dir)
@@ -140,8 +231,15 @@ def load_site(name: str, root: Path | None = None) -> Site:
         raise SiteError(f"{f}: report must be a mapping")
     report_org = str(_require(report, "org", f"{f} (report)"))
     report_footer = str(_require(report, "footer", f"{f} (report)"))
+    report_text = dict(REPORT_TEXT_DEFAULTS)
+    for key in REPORT_TEXT_DEFAULTS:
+        if report.get(key) is not None:
+            if not isinstance(report[key], str):
+                raise SiteError(f"{f}: report.{key} must be a string")
+            report_text[key] = report[key]
 
     analyst = _analyst(cfg.get("analyst"), f) if "analyst" in cfg else None
+    theme = _theme(cfg["theme"], d, f) if cfg.get("theme") is not None else None
 
     try:
         intensity = parse_intensity(cfg.get("intensity"), f, required=True)
@@ -159,7 +257,34 @@ def load_site(name: str, root: Path | None = None) -> Site:
     return Site(name=name, display_name=display_name, timezone=timezone, siem_type=siem_type,
                 siem_host=siem_host, credential_file=credential_file, baseline_file=baseline_file,
                 nuclei_templates=nuclei_templates, report_org=report_org,
-                report_footer=report_footer, dir=d, analyst=analyst, intensity=intensity)
+                report_footer=report_footer, dir=d, analyst=analyst, intensity=intensity,
+                theme=theme, report_marking=report_text["marking"],
+                report_cover_kicker=report_text["cover_kicker"],
+                report_cover_note=report_text["cover_note"])
+
+
+def _theme(block, d: Path, f) -> Theme:
+    """`theme: <name>` or `theme: {name: <name>, logo: <path>}`; a relative logo path is the site
+    folder's. Refused, naming the file: a theme the product does not ship, or a logo that is not a
+    readable image of a sensible size."""
+    if isinstance(block, str):
+        block = {"name": block}
+    if not isinstance(block, dict):
+        raise SiteError(f"{f}: theme must be a theme name or a mapping with name and logo")
+    name = block.get("name")
+    if name not in THEMES:
+        raise SiteError(f"{f}: theme.name must be one of {', '.join(THEMES)}, got {name!r}")
+    logo = None
+    if block.get("logo") is not None:
+        logo = _expanded(block["logo"])
+        logo = logo if logo.is_absolute() else d / logo
+        if logo.suffix.lower() not in LOGO_TYPES:
+            raise SiteError(f"{f}: theme.logo must be one of {', '.join(LOGO_TYPES)}, got {logo.name!r}")
+        try:
+            check_logo(logo)                  # no symlink, a regular file, size, magic bytes
+        except OSError as exc:
+            raise SiteError(f"{f}: theme.logo refused: {exc}") from exc
+    return Theme(name=name, logo=logo)
 
 
 def _analyst(block, f) -> AnalystConfig:

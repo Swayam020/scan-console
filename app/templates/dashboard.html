@@ -41,7 +41,7 @@
   <dl class="trust">
     <div data-state="{{ row.run.state }}"><dt>Latest run · {{ row.runs }} on record</dt>
       <dd><a href="/runs/{{ row.site }}/{{ row.run.id }}">{{ row.run.id }}</a>
-        <span class="status"><span class="light light-{{ light(row.run.state) }}" aria-hidden="true"></span>{{ run_label(row.run.state) }}</span></dd>
+        <span class="status chip"><span class="light light-{{ light(row.run.state) }}" aria-hidden="true"></span>{{ run_label(row.run.state) }}</span></dd>
       <dd class="sub" title="{{ row.run.started|exact }}">{{ row.run.started|when }} · {{ row.run.profile }}</dd></div>
     {% if k %}
     <div><dt>Devices</dt><dd>{{ k.devices }} on {{ k.addresses }} address{{ "" if k.addresses == 1 else "es" }}</dd></div>
@@ -94,7 +94,7 @@
       <section class="kpis" id="kpis-{{ row.site }}" data-devices="{{ k.devices }}" data-addresses="{{ k.addresses }}">
         {% for severity, n in k.findings_by_severity.items() %}
         <a class="kpi" data-severity="{{ severity }}" data-value="{{ n }}"
-           href="/runs/{{ row.site }}/{{ b.run_id }}/findings"><span class="kpi-n">{{ n }}</span><span class="kpi-label">{{ severity|capitalize }}</span></a>
+           href="/runs/{{ row.site }}/{{ b.run_id }}/findings{% if n %}?severity={{ severity }}{% endif %}"><span class="kpi-n">{{ n }}</span><span class="kpi-label">{{ severity|capitalize }}</span></a>
         {% endfor %}
       </section>
       {% if k.agents_checked and 0 < k.devices <= 256 %}
@@ -105,22 +105,24 @@
       </div>
       <p class="bar-key"><span class="on">Active agent</span>{% if k.agent_not_reporting %}<span class="silent">Installed, not reporting</span>{% endif %}<span>No agent</span></p>
       {% endif %}
-      <h3 class="fix-head">Fix next</h3>
-      {% for f in b.fix_next %}
-      <div class="fix">
-        <span class="badge sev-{{ f.severity }}">{{ f.severity }}</span>
-        <div>
-          <p class="fix-title">{{ f.title }}</p>
-          {% if f.action %}<p class="detail">{{ f.action }}</p>{% endif %}
-          <p class="fix-devices">{% for d in f.devices if d.id is defined %}<a class="addr" href="/runs/{{ row.site }}/{{ b.run_id }}/hosts/{{ d.id }}">{{ d.id }}{% if d.name %} <span>{{ d.name }}</span>{% endif %}</a>{% endfor %}</p>
+      <section class="panel fix-panel">
+        <div class="panel-head"><h2 class="fix-head">Fix next</h2><p class="quiet">worst first · from {{ b.run_id }}</p></div>
+        {% for f in b.fix_next %}
+        <div class="fix">
+          <span class="badge sev-{{ f.severity }}">{{ f.severity }}</span>
+          <div>
+            <p class="fix-title">{{ f.title }}</p>
+            {% if f.action %}<p class="detail">{{ f.action }}</p>{% endif %}
+            <p class="fix-devices">{% for d in f.devices if d.id is defined %}<a class="addr" href="/runs/{{ row.site }}/{{ b.run_id }}/hosts/{{ d.id }}">{{ d.id }}{% if d.name %} <span>{{ d.name }}</span>{% endif %}</a>{% endfor %}</p>
+          </div>
         </div>
-      </div>
-      {% else %}
-      <p class="empty">No findings in this run.</p>
-      {% endfor %}
-      {% if b.more_findings %}
-      <p class="more"><a href="/runs/{{ row.site }}/{{ b.run_id }}/findings">All {{ b.fix_next|length + b.more_findings }} findings</a></p>
-      {% endif %}
+        {% else %}
+        <p class="empty">No findings in this run.</p>
+        {% endfor %}
+        {% if b.more_findings %}
+        <p class="more"><a href="/runs/{{ row.site }}/{{ b.run_id }}/findings">All {{ b.fix_next|length + b.more_findings }} findings</a></p>
+        {% endif %}
+      </section>
     </div>
   </div>
   {% endif %}
