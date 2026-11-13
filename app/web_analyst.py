@@ -1,0 +1,76 @@
+"""The analyst (M4b): a button on a finished run's page, a background thread for the model call
+(minutes, and the console is one process), and a page that shows the validated notes — every item
+with its citations as links into the run's own pages, all of it autoescaped. Advisory only."""
+import json
+import threading
+from datetime import datetime
+
+from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.responses import RedirectResponse
+
+from app.console import console
+from app.security import check_token
+from app.web_runs import _run_dir, _status
+from scanengine import analyst
+from scanengine.site import SiteError, load_site
+
+router = APIRouter()
+_LOCK = threading.Lock()                    # one status transition at a time across requests
+
+
+def analyst_status(run_dir) -> str | None:
+    """`running`, `done`, `failed: <reason>` or None (never asked)."""
+    try:
+        return (run_dir / "analyst.status").read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def _work(run_dir, site) -> None:
+    try:
+        analyst.run_analyst(run_dir, site, datetime.now().astimezone())
+        status = "done"
+    except Exception as exc:                # any failure is a status line, never a dead thread
+        status = f"failed: {exc}"
+    (run_dir / "analyst.status").write_text(status, encoding="utf-8")
+
+
+@router.post("/runs/{site}/{run_id}/analyst")
+def start_analyst(request: Request, site: str, run_id: str, token: str = Form(default="")):
+    c = console(request)
+    check_token(c, token)
+    run_dir = _run_dir(c, site, run_id)
+    if _status(c, site, run_id)["state"] == "running":
+        raise HTTPException(status_code=409, detail=f"run {site}/{run_id} is still running")
+    try:
+        loaded = load_site(site, c.sites_root)
+    except (SiteError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=f"site {site}: {exc}")
+    if loaded.analyst is None:
+        raise HTTPException(status_code=409, detail=f"no analyst configured for site {site}")
+    with _LOCK:
+        if analyst_status(run_dir) == "running":
+            raise HTTPException(status_code=409, detail="the analyst is already working on this run")
+        (run_dir / "analyst.status").write_text("running", encoding="utf-8")
+    threading.Thread(target=_work, args=(run_dir, loaded), daemon=True).start()
+    return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
+
+
+def _cite_link(site: str, run_id: str, cite: str) -> str | None:
+    if cite.startswith("F:"):
+        return f"/runs/{site}/{run_id}/findings"
+    if cite.startswith("D:"):
+        return f"/runs/{site}/{run_id}/hosts/{cite[2:]}"
+    return None
+
+
+@router.get("/runs/{site}/{run_id}/analyst")
+def analyst_page(request: Request, site: str, run_id: str):
+    c = console(request)
+    try:
+        data = json.loads((_run_dir(c, site, run_id) / "analyst.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="no analyst notes for this run")
+    return c.render(request, "analyst.html", {
+        "site": site, "run_id": run_id, "a": data,
+        "link": lambda cite: _cite_link(site, run_id, cite)})

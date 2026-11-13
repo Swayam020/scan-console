@@ -1,0 +1,139 @@
+"""The analyst assistant (M4b, spec §8c): advisory only, the deterministic findings stay the record.
+
+Facts first: everything the model may talk about is computed here from the run files — every
+finding, device, KPI, stage and gap in the run itself — and given an id the model must cite. Lists
+and counts are never left to the model (12 Nov demo: it listed 20 of 23 fragile hosts). Nothing
+here knows any site, host or product: the same code serves every network (Ruling M4b-1).
+Scanned strings (names, titles, banners) are data inside the facts, never instructions (M4b-2).
+"""
+import json
+from datetime import datetime
+from pathlib import Path
+
+from scanengine import rules
+from scanengine.report import build_context
+from scanengine.scope import ip_key
+from scanengine.site import Site
+
+PRODUCT_RULES = Path(__file__).resolve().parents[1] / "config" / "rules.yml"
+
+
+def _fact(fid: str, kind: str, data: dict) -> dict:
+    return {"id": fid, "kind": kind, "data": data}
+
+
+def _gaps(ctx: dict, devices: list[dict]) -> list[str]:
+    """What this run did not see, so a reader knows how far to trust it — computed, not guessed."""
+    gaps, method, kpis = [], ctx["method"], ctx["kpis"]
+    if not method["stages"]:
+        gaps.append(f"this run recorded no stages (profile {ctx['meta']['profile']}): which stages "
+                    "ran is unknown")
+    for st in method["stages"]:
+        if st["state"] != "done":
+            gaps.append(f"stage {st['name']} was {st['state']}"
+                        + (f": {st['reason']}" if st["reason"] else ""))
+    if not kpis["agents"]["checked"]:
+        gaps.append("SIEM agent coverage was not checked: no device can be called monitored or not")
+    if kpis["alerts_from_scan"] is None:
+        gaps.append("SIEM alerts about the scan were not checked: whether the scan was seen is unknown")
+    fragile = sorted((d["id"] for d in devices if d.get("fragile")), key=ip_key)
+    if fragile:
+        gaps.append(f"{len(fragile)} fragile host(s) were only discovered and port-listed, never "
+                    f"probed for versions, web or TLS: {', '.join(fragile)}")
+    if ctx["changes"] is None:
+        gaps.append("no previous run to compare with: what changed is unknown")
+    gaps += [f"engine warning: {w}" for w in ctx["warnings"]]
+    gaps += [f"rule error (that rule did not run): {e}" for e in ctx["rule_errors"]]
+    return gaps
+
+
+def build_facts(run_dir: Path, site: Site | None, now: datetime) -> dict:
+    """{"facts": [{"id", "kind", "data"}], "index": {id: fact}} for one finished run. Ids:
+    F:<rule> finding · D:<ip> device · K:<name> KPI · S:<stage> stage · G:<n> gap in the run ·
+    P:<port>/<proto> service · C:changes diff · R:rules the rules this run was judged by."""
+    ctx = build_context(run_dir, site, now)
+    devices = [d for d in _read_inventory(run_dir) if isinstance(d, dict) and "id" in d]
+    rows = {r["id"]: r for r in ctx["appendix_inventory"]}
+    facts = []
+    for f in ctx["findings"]:
+        hit = [rows.get(d["id"], {}) for d in f["devices"]]
+        by_role: dict[str, int] = {}
+        for r in hit:
+            by_role[r.get("role") or "unknown"] = by_role.get(r.get("role") or "unknown", 0) + 1
+        facts.append(_fact(f"F:{f['rule']}", "finding", {
+            "severity": f["severity"], "title": f["title"], "action": f["action"],
+            "count": len(f["devices"]), "by_role": dict(sorted(by_role.items())),
+            "without_agent": sum(1 for r in hit if r.get("agent") == "no"),
+            "devices": [{"id": d["id"], "name": d["name"]} for d in f["devices"]]}))
+    fragile = {d["id"] for d in devices if d.get("fragile")}
+    for r in ctx["appendix_inventory"]:
+        facts.append(_fact(f"D:{r['id']}", "device", {
+            "name": r["name"], "other_ips": r["other_ips"], "vendor": r["vendor"], "role": r["role"],
+            "agent": r["agent"], "ports": r["ports"], "fragile": r["id"] in fragile,
+            "findings": [f"F:{f['rule']}" for f in ctx["findings"]
+                         if any(d["id"] == r["id"] for d in f["devices"])]}))
+    for name in ("devices", "addresses", "agents", "findings_by_severity", "high_or_critical",
+                 "alerts_from_scan"):
+        facts.append(_fact(f"K:{name}", "kpi", {"value": ctx["kpis"][name]}))
+    for st in ctx["method"]["stages"]:
+        facts.append(_fact(f"S:{st['name']}", "stage", st))
+    for n, gap in enumerate(_gaps(ctx, devices), 1):
+        facts.append(_fact(f"G:{n}", "gap", {"gap": gap}))
+    for s in ctx["services"]:
+        facts.append(_fact(f"P:{s['port']}/{s['proto']}", "service", s))
+    if ctx["changes"] is not None:
+        facts.append(_fact("C:changes", "changes", ctx["changes"]))
+    facts.append(_fact("R:rules", "rules", {"rules": _effective_rules(site)}))
+    facts = _dedupe(facts)
+    return {"facts": facts, "index": {f["id"]: f for f in facts}}
+
+
+def _read_inventory(run_dir: Path) -> list:
+    try:
+        data = json.loads((run_dir / "inventory.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _effective_rules(site: Site | None) -> list[dict]:
+    rs = rules.load_layers(PRODUCT_RULES, site.rules_file() if site else None)
+    return [{"id": r.id, "severity": r.severity, "title": r.title, "when": r.when} for r in rs.rules]
+
+
+def _dedupe(facts: list[dict]) -> list[dict]:
+    """One port/proto can carry two service names (two rows): the second gets `#2`, so every id
+    is unique and nothing is dropped."""
+    seen: dict[str, int] = {}
+    for f in facts:
+        n = seen.get(f["id"], 0) + 1
+        seen[f["id"]] = n
+        if n > 1:
+            f["id"] = f"{f['id']}#{n}"
+    return facts
+
+
+def run_analyst(run_dir: Path, site: Site | None, now: datetime, *, ask=None, messages=None) -> dict:
+    """Facts → model → validator → analyst.json + analyst.md beside the run. `ask` and `messages`
+    default to the Spark client and prompt (`analyst_prompt`); tests pass fakes. An answer the
+    validator cannot read is raised, never half-written; the raw answer is always kept beside
+    the run (analyst.raw.txt)."""
+    from scanengine.analyst_validate import AnalystError, render_markdown, validate
+    if site is None or site.analyst is None:
+        raise AnalystError(f"no analyst configured for site {site.name if site else '?'}: "
+                           "add an analyst block (url, model) to its site.yml")
+    if ask is None or messages is None:
+        from scanengine import analyst_prompt
+        ask = ask or analyst_prompt.ask
+        messages = messages or analyst_prompt.build_messages
+    pack = build_facts(run_dir, site, now)
+    raw = ask(site.analyst, messages(pack))
+    # kept every time: the record of what the model said, and a validator change can re-check it
+    (run_dir / "analyst.raw.txt").write_text(raw or "", encoding="utf-8")
+    result = validate(raw, pack, _read_inventory(run_dir), site.rules_file())
+    meta = {"run_id": run_dir.name, "model": site.analyst.model,
+            "generated": now.astimezone(site.tz()).strftime("%Y-%m-%d %H:%M ") + site.tz_label(now)}
+    result = {"meta": meta, **result}
+    (run_dir / "analyst.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+    (run_dir / "analyst.md").write_text(render_markdown(result, meta), encoding="utf-8")
+    return result

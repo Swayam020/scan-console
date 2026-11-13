@@ -9,6 +9,7 @@
   scan rebuild RUN_DIR [--site S]     re-run inventory/rules/diff on existing raw files, in the
                                       site run.json records (--site only for an M1 run, or the same)
   scan report RUN_DIR [--site S]      write report.html and report.pdf into the run folder
+  scan analyst RUN_DIR [--site S]     AI notes (advisory) beside the run: analyst.md/json
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan tools                          which tools are installed / privileged
   scan update-oui                     download the IEEE OUI registry
@@ -35,7 +36,7 @@ from pathlib import Path
 
 import yaml
 
-from scanengine import baseline, engagement, oui, report, siem, tools
+from scanengine import analyst, baseline, engagement, oui, report, siem, tools
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
@@ -230,6 +231,20 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_analyst(args) -> int:
+    from scanengine.analyst_validate import AnalystError
+    run_dir = Path(args.run_dir)
+    name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
+    if error:
+        return _refused(error)
+    try:
+        analyst.run_analyst(run_dir, load_site(name), datetime.now().astimezone())
+    except (AnalystError, report.ReportError) as exc:
+        return _refused(str(exc))
+    print(run_dir / "analyst.md")
+    return 0
+
+
 def cmd_import(args) -> int:
     site = load_site(args.site)
     src = Path(args.harness_run)
@@ -340,6 +355,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("run_dir")
     r.add_argument("--site")                            # only for an M1 run that recorded none
     r.set_defaults(func=cmd_report)
+    a = sub.add_parser("analyst")
+    a.add_argument("run_dir")
+    a.add_argument("--site")
+    a.set_defaults(func=cmd_analyst)
     i = sub.add_parser("import-harness")
     i.add_argument("harness_run")
     i.add_argument("--site", required=True)

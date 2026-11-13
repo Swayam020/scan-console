@@ -240,3 +240,29 @@ def test_sites_dir_follows_env(monkeypatch, tmp_path):
     assert sites_dir() == tmp_path / "sites"
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
     assert sites_dir() == REPO / "sites"
+
+
+# --- analyst endpoint (M4b): per site, never a default host -------------------------------------
+
+def test_a_site_without_an_analyst_block_has_no_analyst(tmp_path):
+    make_site(tmp_path)
+    assert load_site("lab", root=tmp_path).analyst is None
+
+
+def test_an_analyst_block_is_loaded_with_its_key_file_expanded(tmp_path):
+    make_site(tmp_path, config=site_config(analyst={
+        "url": "http://198.51.100.20:8888/v1", "model": "some/model",
+        "api_key_file": "~/.config/analyst-key"}))
+    a = load_site("lab", root=tmp_path).analyst
+    assert (a.url, a.model) == ("http://198.51.100.20:8888/v1", "some/model")
+    assert a.api_key_file == Path.home() / ".config" / "analyst-key"
+
+
+@pytest.mark.parametrize("block", [
+    "not-a-mapping", {"model": "m"}, {"url": "http://198.51.100.20/v1"},
+    {"url": "file:///etc/passwd", "model": "m"}, {"url": "ftp://198.51.100.20/", "model": "m"},
+    {"url": "http://198.51.100.20/v1", "model": ""}])
+def test_a_bad_analyst_block_is_a_site_error(tmp_path, block):
+    make_site(tmp_path, config=site_config(analyst=block))
+    with pytest.raises(SiteError, match="analyst"):
+        load_site("lab", root=tmp_path)

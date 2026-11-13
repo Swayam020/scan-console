@@ -33,6 +33,15 @@ def sites_dir() -> Path:
 
 
 @dataclass(frozen=True)
+class AnalystConfig:
+    """The site's own model endpoint for the analyst (spec §8c): OpenAI-compatible, never a default
+    host — run data goes only where this site's owner pointed it. The key, if any, stays in a file."""
+    url: str
+    model: str
+    api_key_file: Path | None = None
+
+
+@dataclass(frozen=True)
 class Site:
     name: str
     display_name: str
@@ -45,6 +54,7 @@ class Site:
     report_org: str
     report_footer: str
     dir: Path
+    analyst: AnalystConfig | None = None
 
     def scope(self) -> Scope:
         return Scope.load(self.dir)
@@ -129,6 +139,8 @@ def load_site(name: str, root: Path | None = None) -> Site:
     report_org = str(_require(report, "org", f"{f} (report)"))
     report_footer = str(_require(report, "footer", f"{f} (report)"))
 
+    analyst = _analyst(cfg.get("analyst"), f) if "analyst" in cfg else None
+
     for fname in SCOPE_FILES:
         if not (d / fname).is_file():
             raise SiteError(f"{d / fname}: not found")
@@ -140,7 +152,20 @@ def load_site(name: str, root: Path | None = None) -> Site:
     return Site(name=name, display_name=display_name, timezone=timezone, siem_type=siem_type,
                 siem_host=siem_host, credential_file=credential_file, baseline_file=baseline_file,
                 nuclei_templates=nuclei_templates, report_org=report_org,
-                report_footer=report_footer, dir=d)
+                report_footer=report_footer, dir=d, analyst=analyst)
+
+
+def _analyst(block, f) -> AnalystConfig:
+    if not isinstance(block, dict):
+        raise SiteError(f"{f}: analyst must be a mapping")
+    url, model = block.get("url"), block.get("model")
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        raise SiteError(f"{f}: analyst.url must be an http(s) URL")
+    if not isinstance(model, str) or not model:
+        raise SiteError(f"{f}: analyst.model must be a non-empty string")
+    key = block.get("api_key_file")
+    return AnalystConfig(url=url.rstrip("/"), model=model,
+                         api_key_file=_expanded(key) if key else None)
 
 
 def scope_sha256(site_dir: Path) -> str:

@@ -107,6 +107,19 @@
     <span class="quiet">generated {{ report.generated }}</span>
     {% endif %}
   </form>
+  {% if analyst and analyst.configured %}
+  <h2>Analyst <span class="quiet">(AI, advisory)</span></h2>
+  {% if analyst.status and analyst.status.startswith("failed") %}
+  <p class="notice notice-bad" id="analyst-error">Analyst {{ analyst.status }}</p>
+  {% elif analyst.status == "running" %}
+  <p class="notice notice-warn" id="analyst-running">The analyst is reading this run (a few minutes). Reload to check.</p>
+  {% endif %}
+  <form method="post" action="/runs/{{ site }}/{{ run_id }}/analyst" class="actions">
+    {{ token_field() }}
+    {% if analyst.status != "running" %}<button type="submit" class="button">{% if analyst.notes %}Ask again{% else %}Ask the analyst{% endif %}</button>{% endif %}
+    {% if analyst.notes %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/analyst">Open analyst notes</a>{% endif %}
+  </form>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}
