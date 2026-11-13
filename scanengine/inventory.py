@@ -177,7 +177,10 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
                        "rdp": rdp_name(vports),
                        "tls": tls_names(vports),
                        "sha1": {p["cert_sha1"] for p in vports if p.get("cert_sha1")},
-                       "ports": [{k: p.get(k, "") for k in ("port", "proto", "service", "product")}
+                       # version and cpes as nmap gave them (Task 13): the vulns step's input
+                       "ports": [{**{k: p.get(k, "") for k in ("port", "proto", "service", "product",
+                                                              "version")},
+                                  "cpes": [c for c in p.get("cpes") or [] if isinstance(c, str)]}
                                  for p in vports],
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
                        "agents": agents.get(ip, []),
