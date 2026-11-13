@@ -498,3 +498,46 @@ def test_exit_code_is_one_for_a_failed_stage_or_a_stop():
     assert cli.exit_code(run_state({"discover": StageState(state="done"),
                                     "web": StageState(state="skipped"),
                                     "analyse": StageState(state="done")})) == 0
+
+
+# --- scan report ---------------------------------------------------------------------------------
+
+def _analysed_run(tmp_path, site_name=SITE) -> Path:
+    run_dir = tmp_path / "runs" / site_name / "20261112_140000"
+    run_dir.mkdir(parents=True)
+    RunState(id="20261112_140000", range=RANGE, profile="quick", started="2026-11-12T14:00:00+05:30",
+             scanner_ip="192.0.2.6", privileged=False, stages={}, state="done",
+             finished="2026-11-12T14:05:00+05:30", site=site_name).save(run_dir)
+    (run_dir / "inventory.json").write_text("[]", encoding="utf-8")
+    (run_dir / "findings.json").write_text('{"findings": []}', encoding="utf-8")
+    return run_dir
+
+
+def _fake_print(monkeypatch):
+    def fake(html_path, pdf_path, chrome=None, **kw):
+        pdf_path.write_bytes(b"%PDF-1.4 fake")
+        return pdf_path
+    monkeypatch.setattr(cli.report, "render_pdf", fake)
+
+
+def test_report_writes_page_and_pdf_and_prints_both_paths(site, tmp_path, monkeypatch, capsys):
+    run_dir = _analysed_run(tmp_path)
+    _fake_print(monkeypatch)
+    assert cli.main(["report", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    assert (run_dir / "report.html").is_file() and (run_dir / "report.pdf").is_file()
+    assert str(run_dir / "report.html") in out and str(run_dir / "report.pdf") in out
+
+
+def test_report_refuses_another_sites_name(site, tmp_path, monkeypatch, capsys):
+    run_dir = _analysed_run(tmp_path)
+    _fake_print(monkeypatch)
+    assert cli.main(["report", str(run_dir), "--site", "other"]) == 2
+    assert not (run_dir / "report.html").exists()
+
+
+def test_report_of_a_run_never_analysed_is_exit_2_with_the_reason(site, tmp_path, monkeypatch, capsys):
+    run_dir = _analysed_run(tmp_path)
+    (run_dir / "inventory.json").unlink()
+    assert cli.main(["report", str(run_dir)]) == 2
+    assert "run analysis first" in capsys.readouterr().err

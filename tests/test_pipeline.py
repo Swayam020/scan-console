@@ -103,3 +103,18 @@ def test_stop_marks_current_and_remaining_stages(tmp_path):
                          {"discover": stopping, "ports": ok(), "wazuh": ok()})
     assert [state.stages[s].state for s in ("discover", "ports", "wazuh")] == ["stopped"] * 3
     assert state.state == "stopped"
+
+
+def test_a_missing_vendor_table_is_a_warning_in_findings_not_silence(tmp_path):
+    """No IEEE table: every vendor is unknown and vendor-based roles (cameras) cannot be given.
+    13 Nov this silently dropped a camera; the report has to say why vendors read unknown."""
+    run = setup(tmp_path)
+    run_pipeline(new_state(["discover"]), make_ctx(run), {}, {"discover": ok()})
+    warnings = json.loads((run / "findings.json").read_text())["warnings"]
+    assert any("vendor table" in w for w in warnings)
+
+
+def test_a_loaded_vendor_table_leaves_no_warning(tmp_path):
+    run = setup(tmp_path)
+    run_pipeline(new_state(["discover"]), make_ctx(run), {"0050C2": "Example"}, {"discover": ok()})
+    assert json.loads((run / "findings.json").read_text())["warnings"] == []

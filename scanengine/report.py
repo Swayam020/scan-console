@@ -40,6 +40,10 @@ class ReportError(Exception):
     pass
 
 
+class PrintError(ReportError):
+    """The page was written but could not be printed: no browser, or one that failed."""
+
+
 def _required_json(run_dir: Path, name: str):
     """A file the report cannot be written without: absent reads as "never analysed", corrupt as
     a refusal naming the file, because half a report is worse than a refused one."""
@@ -270,6 +274,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "summary_points": _summary_points(expanded, kpis),
         "findings": expanded,
         "rule_errors": report.get("rule_errors") or [],
+        "warnings": [w for w in report.get("warnings") or [] if isinstance(w, str)],
         "services": _services(devices),
         "coverage": _coverage(devices, kpis, wazuh),
         "changes": _changes(diff),
@@ -296,11 +301,15 @@ PDF_BUDGET = "--virtual-time-budget=10000"
 PDF_TIMEOUT = 120                     # a browser that hangs must not hang the report with it
 
 
+CSS_PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;_()/'·-")
+
+
 def _css_string(value) -> Markup:
     """A context value as the inside of a CSS string literal, the way a `@page` box wants one.
-    A margin box holds a CSS string, not HTML, so a quote or a backslash is escaped with a
-    backslash: inside a `<style>` block an HTML entity is printed as the characters `&#34;`."""
-    return Markup(str(value).replace("\\", "\\\\").replace('"', '\\"'))
+    Inside a `<style>` block an HTML entity is printed as its characters, so anything but plain
+    text becomes a CSS hex escape: a quote cannot end the string, a newline cannot break it, and
+    a `<` cannot close the style element (the value comes from site.yml, which is hand-edited)."""
+    return Markup("".join(ch if ch in CSS_PLAIN else f"\\{ord(ch):x} " for ch in str(value)))
 
 
 # One environment for the whole process: the autoescape of a template is decided by its extension,
@@ -347,21 +356,22 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
     otherwise never notice — a browser that exited 0 and left no PDF, or an empty one, behind."""
     chrome = chrome or find_chrome()
     if not chrome:
-        raise ReportError(NO_CHROME)
+        raise PrintError(NO_CHROME)
     target = pdf_path.resolve()
+    target.unlink(missing_ok=True)       # an earlier print must not pass for this one
     argv = [chrome, *PDF_FLAGS, f"--print-to-pdf={target}", PDF_BUDGET,
             html_path.resolve().as_uri()]
     try:
         printed = run(argv, capture_output=True, text=True, timeout=timeout,
                       stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as exc:
-        raise ReportError(f"{target}: Chrome did not finish in {timeout} s") from exc
+        raise PrintError(f"{target}: Chrome did not finish in {timeout} s") from exc
     except OSError as exc:
-        raise ReportError(f"{target}: cannot run {chrome} ({exc})") from exc
+        raise PrintError(f"{target}: cannot run {chrome} ({exc})") from exc
     if printed.returncode != 0:
-        raise ReportError(f"{target}: Chrome exited {printed.returncode}")
+        raise PrintError(f"{target}: Chrome exited {printed.returncode}")
     if not target.is_file() or target.stat().st_size == 0:
-        raise ReportError(f"{target}: Chrome left no PDF behind")
+        raise PrintError(f"{target}: Chrome left no PDF behind")
     return pdf_path
 
 

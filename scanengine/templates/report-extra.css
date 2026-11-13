@@ -11,3 +11,8 @@
   @bottom-right { content: "Page " counter(page) " of " counter(pages);
                   font-family: "Segoe UI", Arial, sans-serif; font-size: 8.5pt; color: #5a6b7d }
 }
+
+/* Appendix A: the port list is the widest column; without a floor auto layout squeezes it to one
+   port per line and the inventory runs to twice the pages. */
+table.inventory td:last-child { min-width: 11em }
+table.inventory td:nth-child(2) { max-width: 7em }

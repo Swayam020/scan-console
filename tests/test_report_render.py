@@ -468,8 +468,23 @@ def test_a_footer_with_a_quote_survives_css_string_escaping(tmp_path):
     the CSS way, with a backslash: an HTML entity would print as the characters `&#34;`."""
     make_site(tmp_path, footer='Lab "SOC" Org')
     page = render_html(build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW))
-    assert 'Lab \\"SOC\\" Org' in page
+    assert 'Lab \\22 SOC\\22  Org' in page        # CSS hex escape: the string cannot end early
     assert "&#34;" not in page
+
+
+def test_a_footer_cannot_close_the_style_element_or_break_the_css_string(tmp_path):
+    """site.yml is hand-edited: a `</style>` or a newline in it must stay inside the CSS string."""
+    make_site(tmp_path, footer='SOC </style><script>alert(1)</script>\nnext')
+    page = render_html(build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW))
+    assert "<script>" not in page and page.count("</style>") == 2   # only the two real ones
+    assert "\\3c /style\\3e " in page and "\\a next" in page
+
+
+def test_an_earlier_pdf_does_not_pass_for_a_print_that_wrote_nothing(page_files):
+    html_path, pdf_path = page_files
+    pdf_path.write_bytes(b"%PDF-1.4 from last week")
+    with pytest.raises(ReportError, match="no PDF"):
+        render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FakeChrome(payload=None))
 
 
 # --- finding chrome ----------------------------------------------------------------------------
@@ -611,3 +626,18 @@ def test_generate_writes_the_page_before_it_prints(tmp_path, site, run_dir, monk
         generate(run_dir, site, NOW)
     assert (run_dir / "report.html").is_file()
     assert not (run_dir / "report.pdf").exists()
+
+
+def test_a_run_that_recorded_no_stages_never_claims_every_stage_ran(bare_ctx):
+    """An imported run (12 Nov) carries no stage list: saying "every stage ran" would be invented."""
+    ctx = dict(bare_ctx, method=dict(bare_ctx["method"], stages=[]))
+    page = render_html(ctx)
+    assert "every stage ran to the end" not in page
+    assert "recorded no stages" in page
+
+
+def test_engine_warnings_are_stated_on_the_findings_page(tmp_path, site):
+    ctx = build_context(plant(tmp_path), site, NOW)
+    ctx = dict(ctx, warnings=["IEEE vendor table missing: every vendor reads unknown"])
+    page = render_html(ctx)
+    assert 'id="engine-warnings"' in page and "IEEE vendor table missing" in page

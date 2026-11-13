@@ -51,6 +51,9 @@
 {% endfor %}</ul>
 
 <h2>2 Findings</h2>
+{% if warnings %}
+<div class="note" id="engine-warnings">{% for w in warnings %}<p>{{ w }}</p>{% endfor %}</div>
+{% endif %}
 {% for f in findings %}
 <div class="finding f-{{ f.severity }}">
   <p><span class="badge b-{{ f.severity }}">{{ f.severity }}</span> <span class="rule">{{ f.rule }}</span></p>
@@ -142,14 +145,16 @@
 <p>This scan is deterministic: the same scope, the same profile and the same tool versions run the
 same stages with the same forced flags, with no judgement calls and nothing carried over from an
 earlier answer. What a stage did not look at is named below rather than left out.</p>
+{% if method.stages %}
 <table class="grid">
 <thead><tr><th>Stage</th><th>State</th><th>What it recorded</th><th>Reason</th></tr></thead>
 <tbody>
 {% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.reason or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
+{% endif %}
 {% set skipped = method.stages | selectattr("state", "ne", "done") | list %}
-<p>{% if skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.reason %} — {{ st.reason }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>
+<p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% elif skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.reason %} — {{ st.reason }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>
 <p>{{ method.fragile_devices }} host(s) on the site's fragile list were discovered and port-listed
 only, never probed for versions, web or TLS.</p>
 {% if method.tools %}
@@ -172,10 +177,10 @@ run.json, so the build each tool ran as is not available here.</p>
 
 <h2 class="pb">Appendix A — Inventory</h2>
 {% if appendix_inventory %}
-<table class="grid">
+<table class="grid inventory">
 <thead><tr><th>Device</th><th>Other addresses</th><th>Name</th><th>Vendor</th><th>Role</th><th>Wazuh agent</th><th>Open ports</th></tr></thead>
 <tbody>
-{% for d in appendix_inventory %}<tr><td>{{ d.id }}</td><td>{{ d.other_ips | join(", ") or "single address" }}</td><td>{{ d.name }}</td><td>{{ d.vendor or "not identified" }}</td><td>{{ d.role }}</td><td>{{ d.agent }}</td><td>{{ d.ports }}</td></tr>
+{% for d in appendix_inventory %}<tr><td>{{ d.id }}</td><td>{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}</td><td>{{ d.vendor or "not identified" }}</td><td>{{ d.role }}</td><td>{{ d.agent }}</td><td>{{ d.ports }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}

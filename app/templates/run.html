@@ -94,6 +94,19 @@
     {% endfor %}
   </p>
   {% endif %}
+  <h2>Report</h2>
+  {% if report_error %}
+  <p class="notice notice-bad" id="report-error">No report: {{ report_error }}</p>
+  {% endif %}
+  <form method="post" action="/runs/{{ site }}/{{ run_id }}/report" class="actions">
+    {{ token_field() }}
+    <button type="submit" class="button">{% if report %}Generate again{% else %}Generate report{% endif %}</button>
+    {% if report %}
+    <a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report">Open report</a>
+    {% if report.pdf %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report.pdf">Download PDF</a>{% endif %}
+    <span class="quiet">generated {{ report.generated }}</span>
+    {% endif %}
+  </form>
   {% endif %}
 </section>
 {% endblock %}

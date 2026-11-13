@@ -159,7 +159,7 @@ def site(tmp_path):
 
 def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site):
     ctx = build_ctx(tmp_path, site)
-    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "services",
+    assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web"}
 

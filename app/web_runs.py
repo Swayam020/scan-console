@@ -15,16 +15,18 @@ tools' raw output, and this page has no business handing those out.
 State words, lights and labels come from app/views.py, the same maps the dashboard uses, so a
 `stopped` run is grey in the list and on its own page."""
 from dataclasses import asdict
+import re
 from datetime import datetime
 
 from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from app import views
 from app.console import Console, console
 from app.security import check_token
 from scanengine.run import RUN_ID_RE
-from scanengine.site import NAME_RE
+from scanengine import report
+from scanengine.site import NAME_RE, SiteError, load_site
 
 router = APIRouter()
 
@@ -154,11 +156,25 @@ def runs_index(request: Request, site: str = ""):
                      "groups": _day_groups(_rows(c, site or None))})
 
 
+def _report_info(run_dir) -> dict | None:
+    """The generated report of a run, if any: when it was written and whether a PDF exists."""
+    page = run_dir / "report.html"
+    if not page.is_file():
+        return None
+    return {"generated": datetime.fromtimestamp(page.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+            "pdf": (run_dir / "report.pdf").is_file()}
+
+
 @router.get("/runs/{site}/{run_id}")
 def run_page(request: Request, site: str, run_id: str):
     """The run itself: its facts, one row per stage, the log tail, Stop while it runs, and the
     artefacts it left once it does not. A run this console started a second ago has no run.json
     to read yet, so it is rendered as starting rather than 404: the redirect target must exist."""
+    return _run_page(request, site, run_id)
+
+
+def _run_page(request: Request, site: str, run_id: str, report_error: str | None = None,
+              status_code: int = 200):
     c = console(request)
     status = _starting(c, site, run_id)
     if status is not None:
@@ -180,7 +196,9 @@ def run_page(request: Request, site: str, run_id: str):
         "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
         "current": status.get("current_stage"), "log_tail": tail,
         "summary": _summary(status), "artefacts": artefacts,
-    })
+        "report": None if running else _report_info(_run_dir(c, site, run_id)),
+        "report_error": report_error,
+    }, status_code=status_code)
 
 
 @router.get("/runs/{site}/{run_id}/status")
@@ -223,3 +241,52 @@ def stop_run(request: Request, site: str, run_id: str, token: str = Form(default
         raise HTTPException(status_code=409,
                             detail=f"run {site}/{run_id} had already finished")
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
+
+
+@router.post("/runs/{site}/{run_id}/report")
+def make_report(request: Request, site: str, run_id: str, token: str = Form(default="")):
+    """Write report.html and report.pdf for a finished run, in the request (a print takes a
+    second or two). A run that cannot be reported comes back as its own page with the reason:
+    409 when the run's files cannot make one, 503 when this machine cannot print it."""
+    c = console(request)
+    check_token(c, token)
+    run_dir = _run_dir(c, site, run_id)
+    if c.manager is not None and c.manager.active() == (site, run_id):
+        raise HTTPException(status_code=409, detail=f"run {site}/{run_id} is still running")
+    status = _status(c, site, run_id)
+    if status["state"] == "running":
+        raise HTTPException(status_code=409, detail=f"run {site}/{run_id} is still running")
+    try:
+        loaded = load_site(site, c.sites_root)
+    except (SiteError, OSError):
+        loaded = None                              # a run whose site folder is gone still reports
+    try:
+        report.generate(run_dir, loaded, datetime.now().astimezone())
+    except report.PrintError as exc:
+        return _run_page(request, site, run_id, report_error=str(exc), status_code=503)
+    except report.ReportError as exc:
+        return _run_page(request, site, run_id, report_error=str(exc), status_code=409)
+    return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
+
+
+@router.get("/runs/{site}/{run_id}/report")
+def report_page(request: Request, site: str, run_id: str):
+    page = _run_dir(console(request), site, run_id) / "report.html"
+    if not page.is_file():
+        raise HTTPException(status_code=404, detail="no report generated for this run")
+    return FileResponse(page, media_type="text/html")
+
+
+@router.get("/runs/{site}/{run_id}/report.pdf")
+def report_pdf(request: Request, site: str, run_id: str):
+    c = console(request)
+    pdf = _run_dir(c, site, run_id) / "report.pdf"
+    if not pdf.is_file():
+        raise HTTPException(status_code=404, detail="no report PDF generated for this run")
+    try:
+        org = load_site(site, c.sites_root).report_org
+    except (SiteError, OSError):
+        org = site
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", org).strip("_") or site
+    return FileResponse(pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}_{run_id}.pdf"'})
