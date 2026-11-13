@@ -103,3 +103,18 @@ if (run) {
   };
   poll();
 }
+
+// The analyst works in the background for minutes: poll its status and reload once it is no longer
+// running, so the notes link (or the failure) appears without the reader reloading by hand.
+const analyst = document.querySelector("[data-analyst-status-url]");
+if (analyst) {
+  const url = analyst.dataset.analystStatusUrl;
+  const tick = async () => {
+    try {
+      const resp = await fetch(url);
+      if (resp.ok && (await resp.json()).status !== "running") { location.reload(); return; }
+    } catch (e) { /* the console restarted or the network blinked: keep trying */ }
+    setTimeout(tick, 3000);
+  };
+  setTimeout(tick, 3000);
+}

@@ -159,3 +159,15 @@ def test_hostile_text_in_the_analysis_is_escaped(tmp_path, monkeypatch):
     (run_dir / "analyst.json").write_text(json.dumps(data))
     page = client.get(f"/runs/{SITE}/{DONE_ID}/analyst").text
     assert "<script>alert(1)</script>" not in page and "&lt;script&gt;" in page
+
+
+def test_the_analyst_status_endpoint_and_the_page_hook_let_the_page_refresh_itself(tmp_path, monkeypatch):
+    """While the analyst works the run page polls a small status URL and reloads when it is done,
+    instead of asking the reader to reload by hand."""
+    app, client, run_dir = console_with_analyst(tmp_path, monkeypatch)
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/analyst/status").json() == {"status": None}
+    (run_dir / "analyst.status").write_text("running")
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/analyst/status").json() == {"status": "running"}
+    page = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert f'data-analyst-status-url="/runs/{SITE}/{DONE_ID}/analyst/status"' in page
+    assert "Reload to check" not in page

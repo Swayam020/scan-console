@@ -56,6 +56,12 @@ def start_analyst(request: Request, site: str, run_id: str, token: str = Form(de
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
 
 
+@router.get("/runs/{site}/{run_id}/analyst/status")
+def analyst_state(request: Request, site: str, run_id: str):
+    """What app.js polls while the analyst works: `running`, `done`, `failed: …` or null."""
+    return {"status": analyst_status(_run_dir(console(request), site, run_id))}
+
+
 def _cite_link(site: str, run_id: str, cite: str) -> str | None:
     if cite.startswith("F:"):
         return f"/runs/{site}/{run_id}/findings"
