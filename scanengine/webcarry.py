@@ -205,27 +205,46 @@ def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: B
     return plan
 
 
-def _hostport(url: str) -> tuple[str, int | None]:
-    parts = urlsplit(url)
-    return parts.hostname or "", parts.port
+_DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+def line_service_url(obj: dict) -> str | None:
+    """The service (`scheme://ip:port`) one raw nuclei line was matched on, read from its
+    matched-at (else host) URL; None for a line without an http(s) URL (a network template).
+    Two services on one port (http and https on 443) are two keys, never one bucket."""
+    for key in ("matched-at", "host"):
+        value = obj.get(key)
+        if not isinstance(value, str) or "://" not in value:
+            continue
+        try:
+            parts = urlsplit(value)
+            port = parts.port or _DEFAULT_PORT.get(parts.scheme)
+        except ValueError:
+            return None
+        _ip, line_port = finding_address(obj)
+        if parts.netloc.endswith(":") or (line_port is not None and line_port != port):
+            return None                     # an empty or disagreeing port: no service to tie it to
+        if parts.scheme in _DEFAULT_PORT and parts.hostname and port:
+            return f"{parts.scheme}://{parts.hostname}:{port}"
+        return None
+    return None
 
 
 def carry_findings(baseline: Baseline, plan: Plan, current_hosts: dict[str, dict]) -> list[dict]:
-    """The baseline lines that come forward with the carried services, each tagged."""
+    """The baseline lines that come forward with the carried services, each tagged. A line is
+    keyed by the full service URL it was matched on (scheme included)."""
     carried = set(plan.carried)
-    by_hostport: dict[tuple, list[str]] = {}
+    current = {*plan.scan, *plan.carried}
     by_host: dict[str, list[str]] = {}
     for url in [*plan.scan, *plan.carried]:
-        hp = _hostport(url)
-        by_hostport.setdefault(hp, []).append(url)
-        by_host.setdefault(hp[0], []).append(url)
-    base_web = {_hostport(u) for u in baseline.services}
+        by_host.setdefault(urlsplit(url).hostname or "", []).append(url)
     out = []
     for obj in baseline.lines:
-        ip, port = finding_address(obj)
-        if (ip, port) in by_hostport:
-            take = all(u in carried for u in by_hostport[(ip, port)])
-        elif (ip, port) in base_web:
+        ip, _port = finding_address(obj)
+        url = line_service_url(obj)
+        if url in current:
+            take = url in carried
+        elif url is not None and url in baseline.services:
             take = False                    # that web service is gone this run
         else:                               # another port of the host (Pass B network templates)
             host_urls = by_host.get(ip, [])

@@ -342,3 +342,34 @@ def test_item1_header_only_change_changes_the_fingerprint():
                                         {"body_sha256": "a" * 64, "header_sha256": 5}])
 def test_item1_no_header_hash_means_no_fingerprint(hash_value):
     assert webcarry.fingerprint(hx(hash=hash_value)) is None
+
+
+def test_item2_http_and_https_on_one_port_are_two_services(tmp_path):
+    """Spark item 2: http:// and https:// on 443 must not share a bucket. The cleartext service
+    is carried (unchanged) while the TLS one is rescanned: its line must come forward."""
+    base = _base(tmp_path)
+    base.lines = [nl("a", port=443)]                     # matched-at http://192.0.2.2:443/a
+    plan = webcarry.Plan(scan=["https://192.0.2.2:443"], carried=["http://192.0.2.2:443"])
+    out = webcarry.carry_findings(base, plan, {})
+    assert [o["template-id"] for o in out] == ["a"]
+
+
+def test_item2_a_line_on_the_rescanned_scheme_is_not_carried(tmp_path):
+    base = _base(tmp_path)
+    tls_line = nl("t", port=443) | {"host": "https://192.0.2.2:443",
+                                    "matched-at": "https://192.0.2.2:443/t"}
+    base.lines = [tls_line, nl("a", port=443)]
+    plan = webcarry.Plan(scan=["https://192.0.2.2:443"], carried=["http://192.0.2.2:443"])
+    assert [o["template-id"] for o in webcarry.carry_findings(base, plan, {})] == ["a"]
+    flipped = webcarry.Plan(scan=["http://192.0.2.2:443"], carried=["https://192.0.2.2:443"])
+    assert [o["template-id"] for o in webcarry.carry_findings(base, flipped, {})] == ["t"]
+
+
+def test_item2_line_service_url_reads_the_scheme_it_matched_on():
+    assert webcarry.line_service_url(nl("a", port=443)) == "http://192.0.2.2:443"
+    assert webcarry.line_service_url({"template-id": "x", "info": {}, "ip": "192.0.2.2",
+                                      "port": "443", "host": "192.0.2.2:443",
+                                      "matched-at": "192.0.2.2:443"}) is None   # network template
+    assert webcarry.line_service_url({"template-id": "x", "info": {}, "host":
+                                      "https://192.0.2.2", "matched-at": "https://192.0.2.2/x"}) \
+        == "https://192.0.2.2:443"
