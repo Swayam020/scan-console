@@ -84,7 +84,8 @@ def test_any_one_field_changing_changes_the_fingerprint(field, value):
 
 def test_same_length_body_change_is_caught_by_the_body_hash():
     """the reviewer 19:20: 1.2.3 -> 1.2.4 at the same length; the counts alone would miss it."""
-    a, b = hx(hash={"body_sha256": "1" * 64}), hx(hash={"body_sha256": "2" * 64})
+    a = hx(hash={"body_sha256": "1" * 64, "header_sha256": "b" * 64})
+    b = hx(hash={"body_sha256": "2" * 64, "header_sha256": "b" * 64})
     assert webcarry.fingerprint(a) != webcarry.fingerprint(b)
 
 
@@ -325,3 +326,19 @@ def test_parse_nuclei_keeps_carried_tags_only_when_they_are_run_ids(tmp_path):
     assert got["a"]["checked_in"] == "20261112_100000-2"
     assert "carried_from" not in got["b"] and "checked_in" not in got["b"]
     assert "carried_from" not in got["c"]
+
+
+# --- fix wave (the reviewer 20:53) --------------------------------------------------------------------
+
+def test_item1_header_only_change_changes_the_fingerprint():
+    """A proxy adds Set-Cookie / CSP / HSTS with a byte-identical body: Pass A's header templates
+    could now match, so the service must be rescanned, not carried."""
+    changed = hx(hash={"body_sha256": "a" * 64, "header_sha256": "z" * 64})
+    assert webcarry.fingerprint(changed) != webcarry.fingerprint(hx())
+
+
+@pytest.mark.parametrize("hash_value", [{"body_sha256": "a" * 64},
+                                        {"body_sha256": "a" * 64, "header_sha256": ""},
+                                        {"body_sha256": "a" * 64, "header_sha256": 5}])
+def test_item1_no_header_hash_means_no_fingerprint(hash_value):
+    assert webcarry.fingerprint(hx(hash=hash_value)) is None

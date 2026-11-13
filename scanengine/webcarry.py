@@ -5,8 +5,8 @@ A service (`scheme://ip:port` that httpx answered) is unchanged when its httpx f
 the one recorded for the same URL in the baseline: the previous finished, same-profile,
 same-range run (diff.previous_run, which never picks an imported or a failed run). The fingerprint
 covers the status, title, Server header, tech list, redirect target, size/word/line counts, the
-TLS certificate hash and the body's SHA-256 (httpx -hash sha256). A row without a body hash has no
-fingerprint, so a baseline that predates -hash is rescanned, never carried.
+TLS certificate hash and the body's and the raw headers' SHA-256 (httpx -hash sha256). A row
+without either hash has no fingerprint, so a baseline that predates -hash is rescanned, never carried.
 
 An unchanged service skips both nuclei passes, and the baseline's findings on its ip:port are
 copied forward, each tagged carried_from=<baseline run id> and checked_in=<run of the last full
@@ -39,10 +39,12 @@ def service_url(row: dict) -> str:
 
 def fingerprint(raw: dict) -> str | None:
     """sha256 over a canonical JSON of the fields that say what the service serves; None when the
-    row carries no body hash (an older run, or httpx gave none): such a service is never carried."""
+    row carries no body hash or no header hash (an older run, or httpx gave none): such a service is
+    never carried. The header hash is in because Pass A has header-only templates (Set-Cookie flags,
+    CSP, HSTS, X-Backend-Server): a header change with a byte-identical body must rescan."""
     hashes = raw.get("hash") if isinstance(raw.get("hash"), dict) else {}
-    body = hashes.get("body_sha256")
-    if not isinstance(body, str) or not body:
+    body, header = hashes.get("body_sha256"), hashes.get("header_sha256")
+    if not isinstance(body, str) or not body or not isinstance(header, str) or not header:
         return None
     tls = raw.get("tls") if isinstance(raw.get("tls"), dict) else None
     tech = raw.get("tech") if isinstance(raw.get("tech"), list) else []
@@ -52,7 +54,7 @@ def fingerprint(raw: dict) -> str | None:
              "location": raw.get("location"), "content_length": raw.get("content_length"),
              "words": raw.get("words"), "lines": raw.get("lines"),
              "tls": tls is not None, "tls_cert": tls.get("fingerprint_hash") if tls else None,
-             "body_sha256": body}
+             "body_sha256": body, "header_sha256": header}
     return hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
 
 
