@@ -489,6 +489,28 @@ def test_rebuild_takes_a_site_that_matches_the_run(site, tmp_path, capsys):
     assert (run_dir / "inventory.json").exists()
 
 
+def test_rebuild_rederives_versions_json_from_versions_xml(site, tmp_path, capsys):
+    """versions.json written before the cpes/version keys existed: a rebuild parses versions.xml
+    again with the current parser, so the vulns step and the CVE section see the cpes."""
+    run_dir = imported_run(tmp_path)
+    (run_dir / "versions.xml").write_text(nmap_xml(xhost(
+        "192.0.2.10", ports=xport(22, "http", "WidgetD", version="1.0",
+                                  cpes=["cpe:/a:example:widgetd:1.0"]))))
+    (run_dir / "versions.json").write_text(json.dumps({"192.0.2.10": {"ports": [
+        {"port": 22, "proto": "tcp", "service": "http", "product": "WidgetD 1.0",
+         "scripts": {}, "cert_sha1": None}], "hostscripts": {}}}))    # an old record: no cpes
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(run_dir)]) == 0
+    ports = json.loads((run_dir / "versions.json").read_text())["192.0.2.10"]["ports"]
+    assert [p["cpes"] for p in ports] == [["cpe:/a:example:widgetd:1.0"]]
+    assert ports[0]["version"] == "1.0"
+
+    (run_dir / "versions.xml").write_text("<nmaprun><host>")          # unreadable: derive raises
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(run_dir)]) == 0
+    assert json.loads((run_dir / "versions.json").read_text())["192.0.2.10"]["ports"] == ports
+
+
 def test_rebuild_of_an_m1_run_asks_for_the_site(tmp_path, capsys):
     run = tmp_path / "20261112_145000"                       # an M1 run.json: no site key at all
     run.mkdir()

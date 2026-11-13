@@ -668,6 +668,34 @@ class VulnStore:
                     releases.append(row["release"])
         return releases
 
+    def releases_with_package_upstream(self, package: str, epoch_upstream: str) -> list[str]:
+        """Codename list (sorted, distinct) of loaded releases whose OVAL rows for this package
+        record a fix with this UPSTREAM version, the Ubuntu revision ignored: '8.9p1' matches a
+        stored '1:8.9p1-3ubuntu0.5' (any 'N:' epoch is ignored on both sides). The exact-version
+        lookup (releases_with_package_version) is the precise test; this one only says which
+        releases carry that upstream version at all, so more than one is the usual answer.
+        Parameterised SQL; the prefix test is done in Python over the fetched rows, like
+        releases_with_package_version."""
+        wanted = {v for v in (epoch_upstream, _EPOCH_PREFIX.sub("", epoch_upstream, count=1)) if v}
+        releases: set[str] = set()
+        rows = self._db.execute(
+            """
+            SELECT DISTINCT release, fixed_version
+            FROM oval_package_states
+            WHERE package = ?
+            ORDER BY release
+            """,
+            (package,),
+        )
+        for row in rows:
+            fixed = row["fixed_version"]
+            if not fixed:
+                continue
+            stored = {fixed, _EPOCH_PREFIX.sub("", fixed, count=1)}
+            if any(s.startswith(f"{w}-") for s in stored for w in wanted):
+                releases.add(row["release"])
+        return sorted(releases)
+
     def is_kev(self, cve_id: str) -> bool:
         row = self._db.execute("SELECT 1 FROM kev WHERE cve_id = ?", (cve_id,)).fetchone()
         return row is not None

@@ -11,8 +11,9 @@
                       --ranges A,B --profiles quick,standard --from ISO --to ISO
                       [--approved-on YYYY-MM-DD]
   scan engagement check --site S --id ID --range CIDR --profile P
-  scan rebuild RUN_DIR [--site S]     re-run inventory/rules/diff on existing raw files, in the
-                                      site run.json records (--site only for an M1 run, or the same)
+  scan rebuild RUN_DIR [--site S]     re-derive versions.json from versions.xml and re-run
+                                      inventory/rules/diff on existing raw files, in the site
+                                      run.json records (--site only for an M1 run, or the same)
   scan report RUN_DIR [--site S]      write report.html and report.pdf into the run folder
   scan analyst RUN_DIR [--site S]     AI notes (advisory) beside the run: analyst.md/json
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
@@ -218,6 +219,15 @@ def cmd_rebuild(args) -> int:
     site = load_site(name)
     state = RunState.load(run_dir)
     table = _oui_table()
+    if (run_dir / "versions.xml").exists():
+        # re-derive versions.json from the raw nmap XML with the current parser, so a run recorded
+        # before a versions.json key existed (cpes, version) is analysed and reported as a current
+        # one would be; an unreadable versions.xml leaves the versions.json that is there
+        try:
+            versions.derive(run_dir)
+        except Exception as exc:                          # noqa: BLE001 - half-written tool output
+            print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
+                  file=sys.stderr)
     _vulns_step(run_dir, site.scope(), table)
     analyse(run_dir, CONFIG, site.scope(), table, state.range, state.profile,
             site_rules=site.rules_file())
