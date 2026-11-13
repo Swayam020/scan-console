@@ -278,3 +278,82 @@ def test_import_kb_of_a_bad_bundle_is_one_message_not_a_traceback(tmp_path, no_n
                      "--store", str(tmp_path / "kb.sqlite")]) == 1
     err = capsys.readouterr().err
     assert err.startswith("vulnkb:") and "Traceback" not in err
+
+
+# --- 4. rule conditions vuln_kev / vuln_epss_min / vuln_confidence_in -----------------------------
+
+from scanengine import rules as rules_mod  # noqa: E402
+
+
+def vdev(*vulns, ip="192.0.2.50", looked_up=True):
+    d = {"id": ip, "ips": [ip], "names": {"netbios": None, "rdp": None, "tls": []}, "ports": [],
+         "vendor": "", "smb_signing": None, "role": "server"}
+    if looked_up:
+        d["vulns"] = [dict({"port": 22, "cve": "CVE-0000-9999", "cvss": 9.0, "kev": False,
+                            "epss": None, "confidence": "distro", "status": "vulnerable",
+                            "source": "oval"}, **v) for v in vulns]
+    return d
+
+
+def test_the_vuln_conditions_are_checked_when_a_rule_is_loaded():
+    check = rules_mod._check_when
+    assert check({"vuln_kev": True}) is None and check({"vuln_epss_min": 0.5}) is None
+    assert check({"vuln_confidence_in": ["distro", "authenticated"]}) is None
+    assert "vuln_kev must be true or false" in check({"vuln_kev": "yes"})
+    for bad in (-0.1, 1.5, "0.5", True):
+        assert "vuln_epss_min must be a number from 0 to 1" in check({"vuln_epss_min": bad})
+    for bad in ([], ["confirmed"], "distro"):
+        assert "vuln_confidence_in" in check({"vuln_confidence_in": bad})
+
+
+def test_the_vuln_conditions_must_hold_on_one_and_the_same_cve_row():
+    d = vdev({"kev": True, "confidence": "banner"}, {"kev": False, "confidence": "distro"})
+    assert rules_mod.matches(d, {"vuln_kev": True})
+    assert rules_mod.matches(d, {"vuln_confidence_in": ["distro"]})
+    assert not rules_mod.matches(d, {"vuln_kev": True, "vuln_confidence_in": ["distro"]})
+    e = vdev({"epss": 0.7}, {"epss": 0.1, "kev": True})
+    assert rules_mod.matches(e, {"vuln_epss_min": 0.5})
+    assert not rules_mod.matches(e, {"vuln_epss_min": 0.5, "vuln_kev": True})
+    assert not rules_mod.matches(vdev({"epss": None}), {"vuln_epss_min": 0.0})   # no score: no claim
+
+
+def test_a_device_never_looked_up_matches_no_vuln_condition():
+    assert not rules_mod.matches(vdev(looked_up=False), {"vuln_kev": False})
+    assert not rules_mod.matches(vdev(), {"vuln_kev": True})                       # looked up, none
+
+
+def _rule(severity, when):
+    return rules_mod.Rule("r", severity, "t", when, "a")
+
+
+def test_a_banner_alone_never_makes_a_critical():
+    banner_kev = vdev({"kev": True, "confidence": "banner"})
+    unverified_kev = vdev({"kev": True, "confidence": "banner",
+                           "status": "distro-patched, unverified"})
+    distro_kev = vdev({"kev": True, "confidence": "distro"})
+    for d in (banner_kev, unverified_kev):
+        assert rules_mod.evaluate([d], [_rule("critical", {"vuln_kev": True})]) == []
+        assert rules_mod.evaluate([d], [_rule("high", {"vuln_kev": True})]) != []
+    assert rules_mod.evaluate([distro_kev], [_rule("critical", {"vuln_kev": True})]) != []
+
+
+def test_a_critical_rule_that_names_banner_confidence_is_a_rule_error(tmp_path):
+    f = tmp_path / "rules.yml"
+    f.write_text("rules:\n  - id: kev-any\n    severity: critical\n    title: t\n    action: a\n"
+                 "    when: { vuln_kev: true, vuln_confidence_in: [banner, distro] }\n")
+    rs = rules_mod.load(f)
+    assert rs.rules == [] and "banner alone never makes a critical" in rs.errors[0]
+
+
+def test_the_product_rules_flag_known_exploited_cves_by_confidence(tmp_path, no_network):
+    from scanengine.analyse import analyse
+    from scanengine.vulns import run_vulns
+    CONFIG = Path(__file__).resolve().parents[1] / "config"
+    run = plant_run(tmp_path / "run")
+    run_vulns(run, inventory.build(run, {}, SCOPE), build_store(tmp_path / "kb.sqlite"))
+    analyse(run, CONFIG, SCOPE, {}, "192.0.2.0/24", "standard")
+    found = {f["rule"]: f for f in json.loads((run / "findings.json").read_text())["findings"]}
+    banner = found["vuln-kev-banner"]
+    assert banner["severity"] == "high" and [d["id"] for d in banner["devices"]] == ["192.0.2.10"]
+    assert "not confirmed" in banner["title"]
+    assert "vuln-kev-confirmed" not in found          # the only KEV row here is a banner one
