@@ -74,6 +74,7 @@ def load_lan_password(path: Path | None = None) -> str | None:
         text = text[:-1]
     return text or None
 
+
 def _hosts_and_origins(port: int, lan_addr: str | None) -> tuple[frozenset[str], frozenset[str]]:
     if lan_addr:
         return frozenset((f"{lan_addr}:{port}",)), frozenset((f"http://{lan_addr}:{port}",))
@@ -95,7 +96,8 @@ class LocalOnly:
                 await _refuse(scope, receive, send, 400, BAD_HOST)
                 return
             origin = headers.get("origin")       # a same-origin or non-browser POST sends none
-            if origin is not None and scope["method"] in WRITE_METHODS                     and origin not in self.origins:
+            if origin is not None and scope["method"] in WRITE_METHODS \
+                    and origin not in self.origins:
                 await _refuse(scope, receive, send, 403, CROSS_ORIGIN)
                 return
         await self.app(scope, receive, send)

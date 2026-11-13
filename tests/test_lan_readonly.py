@@ -92,7 +92,7 @@ def test_lan_addr_rejects_anything_that_is_not_a_unicast_ipv4(addr):
 
 def test_lan_addr_accepts_a_private_or_documentation_ipv4():
     assert security.validate_lan_addr("192.0.2.83") == "192.0.2.83"
-    assert security.validate_lan_addr("198.51.100.2.83") == "198.51.100.2.83"
+    assert security.validate_lan_addr("10.0.0.5") == "10.0.0.5"
 
 
 def test_server_refuses_a_non_loopback_host_without_starting_uvicorn(monkeypatch):
@@ -139,6 +139,82 @@ def test_server_lan_binds_to_the_address_on_the_command_line(tmp_path, monkeypat
     assert resp.status_code == 200
 
 
+def _planted_password(tmp_path, monkeypatch):
+    pwd = tmp_path / "home" / ".config" / "scan-console" / "lan-password"
+    pwd.parent.mkdir(parents=True)
+    pwd.write_text(PASSWORD + "\n", encoding="utf-8")
+    pwd.chmod(0o600)
+    monkeypatch.setattr(security, "lan_password_path", lambda: pwd)
+    return pwd
+
+
+def _running_run(runs_root: Path) -> Path:
+    """A run the loopback console is still working on: run.json running, analyst running."""
+    run_dir = runs_root / SITE / "20261112_150000"
+    run_dir.mkdir(parents=True)
+    RunState(id=run_dir.name, range="192.0.2.0/29", profile="quick",
+             started="2026-11-12T15:00:00+05:30", scanner_ip="192.0.2.6", privileged=False,
+             stages={"discover": StageState(state="running")}, state="running",
+             site=SITE, engagement="2026-11-lab", scope_sha256=None).save(run_dir)
+    (run_dir / "analyst.status").write_text("running", encoding="utf-8")
+    return run_dir
+
+
+@pytest.mark.parametrize("password_file", ["missing", "empty", "group-readable"])
+def test_server_lan_refuses_to_start_without_a_usable_password(tmp_path, monkeypatch,
+                                                               password_file):
+    """Fail loud: no usable password means exit 2, not a console that answers 401 to everyone."""
+    def boom(*args, **kwargs):
+        raise AssertionError("uvicorn.run must not be called without a LAN password")
+
+    monkeypatch.setattr("uvicorn.run", boom)
+    pwd = tmp_path / "lan-password"
+    if password_file == "empty":
+        pwd.write_text("", encoding="utf-8")
+        pwd.chmod(0o600)
+    elif password_file == "group-readable":
+        pwd.write_text(PASSWORD, encoding="utf-8")
+        pwd.chmod(0o640)
+    monkeypatch.setattr(security, "lan_password_path", lambda: pwd)
+    runs_root, sites_root = roots(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        server.main(["--lan", LAN, "--runs", str(runs_root), "--sites", str(sites_root)])
+    assert exc.value.code == 2
+
+
+def test_server_lan_start_never_writes_to_a_live_loopback_run(tmp_path, monkeypatch):
+    """I1: a LAN start must not run recover()/recover_analyst(): it does not own the loopback
+    console's engine or analyst, so it would mark a live run interrupted and its analyst failed."""
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: None)
+    _planted_password(tmp_path, monkeypatch)
+    runs_root, sites_root = roots(tmp_path)
+    run_dir = _running_run(runs_root)
+    before = {name: (run_dir / name).read_bytes() for name in ("run.json", "analyst.status")}
+    mtimes = {name: (run_dir / name).stat().st_mtime_ns for name in before}
+    assert server.main(["--lan", LAN, "--runs", str(runs_root), "--sites", str(sites_root)]) == 0
+    for name, data in before.items():
+        assert (run_dir / name).read_bytes() == data, name
+        assert (run_dir / name).stat().st_mtime_ns == mtimes[name], name
+
+
+def test_server_loopback_start_still_recovers_a_dead_analyst(tmp_path, monkeypatch):
+    """The loopback console keeps its recovery: an analyst no thread owns becomes failed."""
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: None)
+    runs_root, sites_root = roots(tmp_path)
+    run_dir = _running_run(runs_root)
+    assert server.main(["--runs", str(runs_root), "--sites", str(sites_root)]) == 0
+    assert (run_dir / "analyst.status").read_text(encoding="utf-8").startswith("failed")
+
+
+def test_server_lan_start_line_says_the_password_is_cleartext(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: None)
+    _planted_password(tmp_path, monkeypatch)
+    runs_root, sites_root = roots(tmp_path)
+    assert server.main(["--lan", LAN, "--runs", str(runs_root), "--sites", str(sites_root)]) == 0
+    out = capsys.readouterr().out
+    assert "cleartext" in out and "unique password" in out
+
+
 def test_lan_instance_accepts_only_the_given_addr_as_host(tmp_path):
     _app, client = lan_client(tmp_path)
     headers = auth_header(PASSWORD)
@@ -183,7 +259,8 @@ def test_lan_request_with_the_right_password_is_200(tmp_path):
 
 
 def test_lan_instance_with_no_password_configured_is_401(tmp_path):
-    """A missing password file is not an open console: every request is 401."""
+    """create_app without a password is not an open console: every request is 401 (server.main
+    refuses to start in that case; this is the layer underneath)."""
     _app, client = lan_client(tmp_path, password=None)
     assert client.get("/").status_code == 401
     assert client.get("/", headers=auth_header("anything")).status_code == 401

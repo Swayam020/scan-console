@@ -8,6 +8,12 @@ loopback address only, or anyone on the network could point a scanner at the cli
 (spec §7). `--lan ADDR` starts a *second* process bound to ADDR (the laptop's LAN IP, given on
 the command line — never hard-coded) that can only watch; write routes are refused, and a
 shared password is required. The loopback instance keeps full control.
+
+The LAN password travels in HTTP Basic over plain http, so it crosses the LAN in cleartext: anyone
+on the same network segment can read it. Use a unique password that is used nowhere else, and keep
+this mode for internal, temporary viewing; put HTTPS or a tunnel in front for anything more.
+A LAN instance never writes at start-up either: the run and analyst recovery belongs to the
+loopback console, which owns the engine and analyst threads.
 """
 import argparse
 import sys
@@ -56,8 +62,9 @@ def main(argv=None) -> int:
             sys.exit(2)
         lan_password = load_lan_password()
         if lan_password is None:
-            print(f"scan-console: LAN password missing or unreadable at {lan_password_path()} "
-                  "(chmod 600); every request will be 401", file=sys.stderr)
+            print(f"scan-console: LAN password missing or unusable at {lan_password_path()} "
+                  "(a non-empty file, chmod 600, not a symlink); not starting", file=sys.stderr)
+            sys.exit(2)
         bind_host = lan_addr
     elif args.host != LOOPBACK:
         print(f"scan-console listens on {LOOPBACK} only, not on {args.host}: the console starts "
@@ -68,13 +75,21 @@ def main(argv=None) -> int:
     sites_root = args.sites if args.sites is not None else site_module.sites_dir()
     app = create_app(Path(args.runs), Path(sites_root), port=args.port,
                      lan_addr=lan_addr, lan_password=lan_password)
-    if app.state.manager is not None:       # Task 3: a run whose engine died is not "running"
-        for run_id in app.state.manager.recover():
-            print(f"marked run {run_id} interrupted: its engine process is gone")
-    for run in recover_analyst(args.runs):  # an analyst a dead console left `running` forever
-        print(f"marked the analyst of run {run} failed: the console restarted while it worked")
-    kind = "read-only LAN " if lan_addr else ""
-    print(f"Scan console on http://{bind_host}:{args.port}/ ({kind}sites: {sites_root})")
+    # Recovery rewrites run.json and analyst.status. A read-only LAN instance must not: it does not
+    # own the loopback console's engine or analyst threads (_STARTED is per process), so it would
+    # mark a live run's analyst failed.
+    if lan_addr is None:
+        if app.state.manager is not None:   # Task 3: a run whose engine died is not "running"
+            for run_id in app.state.manager.recover():
+                print(f"marked run {run_id} interrupted: its engine process is gone")
+        for run in recover_analyst(args.runs):  # an analyst a dead console left `running` forever
+            print(f"marked the analyst of run {run} failed: the console restarted while it worked")
+        print(f"Scan console on http://{bind_host}:{args.port}/ (sites: {sites_root})")
+    else:
+        print(f"Scan console on http://{bind_host}:{args.port}/ "
+              f"(read-only LAN, sites: {sites_root})")
+        print("scan-console: the LAN password is sent in cleartext (HTTP Basic over plain http); "
+              "use a unique password used nowhere else, and HTTPS or a tunnel for anything more")
     uvicorn.run(app, host=bind_host, port=args.port)
     return 0
 
