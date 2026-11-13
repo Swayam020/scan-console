@@ -320,9 +320,30 @@ def _appendices(devices: list[dict]) -> tuple[list, list, list]:
     versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],
                  "service": p.get("service") or "", "product": p["product"]}
                 for d in devices for p in d["ports"] if p.get("product")]
-    web = [{"id": d["id"], "name": _device_name(d), "templates": d["web"]}
+    web = [{"id": d["id"], "name": _device_name(d), "templates": d["web"],
+            "carried": {t: tag for t, tag in (d.get("web_carried") or {}).items()
+                        if isinstance(tag, dict)}}
            for d in devices if d.get("web")]
     return inventory, versions, web
+
+
+def _web_carry(run: RunState) -> dict | None:
+    """Incremental web: how many of this run's web services were not re-checked by nuclei and
+    whose findings came from which run. None when none were carried (a full or a first run)."""
+    stage = run.stages.get("web")
+    counts = (stage.counts or {}) if stage is not None else {}
+    carried, scanned = counts.get("carried"), counts.get("scanned")
+    if type(carried) is not int or type(scanned) is not int or carried <= 0:
+        return None
+    return {"carried": carried, "total": carried + scanned,
+            "from": str(counts.get("carried_from") or ""),
+            "findings": counts.get("carried_findings") if type(counts.get("carried_findings"))
+            is int else 0,
+            # web vs other-port (Pass B host rule) carried lines; None for a run before the split
+            "web_findings": counts.get("carried_web_findings")
+            if type(counts.get("carried_web_findings")) is int else None,
+            "other_findings": counts.get("carried_other_findings")
+            if type(counts.get("carried_other_findings")) is int else None}
 
 
 def _stage_done(run: RunState, name: str) -> bool:
@@ -422,6 +443,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                      "devices": len(f["devices"])} for f in expanded],
         "method": _method(run, devices, site, notes), "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
+        "web_carry": _web_carry(run),
         "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}
 
 

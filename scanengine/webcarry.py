@@ -1,0 +1,414 @@
+"""Incremental web (speed option A): which confirmed web services can skip nuclei this run, and
+which of the previous run's findings come with them. Pure: reads run folders, starts nothing.
+
+A service (`scheme://ip:port` that httpx answered) is unchanged when its httpx fingerprint equals
+the one recorded for the same URL in the baseline: the previous finished, same-profile,
+same-range run (diff.previous_run, which never picks an imported or a failed run) with the same
+nuclei version and the same template set (templates_identity: the tree's templates-checksum.txt
+hash and the Pass A selected count). The fingerprint
+covers the status, title, Server header, tech list, redirect target, size/word/line counts, the
+TLS certificate hash, the body's SHA-256 (httpx -hash sha256) and a canonical map of the response
+headers (httpx -irh; volatile ones such as Date/ETag dropped, cookies reduced to name + flags). A
+row without a body hash or a header object has no fingerprint, so a baseline that predates -hash is rescanned, never carried.
+
+An unchanged service skips both nuclei passes, and the baseline's findings on its ip:port are
+copied forward, each tagged carried_from=<baseline run id> and checked_in=<run of the last full
+check>. A service whose last full check is more than 7 days old is scanned anyway; --full-web
+scans everything. A finding of the host on a port that is not a web service (Pass B's network
+templates) is carried only when every web service of that host is carried AND the host's open
+ports and nmap products equal the baseline's; otherwise the host's -as pass runs again and would
+produce it afresh. The device must be the same: the MAC for the IP (hosts.json) of both runs must
+be known and equal, so a host seen without a MAC (routed, no ARP) is always scanned. Every miss errs towards a rescan: it costs time, never a check.
+"""
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from scanengine.diff import _product_key, previous_run
+from scanengine.nuclei_pass_a import PASS_A_RULE
+from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
+from scanengine.run import RunState
+
+SERVICES_JSON = "web-services.json"     # this run's per-service record, written every nuclei run
+CARRIED_JSONL = "nuclei-carried.jsonl"  # the baseline lines carried into this run, tagged
+MAX_AGE = timedelta(days=7)
+
+
+def service_url(row: dict) -> str:
+    return f"{row['scheme']}://{row['ip']}:{row['port']}"
+
+
+# Response headers that change on every request or on every cache hop without the service
+# changing (the reviewer 21:23). Dropped from the header map; an unlisted volatile header only means
+# "always rescan" (fail-safe). content_length is its own fingerprint field already.
+VOLATILE_HEADERS = frozenset({
+    "date", "expires", "age", "last_modified", "etag", "x_request_id", "request_id",
+    "x_amzn_trace_id", "x_amzn_requestid", "cf_ray", "x_runtime", "server_timing", "x_cache",
+    "x_cache_hits", "x_served_by", "x_timer", "report_to", "nel", "content_length"})
+MAX_HEADERS = 64
+_COOKIE_VALUED = ("samesite", "path", "domain")
+# httpx -irh joins several Set-Cookie headers into one string with ", " (seen on 127.0.0.1); split
+# only where a new name= follows, so an Expires date's comma stays inside its cookie
+_COOKIE_SPLIT = re.compile(r",\s*(?=[^;,=\s]+=)")
+
+
+def _cookie(value: str) -> str:
+    """One Set-Cookie reduced to its name and attribute flags: value, expires, max-age dropped."""
+    parts = [p.strip() for p in value.split(";")]
+    name = parts[0].split("=", 1)[0].strip()
+    attrs = []
+    for p in parts[1:]:
+        key, _, val = p.partition("=")
+        key = key.strip().lower()
+        if key in ("secure", "httponly"):
+            attrs.append(key)
+        elif key in _COOKIE_VALUED:
+            val = val.strip()
+            attrs.append(f"{key}={val if key == 'path' else val.lower()}")
+    return "; ".join([name, *sorted(attrs)])
+
+
+def header_map(headers) -> dict[str, list[str]] | None:
+    """httpx -irh's header object as a canonical map: names lower-cased and sorted, values sorted
+    and cut to SCANNED_TEXT_MAX, VOLATILE_HEADERS dropped, Set-Cookie reduced to name + flags.
+    None (never carried) when there is no header object or it has more than MAX_HEADERS names."""
+    if not isinstance(headers, dict) or len(headers) > MAX_HEADERS:
+        return None
+    out: dict[str, list[str]] = {}
+    for key, value in headers.items():
+        name = str(key).lower().replace("-", "_")
+        if name in VOLATILE_HEADERS:
+            continue
+        values = value if isinstance(value, list) else [value]
+        values = [v if isinstance(v, str) else json.dumps(v, sort_keys=True) for v in values]
+        if name == "set_cookie":
+            values = [_cookie(c) for v in values for c in _COOKIE_SPLIT.split(v) if c.strip()]
+        out.setdefault(name, []).extend(v[:SCANNED_TEXT_MAX] for v in values)
+    return {k: sorted(out[k]) for k in sorted(out)}
+
+
+def fingerprint(raw: dict) -> str | None:
+    """sha256 over a canonical JSON of the fields that say what the service serves; None when the
+    row carries no body hash or no usable header object (an older run, httpx without -irh, more
+    than MAX_HEADERS headers): such a service is never carried. The headers are in because Pass A
+    has header-only templates (Set-Cookie flags, CSP, HSTS, X-Backend-Server): a header change with
+    a byte-identical body must rescan. httpx's hash.header_sha256 is NOT used: it hashes the raw
+    headers, Date included, so it differs on every request (checked on 127.0.0.1, 13 Nov)."""
+    hashes = raw.get("hash") if isinstance(raw.get("hash"), dict) else {}
+    body = hashes.get("body_sha256")
+    if not isinstance(body, str) or not body:
+        return None
+    headers = header_map(raw.get("header"))
+    if headers is None:
+        return None
+    tls = raw.get("tls") if isinstance(raw.get("tls"), dict) else None
+    tech = raw.get("tech") if isinstance(raw.get("tech"), list) else []
+    canon = {"status": raw.get("status_code"), "title": raw.get("title"),
+             "webserver": raw.get("webserver"),
+             "tech": sorted(t for t in tech if isinstance(t, str)),
+             "location": raw.get("location"), "content_length": raw.get("content_length"),
+             "words": raw.get("words"), "lines": raw.get("lines"),
+             "tls": tls is not None, "tls_cert": tls.get("fingerprint_hash") if tls else None,
+             "body_sha256": body, "headers": headers}
+    return hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def current_fingerprints(httpx_json: Path) -> dict[str, str | None]:
+    """url -> fingerprint for every row parse_httpx would keep (the same rows, the same urls)."""
+    return {service_url(row): fingerprint(raw) for row, raw in httpx_pairs(httpx_json)}
+
+
+def finding_address(obj: dict) -> tuple[str, int | None]:
+    """(ip, port) of one raw nuclei line, as parsers.parse_nuclei reads it."""
+    ip = obj.get("ip") or urlsplit(obj.get("host", "") or "").hostname or ""
+    port = obj.get("port")
+    return ip, int(port) if str(port or "").isdigit() else None
+
+
+def host_ports(run_dir: Path) -> dict[str, dict]:
+    """ip -> {"ports": sorted open ports, "products": {port: product without nmap's clock}} from
+    ports.json and versions.json: what the diff compares, for the non-web carry rule."""
+    def load(name):
+        path = run_dir / name
+        try:
+            return json.loads(path.read_text()) if path.exists() else {}
+        except (OSError, ValueError):
+            return None
+    ports, versions = load("ports.json"), load("versions.json")
+    # valid JSON of the wrong shape (a truncated copy, a hand edit) loses the carry, never raises
+    if not isinstance(ports, dict) or not isinstance(versions, dict):
+        return {}
+    if not all(isinstance(e, list) for e in ports.values()) or not all(
+            isinstance(e, dict) and isinstance(e.get("ports", []), list) for e in versions.values()):
+        return {}
+    out: dict[str, dict] = {}
+    for ip, entries in ports.items():
+        rec = out.setdefault(ip, {"ports": set(), "products": {}})
+        rec["ports"] |= {p.get("port") for p in entries if isinstance(p, dict)}
+    for ip, entry in versions.items():
+        rec = out.setdefault(ip, {"ports": set(), "products": {}})
+        for p in entry.get("ports") or []:
+            if isinstance(p, dict):
+                rec["ports"].add(p.get("port"))
+                rec["products"][str(p.get("port"))] = _product_key(p.get("product") or "")
+    return {ip: {"ports": sorted(r["ports"], key=str), "products": r["products"]}
+            for ip, r in out.items()}
+
+
+def host_macs(run_dir: Path) -> dict[str, str]:
+    """ip -> MAC (lower case) from the run's hosts.json; a host without a MAC is left out, and an
+    unreadable or malformed file is {}: no device identity, so nothing on it is carried."""
+    try:
+        data = json.loads((run_dir / "hosts.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, list):
+        return {}
+    return {h["ip"]: h["mac"].lower() for h in data
+            if isinstance(h, dict) and isinstance(h.get("ip"), str)
+            and isinstance(h.get("mac"), str) and h["mac"]}
+
+
+@dataclass
+class Baseline:
+    run_id: str
+    run_dir: Path
+    services: dict[str, dict]          # url -> {fingerprint, checked_in, checked_at}
+    lines: list[dict]                  # the baseline's merged nuclei.jsonl objects
+    hosts: dict[str, dict]             # host_ports() of the baseline
+    macs: dict[str, str] = field(default_factory=dict)   # host_macs() of the baseline
+
+
+def _valid_line(obj: dict) -> bool:
+    return "template-id" in obj and isinstance(obj.get("info"), dict)
+
+
+CARRIED_LIST_MAX = 20    # items kept per list in a carried line (extracted-results and the like)
+_CARRIED_KEYS_MAX = 64   # keys kept per object
+_CARRIED_DEPTH = 4       # nesting kept; deeper containers become empty
+
+
+def _bounded(value, depth: int = 0):
+    """A baseline nuclei line bounded the way parse_httpx bounds scanned text: every string (keys
+    too) cut to SCANNED_TEXT_MAX, lists and objects capped, nesting capped. A carried line is
+    copied run after run, so whatever the target put in it must not grow the record."""
+    if isinstance(value, str):
+        return value[:SCANNED_TEXT_MAX]
+    if isinstance(value, list):
+        return [] if depth >= _CARRIED_DEPTH else \
+            [_bounded(v, depth + 1) for v in value[:CARRIED_LIST_MAX]]
+    if isinstance(value, dict):
+        return {} if depth >= _CARRIED_DEPTH else \
+            {str(k)[:SCANNED_TEXT_MAX]: _bounded(v, depth + 1)
+             for k, v in list(value.items())[:_CARRIED_KEYS_MAX]}
+    return value
+
+
+TEMPLATES_CHECKSUM = "templates-checksum.txt"   # shipped in every nuclei-templates release
+
+
+def templates_identity(templates_dir: Path | None, selected: int) -> dict:
+    """What says which nuclei template set this run used. nuclei -version prints the engine only,
+    so the tree's own templates-checksum.txt (one checksum per template, rewritten by every
+    `nuclei -ut`) is hashed; with the count Pass A selected. No file = None = never carried."""
+    digest = None
+    if templates_dir is not None:
+        try:
+            digest = hashlib.sha256((Path(templates_dir) / TEMPLATES_CHECKSUM).read_bytes()).hexdigest()
+        except OSError:
+            digest = None
+    return {"pass_a_templates_selected": selected, "templates_sha256": digest}
+
+
+def load_baseline(run_dir: Path, target_range: str, profile: str | None,
+                  nuclei_version: str | None, templates: dict | None = None,
+                  scope_sha256: str | None = None) -> tuple[Baseline | None, str | None]:
+    """The baseline, or None and why not (that reason goes into the stage counts). `templates` is
+    templates_identity() of this run: a template update under the same nuclei binary is no
+    baseline, as is a run (either side) whose template set was not recorded. The baseline is bound
+    to the approval: its run.json scope_sha256 must equal this run's (`scope_sha256`); a scope edit
+    or another engagement's scope is no baseline."""
+    if not profile:
+        return None, "no profile name for this run"
+    prev = previous_run(run_dir, target_range, profile)
+    if prev is None:
+        return None, "no previous same-profile, same-range run"
+    try:
+        state = RunState.load(prev)
+    except (ValueError, TypeError, KeyError, OSError):
+        return None, f"run {prev.name}: unreadable run.json"
+    if not scope_sha256 or not state.scope_sha256:
+        return None, f"approved scope not recorded for run {prev.name} or this run"
+    if state.scope_sha256 != scope_sha256:
+        return None, f"run {prev.name} ran under another approved scope"
+    web = state.stages.get("web")
+    if web is None or web.state != "done" or "findings" not in (web.counts or {}):
+        return None, f"run {prev.name} did not run nuclei"
+    if (web.counts or {}).get("pass_a_rule") != PASS_A_RULE:
+        return None, f"run {prev.name} used another Pass A rule"
+    before = ((state.tools or {}).get("nuclei") or {}).get("version")
+    if before is None or nuclei_version is None:
+        return None, f"nuclei version not recorded for run {prev.name} or this run"
+    if before != nuclei_version:
+        return None, f"run {prev.name} used another nuclei version"
+    then = {k: (web.counts or {}).get(k) for k in ("pass_a_templates_selected", "templates_sha256")}
+    if templates is None or not templates.get("templates_sha256") or not then["templates_sha256"]:
+        return None, f"nuclei template set not recorded for run {prev.name} or this run"
+    if then != {k: templates.get(k) for k in then}:
+        return None, f"run {prev.name} used another nuclei template set"
+    if not (prev / "nuclei.jsonl").is_file():
+        return None, f"run {prev.name} has no nuclei.jsonl"
+    services: dict[str, dict] = {}
+    record = prev / SERVICES_JSON
+    if record.exists():
+        try:
+            data = json.loads(record.read_text())
+        except (OSError, ValueError):
+            return None, f"run {prev.name}: unreadable {SERVICES_JSON}"
+        if not isinstance(data, dict):
+            return None, f"run {prev.name}: unreadable {SERVICES_JSON}"
+        for url, rec in data.items():
+            if isinstance(rec, dict) and all(isinstance(rec.get(k), str)
+                                             for k in ("checked_in", "checked_at")):
+                services[url] = {"fingerprint": rec.get("fingerprint"),
+                                 "checked_in": rec["checked_in"], "checked_at": rec["checked_at"]}
+    elif (prev / "httpx.json").is_file():   # a run from before this file: fully scanned then
+        services = {url: {"fingerprint": fp, "checked_in": prev.name, "checked_at": state.started}
+                    for url, fp in current_fingerprints(prev / "httpx.json").items()}
+    else:
+        return None, f"run {prev.name} has no httpx.json"
+    lines = [_bounded(o) for o in jsonl(prev / "nuclei.jsonl")[0] if _valid_line(o)]
+    return Baseline(prev.name, prev, services, lines, host_ports(prev), host_macs(prev)), None
+
+
+@dataclass
+class Plan:
+    scan: list[str]
+    carried: list[str]
+    reasons: dict[str, str] = field(default_factory=dict)   # url -> why it is scanned
+
+
+def _age(checked_at: str, now: datetime) -> timedelta | None:
+    try:
+        then = datetime.fromisoformat(checked_at)
+        return now - then
+    except (TypeError, ValueError):
+        return None
+
+
+def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: Baseline | None,
+               now: datetime, full: bool = False, max_age: timedelta = MAX_AGE,
+               current_macs: dict[str, str] | None = None) -> Plan:
+    """Split this run's confirmed urls (order kept) into the ones nuclei scans and the ones it
+    skips. A url is carried only when every test passes; any doubt scans it. The device must be
+    the same one: the MAC for the url's IP in this run (current_macs, host_macs of this run) and in
+    the baseline must both be known and equal, else a swapped device with a byte-identical root
+    page would inherit the old device's findings."""
+    plan = Plan([], [])
+    macs_now = current_macs or {}
+    for url in urls:
+        base = baseline.services.get(url) if baseline is not None else None
+        fp = fingerprints.get(url)
+        if full:
+            why = "full web check forced"
+        elif baseline is None:
+            why = "no baseline"
+        elif base is None:
+            why = "new service"
+        elif fp is None or base.get("fingerprint") is None:
+            why = "no body hash to compare"
+        elif fp != base["fingerprint"]:
+            why = "changed"
+        else:
+            age = _age(base["checked_at"], now)
+            if age is None or age < timedelta(0):   # unreadable, or later than this run: doubt
+                why = "last full check time unusable"
+            elif age > max_age:
+                why = "last full check over 7 days ago"
+            else:
+                ip = urlsplit(url).hostname or ""
+                now_mac, base_mac = macs_now.get(ip), baseline.macs.get(ip)
+                if not now_mac or not base_mac:
+                    why = "device identity unknown (no MAC)"
+                elif now_mac != base_mac:
+                    why = "different device at this IP (MAC changed)"
+                else:
+                    why = None
+        if why is None:
+            plan.carried.append(url)
+        else:
+            plan.scan.append(url)
+            plan.reasons[url] = why
+    return plan
+
+
+_DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+def line_service_url(obj: dict) -> str | None:
+    """The service (`scheme://ip:port`) one raw nuclei line was matched on, read from its
+    matched-at (else host) URL; None for a line without an http(s) URL (a network template).
+    Two services on one port (http and https on 443) are two keys, never one bucket."""
+    for key in ("matched-at", "host"):
+        value = obj.get(key)
+        if not isinstance(value, str) or "://" not in value:
+            continue
+        try:
+            parts = urlsplit(value)
+            port = parts.port or _DEFAULT_PORT.get(parts.scheme)
+        except ValueError:
+            return None
+        _ip, line_port = finding_address(obj)
+        if parts.netloc.endswith(":") or (line_port is not None and line_port != port):
+            return None                     # an empty or disagreeing port: no service to tie it to
+        if parts.scheme in _DEFAULT_PORT and parts.hostname and port:
+            return f"{parts.scheme}://{parts.hostname}:{port}"
+        return None
+    return None
+
+
+def carry_findings(baseline: Baseline, plan: Plan, current_hosts: dict[str, dict]) -> list[dict]:
+    """The baseline lines that come forward with the carried services, each tagged. A line is
+    keyed by the full service URL it was matched on (scheme included)."""
+    carried = set(plan.carried)
+    current = {*plan.scan, *plan.carried}
+    by_host: dict[str, list[str]] = {}
+    for url in [*plan.scan, *plan.carried]:
+        by_host.setdefault(urlsplit(url).hostname or "", []).append(url)
+    out = []
+    for obj in baseline.lines:
+        ip, _port = finding_address(obj)
+        url = line_service_url(obj)
+        if url in current:
+            take = url in carried
+        elif url is not None and url in baseline.services:
+            take = False                    # that web service is gone this run
+        else:                               # another port of the host (Pass B network templates)
+            host_urls = by_host.get(ip, [])
+            take = (bool(host_urls) and all(u in carried for u in host_urls)
+                    and ip in current_hosts and ip in baseline.hosts
+                    and current_hosts[ip] == baseline.hosts[ip])
+        if take:
+            checked = obj.get("checked_in") if isinstance(obj.get("checked_in"), str) \
+                else baseline.run_id
+            out.append(dict(obj) | {"carried_from": baseline.run_id, "checked_in": checked})
+    return out
+
+
+def service_records(run_id: str, started: str, fingerprints: dict[str, str | None],
+                    plan: Plan, baseline: Baseline | None) -> dict[str, dict]:
+    """This run's web-services.json: a scanned service was checked here; a carried one keeps the
+    baseline's last full check, so a chain of carries never outlives MAX_AGE."""
+    out = {}
+    for url in plan.scan:
+        out[url] = {"fingerprint": fingerprints.get(url), "checked_in": run_id,
+                    "checked_at": started, "carried_from": None}
+    for url in plan.carried:
+        base = baseline.services[url]
+        out[url] = {"fingerprint": fingerprints.get(url), "checked_in": base["checked_in"],
+                    "checked_at": base["checked_at"], "carried_from": baseline.run_id}
+    return out

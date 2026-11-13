@@ -74,8 +74,12 @@ def _comparable(state: RunState) -> bool:
 def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
     if not run_dir.parent.is_dir():
         return None
+    # a symlinked run folder is never a baseline (it would supply incremental web's carried
+    # findings): a real directory, resolving inside this site's runs folder
+    root = run_dir.parent.resolve()
     candidates = sorted(d for d in run_dir.parent.iterdir()
-                        if d.is_dir() and RUN_ID_RE.match(d.name) and d.name < run_dir.name
+                        if not d.is_symlink() and d.is_dir() and d.resolve().parent == root
+                        and RUN_ID_RE.match(d.name) and d.name < run_dir.name
                         and (d / "inventory.json").exists() and (d / "run.json").exists())
     for d in reversed(candidates):
         try:

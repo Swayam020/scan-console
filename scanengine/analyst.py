@@ -40,6 +40,17 @@ def _gaps(ctx: dict, devices: list[dict]) -> list[str]:
     if fragile:
         gaps.append(f"{len(fragile)} fragile host(s) were only discovered and port-listed, never "
                     f"probed for versions, web or TLS: {', '.join(fragile)}")
+    if ctx.get("web_carry"):
+        wc = ctx["web_carry"]
+        head = (f"{wc['carried']} of {wc['total']} web services were unchanged since run "
+                f"{wc['from']} and were not re-checked by nuclei in this run: ")
+        if wc.get("web_findings") is not None and wc.get("other_findings") is not None:
+            gaps.append(head + f"their {wc['web_findings']} web finding(s) were carried forward "
+                        f"from that run, plus {wc['other_findings']} finding(s) on other ports of "
+                        "those hosts (network checks), carried because each host's open ports "
+                        "and products were unchanged")
+        else:   # a run from before the split: do not call every carried line a web finding
+            gaps.append(head + f"{wc['findings']} finding(s) were carried forward from that run")
     if ctx["changes"] is None:
         gaps.append("no previous run to compare with: what changed is unknown")
     gaps += [f"engine warning: {w}" for w in ctx["warnings"]]

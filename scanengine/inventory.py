@@ -152,9 +152,14 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     agents = defaultdict(list)            # every registration, by the address it last used
     for a in _agents(run_dir) or []:
         agents[a["ip"]].append(a)
-    web = defaultdict(set)
+    web, fresh, carried = defaultdict(set), defaultdict(set), defaultdict(dict)
     for f in parse_nuclei(run_dir / "nuclei.jsonl"):
         web[f["ip"]].add(f["template"])
+        if f.get("carried_from"):           # copied from an earlier run (incremental web)
+            carried[f["ip"]][f["template"]] = {"carried_from": f["carried_from"],
+                                               "checked_in": f.get("checked_in") or f["carried_from"]}
+        else:
+            fresh[f["ip"]].add(f["template"])
     http = defaultdict(list)
     for row in parse_httpx(run_dir / "httpx.json"):
         http[row["ip"]].append({k: row[k] for k in ("port", "url", "status", "title", "webserver",
@@ -177,6 +182,7 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
                        "agents": agents.get(ip, []),
                        "web": web.get(ip, set()), "http": http.get(ip, []),
+                       "web_fresh": fresh.get(ip, set()), "web_carried": carried.get(ip, {}),
                        "tls_issues": tls_issues.get(ip, []), "ssh": ssh.get(ip, [])}
     return records
 
@@ -231,6 +237,16 @@ def _first(values):
     return next((v for v in values if v), None)
 
 
+def _carried(recs: list[dict]) -> dict:
+    fresh = {t for r in recs for t in r["web_fresh"]}
+    out = {}
+    for r in recs:
+        for t, tag in r["web_carried"].items():
+            if t not in fresh:
+                out.setdefault(t, tag)
+    return dict(sorted(out.items()))
+
+
 def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
     records = _records(run_dir, oui_table)
     wazuh_checked = _agents(run_dir) is not None   # without a register neither state can be claimed
@@ -253,6 +269,9 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
             "smb": _first(r["smb"] for r in recs),
             "wazuh": _pick([a for r in recs for a in r["agents"]]), "wazuh_checked": wazuh_checked,
             "web": sorted({t for r in recs for t in r["web"]}),
+            # templates whose every match on this device was carried from an earlier run, not
+            # re-checked in this one: {template: {carried_from, checked_in}}
+            "web_carried": _carried(recs),
             "http": sorted((h for r in recs for h in r["http"]), key=lambda h: (h["port"], h["url"])),
             "tls_issues": [i for r in recs for i in r["tls_issues"]],
             "ssh": [a for r in recs for a in r["ssh"]],

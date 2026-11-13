@@ -52,6 +52,7 @@ class ScanRequest:
     stages: list[str]
     baseline: bool
     analyst: bool = True        # False passes --no-analyst: no model call, no notes in the report
+    full_web: bool = False      # True passes --full-web: nuclei on every web service, none carried
 
 
 class Launcher(Protocol):
@@ -157,6 +158,8 @@ class ScanManager:
                 argv.append("--no-baseline")
             if not req.analyst:
                 argv.append("--no-analyst")
+            if req.full_web:
+                argv.append("--full-web")
             log_path = self.runs_root / req.site / f".{run_id}.engine.log"
             env = {**os.environ, "SCAN_RUNS_DIR": str(self.runs_root)}
             self.last_error = None             # this run is not the last one's refusal

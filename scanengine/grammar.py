@@ -217,8 +217,14 @@ GRAMMARS.update({
         forced=("-rate", "300", "-c", "25", "-retries", "1")),
     "httpx": Grammar(
         bare=frozenset({"-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code",
-                        "-tls-grab", "-web-server"}),
-        valued={"-u": target_url, "-o": out_path},
+                        "-tls-grab", "-web-server", "-irh"}),
+        # -irh (incremental web Q1, 13 Nov): bare; adds the response headers httpx already received
+        # to its own JSON row ("header" object), so the fingerprint can drop volatile ones (Date).
+        # No value, no target, no path; it sends no extra request. Not -irr (raw request/response).
+        # -hash sha256 (incremental web, 13 Nov): httpx hashes the body it already received and
+        # writes hash.body_sha256; it sends no extra request. sha256 only: no other algorithm,
+        # no comma list.
+        valued={"-u": target_url, "-o": out_path, "-hash": one_of("sha256")},
         target_flags=frozenset({"-u"}),
         forced=("-rl", "50", "-t", "10")),
     # NetExec: unauthenticated SMB fingerprint only. No -u/-p/-H, no modules, no actions.

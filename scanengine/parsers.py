@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlsplit
 
+RUN_ID_TEXT = re.compile(r"\d{8}_\d{6}(-\d+)?")   # run.RUN_ID_RE's shape, for carried tags
 NEIGH_LIVE = {"REACHABLE", "STALE", "DELAY", "PROBE"}
 MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
 
@@ -76,7 +77,10 @@ def parse_nuclei(path: Path) -> list[dict]:
                         "name": f["info"].get("name", ""), "ip": ip,
                         "port": int(port) if str(port or "").isdigit() else None,
                         "matched": f.get("matched-at", f.get("host", "")),
-                        "extracted": f.get("extracted-results", [])})
+                        "extracted": f.get("extracted-results", [])}
+                       # incremental web: a finding copied from an earlier run says so
+                       | {k: f[k] for k in ("carried_from", "checked_in")
+                          if isinstance(f.get(k), str) and RUN_ID_TEXT.fullmatch(f[k])})
     return results
 
 
@@ -185,6 +189,12 @@ def parse_httpx(path: Path) -> list[dict]:
     webserver, tech}. `failed: true` rows and rows without a usable address or port are dropped;
     title/webserver/tech, absent when the server sends none, are "" / []. Every string is the
     scanned host's own text, so it is length-bounded and only ever rendered escaped."""
+    return [row for row, _raw in httpx_pairs(path)]
+
+
+def httpx_pairs(path: Path) -> list[tuple[dict, dict]]:
+    """parse_httpx's rows, each with the raw object it came from (the incremental web check
+    fingerprints fields parse_httpx does not keep, such as hash.body_sha256)."""
     rows = []
     for obj in jsonl(path)[0]:
         if obj.get("failed") is True:
@@ -202,10 +212,10 @@ def parse_httpx(path: Path) -> list[dict]:
             continue
         status = obj.get("status_code")
         tech = obj.get("tech") if isinstance(obj.get("tech"), list) else []
-        rows.append({"ip": ip, "port": port, "scheme": scheme, "url": _text(url),
+        rows.append(({"ip": ip, "port": port, "scheme": scheme, "url": _text(url),
                      "status": status if type(status) is int else None,
                      "title": _text(obj.get("title")), "webserver": _text(obj.get("webserver")),
-                     "tech": [_text(t) for t in tech if isinstance(t, str)]})
+                     "tech": [_text(t) for t in tech if isinstance(t, str)]}, obj))
     return rows
 
 

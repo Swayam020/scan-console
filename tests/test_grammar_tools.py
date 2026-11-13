@@ -16,6 +16,7 @@ ALLOWED = [
     ("naabu", ["-host", "192.0.2.5,192.0.2.6", "-top-ports", "1000", "-s", "c", "-json",
                "-o", "naabu.jsonl"]),
     ("httpx", ["-u", "http://192.0.2.5:8080", "-json", "-title", "-tech-detect", "-o", "httpx.jsonl"]),
+    ("httpx", ["-u", "http://192.0.2.5:8080", "-json", "-hash", "sha256", "-o", "httpx.jsonl"]),
     ("nxc", ["smb", "192.0.2.5", "192.0.2.6"]),
     ("nxc", ["smb", "192.0.2.5", "192.0.2.6", "-t", "16"]),
     ("nxc", ["smb", "192.0.2.5", "-t", "1"]),
@@ -50,6 +51,12 @@ REFUSED = [
     ("naabu", ["-host", "192.0.2.5", "-rate", "100000"]),
     ("httpx", ["-l", "urls.txt"]),
     ("httpx", ["-u", "http://192.0.2.5", "-path", "/admin"]),
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "md5"]),             # sha256 only
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "sha256,md5"]),      # no comma list
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "simhash"]),
+    ("httpx", ["-u", "http://192.0.2.5", "-hash"]),                    # needs its value
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "-json"]),
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "SHA256"]),
     ("nxc", ["smb", "192.0.2.5", "-u", "admin", "-p", "x"]),   # no credentials, ever
     ("nxc", ["smb", "192.0.2.5", "-M", "lsassy"]),             # no modules
     ("nxc", ["smb", "192.0.2.5", "--shares"]),
@@ -127,3 +134,22 @@ def test_testssl_starttls_accepts_only_the_documented_protocols(ctx):
         with pytest.raises(Refused):
             GRAMMARS["testssl"].vet(
                 ["--jsonfile", "tls/a.json", "--starttls", bad, "192.0.2.5:389"], ctx)
+
+
+def test_q1_httpx_irh_is_a_bare_flag(ctx):
+    """-irh (include response headers, for the incremental-web header map) takes no value, is not
+    a target flag and names no path: it only adds a "header" object to httpx's own JSON row."""
+    g = GRAMMARS["httpx"]
+    assert "-irh" in g.bare and "-irh" not in g.valued and "-irh" not in g.target_flags
+    final, targets = g.vet(["-u", "http://192.0.2.5:8080", "-json", "-irh", "-hash", "sha256",
+                            "-o", "httpx.json"], ctx)
+    assert "-irh" in final and final.count("-irh") == 1
+    assert targets == g.vet(["-u", "http://192.0.2.5:8080", "-json", "-o", "httpx.json"], ctx)[1]
+    for bad in (["-u", "http://192.0.2.5", "-irh", "http://192.0.2.6"],   # no target after it
+                ["-u", "http://192.0.2.5", "-irh", "/tmp/headers.txt"],   # no path after it
+                ["-u", "http://192.0.2.5", "-irh", "true"],               # no value
+                ["-u", "http://192.0.2.5", "-irh=true"],
+                ["-u", "http://192.0.2.5", "-include-response-header"],   # the long form: no
+                ["-u", "http://192.0.2.5", "-irr"]):                      # nor the raw req/resp
+        with pytest.raises(Refused):
+            g.vet(bad, ctx)
