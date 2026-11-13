@@ -7,6 +7,14 @@ nuclei's automatic scan (-as) for tech-targeted checks; its estimate is recorded
 available, and services that yielded no tech tags are counted. Both passes use the same
 guard-injected rate limits. Findings are merged into nuclei.jsonl.
 
+Incremental (speed option A, scanengine.webcarry): on a repeat same-profile, same-range run, a
+confirmed service whose httpx fingerprint (body SHA-256 included) equals the previous run's and
+whose last full check is at most 7 days old is left out of BOTH passes, and the previous run's
+findings on it are copied into nuclei-carried.jsonl tagged carried_from/checked_in, then merged.
+`scan run --full-web` (ctx.full_web) scans every service. A first run, a new network, a run without
+httpx or any doubt about the baseline scans everything, as before. web-services.json records each
+service's fingerprint and last full check for the next run.
+
 Candidates come from versions.json when the versions stage ran (service names and ssl-cert tell
 http from https), else from ports.json by port number, so the quick profile (no versions stage)
 still gets httpx. Without httpx, nuclei runs on the candidates as in M1. Fragile hosts get no
@@ -14,9 +22,12 @@ web probe of any kind.
 """
 import threading
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 import json
+
+from scanengine import webcarry
 
 from scanengine.nuclei_pass_a import (
     PASS_A_RULE,
@@ -33,7 +44,7 @@ from scanengine.stages import StageContext, StageResult, unusable_reason, usable
 WEB_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8443, 8888}
 TLS_FIRST_PORTS = {443, 8443}          # by number alone: try https, then plain http
 HTTPX_FLAGS = ("-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code", "-tls-grab",
-               "-web-server")
+               "-web-server", "-hash", "sha256")
 PASS_A_JSONL, PASS_B_JSONL = "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl"
 PASS_A_LOG, PASS_B_LOG = "web-pass-a.log", "web-pass-b.log"
 MERGED_JSONL = "nuclei.jsonl"
@@ -90,13 +101,41 @@ def _record_pass_a_stats(counts: dict, total: int, n_services: int,
 
 
 def _merge_findings(run_dir: Path) -> int:
-    parts = []
+    """Pass A + Pass B + the carried lines into nuclei.jsonl. A carried line whose (template,
+    matched-at) a pass found afresh this run is dropped: fresh beats carried, never twice."""
+    parts, fresh = [], set()
     for name in (PASS_A_JSONL, PASS_B_JSONL):
         path = run_dir / name
         if path.exists():
-            parts.append(path.read_text())
+            text = path.read_text()
+            parts.append(text if not text or text.endswith("\n") else text + "\n")
+            fresh |= {(o.get("template-id"), o.get("matched-at")) for o in jsonl(path)[0]}
+    for obj in jsonl(run_dir / webcarry.CARRIED_JSONL)[0]:
+        if (obj.get("template-id"), obj.get("matched-at")) not in fresh:
+            parts.append(json.dumps(obj) + "\n")
     (run_dir / MERGED_JSONL).write_text("".join(parts))
     return len(parse_nuclei(run_dir / MERGED_JSONL))
+
+
+ALL_CARRIED = "not run (all carried)"
+
+
+def _nuclei_version(ctx: StageContext) -> str | None:
+    info = ctx.tools.get("nuclei")
+    return info.version if info is not None else None
+
+
+def _plan_carry(ctx: StageContext, urls: list[str]):
+    """(plan, baseline or None, why there is none, this run's fingerprints)."""
+    fps = webcarry.current_fingerprints(ctx.run_dir / "httpx.json")
+    baseline, why = (None, None) if ctx.full_web else webcarry.load_baseline(
+        ctx.run_dir, ctx.target_range, ctx.profile_name, _nuclei_version(ctx))
+    try:
+        now = datetime.fromisoformat(ctx.started)
+    except (TypeError, ValueError):
+        baseline, why = None, "run start time unreadable"
+        now = datetime.now().astimezone()
+    return webcarry.plan_carry(urls, fps, baseline, now, full=ctx.full_web), baseline, why, fps
 
 
 def _pass_b_skips(run_dir: Path) -> int:
@@ -136,6 +175,26 @@ def run(ctx: StageContext) -> StageResult:
     if not urls:
         return StageResult("done", counts=counts | {"findings": 0})
 
+    # incremental: only with httpx (no fingerprints without it)
+    carry = _plan_carry(ctx, urls) if httpx else None
+    if carry is not None:
+        plan, baseline, why, fps = carry
+        lines = webcarry.carry_findings(baseline, plan, webcarry.host_ports(ctx.run_dir)) \
+            if baseline is not None and plan.carried else []
+        (ctx.run_dir / webcarry.CARRIED_JSONL).write_text(
+            "".join(json.dumps(o) + "\n" for o in lines))
+        (ctx.run_dir / webcarry.SERVICES_JSON).write_text(json.dumps(
+            webcarry.service_records(ctx.run_dir.name, ctx.started, fps, plan, baseline),
+            indent=1))
+        counts |= {"carried": len(plan.carried), "scanned": len(plan.scan),
+                   "carried_from": baseline.run_id if plan.carried else None,
+                   "carried_findings": len(lines)}
+        if ctx.full_web:
+            counts["full_web"] = True
+        elif not plan.carried and why:
+            counts["carry_note"] = why
+        urls = plan.scan
+
     selected = list_pass_a(ctx.templates_dir)
     counts |= {
         "pass_a_rule": PASS_A_RULE,
@@ -145,6 +204,10 @@ def run(ctx: StageContext) -> StageResult:
         "pass_b_services_without_tags": 0,
     }
     ctx.report_counts(dict(counts))
+    if not urls:                                   # every service unchanged: no nuclei call at all
+        counts |= {"pass_a_total_requests": ALL_CARRIED, "pass_a_requests_per_service": ALL_CARRIED,
+                   "pass_b_total_requests": ALL_CARRIED, "findings": _merge_findings(ctx.run_dir)}
+        return StageResult("done", counts=counts)
 
     url_args = [a for url in urls for a in ("-u", url)]
     args_a = list(url_args)

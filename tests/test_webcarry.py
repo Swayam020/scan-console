@@ -220,6 +220,8 @@ def test_seven_day_limit(tmp_path):
     assert plan.scan == [U80] and "7 days" in plan.reasons[U80]
     broken = _base(tmp_path / "c", checked_at="not a time")
     assert webcarry.plan_carry([U80], fps, broken, NOW).scan == [U80]
+    future = _base(tmp_path / "d", checked_at=(NOW + timedelta(hours=1)).isoformat())
+    assert webcarry.plan_carry([U80], fps, future, NOW).scan == [U80]
 
 
 def test_chained_carry_keeps_the_original_check(tmp_path):

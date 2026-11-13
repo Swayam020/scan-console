@@ -1,0 +1,165 @@
+"""The web stage with incremental carry (speed option A): which nuclei calls run, what is carried.
+FakeGuard only: no tool runs, documentation addresses only."""
+import json
+
+from helpers import FakeGuard, make_ctx, vet_calls
+from scanengine.stages import web
+from scanengine.tools import ToolInfo
+from scanengine import webcarry
+from test_webcarry import NUCLEI, hx, make_run, nl, write_jsonl
+
+RUN = "20261113_120000"
+BASE = "20261113_100000"
+A, B = "http://192.0.2.2:80", "http://192.0.2.3:80"
+PORTS = {"192.0.2.2": [{"port": 22}, {"port": 80}], "192.0.2.3": [{"port": 80}]}
+
+
+def tools():
+    return {n: ToolInfo(n, f"/opt/{n}", False, NUCLEI if n == "nuclei" else "1.0", None)
+            for n in ("nuclei", "httpx")}
+
+
+def setup(tmp_path, base_rows=None, base_lines=None, base=True):
+    root = tmp_path / "site"
+    if base:
+        make_run(root, BASE, httpx=base_rows if base_rows is not None
+                 else [hx(), hx(ip="192.0.2.3")], nuclei=base_lines or [], ports=PORTS)
+    run_dir = root / RUN
+    run_dir.mkdir(parents=True)
+    (run_dir / "ports.json").write_text(json.dumps(PORTS))
+    return run_dir
+
+
+def player(run_dir, rows, fresh=None):
+    """httpx answers `rows`; each nuclei pass reports `fresh` lines for the urls it was given."""
+    fresh = fresh or {}
+
+    def handler(tool, args, log):
+        if tool == "httpx":
+            write_jsonl(run_dir / "httpx.json", rows)
+            return 0
+        urls = [args[i + 1] for i, a in enumerate(args) if a == "-u"]
+        out = args[args.index("-jle") + 1]
+        write_jsonl(run_dir / out, [o for u in urls for o in fresh.get((u, "-as" in args), [])])
+        (run_dir / log).write_text("")
+        return 0
+    return FakeGuard(run_dir, handler=handler)
+
+
+def ctx_for(run_dir, guard, full=False, profile_name="standard"):
+    ctx = make_ctx(run_dir, guard, profile={"nuclei": True}, tools=tools())
+    ctx.started, ctx.target_range = "2026-11-13T12:00:00+05:30", "192.0.2.0/29"
+    ctx.profile_name, ctx.full_web = profile_name, full
+    return ctx
+
+
+def nuclei_urls(guard):
+    return [[a[i + 1] for i, x in enumerate(a) if x == "-u"] for t, a in guard.calls
+            if t == "nuclei"]
+
+
+def test_all_unchanged_means_no_nuclei_call_and_findings_carried(tmp_path):
+    run_dir = setup(tmp_path, base_lines=[nl("a"), nl("ssh-weak", port=22)])
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    result = web.run(ctx_for(run_dir, guard))
+    assert [t for t, _ in guard.calls] == ["httpx"]
+    assert result.state == "done"
+    c = result.counts
+    assert (c["carried"], c["scanned"], c["carried_from"], c["carried_findings"]) == (2, 0, BASE, 2)
+    assert c["findings"] == 2 and c["pass_a_total_requests"] == web.ALL_CARRIED
+    merged = [json.loads(line) for line in (run_dir / "nuclei.jsonl").read_text().splitlines()]
+    assert {o["carried_from"] for o in merged} == {BASE}
+    recs = json.loads((run_dir / webcarry.SERVICES_JSON).read_text())
+    assert recs[A]["checked_in"] == BASE and recs[A]["carried_from"] == BASE
+
+
+def test_mixed_scans_only_changed_urls_and_carries_the_rest(tmp_path):
+    run_dir = setup(tmp_path, base_lines=[nl("a"), nl("ssh-weak", port=22),
+                                          nl("old-b", ip="192.0.2.3")])
+    fresh = {(B, False): [nl("new-b", ip="192.0.2.3")]}
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3", title="changed")], fresh)
+    result = web.run(ctx_for(run_dir, guard))
+    assert nuclei_urls(guard) == [[B], [B]]             # both passes, the changed url only
+    vet_calls(guard)                                    # same allow-only grammar as ever
+    full = player(run_dir, [hx(), hx(ip="192.0.2.3", title="changed")])
+    web.run(ctx_for(run_dir, full, full=True))
+    strip = lambda calls: [(t, [x for x in a if x not in (A, B, "-u")]) for t, a in calls]  # noqa: E731
+    assert strip(guard.calls) == strip(full.calls)      # no other flag or template differs
+    assert result.counts["carried"] == 1 and result.counts["scanned"] == 1
+
+
+def test_mixed_merge_content(tmp_path):
+    run_dir = setup(tmp_path, base_lines=[nl("a"), nl("ssh-weak", port=22),
+                                          nl("old-b", ip="192.0.2.3")])
+    fresh = {(B, False): [nl("new-b", ip="192.0.2.3")]}
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3", title="changed")], fresh)
+    result = web.run(ctx_for(run_dir, guard))
+    merged = [json.loads(line) for line in (run_dir / "nuclei.jsonl").read_text().splitlines()]
+    got = {o["template-id"]: o.get("carried_from") for o in merged}
+    assert got == {"new-b": None, "a": BASE, "ssh-weak": BASE}   # old-b was rescanned, not carried
+    assert result.counts["findings"] == 3 and result.counts["carried_findings"] == 2
+
+
+def test_host_partly_rescanned_does_not_carry_its_non_web_findings(tmp_path):
+    rows = [hx(), hx(port=8080)]
+    root = tmp_path / "site"
+    ports = {"192.0.2.2": [{"port": 22}, {"port": 80}, {"port": 8080}]}
+    make_run(root, BASE, httpx=rows, nuclei=[nl("a"), nl("ssh-weak", port=22)], ports=ports)
+    run_dir = root / RUN
+    run_dir.mkdir()
+    (run_dir / "ports.json").write_text(json.dumps(ports))
+    fresh = {("http://192.0.2.2:8080", True): [nl("ssh-weak", port=22)]}
+    guard = player(run_dir, [hx(), hx(port=8080, title="changed")], fresh)
+    web.run(ctx_for(run_dir, guard))
+    merged = [json.loads(line) for line in (run_dir / "nuclei.jsonl").read_text().splitlines()]
+    assert sorted((o["template-id"], o.get("carried_from")) for o in merged) == [
+        ("a", BASE), ("ssh-weak", None)]                # once, and fresh
+
+
+def test_full_web_and_first_run_scan_everything_as_before(tmp_path):
+    for name, kw, base in (("forced", {"full": True}, True), ("first", {}, False)):
+        run_dir = setup(tmp_path / name, base=base)
+        guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+        result = web.run(ctx_for(run_dir, guard, **kw))
+        assert nuclei_urls(guard) == [[A, B], [A, B]]
+        assert result.counts["carried"] == 0 and result.counts["carried_from"] is None
+        assert (run_dir / webcarry.CARRIED_JSONL).read_text() == ""
+        recs = json.loads((run_dir / webcarry.SERVICES_JSON).read_text())
+        assert {r["checked_in"] for r in recs.values()} == {RUN}
+    assert result.counts["carry_note"] == "no previous same-profile, same-range run"
+    forced = json.loads((tmp_path / "forced" / "site" / RUN / webcarry.SERVICES_JSON).read_text())
+    assert forced[A]["carried_from"] is None
+
+
+def test_full_web_records_the_flag(tmp_path):
+    run_dir = setup(tmp_path)
+    result = web.run(ctx_for(run_dir, player(run_dir, [hx(), hx(ip="192.0.2.3")]), full=True))
+    assert result.counts["full_web"] is True and "carry_note" not in result.counts
+
+
+def test_without_profile_name_nothing_is_carried(tmp_path):
+    run_dir = setup(tmp_path)
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    web.run(ctx_for(run_dir, guard, profile_name=None))
+    assert nuclei_urls(guard) == [[A, B], [A, B]]
+
+
+def test_without_httpx_there_is_no_carry_at_all(tmp_path):
+    run_dir = setup(tmp_path)
+    guard = player(run_dir, [])
+    ctx = ctx_for(run_dir, guard)
+    ctx.tools = {"nuclei": tools()["nuclei"]}
+    result = web.run(ctx)
+    assert [t for t, _ in guard.calls] == ["nuclei", "nuclei"]
+    assert "carried" not in result.counts
+    assert not (run_dir / webcarry.SERVICES_JSON).exists()
+
+
+def test_merge_drops_a_carried_line_found_afresh(tmp_path):
+    write_jsonl(tmp_path / web.PASS_A_JSONL, [nl("a")])
+    (tmp_path / web.PASS_B_JSONL).write_text(json.dumps(nl("b")))      # torn: no newline
+    write_jsonl(tmp_path / webcarry.CARRIED_JSONL, [nl("a") | {"carried_from": BASE},
+                                                    nl("c") | {"carried_from": BASE}])
+    assert web._merge_findings(tmp_path) == 3
+    ids = [json.loads(x)["template-id"] for x in (tmp_path / "nuclei.jsonl").read_text().splitlines()]
+    assert ids == ["a", "b", "c"]

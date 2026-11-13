@@ -44,6 +44,10 @@ class StageContext:
     report_counts: Callable[[dict], None] = _noop_counts
     # site nuclei-templates root; Pass A walks it only to log the live selected count
     templates_dir: Path | None = None
+    # incremental web (scanengine.webcarry): the profile's name, for the same-profile baseline
+    # (None = no baseline, every web service is scanned), and `scan run --full-web`
+    profile_name: str | None = None
+    full_web: bool = False
 
 
 @dataclass

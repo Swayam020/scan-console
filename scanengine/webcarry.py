@@ -187,7 +187,12 @@ def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: B
             why = "changed"
         else:
             age = _age(base["checked_at"], now)
-            why = None if age is not None and age <= max_age else "last full check over 7 days ago"
+            if age is None or age < timedelta(0):   # unreadable, or later than this run: doubt
+                why = "last full check time unusable"
+            elif age > max_age:
+                why = "last full check over 7 days ago"
+            else:
+                why = None
         if why is None:
             plan.carried.append(url)
         else:
