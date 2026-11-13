@@ -53,6 +53,26 @@ scope files. Refusals are one stderr line, exit 2, before any run folder; runs s
 Every tool call goes through `scanengine/guard.py`.
 `runs/` holds sensitive network data and is never committed.
 
+## SIEM fleet coverage
+
+A registered SIEM agent that is not reporting and whose last address did not answer the scan can
+be tied to no device, so no per-host rule sees it. Analyse lists those agents as run-level
+findings, split by the run's approved scope: in scope (medium), outside scope (info), and address
+unknown (info: an address that is not a plain IPv4, such as `any`). Each agent shows its last
+address, status, last keepalive and how many days it has been silent. A site can change the two
+severities, or leave out agents silent for more than N days (they stay in the report's fleet
+appendix):
+
+```yaml
+coverage:
+  dark_agent_severity_inscope: medium
+  dark_agent_severity_offscope: info
+  ignore_dark_older_than_days: null     # null: flag every dark agent
+```
+
+An unknown key or a severity outside critical/high/medium/low/info is a site load error.
+Details: `scanengine/coverage.py`.
+
 ## Repeat runs: incremental web
 
 A repeat run of the same site, range and profile skips both nuclei passes on web services whose
