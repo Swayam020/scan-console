@@ -161,7 +161,8 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
     ctx = build_ctx(tmp_path, site)
     assert set(ctx) == {"meta", "kpis", "summary_points", "findings", "rule_errors", "warnings", "services",
                         "coverage", "changes", "actions", "method", "appendix_inventory",
-                        "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh"}
+                        "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
+                        "analyst"}
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -270,7 +271,8 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
         "site_scope": {"allow": ["192.0.2.0/29"], "deny": ["192.0.2.1/32"],
-                       "fragile": ["192.0.2.7/32"]}}
+                       "fragile": ["192.0.2.7/32"]},
+        "analyst": {"included": False, "why_not": "the analyst was not run on this run"}}
 
 
 def test_appendix_a_lists_every_device_with_its_addresses_and_open_ports(tmp_path, site):

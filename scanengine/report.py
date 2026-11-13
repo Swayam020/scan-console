@@ -34,6 +34,7 @@ from scanengine.site import Site
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
 OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
 SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names one finding at a time
+POST_STAGES = ("analyst", "report")            # pipeline.POST_STAGES: not scan stages (see _method)
 
 
 class ReportError(Exception):
@@ -206,15 +207,62 @@ def _site_scope(site: Site) -> dict:
     return out
 
 
-def _method(run: RunState, devices: list[dict], site: Site | None) -> dict:
+def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
     run whose engine recorded none, which the template states rather than leaves blank — the
-    hosts only ever listed, and the site's scope."""
+    hosts only ever listed, and the site's scope. The two post-scan stages are not scan stages:
+    `report` is this very page (still running while it prints), and `analyst` gets its own line
+    saying whether section 8 exists and, if not, why."""
+    stage = run.stages.get("analyst")
     return {
         "stages": [{"name": name, "state": s.state, "reason": s.reason, "counts": s.counts}
-                   for name, s in run.stages.items()],
+                   for name, s in run.stages.items() if name not in POST_STAGES],
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
-        "site_scope": _site_scope(site) if site else None}
+        "site_scope": _site_scope(site) if site else None,
+        "analyst": {"included": notes is not None,
+                    "why_not": None if notes is not None
+                    else (stage.reason or f"the analyst stage was {stage.state}") if stage
+                    else "the analyst was not run on this run"}}
+
+
+NOTE_KEYS = {"summary": ("text",), "chains": ("title", "text"), "gaps": ("text",)}
+
+
+def _texts(item: dict, keys: tuple) -> dict:
+    return {k: item[k] if isinstance(item.get(k), str) else "" for k in keys}
+
+
+def _cites(item: dict) -> list[str]:
+    cites = item.get("cites")
+    return [c for c in cites if isinstance(c, str)] if isinstance(cites, list) else []
+
+
+def _notes(raw) -> dict | None:
+    """analyst.json as section 8 prints it: only the validated sections, each item reduced to the
+    text fields and citations the validator kept. The meta (model, time) and the dropped items
+    stay in the file as the audit trail, never on the page. A file that is not an object is no
+    section; a section that is not a list is an empty one — a damaged note must not cost the
+    reader the report."""
+    if not isinstance(raw, dict):
+        return None
+    def items(key):
+        value = raw.get(key)
+        return [i for i in value if isinstance(i, dict)] if isinstance(value, list) else []
+    out = {key: [_texts(i, keys) | {"cites": _cites(i)} for i in items(key)]
+           for key, keys in NOTE_KEYS.items()}
+    out["priorities"] = [_texts(p, ("title", "why", "first_step", "note"))
+                         | {"rank": p.get("rank") if isinstance(p.get("rank"), int) else None,
+                            "cites": _cites(p)} for p in items("priorities")]
+    out["rule_proposals"] = []
+    for r in items("rule_proposals"):
+        rule = r.get("rule") if isinstance(r.get("rule"), dict) else {}
+        matches = r.get("matches") if isinstance(r.get("matches"), list) else []
+        out["rule_proposals"].append({
+            "rule": _texts(rule, ("id", "severity", "title", "action"))
+                    | {"when": json.dumps(rule.get("when"), sort_keys=True)},
+            "matches": [m for m in matches if isinstance(m, str)],
+            "why": r["why"] if isinstance(r.get("why"), str) else "", "cites": _cites(r)})
+    return out
 
 
 def _appendices(devices: list[dict]) -> tuple[list, list, list]:
@@ -278,15 +326,28 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     wazuh = _optional_json(run_dir, "wazuh.json")
     wazuh = wazuh if isinstance(wazuh, dict) else None
     try:
-        return _context(run, devices, report, diff, wazuh, site, now)
+        notes = _notes(_optional_json(run_dir, "analyst.json"))
+    except ReportError:
+        notes = None                      # advisory: an unreadable note is no section, not no report
+    try:
+        return _context(run, devices, report, diff, wazuh, site, now, notes)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
                           f"({type(exc).__name__}: {exc})") from exc
 
 
+def _finished(run: RunState) -> str | None:
+    """The run's finish stamp; while the report stage prints inside the run there is none yet, so
+    the last stage that finished stands in for it (the scan and its analyst are over by then)."""
+    if run.finished:
+        return run.finished
+    stamps = [s.finished for s in run.stages.values() if s.finished]
+    return max(stamps, key=lambda t: datetime.fromisoformat(t)) if stamps else None
+
+
 def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | None,
-             site: Site | None, now: datetime) -> dict:
+             site: Site | None, now: datetime, notes: dict | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     expanded = _expand_findings(findings, devices)
@@ -298,7 +359,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                  "title": "Internal Network Scan", "site": run.site or None, "run_id": run.id,
                  "range": run.range, "profile": run.profile, "engagement": run.engagement,
                  "scanner_ip": run.scanner_ip, "started": _stamp(run.started, site),
-                 "finished": _stamp(run.finished, site), "generated": _stamp(now.isoformat(), site),
+                 "finished": _stamp(_finished(run), site), "generated": _stamp(now.isoformat(), site),
                  "privileged": run.privileged},
         "kpis": kpis,
         "summary_points": _summary_points(expanded, kpis),
@@ -310,7 +371,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "changes": _changes(diff),
         "actions": [{"severity": f["severity"], "title": f["title"], "action": f["action"],
                      "devices": len(f["devices"])} for f in expanded],
-        "method": _method(run, devices, site),
+        "method": _method(run, devices, site, notes), "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}
 

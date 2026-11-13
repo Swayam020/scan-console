@@ -11,6 +11,7 @@ from pathlib import Path
 import uvicorn
 
 from app.main import DEFAULT_PORT, create_app
+from app.web_analyst import recover_analyst
 from scanengine import site as site_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,8 @@ def main(argv=None) -> int:
     if app.state.manager is not None:       # Task 3: a run whose engine died is not "running"
         for run_id in app.state.manager.recover():
             print(f"marked run {run_id} interrupted: its engine process is gone")
+    for run in recover_analyst(args.runs):  # an analyst a dead console left `running` forever
+        print(f"marked the analyst of run {run} failed: the console restarted while it worked")
     print(f"Scan console on http://{args.host}:{args.port}/ (sites: {sites_root})")
     uvicorn.run(app, host=args.host, port=args.port)
     return 0

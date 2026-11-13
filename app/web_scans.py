@@ -138,6 +138,8 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
                    if site is not None and values["range"] else None,
         "values": values,
         "show_baseline": site is not None and site.baseline_file is not None,
+        # the analyst box only for a site that has one; a site without one skips the stage anyway
+        "show_analyst": site is not None and site.analyst is not None,
         "errors": errors, "running": running,
     }, status_code)
 
@@ -163,7 +165,7 @@ def new_scan(request: Request, site: str = ""):
                    values={"engagement": ready["id"] if ready is not None else "",
                            "range": ready["ranges"][0] if ready is not None else "",
                            "profile": profile, "stages": _profile_stages(profile),
-                           "baseline": True},
+                           "baseline": True, "analyst": True},
                    errors=errors)
 
 
@@ -171,7 +173,8 @@ def new_scan(request: Request, site: str = ""):
 def create_scan(request: Request, token: str = Form(default=""), site: str = Form(default=""),
                 engagement: str = Form(default=""), range: str = Form(default=""),
                 profile: str = Form(default=""), stages: list[str] = Form(default_factory=list),
-                baseline: str | None = Form(default=None)):
+                baseline: str | None = Form(default=None),
+                analyst: str | None = Form(default=None)):
     """Check every promise the form makes, then hand the manager a command line to launch.
 
     Every problem is a line for the re-rendered form and nothing is launched; the CLI would
@@ -219,7 +222,8 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
                        engagements=_engagements(chosen, now) if chosen is not None else [],
                        profiles=profiles,
                        values={"engagement": engagement, "range": range, "profile": profile,
-                               "stages": chosen_stages, "baseline": baseline is not None},
+                               "stages": chosen_stages, "baseline": baseline is not None,
+                               "analyst": analyst is not None},
                        errors=errors, running=running)
 
     if errors:
@@ -230,7 +234,9 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
     try:
         site_name, run_id = c.manager.start(ScanRequest(
             site=site, engagement=engagement, range=range, profile=profile,
-            stages=chosen_stages, baseline=baseline is not None))
+            stages=chosen_stages, baseline=baseline is not None,
+            # an unticked box posts nothing, so absent means off — but only where a box was shown
+            analyst=analyst is not None or chosen is None or chosen.analyst is None))
     except RunInProgress as exc:
         return re_render(409, running={"site": exc.site, "run_id": exc.run_id,
                                        "link": f"/runs/{exc.site}/{exc.run_id}"})

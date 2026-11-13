@@ -12,6 +12,7 @@ HARD RULES
 3. Do not count or enumerate devices yourself; the facts already carry the counts and lists. Refer to them.
 4. Plain sentences only: no links, URLs, e-mail addresses, HTML, or markdown formatting.
 5. Be specific and short. Do not restate a finding's title as if it were analysis.
+6. Every number you write must appear in a fact you cite; if you mention a count, cite the fact that holds it.
 
 YOUR TASKS
 1. chains: risks that only appear when two or more facts are combined. Look for: one device that appears in several findings (a device fact lists its findings); remote-access or management exposure on a device whose role makes it high-value; an exposure on a device whose monitoring is missing or unknown; a gap that means a clean-looking result cannot be trusted; a change since the previous run that creates a new path. Each chain cites at least two facts and says why the combination is worse than its parts. Write between zero and six chains; write none rather than a weak one.

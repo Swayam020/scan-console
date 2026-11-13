@@ -4,6 +4,7 @@ with its citations as links into the run's own pages, all of it autoescaped. Adv
 import json
 import threading
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -12,10 +13,15 @@ from app.console import console
 from app.security import check_token
 from app.web_runs import _run_dir, _status
 from scanengine import analyst
+from scanengine.run import RUN_ID_RE
 from scanengine.site import SiteError, load_site
 
 router = APIRouter()
 _LOCK = threading.Lock()                    # one status transition at a time across requests
+# run folders whose analyst thread this process started and has not finished: the only `running`
+# statuses that are true. The engine's own analyst stage never writes `running` (see pipeline).
+_STARTED: set = set()
+RESTARTED = "failed: console restarted while the analyst was working"
 
 
 def analyst_status(run_dir) -> str | None:
@@ -33,6 +39,22 @@ def _work(run_dir, site) -> None:
     except Exception as exc:                # any failure is a status line, never a dead thread
         status = f"failed: {exc}"
     (run_dir / "analyst.status").write_text(status, encoding="utf-8")
+    _STARTED.discard(run_dir)
+
+
+def recover_analyst(runs_root) -> list[str]:
+    """At console start: an analyst.status still `running` that no thread of this process owns was
+    left by a console that died mid-call, and nothing will ever finish it — the run page would
+    poll forever. Rewritten as failed, so Ask again is offered. Returns the "site/run" fixed."""
+    fixed = []
+    for status in sorted(Path(runs_root).glob("*/*/analyst.status")):
+        run_dir = status.parent
+        if not RUN_ID_RE.fullmatch(run_dir.name) or run_dir in _STARTED:
+            continue
+        if analyst_status(run_dir) == "running":
+            status.write_text(RESTARTED, encoding="utf-8")
+            fixed.append(f"{run_dir.parent.name}/{run_dir.name}")
+    return fixed
 
 
 @router.post("/runs/{site}/{run_id}/analyst")
@@ -52,6 +74,7 @@ def start_analyst(request: Request, site: str, run_id: str, token: str = Form(de
         if analyst_status(run_dir) == "running":
             raise HTTPException(status_code=409, detail="the analyst is already working on this run")
         (run_dir / "analyst.status").write_text("running", encoding="utf-8")
+        _STARTED.add(run_dir)
     threading.Thread(target=_work, args=(run_dir, loaded), daemon=True).start()
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
 

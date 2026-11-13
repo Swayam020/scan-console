@@ -1,5 +1,17 @@
-"""Run the selected stages in order, honour dependencies and Stop, and keep run.json current."""
+"""Run the selected stages in order, honour dependencies and Stop, and keep run.json current.
+
+After the deterministic `analyse`, two post-scan stages run inside the same engine process, so the
+run page shows them live and Stop works between them: `analyst` (advisory notes from the site's
+model) and `report` (report.html + report.pdf). Neither can fail the run: the findings written by
+`analyse` are the record, and a model that is down or a machine without Chrome is a failed stage
+with its reason, never a failed scan. A run.json that does not list them (an older caller) runs
+neither."""
+import threading
+from datetime import datetime
+
+from scanengine import analyst, report
 from scanengine.analyse import analyse
+from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.run import RunState, now_iso
@@ -17,6 +29,11 @@ def default_registry() -> dict:
     return {"discover": discover.run, "ports": ports.run, "versions": versions.run,
             "smb": smb.run, "web": web.run, "tls": tls.run, "ssh": ssh.run,
             "wazuh": wazuh.run}
+
+
+POST_STAGES = ("analyst", "report")     # after analyse, in this order; both need analyse done
+NOTE_SECTIONS = ("summary", "chains", "gaps", "rule_proposals")
+POLL_S = 0.2                            # how often a post stage looks at Stop while it waits
 
 
 def _attempt(stage, func) -> None:
@@ -63,7 +80,82 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     except Exception as exc:
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
     final.finished = now_iso()
+    state.save(ctx.run_dir)
+    for name in POST_STAGES:
+        if name in state.stages:
+            _post_stage(state, ctx, name)
     state.state = "stopped" if ctx.guard.stopped else "done"
     state.finished = now_iso()
     state.save(ctx.run_dir)
     return state
+
+
+def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
+    """One of POST_STAGES: skipped, stopped, done or failed with a reason, never raised."""
+    stage = state.stages[name]
+    if ctx.guard.stopped:
+        stage.state, stage.reason = "stopped", "run stopped before this stage"
+    elif state.stages["analyse"].state != "done":
+        stage.state, stage.reason = "skipped", "needs analyse"   # nothing to explain or print
+    elif name == "analyst" and not ctx.analyst:
+        stage.state, stage.reason = "skipped", "turned off for this run (--no-analyst)"
+    elif name == "analyst" and getattr(ctx.site, "analyst", None) is None:
+        stage.state, stage.reason = "skipped", "no analyst configured for this site"
+    else:
+        stage.state, stage.started = "running", now_iso()
+        state.save(ctx.run_dir)
+        now = datetime.now().astimezone()
+        # looked up at call time (module attributes), so a test can stand in for the model/printer
+        work = (lambda: analyst.run_analyst(ctx.run_dir, ctx.site, now)) if name == "analyst" \
+            else (lambda: report.generate(ctx.run_dir, ctx.site, now))
+        try:
+            result = _until_stopped(work, ctx.guard)
+            stage.state = "done"
+            if name == "analyst":
+                stage.counts = _note_counts(result)
+        except Stopped:
+            stage.state, stage.reason = "stopped", "stopped by user"
+        except (AnalystError, report.ReportError) as exc:
+            stage.state, stage.reason = "failed", str(exc)   # its own words: model down, no Chrome
+        except Exception as exc:              # a bug here must not lose the run or its findings
+            stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
+        stage.finished = now_iso()
+        if name == "analyst" and stage.state in ("done", "failed"):
+            # the run page's analyst panel (and its Ask again button) reads this file; the engine
+            # never writes `running` here, so a console restart can never mistake a live engine's
+            # analyst for one it abandoned (web_analyst.recover_analyst)
+            (ctx.run_dir / "analyst.status").write_text(
+                "done" if stage.state == "done" else f"failed: {stage.reason}", encoding="utf-8")
+    state.save(ctx.run_dir)
+
+
+def _until_stopped(work, guard):
+    """Run `work` in a worker thread and wait for it, but give up the moment Stop is pressed: a
+    model call can take minutes and a Stop must not wait for it. The worker is a daemon, so the
+    abandoned call dies with the engine, which exits right after a stopped run."""
+    box: dict = {}
+
+    def target():
+        try:
+            box["result"] = work()
+        except BaseException as exc:          # handed to the waiting thread, raised there
+            box["error"] = exc
+
+    worker = threading.Thread(target=target, name="post-stage", daemon=True)
+    worker.start()
+    while worker.is_alive():
+        worker.join(POLL_S)
+        if guard.stopped and worker.is_alive():
+            raise Stopped("run was stopped")
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
+def _note_counts(result) -> dict:
+    """How many notes the analyst kept (ranked priorities included) and how many it dropped."""
+    if not isinstance(result, dict):
+        return {}
+    kept = sum(len(result.get(k) or []) for k in NOTE_SECTIONS)
+    kept += sum(1 for p in result.get("priorities") or [] if p.get("rank") is not None)
+    return {"notes": kept, "dropped": len(result.get("dropped") or [])}

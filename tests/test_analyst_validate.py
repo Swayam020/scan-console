@@ -140,7 +140,7 @@ def test_long_text_is_cut_and_the_summary_kept_to_five(pack, site):
 def test_the_markdown_is_labelled_advisory_and_shows_citations(pack, site):
     r = check(pack, site, summary=[{"text": "SMB signing is off.", "cites": [F_SMB]}])
     md = render_markdown(r, {"run_id": "20261112_140000", "model": "m", "generated": "2026-11-13 14:30"})
-    assert md.startswith("# ") and "AI-generated, advisory" in md
+    assert md.startswith("# ") and "the run's findings are the record" in md
     assert "[F:smb-unsigned]" in md and "dropped: 0" in md
 
 
