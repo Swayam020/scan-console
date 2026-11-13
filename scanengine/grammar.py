@@ -218,7 +218,10 @@ GRAMMARS.update({
     "httpx": Grammar(
         bare=frozenset({"-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code",
                         "-tls-grab", "-web-server"}),
-        valued={"-u": target_url, "-o": out_path},
+        # -hash sha256 (incremental web, 13 Nov): httpx hashes the body it already received and
+        # writes hash.body_sha256; it sends no extra request. sha256 only: no other algorithm,
+        # no comma list.
+        valued={"-u": target_url, "-o": out_path, "-hash": one_of("sha256")},
         target_flags=frozenset({"-u"}),
         forced=("-rl", "50", "-t", "10")),
     # NetExec: unauthenticated SMB fingerprint only. No -u/-p/-H, no modules, no actions.

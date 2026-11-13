@@ -16,6 +16,7 @@ ALLOWED = [
     ("naabu", ["-host", "192.0.2.5,192.0.2.6", "-top-ports", "1000", "-s", "c", "-json",
                "-o", "naabu.jsonl"]),
     ("httpx", ["-u", "http://192.0.2.5:8080", "-json", "-title", "-tech-detect", "-o", "httpx.jsonl"]),
+    ("httpx", ["-u", "http://192.0.2.5:8080", "-json", "-hash", "sha256", "-o", "httpx.jsonl"]),
     ("nxc", ["smb", "192.0.2.5", "192.0.2.6"]),
     ("nxc", ["smb", "192.0.2.5", "192.0.2.6", "-t", "16"]),
     ("nxc", ["smb", "192.0.2.5", "-t", "1"]),
@@ -50,6 +51,12 @@ REFUSED = [
     ("naabu", ["-host", "192.0.2.5", "-rate", "100000"]),
     ("httpx", ["-l", "urls.txt"]),
     ("httpx", ["-u", "http://192.0.2.5", "-path", "/admin"]),
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "md5"]),             # sha256 only
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "sha256,md5"]),      # no comma list
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "simhash"]),
+    ("httpx", ["-u", "http://192.0.2.5", "-hash"]),                    # needs its value
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "-json"]),
+    ("httpx", ["-u", "http://192.0.2.5", "-hash", "SHA256"]),
     ("nxc", ["smb", "192.0.2.5", "-u", "admin", "-p", "x"]),   # no credentials, ever
     ("nxc", ["smb", "192.0.2.5", "-M", "lsassy"]),             # no modules
     ("nxc", ["smb", "192.0.2.5", "--shares"]),
