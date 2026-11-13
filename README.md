@@ -19,7 +19,24 @@ uv run scan run --site example --engagement 2026-11-lab --range 127.0.0.1/32 \
   --profile quick --no-baseline
 uv run scan rebuild RUN_DIR [--site S]        # re-run inventory/rules/diff on existing raw files
 uv run scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
+uv run scan update-kb --download --i-understand-this-downloads-publisher-feeds   # online: CVE KB
+uv run scan export-kb --out KB.tar.gz   |   uv run scan import-kb KB.tar.gz         # offline copy
 ```
+
+## Known vulnerabilities (CVEs)
+
+After the scan stages, a deterministic `vulns` step matches each service's product, version and
+nmap CPEs against a local knowledge base (NVD, Ubuntu OVAL, CISA KEV, FIRST EPSS) and writes
+`vulns.json`. It makes no network call and works with `siem: none`. The KB lives at
+`$SCAN_VULNKB` (default `~/.local/share/scan-console/vulnkb.sqlite`) and is filled by
+`scan update-kb`, the only command that downloads (it needs both flags above), or copied in with
+`scan import-kb`. With no KB, or an empty one, the step is skipped and the run page and report say
+so. `scan rebuild` and `import-harness` re-run it. Each CVE carries a confidence: `banner` (the
+announced version only: shown as "not confirmed", never raised to critical by a rule), `distro`
+(exact Ubuntu package version) or `authenticated`. Rules can use `vuln_kev`, `vuln_epss_min` and
+`vuln_confidence_in`; a critical rule cannot list `banner`. The report's CVE section has summary
+cards and tables by device, product and CVE. `vulns.hide_low_nofix` in site.yml (on by default)
+moves Ubuntu "no fix released" CVEs under CVSS 7 to Appendix G; they are still counted.
 
 ## Sites and engagements
 
