@@ -243,6 +243,16 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     diff = _optional_json(run_dir, "diff.json")
     wazuh = _optional_json(run_dir, "wazuh.json")
     wazuh = wazuh if isinstance(wazuh, dict) else None
+    try:
+        return _context(run, devices, report, diff, wazuh, site, now)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
+        raise ReportError(f"{run_dir}: malformed record in the run files "
+                          f"({type(exc).__name__}: {exc})") from exc
+
+
+def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | None,
+             site: Site | None, now: datetime) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     expanded = _expand_findings(findings, devices)

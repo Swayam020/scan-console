@@ -438,3 +438,22 @@ def test_a_folder_with_no_run_json_at_all_is_not_a_run(tmp_path, site):
     (run_dir / "run.json").unlink()
     with pytest.raises(ReportError):
         build_context(run_dir, site, NOW)
+
+
+@pytest.mark.parametrize("name, mangle", [
+    ("findings.json", lambda r: r["findings"][0].update(severity="catastrophic")),
+    ("findings.json", lambda r: r["findings"][0].pop("severity")),
+    ("inventory.json", lambda r: r[0].pop("ips")),
+    ("inventory.json", lambda r: r[0].pop("ports")),
+    ("inventory.json", lambda r: r[0].update(ports=[{"port": 22}])),
+])
+def test_a_malformed_record_is_a_refusal_naming_the_run_not_a_traceback(tmp_path, site, name, mangle):
+    # hand-edited or imported folders: the console turns a ReportError into a notice, anything
+    # else into a 500
+    run_dir = plant(tmp_path)
+    path = run_dir / name
+    data = json.loads(path.read_text(encoding="utf-8"))
+    mangle(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ReportError, match="malformed"):
+        build_context(run_dir, site, NOW)
