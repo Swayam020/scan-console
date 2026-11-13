@@ -216,7 +216,9 @@ def run(ctx: StageContext) -> StageResult:
     ctx.report_counts(dict(counts))
     if not urls:                                   # every service unchanged: no nuclei call at all
         counts |= {"pass_a_total_requests": ALL_CARRIED, "pass_a_requests_per_service": ALL_CARRIED,
-                   "pass_b_total_requests": ALL_CARRIED, "findings": _merge_findings(ctx.run_dir)}
+                   "pass_b_templates_selected": ALL_CARRIED, "pass_b_total_requests": ALL_CARRIED,
+                   "pass_b_services_without_tags": ALL_CARRIED,
+                   "findings": _merge_findings(ctx.run_dir)}
         return StageResult("done", counts=counts)
 
     url_args = [a for url in urls for a in ("-u", url)]

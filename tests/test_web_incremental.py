@@ -200,3 +200,13 @@ def test_item5_another_approved_scope_rescans_everything_with_a_note(tmp_path):
     result = web.run(ctx)
     assert nuclei_urls(guard) == [[A, B], [A, B]]
     assert "another approved scope" in result.counts["carry_note"]
+
+
+def test_item9_all_carried_every_pass_b_count_says_not_run(tmp_path):
+    run_dir = setup(tmp_path, base_lines=[nl("a")])
+    result = web.run(ctx_for(run_dir, player(run_dir, [hx(), hx(ip="192.0.2.3")])))
+    c = result.counts
+    for key in ("pass_b_templates_selected", "pass_b_total_requests",
+                "pass_b_services_without_tags", "pass_a_total_requests",
+                "pass_a_requests_per_service"):
+        assert c[key] == web.ALL_CARRIED, key
