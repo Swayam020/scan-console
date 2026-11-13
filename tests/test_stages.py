@@ -590,7 +590,8 @@ def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
     assert sorted(saved) == ["192.0.2.5", "192.0.2.6", "192.0.2.7"]
     assert {r["port"] for r in saved["192.0.2.5"]} == {443, 3389}    # the port is the target's
     assert result.state == "done"
-    assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "skipped": 0, "issues": 24}
+    assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "skipped": 0, "issues": 24,
+                             "parallel_source": "default"}
 
 
 def test_tls_one_failed_target_is_counted_and_all_failed_is_failed(tmp_path):

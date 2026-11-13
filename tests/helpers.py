@@ -73,8 +73,11 @@ def tool_infos(*found: str, privileged=(), rejected=()) -> dict[str, ToolInfo]:
 
 
 def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None, site_rules=None,
-             tools=None, addrs="", intensity=None, report_counts=None, templates_dir=None):
+             tools=None, addrs="", intensity=None, report_counts=None, templates_dir=None,
+             tls_parallel_source=None):
     kw = {}
+    if tls_parallel_source is not None:
+        kw["tls_parallel_source"] = tls_parallel_source
     if intensity is not None:
         kw["intensity"] = intensity
         # the cli hands the same resolved Intensity to the Guard and the context: mirror that

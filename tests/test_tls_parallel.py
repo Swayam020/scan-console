@@ -460,3 +460,62 @@ def test_item8_a_tripwire_failure_keeps_the_counts_and_the_observed_sha256(tmp_p
     assert c["targets"] == 3 and c["checked"] == 0 and c["failed"] == 3
     observed = hashlib.sha256((tmp_path / "tls" / "targets.txt").read_bytes()).hexdigest()
     assert c["targets_file_sha256_observed"] == observed != c["targets_file_sha256"]
+
+
+# Q2 (the reviewer 21:42 IST): where the run's tls_parallel came from is in the tls counts in run.json,
+# because the engine log that carries the warning exists only for console-started runs.
+@pytest.mark.parametrize("site,eng,expect", [
+    (None, None, "default"),
+    (6, None, "site"),
+    (None, Intensity(50, 10, None), "default"),
+    (None, Intensity(50, 10, 2), "engagement cap"),
+    (None, Intensity(50, 10, 4), "default"),        # equal to the default: nothing capped
+    (None, Intensity(50, 10, 6), "default"),        # above the default: no cap applied
+    (6, Intensity(50, 10, 3), "engagement cap"),
+    (6, Intensity(50, 10, 6), "site"),
+    (3, Intensity(50, 10, 6), "site"),
+    (20, None, "site"),                             # the ceiling clamp does not change the source
+])
+def test_q2_tls_parallel_source(site, eng, expect):
+    from scanengine.intensity import tls_parallel_source
+    assert tls_parallel_source(Intensity(50, 10, site), eng) == expect
+
+
+@pytest.mark.parametrize("source", ["default", "site", "engagement cap"])
+def test_q2_mass_counts_carry_parallel_source(tmp_path, source):
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path)
+    ctx = make_ctx(tmp_path, guard, tools=tool_infos("testssl"), tls_parallel_source=source)
+    seen["ctx"] = gctx(ctx)
+    result = tls.run(ctx)
+    assert result.counts["parallel_source"] == source and result.counts["parallel"] == 4
+
+
+def test_q2_sequential_counts_carry_parallel_source(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"),
+                              tls_parallel_source="site"))
+    assert "mode" not in result.counts and result.counts["parallel_source"] == "site"
+
+
+def test_q2_context_default_is_default():
+    from scanengine.stages import StageContext
+    assert StageContext.__dataclass_fields__["tls_parallel_source"].default == "default"
+
+
+def test_q2_cli_hands_the_resolved_source_to_the_stage_context():
+    """scan run builds one StageContext; it must pass tls_parallel_source from the same site and
+    engagement intensity it resolved (a structural check: the cli run needs real tools)."""
+    import ast
+    import inspect
+    from scanengine import cli
+    tree = ast.parse(inspect.getsource(cli))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", None) == "StageContext"]
+    assert calls, "cli builds a StageContext"
+    for call in calls:
+        kw = {k.arg: k.value for k in call.keywords}
+        assert "tls_parallel_source" in kw
+        src = ast.unparse(kw["tls_parallel_source"])
+        assert "tls_parallel_source(site.intensity, eng.intensity)" in src or src == "parallel_source"

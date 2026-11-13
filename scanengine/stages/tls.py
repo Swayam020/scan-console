@@ -270,6 +270,14 @@ def _finish_counts(ctx, todo, issues, checked, failed, skipped, errors, skip_rea
 
 
 def run(ctx: StageContext) -> StageResult:
+    result = _run(ctx)
+    if result.state != "skipped":
+        # run.json records where the parallelism came from (the warning only reaches a log)
+        result.counts["parallel_source"] = ctx.tls_parallel_source
+    return result
+
+
+def _run(ctx: StageContext) -> StageResult:
     if usable(ctx, "testssl") is None:
         return StageResult("skipped", reason=unusable_reason(ctx, "testssl"))
     todo = targets(ctx)

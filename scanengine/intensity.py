@@ -108,6 +108,17 @@ def resolve_intensity(site: Intensity, engagement: Intensity | None = None,
     return Intensity(rps, conc, tls), notes
 
 
+def tls_parallel_source(site: Intensity, engagement: Intensity | None = None) -> str:
+    """Where the run's tls_parallel came from, for the tls counts in run.json: "engagement cap"
+    when the engagement's value is below what the site (or the product default) would use,
+    else "site" when the site sets it, else "default". The ceiling clamp does not change it."""
+    current = TLS_PARALLEL_DEFAULT if site.tls_parallel is None else site.tls_parallel
+    if engagement is not None and engagement.tls_parallel is not None \
+            and engagement.tls_parallel < current:
+        return "engagement cap"
+    return "default" if site.tls_parallel is None else "site"
+
+
 def clamp_to_ceiling(intensity: Intensity) -> tuple[Intensity, list[str]]:
     """The guard's last cap: never inject above the product ceiling."""
     return resolve_intensity(intensity, None, note_default=False)   # the run already noted it
