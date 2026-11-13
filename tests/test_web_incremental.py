@@ -6,7 +6,7 @@ from helpers import FakeGuard, make_ctx, vet_calls
 from scanengine.stages import web
 from scanengine.tools import ToolInfo
 from scanengine import webcarry
-from test_webcarry import MACS, NUCLEI, TPL_TEXT, hx, make_run, nl, write_hosts, write_jsonl
+from test_webcarry import MACS, NUCLEI, SCOPE, TPL_TEXT, hx, make_run, nl, write_hosts, write_jsonl
 
 RUN = "20261113_120000"
 BASE = "20261113_100000"
@@ -54,6 +54,7 @@ def ctx_for(run_dir, guard, full=False, profile_name="standard", tpl_text=TPL_TE
     ctx = make_ctx(run_dir, guard, profile={"nuclei": True}, tools=tools(), templates_dir=tpl)
     ctx.started, ctx.target_range = "2026-11-13T12:00:00+05:30", "192.0.2.0/29"
     ctx.profile_name, ctx.full_web = profile_name, full
+    ctx.scope_sha256 = SCOPE
     return ctx
 
 
@@ -187,3 +188,13 @@ def test_item4_a_template_update_rescans_everything_with_a_note(tmp_path):
     assert nuclei_urls(guard) == [[A, B], [A, B]]
     assert result.counts["carried"] == 0 and "another nuclei template set" in result.counts["carry_note"]
     assert result.counts["templates_sha256"] and result.counts["pass_a_templates_selected"] == 0
+
+
+def test_item5_another_approved_scope_rescans_everything_with_a_note(tmp_path):
+    run_dir = setup(tmp_path, base_lines=[nl("a")])
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    ctx = ctx_for(run_dir, guard)
+    ctx.scope_sha256 = "6" * 64
+    result = web.run(ctx)
+    assert nuclei_urls(guard) == [[A, B], [A, B]]
+    assert "another approved scope" in result.counts["carry_note"]

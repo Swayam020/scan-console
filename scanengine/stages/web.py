@@ -129,7 +129,8 @@ def _plan_carry(ctx: StageContext, urls: list[str], templates: dict):
     """(plan, baseline or None, why there is none, this run's fingerprints)."""
     fps = webcarry.current_fingerprints(ctx.run_dir / "httpx.json")
     baseline, why = (None, None) if ctx.full_web else webcarry.load_baseline(
-        ctx.run_dir, ctx.target_range, ctx.profile_name, _nuclei_version(ctx), templates)
+        ctx.run_dir, ctx.target_range, ctx.profile_name, _nuclei_version(ctx), templates,
+        scope_sha256=ctx.scope_sha256)
     try:
         now = datetime.fromisoformat(ctx.started)
     except (TypeError, ValueError):

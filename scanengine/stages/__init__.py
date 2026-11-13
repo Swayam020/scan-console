@@ -48,6 +48,8 @@ class StageContext:
     # (None = no baseline, every web service is scanned), and `scan run --full-web`
     profile_name: str | None = None
     full_web: bool = False
+    # the scope the engagement approved (run.json scope_sha256): a web baseline must share it
+    scope_sha256: str | None = None
 
 
 @dataclass

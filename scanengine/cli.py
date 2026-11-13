@@ -190,7 +190,8 @@ def cmd_run(args) -> int:
                        site_rules=site.rules_file(), tools=infos,
                        site=site, analyst=not args.no_analyst, intensity=resolved,
                        templates_dir=site.nuclei_templates,
-                       profile_name=args.profile, full_web=args.full_web)
+                       profile_name=args.profile, full_web=args.full_web,
+                       scope_sha256=state.scope_sha256)
     if not args.no_baseline:
         notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
         baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,

@@ -144,11 +144,13 @@ def templates_identity(templates_dir: Path | None, selected: int) -> dict:
 
 
 def load_baseline(run_dir: Path, target_range: str, profile: str | None,
-                  nuclei_version: str | None, templates: dict | None = None
-                  ) -> tuple[Baseline | None, str | None]:
+                  nuclei_version: str | None, templates: dict | None = None,
+                  scope_sha256: str | None = None) -> tuple[Baseline | None, str | None]:
     """The baseline, or None and why not (that reason goes into the stage counts). `templates` is
     templates_identity() of this run: a template update under the same nuclei binary is no
-    baseline, as is a run (either side) whose template set was not recorded."""
+    baseline, as is a run (either side) whose template set was not recorded. The baseline is bound
+    to the approval: its run.json scope_sha256 must equal this run's (`scope_sha256`); a scope edit
+    or another engagement's scope is no baseline."""
     if not profile:
         return None, "no profile name for this run"
     prev = previous_run(run_dir, target_range, profile)
@@ -158,6 +160,10 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         state = RunState.load(prev)
     except (ValueError, TypeError, KeyError, OSError):
         return None, f"run {prev.name}: unreadable run.json"
+    if not scope_sha256 or not state.scope_sha256:
+        return None, f"approved scope not recorded for run {prev.name} or this run"
+    if state.scope_sha256 != scope_sha256:
+        return None, f"run {prev.name} ran under another approved scope"
     web = state.stages.get("web")
     if web is None or web.state != "done" or "findings" not in (web.counts or {}):
         return None, f"run {prev.name} did not run nuclei"
