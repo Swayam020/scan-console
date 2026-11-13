@@ -1,0 +1,321 @@
+"""Plan E: the tls stage's one testssl-mass call over tls/targets.txt. Fakes only: a FakeGuard
+handler that vets every call with the real grammar and plays each line, and a fake testssl.sh
+shell script run through the real Guard. No real testssl, no network."""
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from helpers import FakeGuard, make_ctx, make_scope, tool_infos
+from scanengine.grammar import GRAMMARS, Ctx, mass_targets_path
+from scanengine.guard import Guard
+from scanengine.intensity import Intensity
+from scanengine.stages import tls
+from test_stages import SCANPROBLEM_ONLY, TESTSSL_JSON, play_testssl, versions_json
+
+SEQUENTIAL = Intensity(50, 10, 1)
+INTERRUPTED = json.dumps([
+    {"id": "SSLv2", "severity": "OK", "finding": "not offered"},
+    {"id": "scanTime", "severity": "WARN", "finding": "Scan interrupted"}])
+
+
+def gctx(ctx):
+    return Ctx(ctx.scope, ctx.run_dir, ctx.run_dir / "tpl")
+
+
+def play_mass(tmp_path, bodies=None, timeout_all=False, tamper=False, refuse_check=True):
+    """Plays testssl-mass: vets the call with the real grammar (which reads and re-validates the
+    file), then writes each line's --jsonfile/--logfile. bodies: target -> JSON text, None = no
+    file, "INTERRUPTED" = what a child killed at MAX_WAIT_TEST leaves."""
+    seen = {}
+
+    def handler(tool, args, log):
+        assert tool == "testssl-mass", tool
+        ctx = seen["ctx"]
+        final, targets = GRAMMARS["testssl-mass"].vet(args, ctx)      # raises on a bad file
+        seen.setdefault("targets", []).append(targets)
+        seen["mode"] = oct(stat.S_IMODE(os.lstat(mass_targets_path(ctx)).st_mode))
+        path = Path(args[args.index("--file") + 1])
+        for line in path.read_text().splitlines():
+            toks = line.split(" ")
+            target = toks[-1]
+            body = (bodies or {}).get(target, TESTSSL_JSON)
+            if body == "INTERRUPTED":
+                body = INTERRUPTED
+            Path(toks[toks.index("--logfile") + 1]).write_text(f"testssl {target}\n")
+            if body is not None:
+                Path(toks[toks.index("--jsonfile") + 1]).write_text(body)
+        if tamper:
+            with open(path, "a") as f:
+                f.write("x\n")
+        if timeout_all:
+            raise subprocess.TimeoutExpired(["testssl"], 1)
+        return 0
+    guard = FakeGuard(tmp_path, handler=handler)
+    return guard, seen
+
+
+def run_mass(tmp_path, guard, seen, scope=None, intensity=None):
+    ctx = make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("testssl"),
+                   intensity=intensity)
+    seen["ctx"] = gctx(ctx)
+    return tls.run(ctx)
+
+
+def three_targets(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (389, "ldap", True)],
+                             "192.0.2.6": [(8443, "https", True)]})
+
+
+def test_one_mass_call_over_a_stage_written_file(tmp_path):
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert len(guard.calls) == 1
+    tool, args = guard.calls[0]
+    path = str(mass_targets_path(seen["ctx"]))
+    assert tool == "testssl-mass" and args == ["--quiet", "--file", path, "--mode", "parallel"]
+    assert guard.logs == ["tls/testssl-mass.log"]
+    assert guard.timeouts == [tls.mass_timeout(3, 4)] == [360]
+    assert seen["targets"] == [["192.0.2.5:389", "192.0.2.5:443", "192.0.2.6:8443"]]
+    assert seen["mode"] == "0o600"
+    lines = Path(path).read_text().splitlines()
+    tdir = str(mass_targets_path(seen["ctx"]).parent)
+    assert lines[0] == (f"--jsonfile {tdir}/192.0.2.5_389.json --logfile {tdir}/192.0.2.5_389.log "
+                        "--starttls ldap --protocols --vulnerable 192.0.2.5:389")
+    assert lines[1] == (f"--jsonfile {tdir}/192.0.2.5_443.json --logfile {tdir}/192.0.2.5_443.log "
+                        "--protocols --vulnerable 192.0.2.5:443")
+    assert result.state == "done"
+    c = result.counts
+    assert {k: c[k] for k in ("targets", "checked", "failed", "skipped")} == {
+        "targets": 3, "checked": 3, "failed": 0, "skipped": 0}
+    assert c["mode"] == "parallel" and c["parallel"] == 4
+    import hashlib
+    assert c["targets_file_sha256"] == hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    # per-target files keep today's names
+    names = sorted(p.name for p in (tmp_path / "tls").iterdir())
+    assert names == ["192.0.2.5_389.json", "192.0.2.5_389.log", "192.0.2.5_443.json",
+                     "192.0.2.5_443.log", "192.0.2.6_8443.json", "192.0.2.6_8443.log",
+                     "targets.txt"]
+
+
+def scenario(tmp_path):
+    """Implicit TLS, STARTTLS ldap, unknown STARTTLS skip, fragile excluded, an existing JSON,
+    a scanProblem-only JSON, a torn JSON, a missing JSON and a findings exit."""
+    versions_json(tmp_path, {
+        "192.0.2.5": [(443, "https", True), (389, "ldap", True), (24, "lmtp", False)],
+        "192.0.2.6": [(443, "https", True), (636, "ssl/ldap", False)],
+        "192.0.2.7": [(443, "https", True)], "192.0.2.8": [(443, "https", True)],
+        "192.0.2.9": [(8443, "https", True)],
+        "192.0.2.40": [(443, "https", True)]})
+    (tmp_path / "tls").mkdir()
+    (tmp_path / "tls" / "192.0.2.6_636.json").write_text("[]")
+    return (make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"], fragile=["192.0.2.40/32"]),
+            {"192.0.2.7:443": SCANPROBLEM_ONLY, "192.0.2.8:443": "{", "192.0.2.9:8443": None})
+
+
+def test_same_results_as_sequential_on_the_fixture_set(tmp_path):
+    seq_dir, par_dir = tmp_path / "seq", tmp_path / "par"
+    seq_dir.mkdir()
+    par_dir.mkdir()
+    scope, bodies = scenario(seq_dir)
+    sguard = play_testssl(seq_dir, rcs={"192.0.2.6:443": 1}, bodies=bodies)  # findings exit
+    seq = tls.run(make_ctx(seq_dir, sguard, scope=scope, tools=tool_infos("testssl"),
+                           intensity=SEQUENTIAL))
+    scope, bodies = scenario(par_dir)
+    pguard, seen = play_mass(par_dir, bodies=bodies)
+    par = run_mass(par_dir, pguard, seen, scope=scope)
+    assert len(sguard.calls) == 6 and len(pguard.calls) == 1
+    assert seen["targets"] == [[a[-1] for _, a in sguard.calls]]     # same targets, same order
+    assert "192.0.2.40" not in json.dumps(seen["targets"])           # fragile still excluded
+    assert (seq_dir / "tls.json").read_text() == (par_dir / "tls.json").read_text()
+    drop = {"errors", "mode", "parallel", "targets_file_sha256"}
+    assert {k: v for k, v in seq.counts.items() if k not in drop} == {
+        k: v for k, v in par.counts.items() if k not in drop}
+    assert seq.state == par.state == "done"
+    assert par.counts["checked"] == 3 and par.counts["failed"] == 4 and par.counts["skipped"] == 1
+    assert seq.counts["errors"] == {"ERR_FCREATE": 1}
+    assert par.counts["errors"] == {"ERR_FCREATE": 1, "mass-mode: scanProblem": 1,
+                                    "mass-mode: unknown": 2}
+    assert set(par.counts) == set(seq.counts) | {"mode", "parallel", "targets_file_sha256"}
+
+
+def test_a_child_killed_at_max_wait_test_is_failed_not_missing(tmp_path):
+    # testssl kills a child after MAX_WAIT_TEST; the child's TERM trap still writes the JSON
+    # footer (`scanTime: Scan interrupted`), so the file parses with rows: it must count failed
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, bodies={"192.0.2.6:8443": "INTERRUPTED"})
+    result = run_mass(tmp_path, guard, seen)
+    assert tls.usable_testssl_json(tmp_path / "tls" / "192.0.2.6_8443.json")   # the trap
+    assert result.counts["checked"] == 2 and result.counts["failed"] == 1
+    assert result.counts["errors"] == {"mass-mode: timeout": 1}
+    assert "192.0.2.6" not in json.loads((tmp_path / "tls.json").read_text())
+    assert result.state == "done"
+
+
+def test_a_timed_out_batch_counts_every_target_without_usable_json_failed(tmp_path):
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, bodies={"192.0.2.5:443": "INTERRUPTED",
+                                              "192.0.2.6:8443": None}, timeout_all=True)
+    result = run_mass(tmp_path, guard, seen)
+    assert result.counts["checked"] == 1 and result.counts["failed"] == 2
+    assert result.counts["errors"] == {"mass-mode: timeout": 1, "mass-mode: unknown": 1}
+
+
+def test_all_failed_in_mass_mode_is_failed(tmp_path):
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, bodies={t: None for t in
+                                              ("192.0.2.5:443", "192.0.2.5:389", "192.0.2.6:8443")})
+    result = run_mass(tmp_path, guard, seen)
+    assert result.state == "failed" and "all 3 TLS targets failed" in result.reason
+    assert result.counts["errors"] == {"mass-mode: unknown": 3}
+
+
+def test_changed_file_after_vet_trips_the_sha256_wire(tmp_path):
+    three_targets(tmp_path)
+    guard, seen = play_mass(tmp_path, tamper=True)
+    result = run_mass(tmp_path, guard, seen)
+    assert result.state == "failed" and "sha256 tripwire" in result.reason
+
+
+def test_an_existing_targets_file_is_never_overwritten(tmp_path):
+    three_targets(tmp_path)
+    (tmp_path / "tls").mkdir()
+    (tmp_path / "tls" / "targets.txt").write_text("old\n")
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert guard.calls == [] and result.state == "failed" and "already exists" in result.reason
+    assert (tmp_path / "tls" / "targets.txt").read_text() == "old\n"
+
+
+def test_a_symlink_at_targets_txt_is_not_followed(tmp_path):
+    three_targets(tmp_path)
+    (tmp_path / "tls").mkdir()
+    victim = tmp_path / "victim.txt"
+    (tmp_path / "tls" / "targets.txt").symlink_to(victim)
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert guard.calls == [] and result.state == "failed" and not victim.exists()
+
+
+def test_a_symlinked_tls_dir_fails_the_stage(tmp_path):
+    three_targets(tmp_path)
+    elsewhere = tmp_path.parent / (tmp_path.name + "-elsewhere")
+    elsewhere.mkdir()
+    (tmp_path / "tls").symlink_to(elsewhere)
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert guard.calls == [] and result.state == "failed" and "real directory" in result.reason
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_nonempty_existing_log_is_err_fcreate_in_mass_mode(tmp_path):
+    # testssl --logfile refuses a non-empty file (ERR_FCREATE), so it is not started
+    three_targets(tmp_path)
+    (tmp_path / "tls").mkdir()
+    (tmp_path / "tls" / "192.0.2.6_8443.log").write_text("earlier\n")
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert seen["targets"] == [["192.0.2.5:389", "192.0.2.5:443"]]
+    assert result.counts["errors"] == {"ERR_FCREATE": 1} and result.counts["checked"] == 2
+
+
+@pytest.mark.parametrize("intensity,n,expect", [
+    (None, 3, "mass"), (Intensity(50, 10, 1), 3, "seq"), (None, 1, "seq"),
+    (Intensity(50, 10, 20), 3, "mass")])
+def test_path_choice(tmp_path, intensity, n, expect):
+    table = {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)],
+             "192.0.2.7": [(443, "https", True)]}
+    versions_json(tmp_path, dict(list(table.items())[:n]))
+    if expect == "seq":
+        guard = play_testssl(tmp_path)
+        result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"),
+                                  intensity=intensity))
+        assert [t for t, _ in guard.calls] == ["testssl"] * n and "mode" not in result.counts
+        assert not (tmp_path / "tls" / "targets.txt").exists()
+    else:
+        guard, seen = play_mass(tmp_path)
+        result = run_mass(tmp_path, guard, seen, intensity=intensity)
+        assert [t for t, _ in guard.calls] == ["testssl-mass"]
+        assert result.counts["parallel"] == (8 if intensity else 4)
+        assert guard.timeouts == [tls.mass_timeout(n, result.counts["parallel"])]
+
+
+def test_mass_timeout_budget():
+    assert tls.mass_timeout(21, 4) == 6 * 300 + 60
+    assert tls.mass_timeout(21, 1) == 21 * 300 + 60       # parallel 1 = today's budget
+    assert tls.mass_timeout(8, 8) == 360
+
+
+# --- end to end through the real Guard with a fake testssl.sh ---------------------------------
+
+FAKE_TESTSSL = r'''#!/bin/bash
+# fake testssl.sh mass mode: honours --file, --mode parallel, MAX_PARALLEL and per-line
+# --jsonfile/--logfile; children are backgrounded from this shell (same process group, as the
+# real one). A target ending :9999 hangs and is TERM-killed like MAX_WAIT_TEST, and its TERM trap
+# writes the "Scan interrupted" footer, as testssl's sig_cleanup -> fileout_footer does.
+file=""; mode=""
+while [ $# -gt 0 ]; do
+  case "$1" in --file) file="$2"; shift;; --mode) mode="$2"; shift;; esac; shift
+done
+[ "$mode" = parallel ] && [ -n "$file" ] || exit 254
+echo "MAX_PARALLEL=$MAX_PARALLEL MAX_WAIT_TEST=$MAX_WAIT_TEST"
+peak="$(dirname "$file")/.peak"; top=0
+child() {
+  set -- $1
+  js=""; lg=""; tgt=""
+  while [ $# -gt 0 ]; do case "$1" in --jsonfile) js="$2"; shift;; --logfile) lg="$2"; shift;;
+    --*) ;; *) tgt="$1";; esac; shift; done
+  echo "child $tgt" > "$lg"
+  case "$tgt" in
+    *:9999) sleep 30 & sp=$!
+            trap 'kill $sp; printf "[{\"id\":\"scanTime\",\"severity\":\"WARN\",\"finding\":\"Scan interrupted\"}]\n" > "$js"; exit 0' TERM
+            wait ;;
+    *) sleep 0.3; cp "$FAKE_JSON" "$js" ;;
+  esac
+}
+pids=()
+while read -r line; do
+  while [ "$(jobs -rp | wc -l)" -ge "${MAX_PARALLEL:-20}" ]; do sleep 0.05; done
+  child "$line" & pids+=($!)
+  n=$(jobs -rp | wc -l); [ "$n" -gt "$top" ] && top=$n
+  case "$line" in *:9999) slow=$!;; esac
+done < "$file"
+echo "$top" > "$peak"
+if [ -n "$slow" ]; then sleep 1; kill -TERM "$slow"; fi
+wait
+exit 0
+'''
+
+
+def test_end_to_end_with_a_fake_testssl_through_the_real_guard(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    fake = tmp_path / "testssl.sh"
+    fake.write_text(FAKE_TESTSSL)
+    fake.chmod(0o755)
+    (tmp_path / "canned.json").write_text(TESTSSL_JSON)
+    monkeypatch.setenv("FAKE_JSON", str(tmp_path / "canned.json"))
+    ips = [f"192.0.2.{i}" for i in range(10, 16)]
+    versions_json(run, {ip: [(443, "https", True)] for ip in ips} |
+                  {"192.0.2.20": [(9999, "https", True)]})
+    scope = make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"])
+    guard = Guard(Ctx(scope, run, tmp_path / "tpl"), tmp_path / "audit.jsonl",
+                  {"testssl": str(fake), "testssl-mass": str(fake)},
+                  intensity=Intensity(50, 10, 3))
+    ctx = make_ctx(run, guard, scope=scope, tools=tool_infos("testssl"),
+                   intensity=Intensity(50, 10, 3))
+    result = tls.run(ctx)
+    log = (run / "tls" / "testssl-mass.log").read_text()
+    assert "MAX_PARALLEL=3 MAX_WAIT_TEST=300" in log
+    assert 1 <= int((run / "tls" / ".peak").read_text()) <= 3      # never above MAX_PARALLEL
+    assert result.counts["checked"] == 6 and result.counts["failed"] == 1
+    assert result.counts["errors"] == {"mass-mode: timeout": 1}
+    for ip in ips:
+        assert (run / "tls" / f"{ip}_443.log").read_text() == f"child {ip}:443\n"
+    audit = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert [r["result"] for r in audit] == ["ALLOWED"] and audit[0]["tool"] == "testssl-mass"
+    assert audit[0]["targets"] == [f"{ip}:443" for ip in ips] + ["192.0.2.20:9999"]

@@ -15,12 +15,30 @@ STARTTLS service is skipped with a reason, not counted as failed.
 
 testssl refuses to overwrite its --jsonfile (exit 253), so a target whose file already exists is
 not started. One failed target is counted; the stage fails only when every started target failed.
+
+Parallel (plan E): with two or more targets to start and tls_parallel > 1 (default 4, ceiling 8),
+the stage writes tls/targets.txt itself (O_EXCL, O_NOFOLLOW, 0600), one canonical line per target
+(`--jsonfile tls/<ip>_<port>.json --logfile tls/<ip>_<port>.log [--starttls p] --protocols
+--vulnerable <ip>:<port>`), and makes ONE guarded call, `testssl-mass --quiet --file <that path>
+--mode parallel`. The guard sets MAX_PARALLEL / MAX_WAIT_TEST; its grammar re-validates every
+line. Mass mode returns no per-target exit code, so each target is judged from its own JSON:
+checked when usable, else failed with a `mass-mode: ...` error name. A child testssl killed at
+MAX_WAIT_TEST still writes a closing `scanTime: Scan interrupted` row (its TERM trap runs the JSON
+footer), so such a JSON is failed (`mass-mode: timeout`), never silently checked. A non-empty
+existing per-target log would make the child exit ERR_FCREATE, so it is pre-checked like the JSON.
+tls.json and the counts keep their keys; counts gain mode, parallel and targets_file_sha256.
+One target, or tls_parallel 1, uses the sequential path above unchanged.
 """
+import hashlib
 import json
+import math
+import os
 import subprocess
 from pathlib import Path
 
-from scanengine.grammar import TESTSSL_STARTTLS
+from scanengine.grammar import (TESTSSL_MASS_MAX_WAIT, TESTSSL_STARTTLS, Ctx, mass_line,
+                                mass_targets_path)
+from scanengine.intensity import tls_parallel_of
 from scanengine.parsers import parse_httpx, parse_testssl
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, unusable_reason, usable
@@ -153,15 +171,41 @@ def _bump(errors: dict[str, int], name: str) -> None:
     errors[name] = errors.get(name, 0) + 1
 
 
-def run(ctx: StageContext) -> StageResult:
-    if usable(ctx, "testssl") is None:
-        return StageResult("skipped", reason=unusable_reason(ctx, "testssl"))
-    todo = targets(ctx)
-    if todo is None:
-        return StageResult("skipped", reason="no versions or httpx output to find TLS ports in")
-    (ctx.run_dir / "tls").mkdir(exist_ok=True)
-    issues: dict[str, list[dict]] = {}
-    checked = failed = skipped = 0
+MASS_UNKNOWN = "mass-mode: unknown"
+MASS_TIMEOUT = "mass-mode: timeout"
+MASS_SCANPROBLEM = "mass-mode: scanProblem"
+MASS_LOG = "tls/testssl-mass.log"
+
+
+def interrupted_testssl_json(path: Path) -> bool:
+    """True when testssl's JSON footer says the scan was interrupted (killed child)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, list) and any(
+        isinstance(row, dict) and row.get("id") == "scanTime"
+        and "interrupted" in str(row.get("finding", "")).lower() for row in data)
+
+
+def _has_scanproblem(path: Path) -> bool:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, list) and any(
+        isinstance(row, dict) and row.get("id") == "scanProblem" for row in data)
+
+
+def mass_timeout(n: int, parallel: int) -> int:
+    """The one call's budget: rounds of MAX_WAIT_TEST plus a minute (parallel 1 = sequential)."""
+    return math.ceil(n / parallel) * TESTSSL_MASS_MAX_WAIT + 60
+
+
+def _plan(ctx: StageContext, todo, mass: bool):
+    """(to_start, failed, skipped, errors, skip_reasons): skip unknown STARTTLS, never overwrite."""
+    start: list[tuple[str, int, str | None]] = []
+    failed = skipped = 0
     errors: dict[str, int] = {}
     skip_reasons: list[str] = []
     for ip, port, service in todo:
@@ -170,12 +214,55 @@ def run(ctx: StageContext) -> StageResult:
             skip_reasons.append(f"{ip}:{port} unknown STARTTLS service {service}")
             continue
         name = f"tls/{ip}_{port}"
-        if (ctx.run_dir / f"{name}.json").exists():
+        log = ctx.run_dir / f"{name}.log"
+        if (ctx.run_dir / f"{name}.json").exists() or (
+                mass and log.exists() and log.stat().st_size > 0):
             failed += 1                             # testssl would exit 253; never overwrite
             _bump(errors, "ERR_FCREATE")
             continue
+        start.append((ip, port, starttls_protocol(service, port)))
+    return start, failed, skipped, errors, skip_reasons
+
+
+def _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra=None):
+    counts: dict = {"targets": len(todo), "checked": checked, "failed": failed,
+                    "skipped": skipped, "issues": sum(len(v) for v in issues.values())}
+    if errors:
+        counts["errors"] = errors
+    if skip_reasons:
+        counts["skip_reasons"] = skip_reasons
+    counts |= extra or {}
+    if todo and not checked:
+        if failed:
+            return StageResult("failed", reason=f"all {failed} TLS targets failed", counts=counts)
+        (ctx.run_dir / "tls.json").write_text(json.dumps(issues, indent=1))
+        return StageResult("done", counts=counts,
+                           reason="; ".join(skip_reasons) if skip_reasons else None)
+    (ctx.run_dir / "tls.json").write_text(json.dumps(issues, indent=1))
+    return StageResult("done", counts=counts)
+
+
+def run(ctx: StageContext) -> StageResult:
+    if usable(ctx, "testssl") is None:
+        return StageResult("skipped", reason=unusable_reason(ctx, "testssl"))
+    todo = targets(ctx)
+    if todo is None:
+        return StageResult("skipped", reason="no versions or httpx output to find TLS ports in")
+    (ctx.run_dir / "tls").mkdir(exist_ok=True)
+    parallel = tls_parallel_of(ctx.intensity)
+    start, *_ = _plan(ctx, todo, mass=True)
+    if parallel > 1 and len(start) >= 2:
+        return _run_mass(ctx, todo, parallel)
+    return _run_sequential(ctx, todo)
+
+
+def _run_sequential(ctx: StageContext, todo) -> StageResult:
+    issues: dict[str, list[dict]] = {}
+    checked = 0
+    start, failed, skipped, errors, skip_reasons = _plan(ctx, todo, mass=False)
+    for ip, port, proto in start:
+        name = f"tls/{ip}_{port}"
         args = ["--quiet", "--jsonfile", f"{name}.json", *CHECKS]
-        proto = starttls_protocol(service, port)
         if proto:
             args = ["--quiet", "--jsonfile", f"{name}.json", "--starttls", proto, *CHECKS]
         args.append(f"{ip}:{port}")
@@ -197,17 +284,64 @@ def run(ctx: StageContext) -> StageResult:
         rows = [r | {"port": port} for r in parse_testssl(json_path)]
         if rows:
             issues.setdefault(ip, []).extend(rows)
-    counts: dict = {"targets": len(todo), "checked": checked, "failed": failed,
-                    "skipped": skipped, "issues": sum(len(v) for v in issues.values())}
-    if errors:
-        counts["errors"] = errors
-    if skip_reasons:
-        counts["skip_reasons"] = skip_reasons
-    if todo and not checked:
-        if failed:
-            return StageResult("failed", reason=f"all {failed} TLS targets failed", counts=counts)
-        (ctx.run_dir / "tls.json").write_text(json.dumps(issues, indent=1))
-        return StageResult("done", counts=counts,
-                           reason="; ".join(skip_reasons) if skip_reasons else None)
-    (ctx.run_dir / "tls.json").write_text(json.dumps(issues, indent=1))
-    return StageResult("done", counts=counts)
+    return _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons)
+
+
+def _write_targets_file(path: Path, text: str) -> None:
+    """Create the targets file exclusively, owner-only, never through a symlink."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, text.encode("ascii"))
+    finally:
+        os.close(fd)
+
+
+def _sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
+    issues: dict[str, list[dict]] = {}
+    checked = 0
+    start, failed, skipped, errors, skip_reasons = _plan(ctx, todo, mass=True)
+    gctx = Ctx(ctx.scope, ctx.run_dir, ctx.templates_dir or ctx.run_dir)
+    path = mass_targets_path(gctx)
+    tls_dir = path.parent
+    extra = {"mode": "parallel", "parallel": parallel}
+    if tls_dir.is_symlink() or not tls_dir.is_dir():
+        return StageResult("failed", reason="tls/ is not a real directory in the run folder",
+                           counts=extra)
+    text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n" for ip, port, proto in start)
+    try:
+        _write_targets_file(path, text)
+    except FileExistsError:
+        return StageResult("failed", reason="tls/targets.txt already exists; not overwritten",
+                           counts=extra)
+    written = hashlib.sha256(text.encode("ascii")).hexdigest()
+    extra["targets_file_sha256"] = written
+    try:
+        ctx.guard.call("testssl-mass", ["--quiet", "--file", str(path), "--mode", "parallel"],
+                       MASS_LOG, timeout=mass_timeout(len(start), parallel))
+    except subprocess.TimeoutExpired:
+        pass                     # the guard killed the group; each target is judged below
+    if _sha256(path) != written:
+        return StageResult("failed", reason="tls/targets.txt changed during the testssl call "
+                           "(sha256 tripwire); results not trusted", counts=extra)
+    for ip, port, _ in start:
+        json_path = ctx.run_dir / f"tls/{ip}_{port}.json"
+        if interrupted_testssl_json(json_path):
+            failed += 1                             # killed at MAX_WAIT_TEST (or by Stop)
+            _bump(errors, MASS_TIMEOUT)
+            continue
+        if not usable_testssl_json(json_path):
+            failed += 1
+            _bump(errors, MASS_SCANPROBLEM if _has_scanproblem(json_path) else MASS_UNKNOWN)
+            continue
+        checked += 1
+        rows = [r | {"port": port} for r in parse_testssl(json_path)]
+        if rows:
+            issues.setdefault(ip, []).extend(rows)
+    return _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra)
