@@ -252,6 +252,41 @@ def test_run_records_the_tools_and_their_versions_in_run_json(site, tmp_path, mo
     assert asked == [True]                       # only a run probes versions; the console never does
 
 
+def test_run_records_a_rejected_tool_and_the_guard_never_gets_it(site, monkeypatch):
+    """A binary that fails the identity check is named in run.json (so the report and run page
+    can say why its stage skipped) and is absent from the paths the guard may start."""
+    infos = dict(INFOS, httpx=tools.ToolInfo("httpx", "/usr/bin/httpx", False, None,
+                                             "not httpx: identity check failed"))
+    monkeypatch.setattr(cli.tools, "inventory", lambda search=None, probe=False: dict(infos))
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["tools"]["httpx"] == {"path": "/usr/bin/httpx", "version": None,
+                                       "privileged": False,
+                                       "rejected": "not httpx: identity check failed"}
+    assert "rejected" not in saved["tools"]["nmap"]
+    assert "httpx" not in seen["ctx"].guard.tool_paths
+
+
+def test_scan_tools_probes_and_prints_versions_and_rejections(monkeypatch, capsys):
+    asked = []
+    infos = dict(INFOS, nmap=tools.ToolInfo("nmap", "/usr/bin/nmap", True, "7.92"),
+                 httpx=tools.ToolInfo("httpx", "/usr/bin/httpx", False, None,
+                                      "not httpx: identity check failed"))
+    monkeypatch.setattr(cli.tools, "inventory",
+                        lambda search=None, probe=False: asked.append(probe) or dict(infos))
+    assert cli.main(["tools"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    nmap = next(l for l in out if l.startswith("nmap "))
+    httpx = next(l for l in out if l.startswith("httpx "))
+    nuclei = next(l for l in out if l.startswith("nuclei "))
+    assert "7.92" in nmap and "privileged" in nmap and "/usr/bin/nmap" in nmap
+    assert "REJECTED" in httpx and "identity check failed" in httpx
+    assert "MISSING" in nuclei
+    assert asked == [True]                    # the command line probes; the console never does
+
+
 def test_baseline_times_are_written_on_the_site_clock(tmp_path, monkeypatch):
     """The client reads its own timezone in the baseline, whatever clock the scanner carries."""
     baseline_file = tmp_path / "known-context.md"

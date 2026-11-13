@@ -5,6 +5,10 @@ Stopping the parent alone is not enough. A child already scanning keeps going
 (the 12 Nov §7.1 lesson), so stop() signals the whole group. Every group started is listed in the
 run folder's tool-pgids as it starts, so a caller that has to kill this engine can still reach the
 tools it left behind.
+
+Every tool inherits the engine's environment except where a tool would otherwise write outside the
+run folder: nxc keeps a host database under $NXC_PATH (default ~/.nxc), so it is pointed into the
+run folder, where the run's other raw output lives and nothing persists between runs.
 """
 import json
 import os
@@ -48,6 +52,14 @@ class Guard:
         self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets})
         return [path, *final]
 
+    def env(self, tool: str) -> dict[str, str] | None:
+        """The environment a tool starts with; None = inherit the engine's unchanged."""
+        if tool == "nxc":
+            home = self.ctx.run_dir / ".nxc"
+            home.mkdir(exist_ok=True)
+            return {**os.environ, "NXC_PATH": str(home)}
+        return None
+
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:
         with self._lock:
             stopped = self.stopped
@@ -58,7 +70,8 @@ class Guard:
         argv = self.vet(tool, args)
         with open(self.ctx.run_dir / log_name, "ab") as log:
             proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, start_new_session=True)
+                                    stdin=subprocess.DEVNULL, start_new_session=True,
+                                    env=self.env(tool))
             # the pid is also the process group (start_new_session=True): the console reads
             # tool-pgids to kill what this engine left behind, so every started tool is recorded
             # and no line is ever removed.

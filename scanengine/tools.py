@@ -25,6 +25,16 @@ VERSION_ARGS = {"nmap": ["--version"], "nuclei": ["-version", "-duc"],
                 "nxc": ["--version"], "testssl": ["--version"],
                 "ssh-audit": ["-h"], "arp-scan": ["--version"]}
 VERSION_RE = re.compile(r"v?(\d+\.\d+(?:\.\d+)?)")
+# Binary identity: the guard runs whatever PATH order found, and a name proves nothing (Fedora's
+# /usr/bin/httpx is the Python HTTP client). Per tool: the argv to probe (None = VERSION_ARGS) and
+# a case-insensitive pattern only that program prints. nxc --version prints just a number and a
+# codename, so nxc is identified from its --help banner. Strings measured 13 Nov on the installed builds.
+IDENTITY: dict[str, tuple[list[str] | None, str]] = {
+    "nmap": (None, r"Nmap version"), "nuclei": (None, r"Nuclei Engine Version"),
+    "naabu": (None, r"projectdiscovery\.io"), "httpx": (None, r"projectdiscovery\.io"),
+    "arp-scan": (None, r"^arp-scan \d"), "ssh-audit": (None, r"ssh-audit v"),
+    "testssl": (None, r"testssl\.sh"), "nxc": (["--help"], r"netexec")}
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 @dataclass(frozen=True)
@@ -33,6 +43,7 @@ class ToolInfo:
     path: str | None
     privileged: bool
     version: str | None = None
+    rejected: str | None = None    # why a found binary is not used; set only by a probing inventory
 
 
 def _search_path() -> str:
@@ -57,21 +68,27 @@ def has_raw_caps(path: str) -> bool:
     return "cap_net_raw" in out
 
 
+def _output(path: str, argv: list[str], run) -> str | None:
+    """stdout + stderr of a fixed local probe argv, ANSI colour stripped; None on any error."""
+    try:
+        out = run([path, *argv], capture_output=True, text=True, timeout=10,
+                  stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return ANSI_RE.sub("", f"{out.stdout or ''}\n{out.stderr or ''}")
+
+
 def version(name: str, path: str, run=subprocess.run) -> str | None:
     """The tool's own version number, or None: any error, timeout or unparseable output means
     the report says "not available", never a guess. The number is read from the line that names
     the tool where there is one (tools print banners and update notices alike), else the first
     number anywhere in the output."""
     argv = VERSION_ARGS.get(name)
-    if argv is None:
-        return None
-    try:
-        out = run([path, *argv], capture_output=True, text=True, timeout=10,
-                  stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+    text = _output(path, argv, run) if argv is not None else None
+    if text is None:
         return None
     fallback = None
-    for line in f"{out.stdout or ''}\n{out.stderr or ''}".splitlines():
+    for line in text.splitlines():
         match = VERSION_RE.search(line)
         if not match:
             continue
@@ -82,17 +99,35 @@ def version(name: str, path: str, run=subprocess.run) -> str | None:
     return fallback
 
 
+def identify(name: str, path: str, run=subprocess.run) -> bool:
+    """Whether the binary at path is the tool it is named after; False on any error, so a binary
+    that cannot prove what it is never runs a scan."""
+    argv, pattern = IDENTITY.get(name, (None, None))
+    argv = argv if argv is not None else VERSION_ARGS.get(name)
+    if pattern is None or argv is None:
+        return False
+    text = _output(path, argv, run)
+    return text is not None and re.search(pattern, text, re.IGNORECASE | re.MULTILINE) is not None
+
+
 def inventory(search: str | None = None, probe: bool = False) -> dict[str, ToolInfo]:
-    """`probe` runs each found tool's version argv; only a run asks for it, because the console
-    reads the inventory on every page view and must never execute a scanning tool."""
+    """`probe` runs each found tool's version argv and identity check; only a run asks for it,
+    because the console reads the inventory on every page view and must never execute a scanning
+    tool. A found binary that fails the identity check is kept (the run records it) but marked
+    rejected, so paths() leaves it out and its stage skips as missing."""
     infos = {}
     for name in BINARIES:
         path = find(name, search)
         privileged = bool(path) and name in RAW_TOOLS and has_raw_caps(path)
+        if path and probe and not identify(name, path):
+            infos[name] = ToolInfo(name, path, privileged, None,
+                                   f"not {name}: identity check failed")
+            continue
         infos[name] = ToolInfo(name, path, privileged,
                                version(name, path) if path and probe else None)
     return infos
 
 
 def paths(infos: dict[str, ToolInfo]) -> dict[str, str]:
-    return {name: info.path for name, info in infos.items() if info.path}
+    """The tools the guard may start: found and not rejected."""
+    return {name: info.path for name, info in infos.items() if info.path and not info.rejected}

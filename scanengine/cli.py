@@ -156,9 +156,11 @@ def cmd_run(args) -> int:
                      scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
                      stages={s: StageState() for s in STAGE_ORDER if s in selected} | {"analyse": StageState()},
                      site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir),
-                     # what built this run, for the report: found tools only, version included
+                     # what built this run, for the report: found tools only, version included;
+                     # a found binary that failed its identity check says so (its stage skips)
                      tools={i.name: {"path": i.path, "version": i.version,
                                      "privileged": i.privileged}
+                                    | ({"rejected": i.rejected} if i.rejected else {})
                             for i in infos.values() if i.path})
     state.save(run_dir)
     guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
@@ -280,9 +282,12 @@ def cmd_engagement_check(args) -> int:
 
 
 def cmd_tools(args) -> int:
-    for name, info in tools.inventory().items():
-        print(f"{name:<10} {'yes' if info.path else 'MISSING':<8} "
-              f"{'privileged' if info.privileged else '':<11} {info.path or ''}")
+    """Probes each found tool (version + identity): run by a person, never by the console."""
+    for name, info in tools.inventory(probe=True).items():
+        status = "MISSING" if not info.path else "REJECTED" if info.rejected else "yes"
+        print(f"{name:<10} {status:<8} {info.version or '':<8} "
+              f"{'privileged' if info.privileged else '':<11} {info.path or ''}"
+              + (f"  ({info.rejected})" if info.rejected else ""))
     return 0
 
 

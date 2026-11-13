@@ -202,3 +202,32 @@ def test_sigint_in_the_main_thread_stops_the_tool_without_deadlock(ctx, tmp_path
         signal.alarm(0)
         signal.signal(signal.SIGINT, old_int)
         signal.signal(signal.SIGALRM, old_alrm)
+
+
+# --- per-tool environment (M5 Task 1): nxc's host database stays in the run folder ---------
+
+def env_tool(tmp_path):
+    """A harmless tool that prints the NXC_PATH it was started with."""
+    script = tmp_path / "envtool.sh"
+    script.write_text('#!/bin/sh\necho "NXC_PATH=${NXC_PATH-unset}"\n')
+    script.chmod(0o755)
+    return str(script)
+
+
+def test_nxc_gets_nxc_path_inside_the_run_folder(ctx, tmp_path, monkeypatch):
+    monkeypatch.setenv("NXC_PATH", "/home/someone/.nxc")     # an inherited value is overridden
+    g = make_guard(ctx, tmp_path, {"nxc": env_tool(tmp_path)},
+                   {"nxc": Grammar(positional=target_ip)})
+    assert g.call("nxc", ["192.0.2.5"], "smb.log") == 0
+    where = ctx.run_dir / ".nxc"
+    assert (ctx.run_dir / "smb.log").read_text().strip() == f"NXC_PATH={where}"
+    assert where.is_dir()
+
+
+def test_other_tools_keep_the_inherited_environment(ctx, tmp_path, monkeypatch):
+    monkeypatch.delenv("NXC_PATH", raising=False)
+    g = make_guard(ctx, tmp_path, {"nmap": env_tool(tmp_path)},
+                   {"nmap": Grammar(positional=target_ip)})
+    g.call("nmap", ["192.0.2.5"], "nmap.log")
+    assert (ctx.run_dir / "nmap.log").read_text().strip() == "NXC_PATH=unset"
+    assert not (ctx.run_dir / ".nxc").exists()
