@@ -107,6 +107,9 @@
     <label class="check"><input type="checkbox" name="analyst" value="on"
       {% if values.analyst %}checked{% endif %}> AI analyst notes in the report (advisory)</label>
     {% endif %}
+    <label class="check"><input type="checkbox" name="full_web" value="on"
+      {% if values.full_web %}checked{% endif %}> Full web check (re-scan every web service; by
+      default a repeat run carries findings for services unchanged since the last run)</label>
     <p><button class="primary" type="submit">Start scan</button></p>
   </section>
 </form>

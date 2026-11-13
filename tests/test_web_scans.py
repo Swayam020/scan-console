@@ -257,3 +257,13 @@ def test_a_second_scan_while_one_is_running_is_refused_with_a_link(tmp_path, mon
     assert "A scan is already running" in resp.text
     assert first.headers["location"] in resp.text            # a link to the run under way
     assert len(launcher.argvs) == 1                          # the refusal launched nothing
+
+
+def test_the_full_web_box_passes_full_web_and_is_off_by_default(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    assert 'name="full_web"' in client.get(f"/scans/new?site={SITE}").text
+    assert post(client, app).status_code == 303
+    assert "--full-web" not in launcher.argvs[0]
+    app, launcher, client = build(tmp_path / "again", monkeypatch)
+    assert post(client, app, full_web="on").status_code == 303
+    assert "--full-web" in launcher.argvs[0]

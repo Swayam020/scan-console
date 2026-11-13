@@ -218,6 +218,11 @@ def test_start_builds_the_engine_command_line_and_picks_a_free_run_id(harness, r
     off = harness(engine=False)                     # the baseline box unticked asks for a flag
     off.manager.start(request(baseline=False))
     assert off.argvs[0][-1] == "--no-baseline"
+    full = harness(engine=False)                    # the full web box ticked asks for its flag
+    req = request()
+    req.full_web = True
+    full.manager.start(req)
+    assert full.argvs[0][-1] == "--full-web" and "--full-web" not in h.argvs[0]
 
 
 def test_the_launcher_is_told_where_the_runs_live(harness, runs_root):
