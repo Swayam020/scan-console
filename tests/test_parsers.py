@@ -158,3 +158,31 @@ def test_parse_httpx_casts_the_port_and_drops_failed_and_torn_rows():
 
 def test_parse_httpx_of_a_missing_file_is_empty(tmp_path):
     assert parse_httpx(tmp_path / "httpx.json") == []
+
+
+# --- testssl.sh (M5 Task 6) ------------------------------------------------------------------
+from scanengine.parsers import parse_testssl                         # noqa: E402
+
+
+def test_parse_testssl_keeps_offered_legacy_protocols_and_real_weaknesses_only():
+    rows = parse_testssl(FIXTURES / "m5" / "testssl.json")
+    assert [(r["id"], r["severity"]) for r in rows] == [
+        ("SSLv3", "HIGH"), ("TLS1", "LOW"),                         # offered, any severity
+        ("secure_client_renego", "MEDIUM"), ("BREACH", "MEDIUM"), ("POODLE_SSL", "HIGH"),
+        ("RC4", "CRITICAL")]
+    poodle = rows[4]
+    assert poodle == {"port": 443, "id": "POODLE_SSL", "kind": "vulnerability", "severity": "HIGH",
+                      "finding": "VULNERABLE, uses SSLv3+CBC", "cve": "CVE-2014-3566"}
+    assert rows[0]["kind"] == "protocol" and rows[0]["cve"] == ""
+    # never: certificate trust on self-signed internal devices, the grade, headers, the IP
+    # warning, LOW weaknesses, "not offered" protocols, rows without a finding, non-objects
+    kept = {r["id"] for r in rows}
+    assert not kept & {"cert_chain_of_trust", "cert_expirationStatus", "overall_grade", "HSTS",
+                       "security_headers", "cmdline_ip-target", "SWEET32", "SSLv2", "TLS1_1"}
+
+
+def test_parse_testssl_of_garbage_or_a_missing_file_is_empty(tmp_path):
+    (tmp_path / "torn.json").write_text('[{"id": "SSLv3", "port": "443", "sever')
+    (tmp_path / "obj.json").write_text('{"id": "SSLv3"}')
+    for name in ("torn.json", "obj.json", "missing.json"):
+        assert parse_testssl(tmp_path / name) == []

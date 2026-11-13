@@ -2,7 +2,9 @@
 # Conditions (all must hold): ports_all, ports_any, name_regex, vendor_regex, product_regex,
 # role_in, wazuh (present|absent), smb_signing (required|not-required), and from the smb stage
 # (NetExec) smbv1 (enabled|disabled) and smb_dc (true|false); a device the smb stage has no
-# record for matches neither smbv1 nor smb_dc state.
+# record for matches neither smbv1 nor smb_dc state. From the tls stage (testssl.sh): tls_ids_any
+# [ids] (any issue with one of these ids) and tls_severity_at_least (low|medium|high|critical; a
+# known vulnerability at or above it; an offered legacy protocol is not a vulnerability here).
 roles:
   - role: domain-controller
     when: { ports_all: [53, 88, 389, 445] }
@@ -42,6 +44,11 @@ rules:
     title: "SMBv1 enabled"
     when: { smbv1: enabled }
     action: "Disable SMBv1 (Remove-WindowsFeature FS-SMB1 / GPO); it is the EternalBlue protocol."
+  - id: tls-known-weakness
+    severity: high
+    title: "TLS service has a known vulnerability"
+    when: { tls_severity_at_least: high }
+    action: "Patch or reconfigure the TLS service (the testssl.sh finding and CVE are in the appendix); then retest."
   - id: windows-no-agent
     severity: medium
     title: "Windows host has no SIEM agent"
@@ -57,6 +64,11 @@ rules:
     title: "SMB signing not required"
     when: { smb_signing: not-required }
     action: "GPO: Digitally sign communications (always) = Enabled; pilot first."
+  - id: tls-legacy-protocol
+    severity: medium
+    title: "Legacy SSL/TLS protocol offered"
+    when: { tls_ids_any: [SSLv2, SSLv3, TLS1, TLS1_1] }
+    action: "Disable SSLv2, SSLv3, TLS 1.0 and TLS 1.1 on the service; allow TLS 1.2 and 1.3 only."
   - id: rdp-exposed
     severity: medium
     title: "RDP reachable on the LAN"

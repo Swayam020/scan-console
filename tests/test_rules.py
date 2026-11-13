@@ -341,3 +341,38 @@ def test_shipped_rules_flag_smbv1_and_name_a_dc_from_nxc():
     assert dc["role"] == "domain-controller" and old["role"] == "windows"
     smbv1 = next(f for f in evaluate(devs, rs.rules) if f["rule"] == "smbv1-enabled")
     assert smbv1["severity"] == "high" and smbv1["devices"] == [{"id": "192.0.2.13", "name": ""}]
+
+
+# --- testssl.sh issues (M5 Task 6) -----------------------------------------------------------
+def with_tls(d, *issues):
+    return dict(d, tls_issues=[{"port": 443, "id": i, "kind": k, "severity": s, "finding": "",
+                                "cve": ""} for i, k, s in issues])
+
+
+def test_tls_conditions():
+    assert _check_when({"tls_ids_any": ["SSLv3"], "tls_severity_at_least": "high"}) is None
+    for bad in ({"tls_ids_any": []}, {"tls_ids_any": "SSLv3"}, {"tls_severity_at_least": "HIGH"},
+                {"tls_severity_at_least": "info"}):
+        assert _check_when(bad) is not None
+    d = with_tls(device("192.0.2.5", ports=(443,)), ("TLS1", "protocol", "LOW"),
+                 ("BREACH", "vulnerability", "MEDIUM"))
+    assert matches(d, {"tls_ids_any": ["SSLv3", "TLS1"]}) and not matches(d, {"tls_ids_any": ["RC4"]})
+    assert matches(d, {"tls_severity_at_least": "medium"})
+    assert not matches(d, {"tls_severity_at_least": "high"})
+    # a protocol row's severity is not a vulnerability: SSLv3 offered alone is the legacy rule's
+    sslv3 = with_tls(device("192.0.2.6", ports=(443,)), ("SSLv3", "protocol", "HIGH"))
+    assert not matches(sslv3, {"tls_severity_at_least": "high"})
+    assert not matches(device("192.0.2.7", ports=(443,)), {"tls_ids_any": ["TLS1"]})   # unchecked
+
+
+def test_shipped_tls_rules():
+    rs = load(CONFIG_RULES)
+    old = with_tls(device("192.0.2.5", ports=(443,)), ("TLS1_1", "protocol", "LOW"))
+    weak = with_tls(device("192.0.2.6", ports=(443,)), ("RC4", "vulnerability", "CRITICAL"))
+    devs = [old, weak]
+    assign_roles(devs, rs.roles)
+    found = {f["rule"]: f for f in evaluate(devs, rs.rules)}
+    assert found["tls-legacy-protocol"]["severity"] == "medium"
+    assert [d["id"] for d in found["tls-legacy-protocol"]["devices"]] == ["192.0.2.5"]
+    assert found["tls-known-weakness"]["severity"] == "high"
+    assert [d["id"] for d in found["tls-known-weakness"]["devices"]] == ["192.0.2.6"]

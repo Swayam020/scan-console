@@ -207,3 +207,42 @@ def parse_httpx(path: Path) -> list[dict]:
                      "title": _text(obj.get("title")), "webserver": _text(obj.get("webserver")),
                      "tech": [_text(t) for t in tech if isinstance(t, str)]})
     return rows
+
+
+# testssl.sh ids we act on. Certificate trust, the grade, DNS CAA, HSTS and header rows are never
+# findings here: every internal self-signed device fails them (measured 13 Nov), and cmdline_*
+# rows describe the command, not the target.
+TESTSSL_LEGACY = ("SSLv2", "SSLv3", "TLS1", "TLS1_1")
+TESTSSL_VULNS = {"heartbleed", "CCS", "ticketbleed", "ROBOT", "secure_renego",
+                 "secure_client_renego", "CRIME_TLS", "BREACH", "POODLE_SSL", "SWEET32", "FREAK",
+                 "DROWN", "LOGJAM", "BEAST", "RC4", "LUCKY13", "winshock", "opossum"}
+TESTSSL_NEVER = ("cert_", "overall_grade", "DNS_CAArecord", "HSTS", "security_headers", "cmdline_")
+TESTSSL_ACT_SEVERITIES = ("MEDIUM", "HIGH", "CRITICAL")
+
+
+def parse_testssl(path: Path) -> list[dict]:
+    """testssl.sh --jsonfile (a JSON list) -> the rows we act on: a legacy protocol that is
+    offered (kind "protocol", any severity), or a known vulnerability at MEDIUM or above (kind
+    "vulnerability"). A file that is missing, torn or not a list is no rows."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return []
+    rows = []
+    for row in data if isinstance(data, list) else []:
+        if not isinstance(row, dict):
+            continue
+        rid, sev, finding = row.get("id"), row.get("severity"), row.get("finding")
+        if not all(isinstance(x, str) for x in (rid, sev, finding)) or rid.startswith(TESTSSL_NEVER):
+            continue
+        if rid in TESTSSL_LEGACY and finding.startswith("offered"):
+            kind = "protocol"
+        elif (rid in TESTSSL_VULNS or "cve" in row) and sev in TESTSSL_ACT_SEVERITIES:
+            kind = "vulnerability"
+        else:
+            continue
+        cve = row.get("cve")
+        rows.append({"port": _port_number(row.get("port")), "id": rid, "kind": kind,
+                     "severity": sev, "finding": _text(finding),
+                     "cve": cve if isinstance(cve, str) else ""})
+    return rows

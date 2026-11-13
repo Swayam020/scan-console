@@ -438,3 +438,101 @@ def test_web_without_httpx_or_nuclei_skips_naming_httpx(tmp_path):
                               tools=tool_infos(rejected=("httpx",))))
     assert result.state == "skipped"
     assert result.reason == "not httpx: identity check failed; this profile does not run nuclei"
+
+
+# --- tls: testssl.sh, one target at a time (M5 Task 6) -------------------------------------
+import subprocess                                                   # noqa: E402
+from pathlib import Path                                            # noqa: E402
+
+from scanengine.stages import tls                                   # noqa: E402
+
+TESTSSL_JSON = (FIXTURES / "m5" / "testssl.json").read_text()
+
+
+def versions_json(tmp_path, table):
+    (tmp_path / "versions.json").write_text(json.dumps(
+        {ip: {"ports": [{"port": n, "proto": "tcp", "service": svc, "product": "",
+                         "scripts": {"ssl-cert": "x"} if cert else {}, "cert_sha1": None}
+                        for n, svc, cert in ps], "hostscripts": {}} for ip, ps in table.items()}))
+
+
+def play_testssl(tmp_path, rcs=None, timeout_on=()):
+    """Writes the recorded JSON to the --jsonfile path; rcs maps a target to its exit code."""
+    def handler(tool, args, log):
+        target = args[-1]
+        if target in timeout_on:
+            raise subprocess.TimeoutExpired(["testssl"], 300)
+        out = Path(args[args.index("--jsonfile") + 1])
+        out = out if out.is_absolute() else tmp_path / out
+        out.write_text(TESTSSL_JSON)
+        return (rcs or {}).get(target, 0)
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_tls_targets_come_from_versions_and_httpx_and_skip_fragile(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (22, "ssh", False),
+                                           (3389, "ms-wbt-server", True)],
+                             "192.0.2.6": [(636, "ssl/ldap", False), (80, "http", False)],
+                             "192.0.2.40": [(443, "https", True)]})
+    (tmp_path / "httpx.json").write_text(
+        json.dumps({"url": "https://192.0.2.7:8443", "host": "192.0.2.7", "port": "8443",
+                    "scheme": "https", "status_code": 200}) + "\n" +
+        json.dumps({"url": "https://192.0.2.5:443", "host": "192.0.2.5", "port": "443",
+                    "scheme": "https", "status_code": 200}) + "\n")
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, scope=scope, tools=tool_infos("testssl")))
+    assert [a[-1] for _, a in guard.calls] == ["192.0.2.5:443", "192.0.2.5:3389",
+                                               "192.0.2.6:636", "192.0.2.7:8443"]
+    assert guard.calls[0] == ("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.5_443.json",
+                                          "--protocols", "--vulnerable", "192.0.2.5:443"])
+    assert guard.logs[0] == "tls/192.0.2.5_443.log" and set(guard.timeouts) == {300}
+    vet_calls(guard, scope=scope)
+    saved = read(tmp_path, "tls.json")
+    assert sorted(saved) == ["192.0.2.5", "192.0.2.6", "192.0.2.7"]
+    assert {r["port"] for r in saved["192.0.2.5"]} == {443, 3389}    # the port is the target's
+    assert result.state == "done"
+    assert result.counts == {"targets": 4, "checked": 4, "failed": 0, "issues": 24}
+
+
+def test_tls_one_failed_target_is_counted_and_all_failed_is_failed(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)]})
+    guard = play_testssl(tmp_path, rcs={"192.0.2.5:443": 254}, timeout_on=())
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert result.state == "done" and result.counts["failed"] == 1 and result.counts["checked"] == 1
+    assert sorted(read(tmp_path, "tls.json")) == ["192.0.2.6"]
+    for f in (tmp_path / "tls").iterdir():
+        f.unlink()
+    guard = play_testssl(tmp_path, timeout_on=("192.0.2.5:443", "192.0.2.6:443"))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert result.state == "failed" and "all 2 TLS targets failed" in result.reason
+
+
+def test_tls_never_overwrites_an_earlier_result(tmp_path):
+    # testssl exits 253 rather than overwrite --jsonfile: such a target is not started at all
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)]})
+    (tmp_path / "tls").mkdir()
+    (tmp_path / "tls" / "192.0.2.5_443.json").write_text("[]")
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert [a[-1] for _, a in guard.calls] == ["192.0.2.6:443"]
+    assert result.counts["failed"] == 1
+
+
+def test_tls_skips_naming_the_tool_or_the_missing_input(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True)]})
+    result = tls.run(make_ctx(tmp_path, tools=tool_infos(rejected=("testssl",))))
+    assert result.state == "skipped" and result.reason == "not testssl: identity check failed"
+    result = tls.run(make_ctx(tmp_path, tools={}))
+    assert result.state == "skipped" and result.reason == "testssl is not installed"
+    (tmp_path / "versions.json").unlink()
+    # no versions and no httpx output: TLS ports are unknown, which is not "no TLS ports"
+    result = tls.run(make_ctx(tmp_path, tools=tool_infos("testssl")))
+    assert result.state == "skipped" and "versions" in result.reason and "httpx" in result.reason
+
+
+def test_tls_without_tls_ports_is_done_with_zero(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(22, "ssh", False)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl")))
+    assert guard.calls == [] and result.state == "done" and result.counts["targets"] == 0

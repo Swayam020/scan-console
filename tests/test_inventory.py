@@ -180,3 +180,13 @@ def test_httpx_rows_become_the_device_http_list(tmp_path):
                             "title": "Router Login", "webserver": "nginx/1.18.0",
                             "tech": ["Nginx:1.18.0"]}
     assert b["http"] == []
+
+
+def test_tls_json_becomes_the_device_tls_issues(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.5", "mac": "", "seen_by": "tcp"},
+                         {"ip": "192.0.2.6", "mac": "", "seen_by": "tcp"}], {})
+    issue = {"port": 443, "id": "POODLE_SSL", "kind": "vulnerability", "severity": "HIGH",
+             "finding": "VULNERABLE", "cve": "CVE-2014-3566"}
+    (tmp_path / "tls.json").write_text(json.dumps({"192.0.2.5": [issue]}))
+    a, b = build(tmp_path, {}, SCOPE)
+    assert a["tls_issues"] == [issue] and b["tls_issues"] == []
