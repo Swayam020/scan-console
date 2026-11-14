@@ -27,6 +27,11 @@ the same tree it reads (see runs_dir()). --run-id lets the console pick the id (
 decisions") so it can watch that folder from the moment it starts the child; every run folder also
 carries engine.pid, the pid a caller uses to stop an engine that will not die on its own.
 
+Every command that writes into a run folder — `run`, `rebuild`, `report`, `analyst`,
+`import-harness` — first takes that site's shared lock (scanengine/sitelock.py), so a `scan purge`
+moving its bytes away is refused like any other refusal, before a file is written; two of these
+commands still overlap each other, since a shared lock excludes only a purge.
+
 Exit codes: 0 the run finished, 1 a stage failed or the run stopped, 2 the request was refused.
 """
 import argparse
@@ -53,6 +58,7 @@ from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
 from scanengine.site import Site, SiteError, load_site, scope_sha256
+from scanengine.sitelock import LockHeld, acquire
 from scanengine.stages import StageContext, discover, ports, versions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +109,19 @@ def exit_code(state: RunState) -> int:
 def _refused(line: str) -> int:
     print(line, file=sys.stderr)
     return 2
+
+
+def _site_lock(site_runs: Path):
+    """The site lock every command that writes run data holds (M7b, D6): shared, so two readers of
+    one site still overlap each other as they always did and only a purge, which locks the site
+    exclusive, excludes them — the one overlap that can lose a file. Never waits, so a busy site is
+    a refusal and not a stall. Returns the lock, or an error message for the caller to refuse, the
+    shape `_run_site` answers with. The caller releases it in a `finally`; the fd also goes with a
+    killed engine, so a run cannot strand its site behind a lock nobody holds."""
+    try:
+        return acquire(site_runs, shared=True, block=False), None
+    except LockHeld as held:
+        return None, str(held)
 
 
 def _site_clock(state_time: str, site: Site) -> str:
@@ -174,59 +193,68 @@ def cmd_run(args) -> int:
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
     infos = tools.inventory(probe=True)
     site_runs = runs_dir() / site.name              # one client's runs never sit beside another's
-    if args.run_id is None:
-        run_dir = new_run_dir(site_runs, now)
-    else:   # the console picked the id, so it knows the folder to watch before run.json appears
-        run_dir = site_runs / args.run_id
-        if run_dir.exists():
-            return _refused(f"run {args.run_id} already exists under {site_runs}")
-        run_dir.mkdir(parents=True)                 # a racing same-id start raises and exits 2
-    (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
-    state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
-                     scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
-                     stages={s: StageState() for s in STAGE_ORDER if s in selected}
-                     | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
-                     site=site.name, engagement=eng.id, scope_sha256=scope_hash,
-                     engagement_checksum=approval_hash,
-                     ranges=list(eng.ranges),
-                     full_web=args.full_web,
-                     # what built this run, for the report: found tools only, version included;
-                     # a found binary that failed its identity check says so (its stage skips)
-                     tools={i.name: {"path": i.path, "version": i.version,
-                                     "privileged": i.privileged}
-                                    | ({"rejected": i.rejected} if i.rejected else {})
-                            for i in infos.values() if i.path})
-    state.save(run_dir)
-    resolved, notes = resolve_intensity(site.intensity, eng.intensity)
-    for note in notes:
-        print(f"scan: warning: {note}", file=sys.stderr)
-    guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
-                  tools.paths(infos),
-                  audit_extra={"site": site.name, "engagement": eng.id,
-                               "engagement_checksum": approval_hash,
-                               "scope_sha256": scope_hash},
-                  intensity=resolved, not_after=eng.end)
-    ctx = StageContext(run_dir=run_dir, target_range=args.range, scope=scope, guard=guard,
-                       profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
-                       read_addrs=discover.read_addrs,
-                       started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
-                       siem=siem.for_site(site) if "wazuh" in selected else None,
-                       site_rules=site.rules_file(), tools=infos,
-                       site=site, analyst=not args.no_analyst, intensity=resolved,
-                       tls_parallel_source=tls_parallel_source(site.intensity, eng.intensity),
-                       templates_dir=site.nuclei_templates,
-                       profile_name=args.profile, full_web=args.full_web,
-                       scope_sha256=state.scope_sha256)
-    if not args.no_baseline:
-        notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
-        baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
-                              _site_clock(state.started, site),
-                              tz_label=site.tz_label(now), site=site.name, path=site.baseline_file,
-                              notes=notes)
-    install_stop_handler(guard)
-    state = run_pipeline(state, ctx, _oui_table())
-    if not args.no_baseline:
-        baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)
+    # the site's shared lock, taken before the run folder exists: a purge moving this site's bytes
+    # away is refused like the gate above refuses an unapproved run, so a refusal leaves no
+    # half-written run folder behind. Held for the whole run, released below in a `finally`.
+    lock, error = _site_lock(site_runs)
+    if error:
+        return _refused(error)
+    try:
+        if args.run_id is None:
+            run_dir = new_run_dir(site_runs, now)
+        else:   # the console picked the id, so it knows the folder to watch before run.json appears
+            run_dir = site_runs / args.run_id
+            if run_dir.exists():
+                return _refused(f"run {args.run_id} already exists under {site_runs}")
+            run_dir.mkdir(parents=True)                 # a racing same-id start raises and exits 2
+        (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
+        state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
+                         scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
+                         stages={s: StageState() for s in STAGE_ORDER if s in selected}
+                         | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
+                         site=site.name, engagement=eng.id, scope_sha256=scope_hash,
+                         engagement_checksum=approval_hash,
+                         ranges=list(eng.ranges),
+                         full_web=args.full_web,
+                         # what built this run, for the report: found tools only, version included;
+                         # a found binary that failed its identity check says so (its stage skips)
+                         tools={i.name: {"path": i.path, "version": i.version,
+                                         "privileged": i.privileged}
+                                        | ({"rejected": i.rejected} if i.rejected else {})
+                                for i in infos.values() if i.path})
+        state.save(run_dir)
+        resolved, notes = resolve_intensity(site.intensity, eng.intensity)
+        for note in notes:
+            print(f"scan: warning: {note}", file=sys.stderr)
+        guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
+                      tools.paths(infos),
+                      audit_extra={"site": site.name, "engagement": eng.id,
+                                   "engagement_checksum": approval_hash,
+                                   "scope_sha256": scope_hash},
+                      intensity=resolved, not_after=eng.end)
+        ctx = StageContext(run_dir=run_dir, target_range=args.range, scope=scope, guard=guard,
+                           profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
+                           read_addrs=discover.read_addrs,
+                           started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
+                           siem=siem.for_site(site) if "wazuh" in selected else None,
+                           site_rules=site.rules_file(), tools=infos,
+                           site=site, analyst=not args.no_analyst, intensity=resolved,
+                           tls_parallel_source=tls_parallel_source(site.intensity, eng.intensity),
+                           templates_dir=site.nuclei_templates,
+                           profile_name=args.profile, full_web=args.full_web,
+                           scope_sha256=state.scope_sha256)
+        if not args.no_baseline:
+            notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
+            baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
+                                  _site_clock(state.started, site),
+                                  tz_label=site.tz_label(now), site=site.name,
+                                  path=site.baseline_file, notes=notes)
+        install_stop_handler(guard)
+        state = run_pipeline(state, ctx, _oui_table())
+        if not args.no_baseline:
+            baseline.mark_end(state.id, _site_clock(state.finished, site), path=site.baseline_file)
+    finally:
+        lock.release()                              # a killed engine drops it with its fd
     for name, s in state.stages.items():
         print(f"{name:<9} {s.state:<8} {s.reason or ''} {s.counts or ''}")
     print(summary(run_dir))
@@ -238,26 +266,32 @@ def cmd_rebuild(args) -> int:
     name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
     if error:
         return _refused(error)
-    site = load_site(name)
-    state = RunState.load(run_dir)
-    table = _oui_table()
-    if (run_dir / "versions.xml").exists():
-        # re-derive versions.json from the raw nmap XML with the current parser, so a run recorded
-        # before a versions.json key existed (cpes, version) is analysed and reported as a current
-        # one would be; an unreadable versions.xml leaves the versions.json that is there
-        try:
-            versions.derive(run_dir)
-        except Exception as exc:                          # noqa: BLE001 - half-written tool output
-            print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
-                  file=sys.stderr)
-    # [SECURITY REVIEW] judged as the live run was: the site scope narrowed by the ranges the run
-    # recorded (cmd_run narrows by the engagement's); a run that recorded none gets the site scope
-    scope = site.scope().narrowed(state.ranges) if state.ranges else site.scope()
-    _vulns_step(run_dir, scope, table)
-    done = _analyse(run_dir, site, scope, table, state.range, state.profile)
-    if done:
-        print(summary(run_dir))
-    return 0 if done else 1
+    lock, error = _site_lock(runs_dir() / name)     # the run's own site, the purge's territory
+    if error:
+        return _refused(error)
+    try:
+        site = load_site(name)
+        state = RunState.load(run_dir)
+        table = _oui_table()
+        if (run_dir / "versions.xml").exists():
+            # re-derive versions.json from the raw nmap XML with the current parser, so a run recorded
+            # before a versions.json key existed (cpes, version) is analysed and reported as a current
+            # one would be; an unreadable versions.xml leaves the versions.json that is there
+            try:
+                versions.derive(run_dir)
+            except Exception as exc:                      # noqa: BLE001 - half-written tool output
+                print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
+                      file=sys.stderr)
+        # [SECURITY REVIEW] judged as the live run was: the site scope narrowed by the ranges the run
+        # recorded (cmd_run narrows by the engagement's); a run that recorded none gets the site scope
+        scope = site.scope().narrowed(state.ranges) if state.ranges else site.scope()
+        _vulns_step(run_dir, scope, table)
+        done = _analyse(run_dir, site, scope, table, state.range, state.profile)
+        if done:
+            print(summary(run_dir))
+        return 0 if done else 1
+    finally:
+        lock.release()
 
 
 def _analyse(run_dir: Path, site: Site, scope, table: dict, target_range: str,
@@ -317,13 +351,20 @@ def cmd_report(args) -> int:
     name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
     if error:
         return _refused(error)
+    lock, error = _site_lock(runs_dir() / name)     # the page is written into the run's own folder
+    if error:
+        return _refused(error)
     try:
-        html_path, pdf_path = report.generate(run_dir, load_site(name), datetime.now().astimezone())
-    except report.ReportError as exc:
-        return _refused(str(exc))
-    print(html_path)
-    print(pdf_path)
-    return 0
+        try:
+            html_path, pdf_path = report.generate(run_dir, load_site(name),
+                                                  datetime.now().astimezone())
+        except report.ReportError as exc:
+            return _refused(str(exc))
+        print(html_path)
+        print(pdf_path)
+        return 0
+    finally:
+        lock.release()
 
 
 def cmd_analyst(args) -> int:
@@ -332,39 +373,56 @@ def cmd_analyst(args) -> int:
     name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
     if error:
         return _refused(error)
+    # the slow writer of the five: a model call sits between the read of the run and the write of
+    # its notes, which is exactly the room a purge needs to take a file out from under it.
+    lock, error = _site_lock(runs_dir() / name)
+    if error:
+        return _refused(error)
     try:
-        analyst.run_analyst(run_dir, load_site(name), datetime.now().astimezone())
-    except (AnalystError, report.ReportError) as exc:
-        return _refused(str(exc))
-    print(run_dir / "analyst.md")
-    return 0
+        try:
+            analyst.run_analyst(run_dir, load_site(name), datetime.now().astimezone())
+        except (AnalystError, report.ReportError) as exc:
+            return _refused(str(exc))
+        print(run_dir / "analyst.md")
+        return 0
+    finally:
+        lock.release()
 
 
 def cmd_import(args) -> int:
     site = load_site(args.site)
     src = Path(args.harness_run)
-    run_dir = new_run_dir(runs_dir() / site.name, datetime.now())
-    for name in HARNESS_FILES:
-        if (src / name).exists():
-            shutil.copy(src / name, run_dir / name)
-    hosts = [{"ip": h["ip"], "mac": h.get("mac", ""), "seen_by": h.get("seen_by", "")}
-             for h in json.loads((src / "hosts.json").read_text())]
-    (run_dir / "hosts.json").write_text(json.dumps(hosts, indent=1))
-    if (run_dir / "ports.xml").exists():
-        ports.derive(run_dir)
-    if (run_dir / "versions.xml").exists():
-        versions.derive(run_dir)
-    # `imported`, never `done`: this run called no scanner of its own, so it can never claim a scan
-    # happened (audit item 9). The one stage record it gets is the vulns step below, which did run.
-    RunState(id=run_dir.name, range=args.range, profile="imported", started=args.started,
-             scanner_ip=args.scanner_ip, privileged=False, stages={}, state="imported",
-             finished=args.started, site=site.name).save(run_dir)
-    table = _oui_table(Path(args.oui) if args.oui else None)
-    _vulns_step(run_dir, site.scope(), table)
-    done = _analyse(run_dir, site, site.scope(), table, args.range, "imported")
-    if done:
-        print(summary(run_dir))
-    return 0 if done else 1
+    # the whole command is under the site lock, taken before `new_run_dir` opens a folder a purge
+    # could otherwise find half-written.
+    lock, error = _site_lock(runs_dir() / site.name)
+    if error:
+        return _refused(error)
+    try:
+        run_dir = new_run_dir(runs_dir() / site.name, datetime.now())
+        for name in HARNESS_FILES:
+            if (src / name).exists():
+                shutil.copy(src / name, run_dir / name)
+        hosts = [{"ip": h["ip"], "mac": h.get("mac", ""), "seen_by": h.get("seen_by", "")}
+                 for h in json.loads((src / "hosts.json").read_text())]
+        (run_dir / "hosts.json").write_text(json.dumps(hosts, indent=1))
+        if (run_dir / "ports.xml").exists():
+            ports.derive(run_dir)
+        if (run_dir / "versions.xml").exists():
+            versions.derive(run_dir)
+        # `imported`, never `done`: this run called no scanner of its own, so it can never claim
+        # a scan happened (audit item 9). The one stage record it gets is the vulns step below,
+        # which did run.
+        RunState(id=run_dir.name, range=args.range, profile="imported", started=args.started,
+                 scanner_ip=args.scanner_ip, privileged=False, stages={}, state="imported",
+                 finished=args.started, site=site.name).save(run_dir)
+        table = _oui_table(Path(args.oui) if args.oui else None)
+        _vulns_step(run_dir, site.scope(), table)
+        done = _analyse(run_dir, site, site.scope(), table, args.range, "imported")
+        if done:
+            print(summary(run_dir))
+        return 0 if done else 1
+    finally:
+        lock.release()
 
 
 def cmd_engagement_new(args) -> int:

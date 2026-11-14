@@ -18,6 +18,7 @@ from scanengine import cli, tools
 from scanengine.engagement import new_engagement
 from scanengine.run import RUN_ID_RE, RunState, StageState
 from scanengine.site import load_site, scope_sha256
+from scanengine.sitelock import LOCK_FILE
 
 NOW = datetime.now().astimezone()
 SITE = "lab"
@@ -368,7 +369,9 @@ def test_run_refuses_a_run_id_that_already_names_a_run(site, tmp_path, monkeypat
     assert cli.main(run_args("--run-id", "20261112_145000")) == 2
     err = capsys.readouterr().err
     assert "20261112_145000" in err and "Traceback" not in err
-    assert [p.name for p in (tmp_path / "runs" / SITE).iterdir()] == [taken.name]
+    # the taken run folder, and the lock file the refused run itself opened: nothing else
+    assert sorted(p.name for p in (tmp_path / "runs" / SITE).iterdir()) \
+        == sorted([LOCK_FILE, taken.name])
     assert not (taken / "engine.pid").exists()       # the existing run was left alone
 
 
@@ -420,7 +423,7 @@ def test_import_harness_writes_under_scan_runs_dir_too(site, tmp_path, monkeypat
     harness = make_harness(tmp_path)
     assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
                      "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
-    run_dir, = (elsewhere / SITE).iterdir()
+    run_dir, = [p for p in (elsewhere / SITE).iterdir() if p.is_dir()]
     assert (run_dir / "inventory.json").exists()
     assert not (tmp_path / "runs").exists()
 
@@ -469,7 +472,7 @@ def test_import_harness_writes_under_the_site(site, tmp_path):
     harness = make_harness(tmp_path)
     assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
                      "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
-    run_dir, = (tmp_path / "runs" / SITE).iterdir()
+    run_dir, = [p for p in (tmp_path / "runs" / SITE).iterdir() if p.is_dir()]
     devices = json.loads((run_dir / "inventory.json").read_text())
     assert [d["ips"] for d in devices] == [["192.0.2.10", "192.0.2.11"]]
     assert devices[0]["role"] == "linux"
@@ -494,7 +497,7 @@ def test_rebuild_uses_the_site_in_run_json(site, tmp_path, capsys):
     harness = make_harness(tmp_path)
     assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
                      "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
-    run_dir, = (tmp_path / "runs" / SITE).iterdir()
+    run_dir, = [p for p in (tmp_path / "runs" / SITE).iterdir() if p.is_dir()]
     (run_dir / "inventory.json").unlink()
     capsys.readouterr()
     assert cli.main(["rebuild", str(run_dir)]) == 0                 # no --site: run.json carries it
@@ -507,7 +510,8 @@ def imported_run(tmp_path) -> Path:
     harness = make_harness(tmp_path)
     assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",
                      "--scanner-ip", "192.0.2.83", "--started", "2026-11-12T14:50:00+05:30"]) == 0
-    run_dir, = (tmp_path / "runs" / SITE).iterdir()
+    # the one run folder the import wrote; the site's `.purge.lock` is a file, not a run
+    run_dir, = [p for p in (tmp_path / "runs" / SITE).iterdir() if p.is_dir()]
     return run_dir
 
 

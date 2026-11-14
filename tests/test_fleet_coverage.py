@@ -479,7 +479,8 @@ def test_r5_import_harness_end_to_end_judges_by_the_site_scope_with_ranges_null(
         f"002|pc-roaming|198.51.100.7|x|disconnected|{REF - 40 * DAY}|Linux\n")
     assert cli.main(["import-harness", str(harness), "--site", "lab", "--range", "192.0.2.0/24",
                      "--scanner-ip", "192.0.2.83", "--started", STARTED]) == 0
-    run_dir, = (tmp_path / "runs" / "lab").iterdir()
+    # the one run folder the import wrote (a site's `.purge.lock` is a file, not a run)
+    run_dir, = [p for p in (tmp_path / "runs" / "lab").iterdir() if p.is_dir()]
     got = by_rule(json.loads((run_dir / "findings.json").read_text()))
     assert [a["name"] for a in got["fleet-agent-dark-inscope"]["agents"]] == ["pc-inside"]
     assert [a["name"] for a in got["fleet-agent-dark-offscope"]["agents"]] == ["pc-roaming"]
