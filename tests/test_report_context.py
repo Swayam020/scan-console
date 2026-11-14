@@ -15,6 +15,11 @@ What a run may be missing is the other half of the test: no `wazuh.json` (an M1 
 agent state was never looked up, a first run with nothing to compare against, an old `run.json`
 with no tool versions. Each of those reads as an explicit "not checked"/"not recorded" statement,
 never as a zero and never as a crash; a folder with no `run.json` or no analysis at all is refused.
+
+Section 7 also carries this site's retention policy (M7b Task 12): `method.retention` is the one
+data-handling sentence built from the site's `retention:` block — its own numbers, the keep rules,
+and no client name, address or run data in it — and None for a run that recorded no site, which the
+page then says it cannot answer.
 """
 import json
 from datetime import datetime, timezone
@@ -54,15 +59,34 @@ SCOPE_FILES = {"scope.allow": "# Addresses this site may be scanned.\n192.0.2.0/
 SIEM = {"type": "wazuh", "host": "192.0.2.5", "credential_file": "~/wazuh-credential"}
 NO_SIEM = {"type": "none"}
 
+# Section 7's one data-handling paragraph (M7b Task 12), pinned as a whole sentence: a report is the
+# client's deliverable, so what it says about retention is a fact to hold the code to — this site's
+# own `retention:` numbers, the keep rules, and nothing else. `record_days: null` is the product
+# policy for records (kept until a person purges them), so both lines spell it "until purged".
+RETENTION_BLOCK = {"raw_days": 30, "derived_days": 180, "record_days": None, "keep_last": 2}
+RETENTION_LINE = ("Data handling: raw tool output for this run is kept 30 days, derived 180 days, "
+                  "records until purged; the newest 2 complete runs per profile, baselines, carried "
+                  "sources and held runs are never purged; this site's audit log is never purged. "
+                  "Retention classes, keep rules and scan purge are roadmap §5.")
+# The same sentence for the site these fixtures write, whose site.yml says nothing about retention
+# and so wears the product policy (scanengine/site.py:151): 90, 365, records forever, last 3.
+DEFAULT_RETENTION_LINE = ("Data handling: raw tool output for this run is kept 90 days, derived "
+                          "365 days, records until purged; the newest 3 complete runs per profile, "
+                          "baselines, carried sources and held runs are never purged; this site's "
+                          "audit log is never purged. Retention classes, keep rules and scan purge "
+                          "are roadmap §5.")
+
 
 def make_site(root: Path, *, org: str = ORG, footer: str = FOOTER, tz: str = "Asia/Kolkata",
-              name: str = SITE, siem: dict = SIEM) -> Path:
-    """Write a minimal valid site folder under root, with the `siem:` block the test is about;
-    return the site dir."""
+              name: str = SITE, siem: dict = SIEM, retention: dict | None = None) -> Path:
+    """Write a minimal valid site folder under root, with the `siem:` block and the `retention:`
+    block the test is about; return the site dir. No `retention:` is the product policy."""
     d = root / name
     d.mkdir(parents=True)
     cfg = {"name": name, "display_name": org, "timezone": tz, "siem": siem,
            "nuclei_templates": "~/nuclei-templates", "report": {"org": org, "footer": footer}}
+    if retention is not None:
+        cfg["retention"] = retention
     (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     for fname, text in SCOPE_FILES.items():
         (d / fname).write_text(text, encoding="utf-8")
@@ -352,7 +376,8 @@ def test_the_action_list_is_one_row_per_finding_in_finding_order(tmp_path, site)
 
 def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, site):
     """Stages in run.json's own order, the tools this run recorded, and the site's three scope
-    files with their comments and blank lines dropped."""
+    files with their comments and blank lines dropped. The one data-handling sentence is part of
+    this dict too: section 7 has exactly these parts and no others."""
     ctx = build_ctx(tmp_path, site)
     assert ctx["method"] == {
         "stages": [
@@ -369,7 +394,26 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
         "fragile_devices": 1,
         "site_scope": {"allow": ["192.0.2.0/29"], "deny": ["192.0.2.1/32"],
                        "fragile": ["192.0.2.7/32"]},
+        "retention": DEFAULT_RETENTION_LINE,
         "analyst": {"included": False, "why_not": "the analyst was not run on this run"}}
+
+
+def test_method_states_the_site_s_own_retention_policy(tmp_path):
+    """The site that wrote `retention: {raw_days: 30, derived_days: 180, keep_last: 2}` has to be the
+    site section 7 describes: this site's numbers, not the product's, so a reader of the report can
+    check what will be purged against what this site decided (M7b Task 12)."""
+    make_site(tmp_path, retention=RETENTION_BLOCK)
+    ctx = build_context(plant(tmp_path), load_site(SITE, root=tmp_path), NOW)
+    assert ctx["method"]["retention"] == RETENTION_LINE
+
+
+def test_the_retention_line_names_the_policy_and_nothing_else():
+    """No address, no run id, no client name: the sentence is the same on every report of this site,
+    so nothing that identifies a host or a client can ride along with it. (`Example Org` is the
+    committed example site's display_name, sites/example/site.yml:3.)"""
+    for word in (ORG, "Example Org", "Example", "SOC", "192.0.2", RUN_ID, EID):
+        assert word not in RETENTION_LINE, word
+    assert SITE not in RETENTION_LINE.lower()      # the site's own name, in any case
 
 
 def test_appendix_a_lists_every_device_with_its_addresses_and_open_ports(tmp_path, site):
@@ -419,6 +463,7 @@ def test_a_run_with_no_site_names_no_organisation_and_keeps_raw_stamps(tmp_path)
     assert ctx["meta"]["started"] == STARTED and ctx["meta"]["finished"] == FINISHED
     assert ctx["meta"]["generated"] == NOW.isoformat()
     assert ctx["method"]["site_scope"] is None
+    assert ctx["method"]["retention"] is None          # section 7 then says it does not know
     assert ctx["kpis"]["devices"] == 3                 # the rest of the report is unaffected
 
 

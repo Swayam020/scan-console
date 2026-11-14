@@ -289,6 +289,14 @@ run.json, so the build each tool ran as is not available here.</p>
 {% else %}
 <p class="quiet">This run recorded no site, so the site's allow, deny and fragile files are not available here; only the range run.json names was scanned.</p>
 {% endif %}
+{# One data-handling paragraph, the site's own numbers and no run data in it, so every report of this
+   site prints the same sentence (spec §6a, roadmap §5). A run that recorded no site has no policy to
+   state and says so, rather than printing defaults an absent site never chose. #}
+{% if method.retention %}
+<p class="quiet">{{ method.retention }}</p>
+{% else %}
+<p class="quiet">No site is recorded for this run, so its retention policy is not known here.</p>
+{% endif %}
 
 {% if analyst %}
 {# Section 8: the analyst's validated notes (spec §8c). Advisory, so it comes after the record and

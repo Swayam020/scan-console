@@ -282,11 +282,33 @@ def _site_scope(site: Site) -> dict:
     return out
 
 
+# A class the site's policy gives no age at all is kept, not kept briefly (site.py:144, the product
+# default for records); section 7 says it in these two words rather than an age.
+RETENTION_FOREVER = "until purged"
+
+
+def _retention(site: Site) -> str:
+    """This site's retention policy as the one data-handling sentence section 7 prints: the three
+    classes with the ages this site's `retention:` block gives them — a class it never purges
+    reads "until purged" — what no purge may take, and where the rule itself lives. Nothing else
+    is in it: no address, no run id, no client name, so every report of this site says the same
+    sentence, and a reader can check it against what the site decided (spec §6a, roadmap §5)."""
+    p = site.retention
+    def kept(days):
+        return f"{days} days" if days is not None else RETENTION_FOREVER
+    return (f"Data handling: raw tool output for this run is kept {kept(p.raw_days)}, derived "
+            f"{kept(p.derived_days)}, records {kept(p.record_days)}; the newest {p.keep_last} "
+            f"complete runs per profile, baselines, carried sources and held runs are "
+            f"never purged; this site's audit log is never purged. Retention classes, keep "
+            f"rules and scan purge are roadmap §5.")
+
+
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
             analyst_error: str | None = None) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
     run whose engine recorded none, which the template states rather than leaves blank — the
-    hosts only ever listed, and the site's scope. The two post-scan stages are not scan stages:
+    hosts only ever listed, the site's scope and the site's retention policy, both of which a run
+    that recorded no site cannot state either. The two post-scan stages are not scan stages:
     `report` is this very page (still running while it prints), and `analyst` gets its own line
     saying whether section 8 exists and, if not, why. `analyst_error` is that why when the file is
     there and this reader cannot parse it: a half-written note reads as an unreadable note, never as
@@ -297,6 +319,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
                    for name, s in run.stages.items() if name not in POST_STAGES],
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
         "site_scope": _site_scope(site) if site else None,
+        "retention": _retention(site) if site else None,
         "analyst": {"included": notes is not None,
                     "why_not": None if notes is not None else
                     analyst_error or (stage.reason or f"the analyst stage was {stage.state}")
@@ -418,7 +441,7 @@ def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     """Everything the report template is filled from, counted from this run folder. `site` may be
     None (an M1 run, or a folder whose site is gone): the report then knows no organisation, has
-    no scope to show and prints the stamps exactly as run.json holds them."""
+    no scope and no retention policy to show and prints the stamps exactly as run.json holds them."""
     run = _run_state(run_dir)
     devices = _required_json(run_dir, "inventory.json")
     report = _required_json(run_dir, "findings.json")

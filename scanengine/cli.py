@@ -23,7 +23,8 @@
              [--trash | --no-trash] [--operator NAME]
                                       what this site's retention policy would take: one line per
                                       file, the rule that selected it, then the totals; a dry run
-                                      unless --apply, which deletes exactly the plan it printed
+                                      unless --apply, which deletes exactly the plan the last dry
+                                      run printed and spends it
 
 A run needs a site and a written engagement (spec §8b): every refusal below is one stderr line
 and exit 2, before any run folder exists. Runs live in runs/<site>/<run id>/, audit in
@@ -40,8 +41,9 @@ commands still overlap each other, since a shared lock excludes only a purge.
 
 Exit codes: 0 the run finished, 1 a stage failed or the run stopped, 2 the request was refused.
 `scan purge` answers the same three: 0 the plan was printed, or applied with every planned file gone,
-1 a file could not be moved or unlinked, 2 an unknown site, a busy site, a bad filter or a plan file
-that is not there refused it.
+1 a file could not be moved or unlinked, 2 an unknown site, a busy site, a bad filter, no plan file
+to apply, or a stored plan that no longer matches this tree under this policy (both hashes named,
+nothing deleted, the plan kept for the next dry run).
 """
 import argparse
 import json
@@ -568,12 +570,29 @@ def _print_plan(plan: purge.Plan) -> None:
           f"{held} runs protected, {len(plan.unclassified)} unclassified")
 
 
+def _stored_plan_hash(f: Path) -> str | None:
+    """The hash the last dry run left in the plan file: the promise an apply holds itself to. None
+    when that file promises nothing readable — absent, half-written, hand-edited — because an
+    apply may not spend a plan it cannot read (roadmap §5 :141-142)."""
+    try:
+        got = json.loads(f.read_text(encoding="utf-8"))["plan_hash"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return got if isinstance(got, str) else None
+
+
 def cmd_purge(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
     filters, error = _purge_filters(args)           # a bad filter is one, before the site is locked
     if error:
         return _refused(error)
     site_dir = runs_dir() / site.name               # where this site's runs and its audit log live
+    planned = site_dir / purge.PLAN_FILE    # what a dry run leaves and an apply spends
+    # An apply is only ever the dry run's own delete, so the promise is asked for before the tree
+    # is opened: a site nobody has dry-runned is refused without one file being read or hashed.
+    stored = _stored_plan_hash(planned) if args.apply else None
+    if args.apply and stored is None:
+        return _refused(f"{planned}: no plan to apply; run the dry run first")
     # The site, locked exclusive, before one byte of it is opened, read or hashed (D6): a dry run that
     # planned against a live engine would promise files that are still being written, and an apply
     # would move them out from under it. Never waits, so a busy site is one refusal line.
@@ -589,11 +608,12 @@ def cmd_purge(args) -> int:
             plan = purge.build_plan(site, site_dir, policy=policy, filters=filters, now=now)
         except ValueError as exc:         # a --run whose run.json cannot be read (purge.py:540-541)
             return _refused(str(exc))
-        planned = site_dir / purge.PLAN_FILE
-        if args.apply and not planned.is_file():
-            # the stored plan is what an apply is allowed to spend: no dry run, no permission to
-            # delete, so a mistyped `--apply` on a site nobody has dry-run deletes nothing.
-            return _refused(f"{planned}: no plan to apply; run the dry run first")
+        if stored is not None and stored != plan.plan_hash:
+            # the tree, the policy or the filters moved since that plan was printed, so the set on
+            # disk is not the set this run would delete: refused, naming both hashes, deleting
+            # nothing and keeping the plan for the next dry run to overwrite.
+            return _refused(f"plan changed (stored {stored} ≠ current {plan.plan_hash}); "
+                            f"run the dry run again")
         print(_policy_line(site, policy, trash))
         warning = _floor_warning(site, policy)
         if warning:
@@ -604,6 +624,9 @@ def cmd_purge(args) -> int:
             return 0                            # the tree was only read; one plan file was written
         summary = purge_delete.apply(site_dir, plan, policy=policy, now=now,
                                      operator=args.operator, trash=trash)
+        # The plan file goes last, once apply has written its summary line: a plan is spent by
+        # the apply that carried it out, so the next apply needs a dry run of its own.
+        planned.unlink(missing_ok=True)
         print(f"applied: {summary.files} files, {summary.bytes} bytes, {summary.kept} kept, "
               f"{summary.failed} failed  (plan {summary.plan_hash})")
         return 1 if summary.failed else 0

@@ -19,6 +19,7 @@ uv run scan run --site example --engagement 2026-11-lab --range 127.0.0.1/32 \
   --profile quick --no-baseline
 uv run scan rebuild RUN_DIR [--site S]        # re-run inventory/rules/diff on existing raw files
 uv run scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
+uv run scan purge --site example          # what a 90-day raw purge would delete; --apply deletes it
 uv run scan update-kb --download --i-understand-this-downloads-publisher-feeds   # online: CVE KB
 uv run scan export-kb --dest DIR   |   uv run scan import-kb --from DIR            # offline copy
 ```
@@ -66,6 +67,21 @@ no stylesheet and no logo. `theme: {name: navy, logo: brand/logo.png}` keeps a c
 site folder (never in the repo); the console wears one theme only when its sites agree on one, and
 wears a logo only when every site wearing that theme has that same logo. `docs/UI-DECISION.md`
 records why navy is the default.
+
+## Keeping run data
+
+Run data ages out only when a person says so: `scan purge --site S` (`scanengine/purge.py`,
+`scanengine/purge_delete.py`) prints what this site's `retention:` block says is due — one line
+per file, the rule that selected it, then the totals — and deletes nothing unless you pass
+`--apply`, and an apply deletes exactly the set the dry run before it printed
+(`.purge-plan.json`, beside the run folders), refusing when the tree or the policy moved since.
+Under the product policy a run's raw output is due at 90 days and its derived files at 365, the
+bytes move into `runs/<site>/.trash/` for 7 days rather than unlinked (`retention: {trash: false}`
+ends them at once), and a run's record — `run.json`, its report — is never due, while the newest 3
+runs of each profile, a run still running, a held run and a run another run still compares itself
+against are kept whole. Nothing here deletes itself: no scan, rebuild or report calls a purge, so a
+site that wants its folders pruned puts `scan purge --site S --apply --operator cron` on a
+schedule.
 
 ## SIEM fleet coverage
 

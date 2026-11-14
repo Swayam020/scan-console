@@ -23,6 +23,7 @@ diff against an earlier run, two alert groups.
 import re
 import shutil
 import subprocess
+from html import unescape
 from pathlib import Path
 
 import pytest
@@ -31,14 +32,18 @@ from scanengine import report
 from scanengine.report import (ReportError, build_context, find_chrome, generate, render_html,
                                render_pdf)
 from scanengine.site import load_site
-from test_report_context import (ALERTS, DEVICES, DIFF, EID, F_AGENT, FOOTER, NO_SIEM, ORG,
-                                PROFILE, RANGE, RULE_ERRORS, RUN_ID, SCANNER, SITE, NOW,
+from test_report_context import (ALERTS, DEFAULT_RETENTION_LINE, DEVICES, DIFF, EID, F_AGENT,
+                                FOOTER, NO_SIEM, ORG, PROFILE, RANGE, RETENTION_BLOCK,
+                                RETENTION_LINE, RULE_ERRORS, RUN_ID, SCANNER, SITE, NOW,
                                 build_ctx, device, make_site, plant, port)
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "scanengine" / "templates"
 HOSTILE = "<script>hostile</script>"        # a device name that must arrive as text, not markup
 FIRST_RUN = "First comparable run — nothing to compare"    # section 5 with nothing to compare
 UNKNOWN = r"not checked|not available|not recorded|no site|unknown"
+# Section 7's fallback for a run that recorded no site (an M1 folder): the policy is not unknown to
+# the product, only to this report, and the page says which.
+NO_POLICY = "No site is recorded for this run, so its retention policy is not known here."
 
 
 # --- the run whose report is rendered, and the two shapes the wording turns on -------------------
@@ -149,6 +154,22 @@ def row_matching(body, pattern):
 
 def says_nothing(body):
     assert re.search(r"nothing", body, re.I), f"no 'nothing was found' sentence: {body[:400]}"
+
+
+def plain(fragment):
+    """A fragment as a reader reads it: markup dropped, entities resolved, every run of whitespace
+    collapsed. An assertion about a sentence is about the sentence, not about where the template
+    chose to break its lines or how autoescape spelled an apostrophe."""
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+
+def paragraph(html, needle):
+    """The one paragraph that prints this sentence, as a reader reads it: an assertion about a
+    sentence is about the paragraph that carries it, not about whatever else its section says."""
+    hits = [p for p in (plain(m) for m in re.findall(r"<p[^>]*>(.*?)</p>", html, re.S))
+            if needle in p]
+    assert len(hits) == 1, f"expected one paragraph holding {needle!r}, found {len(hits)}"
+    return hits[0]
 
 
 # --- the document as a whole --------------------------------------------------------------------
@@ -512,6 +533,52 @@ def test_a_run_with_no_site_has_no_scope_of_its_own_to_show(tmp_path):
                    "Methodology")
     assert "192.0.2.1/32" not in body
     assert re.search(UNKNOWN, body, re.I)
+
+
+@pytest.fixture
+def kept_site(tmp_path):
+    """The same site, but with its own `retention:` block, so section 7 has this site's numbers to
+    print and not the product's (`raw_days` 30 against the default 90)."""
+    make_site(tmp_path, retention=RETENTION_BLOCK)
+    return load_site(SITE, root=tmp_path)
+
+
+@pytest.fixture
+def kept_html(run_dir, kept_site):
+    return render_html(build_context(run_dir, kept_site, NOW))
+
+
+def test_section_7_prints_the_product_policy_for_a_site_that_says_nothing(html):
+    """A site.yml with no `retention:` block keeps the product policy, and the page states it rather
+    than leaving the reader to guess whether the site said nothing or the report forgot to say."""
+    assert DEFAULT_RETENTION_LINE in plain(section(html, "Methodology"))
+
+
+def test_section_7_prints_this_site_s_retention_numbers(kept_html):
+    """M7b Task 12: the one data-handling paragraph carries the site's own policy, so a client can
+    read when this run's raw output goes and what no purge may take."""
+    body = plain(section(kept_html, "Methodology"))
+    assert RETENTION_LINE in body
+    assert "365" not in body                       # the default this site overrode is not printed
+    assert NO_POLICY not in body                  # a run with a site never falls back to not knowing
+
+
+def test_the_retention_paragraph_carries_no_client_and_no_run_data(kept_html):
+    """The sentence is the same on every report of this site: a display name, an address or a run id
+    in it would make one report's clause differ from its neighbour's for no reason."""
+    text = paragraph(kept_html, "Data handling:")
+    for word in (ORG, FOOTER, "Example Org", "192.0.2", RUN_ID):
+        assert word not in text, word
+    assert SITE not in text.lower()             # the site's own name, whatever case it arrives in
+
+
+def test_a_run_with_no_site_says_its_retention_policy_is_not_known_here(tmp_path):
+    """No site, no policy: the paragraph is still there, and says what it cannot say instead of
+    printing the product defaults a site that is not there never chose."""
+    body = section(render_html(build_ctx(tmp_path, None, site_name="", engagement=None)),
+                   "Methodology")
+    assert NO_POLICY in plain(body)
+    assert "Data handling:" not in body
 
 
 # --- appendices --------------------------------------------------------------------------------
