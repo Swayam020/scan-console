@@ -58,15 +58,23 @@
 <h2>1 Executive summary</h2>
 {# A tile whose figure is a number is set big; a tile that has no figure to show says so in words,
    and words at figure size read as the number of a finding the reader cannot parse. `v text` is
-   the smaller setting, for a value that is not a count. #}
+   the smaller setting, for a value that is not a count.
+   The two SIEM tiles are printed only for a site that names a SIEM: on one whose site.yml says
+   `siem: {type: none}` there is no register to have read and no alert that could have come back,
+   so a "not checked" or a dash would blame the run for what the site decided — the strip prints
+   three tiles there and five anywhere else, and the sheet lays out either number evenly. #}
 <div class="kpis">
   <div class="kpi"><span class="v">{{ kpis.devices }}</span><span class="l">Devices found</span></div>
+  {% if coverage.siem_configured %}
   <div class="kpi"><span class="v{% if not kpis.agents.checked %} text{% endif %}">{% if kpis.agents.checked %}{{ kpis.agents.devices }}/{{ kpis.devices }}{% else %}not checked{% endif %}</span><span class="l">SIEM agent coverage (active){% if kpis.agents.checked and kpis.agents.not_reporting %}; {{ kpis.agents.not_reporting }} not reporting{% endif %}</span></div>
+  {% endif %}
   <div class="kpi"><span class="v">{{ kpis.high_or_critical }}</span><span class="l">High and critical findings</span></div>
   <div class="kpi"><span class="v">{{ findings | length }}</span><span class="l">Findings, all severities</span></div>
+  {% if coverage.siem_configured %}
   <div class="kpi"><span class="v{% if kpis.alerts_from_scan is none %} text{% endif %}">{{ kpis.alerts_from_scan if kpis.alerts_from_scan is not none else "—" }}</span><span class="l">SIEM alerts about this scan</span></div>
+  {% endif %}
 </div>
-<p class="quiet">{{ kpis.addresses | plural("address", "addresses") }} answered, on {{ kpis.devices | plural("device") }}{% if kpis.agents.checked %}; {{ kpis.agents.addresses }} of them run an active SIEM agent{% endif %}.</p>
+<p class="quiet">{{ kpis.addresses | plural("address", "addresses") }} answered, on {{ kpis.devices | plural("device") }}{% if kpis.agents.checked and coverage.siem_configured %}; {{ kpis.agents.addresses }} of them run an active SIEM agent{% endif %}.</p>
 <ul class="points">
 {% for point in summary_points %}<li>{{ point }}</li>
 {% endfor %}</ul>
@@ -327,9 +335,11 @@ run.json, so the build each tool ran as is not available here.</p>
 <h2 class="pb">Appendix A — Inventory</h2>
 {% if appendix_inventory %}
 <table class="grid inventory">
-<thead><tr><th>Device</th><th>Other addresses</th><th>Name</th><th>Vendor</th><th>Role</th><th>SIEM agent</th><th>Open ports</th></tr></thead>
+{# The agent column is a SIEM's answer, so a site with none gets an inventory of six columns: the
+   column is dropped, not filled with "not checked", which would say the run forgot to look. #}
+<thead><tr><th>Device</th><th>Other addresses</th><th>Name</th><th>Vendor</th><th>Role</th>{% if coverage.siem_configured %}<th>SIEM agent</th>{% endif %}<th>Open ports</th></tr></thead>
 <tbody>
-{% for d in appendix_inventory %}<tr><td>{{ d.id }}</td><td>{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}</td><td>{{ d.vendor or "not identified" }}</td><td>{{ d.role }}</td><td>{{ d.agent }}</td><td>{{ d.ports }}</td></tr>
+{% for d in appendix_inventory %}<tr><td>{{ d.id }}</td><td>{{ d.other_ips | join(", ") or "—" }}</td><td>{{ d.name }}</td><td>{{ d.vendor or "not identified" }}</td><td>{{ d.role }}</td>{% if coverage.siem_configured %}<td>{{ d.agent }}</td>{% endif %}<td>{{ d.ports }}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% else %}

@@ -164,8 +164,9 @@ def test_the_page_is_a_standalone_printable_document_with_no_scripting(html):
 
 
 def test_the_house_stylesheet_is_inlined_and_the_report_only_adds_its_page_boxes(html):
-    """The skill's stylesheet goes in as it stands, and the one thing the report may add — the
-    `@page` margin boxes — comes after it, so house rules win any conflict."""
+    """The skill's stylesheet goes in as it stands, and what the report adds of its own — the
+    `@page` margin boxes, and the couple of rules an appendix or the KPI strip needs — comes after
+    it, so a house rule is only ever overridden deliberately and in the open."""
     lines = house_lines()
     for line in (lines[0], lines[-1]):
         assert line in html, f"the house stylesheet is not inlined whole: {line!r}"
@@ -173,6 +174,16 @@ def test_the_house_stylesheet_is_inlined_and_the_report_only_adds_its_page_boxes
         "the report has no stylesheet of its own for the page boxes"
     assert html.index(lines[-1]) < html.index('content: "Page " counter(page)'), \
         "the report's own CSS precedes the house CSS"
+
+
+def test_the_kpi_strip_lays_out_whichever_tiles_the_page_prints(html):
+    """A no-SIEM page prints three tiles, any other five: a fixed five-column strip would leave the
+    three sitting in three fifths of the row, so the rule the page ends up with — the last one,
+    since house.css is inlined first and every later sheet may override it — repeats to fit."""
+    grids = [r for r in re.findall(r"\.kpis\s*\{([^}]*)\}", html) if "grid-template-columns" in r]
+    assert grids, "no stylesheet on the page sets the KPI grid"
+    assert "repeat(auto-fit" in grids[-1], f"the KPI grid is not auto-fitting: {grids[-1]}"
+    assert "repeat(5" not in grids[-1], f"the KPI grid pins five columns: {grids[-1]}"
 
 
 def test_the_page_header_footer_and_page_numbers_are_css_page_margin_boxes(html):
@@ -375,6 +386,60 @@ def test_a_site_that_names_a_siem_reports_agents_without_the_no_siem_line(html):
     would have explained an empty section is nowhere on the page."""
     assert "No SIEM is configured" not in html
     assert "file01.lab" in section(html, "Monitoring coverage")
+
+
+def no_siem_html(tmp_path, over: dict | None = None):
+    """The standard run's page, reported against a site whose `siem:` type is `none`: the same run
+    files, a site.yml that names no SIEM (so a register was never read and no alerts were asked
+    for). The run folder and the site folder are named away from the `site` fixture's."""
+    root = tmp_path / "nosiem-strip"
+    make_site(root, name="nosiem-strip", siem=NO_SIEM)
+    return render_html(build_ctx(tmp_path / "run-nosiem-strip",
+                                 load_site("nosiem-strip", root=root), over=over or {}))
+
+
+def test_a_site_with_no_siem_prints_three_kpis_and_names_no_siem(tmp_path):
+    """The two SIEM tiles have no figure to show on such a site and no figure to be "not checked"
+    against — the site has no register — so they are left out rather than printed as a dash, and
+    the summary carries the one line that explains why (N1, N2)."""
+    body = section(no_siem_html(tmp_path), "Executive summary")
+    assert "SIEM agent coverage" not in body
+    assert "SIEM alerts about this scan" not in body
+    assert "run an active SIEM agent" not in body        # the quiet line's clause, too
+    assert body.count('<div class="kpi">') == 3, f"three tiles expected: {body[:600]}"
+    for label in ("devices found", "high and critical findings", "findings, all severities"):
+        assert label in body.lower(), f"the strip lost its own tile: {label}"
+    assert "No SIEM is configured for this site" in body
+
+
+def test_a_site_that_names_a_siem_prints_the_two_siem_tiles_and_the_clause(html):
+    """The same page, a site with a SIEM: five tiles, both SIEM labels and the agent clause of the
+    quiet line are printed as they were before."""
+    body = section(html, "Executive summary")
+    assert body.count('<div class="kpi">') == 5
+    assert "SIEM agent coverage (active)" in body and "SIEM alerts about this scan" in body
+    assert "2 of them run an active SIEM agent" in body      # the two-NIC host's addresses
+
+
+def test_appendix_a_of_a_site_with_no_siem_has_no_siem_agent_column(tmp_path):
+    """The column a no-SIEM site cannot fill is not printed at all (N3): six columns, one fewer
+    cell per row, and every other column of the inventory still there."""
+    body = section(no_siem_html(tmp_path), "Appendix A")
+    assert "SIEM agent" not in body
+    header = rows(body)[0]
+    assert [re.sub(r"<[^>]+>", "", c) for c in re.findall(r"<th>(.*?)</th>", header)] == \
+        ["Device", "Other addresses", "Name", "Vendor", "Role", "Open ports"]
+    row = row_holding(body, "192.0.2.5")
+    assert len(re.findall(r"<td[^>]*>", row)) == 6, row
+    assert "22/tcp" in row and "FILE01" in row
+
+
+def test_appendix_a_of_a_site_with_a_siem_keeps_its_siem_agent_column(html):
+    body = section(html, "Appendix A")
+    assert "<th>SIEM agent</th>" in body
+    row = row_holding(body, "192.0.2.5")
+    assert len(re.findall(r"<td[^>]*>", row)) == 7, row
+    assert "file01.lab" in row
 
 
 # --- 5 changes since the previous run ----------------------------------------------------------

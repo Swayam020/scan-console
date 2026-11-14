@@ -150,10 +150,13 @@ def _with_agent_stamps(findings: list[dict], site: Site | None) -> list[dict]:
             if not f["devices"] and isinstance(f.get("agents"), list) else f for f in findings]
 
 
-def _summary_points(findings: list[dict], kpis: dict) -> list[str]:
+def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = True) -> list[str]:
     """The sentences a reader skims: the worst findings by name, then what the run covered, then
     what the SIEM saw. A device list too long to name in full is cut after three with an ellipsis,
-    so a point never runs over; anything the run did not check says so instead of counting zero."""
+    so a point never runs over; anything the run did not check says so instead of counting zero.
+    A site that names no SIEM (`siem: {type: none}`) has nothing either of the two SIEM sentences
+    could be "not checked" against, so it gets the one line section 4 carries instead — the flag
+    comes from `coverage.siem_configured`, and a report with no site keeps today's two sentences."""
     points = []
     for f in findings:
         if f["severity"] not in SUMMARY_SEVERITIES:
@@ -168,6 +171,9 @@ def _summary_points(findings: list[dict], kpis: dict) -> list[str]:
         points.append(f"{f['title']}: {len(names)} {unit} ({shown})")
     sev = kpis["findings_by_severity"]
     points.append(f"{sev['medium']} medium, {sev['low']} low, {sev['info']} info findings")
+    if not siem_configured:
+        points.append("No SIEM is configured for this site")
+        return points
     agents = kpis["agents"]
     silent = agents.get("not_reporting", 0)
     points.append(f"{agents['devices']} of {kpis['devices']} devices run an active SIEM agent"
@@ -224,8 +230,10 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
     return {"checked": checked,
             # Whether this site has a SIEM at all. `siem: {type: none}` means section 4 has no
             # register to talk about, and says so in one line instead of three sentences about
-            # agents; a report built with no site (its folder is gone) keeps the old wording,
-            # because nothing here knows what the site was configured with.
+            # agents; the same flag leaves the two SIEM tiles, the agent clause of the quiet line,
+            # Appendix A's agent column and the two SIEM summary sentences out too. A report built
+            # with no site (its folder is gone) keeps the old wording, because nothing here knows
+            # what the site was configured with.
             "siem_configured": site is None or site.siem_type != "none",
             "with_agent": [{"id": d["id"], "name": _device_name(d), "agent_name": d["wazuh"]["name"]}
                            for d in devices if checked and agent_active(d)],
@@ -457,6 +465,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     expanded = _with_agent_stamps(_expand_findings(findings, devices), site)
     kpis = _kpis(devices, findings, wazuh)
+    coverage = _coverage(devices, kpis, wazuh, site)   # the summary asks it whether there is a SIEM
     appendix_a, appendix_b, appendix_c = _appendices(devices)
     org = site.report_org if site else "Unknown organisation"
     return {
@@ -475,13 +484,13 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                                   else REPORT_TEXT_DEFAULTS["cover_kicker"]),
                  "cover_note": site.report_cover_note if site else REPORT_TEXT_DEFAULTS["cover_note"]},
         "kpis": kpis,
-        "summary_points": _summary_points(expanded, kpis)
+        "summary_points": _summary_points(expanded, kpis, coverage["siem_configured"])
         + [p for p in [report_vulns.summary_point(vulns_ctx)] if p],
         "findings": expanded,
         "rule_errors": report.get("rule_errors") or [],
         "warnings": [w for w in report.get("warnings") or [] if isinstance(w, str)],
         "services": _services(devices),
-        "coverage": _coverage(devices, kpis, wazuh, site), "fleet": fleet_ctx,
+        "coverage": coverage, "fleet": fleet_ctx,
         "changes": _changes(diff),
         "actions": [{"severity": f["severity"], "title": f["title"], "action": f["action"],
                      "devices": len(f["devices"])}

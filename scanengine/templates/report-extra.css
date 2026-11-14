@@ -12,8 +12,15 @@
                   font-family: "Segoe UI", Arial, sans-serif; font-size: 8.5pt; color: #5a6b7d }
 }
 
+/* The KPI strip: the house sheet pins five columns, and a site whose site.yml says
+   `siem: {type: none}` prints three tiles — the two SIEM tiles have no figure and no register to
+   be missing one against (report.html, section 1). Auto-fit keeps five equal tiles at A4 with the
+   five-tile page exactly as it printed, and lets a three-tile page fill the row with three. */
+.kpis { grid-template-columns: repeat(auto-fit, minmax(30mm, 1fr)) }
+
 /* Appendix A: the port list is the widest column; without a floor auto layout squeezes it to one
-   port per line and the inventory runs to twice the pages. */
+   port per line and the inventory runs to twice the pages. It is `last-child` whether or not the
+   site has the agent column, which a site with no SIEM does not. */
 table.inventory td:last-child { min-width: 11em }
 table.inventory td:nth-child(2) { max-width: 7em }
 

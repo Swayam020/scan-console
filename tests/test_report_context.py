@@ -300,6 +300,38 @@ def test_a_site_that_names_no_siem_says_so_in_the_coverage_context(tmp_path, sit
     assert build_ctx(tmp_path / "run-unsited", None)["coverage"]["siem_configured"] is True
 
 
+def test_the_summary_of_a_site_with_no_siem_says_that_instead_of_naming_a_siem(tmp_path, site):
+    """The summary is what a reader skims, so it cannot promise a SIEM figure this site has no
+    source for: the agent line and the alerts line go, and the one line section 4 carries stands in
+    for both. A site that does name a SIEM keeps both sentences, unchanged — see the test above."""
+    none_root = tmp_path / "no-siem-summary"
+    make_site(none_root, name="none-site", siem=NO_SIEM)
+    points = build_ctx(tmp_path / "run-none-summary",
+                       load_site("none-site", root=none_root))["summary_points"]
+    assert points == [
+        "SMB signing not required: 1 device(s) (FILE01)",
+        "No Wazuh agent: 2 device(s) (CAM01, ADMIN)",
+        "0 medium, 0 low, 1 info findings",
+        "No SIEM is configured for this site"]
+    assert not [p for p in points if "SIEM agent" in p or "SIEM alerts" in p], points
+    assert build_ctx(tmp_path / "run-siem-summary", site)["summary_points"][-2:] == [
+        "1 of 3 devices run an active SIEM agent", "The SIEM raised 7 alert(s) about the scan"]
+
+
+def test_the_summary_of_a_site_with_no_siem_still_reports_what_the_scan_saw(tmp_path, site):
+    """Only the two SIEM sentences are keyed on the flag: the findings and the severity counts are
+    the run's own, and an unsited run (which cannot know what the site was configured with) keeps
+    today's two sentences."""
+    none_root = tmp_path / "no-siem-summary2"
+    make_site(none_root, name="none-site", siem=NO_SIEM)
+    none = build_ctx(tmp_path / "run-none-summary2", load_site("none-site", root=none_root))
+    assert none["summary_points"][1] == "No Wazuh agent: 2 device(s) (CAM01, ADMIN)"
+    assert none["summary_points"][2] == "0 medium, 0 low, 1 info findings"
+    unsited = build_ctx(tmp_path / "run-unsited-summary", None)["summary_points"]
+    assert unsited[-2:] == ["1 of 3 devices run an active SIEM agent",
+                            "The SIEM raised 7 alert(s) about the scan"]
+
+
 def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, site):
     ctx = build_ctx(tmp_path, site)
     assert ctx["changes"] == {"previous": "20261110_100000", "new": ["192.0.2.9"],
