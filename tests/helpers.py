@@ -1,8 +1,11 @@
-"""Test helpers: synthetic scope, a fake guard, and nmap XML builders. No real network."""
+"""Test helpers: synthetic scope, a fake guard, nmap XML builders, and a planted site run folder
+(what a purge or a run listing reads). No real network."""
 import ipaddress
+import json
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
+from scanengine.run import RunState, StageState
 from scanengine.scope import Scope
 from scanengine.stages import StageContext
 from scanengine.tools import ToolInfo
@@ -110,3 +113,34 @@ def vet_calls(guard: "FakeGuard", scope=None, run_dir: Path | None = None) -> No
               run_dir or guard.run_dir, (run_dir or guard.run_dir) / "tpl")
     for tool, args in guard.calls:
         GRAMMARS[tool].vet(args, ctx)
+
+
+PLANT_RANGE = "192.0.2.0/29"        # a synthetic range for a planted run, RFC 5737
+
+
+def plant_run(site_dir: Path, run_id: str, *, files: dict[str, bytes | str] | None = None,
+              state="done", profile="quick", started=None, finished=None, engagement=None,
+              extra: dict | None = None) -> Path:
+    """One site's run folder: `<site_dir>/<run_id>/` with a `run.json` written through
+    `RunState.save` and the given files, so a purge or a listing test has a tree to enumerate.
+    `files` keys are run-relative POSIX paths and bodies text or bytes — a `tls/…` key makes the
+    subdirectory, and a file the save itself makes (`run.json.tmp`) survives, because the files go
+    in after the save. `started` and `finished` are written as given: `None` plants a run with no
+    such stamp and a non-date plants one whose stamp will not parse. `extra` keys are merged into
+    the run.json after the save, so a test can plant a key `RunState` has no field for."""
+    site_dir, run_dir = Path(site_dir), Path(site_dir) / run_id
+    run_dir.mkdir(parents=True)
+    RunState(id=run_id, range=PLANT_RANGE, profile=profile, started=started,
+             scanner_ip="192.0.2.6", privileged=False,
+             stages={"discover": StageState(state="done")}, state=state, finished=finished,
+             site=site_dir.name, engagement=engagement).save(run_dir)
+    if extra:
+        path = run_dir / "run.json"
+        raw = json.loads(path.read_text())
+        raw.update(extra)
+        path.write_text(json.dumps(raw, indent=1))
+    for rel, body in (files or {}).items():
+        path = run_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body if isinstance(body, bytes) else body.encode())
+    return run_dir
