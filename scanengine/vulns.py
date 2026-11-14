@@ -5,7 +5,9 @@ import-harness`. Local and deterministic: no network, no SIEM (works with `siem:
 opened read-only. A missing or empty KB skips the step with a note that says how to get one; a
 file that is not a KB fails the step with the reason. Neither ever stops the run. A step that
 does not finish sets an earlier vulns.json aside as vulns.stale.json (renamed, not deleted), so a
-rebuild without a KB never attaches, renders or fires rules on rows from another lookup.
+rebuild without a KB never attaches, renders or fires rules on rows from another lookup. A
+vulns.json that exists but cannot be parsed is `UNREADABLE`, not no rows: the report says the CVE
+results are unreadable, never that the lookup did not happen.
 
 vulns.json is {"knowledge_base": {...}, "vulns": [rows]}: the rows are
 scanengine.vulnkb.model's VulnFinding.to_json(), sorted; knowledge_base dates the KB's feeds
@@ -13,7 +15,9 @@ from its meta rows. A bare array (written before the date line) still loads.
 
 The services are the inventory's port records (inventory.build): the nmap product string as the
 banner, nmap's CPEs and version. Matching, confidence and the KEV/EPSS join are
-scanengine.vulnkb.model.analyse_vulns; nothing is decided here.
+scanengine.vulnkb.model.analyse_vulns; nothing is decided here. A port with neither is passed
+over, and counted (`services_without_product`), so a step that matched nothing cannot be read as
+a step that looked everything up and found the network clean.
 """
 import json
 import os
@@ -34,6 +38,17 @@ KB_ENV = "SCAN_VULNKB"          # a KB somewhere else than ~/.local/share/scan-c
 GET_A_KB = "run `scan update-kb` (online) or `scan import-kb` (offline bundle) first"
 
 
+class _Unreadable:
+    """The third answer a vulns.json can give, beside its rows and beside `None` — the same shape
+    app/rundata.py uses for a run's other artefacts."""
+
+    def __repr__(self) -> str:
+        return "UNREADABLE"
+
+
+UNREADABLE = _Unreadable()
+
+
 @dataclass
 class VulnsResult:
     state: str                   # done | skipped | failed
@@ -46,15 +61,27 @@ def kb_path() -> Path:
     return Path(env) if env else default_store_path()
 
 
+def _matchable(p: dict) -> bool:
+    """Whether the lookup can do anything with this port: an nmap product string or a CPE."""
+    return bool(p.get("product")) or any(isinstance(c, str) and c for c in p.get("cpes") or [])
+
+
+def ports_without_product(devices: list[dict]) -> int:
+    """Ports the lookup passed over for want of a product string or a CPE. Counted, because
+    `services: 0` otherwise reads as "looked every service up, nothing matched" when it means
+    "there was nothing to match" (audit item 12)."""
+    return sum(1 for d in devices for p in d.get("ports") or [] if not _matchable(p))
+
+
 def observed_services(devices: list[dict]) -> list[ObservedService]:
     """One per port that has a product string or a CPE to match; in device, then port order."""
     out = []
     for d in devices:
         for p in d.get("ports") or []:
+            if not _matchable(p):
+                continue
             product = p.get("product") or ""
             cpes = tuple(c for c in p.get("cpes") or [] if isinstance(c, str) and c)
-            if not product and not cpes:
-                continue
             out.append(ObservedService(device=d["id"], port=p.get("port"), banner=product,
                                        cpe=None, cpes=cpes, version=p.get("version") or None,
                                        service=p.get("service") or None))
@@ -151,28 +178,45 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
             store.close()
     _write(Path(run_dir) / VULNS_JSON, findings, kb)
     return VulnsResult("done", counts={
-        "services": len(services), "cves": len(findings),
+        "services": len(services),
+        "services_without_product": ports_without_product(devices),
+        "cves": len(findings),
         "kev": sum(1 for f in findings if f.kev),
         "distro": sum(1 for f in findings if f.confidence == "distro"),
         "banner": sum(1 for f in findings if f.confidence == "banner")})
 
 
 def _load(run_dir: Path):
+    """vulns.json as parsed JSON, None for one this run never wrote, UNREADABLE for one it wrote
+    and this reader cannot parse — the same three answers app/rundata.py keeps apart."""
     try:
-        return json.loads((Path(run_dir) / VULNS_JSON).read_text())
-    except (OSError, ValueError):
+        text = (Path(run_dir) / VULNS_JSON).read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError):        # a folder, a file we may not read, bytes that are not UTF-8
+        return UNREADABLE
+    try:
+        return json.loads(text)
+    except ValueError:                   # a half-written, truncated or hand-edited file
+        return UNREADABLE
 
 
-def load_vulns(run_dir: Path) -> list[dict] | None:
-    """vulns.json's rows, or None when the run has none (step skipped, failed or never run).
-    vulns.stale.json is never read."""
+def load_vulns(run_dir: Path) -> "list[dict] | _Unreadable | None":
+    """vulns.json's rows, None when the run has none (step skipped, failed or never run), or
+    `UNREADABLE` when the run wrote the file and it cannot be parsed: "no CVEs" and "we could not
+    read the CVEs" are two facts, and a run folder can hold either (audit item 13). A file that
+    parses but is not a list of rows is no rows, not an unreadable one. vulns.stale.json is never
+    read."""
     data = _load(run_dir)
+    if data is UNREADABLE:
+        return UNREADABLE
     rows = data.get("vulns") if isinstance(data, dict) else data
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
 
 
 def load_kb_as_of(run_dir: Path) -> dict | None:
+    """The KB's feed dates as this run recorded them; None for a run that wrote no vulns.json and
+    for one it wrote that this reader cannot parse — either way it has said nothing about the KB."""
     data = _load(run_dir)
     kb = data.get("knowledge_base") if isinstance(data, dict) else None
     return kb if isinstance(kb, dict) else None
@@ -180,8 +224,9 @@ def load_kb_as_of(run_dir: Path) -> dict | None:
 
 def attach(devices: list[dict], rows: list[dict] | None) -> None:
     """Each device's vulns.json rows as device["vulns"] (the vuln_* rule conditions read them).
-    No vulns.json: no key at all, so a rule cannot read "looked up, nothing found" into it."""
-    if rows is None:
+    No vulns.json, or one that cannot be read: no key at all, so a rule cannot read "looked up,
+    nothing found" into a lookup that either never happened or could not be read."""
+    if rows is None or rows is UNREADABLE:
         return
     keep = ("port", "cve", "cvss", "kev", "epss", "confidence", "status", "source")
     by_device: dict[str, list[dict]] = {}

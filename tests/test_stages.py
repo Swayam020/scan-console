@@ -335,6 +335,7 @@ def test_smb_fingerprints_non_fragile_hosts_with_445_open(tmp_path):
     assert saved["192.0.2.10"]["dc"] is True and saved["192.0.2.11"]["signing"] is False
     assert result.state == "done"
     assert result.counts == {"hosts": 3, "fingerprinted": 3, "fragile_skipped": 1}
+    assert result.reason is None                       # nothing was left unanswered to say so
 
 
 def test_smb_without_targets_is_done_and_calls_nothing(tmp_path):
@@ -362,6 +363,25 @@ def test_smb_exit_code_fails_the_stage_only_when_nothing_was_read(tmp_path):
     (tmp_path / "smb.log").unlink()
     result = smb.run(make_ctx(tmp_path, nxc_plays(tmp_path, rc=1), tools=tool_infos("nxc")))
     assert result.state == "done" and result.counts["fingerprinted"] == 1
+
+
+def test_item15_a_half_answered_smb_pass_says_which_part_was_missing(tmp_path):
+    """Item 15: six hosts answering 445, nxc returning lines for four (one timed out, one line was
+    torn) — a `done` stage with no reason reads as all six fingerprinted, and the smbv1/signing/DC
+    rules match nothing on the two that were not, which is not the same as a host without SMB."""
+    ports_json(tmp_path, {"192.0.2.10": [445], "192.0.2.11": [445], "192.0.2.12": [445],
+                          "192.0.2.13": [445], "192.0.2.14": [445], "192.0.2.15": [445]})
+    guard = nxc_plays(tmp_path)
+    result = smb.run(make_ctx(tmp_path, guard, tools=tool_infos("nxc")))
+    assert result.state == "done"
+    assert result.counts == {"hosts": 6, "fingerprinted": 4, "fragile_skipped": 0}
+    assert result.reason == "2 of 6 targets returned nothing"
+
+
+def test_item15_a_fully_answered_pass_still_has_no_reason(tmp_path):
+    ports_json(tmp_path, {"192.0.2.10": [445], "192.0.2.11": [445], "192.0.2.12": [445]})
+    result = smb.run(make_ctx(tmp_path, nxc_plays(tmp_path), tools=tool_infos("nxc")))
+    assert result.state == "done" and result.reason is None
 
 
 # --- web: httpx in front of nuclei (M5 Task 5) ---------------------------------------------
@@ -418,7 +438,32 @@ def test_web_quick_profile_runs_httpx_only(tmp_path):
     result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": False},
                               tools=tool_infos("nmap", "nuclei", "httpx")))
     assert [t for t, _ in guard.calls] == ["httpx"] and result.state == "done"
-    assert result.counts == {"urls": 1, "confirmed": 1, "unparsed": 2}
+    assert result.counts == {"urls": 1, "confirmed": 1, "unparsed": 2, "httpx_rows_dropped": 4}
+
+
+def test_web_publishes_the_httpx_rows_it_dropped(tmp_path):
+    """Item 14: httpx answered for four rows of the file that are no web service (a failed probe, a
+    port of "abc", a line that is not an object, a torn line); published, or the next run sees
+    those services as ones it has never checked."""
+    ports_json(tmp_path, {"192.0.2.2": [80, 443], "192.0.2.3": [8080, 8443], "192.0.2.40": [80]})
+    scope = make_scope(["192.0.2.0/24"], fragile=["192.0.2.40/32"])
+    guard = httpx_then_nuclei(tmp_path, (FIXTURES / "m5" / "httpx.json").read_text())
+    result = web.run(make_ctx(tmp_path, guard, scope=scope, profile={"nuclei": False},
+                              tools=tool_infos("nmap", "nuclei", "httpx")))
+    assert result.counts["confirmed"] == 3                  # the three services the rows name
+    assert result.counts["httpx_rows_dropped"] == 4
+    assert result.counts["unparsed"] == 2                   # the unreadable lines, counted alone too
+
+
+def test_web_says_nothing_about_dropped_rows_when_there_were_none(tmp_path):
+    """0 dropped rows is not a fact worth the stage's counts, the way a dropped nuclei line is."""
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    row = json.dumps({"url": "http://192.0.2.2:80", "host": "192.0.2.2", "port": "80",
+                      "scheme": "http"})
+    guard = httpx_then_nuclei(tmp_path, row + "\n")
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": False},
+                              tools=tool_infos("nmap", "nuclei", "httpx")))
+    assert result.counts == {"urls": 1, "confirmed": 1, "unparsed": 0}
 
 
 def test_web_nothing_confirmed_means_no_nuclei(tmp_path):
@@ -546,6 +591,26 @@ def test_web_publishes_requests_per_service_not_minutes(tmp_path):
     assert any(c.get("pass_a_total_requests") == 16600
                and c.get("pass_a_requests_per_service") == 8300
                and "eta_s" not in c for c in seen)
+
+
+def test_web_a_failed_pass_a_says_pass_b_never_ran(tmp_path):
+    """Item 11: a pass A that exits 1 leaves pass B unrun, and its counts used to sit at the preset
+    0 — the same word as "pass B ran and no service lacked tags"."""
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    row = json.dumps({"url": "http://192.0.2.2:80", "host": "192.0.2.2", "port": "80",
+                      "scheme": "http"})
+
+    def handler(tool, args, log):
+        if tool == "httpx":
+            (tmp_path / "httpx.json").write_text(row + "\n")
+            return 0
+        assert "-as" not in args, "pass B must not run after a failed pass A"
+        return 1
+
+    result = web.run(make_ctx(tmp_path, FakeGuard(tmp_path, handler=handler),
+                              profile={"nuclei": True}, tools=tool_infos("nuclei", "httpx")))
+    assert result.state == "failed" and "nuclei pass A exited 1" in result.reason
+    assert result.counts["pass_b_services_without_tags"] == web.NOT_RUN
 
 
 # --- tls: testssl.sh, one target at a time (M5 Task 6) -------------------------------------

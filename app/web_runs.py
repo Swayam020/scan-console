@@ -186,11 +186,16 @@ def _analyst_info(c, site: str, run_dir) -> dict:
     analyst.json exists but will not parse has no notes to show and no successful analysis either:
     the panel says the output is unreadable rather than offering a link to a page that 404s (audit
     item 10), and the failed word stands in for the run.json stage row, which the engine wrote
-    before whatever truncated the file."""
+    before whatever truncated the file.
+
+    A site that will not load is a third answer, beside configured and unconfigured: `error` holds
+    the loader's own reason (as console.overview() keeps it) and the panel says so, rather than
+    reporting "no analyst" for a site whose site.yml was never read (audit item 17)."""
+    error = None
     try:
         configured = load_site(site, c.sites_root).analyst is not None
-    except (SiteError, OSError):
-        configured = False
+    except (SiteError, OSError) as exc:
+        configured, error = False, f"site could not be loaded: {exc}"
     try:
         status = (run_dir / "analyst.status").read_text(encoding="utf-8").strip() or None
     except OSError:
@@ -203,7 +208,7 @@ def _analyst_info(c, site: str, run_dir) -> dict:
             notes = False
             if status in (None, "done"):        # the file is there, and nothing can read it
                 status = f"failed: analyst output unreadable: {exc}"
-    return {"configured": configured, "status": status, "notes": notes}
+    return {"configured": configured, "status": status, "notes": notes, "error": error}
 
 
 @router.get("/runs/{site}/{run_id}")

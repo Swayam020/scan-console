@@ -12,6 +12,7 @@ rows and a count of the rest. The KB's feed dates (vulns.json knowledge_base.lin
 """
 from scanengine.vulnkb.model import NOFIX, UNVERIFIED
 from scanengine.vulnkb.nvd import NVD_NOTICE_TOU
+from scanengine.vulns import UNREADABLE, VULNS_JSON
 
 TABLE_CAP = 25
 APPENDIX_CAP = 200
@@ -73,12 +74,27 @@ def _device_name(device: dict) -> str:
     return n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or device["id"]
 
 
+def _stage_counts(stage) -> dict:
+    """The vulns step's own counts, as run.json holds them; {} for a run that recorded none."""
+    counts = stage.counts if stage is not None else None
+    return counts if isinstance(counts, dict) else {}
+
+
 def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                   hide_low_nofix: bool, kb_as_of: str | None = None) -> dict | None:
-    """None for a run from before the vulns step (no stage, no vulns.json): no section at all."""
+    """None for a run from before the vulns step (no stage, no vulns.json): no section at all.
+    `UNREADABLE` rows get a section that says the results cannot be read, which is a different fact
+    from a lookup that did not happen."""
     if rows is None and stage is None:
         return None
     status = stage.state if stage is not None else "done"
+    if rows is UNREADABLE:
+        # the run wrote vulns.json and this reader cannot parse it: a section that says so, never
+        # the "not looked up" of a step that skipped (audit item 13)
+        reason = stage.reason if stage is not None and stage.reason else None
+        return {"status": "unreadable", "unreadable": True, "kb_as_of": None,
+                "note": VULNS_JSON if reason is None else f"{VULNS_JSON} ({reason})",
+                "notices": list(NOTICES)}
     if rows is None:
         return {"status": status if status != "done" else "failed",
                 "note": (stage.reason if stage is not None and stage.reason
@@ -166,6 +182,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     return {"status": status, "note": stage.reason if stage is not None else None,
             "total": len(rows), "shown": len(shown), "hidden_nofix": len(low_nofix),
             "unverified": len(unverified), "kb_as_of": kb_as_of,
+            # no service had a product string or a CPE to match, so the empty tables below are not
+            # a negative finding about the network (audit item 12)
+            "nothing_to_match": _stage_counts(stage).get("services") == 0,
             "devices": len({r.get("device") for r in shown}),
             "kev": len({r.get("cve") for r in shown if r.get("kev")}),
             "banner": sum(1 for r in shown if r.get("confidence") == "banner"),

@@ -193,6 +193,36 @@ def test_parse_httpx_of_a_missing_file_is_empty(tmp_path):
     assert parse_httpx(tmp_path / "httpx.json") == []
 
 
+from scanengine.parsers import httpx_pairs                          # noqa: E402
+
+
+def test_httpx_pairs_counts_the_rows_that_came_to_nothing():
+    """Item 14: a row httpx wrote that this parser cannot use is a web service missing from
+    httpx.json's consumers, and it has to be countable: rows skipped + lines that were no object."""
+    rows, dropped = httpx_pairs(FIXTURES / "m5" / "httpx.json")
+    assert [(r["ip"], r["port"]) for r, _raw in rows] == [("192.0.2.2", 80), ("192.0.2.2", 443),
+                                                          ("192.0.2.3", 8443)]
+    # failed:true (8080), the non-numeric port, the list line and the torn last line
+    assert dropped == 4
+    # the raw object travels with its row, for the fields parse_httpx does not keep
+    assert rows[0][1]["status_code"] == 200
+    # parse_httpx is the same rows without the count, for a caller that only wants the rows
+    assert parse_httpx(FIXTURES / "m5" / "httpx.json") == [row for row, _raw in rows]
+
+
+def test_httpx_pairs_of_a_missing_file_is_no_rows_and_nothing_dropped(tmp_path):
+    assert httpx_pairs(tmp_path / "httpx.json") == ([], 0)
+
+
+def test_httpx_pairs_counts_a_port_of_two_numbers_as_a_dropped_row(tmp_path):
+    """The trigger: httpx writes "port": "443,443" for one host, and that web service used to
+    disappear from every consumer of httpx.json without a trace."""
+    (tmp_path / "httpx.json").write_text(json.dumps(
+        {"url": "https://198.51.100.7:443", "host": "198.51.100.7", "port": "443,443",
+         "scheme": "https"}) + "\n")
+    assert httpx_pairs(tmp_path / "httpx.json") == ([], 1)
+
+
 # --- testssl.sh (M5 Task 6) ------------------------------------------------------------------
 from scanengine.parsers import parse_testssl                         # noqa: E402
 

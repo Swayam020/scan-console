@@ -37,7 +37,7 @@ from scanengine.nuclei_pass_a import (
     pass_a_template_paths,
     requests_per_service,
 )
-from scanengine.parsers import jsonl, nuclei_lines, parse_httpx
+from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, unusable_reason, usable
 
@@ -133,6 +133,7 @@ def _publish_findings(counts: dict, run_dir: Path) -> None:
 
 
 ALL_CARRIED = "not run (all carried)"
+NOT_RUN = "not run"               # pass B never ran, so its counts are no count at all (audit 11)
 
 
 def _nuclei_version(ctx: StageContext) -> str | None:
@@ -182,10 +183,12 @@ def run(ctx: StageContext) -> StageResult:
         if rc != 0:
             return StageResult("failed", reason=f"httpx exited {rc}")
         asked = set(urls)
-        answered = {f"{r['scheme']}://{r['ip']}:{r['port']}"
-                    for r in parse_httpx(ctx.run_dir / "httpx.json")}
+        rows, dropped = httpx_pairs(ctx.run_dir / "httpx.json")
+        answered = {f"{r['scheme']}://{r['ip']}:{r['port']}" for r, _raw in rows}
         urls = [u for u in urls if u in answered & asked]   # nuclei only where httpx got a reply
         counts |= {"confirmed": len(urls), "unparsed": jsonl(ctx.run_dir / "httpx.json")[1]}
+        if dropped:          # a line httpx wrote that is no web service to the rest of the run
+            counts["httpx_rows_dropped"] = dropped   # only when non-zero, like agents_lines_dropped
     elif httpx:
         counts |= {"confirmed": 0, "unparsed": 0}
     if not nuclei:
@@ -226,7 +229,8 @@ def run(ctx: StageContext) -> StageResult:
         "templates_sha256": templates["templates_sha256"],
         "pass_b_templates_selected": "not available",
         "pass_b_total_requests": "not available",
-        "pass_b_services_without_tags": 0,
+        # until pass B has run these are its own words, not a count of nothing
+        "pass_b_services_without_tags": NOT_RUN,
     }
     ctx.report_counts(dict(counts))
     if not urls:                                   # every service unchanged: no nuclei call at all

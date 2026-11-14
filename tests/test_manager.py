@@ -579,8 +579,21 @@ def test_an_engine_that_refuses_to_start_leaves_its_stderr_in_last_error(harness
     assert h.manager.start(request()) == (SITE, RUN_ID)
     assert wait_until(lambda: bool(h.manager.last_error)), "the watcher recorded nothing"
     assert "no in-scope addresses in 192.0.2.0/29" in h.manager.last_error
+    assert "without writing anything" not in h.manager.last_error   # it did write its refusal
     assert h.manager.active() is None
     assert not (runs_root / SITE / RUN_ID).exists()           # nothing was created for it
+
+
+def test_item16_a_launch_failure_with_an_empty_log_is_not_an_empty_error(harness, runs_root):
+    """Item 16: the child died before it wrote a line, so the tail the watcher kept was "" and the
+    New-scan page showed a failure with nothing said about it."""
+    h = harness(engine=False)                       # a child that exits at once and writes nothing
+    assert h.manager.start(request()) == (SITE, RUN_ID)
+    assert wait_until(lambda: bool(h.manager.last_error)), "the watcher recorded nothing"
+    assert h.manager.last_error == (
+        f"the engine exited without writing anything to {h.log_paths[0]}")
+    assert h.manager.active() is None
+    assert not (runs_root / SITE / RUN_ID).exists()
 
 
 def test_log_tail_is_the_running_stage_log_then_the_engine_log(runs_root):

@@ -209,27 +209,35 @@ def parse_httpx(path: Path) -> list[dict]:
     """httpx -json: one row per answered URL, {ip, port: int, scheme, url, status, title,
     webserver, tech}. `failed: true` rows and rows without a usable address or port are dropped;
     title/webserver/tech, absent when the server sends none, are "" / []. Every string is the
-    scanned host's own text, so it is length-bounded and only ever rendered escaped."""
-    return [row for row, _raw in httpx_pairs(path)]
+    scanned host's own text, so it is length-bounded and only ever rendered escaped. A reader that
+    also has to say how much of the file it could NOT use asks `httpx_pairs`, which is this with the
+    dropped-row count."""
+    return [row for row, _raw in httpx_pairs(path)[0]]
 
 
-def httpx_pairs(path: Path) -> list[tuple[dict, dict]]:
+def httpx_pairs(path: Path) -> tuple[list[tuple[dict, dict]], int]:
     """parse_httpx's rows, each with the raw object it came from (the incremental web check
-    fingerprints fields parse_httpx does not keep, such as hash.body_sha256)."""
-    rows = []
-    for obj in jsonl(path)[0]:
-        if obj.get("failed") is True:
-            continue
+    fingerprints fields parse_httpx does not keep, such as hash.body_sha256), and how many rows
+    came to nothing: a row httpx wrote that no consumer of these rows will ever see (a failed
+    probe, no usable address, port or scheme) counted together with the lines that were not JSON
+    objects at all, because to the run's reader both say the same thing — that web service is not
+    in httpx.json, and the next run will meet it as if it were new (audit item 14)."""
+    rows, dropped = [], 0
+    objs, bad_lines = jsonl(path)
+    for obj in objs:
         url = obj.get("url") if isinstance(obj.get("url"), str) else ""
         try:
             parts = urlsplit(url)
         except ValueError:
+            dropped += 1
             continue
         host = obj.get("host") if isinstance(obj.get("host"), str) else ""
         ip = host if _ipv4(host) else parts.hostname or ""
         port = _port_number(obj.get("port"))
         scheme = obj.get("scheme") if obj.get("scheme") in ("http", "https") else parts.scheme
-        if not _ipv4(ip) or port is None or scheme not in ("http", "https"):
+        if obj.get("failed") is True or not _ipv4(ip) or port is None \
+                or scheme not in ("http", "https"):
+            dropped += 1
             continue
         status = obj.get("status_code")
         tech = obj.get("tech") if isinstance(obj.get("tech"), list) else []
@@ -237,7 +245,7 @@ def httpx_pairs(path: Path) -> list[tuple[dict, dict]]:
                      "status": status if type(status) is int else None,
                      "title": _text(obj.get("title")), "webserver": _text(obj.get("webserver")),
                      "tech": [_text(t) for t in tech if isinstance(t, str)]}, obj))
-    return rows
+    return rows, dropped + bad_lines
 
 
 # testssl.sh ids we act on. Certificate trust, the grade, DNS CAA, HSTS and header rows are never

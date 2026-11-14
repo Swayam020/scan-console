@@ -103,7 +103,9 @@
 
 {% if vulns %}
 <h2 id="cves">2b Known vulnerabilities (CVEs)</h2>
-{% if vulns.status != "done" %}
+{% if vulns.unreadable %}{# the step ran and wrote this: the results are there and cannot be read #}
+<p class="note">CVE results unreadable: {{ vulns.note }}.</p>
+{% elif vulns.status != "done" %}
 <p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
 {% else %}
 <p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}{% if vulns.hidden_nofix %} {{ vulns.hidden_nofix }} Ubuntu no-fix CVE{{ "" if vulns.hidden_nofix == 1 else "s" }} below CVSS 7 {{ "is" if vulns.hidden_nofix == 1 else "are" }} left out of these tables and listed in Appendix G.{% endif %}</p>
@@ -139,7 +141,11 @@
 </table>
 {% if vulns.by_cve.more %}<p class="quiet">… and {{ vulns.by_cve.more }} more CVEs.</p>{% endif %}
 {% else %}
+{% if vulns.nothing_to_match %}{# no service had anything to match: not a clean network (audit 12) #}
+<p class="empty">Nothing to match: no service in this run has a product string or CPE.</p>
+{% else %}
 <p class="empty">No CVE in the knowledge base matched a service found in this run.</p>
+{% endif %}
 {% endif %}
 {% endif %}
 {% if vulns.kb_as_of %}<p class="quiet">{{ vulns.kb_as_of }}</p>{% endif %}

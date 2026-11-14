@@ -70,6 +70,7 @@ class NvdImportStats:
     feed: str
     cves_upserted: int
     cves_rejected_skipped: int
+    items_skipped_malformed: int     # items with no `id`: a format change, not a small feed
     cpe_matches_upserted: int
     peak_rss_bytes: int
     sha256_uncompressed: str | None
@@ -198,7 +199,9 @@ def stream_import_nvd_json(
     """Stream-parse with ijson. Never json.loads the document.
     For each vulnerabilities[i].cve: map to CveRecord + CpeMatch rows;
     a rejected record is stored rejected=True with no CPE matches (so a later rejection
-    replaces an earlier run's row). Commit at least every 1,000 CVEs.
+    replaces an earlier run's row). An item with no `id` is counted in `items_skipped_malformed`
+    and passed over: it has no key to store under, and the count is what tells the operator that
+    the feed changed shape. Commit at least every 1,000 CVEs.
     After each batch, if rss_bytes() > rss_limit_bytes, raise MemoryError.
     On abort, do not commit the current batch."""
     tracker = tracker or MemoryTracker()
@@ -206,6 +209,7 @@ def stream_import_nvd_json(
     reader = _HashingReader(fp)
     upserted = 0
     rejected = 0
+    malformed = 0
     cpe_count = 0
     processed = 0
     store.begin_batch()
@@ -214,6 +218,9 @@ def stream_import_nvd_json(
             cve = item.get("cve") or item
             cve_id = cve.get("id")
             if not cve_id:
+                # nothing keys this record, so it cannot be stored: counted (audit item 19), or a
+                # publisher that stops writing `id` looks like a feed that simply has less in it
+                malformed += 1
                 continue
             if _is_rejected(cve):
                 # a CVE rejected in a later feed must not keep an earlier run's row and CPE
@@ -274,6 +281,7 @@ def stream_import_nvd_json(
         feed=feed,
         cves_upserted=upserted,
         cves_rejected_skipped=rejected,
+        items_skipped_malformed=malformed,
         cpe_matches_upserted=cpe_count,
         peak_rss_bytes=tracker.peak_rss_bytes(),
         sha256_uncompressed=reader.hexdigest(),

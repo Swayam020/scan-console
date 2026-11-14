@@ -4,6 +4,7 @@ from __future__ import annotations
 import bz2
 import gzip
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -319,6 +320,26 @@ def test_wave3_item9_oval_import_stats_are_in_the_notes_per_release(tmp_path):
     assert "0 unverified rows" in cve[0] and "0 skipped (class/status)" in cve[0]
     assert "peak RSS" in cve[0]
     assert any(n.startswith("oval-jammy-usn:") for n in result.notes)
+
+
+def test_item19_the_nvd_note_counts_the_items_it_walked_past(tmp_path):
+    """Item 19: an item with no `id` is skipped, and the count is printed with the rest of that
+    feed's stats — a publisher format change has to show as a number, not a quiet fall in the
+    CVE count."""
+    doc = json.loads((FX / "nvd" / "nvdcve-2.0-synthetic.json").read_text(encoding="utf-8"))
+    doc["vulnerabilities"].append({"cve": {"data_type": "CVE"}})          # no id at all
+    payload = json.dumps(doc).encode("utf-8")
+    files = _files()
+    files[NVD_FEED_GZ.format(name="2024")] = gzip.compress(payload)
+    files[NVD_FEED_META.format(name="2024")] = (                           # sha256: uncompressed
+        b"lastModifiedDate:2026-01-15T00:00:00.000+00:00\nsha256:"
+        + hashlib.sha256(payload).hexdigest().encode() + b"\n")
+    result = _run(tmp_path, [], feeds=["nvd"], files=files)
+    assert result.ok, result.notes
+    note = [n for n in result.notes if n.startswith("nvd-2024:")]
+    assert len(note) == 1, result.notes
+    assert "1 items skipped (no id)" in note[0]
+    assert "3 CVEs" in note[0] and "1 rejected skipped" in note[0]         # the rest is unchanged
 
 
 # fix wave 3 item 12: file: URIs from Path.as_uri(), sqlite3 errors reach the CLI as a message,

@@ -335,3 +335,50 @@ def test_a_stage_skipped_for_a_missing_or_rejected_tool_shows_the_reason(tmp_pat
     for text in ('data-stage="smb"', "nxc is not installed", 'data-stage="tls"',
                  "not testssl: identity check failed", 'data-stage="ssh"'):
         assert text in body, text
+
+
+# --- item 17: a site that will not load is not a site with no analyst ------------------------
+from app.web_runs import _analyst_info                              # noqa: E402
+
+ANALYST = {"url": "http://127.0.0.1:9/v1", "model": "reader"}
+BAD_THEME = {"name": "navy", "logo": "logo.txt"}        # refused: a .txt is no image
+
+
+def resite(tmp_path, cfg_extra: dict):
+    """Rewrite the site with extra keys, so `load_site` says what the loader says."""
+    f = tmp_path / "sites" / SITE / "site.yml"
+    cfg = yaml.safe_load(f.read_text(encoding="utf-8")) | cfg_extra
+    f.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+
+def test_item17_analyst_info_keeps_the_site_error_as_its_own_answer(tmp_path, monkeypatch):
+    app, _launcher, _client = build(tmp_path, monkeypatch)
+    console, run_dir = app.state.console, plant_run(tmp_path / "runs", DONE_ID)
+    # a site with no analyst: nothing configured, and nothing wrong with the site either
+    assert _analyst_info(console, SITE, run_dir) == {"configured": False, "status": None,
+                                                    "notes": False, "error": None}
+    resite(tmp_path, {"analyst": ANALYST})
+    assert _analyst_info(console, SITE, run_dir)["configured"] is True
+    resite(tmp_path, {"analyst": ANALYST, "theme": BAD_THEME})       # the site.yml will not load
+    info = _analyst_info(console, SITE, run_dir)
+    assert info["configured"] is False                # unknown, and never guessed
+    assert info["error"].startswith("site could not be loaded: ")
+    assert "theme.logo" in info["error"]              # the loader's own reason, kept (console.py)
+
+
+def test_item17_the_run_page_of_an_unloadable_site_says_why_it_cannot_say(tmp_path, monkeypatch):
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files={"analyst.json": '{"notes": []}\n'})
+    resite(tmp_path, {"analyst": ANALYST, "theme": BAD_THEME})
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert 'id="analyst-site-error"' in body
+    assert "site could not be loaded" in body and "theme.logo" in body
+    assert "Analyst notes" in body                    # the panel is there, with its reason
+    assert "Ask the analyst" not in body              # a POST would only fail the same way
+
+
+def test_item17_a_loaded_site_with_no_analyst_still_shows_no_panel(tmp_path, monkeypatch):
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID)
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert "Analyst notes" not in body and 'id="analyst-site-error"' not in body

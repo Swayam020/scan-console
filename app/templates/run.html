@@ -205,6 +205,13 @@
           {% if analyst.notes %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/analyst">Open analyst notes</a>{% endif %}
         </form>
       </section>
+      {% elif analyst and analyst.error %}
+      <section class="panel">
+        <div class="panel-head"><h2>Analyst notes</h2><p class="quiet">automated, advisory</p></div>
+        {# The site would not load, so whether it names an analyst is unknown, not "no" (audit 17):
+           the panel says whose answer it is missing, and offers no request to POST. #}
+        <p class="notice notice-warn" id="analyst-site-error">Analyst: {{ analyst.error }}.</p>
+      </section>
       {% endif %}
       {% endif %}
     </div>

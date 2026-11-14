@@ -97,7 +97,9 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     res = run_vulns(run, inventory.build(run, {}, SCOPE), kb)
     assert res.state == "done" and res.reason is None
     assert rows(run) == EXPECTED
-    assert res.counts == {"services": 3, "cves": 6, "kev": 1, "distro": 3, "banner": 3}
+    # 9100 has neither product string nor CPE: matched nothing, and counted as what it was
+    assert res.counts == {"services": 3, "services_without_product": 1, "cves": 6, "kev": 1,
+                          "distro": 3, "banner": 3}
 
 
 def test_a_missing_kb_skips_the_step_with_a_note_and_creates_nothing(tmp_path, no_network):
@@ -638,3 +640,106 @@ def test_5_a_rebuild_that_skips_the_step_sets_the_old_rows_aside(tmp_path, monke
     sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
     assert "CVEs were not looked up in this run (skipped): no vulnerability knowledge base" in sec
     assert "CVE-0000-0101" not in html
+
+
+# --- silent-failure wave (audit items 12 and 13): "no rows" is not "nothing matched" -----------
+
+def _done_vulns_run(tmp_path, hosts):
+    """A run whose vulns step ran and finished, over `hosts`: run.json records the step, so the
+    report has the stage counts to read."""
+    from scanengine.analyse import analyse
+    from scanengine.run import RunState, StageState
+    from scanengine.vulns import run_vulns
+    run = plant_run(tmp_path / "runs" / "lab" / "20261113_100000", hosts)
+    res = run_vulns(run, inventory.build(run, {}, SCOPE), build_store(tmp_path / "kb.sqlite"))
+    RunState(id=run.name, range="192.0.2.0/24", profile="standard",
+             started="2026-11-13T10:00:00+05:30", scanner_ip="192.0.2.2", privileged=False,
+             stages={"vulns": StageState(res.state, res.reason, counts=res.counts),
+                     "analyse": StageState("done")}, state="done",
+             finished="2026-11-13T10:30:00+05:30", site="lab").save(run)
+    analyse(run, CONFIG_DIR, SCOPE, {}, "192.0.2.0/24", "standard")
+    return run, res
+
+
+def test_item12_the_vulns_step_counts_the_ports_with_nothing_to_match(tmp_path, no_network):
+    """Every port nmap listed without a product string or a CPE was skipped by the lookup, and a
+    reader has to be able to see that: the count is the step's own, in its own counts."""
+    run, res = _done_vulns_run(tmp_path, {
+        "192.0.2.10": [vport(80, "http", "Acme Widget", "1.2.3", ["cpe:/a:acme:widget:1.2.3"]),
+                       vport(443, "https", "", "", []), vport(8080, "http-alt", "", "", [])],
+        "192.0.2.40": [vport(9100, "jetdirect", "", "", [])]})
+    assert res.state == "done"
+    assert res.counts["services"] == 1 and res.counts["services_without_product"] == 3
+    assert json.loads((run / "vulns.json").read_text())["vulns"]          # the one service matched
+
+
+def test_item12_a_run_with_nothing_to_match_does_not_read_as_a_clean_negative(tmp_path,
+                                                                              no_network):
+    """-sV skipped for fragile hosts: the step is done with services 0, which used to print the
+    same line as a run whose services were looked up and matched nothing."""
+    from scanengine import report
+    run, res = _done_vulns_run(tmp_path, {"192.0.2.40": [vport(9100, "jetdirect", "", "", [])]})
+    assert res.state == "done" and res.counts["services"] == 0
+    assert res.counts["services_without_product"] == 1
+    ctx = report.build_context(run, _site(tmp_path), NOW)
+    assert ctx["vulns"]["status"] == "done" and ctx["vulns"]["nothing_to_match"] is True
+    html = report.render_html(ctx)
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert "Nothing to match: no service in this run has a product string or CPE." in sec
+    assert "No CVE in the knowledge base matched" not in sec
+
+
+def test_item12_a_run_that_matched_nothing_still_reads_as_a_negative(tmp_path, no_network):
+    """The other half: a service that was looked up and matched nothing keeps the clean line."""
+    from scanengine import report
+    run, _res = _done_vulns_run(tmp_path, {"192.0.2.50": [
+        vport(443, "https", "Acme Gadget", "9", ["cpe:/a:acme:gadget:9"])]})
+    ctx = report.build_context(run, _site(tmp_path), NOW)
+    assert ctx["vulns"]["status"] == "done" and ctx["vulns"]["nothing_to_match"] is False
+    html = report.render_html(ctx)
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert "No CVE in the knowledge base matched a service found in this run." in sec
+    assert "Nothing to match" not in sec
+
+
+def test_item13_the_three_answers_a_vulns_json_can_give(tmp_path):
+    """No file, a file that is not readable, and a file that reads: three facts, three answers."""
+    from scanengine.vulns import UNREADABLE, load_kb_as_of, load_vulns
+    assert load_vulns(tmp_path) is None                       # this run never looked anything up
+    (tmp_path / "vulns.json").write_text('{"knowledge_base": {"nvd": "2026-11')   # torn mid-write
+    assert load_vulns(tmp_path) is UNREADABLE
+    assert load_kb_as_of(tmp_path) is None                    # a caller that only wants a dict
+    (tmp_path / "vulns.json").write_text(json.dumps({"knowledge_base": {}, "vulns": []}))
+    assert load_vulns(tmp_path) == [] and load_kb_as_of(tmp_path) == {}
+    (tmp_path / "vulns.json").write_text('{"knowledge_base": {"nvd": "2026-11-13"}}')
+    assert load_vulns(tmp_path) is None                       # reads, but holds no rows
+
+
+def test_item13_unreadable_rows_attach_no_claim_and_the_report_says_unreadable(tmp_path,
+                                                                               no_network):
+    """A truncated vulns.json used to read as "no CVEs at all": no key on any device, no vuln_*
+    rule, and a CVE section that said the lookup had not happened."""
+    from scanengine import report
+    from scanengine.analyse import analyse
+    from scanengine.run import RunState, StageState
+    from scanengine.vulns import UNREADABLE, load_vulns, run_vulns
+    run = plant_run(tmp_path / "runs" / "lab" / "20261113_100000")
+    res = run_vulns(run, inventory.build(run, {}, SCOPE), build_store(tmp_path / "kb.sqlite"))
+    (run / "vulns.json").write_text('{"vulns": [{"device": "192.0.2.')     # the tail never written
+    RunState(id=run.name, range="192.0.2.0/24", profile="standard",
+             started="2026-11-13T10:00:00+05:30", scanner_ip="192.0.2.2", privileged=False,
+             stages={"vulns": StageState(res.state, res.reason, counts=res.counts),
+                     "analyse": StageState("done")}, state="done",
+             finished="2026-11-13T10:30:00+05:30", site="lab").save(run)
+    assert load_vulns(run) is UNREADABLE
+    analyse(run, CONFIG_DIR, SCOPE, {}, "192.0.2.0/24", "standard")        # never raises
+    devices = json.loads((run / "inventory.json").read_text())
+    assert all("vulns" not in d for d in devices)
+    fired = [f["rule"] for f in json.loads((run / "findings.json").read_text())["findings"]]
+    assert not any(r.startswith("vuln-") for r in fired)
+    ctx = report.build_context(run, _site(tmp_path), NOW)
+    assert ctx["vulns"]["unreadable"] is True
+    html = report.render_html(ctx)
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    assert "CVE results unreadable: vulns.json" in sec
+    assert "not looked up" not in sec

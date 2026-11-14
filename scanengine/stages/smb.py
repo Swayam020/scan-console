@@ -40,5 +40,11 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("failed", reason=f"nxc exited {rc}")
     (ctx.run_dir / "smb.json").write_text(json.dumps(
         {ip: found[ip] for ip in sorted(found, key=ip_key)}, indent=1))
-    return StageResult("done", counts={"hosts": len(targets), "fingerprinted": len(found),
-                                       "fragile_skipped": skipped})
+    # a target with no host line is not a target without SMB: the smbv1/signing/DC rules match
+    # nothing on it, so the stage says which part of its own target list it has no answer for
+    # (audit item 15)
+    unanswer = len(targets) - len(found)
+    return StageResult(
+        "done", counts={"hosts": len(targets), "fingerprinted": len(found),
+                        "fragile_skipped": skipped},
+        reason=None if not unanswer else f"{unanswer} of {len(targets)} targets returned nothing")

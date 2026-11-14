@@ -211,8 +211,9 @@ class ScanManager:
 
     `clock` is normally `datetime.now`, but a fixed datetime may be passed to freeze it (tests).
     `stop_grace` is how long SIGINT gets before the kill. `last_error` holds the engine's own
-    words when a run died without ever creating its folder — the refusal a guard printed — and
-    the next `start` clears it, so it is never read as the current run's problem."""
+    words when a run died without ever creating its folder — the refusal a guard printed, or, if it
+    printed nothing, a sentence naming the engine log — and the next `start` clears it, so it is
+    never read as the current run's problem."""
 
     def __init__(self, runs_root: Path, launcher: Launcher = default_launcher,
                  clock=datetime.now, python: str = sys.executable, stop_grace: float = 15.0):
@@ -273,7 +274,10 @@ class ScanManager:
                 lines = log_path.read_text(errors="replace").splitlines()
             except OSError:
                 lines = []
-            self.last_error = "\n".join(lines[-20:])
+            # a child that died before it wrote a line leaves an empty tail, and an empty error is
+            # a failure the page shows with nothing said about it (audit item 16)
+            self.last_error = ("\n".join(lines[-20:])
+                               or f"the engine exited without writing anything to {log_path}")
 
     def active(self) -> tuple[str, str] | None:
         """The (site, run id) of the run this console is running, while its child lives."""

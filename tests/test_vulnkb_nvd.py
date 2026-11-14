@@ -68,6 +68,35 @@ def test_stream_import_nvd_json_from_fixture(tmp_path):
     assert rejected_left == []
 
 
+def test_item19_a_feed_item_with_no_id_is_counted_not_vanished(tmp_path):
+    """Item 19: an item with no `id` is walked past, and a publisher format change would otherwise
+    show up only as a lower `cves_upserted` — a number that never says why it fell."""
+    doc = {"vulnerabilities": [
+        {"cve": {"id": "CVE-0000-3001", "data_type": "CVE", "vulnStatus": "Analyzed",
+                 "descriptions": [{"lang": "en", "value": "a thing"}]}},
+        {"cve": {"id": "CVE-0000-3002", "data_type": "CVE", "vulnStatus": "Analyzed",
+                 "descriptions": [{"lang": "en", "value": "another thing"}]}},
+        {"cve": {"data_type": "CVE", "descriptions": [{"lang": "en", "value": "no id at all"}]}},
+        {"cve": {}},
+    ]}
+    feed = tmp_path / "nvdcve-2.0-item19.json"
+    feed.write_text(json.dumps(doc), encoding="utf-8")
+    store = _store(tmp_path)
+    with feed.open("rb") as fp:
+        stats = stream_import_nvd_json(fp, store, feed="item19")
+    assert stats.cves_upserted == 2
+    assert stats.cves_rejected_skipped == 0
+    assert stats.items_skipped_malformed == 2                # counted, not silently gone
+    assert store.get_cve("CVE-0000-3001") is not None
+
+
+def test_item19_a_feed_with_nothing_malformed_counts_none(tmp_path):
+    store = _store(tmp_path)
+    with SYNTHETIC.open("rb") as fp:
+        stats = stream_import_nvd_json(fp, store, feed="synthetic")
+    assert stats.items_skipped_malformed == 0
+
+
 def test_cvss_preference_v31_over_v2(tmp_path):
     store = _store(tmp_path)
     with SYNTHETIC.open("rb") as fp:

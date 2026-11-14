@@ -531,6 +531,52 @@ def test_rebuild_takes_a_site_that_matches_the_run(site, tmp_path, capsys):
     assert (run_dir / "inventory.json").exists()
 
 
+def plant_torn_previous(site_runs: Path, run_dir: Path) -> Path:
+    """An earlier finished run of the same range and profile, its inventory.json unreadable: the
+    last thing `analyse` does is diff against that record, so a rebuild of `run_dir` now fails part
+    way through — after it has written the run's own inventory.json."""
+    previous = site_runs / f"20261111_{run_dir.name.split('_')[1]}"
+    shutil.copytree(run_dir, previous)
+    (previous / "inventory.json").write_text("{ torn")
+    return previous
+
+
+def test_item20_a_rebuild_whose_analysis_failed_exits_1_older_inventory_or_not(site, tmp_path,
+                                                                              capsys):
+    """Item 20: the run folder predates the rebuild, so `inventory.json` being there says only that
+    some analysis happened at some point — and a torn one in the run being diffed against is a
+    failed analysis, which used to reach the caller as a generic `scan:` refusal (exit 2)."""
+    run_dir = imported_run(tmp_path)
+    plant_torn_previous(run_dir.parent, run_dir)
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(run_dir)]) == 1
+    err = capsys.readouterr().err
+    assert "analysis failed" in err and "Traceback" not in err
+    # the analysis got as far as rewriting this run's own record before the diff failed
+    assert json.loads((run_dir / "inventory.json").read_text())
+
+
+def test_item20_an_import_whose_analysis_failed_exits_1(site, tmp_path, capsys):
+    newest = imported_run(tmp_path)                  # the newest earlier run is the diff's source
+    (newest / "inventory.json").write_text("{ torn")
+    capsys.readouterr()
+    assert cli.main(["import-harness", str(tmp_path / "harness"), "--site", SITE,
+                     "--range", "192.0.2.0/24", "--scanner-ip", "192.0.2.83",
+                     "--started", "2026-11-12T14:50:00+05:30"]) == 1
+    err = capsys.readouterr().err
+    assert "analysis failed" in err and "Traceback" not in err
+    assert newest.is_dir()                            # the run it diffed against is left alone
+
+
+def test_item20_a_rebuild_that_finished_still_exits_0_and_prints_the_summary(site, tmp_path,
+                                                                           capsys):
+    run_dir = imported_run(tmp_path)
+    (run_dir / "inventory.json").unlink()                     # a rebuild is what rewrites this
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(run_dir)]) == 0
+    assert f"run {run_dir.name}" in capsys.readouterr().out
+
+
 def test_rebuild_rederives_versions_json_from_versions_xml(site, tmp_path, capsys):
     """versions.json written before the cpes/version keys existed: a rebuild parses versions.xml
     again with the current parser, so the vulns step and the CVE section see the cpes."""

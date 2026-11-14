@@ -335,6 +335,7 @@ def update_kb(
                         notes.append(f"nvd-{s.feed}: {s.cves_upserted} CVEs, "
                                      f"{s.cpe_matches_upserted} CPE matches, "
                                      f"{s.cves_rejected_skipped} rejected skipped, "
+                                     f"{s.items_skipped_malformed} items skipped (no id), "
                                      f"peak RSS {s.peak_rss_bytes}")
             except Exception as exc:  # one feed failing must not hide the others
                 failed.append(name)

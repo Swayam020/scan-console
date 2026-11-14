@@ -254,11 +254,27 @@ def cmd_rebuild(args) -> int:
     # recorded (cmd_run narrows by the engagement's); a run that recorded none gets the site scope
     scope = site.scope().narrowed(state.ranges) if state.ranges else site.scope()
     _vulns_step(run_dir, scope, table)
-    analyse(run_dir, CONFIG, scope, table, state.range, state.profile,
-            site_rules=site.rules_file(), coverage=site.coverage,
-            scope_sha256=scope_sha256(site.dir))
-    print(summary(run_dir))
-    return 0 if (run_dir / "inventory.json").exists() else 1
+    done = _analyse(run_dir, site, scope, table, state.range, state.profile)
+    if done:
+        print(summary(run_dir))
+    return 0 if done else 1
+
+
+def _analyse(run_dir: Path, site: Site, scope, table: dict, target_range: str,
+             profile: str) -> bool:
+    """The analysis, and whether it finished — the answer both `rebuild` and `import-harness` exit
+    on. The run folder's own `inventory.json` is no evidence of it: a rebuild's folder predates this
+    command, so the file it finds may be the one an earlier rebuild wrote (audit item 20). A failed
+    analysis is its own answer, said once, not a traceback and not exit 2: analyse reads this run's
+    half-written artefacts, which is a failed rebuild rather than a refusal to start one."""
+    try:
+        analyse(run_dir, CONFIG, scope, table, target_range, profile,
+                site_rules=site.rules_file(), coverage=site.coverage,
+                scope_sha256=scope_sha256(site.dir))
+    except Exception as exc:                            # noqa: BLE001 - a torn artefact of the run
+        print(f"scan: analysis failed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return False
+    return True
 
 
 def _vulns_step(run_dir: Path, scope, oui_table: dict) -> None:
@@ -345,11 +361,10 @@ def cmd_import(args) -> int:
              finished=args.started, site=site.name).save(run_dir)
     table = _oui_table(Path(args.oui) if args.oui else None)
     _vulns_step(run_dir, site.scope(), table)
-    analyse(run_dir, CONFIG, site.scope(), table, args.range, "imported",
-            site_rules=site.rules_file(), coverage=site.coverage,
-            scope_sha256=scope_sha256(site.dir))
-    print(summary(run_dir))
-    return 0 if (run_dir / "inventory.json").exists() else 1
+    done = _analyse(run_dir, site, site.scope(), table, args.range, "imported")
+    if done:
+        print(summary(run_dir))
+    return 0 if done else 1
 
 
 def cmd_engagement_new(args) -> int:

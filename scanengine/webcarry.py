@@ -118,8 +118,10 @@ def fingerprint(raw: dict) -> str | None:
 
 
 def current_fingerprints(httpx_json: Path) -> dict[str, str | None]:
-    """url -> fingerprint for every row parse_httpx would keep (the same rows, the same urls)."""
-    return {service_url(row): fingerprint(raw) for row, raw in httpx_pairs(httpx_json)}
+    """url -> fingerprint for every row parse_httpx would keep (the same rows, the same urls; the
+    count of the rows it dropped is the web stage's to publish, not something to fingerprint)."""
+    return {service_url(row): fingerprint(raw)
+            for row, raw in httpx_pairs(httpx_json)[0]}
 
 
 def finding_address(obj: dict) -> tuple[str, int | None]:
