@@ -11,7 +11,10 @@ list has to stay a link someone can paste, and the role select offers only the r
 actually assigned. An agent has three states, not two: `wazuh_checked` is the whole difference
 between "this device has no agent" and "nobody looked", so a run that skipped the wazuh stage, and
 an inventory written before that key existed, read as `not checked` rather than as an unmonitored
-network.
+network. A site whose `siem:` type is `none` has no agents to ask about at all, and neither page
+shows an agent column, an agent filter or an agent block for it — that is read from the site's own
+site.yml, and a site that will not load keeps the pages as they are, because a load error says
+nothing about what the site has got.
 
 A device's own page ends with its history: its presence and open ports in every run this one may
 be compared with (same range, same profile, finished), matched by MAC when the device shows one —
@@ -33,6 +36,7 @@ from app.console import Console, console
 from scanengine.inventory import agent_active, agent_status
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
+from scanengine.site import SiteError, load_site
 
 router = APIRouter()
 
@@ -51,6 +55,22 @@ def _run(c: Console, site: str, run_id: str) -> rundata.RunData:
     if rd is None:
         raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
     return rd
+
+
+def _siem_configured(c: Console, site: str) -> bool:
+    """Whether this site has a SIEM at all, which both hosts pages ask before they print anything
+    about agents: `siem: {type: none}` in site.yml says there is no register to read and no alert to
+    show, so an agent column, an agent filter and a "this run read no register of agents" notice
+    would each answer a question nobody asked. The run's own flags cannot say this — a site with no
+    SIEM never looked, so every device reads `not checked` and the pages would spend a column and a
+    notice saying a fact the site.yml states once.
+
+    A site that will not load keeps today's behaviour: a load error is not an answer about what the
+    site has got, and a page that hid its agent column on the strength of one would be guessing."""
+    try:
+        return load_site(site, c.sites_root).siem_type != "none"
+    except (SiteError, OSError):               # no site folder, a bad site.yml, an unreadable one
+        return True
 
 
 def _text(item: dict, key: str) -> str:
@@ -307,27 +327,31 @@ def hosts_table(request: Request, site: str, run_id: str, role: str = "", agent:
                 q: str = ""):
     """One row per device this run saw. The role select holds the roles this run assigned, the
     agent select the three states, and `q` searches addresses, names, vendors and product
-    strings; the counts line always says how many rows are shown out of how many there are."""
+    strings; the counts line always says how many rows are shown out of how many there are.
+    A site with no SIEM has no agent column, so its agent filter is dropped before the rows are
+    kept: a query string can still carry one, but nothing on the page can offer it or clear it."""
     c = console(request)
     rd = _run(c, site, run_id)
+    siem = _siem_configured(c, site)
     devices = _devices(rd)
     needle = q.strip().lower()
+    agent = agent if siem else ""            # no column to filter, so no filter either
     kept = [d for d in devices if _kept(d, role, agent, needle)]
     return c.render(request, "hosts.html", {
         "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
         "rows": [_row(rd, d) for d in kept], "total": len(devices),
         "roles": sorted({_role(d) for d in devices}),
         "agents": AGENT_STATES, "agent_labels": AGENT_LABELS,
-        "role": role, "agent": agent, "q": q,
+        "role": role, "agent": agent, "q": q, "siem_configured": siem,
         "filters_on": bool(role or agent or needle),
         "coverage": rundata.kpis(rd)})
 
 
 @router.get("/runs/{site}/{run_id}/hosts/{device_id}")
 def host_page(request: Request, site: str, run_id: str, device_id: str):
-    """One device: its identity, its agent (or either of the two reasons it may not have one),
-    its ports, the web templates that hit it, the findings that name it, the evidence behind its
-    identity, and its history in the runs of this site it can be compared with."""
+    """One device: its identity, its agent (or either of the two reasons it may not have one) on a
+    site that has a SIEM, its ports, the web templates that hit it, the findings that name it, the
+    evidence behind its identity, and its history in the runs of this site it can be compared with."""
     c = console(request)
     if parse_ipv4(device_id) is None:
         raise HTTPException(status_code=404,
@@ -338,7 +362,7 @@ def host_page(request: Request, site: str, run_id: str, device_id: str):
         raise HTTPException(status_code=404, detail=f"this run saw no device at {device_id}")
     return c.render(request, "host.html", {
         "site": site, "run_id": run_id, "run": rd.state, "device": _detail(device),
-        **views.run_notice(rd.state),
+        **views.run_notice(rd.state), "siem_configured": _siem_configured(c, site),
         "findings": [{"severity": _text(f, "severity") or "unknown", "rule": _text(f, "rule"),
                       "title": _text(f, "title"), "action": _text(f, "action"),
                       "evidence": _str_list(f, "evidence")}

@@ -6,9 +6,12 @@ siem:
   type: none
 nuclei_templates: ~/nuclei-templates
 report: { org: "Example Org", footer: "Example Org · SOC" }
-# Optional look for the console and this site's reports; absent = the neutral default.
+# The look of the console and of this site's reports. Absent is `navy`, the product's default;
+# `neutral` is the old plain look (no stylesheet, no logo). This example site sets nothing, so it
+# wears navy.
 # theme: navy                                   # or, with a logo kept in this site folder:
 # theme: { name: navy, logo: brand/logo.png }    # (png, jpg, webp or svg, at most 512 KB; no symlink)
+# theme: neutral                                 # the plain look: shows no logo, so `logo:` here is refused
 # Optional words a themed report shows (neutral defaults otherwise), under report:
 #   marking: "Confidential · internal"   cover_kicker: "Security assessment"   cover_note: "..."
 # Optional scan intensity (product defaults shown; values above the ceiling are clamped):

@@ -11,7 +11,7 @@
   <p class="crumbs"><a href="/runs">Runs</a> ·
     <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · findings</p>
   <h1>Findings · {{ site }}</h1>
-  <p class="lede">{{ cards|length }} of {{ total }} findings{% if filtered %} at severity
+  <p class="lede">{{ cards|length }} of {{ total|plural("finding") }}{% if filtered %} at severity
     <strong>{{ severity }}</strong>{% endif %}.</p>
 </div>
 
@@ -114,8 +114,7 @@
 {% if rule_errors %}
 <section class="panel" id="rule-errors">
   <div class="panel-head"><h2>Rules skipped because they are malformed</h2>
-    <p class="quiet">{{ rule_errors|length }} rule{{ "" if rule_errors|length == 1 else "s" }} of
-      this run's rules never ran.</p>
+    <p class="quiet">{{ rule_errors|length|plural("rule") }} of this run's rules never ran.</p>
   </div>
   <ul class="evidence">{% for line in rule_errors %}<li>{{ line }}</li>{% endfor %}</ul>
 </section>

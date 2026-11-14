@@ -90,6 +90,9 @@ code, .mono { font-family: var(--mono); font-size: 8.5pt; letter-spacing: -0.01e
 .kpi { display: flex; flex-direction: column; justify-content: space-between; background: var(--navy); border-radius: 3.2mm;
        padding: 4mm 3.5mm 3.5mm; min-height: 25mm; box-shadow: 0 0.5mm 1mm rgb(0 0 0 / .24) }
 .kpi .v { font: 600 21pt/1 var(--head); letter-spacing: -0.03em; color: #5CC3FF }
+/* a tile with no figure to show says so in words, and words at figure size read as a number the
+   reader cannot parse: `v text` is the same value one size down, wrapped, still the tile's cyan */
+.kpi .v.text { font-size: 11.5pt; line-height: 1.25; letter-spacing: -0.01em }
 .kpi .l { font-size: 7.5pt; line-height: 1.35; color: #C5D0DD; margin-top: 2.5mm }
 .points { padding-left: 0; list-style: none }
 .points li { position: relative; padding-left: 5mm; margin-bottom: 1.8mm }

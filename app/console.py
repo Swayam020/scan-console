@@ -3,7 +3,7 @@
 Everything is re-read per request, so a site added on disk or a run the engine just wrote shows
 up without a restart."""
 import secrets
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,7 +26,7 @@ def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=APP_DIR / "templates")
     templates.env.filters.update(when=views.when, took=views.took, exact=views.exact,
                                  day_label=views.day_label, clock=views.clock,
-                                 counts_line=views.counts_line)
+                                 counts_line=views.counts_line, plural=views.plural)
     templates.env.globals.update(run_labels=views.RUN_LABELS, stage_labels=views.STAGE_LABELS,
                                  lights=views.LIGHTS, run_label=views.run_label,
                                  stage_label=views.stage_label, light=views.light)
@@ -87,6 +87,18 @@ def unreadable_row(run_dir: Path) -> dict:
 
 
 LOGO_ROUTE = "/brand/logo"
+
+
+def _logo_key(theme: Theme) -> bytes | None:
+    """What two sites compare when the console asks whether they carry the same logo: the image's
+    own bytes, re-checked on the way (Theme.logo_bytes -> read_logo). None means "this site shows no
+    logo", and an unreadable one — gone, or a symlink since the site loaded — says the same, because
+    nothing can be worn from it either way."""
+    try:
+        got = theme.logo_bytes()
+    except OSError:
+        return None
+    return got[0] if got is not None else None
 
 
 def logo_src(theme: Theme | None) -> str | None:
@@ -155,13 +167,18 @@ class Console:
     def look(self) -> tuple[Theme | None, str | None]:
         """The look of the whole console in ONE pass over the sites: (theme, brand).
 
-        theme: the one theme its sites name. A site with no theme does not veto it, a site that
-        will not load is ignored, and two sites naming different themes cancel out to the neutral
-        default, so the console never guesses whose brand to wear.
+        theme: the one theme its sites wear. Every site wears one — a site.yml with no `theme:` key
+        gets the product default — so only a site that asked for the plain look (`theme: neutral`)
+        wears none, and such a site votes on nothing. A site that will not load is ignored, and two
+        sites wearing different themes cancel out to the neutral default, so the console never
+        guesses whose brand to wear.
+        logo: worn only when every site wearing that theme carries that same image. One site's mark
+        is not worn for a neighbour that has none of its own, so the theme stays and the logo goes.
         brand: the display name worn in the sidebar with that theme, if every site wearing it
         agrees on one; two sites sharing a theme but not a name leave the product title alone."""
         themes: dict[str, Theme] = {}
         names: dict[str, set[str]] = {}
+        logos: dict[str, set[bytes | None]] = {}
         for name in self.site_names():
             try:
                 site = load_site(name, self.sites_root)
@@ -170,11 +187,14 @@ class Console:
             if site.theme is not None:
                 themes.setdefault(site.theme.name, site.theme)
                 names.setdefault(site.theme.name, set()).add(site.display_name)
+                logos.setdefault(site.theme.name, set()).add(_logo_key(site.theme))
         if len(themes) != 1:
             return None, None
         (theme_name, theme), = themes.items()
-        brand = names[theme_name]
-        return theme, (next(iter(brand)) if len(brand) == 1 else None)
+        brand, logo = names[theme_name], logos[theme_name]
+        agreed = next(iter(logo)) if len(logo) == 1 else None
+        return (theme if agreed is not None else replace(theme, logo=None),
+                next(iter(brand)) if len(brand) == 1 else None)
 
     def theme(self) -> Theme | None:
         return self.look()[0]

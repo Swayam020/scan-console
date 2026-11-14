@@ -382,3 +382,138 @@ def test_item17_a_loaded_site_with_no_analyst_still_shows_no_panel(tmp_path, mon
     plant_run(tmp_path / "runs", DONE_ID)
     body = client.get(f"/runs/{SITE}/{DONE_ID}").text
     assert "Analyst notes" not in body and 'id="analyst-site-error"' not in body
+
+
+# --- U3: the report opens in its own tab ---------------------------------------------------------
+
+def anchor(body: str, href: str) -> str:
+    """One anchor's own tag, so an attribute can only be read off the link it belongs to."""
+    match = re.search(rf'<a\b[^>]*href="{re.escape(href)}"[^>]*>', body)
+    assert match, f'no link to {href} on the page'
+    return match.group(0)
+
+
+def test_the_report_and_the_pdf_open_in_a_new_tab(tmp_path, monkeypatch):
+    """A report is a document the reader prints or forwards, not another page of the console, so
+    neither link may throw the run page away — and `noopener` keeps the new tab from reaching back."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files={"report.html": "<p>report</p>",
+                                                "report.pdf": "%PDF-1.7 a page"})
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    for href in (f"/runs/{SITE}/{DONE_ID}/report", f"/runs/{SITE}/{DONE_ID}/report.pdf"):
+        link = anchor(body, href)
+        assert 'target="_blank"' in link, href
+        assert 'rel="noopener"' in link, href
+
+
+# --- U5: a count and the noun printed beside it agree ---------------------------------------------
+
+from app import views                                              # noqa: E402
+
+
+def test_a_count_agrees_with_its_noun_in_the_helper_and_on_the_page(tmp_path, monkeypatch):
+    """"1 devices" is the kind of line nobody notices until a one-host scan shows it: every count
+    these pages print is agreed with its own number, in the helper and on the finished page."""
+    assert views.plural(1, "finding") == "1 finding"
+    assert views.plural(2, "finding") == "2 findings"
+    assert views.plural(0, "finding") == "0 findings"          # zero is a plural, as in speech
+    assert views.plural(2, "address", "addresses") == "2 addresses"
+    assert views.counts_line({"devices": 1, "findings": 1, "rule_errors": 1}) \
+        == "1 device · 1 finding · 1 rule error"
+    assert views.counts_line({"devices": 3, "findings": 2}) == "3 devices · 2 findings"
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID,
+              stages={"analyse": StageState(state="done", counts={"devices": 1, "findings": 1,
+                                                                  "rule_errors": 1})})
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert "1 device · 1 finding · 1 rule error" in body       # the summary line, from analyse
+    for wrong in ("1 devices", "1 findings", "1 rule errors"):
+        assert wrong not in body, wrong
+    listed = client.get(f"/runs?site={SITE}").text             # the same line on the run listing
+    assert "1 device · 1 finding · 1 rule error" in listed
+
+
+# --- U4: a stage that was skipped on purpose still finished ---------------------------------------
+
+SEVEN = ("discover", "ports", "vuln_scan", "web", "smb", "tls", "analyse")
+
+
+def stages_where(states: dict) -> dict:
+    """A run.json `stages` block from {name: state}: the same seven stages, in run order."""
+    return {name: StageState(state=states[name]) for name in SEVEN}
+
+
+def stages_kpi(body: str) -> tuple:
+    """The Stages KPI's own numbers: how many of how many the page calls finished."""
+    m = re.search(r'<span class="stages-done">(\d+)</span><small>of (\d+) finished</small>', body)
+    assert m, "no Stages KPI of the form 'N of M finished'"
+    return int(m.group(1)), int(m.group(2))
+
+
+def stages_note(body: str) -> str:
+    """The Stages KPI's sub-line, the one that says what the finished count does not."""
+    m = re.search(r'<span class="s stages-note">(.*)</span>', body)
+    assert m, "no Stages sub-line on the page"
+    return m.group(1).strip()
+
+
+def test_a_run_with_a_skipped_stage_reads_as_fully_finished(tmp_path, monkeypatch):
+    """nxc was never installed, so the smb stage was skipped on purpose: that stage reached its
+    end, the run did all seven of its stages, and the KPI may not call that six of seven."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID,
+              stages=stages_where({**dict.fromkeys(SEVEN, "done"), "smb": "skipped"}))
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert stages_kpi(body) == (7, 7)
+    assert stages_note(body) == "1 stage skipped"
+
+
+def test_a_finished_count_leaves_the_failed_and_running_stages_out(tmp_path, monkeypatch):
+    """A failed stage is not a finished one and a skipped one is: seven stages, six finished, and
+    the sub-line names the two of those six that are not the plain kind of finished."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, state="partial",
+              stages=stages_where({**dict.fromkeys(SEVEN, "done"), "smb": "skipped",
+                                   "tls": "failed"}))
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert stages_kpi(body) == (6, 7)                            # six of seven: tls never finished
+    assert stages_note(body) == "1 stage skipped · 1 stage failed"
+
+
+def test_a_run_whose_stages_all_ran_says_so_under_the_finished_count(tmp_path, monkeypatch):
+    """Nothing skipped, nothing failed: the sub-line is still on the page — app.js writes it as the
+    run goes, so it exists before there is anything to say — and it says so plainly."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID)                        # the two-stage done fixture
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert stages_kpi(body) == (2, 2)
+    assert stages_note(body) == "none skipped or failed"
+
+
+# --- U7: a stage row's counts as words, without the zeros that say nothing ------------------------
+
+def test_a_stages_counts_are_words_and_a_quiet_zero_is_no_words_at_all():
+    assert views.counts_text(None) == ""
+    assert views.counts_text({"live": 3, "ports": 2}) == "live 3 · ports 2"
+    assert views.counts_text({"rule_errors": 0, "nuclei_unparsed": 0}) == ""
+    assert views.counts_text({"live": 3, "rule_errors": 0, "targets_unparsed": 0,
+                              "httpx_dropped": 0, "smb_dropped": 2}) == "live 3 · smb dropped 2"
+    assert views.counts_text({"rule_errors": 2, "arp_scan": "not privileged"}) \
+        == "rule errors 2 · arp scan not privileged"          # a string count is a count too
+
+
+def test_the_run_page_prints_a_stage_row_with_those_counts(tmp_path, monkeypatch):
+    """The row a reader sees, not the helper: a stage that parsed everything it read and lost
+    nothing says what it found and keeps "rule_errors 0" and "unparsed 0" off the page."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, stages={
+        "discover": StageState(state="done", counts={"live": 3, "rule_errors": 0}),
+        "web": StageState(state="done", counts={"targets": 2, "nuclei_unparsed": 0,
+                                                "httpx_dropped": 1})})
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    row = re.search(r'<tr data-stage="discover".*?</tr>', body, re.S).group(0)
+    assert "live 3" in row and "rule_errors" not in row
+    row = re.search(r'<tr data-stage="web".*?</tr>', body, re.S).group(0)
+    assert "targets 2" in row and "httpx dropped 1" in row        # a count that is not zero stands
+    for noise in ("rule_errors", "unparsed"):
+        assert noise not in row, noise

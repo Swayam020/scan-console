@@ -4,6 +4,7 @@ from datetime import datetime
 
 from app.rundata import COMPLETE
 from scanengine.run import RunState
+from scanengine.text import plural              # re-exported: templates use it as a filter
 
 # A run goes running -> done | partial | stopped | interrupted; failed is the manager's word for an
 # engine that died before it could write a final run.json (Task 3), and unreadable is its word for a
@@ -26,7 +27,9 @@ STAGE_LABELS = {"queued": "Queued", "running": "Running", "done": "Done", "skipp
 LIGHTS = {"queued": "idle", "running": "busy", "starting": "busy", "done": "ok",
           "partial": "warn", "skipped": "idle", "failed": "bad", "stopped": "idle",
           "interrupted": "idle", "unreadable": "bad", "imported": "idle"}
-COUNT_LABELS = (("devices", "devices"), ("findings", "findings"))
+# The counts a run row headlines: the run.json key, and the noun in the singular, because
+# `plural` agrees it with the number it is printed beside ("1 device", "3 devices").
+COUNT_LABELS = (("devices", "device"), ("findings", "finding"))
 # scanengine.pipeline.POST_STAGES: advisory, and a failure there is not a failed scan.
 POST_STAGES = ("analyst", "report")
 
@@ -73,14 +76,34 @@ def light(state: str) -> str:
     return LIGHTS.get(state, "idle")
 
 
+# The counts a stage prints only when they say something: each of these names what a stage lost or
+# could not read (the parsers' unparsed lines, a tool's dropped or rejected records, the rules it
+# would not run), so a zero is what every healthy stage has to report and is not worth the row.
+QUIET_COUNTS = ("unparsed", "errors", "dropped", "rule_errors")
+
+
+def counts_text(counts: dict | None) -> str:
+    """One stage's own counts as the run page's stage table prints them: "live 3 · ports 2", with
+    the run.json key spoken as words ("rule errors 2", not "rule_errors 2", "arp_scan" as it is
+    called) and a zero of the loss kinds left out. run.json is never rewritten: this is how a
+    console reads a count, not what the engine records."""
+    parts = []
+    for key, value in (counts or {}).items():
+        if not value and key.endswith(QUIET_COUNTS):
+            continue
+        parts.append(f"{key.replace('_', ' ')} {value}")
+    return " · ".join(parts)
+
+
 def counts_line(counts: dict | None) -> str:
-    """A stage's headline numbers for a run row: "3 devices · 2 findings"."""
+    """A stage's headline numbers for a run row: "3 devices · 2 findings". Every noun is agreed
+    with the number beside it, so a scan that saw one host never reads as "1 devices"."""
     if not counts:
         return ""
-    parts = [f"{counts[key]} {label}" for key, label in COUNT_LABELS
+    parts = [plural(counts[key], label) for key, label in COUNT_LABELS
              if counts.get(key) is not None]
     if counts.get("rule_errors"):        # zero rule errors is not a fact worth the space
-        parts.append(f"{counts['rule_errors']} rule errors")
+        parts.append(plural(counts["rule_errors"], "rule error"))
     return " · ".join(parts)
 
 

@@ -91,13 +91,14 @@ def _elapsed_text(status: dict) -> str:
 
 def _stage_rows(status: dict) -> list[dict]:
     """One row per stage, in the order run.json holds them. `counts` spells the pairs out as
-    text — "live 3 · ports 2" — because that is what app.js writes back after each poll."""
+    text — "live 3 · ports 2" — because that is what app.js writes back after each poll, and it
+    goes through views.counts_text so the row says "rule errors 2" and not "rule_errors 2" and
+    keeps a zero that only means "nothing was lost" out."""
     rows = []
     for name, stage in (status.get("stages") or {}).items():
-        counts = stage.get("counts") or {}
         rows.append({"name": name, "state": stage.get("state") or "queued",
                      "reason": stage.get("reason") or "",
-                     "counts": " · ".join(f"{key} {value}" for key, value in counts.items())})
+                     "counts": views.counts_text(stage.get("counts"))})
     return rows
 
 

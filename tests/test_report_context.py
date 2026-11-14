@@ -48,12 +48,20 @@ SCOPE_FILES = {"scope.allow": "# Addresses this site may be scanned.\n192.0.2.0/
                                 "192.0.2.7/32\n"}
 
 
+# The site these reports are built for names a SIEM, because every fixture here plants a
+# `wazuh.json` beside its run: a site with `siem: {type: none}` has no register to have read, and a
+# report built for one says so instead of showing the agent section (see the report's section 4).
+SIEM = {"type": "wazuh", "host": "192.0.2.5", "credential_file": "~/wazuh-credential"}
+NO_SIEM = {"type": "none"}
+
+
 def make_site(root: Path, *, org: str = ORG, footer: str = FOOTER, tz: str = "Asia/Kolkata",
-              name: str = SITE) -> Path:
-    """Write a minimal valid site folder under root; return the site dir."""
+              name: str = SITE, siem: dict = SIEM) -> Path:
+    """Write a minimal valid site folder under root, with the `siem:` block the test is about;
+    return the site dir."""
     d = root / name
     d.mkdir(parents=True)
-    cfg = {"name": name, "display_name": org, "timezone": tz, "siem": {"type": "none"},
+    cfg = {"name": name, "display_name": org, "timezone": tz, "siem": siem,
            "nuclei_templates": "~/nuclei-templates", "report": {"org": org, "footer": footer}}
     (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     for fname, text in SCOPE_FILES.items():
@@ -270,11 +278,26 @@ def test_coverage_lists_agents_and_hosts_without_one_grouped_by_role(tmp_path, s
     ctx = build_ctx(tmp_path, site)
     assert ctx["coverage"] == {
         "checked": True,
+        "siem_configured": True,               # this site's site.yml names a SIEM; see the next test
         "with_agent": [{"id": "192.0.2.5", "name": "FILE01", "agent_name": "file01.lab"}],
         "not_reporting": [],
         "without_agent_by_role": {"workstation": ["192.0.2.9"]},
         "without_agent_other": ["192.0.2.7"],
         "alerts": ALERTS}
+
+
+def test_a_site_that_names_no_siem_says_so_in_the_coverage_context(tmp_path, site):
+    """`siem: {type: none}` is read from the site, not guessed from the run: the flag is what
+    section 4 turns on, and every other figure in the context is untouched by it. A run with no
+    site folder at all keeps the old wording, because nothing in the folder says what the site was
+    configured with."""
+    none_root = tmp_path / "no-siem"
+    make_site(none_root, name="none-site", siem=NO_SIEM)
+    none = load_site("none-site", root=none_root)
+    assert none.siem_type == "none"
+    assert build_ctx(tmp_path / "run-none", none)["coverage"]["siem_configured"] is False
+    assert build_ctx(tmp_path / "run-siem", site)["coverage"]["siem_configured"] is True
+    assert build_ctx(tmp_path / "run-unsited", None)["coverage"]["siem_configured"] is True
 
 
 def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, site):

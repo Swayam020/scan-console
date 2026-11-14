@@ -10,6 +10,7 @@ unverified" rows (a distro-named banner the distro has likely patched) never rea
 the main tables: they are counted and listed in Appendix H. Long tables show the first TABLE_CAP
 rows and a count of the rest. The KB's feed dates (vulns.json knowledge_base.line) are shown.
 """
+from scanengine.text import plural
 from scanengine.vulnkb.model import NOFIX, UNVERIFIED
 from scanengine.vulnkb.nvd import NVD_NOTICE_TOU
 from scanengine.vulns import UNREADABLE, VULNS_JSON
@@ -198,11 +199,11 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
 def summary_point(v: dict | None) -> str | None:
     if not v or v.get("status") != "done" or "shown" not in v:
         return None
-    text = (f"{v['shown']} CVEs matched on {v['devices']} devices ({v['kev']} known-exploited); "
+    text = (f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} "
+            f"({v['kev']} known-exploited); "
             f"{v['banner']} from service banners only, not confirmed")
     if v.get("unverified"):
         text += f"; {v['unverified']} unverified, see Appendix H"
     if v["hidden_nofix"]:
-        text += (f"; {v['hidden_nofix']} Ubuntu no-fix CVE{'' if v['hidden_nofix'] == 1 else 's'}"
-                 f" below CVSS 7 in Appendix G")
+        text += f"; {plural(v['hidden_nofix'], 'Ubuntu no-fix CVE')} below CVSS 7 in Appendix G"
     return text

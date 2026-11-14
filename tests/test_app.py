@@ -4,6 +4,7 @@ TestClient always uses base_url "http://127.0.0.1:8765" so the default Host matc
 default port; individual tests override the Host/Origin headers to exercise the guards.
 Synthetic data only (RFC 5737 ranges); no real network, no real scan, no engine child process.
 """
+import re
 from pathlib import Path
 
 import pytest
@@ -82,6 +83,28 @@ def test_dashboard_lists_a_planted_run(tmp_path, monkeypatch):
     assert RANGE in resp.text                     # the range it scanned
     assert "quick" in resp.text                    # its profile
     assert "done" in resp.text                    # it is shown as finished
+
+
+def test_the_page_carries_its_own_icon_as_an_inline_svg(tmp_path, monkeypatch):
+    """No file to fetch and no 404 to explain: every page names its own mark, as a percent-encoded
+    SVG so the attribute cannot be broken out of and the tab shows something."""
+    _app, client = build_client(tmp_path, monkeypatch)
+    link = re.search(r'<link rel="icon" href="([^"]*)">', client.get("/").text)
+    assert link, "no favicon link on the page"
+    href = link.group(1)
+    assert href.startswith("data:image/svg+xml,")
+    assert "%3Csvg" in href and "%3C/svg%3E" in href        # encoded, so no raw tag in the attribute
+    assert "#" not in href                                  # a bare # would end the URI
+    assert "favicon.ico" not in href                        # it is the icon, not a pointer to a path
+
+
+def test_favicon_ico_is_answered_with_nothing_to_serve(tmp_path, monkeypatch):
+    """The one path every browser asks for and no page of ours points at: the answer is "no
+    content", so the console's log stays clean and nothing is served that nothing links to."""
+    _app, client = build_client(tmp_path, monkeypatch)
+    resp = client.get("/favicon.ico")
+    assert resp.status_code == 204
+    assert not resp.content
 
 
 def test_wrong_host_is_rejected_with_bad_host(tmp_path, monkeypatch):

@@ -31,9 +31,9 @@ from scanengine import report
 from scanengine.report import (ReportError, build_context, find_chrome, generate, render_html,
                                render_pdf)
 from scanengine.site import load_site
-from test_report_context import (ALERTS, DEVICES, DIFF, EID, F_AGENT, FOOTER, ORG, PROFILE, RANGE,
-                                RULE_ERRORS, RUN_ID, SCANNER, SITE, NOW, build_ctx, device,
-                                make_site, plant, port)
+from test_report_context import (ALERTS, DEVICES, DIFF, EID, F_AGENT, FOOTER, NO_SIEM, ORG,
+                                PROFILE, RANGE, RULE_ERRORS, RUN_ID, SCANNER, SITE, NOW,
+                                build_ctx, device, make_site, plant, port)
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "scanengine" / "templates"
 HOSTILE = "<script>hostile</script>"        # a device name that must arrive as text, not markup
@@ -113,6 +113,13 @@ def shows_number(body, value):
     """A figure printed on its own, the way a KPI or a table cell prints it: nothing but the digits
     between the element's brackets, so a count can never be satisfied by a digit inside an address."""
     assert re.search(rf">\s*{value}\s*<", body), f"{value} is not shown as a figure: {body[:400]}"
+
+
+def kpi_tiles(html):
+    """The KPI strip's values, in order, each as (its class, its text): what a tile is printed as is
+    as much of a fact about it as what it prints, so the two are read together."""
+    body = section(html, "Executive summary")
+    return re.findall(r'<span class="(v[^"]*)">([^<]*)</span>', body)
 
 
 def figure_position(body, value):
@@ -221,6 +228,32 @@ def test_a_run_that_never_asked_the_siem_shows_a_dash_for_alerts(tmp_path, site)
     assert "SIEM alerts were not checked" in body
 
 
+def test_a_kpi_figure_keeps_the_big_setting_and_a_word_does_not(html):
+    """Every tile of a run that looked at everything shows a number, and a number keeps the big
+    setting: no tile on this page is the text setting."""
+    tiles = kpi_tiles(html)
+    assert len(tiles) == 5, f"five tiles, found {len(tiles)}"
+    assert [cls for cls, _ in tiles] == ["v"] * 5, tiles
+
+
+def test_a_kpi_with_no_agent_figure_says_so_in_words_at_a_smaller_size(unchecked_ctx):
+    """The run never looked, so the agent tile has no figure to show: words, and in the smaller
+    setting — words at figure size read as a number the reader cannot parse. This run has no
+    alerts file either, so the alerts tile is set the same way."""
+    tiles = kpi_tiles(render_html(unchecked_ctx))
+    assert ("v text", "not checked") in tiles, tiles
+    assert ("v text", "—") in tiles, tiles
+
+
+def test_a_kpi_with_no_alert_figure_says_so_while_the_figures_it_has_stay_big(bare_ctx):
+    """No `wazuh.json` is not zero alerts, so the alerts tile has no figure and takes the text
+    setting; the agent tile of this run was looked up and keeps the figure it has."""
+    tiles = kpi_tiles(render_html(bare_ctx))
+    assert ("v text", "—") in tiles, tiles
+    assert ("v text", "not checked") not in tiles
+    assert any(cls == "v" and "/" in text for cls, text in tiles), tiles
+
+
 # --- 2 findings ---------------------------------------------------------------------------------
 
 def test_every_finding_is_a_card_with_its_rule_its_devices_and_its_action(html):
@@ -319,6 +352,29 @@ def test_coverage_of_hosts_whose_agent_state_was_never_looked_at_says_so(uncheck
     body = section(render_html(unchecked_ctx), "Monitoring coverage")
     assert "file01.lab" not in body
     assert re.search(UNKNOWN, body, re.I)
+
+
+def test_a_site_with_no_siem_says_that_once_and_says_nothing_else_about_agents(tmp_path):
+    """A report for a site whose `siem:` type is `none` has no register to report on: section 4
+    holds the one line that explains the empty section, and none of the sentences — not the agent
+    lists, not the alerts, not either of the two "was not checked" lines, which would each blame
+    the run for what the site.yml decided."""
+    root = tmp_path / "no-siem"
+    make_site(root, name="none-site", siem=NO_SIEM)
+    none = load_site("none-site", root=root)
+    body = section(render_html(build_ctx(tmp_path / "run", none)), "Monitoring coverage")
+    assert "No SIEM is configured for this site." in body
+    assert 'id="no-siem"' in body
+    for text in ("2501", "Scanned ports", "file01.lab", "Active agent", "No agent",
+                 "was not checked", "agent register"):
+        assert text not in body, f"section 4 talks about agents: {text}"
+
+
+def test_a_site_that_names_a_siem_reports_agents_without_the_no_siem_line(html):
+    """The same report, a site that does name a SIEM: the agents are reported and the line that
+    would have explained an empty section is nowhere on the page."""
+    assert "No SIEM is configured" not in html
+    assert "file01.lab" in section(html, "Monitoring coverage")
 
 
 # --- 5 changes since the previous run ----------------------------------------------------------
@@ -444,6 +500,24 @@ def test_an_empty_appendix_says_nothing_was_found(tmp_path, site, heading):
 def test_each_appendix_starts_a_fresh_page(html):
     assert len(re.findall(r'class="[^"]*\bpb\b', html)) >= 3, \
         "the appendices do not each begin on a new page"
+
+
+def test_an_appendix_with_rows_breaks_the_page_and_one_without_does_not(tmp_path, site, run_dir):
+    """The two halves of the same rule: the appendices of the standard run have rows and start a
+    fresh page; the same report over an empty inventory has nothing to break, and a two-line
+    "nothing was found" does not get a page to itself."""
+    page = render_html(build_context(run_dir, site, NOW))
+    assert '<h2 class="pb">Appendix B' in page
+    assert '<h2 class="pb">Appendix C' in page
+    # this run ran no smb and no tls stage, so those two appendices have no rows here either
+    assert '<h2>Appendix D' in page and '<h2>Appendix E' in page
+    empty = render_html(build_ctx(tmp_path / "empty", site, over={
+        "inventory.json": [], "diff.json": None, "wazuh.json": None,
+        "findings.json": {"findings": [], "rule_errors": []}}))
+    assert '<h2 class="pb">Appendix A' in empty, "the inventory appendix still starts a page"
+    for letter in ("B", "C", "D", "E"):
+        assert f'<h2 class="pb">Appendix {letter}' not in empty, f"Appendix {letter} breaks a page"
+        assert f"<h2>Appendix {letter}" in empty, f"Appendix {letter} is not on the page at all"
 
 
 # --- escaping ----------------------------------------------------------------------------------

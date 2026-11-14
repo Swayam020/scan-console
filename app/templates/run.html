@@ -12,7 +12,13 @@
    the value app.js looks for, while data-run-rendered-state tells it the honest word, so the page
    can reload itself once the engine has written the stage rows this one does not have. #}
 {% set live = state in ("running", "starting") %}
-{% set n_done = stages|selectattr("state", "equalto", "done")|list|length %}
+{# A stage is finished when it reached its end, and a stage the engine skipped on purpose — a tool
+   this machine has not got, a stage outside the profile — reached its end. Skipped therefore counts
+   as finished and says so in the sub-line; a failed or a still-running stage did not finish and is
+   left out of the count. #}
+{% set n_finished = stages|selectattr("state", "in", ["done", "skipped"])|list|length %}
+{% set n_skipped = stages|selectattr("state", "equalto", "skipped")|list|length %}
+{% set n_failed = stages|selectattr("state", "equalto", "failed")|list|length %}
 <div class="page-head">
   <p class="crumbs"><a href="/runs">Runs</a> · {{ site }}</p>
   <div class="head-row">
@@ -47,17 +53,21 @@
 <section id="run" class="run" data-site="{{ site }}" data-run-id="{{ run_id }}"
      data-run-state="{{ 'running' if live else state }}" data-run-rendered-state="{{ state }}">
 
-  {# The summary strip: every number in it is on run.json already. .elapsed and .stages-done are
-     hooks app.js keeps current while the run is going. #}
+  {# The summary strip: every number in it is on run.json already. .elapsed, .stages-done,
+     .stages-note and .stages-meter are the hooks app.js keeps current while the run is going. #}
   <section class="stats" style="--n:5">
     <div class="stat"><span class="k">State</span>
       <span class="v">{{ run_label(state) }}</span>
       <span class="s" aria-live="polite">{% if live %}{% if state == "starting" %}Starting the engine…
         {% elif current %}now on <strong class="mono">{{ current }}</strong>{% else %}waiting for the first stage{% endif %}
         {% else %}finished {{ run.finished|when or "–" }}{% endif %}</span></div>
+    {# Finished, not "done": the sub-line is what tells a reader that one of the finished stages was
+       skipped on purpose rather than scanned, so a run that skipped a stage is never a run that
+       "did not finish". app.js writes both from the same two state words. #}
     <div class="stat"><span class="k">Stages</span>
-      <span class="v"><span class="stages-done">{{ n_done }}</span><small>of {{ stages|length }} done</small></span>
-      <span class="meter" aria-hidden="true"><i class="stages-meter" style="width: {{ (100 * n_done / stages|length)|round|int if stages else 0 }}%"></i></span></div>
+      <span class="v"><span class="stages-done">{{ n_finished }}</span><small>of {{ stages|length }} finished</small></span>
+      <span class="s stages-note">{% if n_skipped and n_failed %}{{ n_skipped|plural("stage") }} skipped · {{ n_failed|plural("stage") }} failed{% elif n_skipped %}{{ n_skipped|plural("stage") }} skipped{% elif n_failed %}{{ n_failed|plural("stage") }} failed{% else %}none skipped or failed{% endif %}</span>
+      <span class="meter" aria-hidden="true"><i class="stages-meter" style="width: {{ (100 * n_finished / stages|length)|round|int if stages else 0 }}%"></i></span></div>
     <div class="stat"><span class="k">Elapsed</span>
       <span class="v elapsed">{{ elapsed }}</span>
       <span class="s" title="{{ run.started|exact }}">started {{ run.started|when or "–" }}</span></div>
@@ -183,8 +193,12 @@
           {{ token_field() }}
           <button type="submit" class="button">{% if report %}Generate again{% else %}Generate report{% endif %}</button>
           {% if report %}
-          <a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report">Open report</a>
-          {% if report.pdf %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report.pdf">Open PDF</a>{% endif %}
+          {# A report is a document, not another page of this console: both open in their own tab,
+             `noopener` so the new tab cannot reach back into this one. #}
+          <a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report"
+             target="_blank" rel="noopener">Open report</a>
+          {% if report.pdf %}<a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/report.pdf"
+            target="_blank" rel="noopener">Open PDF</a>{% endif %}
           {% endif %}
         </form>
       </section>

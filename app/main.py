@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -119,6 +119,14 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
         return c.render(request, "dashboard.html",
                         {"overview": overview, "sites_root": c.sites_root,
                          "missing_tools": missing_tools()})
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        """Every browser asks this path, and this console's mark is the inline SVG in every page's
+        own `<link rel="icon">`, so there is nothing to serve here — but a 404 for it is a line of
+        noise in the log on every machine that opens the console. `no content` is the honest answer:
+        there is an icon, and it is not at this path."""
+        return Response(status_code=204)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):

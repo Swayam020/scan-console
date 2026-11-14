@@ -27,7 +27,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Scan console{% endblock %}</title>
-  <link rel="icon" href="data:,">
+  {# The product's own mark, in the page rather than in a file: a navy tile with the four-cell grid
+     the sidebar glyph is built from, as a percent-encoded SVG so the attribute cannot break and
+     nothing has to be fetched. The console answers /favicon.ico with 204 for the browsers that ask
+     for that path instead of reading this one. #}
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230A1628'/%3E%3Crect x='3' y='3' width='4' height='4' rx='1' fill='%2300A0FF'/%3E%3Crect x='9' y='9' width='4' height='4' rx='1' fill='%230070B3'/%3E%3Crect x='9' y='3' width='4' height='4' rx='1' fill='%23FFFFFF' fill-opacity='.4'/%3E%3Crect x='3' y='9' width='4' height='4' rx='1' fill='%23FFFFFF' fill-opacity='.4'/%3E%3C/svg%3E">
   {% if theme %}<link rel="preload" href="/static/fonts/DMSans.woff2" as="font" type="font/woff2" crossorigin>
   {% else %}<link rel="preload" href="/static/fonts/Barlow-400.woff2" as="font" type="font/woff2" crossorigin>{% endif %}
   <link rel="stylesheet" href="/static/style.css">

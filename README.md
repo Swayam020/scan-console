@@ -60,6 +60,13 @@ Refusals are one stderr line, exit 2, before any run folder; runs sit per site i
 Every tool call goes through `scanengine/guard.py`.
 `runs/` holds sensitive network data and is never committed.
 
+**Look.** A site's `theme:` in `site.yml` picks the look of the console and of that site's reports:
+`navy` (the default when the key is absent), `midgrey-teal`, or `neutral` for the plain look —
+no stylesheet and no logo. `theme: {name: navy, logo: brand/logo.png}` keeps a client's mark in the
+site folder (never in the repo); the console wears one theme only when its sites agree on one, and
+wears a logo only when every site wearing that theme has that same logo. `docs/UI-DECISION.md`
+records why navy is the default.
+
 ## SIEM fleet coverage
 
 A registered SIEM agent that is not reporting and whose last address did not answer the scan can

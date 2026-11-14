@@ -23,9 +23,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 SCOPE_FILES = ("scope.allow", "scope.deny", "scope.fragile")
 SIEM_TYPES = ("wazuh", "none")
-# The looks the product ships besides its neutral default: app/static/themes/<name>.css for the
-# console, scanengine/templates/themes/<name>.css for the report. A site picks one; none is the default.
-THEMES = ("navy", "midgrey-teal")
+# The looks the product ships: app/static/themes/<name>.css for the console,
+# scanengine/templates/themes/<name>.css for the report. A site picks one, and `navy` is the one it
+# wears when its site.yml says nothing. `neutral` is not a stylesheet but the absence of one — the
+# plain look this product had before any theme — so a site naming it loads with no theme at all.
+THEMES = ("navy", "midgrey-teal", "neutral")
+NEUTRAL_THEME = "neutral"           # the accepted name for "no theme"; the themeless default
+DEFAULT_THEME = "navy"              # what a site.yml with no `theme:` key gets
 LOGO_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
               ".webp": "image/webp", ".svg": "image/svg+xml"}
 LOGO_MAX_BYTES = 512 * 1024
@@ -245,7 +249,10 @@ def load_site(name: str, root: Path | None = None) -> Site:
             report_text[key] = report[key]
 
     analyst = _analyst(cfg.get("analyst"), f) if "analyst" in cfg else None
-    theme = _theme(cfg["theme"], d, f) if cfg.get("theme") is not None else None
+    # no `theme:` key at all is the product's default look, not the plain one; `neutral` is the
+    # plain one, and it is no theme, so the site wears nothing client-specific
+    theme = (_theme(cfg["theme"], d, f) if cfg.get("theme") is not None
+             else Theme(name=DEFAULT_THEME, logo=None))
 
     try:
         intensity = parse_intensity(cfg.get("intensity"), f, required=True)
@@ -295,10 +302,11 @@ def _vulns(block, f) -> bool:
     return value
 
 
-def _theme(block, d: Path, f) -> Theme:
+def _theme(block, d: Path, f) -> Theme | None:
     """`theme: <name>` or `theme: {name: <name>, logo: <path>}`; a relative logo path is the site
-    folder's. Refused, naming the file: a theme the product does not ship, or a logo that is not a
-    readable image of a sensible size."""
+    folder's. `neutral` is the plain look and so returns None. Refused, naming the file: a theme the
+    product does not ship, a logo the plain look cannot show, or a logo that is not a readable image
+    of a sensible size."""
     if isinstance(block, str):
         block = {"name": block}
     if not isinstance(block, dict):
@@ -308,6 +316,8 @@ def _theme(block, d: Path, f) -> Theme:
         raise SiteError(f"{f}: theme.name must be one of {', '.join(THEMES)}, got {name!r}")
     logo = None
     if block.get("logo") is not None:
+        if name == NEUTRAL_THEME:
+            raise SiteError(f"{f}: theme.logo is shown by no theme: the neutral look has no logo")
         logo = _expanded(block["logo"])
         logo = logo if logo.is_absolute() else d / logo
         if logo.suffix.lower() not in LOGO_TYPES:
@@ -316,7 +326,7 @@ def _theme(block, d: Path, f) -> Theme:
             check_logo(logo)                  # no symlink, a regular file, size, magic bytes
         except OSError as exc:
             raise SiteError(f"{f}: theme.logo refused: {exc}") from exc
-    return Theme(name=name, logo=logo)
+    return None if name == NEUTRAL_THEME else Theme(name=name, logo=logo)
 
 
 def _analyst(block, f) -> AnalystConfig:

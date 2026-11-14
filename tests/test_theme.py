@@ -1,14 +1,16 @@
 """Site themes: a site may name one of the product's look-and-feel themes in its site.yml, plus a
-logo that stays in the site folder (never in the repo). The default, no `theme:` key, is the neutral
-look; nothing client-specific is shown unless a site asks for it.
+logo that stays in the site folder (never in the repo). The default, no `theme:` key, is `navy`;
+`theme: neutral` asks for the old plain look instead, which is no theme at all.
 
-    theme: navy                                  # short form
+    theme: navy                                  # short form (also the default when absent)
+    theme: neutral                               # the plain look, no stylesheet, no logo
     theme: {name: navy, logo: brand/logo.png}    # with a logo, relative to the site folder
 
 The console takes its theme from the sites it serves (one theme named by any site; two different
-themes cancel out to the neutral look), and a report takes the theme of its own run's site. The report
-inlines the logo as a data: URI (it prints with nothing fetched); the console serves it once from
-GET /brand/logo, cached, instead of repeating it in every page."""
+themes cancel out to the neutral look, and a neutral site votes on neither), and a report takes the
+theme of its own run's site. The report inlines the logo as a data: URI (it prints with nothing
+fetched); the console serves it once from GET /brand/logo, cached, instead of repeating it in every
+page."""
 import base64
 from pathlib import Path
 
@@ -36,14 +38,30 @@ def themed(root: Path, theme, name: str = "lab", logo: str | None = None) -> Pat
 
 # --- site.yml -----------------------------------------------------------------------------------
 
-def test_a_site_without_a_theme_key_keeps_the_neutral_look(tmp_path):
+def test_a_site_with_no_theme_key_wears_the_navy_default(tmp_path):
     make_site(tmp_path)
-    assert load_site("lab", root=tmp_path).theme is None
+    assert load_site("lab", root=tmp_path).theme == Theme(name="navy", logo=None)
 
 
-def test_the_committed_example_site_names_no_theme(monkeypatch):
+def test_neutral_is_an_accepted_name_and_gives_the_plain_look(tmp_path):
+    assert "neutral" in THEMES                      # so a site may ask for it by name
+    themed(tmp_path / "a", "neutral")
+    assert load_site("lab", root=tmp_path / "a").theme is None
+    themed(tmp_path / "b", {"name": "neutral"})
+    assert load_site("lab", root=tmp_path / "b").theme is None
+
+
+def test_a_logo_with_the_neutral_look_is_refused_naming_the_file(tmp_path):
+    """The plain look shows no logo, so a site that asks for both gets told, not ignored."""
+    themed(tmp_path, {"name": "neutral", "logo": "logo.png"}, logo="logo.png")
+    with pytest.raises(SiteError, match="theme.logo") as exc:
+        load_site("lab", root=tmp_path)
+    assert "site.yml" in str(exc.value)
+
+
+def test_the_committed_example_site_wears_the_default_theme(monkeypatch):
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
-    assert load_site("example").theme is None
+    assert load_site("example").theme == Theme(name="navy", logo=None)
 
 
 def test_the_short_form_names_a_theme_without_a_logo(tmp_path):
@@ -110,15 +128,18 @@ def client_over(tmp_path, monkeypatch):
                       base_url="http://127.0.0.1:8765")
 
 
-def test_the_console_stays_neutral_when_no_site_names_a_theme(tmp_path, monkeypatch):
-    make_site(tmp_path / "sites")
+def test_the_console_wears_the_navy_default_when_no_site_names_a_theme(tmp_path, monkeypatch):
+    make_site(tmp_path / "sites")                              # no `theme:` key at all
     page = client_over(tmp_path, monkeypatch).get("/").text
-    assert "/static/themes/" not in page and "data-theme" not in page
+    assert 'data-theme="navy"' in page
+    assert '<link rel="stylesheet" href="/static/themes/navy.css">' in page
+    assert 'class="brand-logo"' not in page                    # a default theme brings no logo
 
 
 def test_one_themed_site_themes_the_whole_console_with_its_logo(tmp_path, monkeypatch):
     themed(tmp_path / "sites", {"name": "navy", "logo": "logo.png"}, name="office", logo="logo.png")
-    make_site(tmp_path / "sites", "lab")                       # an unthemed site does not veto it
+    # a site that asked for the plain look votes on none of this: no theme, no logo, no name
+    themed(tmp_path / "sites", "neutral", name="lab")
     client = client_over(tmp_path, monkeypatch)
     for path in ("/", "/runs", "/scans/new"):
         page = client.get(path).text
@@ -146,6 +167,47 @@ def test_two_sites_naming_different_themes_fall_back_to_neutral(tmp_path, monkey
     (tmp_path / "sites" / "two" / "site.yml").write_text(
         (tmp_path / "sites" / "two" / "site.yml").read_text().replace("theme: navy", "theme: other"))
     assert "data-theme" not in client.get("/").text
+
+
+# --- U2: the theme is the console's, the logo belongs to a site ------------------------------------
+
+def renamed(root: Path, name: str, display: str) -> Path:
+    """A site folder with its own display name, so a brand can disagree with a neighbour's."""
+    d = themed(root, "navy", name=name)
+    (d / "site.yml").write_text((d / "site.yml").read_text()
+                                .replace("display_name: Lab Org", f"display_name: {display}"))
+    return d
+
+
+def look_over(tmp_path, monkeypatch):
+    return client_over(tmp_path, monkeypatch).app.state.console.look()
+
+
+def test_two_navy_sites_one_with_a_logo_and_one_without_show_no_logo(tmp_path, monkeypatch):
+    renamed(tmp_path / "sites", "one", "One Org")
+    themed(tmp_path / "sites", {"name": "navy", "logo": "logo.png"}, name="two", logo="logo.png")
+    theme, brand = look_over(tmp_path, monkeypatch)
+    assert theme == Theme(name="navy", logo=None)              # the look stands, the mark does not
+    assert brand is None                                       # and neither org's name is guessed
+
+
+def test_the_logo_stays_when_every_site_wearing_the_theme_carries_that_same_image(tmp_path,
+                                                                                 monkeypatch):
+    for name in ("one", "two"):        # two folders, two paths, one and the same logo
+        themed(tmp_path / "sites", {"name": "navy", "logo": "logo.png"}, name=name,
+               logo="logo.png")
+    theme, _brand = look_over(tmp_path, monkeypatch)
+    assert theme.name == "navy" and theme.logo.name == "logo.png"
+    assert theme.logo_bytes()[0] == PNG
+
+
+def test_two_navy_sites_with_two_different_logos_show_no_logo(tmp_path, monkeypatch):
+    themed(tmp_path / "sites", {"name": "navy", "logo": "logo.png"}, name="one", logo="logo.png")
+    d = themed(tmp_path / "sites", {"name": "navy", "logo": "other.png"}, name="two",
+               logo="other.png")
+    (d / "other.png").write_bytes(PNG + b"\0")        # a different file, so a different image
+    theme, _brand = look_over(tmp_path, monkeypatch)
+    assert theme == Theme(name="navy", logo=None)
 
 
 # --- review 17:32: one pass, the logo route, logo checks, a vanished logo -----------------------

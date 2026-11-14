@@ -5,8 +5,11 @@ Runs are planted the way the analyse stage writes them — `run.json`, `inventor
 what the two pages promise and nothing else: which rows and columns a table of synthetic devices
 shows, how each filter narrows it and what the counts line says, what a device's own page tells
 about its identity, agent, ports, web hits, findings, merge evidence and its history in the runs
-this one can be compared with, and which requests are a 404 rather than a page. No scanner runs,
-no socket is opened, and no site folder is needed: these pages read run files and nothing else.
+this one can be compared with, and which requests are a 404 rather than a page. No scanner runs
+and no socket is opened. Most tests plant no site folder at all — these pages read run files, and
+a site that is not there says nothing about agents, so nothing is hidden — and the ones about the
+agent column, the agent filter and the device page's agent block write one, with `siem:` set to
+what that test is about.
 
 Hooks the templates have to expose, because a test can only check what it can point at (the same
 kind of hook `id="run"` is on the M2 run page):
@@ -25,8 +28,10 @@ kind of hook `id="run"` is on the M2 run page):
 """
 import json
 import re
+from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from app.main import create_app
@@ -364,7 +369,7 @@ def test_a_device_whose_inventory_predates_names_web_and_evidence_still_opens(tm
     plant(runs_root, LEGACY_ID, devices=[LEGACY], rng=OTHER_RANGE)
     url = f"/runs/{SITE}/{LEGACY_ID}/hosts"
     body = made.get(url).text
-    assert "1 of 1 devices" in body
+    assert "1 of 1 device" in body                                # one device, one singular noun
     assert re.search(r">\s*not checked\s*<", row_html(body, "198.51.100.7"))
     detail = made.get(f"{url}/198.51.100.7")
     assert detail.status_code == 200
@@ -518,6 +523,115 @@ def test_a_device_page_shows_smb_web_tls_and_ssh_facts(tmp_path):
                  "SSLv3", "offered (NOT ok)", "OpenSSH_8.9p1", "ssh-rsa", "CVE-2021-41617"):
         assert text in body, text
     assert "<b>Admin</b>" not in body and "&lt;b&gt;Admin&lt;/b&gt;" in body
+
+
+# --- a site with no SIEM: no agent column, filter, notice or block (brief item U6) --------------
+
+SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n",
+               "scope.fragile": "192.0.2.50/32\n"}
+NOTICE = "This run read no register of agents"          # the hosts page's "nobody looked" notice
+NO_SIEM = {"type": "none"}
+WAZUH = {"type": "wazuh", "host": "192.0.2.5", "credential_file": "~/wazuh-cred"}
+
+
+def make_site(sites_root: Path, siem: dict, *, name: str = SITE, break_config: bool = False):
+    """A site folder the console can load, with the `siem:` block the test is about. Everything
+    else is the same minimal site the other console tests write; `break_config` drops a required
+    key, so the site is there but will not load."""
+    d = sites_root / name
+    d.mkdir(parents=True)
+    cfg = {"name": name, "display_name": "Lab Org", "timezone": "Asia/Kolkata", "siem": siem,
+           "nuclei_templates": str(Path.home() / "nuclei-templates"),
+           "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
+    if break_config:
+        del cfg["display_name"]
+    (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    for fname, text in SCOPE_FILES.items():
+        (d / fname).write_text(text, encoding="utf-8")
+    return d
+
+
+def client_for_site(tmp_path, siem: dict, *, break_config: bool = False, **plant_kw):
+    """A client over the standard three devices, with a site folder whose `siem:` is `siem`."""
+    runs_root, made = build(tmp_path)
+    make_site(tmp_path / "sites", siem, break_config=break_config)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS, **plant_kw)
+    return made
+
+
+def test_a_site_with_no_siem_shows_no_agent_column_and_no_agent_filter(tmp_path):
+    """`siem: {type: none}` is the site's own answer, so the hosts page asks no agent question at
+    all: no column, no filter, and no notice about a register this site has never had."""
+    body = client_for_site(tmp_path, NO_SIEM).get(HOSTS_URL).text
+    assert "3 of 3 devices" in body                              # the table itself is unchanged
+    assert re.search(r'<select\b[^>]*\bname="agent"', body) is None
+    assert "SIEM agent" not in body                              # the filter's own label
+    assert ">Agent</button>" not in body                         # and its column heading
+    assert '<td class="status">' not in body                     # no cell in any row
+    assert "no-agent" not in body                                # a finding naming a missing agent
+    assert NOTICE not in body                                    # is counted like any other finding
+    # the filters this site can still use are untouched
+    assert re.search(r'<select\b[^>]*\bname="role"', body)
+    assert input_html(body, "q")
+
+
+def test_a_site_with_no_siem_hides_the_device_pages_agent_block(tmp_path):
+    """The device page keeps its identity, ports and findings and drops the agent section: on this
+    site "no agent" is not a fact about a device, it is a fact about the site."""
+    body = client_for_site(tmp_path, NO_SIEM).get(f"{HOSTS_URL}/192.0.2.10").text
+    assert "SIEM agent" not in body
+    assert "Agent id" not in body
+    assert "No agent" not in body                                # not one of the three states, nor
+    assert "Agent state not checked" not in body                 # either of the reasons for it
+    assert "Identity" in body and "192.0.2.10" in body            # the rest of the page is there
+    assert "Open ports" in body and "printer-01.lab" in body
+
+
+def test_a_site_with_no_siem_ignores_an_agent_filter_nobody_could_have_set(tmp_path):
+    """An agent word can still arrive in a pasted URL. There is no column to filter, so it must
+    filter nothing rather than quietly empty the table."""
+    body = client_for_site(tmp_path, NO_SIEM).get(f"{HOSTS_URL}?agent=yes").text
+    assert "3 of 3 devices" in body                              # all three rows, unfiltered
+    assert "matching the filters" not in body                    # and no claim that any are on
+
+
+def test_a_site_with_no_siem_has_one_less_column_for_its_empty_table_to_span(tmp_path):
+    """The one place the table counts its own columns out loud: six without an agent column, seven
+    with one, or the "no device fits" row sits under a table with a gap in it."""
+    none = client_for_site(tmp_path, NO_SIEM).get(f"{HOSTS_URL}?q=nowhere").text
+    assert 'colspan="6"' in none and 'colspan="7"' not in none
+    siem = client_for_site(tmp_path / "siem", WAZUH).get(f"{HOSTS_URL}?q=nowhere").text
+    assert 'colspan="7"' in siem
+
+
+def test_a_site_with_a_siem_keeps_its_agent_column_and_its_not_checked_notice(tmp_path):
+    """The same run, the same devices, a site that does name a SIEM: the column, the filter and the
+    notice about the devices this run did not look up are all back."""
+    body = client_for_site(tmp_path, WAZUH).get(HOSTS_URL).text
+    agents = select_html(body, "agent")
+    for value in ("yes", "no", "not-checked"):
+        assert f'value="{value}"' in agents
+    assert ">Agent</button>" in body
+    assert '<td class="status">' in body
+    assert "not checked" in body                                 # the state DEVICE_C was never looked
+    assert NOTICE in body                                        # over: a SIEM site, one unchecked device
+
+
+def test_a_device_page_of_a_site_with_a_siem_keeps_its_agent_block(tmp_path):
+    """The register's own words, in the block this site is entitled to print."""
+    body = client_for_site(tmp_path, WAZUH).get(f"{HOSTS_URL}/192.0.2.10").text
+    assert "<h2>SIEM agent</h2>" in body
+    assert "<dt>Agent id</dt><dd>3</dd>" in body
+    assert "PRINTER01" in body and "Linux" in body
+
+
+def test_a_site_that_is_there_but_will_not_load_keeps_todays_agent_column(tmp_path):
+    """A site.yml that will not parse or validate is not an answer about what the site has got, so
+    the page shows what it has always shown rather than guessing the site has no SIEM."""
+    body = client_for_site(tmp_path, NO_SIEM, break_config=True).get(HOSTS_URL).text
+    assert select_html(body, "agent")                            # the filter, as today
+    assert ">Agent</button>" in body
+    assert '<td class="status">' in body
 
 
 def test_a_device_page_of_an_older_inventory_shows_none_of_the_new_blocks(client):

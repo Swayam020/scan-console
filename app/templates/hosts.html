@@ -11,7 +11,7 @@
   <p class="crumbs"><a href="/runs">Runs</a> ·
     <a href="/runs/{{ site }}/{{ run_id }}">{{ run_id }}</a> · devices</p>
   <h1>Devices · {{ site }}</h1>
-  <p class="lede">{{ rows|length }} of {{ total }} devices{% if filters_on %} matching the
+  <p class="lede">{{ rows|length }} of {{ total|plural("device") }}{% if filters_on %} matching the
     filters{% endif %}.</p>
 </div>
 
@@ -26,7 +26,7 @@
 <p class="notice notice-warn">Partial run: {{ partial_failed|join(", ") }} failed — what is listed
   here is what the rest of the run saw.</p>
 {% endif %}
-{% if total and not coverage.agents_checked %}
+{% if siem_configured and total and not coverage.agents_checked %}
 <p class="notice notice-warn">This run read no register of agents, or not one covering every
   address, so the agent column says <em>not checked</em> for the devices nobody looked at — that is
   not the same as a device without an agent.</p>
@@ -41,6 +41,9 @@
       {% endfor %}
     </select>
   </label>
+  {% if siem_configured %}
+  {# A site with no SIEM has no agent to filter on, so it gets neither this select nor the column:
+     `siem_configured` is the site's own answer, read from its site.yml. #}
   <label>SIEM agent
     <select name="agent">
       <option value="">Any</option>
@@ -49,6 +52,7 @@
       {% endfor %}
     </select>
   </label>
+  {% endif %}
   <label>Search
     <input type="search" name="q" value="{{ q }}"
            placeholder="address, name, vendor, product">
@@ -64,7 +68,9 @@
         <th data-sort="text"><button class="sort" type="button">Name</button></th>
         <th data-sort="text"><button class="sort" type="button">Vendor</button></th>
         <th data-sort="text"><button class="sort" type="button">Role</button></th>
+        {% if siem_configured %}
         <th data-sort="text"><button class="sort" type="button">Agent</button></th>
+        {% endif %}
         <th class="num-col" data-sort="number"><button class="sort" type="button">Open
           ports</button></th>
         <th class="num-col" data-sort="number"><button class="sort" type="button">Findings</button></th>
@@ -81,7 +87,7 @@
         <td>{{ d.name or "–" }}</td>
         <td>{{ d.vendor or "–" }}</td>
         <td>{{ d.role }}</td>
-        <td class="status">{{ d.agent }}</td>
+        {% if siem_configured %}<td class="status">{{ d.agent }}</td>{% endif %}
         <td class="num num-col" data-value="{{ d.port_count }}">{{ d.port_count }}
           {% if d.ports_shown %}<span class="sub">{{ d.ports_shown|join(", ") }}{% if d.ports_more %}
             +{{ d.ports_more }} more{% endif %}</span>{% endif %}</td>
@@ -91,7 +97,8 @@
           <span class="badge sev-{{ d.worst }}">{{ d.worst }}</span>{% else %}0{% endif %}</td>
       </tr>
       {% else %}
-      <tr><td class="empty" colspan="7">
+      {# Six columns on a site with no SIEM, seven on one with: the empty row has to span them. #}
+      <tr><td class="empty" colspan="{{ 6 if not siem_configured else 7 }}">
         {% if filters_on %}No device in this run fits those filters.
           <a href="/runs/{{ site }}/{{ run_id }}/hosts">Show all {{ total }}</a>.
         {% else %}This run recorded no devices: its analyse stage wrote no inventory.{% endif %}

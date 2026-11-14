@@ -22,7 +22,7 @@
   {% else %}
   <p class="empty">This run found no IPv4 addresses to draw.</p>
   {% endfor %}
-  {% if b.map.more %}<p class="quiet small">{{ b.map.more }} more /24 block{{ "" if b.map.more == 1 else "s" }} not drawn: see <a href="/runs/{{ row.site }}/{{ b.run_id }}/hosts">Devices</a>.</p>{% endif %}
+  {% if b.map.more %}<p class="quiet small">{{ b.map.more|plural("more /24 block") }} not drawn: see <a href="/runs/{{ row.site }}/{{ b.run_id }}/hosts">Devices</a>.</p>{% endif %}
   <p class="map-key">
     <span><i class="cell hit s-critical"></i>Critical</span><span><i class="cell hit s-high"></i>High</span><span><i class="cell hit s-medium"></i>Medium</span>
     <span><i class="cell hit s-low"></i>Low</span><span><i class="cell hit s-info"></i>Info</span><span><i class="cell hit"></i>No finding</span>

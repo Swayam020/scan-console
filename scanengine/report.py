@@ -34,6 +34,7 @@ from scanengine.rules import SEVERITIES
 from scanengine.run import RunState
 from scanengine.scope import ip_key
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
+from scanengine.text import plural
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
 OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
@@ -221,6 +222,11 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
             else:
                 by_role.setdefault(role, []).append(d["id"])
     return {"checked": checked,
+            # Whether this site has a SIEM at all. `siem: {type: none}` means section 4 has no
+            # register to talk about, and says so in one line instead of three sentences about
+            # agents; a report built with no site (its folder is gone) keeps the old wording,
+            # because nothing here knows what the site was configured with.
+            "siem_configured": site is None or site.siem_type != "none",
             "with_agent": [{"id": d["id"], "name": _device_name(d), "agent_name": d["wazuh"]["name"]}
                            for d in devices if checked and agent_active(d)],
             "not_reporting": [{"id": d["id"], "name": _device_name(d),
@@ -523,6 +529,7 @@ _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
                    autoescape=select_autoescape(("html", "htm", "css", "xml")),
                    trim_blocks=True, lstrip_blocks=True)
 _ENV.filters["css"] = _css_string
+_ENV.filters["plural"] = plural          # every count in the page agrees its noun through this
 
 
 FONT_URL = re.compile(r"url\(fonts/([A-Za-z0-9_.-]+\.woff2)\)")

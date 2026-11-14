@@ -56,14 +56,17 @@
 </header>
 
 <h2>1 Executive summary</h2>
+{# A tile whose figure is a number is set big; a tile that has no figure to show says so in words,
+   and words at figure size read as the number of a finding the reader cannot parse. `v text` is
+   the smaller setting, for a value that is not a count. #}
 <div class="kpis">
   <div class="kpi"><span class="v">{{ kpis.devices }}</span><span class="l">Devices found</span></div>
-  <div class="kpi"><span class="v">{% if kpis.agents.checked %}{{ kpis.agents.devices }}/{{ kpis.devices }}{% else %}not checked{% endif %}</span><span class="l">SIEM agent coverage (active){% if kpis.agents.checked and kpis.agents.not_reporting %}; {{ kpis.agents.not_reporting }} not reporting{% endif %}</span></div>
+  <div class="kpi"><span class="v{% if not kpis.agents.checked %} text{% endif %}">{% if kpis.agents.checked %}{{ kpis.agents.devices }}/{{ kpis.devices }}{% else %}not checked{% endif %}</span><span class="l">SIEM agent coverage (active){% if kpis.agents.checked and kpis.agents.not_reporting %}; {{ kpis.agents.not_reporting }} not reporting{% endif %}</span></div>
   <div class="kpi"><span class="v">{{ kpis.high_or_critical }}</span><span class="l">High and critical findings</span></div>
   <div class="kpi"><span class="v">{{ findings | length }}</span><span class="l">Findings, all severities</span></div>
-  <div class="kpi"><span class="v">{{ kpis.alerts_from_scan if kpis.alerts_from_scan is not none else "—" }}</span><span class="l">SIEM alerts about this scan</span></div>
+  <div class="kpi"><span class="v{% if kpis.alerts_from_scan is none %} text{% endif %}">{{ kpis.alerts_from_scan if kpis.alerts_from_scan is not none else "—" }}</span><span class="l">SIEM alerts about this scan</span></div>
 </div>
-<p class="quiet">{{ kpis.addresses }} addresses answered on these {{ kpis.devices }} devices{% if kpis.agents.checked %}; {{ kpis.agents.addresses }} of them run an active SIEM agent{% endif %}.</p>
+<p class="quiet">{{ kpis.addresses | plural("address", "addresses") }} answered, on {{ kpis.devices | plural("device") }}{% if kpis.agents.checked %}; {{ kpis.agents.addresses }} of them run an active SIEM agent{% endif %}.</p>
 <ul class="points">
 {% for point in summary_points %}<li>{{ point }}</li>
 {% endfor %}</ul>
@@ -77,11 +80,11 @@
   <p><span class="badge b-{{ f.severity }}">{{ f.severity }}</span> <span class="rule">{{ f.rule }}</span></p>
   <p class="ftitle">{{ f.title }}</p>
   {% if not f.devices and f.agents is defined %}
-  <p>{{ f.agents | length }} registered agent{{ "" if f.agents | length == 1 else "s" }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days }} days left out, see Appendix F){% endif %}:</p>
+  <p>{{ f.agents | length | plural("registered agent") }}, not reporting, whose last address did not answer this scan{% if f.ignored_older_than_days is defined and f.ignored_older_than_days.agents %} ({{ f.ignored_older_than_days.agents }} more silent for over {{ f.ignored_older_than_days.days | plural("day") }} left out, see Appendix F){% endif %}:</p>
   <table class="grid">
   <thead><tr><th>Agent</th><th>Last address</th><th>Status</th><th>Last keepalive</th><th>Silent for</th><th>Scope</th></tr></thead>
   <tbody>
-  {% for a in f.agents %}<tr><td>{{ a.name or a.id or "unknown" }}</td><td>{{ a.ip or "unknown" }}</td><td>{{ a.status or "unknown" }}</td><td>{{ a.last_seen }}</td><td>{% if a.age_days is none %}unknown{% else %}{{ a.age_days }} day{{ "" if a.age_days == 1 else "s" }}{% endif %}</td><td>{{ {"in": "in scope", "out": "outside scope"}.get(a.scope, "address unknown") }}</td></tr>
+  {% for a in f.agents %}<tr><td>{{ a.name or a.id or "unknown" }}</td><td>{{ a.ip or "unknown" }}</td><td>{{ a.status or "unknown" }}</td><td>{{ a.last_seen }}</td><td>{% if a.age_days is none %}unknown{% else %}{{ a.age_days | plural("day") }}{% endif %}</td><td>{{ {"in": "in scope", "out": "outside scope"}.get(a.scope, "address unknown") }}</td></tr>
   {% endfor %}</tbody>
   </table>
   {% else %}
@@ -108,12 +111,12 @@
 {% elif vulns.status != "done" %}
 <p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
 {% else %}
-<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}{% if vulns.hidden_nofix %} {{ vulns.hidden_nofix }} Ubuntu no-fix CVE{{ "" if vulns.hidden_nofix == 1 else "s" }} below CVSS 7 {{ "is" if vulns.hidden_nofix == 1 else "are" }} left out of these tables and listed in Appendix G.{% endif %}</p>
+<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}{% if vulns.hidden_nofix %} {{ vulns.hidden_nofix | plural("Ubuntu no-fix CVE") }} below CVSS 7 {{ "is" if vulns.hidden_nofix == 1 else "are" }} left out of these tables and listed in Appendix G.{% endif %}</p>
 {% if vulns.shown %}
 <div class="cards">
 {% set c = vulns.cards %}
-<div class="card"><p class="k">Worst device</p><p class="v">{{ c.worst_device.name }}{% if c.worst_device.name != c.worst_device.id %} ({{ c.worst_device.id }}){% endif %}</p><p>{{ c.worst_device.count }} CVE{{ "" if c.worst_device.count == 1 else "s" }}, summed CVSS {{ c.worst_device.cvss_sum }}</p></div>
-<div class="card"><p class="k">Most-affected product</p><p class="v">{{ c.top_product.product }}</p><p>{{ c.top_product.devices }} device{{ "" if c.top_product.devices == 1 else "s" }}, {{ c.top_product.cves }} CVE{{ "" if c.top_product.cves == 1 else "s" }}</p></div>
+<div class="card"><p class="k">Worst device</p><p class="v">{{ c.worst_device.name }}{% if c.worst_device.name != c.worst_device.id %} ({{ c.worst_device.id }}){% endif %}</p><p>{{ c.worst_device.count | plural("CVE") }}, summed CVSS {{ c.worst_device.cvss_sum }}</p></div>
+<div class="card"><p class="k">Most-affected product</p><p class="v">{{ c.top_product.product }}</p><p>{{ c.top_product.devices | plural("device") }}, {{ c.top_product.cves | plural("CVE") }}</p></div>
 <div class="card"><p class="k">Worst CVE</p><p class="v">{{ c.worst_cve.cve }}</p><p>{{ "CVSS %s"|format(c.worst_cve.cvss) if c.worst_cve.cvss is not none else "CVSS unknown" }} · EPSS {{ "%.2f"|format(c.worst_cve.epss) if c.worst_cve.epss is not none else "n/a" }} · {{ "known exploited (KEV)" if c.worst_cve.kev else "not in KEV" }} · {{ c.worst_cve.confidence | join(", ") }}</p></div>
 </div>
 <h3>By device</h3>
@@ -166,6 +169,12 @@
 {% endif %}
 
 <h2>4 Monitoring coverage</h2>
+{% if not coverage.siem_configured %}
+{# The site names no SIEM, so this section has no register to read and no alert to list: every
+   sentence below would answer a question nobody asked, including the two that say something was
+   "not checked". One line says why the section is empty. #}
+<p id="no-siem">No SIEM is configured for this site.</p>
+{% else %}
 {% if coverage.checked %}
 <p>The run looked every device up in the SIEM agent register: {{ kpis.agents.devices }} of {{ kpis.devices }} devices have an active agent, {{ coverage.not_reporting | length }} have an agent installed but not reporting, and {{ kpis.devices - kpis.agents.devices - coverage.not_reporting | length }} have no agent registered.</p>
 {% if fleet %}<p id="fleet-line">{{ fleet.line }}{% if fleet.not_reporting %} (Appendix F){% endif %}.</p>{% endif %}
@@ -209,6 +218,7 @@
 {% else %}
 <p>SIEM alerts were not checked in this run, so this report says nothing about whether the SIEM saw the scan.</p>
 {% endif %}
+{% endif %}
 
 <h2>5 Changes since the previous run</h2>
 {% if changes %}
@@ -228,7 +238,7 @@
 <table class="grid">
 <thead><tr><th>Severity</th><th>Finding</th><th>Action</th><th>Devices</th></tr></thead>
 <tbody>
-{% for a in actions %}<tr><td><span class="badge b-{{ a.severity }}">{{ a.severity }}</span></td><td>{{ a.title }}</td><td>{{ a.action }}</td><td class="num">{% if a.agents is defined %}{{ a.agents }} agent{{ "" if a.agents == 1 else "s" }}{% else %}{{ a.devices }}{% endif %}</td></tr>
+{% for a in actions %}<tr><td><span class="badge b-{{ a.severity }}">{{ a.severity }}</span></td><td>{{ a.title }}</td><td>{{ a.action }}</td><td class="num">{% if a.agents is defined %}{{ a.agents | plural("agent") }}{% else %}{{ a.devices }}{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% if not actions %}<p class="empty">Nothing was found, so there is nothing to action.</p>{% endif %}
@@ -326,7 +336,9 @@ run.json, so the build each tool ran as is not available here.</p>
 <p class="empty">Nothing was found: this run's inventory is empty.</p>
 {% endif %}
 
-<h2 class="pb">Appendix B — Service versions</h2>
+{# B to E break the page only when they have rows: an appendix that says "nothing was found" is a
+   fact about the run, and a fact of two lines does not need a page to itself. #}
+<h2{% if appendix_versions %} class="pb"{% endif %}>Appendix B — Service versions</h2>
 {% if appendix_versions %}
 <table class="grid">
 <thead><tr><th>Device</th><th>Port</th><th>Proto</th><th>Service</th><th>Product</th></tr></thead>
@@ -338,7 +350,7 @@ run.json, so the build each tool ran as is not available here.</p>
 <p class="empty">Nothing was found: no open port answered with a product name, so no version is evidence.</p>
 {% endif %}
 
-<h2 class="pb">Appendix C — Web results</h2>
+<h2{% if appendix_web %} class="pb"{% endif %}>Appendix C — Web results</h2>
 {% if web_carry %}<p>{{ web_carry.carried }} of {{ web_carry.total }} web services unchanged since run {{ web_carry.from }}; findings carried forward.</p>
 {% endif %}
 {% if appendix_web %}
@@ -352,7 +364,7 @@ run.json, so the build each tool ran as is not available here.</p>
 <p class="empty">Nothing was found: no web template matched any device.</p>
 {% endif %}
 
-<h2 class="pb">Appendix D — SMB fingerprint</h2>
+<h2{% if appendix_smb.rows %} class="pb"{% endif %}>Appendix D — SMB fingerprint</h2>
 {% if appendix_smb.rows %}
 <table class="grid">
 <thead><tr><th>Device</th><th>Name</th><th>Domain</th><th>OS</th><th>Signing</th><th>SMBv1</th></tr></thead>
@@ -366,7 +378,7 @@ run.json, so the build each tool ran as is not available here.</p>
 <p class="empty">SMB was not checked in this run: the smb stage did not run to the end (see the methodology).</p>
 {% endif %}
 
-<h2 class="pb">Appendix E — TLS and SSH weaknesses</h2>
+<h2{% if appendix_tls_ssh.tls or appendix_tls_ssh.ssh %} class="pb"{% endif %}>Appendix E — TLS and SSH weaknesses</h2>
 <h4>TLS (testssl.sh: offered legacy protocols and known vulnerabilities)</h4>
 {% if appendix_tls_ssh.tls %}
 <table class="grid">

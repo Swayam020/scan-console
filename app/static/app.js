@@ -66,10 +66,17 @@ if (run) {
   const tail = document.querySelector(".log-tail");
   const clocks = document.querySelectorAll(".elapsed");   // the summary strip and the facts list
   const done = document.querySelector(".stages-done");
+  const note = document.querySelector(".stages-note");
   const meter = document.querySelector(".stages-meter");
   const clockText = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
-  const countsText = (counts) =>
-    Object.entries(counts || {}).map(([key, value]) => `${key} ${value}`).join(" · ");
+  const plural = (n, word) => `${n} ${n === 1 ? word : `${word}s`}`;   // mirrors scanengine/text.py
+  // What a stage's counts read as, in the same words the server wrote them in (views.counts_text):
+  // a key spoken as words, and a zero of the loss kinds left out — a stage that lost nothing has
+  // nothing to say, and "unparsed 0" on every row is the noise that made this a rule.
+  const QUIET_COUNTS = ["unparsed", "errors", "dropped", "rule_errors"];
+  const countsText = (counts) => Object.entries(counts || {})
+    .filter(([key, value]) => value || !QUIET_COUNTS.some((end) => key.endsWith(end)))
+    .map(([key, value]) => `${key.replace(/_/g, " ")} ${value}`).join(" · ");
   const patch = (row, stage) => {
     row.querySelector(".state").textContent = STAGE_LABELS[stage.state] || stage.state;
     row.querySelector(".light").className = `light light-${LIGHTS[stage.state] || "idle"}`;
@@ -99,10 +106,18 @@ if (run) {
         if (when) when.textContent = STAGE_LABELS[stage.state] || stage.state;
       }
       const all = Object.values(stages);
-      if (done && all.length) {
-        const n = all.filter((s) => s.state === "done").length;
-        done.textContent = n;
-        if (meter) meter.style.width = `${Math.round((100 * n) / all.length)}%`;
+      if (all.length) {
+        // Finished as the page counts it: a stage the engine skipped on purpose reached its end, a
+        // failed or a still-running one did not. The sub-line says what the count cannot.
+        const finished = all.filter((s) => s.state === "done" || s.state === "skipped").length;
+        const parts = [];
+        const skipped = all.filter((s) => s.state === "skipped").length;
+        const failed = all.filter((s) => s.state === "failed").length;
+        if (skipped) parts.push(`${plural(skipped, "stage")} skipped`);
+        if (failed) parts.push(`${plural(failed, "stage")} failed`);
+        if (done) done.textContent = finished;
+        if (meter) meter.style.width = `${Math.round((100 * finished) / all.length)}%`;
+        if (note) note.textContent = parts.join(" · ") || "none skipped or failed";
       }
       if (status.elapsed_s !== null && status.elapsed_s !== undefined) {
         clocks.forEach((c) => { c.textContent = clockText(status.elapsed_s); });

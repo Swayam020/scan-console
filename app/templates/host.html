@@ -48,6 +48,10 @@
       listing{% else %}no{% endif %}</dd>
   </dl>
 
+  {% if siem_configured %}
+  {# The whole agent block is a SIEM's answer, so a site that names no SIEM shows none of it: not
+     the register's words, not the "no agent" line, not the "nobody looked" line — the site.yml says
+     why, once, and this page has no question left to ask about agents. #}
   <h2>SIEM agent</h2>
   {% if device.agent in ("yes", "not-reporting") %}
   {% if device.agent == "not-reporting" %}
@@ -76,12 +80,12 @@
   <p class="notice">Agent state not checked — this run read no register of agents, so nothing is
     known about this device either way.</p>
   {% endif %}
+  {% endif %}
 </section>
 
 <section class="panel">
   <div class="panel-head"><h2>Open ports</h2>
-    <p class="quiet">{{ device.ports|length }} port{{ "" if device.ports|length == 1 else "s" }},
-      as this run saw them.</p>
+    <p class="quiet">As this run saw them: {{ device.ports|length|plural("port") }}.</p>
   </div>
   {% if device.ports %}
   <table class="grid">
@@ -161,7 +165,7 @@
 
 <section class="panel">
   <div class="panel-head"><h2>Findings</h2>
-    <p class="quiet">{{ findings|length }} of the run's findings name this device.</p>
+    <p class="quiet">This device is named by {{ findings|length|plural("finding") }} of this run.</p>
   </div>
   {% for f in findings %}
   <div class="finding">

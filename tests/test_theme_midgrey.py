@@ -1,5 +1,6 @@
 """Site theme "midgrey-teal": the shipped mid-grey + teal look, plus a site logo and the
-site's display name in the sidebar and on the report cover. Neutral stays the default.
+site's display name in the sidebar and on the report cover. Navy is the default; a site names this
+one to wear it instead.
 
     theme: midgrey-teal
     theme: {name: midgrey-teal, logo: brand/logo.png}
@@ -53,11 +54,11 @@ def test_a_midgrey_teal_report_inlines_barlow_and_the_logo(tmp_path):
 def test_the_console_wears_midgrey_teal_and_the_sites_display_name(tmp_path, monkeypatch):
     d = themed(tmp_path / "sites", {"name": "midgrey-teal", "logo": "logo.png"},
                name="office", logo="logo.png")
-    # give the themed site a distinctive name; the unthemed neighbour must not replace it
+    # give the themed site a distinctive name; a plain-looking neighbour must not replace it
     yml = (d / "site.yml")
     yml.write_text(yml.read_text().replace("display_name: Lab Org",
                                            "display_name: Lab Org Services"))
-    make_site(tmp_path / "sites", "lab")
+    themed(tmp_path / "sites", "neutral", name="lab")
     client = client_over(tmp_path, monkeypatch)
     for path in ("/", "/runs", "/scans/new"):
         page = client.get(path).text
@@ -72,8 +73,9 @@ def test_the_console_wears_midgrey_teal_and_the_sites_display_name(tmp_path, mon
     assert "Barlow" in css.text and "12687a" in Path("app/static/style.css").read_text()
 
 
-def test_an_unthemed_console_still_says_scan_console(tmp_path, monkeypatch):
-    make_site(tmp_path / "sites")
+def test_a_neutral_console_still_says_scan_console(tmp_path, monkeypatch):
+    """`theme: neutral` is the way back to the plain look now that navy is the default."""
+    themed(tmp_path / "sites", "neutral")
     page = client_over(tmp_path, monkeypatch).get("/").text
     assert "Scan console" in page and "product-sub" not in page
     assert "data-theme" not in page
