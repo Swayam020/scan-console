@@ -46,6 +46,13 @@
     <div><span>Site folder</span><b>{{ meta.site or "no site recorded for this run" }}</b></div>
     <div><span>Report generated</span><b>{{ meta.generated }}</b></div>
   </div>
+  {% if meta.failed_stages %}
+  {# The run's own word on itself, on the cover and not only in section 7: a report over a run whose
+     discover or ports stage failed must not read as a whole network, cleanly scanned (audit item 1). #}
+  <p class="note" id="partial-run"><b>Partial run: {{ meta.failed_stages|join(", ") }}</b> — these
+    stages failed, so what they would have looked at was never looked at, and everything in this
+    report is what the rest of the run saw.</p>
+  {% endif %}
 </header>
 
 <h2>1 Executive summary</h2>

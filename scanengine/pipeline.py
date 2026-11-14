@@ -95,10 +95,20 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     for name in POST_STAGES:
         if name in state.stages:
             _post_stage(state, ctx, name)
-    state.state = "stopped" if ctx.guard.stopped else "done"
+    state.state = "stopped" if ctx.guard.stopped else (
+        "partial" if failed_scan_stages(state) else "done")
     state.finished = now_iso()
     state.save(ctx.run_dir)
     return state
+
+
+def failed_scan_stages(state: RunState) -> list[str]:
+    """The stages that failed and were not one of the two advisory post stages, in run.json's own
+    order: a run that has any is `partial`, because part of the network was never looked at.
+    `analyst` and `report` are excluded for the reason this module's own docstring gives — a model
+    that is down or a machine without Chrome is a failed stage, never a failed scan."""
+    return [name for name, stage in state.stages.items()
+            if stage.state == "failed" and name not in POST_STAGES]
 
 
 def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:

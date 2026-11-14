@@ -28,7 +28,7 @@ template escapes.
 """
 from fastapi import APIRouter, HTTPException, Request
 
-from app import rundata
+from app import rundata, views
 from app.console import Console, console
 from scanengine.rules import SEVERITIES
 
@@ -103,7 +103,7 @@ def findings_page(request: Request, site: str, run_id: str, severity: str = ""):
     rd = _run(c, site, run_id)
     cards = _cards(rd)
     return c.render(request, "findings.html", {
-        "site": site, "run_id": run_id, "run": rd.state,
+        "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
         "cards": [card for card in cards if not severity or card["severity"] == severity],
         "total": len(cards), "severities": SEVERITIES, "severity": severity,
         "filtered": bool(severity),

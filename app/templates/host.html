@@ -18,9 +18,14 @@
 
 {{ run_links(site, run_id, "hosts") }}
 
-{% if run.state != "done" %}
+{% if not run_finished %}
 <p class="notice notice-warn">This run is {{ run_label(run.state) }}: what is written here is what
   its analyse stage had finished with when this page was read.</p>
+{% elif partial_failed %}
+{# A partial run is over, so nothing here is still being written: what this device's page cannot
+   know is what the stage that failed would have found on it. #}
+<p class="notice notice-warn">Partial run: {{ partial_failed|join(", ") }} failed — what is listed
+  here is what the rest of the run saw.</p>
 {% endif %}
 
 <section class="panel">

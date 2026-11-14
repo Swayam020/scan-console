@@ -27,7 +27,7 @@ escapes, and every device row links to that device's page in the run its row was
 """
 from fastapi import APIRouter, HTTPException, Request
 
-from app import rundata
+from app import rundata, views
 from app.console import Console, console
 from scanengine.diff import IMPORTED, diff, profiles_comparable
 from scanengine.run import RUN_ID_RE
@@ -35,7 +35,6 @@ from scanengine.site import NAME_RE
 
 router = APIRouter()
 
-DONE = "done"           # the one run state whose inventory is complete
 NOTHING_TO_COMPARE = ("Nothing to compare: this page needs two finished runs of this site on one "
                       "range and one profile, and there are not two such runs here yet.")
 
@@ -48,9 +47,10 @@ def _text(item: dict, key: str) -> str:
 
 def _finished(c: Console, site: str) -> list[rundata.RunData]:
     """Every finished run of this site, newest first: a run id starts with its start time, so the
-    names sort in the order we want. A folder that is not a run id, a run.json we cannot read and
-    a run that never finished are not runs this page could have listed. The dummy run id is only
-    there to lean on `run_dir_for`'s name checks; what is listed is its parent, the site folder."""
+    names sort in the order we want. A folder that is not a run id, a run.json we cannot read and a
+    run that never finished are not runs this page could have listed; a `partial` run is listed, and
+    the page names the stages that failed. The dummy run id is only there to lean on `run_dir_for`'s
+    name checks; what is listed is its parent, the site folder."""
     site_dir = rundata.run_dir_for(c.runs_root, site, "00000000_000000")
     if site_dir is None:
         return []
@@ -62,16 +62,18 @@ def _finished(c: Console, site: str) -> list[rundata.RunData]:
         if not RUN_ID_RE.fullmatch(folder.name):
             continue                                # audit.jsonl, a notes folder, junk
         rd = rundata.load_run(c.runs_root, site, folder.name)
-        if rd is not None and rd.state.get("state") == DONE:
+        if rd is not None and rd.state.get("state") in rundata.COMPLETE:
             runs.append(rd)
     return runs
 
 
 def _summary(rd: rundata.RunData) -> dict:
     """One run as the selects and the diff header show it: an id, a range and a profile — the
-    three words a pair is chosen, and checked, on."""
+    three words a pair is chosen, and checked, on — and the scan stages that failed, which the
+    warning line names."""
     return {"id": rd.run_id, "range": _text(rd.state, "range") or "unknown",
-            "profile": _text(rd.state, "profile") or "unknown"}
+            "profile": _text(rd.state, "profile") or "unknown",
+            "failed": views.failed_stages(rd.state.get("stages"))}
 
 
 def _for_diff(devices: list) -> list[dict]:
@@ -133,6 +135,25 @@ def _imported_warning(a_run: dict, b_run: dict) -> str | None:
             f"stages as {other['id']}: treat differences with care.")
 
 
+def _partial_warning(a_run: dict, b_run: dict) -> str | None:
+    """Audit item 8: a pair that may be compared but whose one side failed a stage. The older side is
+    the baseline, and a host or a port it never looked at then reads as gone in the newer run, so the
+    page names the stages rather than letting the diff imply they disappeared."""
+    lines = []
+    if a_run["failed"]:
+        lines.append(f"baseline has failed stages: {', '.join(a_run['failed'])} ({a_run['id']})")
+    if b_run["failed"]:
+        lines.append(f"run {b_run['id']} has failed stages: {', '.join(b_run['failed'])}")
+    return "; ".join(lines) or None
+
+
+def _warnings(a_run: dict, b_run: dict) -> str | None:
+    """Everything a comparable pair still owes its reader, in one line: an imported side, and any
+    side whose stages did not all run."""
+    return " ".join(w for w in (_imported_warning(a_run, b_run),
+                                _partial_warning(a_run, b_run)) if w) or None
+
+
 @router.get("/sites/{site}/compare")
 def compare_page(request: Request, site: str, a: str = "", b: str = ""):
     """Two of this site's finished runs and what changed between them. Chosen sides are checked
@@ -165,7 +186,7 @@ def compare_page(request: Request, site: str, a: str = "", b: str = ""):
         else:
             pair = {"a": a_run, "b": b_run,
                     "diff": diff(_for_diff(chosen_a.devices), _for_diff(chosen_b.devices))}
-            warning = _imported_warning(a_run, b_run)
+            warning = _warnings(a_run, b_run)
     if notice is None and pair is None:
         notice = NOTHING_TO_COMPARE
     return c.render(request, "compare.html", {

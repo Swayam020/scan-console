@@ -137,15 +137,16 @@ def build(tmp_path):
 
 
 def plant(runs_root, run_id, *, devices, findings=(), rule_errors=(), site=SITE, rng=RANGE,
-          profile=PROFILE, state="done", run_json=None, findings_json=None):
+          profile=PROFILE, state="done", run_json=None, findings_json=None, stages=None):
     """One finished run as analyse leaves it: run.json, `inventory.json`, `findings.json`.
     `findings=None` writes no findings.json at all, `findings_json` replaces that file's body and
-    `run_json` replaces run.json's, so a test can plant an unreadable one."""
+    `run_json` replaces run.json's, so a test can plant an unreadable one. `stages` replaces the
+    stage list, so a test can plant a run with a failed stage or with no stage at all."""
     run_dir = runs_root / site / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     RunState(id=run_id, range=rng, profile=profile, started=STARTED, scanner_ip="192.0.2.6",
              privileged=False,
-             stages={"analyse": StageState(
+             stages=stages if stages is not None else {"analyse": StageState(
                  state="done", counts={"devices": len(devices or []),
                                        "findings": len(findings or []),
                                        "rule_errors": len(rule_errors)})},
@@ -471,6 +472,38 @@ def test_the_findings_page_of_a_run_that_is_not_there_is_a_404(client, path):
     above the runs tree nor a run the engine could never have written."""
     assert client.get(FINDINGS_URL).status_code == 200                # there is a page to answer …
     assert client.get(path).status_code == 404, path                  # … just not for this run
+
+
+# A run that finished with one scan stage failed: the findings it wrote are all it will ever write,
+# so the page names the stage that failed (as the run page does) rather than hinting that the list
+# is still being written. `analyse` itself finished.
+PARTIAL_STAGES = {"analyse": StageState(state="done", counts={"devices": 4, "findings": 6,
+                                                              "rule_errors": 0}),
+                  "ports": StageState(state="failed", reason="nmap exited 2")}
+
+
+def test_a_partial_run_names_its_failed_stage_not_an_in_progress_notice(tmp_path):
+    """Item 4: `partial` is a finished run, so "what its analyse stage had written when this page
+    was read" is wrong — what is listed is everything the rest of the run saw."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS, state="partial",
+          stages=PARTIAL_STAGES)
+    body = made.get(FINDINGS_URL).text
+    assert "6 of 6 findings" in body                              # every card is still there
+    assert "Partial run: ports failed" in body
+    assert "This run is" not in body
+    assert "had written when this page was read" not in body
+
+
+def test_an_imported_run_shows_no_run_state_notice(tmp_path):
+    """An import (item 9's `imported`) ran no stage of its own and wrote everything it has."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS, state="imported",
+          profile="imported", stages={})
+    body = made.get(FINDINGS_URL).text
+    assert "6 of 6 findings" in body
+    assert "This run is" not in body
+    assert "Partial run" not in body
 
 
 def test_a_hostile_finding_is_escaped_on_the_findings_page(tmp_path):

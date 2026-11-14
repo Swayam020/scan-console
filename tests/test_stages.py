@@ -280,6 +280,25 @@ def test_discover_a_failed_arp_scan_leaves_the_sweep_standing(tmp_path):
     assert result.counts["arp_scan"] == "failed: arp-scan exited 1"
 
 
+def test_a_sweep_that_finds_nobody_says_so(tmp_path):
+    """Item 4: a sweep that found nobody is a fact for the run page, not a quiet `done` with a zero
+    in a count — the reason line says how many hosts and how the ARP part of the sweep went, the
+    one number a reader cannot reconstruct from an empty hosts.json."""
+    guard = FakeGuard(tmp_path, {"discover.xml": nmap_xml()})     # nmap ran, nobody answered
+    result = discover.run(make_ctx(tmp_path, guard, neigh=""))    # and the kernel table is empty
+    assert result.state == "done"
+    assert read(tmp_path, "hosts.json") == []
+    assert result.counts == {"targets": 4, "live": 0, "tcp": 0, "arp_only": 0,
+                             "arp_scan": "missing"}
+    assert result.reason == f"0 hosts found ({result.counts['arp_scan']})"
+    assert result.reason == "0 hosts found (missing)"
+    # the same on the arp-scan path: off-link says why nothing could be seen at all
+    off_link = discover.run(make_ctx(tmp_path, sweep_then_arp(tmp_path), addrs="",
+                                     tools=tool_infos("nmap", "arp-scan",
+                                                      privileged=("arp-scan",))))
+    assert off_link.state == "done" and off_link.reason == "0 hosts found (off-link)"
+
+
 # --- smb: unauthenticated NetExec fingerprint (M5 Task 4) ----------------------------------
 from helpers import FIXTURES                                       # noqa: E402
 from scanengine.stages import smb                                  # noqa: E402

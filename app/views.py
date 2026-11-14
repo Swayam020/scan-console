@@ -2,13 +2,18 @@
 here opens a file, so a template can call any of it with the data it was handed."""
 from datetime import datetime
 
+from app.rundata import COMPLETE
 from scanengine.run import RunState
 
-# A run goes running -> done | stopped | interrupted; failed is the manager's word for an engine
-# that died before it could write a final run.json (Task 3). starting is never in a run.json: it is
-# what the pages call a run this console launched whose engine has not written its folder yet.
-RUN_LABELS = {"starting": "Starting", "running": "Running", "done": "Done", "stopped": "Stopped",
-              "interrupted": "Interrupted", "failed": "Failed"}
+# A run goes running -> done | partial | stopped | interrupted; failed is the manager's word for an
+# engine that died before it could write a final run.json (Task 3), and unreadable is its word for a
+# run folder whose run.json it cannot parse at all (item 7: listed, never hidden). starting is never
+# in a run.json: it is what the pages call a run this console launched whose engine has not written
+# its folder yet, and imported is a harness run `scan import-harness` recorded (item 9: it has no
+# stages of its own, so it can never claim a scan happened).
+RUN_LABELS = {"starting": "Starting", "running": "Running", "done": "Done", "partial": "Partial",
+              "stopped": "Stopped", "interrupted": "Interrupted", "failed": "Failed",
+              "unreadable": "unreadable run", "imported": "Imported"}
 # A stage goes queued -> running -> done, or ends skipped, failed or stopped part-way
 # through (scanengine.run.STAGE_STATES).
 STAGE_LABELS = {"queued": "Queued", "running": "Running", "done": "Done", "skipped": "Skipped",
@@ -16,10 +21,41 @@ STAGE_LABELS = {"queued": "Queued", "running": "Running", "done": "Done", "skipp
 # One light per state word: the two vocabularies share their names, so one map serves both.
 # Grey covers what is neither progress nor a result worth colouring: queued, skipped, stopped by
 # hand, interrupted by a restart. Green covers anything still working, including a run that has
-# not written its folder yet.
+# not written its folder yet. A partial run is amber, never the green light: it scanned something,
+# and part of the network was never looked at.
 LIGHTS = {"queued": "idle", "running": "busy", "starting": "busy", "done": "ok",
-          "skipped": "idle", "failed": "bad", "stopped": "idle", "interrupted": "idle"}
+          "partial": "warn", "skipped": "idle", "failed": "bad", "stopped": "idle",
+          "interrupted": "idle", "unreadable": "bad", "imported": "idle"}
 COUNT_LABELS = (("devices", "devices"), ("findings", "findings"))
+# scanengine.pipeline.POST_STAGES: advisory, and a failure there is not a failed scan.
+POST_STAGES = ("analyst", "report")
+
+
+def failed_stages(stages: dict | None) -> list[str]:
+    """The scan stages a run.json body says failed, in its own order — the ones a `partial` run is
+    partial for. The two advisory post stages are left out, as the engine leaves them out."""
+    if not isinstance(stages, dict):
+        return []
+    return [name for name, stage in stages.items()
+            if name not in POST_STAGES and isinstance(stage, dict)
+            and stage.get("state") == "failed"]
+
+
+def run_notice(state: dict | None) -> dict:
+    """The two keys an artefact page (the device table, one device, the findings) needs to say
+    anything about the run it is showing, for a template to spread straight into its context.
+
+    `run_finished` is whether this run is over at all: the states app/rundata.py COMPLETE lists, so
+    a page cannot tell a reader a run is still being written when it has written all it ever will —
+    a `partial` run finished and an import (`imported`, no stages of its own) finished too.
+    `partial_failed` is the scan stages a `partial` run failed, which such a page names instead, in
+    the same words the run page uses: the amber light alone does not say which part of the network
+    was never looked at. Every other state — `running`, `stopped`, `interrupted`, a word from a
+    newer engine — is one where the artefacts really may be incomplete, so those pages keep saying
+    so."""
+    word = state.get("state") if isinstance(state, dict) else None
+    return {"run_finished": word in COMPLETE,
+            "partial_failed": (failed_stages(state.get("stages")) if word == "partial" else [])}
 
 
 def run_label(state: str) -> str:

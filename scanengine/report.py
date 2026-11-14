@@ -41,6 +41,15 @@ SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names o
 POST_STAGES = ("analyst", "report")            # pipeline.POST_STAGES: not scan stages (see _method)
 
 
+def failed_scan_stages(run: RunState) -> list[str]:
+    """The scan stages this run's run.json says failed, in run.json's own order — the stages the
+    cover names when the run is `partial`. Read here rather than imported from pipeline, which
+    imports this module: the rule is pipeline's (`pipeline.failed_scan_stages`), including the two
+    advisory post stages, which are a failed stage and never a failed scan."""
+    return [name for name, stage in run.stages.items()
+            if stage.state == "failed" and name not in POST_STAGES]
+
+
 class ReportError(Exception):
     pass
 
@@ -259,12 +268,15 @@ def _site_scope(site: Site) -> dict:
     return out
 
 
-def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None) -> dict:
+def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
+            analyst_error: str | None = None) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
     run whose engine recorded none, which the template states rather than leaves blank — the
     hosts only ever listed, and the site's scope. The two post-scan stages are not scan stages:
     `report` is this very page (still running while it prints), and `analyst` gets its own line
-    saying whether section 8 exists and, if not, why."""
+    saying whether section 8 exists and, if not, why. `analyst_error` is that why when the file is
+    there and this reader cannot parse it: a half-written note reads as an unreadable note, never as
+    a stage that was done and said nothing."""
     stage = run.stages.get("analyst")
     return {
         "stages": [{"name": name, "state": s.state, "reason": s.reason, "counts": s.counts}
@@ -272,9 +284,9 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
         "site_scope": _site_scope(site) if site else None,
         "analyst": {"included": notes is not None,
-                    "why_not": None if notes is not None
-                    else (stage.reason or f"the analyst stage was {stage.state}") if stage
-                    else "the analyst was not run on this run"}}
+                    "why_not": None if notes is not None else
+                    analyst_error or (stage.reason or f"the analyst stage was {stage.state}")
+                    if stage or analyst_error else "the analyst was not run on this run"}}
 
 
 NOTE_KEYS = {"summary": ("text",), "chains": ("title", "text"), "gaps": ("text",)}
@@ -401,17 +413,21 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     diff = _optional_json(run_dir, "diff.json")
     wazuh = _optional_json(run_dir, "wazuh.json")
     wazuh = wazuh if isinstance(wazuh, dict) else None
+    analyst_error = None
     try:
         notes = _notes(_optional_json(run_dir, "analyst.json"))
-    except ReportError:
-        notes = None                      # advisory: an unreadable note is no section, not no report
+    except ReportError as exc:
+        # advisory: an unreadable note is no section, not no report — but section 7 has to say the
+        # notes could not be read, not that the stage was done and had nothing to say (audit item 10)
+        notes, analyst_error = None, f"analyst output unreadable: {exc}"
     try:
         return _context(run, devices, report, diff, wazuh, site, now, notes,
                         _fleet(run_dir, devices, site),
                         report_vulns.vulns_context(
                             vulns.load_vulns(run_dir), devices, run.stages.get("vulns"),
                             site.vulns_hide_low_nofix if site else True,
-                            (vulns.load_kb_as_of(run_dir) or {}).get("line")))
+                            (vulns.load_kb_as_of(run_dir) or {}).get("line")),
+                        analyst_error)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -429,7 +445,8 @@ def _finished(run: RunState) -> str | None:
 
 def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | None,
              site: Site | None, now: datetime, notes: dict | None = None,
-             fleet_ctx: dict | None = None, vulns_ctx: dict | None = None) -> dict:
+             fleet_ctx: dict | None = None, vulns_ctx: dict | None = None,
+             analyst_error: str | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
     expanded = _with_agent_stamps(_expand_findings(findings, devices), site)
@@ -443,6 +460,9 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                  "scanner_ip": run.scanner_ip, "started": _stamp(run.started, site),
                  "finished": _stamp(_finished(run), site), "generated": _stamp(now.isoformat(), site),
                  "privileged": run.privileged,
+                 # the cover's own word on the run: `partial` prints the stages that did not run, so
+                 # a report over a half-scanned network never reads as a clean one (audit item 1)
+                 "state": run.state, "failed_stages": failed_scan_stages(run),
                  # a themed cover / running header shows these; site.yml report.* or neutral defaults
                  "marking": site.report_marking if site else REPORT_TEXT_DEFAULTS["marking"],
                  "cover_kicker": (site.report_cover_kicker if site
@@ -462,7 +482,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                     # a device-less fleet finding counts the agents it names instead
                     | ({"agents": len(f["agents"])} if not f["devices"] and "agents" in f else {})
                     for f in expanded],
-        "method": _method(run, devices, site, notes), "analyst": notes,
+        "method": _method(run, devices, site, notes, analyst_error), "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
         "web_carry": _web_carry(run), "vulns": vulns_ctx,
         "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}

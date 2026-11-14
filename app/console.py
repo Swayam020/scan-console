@@ -3,7 +3,7 @@
 Everything is re-read per request, so a site added on disk or a run the engine just wrote shows
 up without a restart."""
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -63,6 +63,29 @@ def runs_under(runs_root: Path, site: str) -> list[RunState]:
     return [run for folder in sorted(base.iterdir(), reverse=True) if (run := load_run(folder))]
 
 
+def unreadable_runs(runs_root: Path, site: str) -> list[str]:
+    """The run ids of one site whose folder holds a run.json this console cannot read (audit item
+    7): half-written by a power loss, truncated, written by a newer engine. They are run folders —
+    a scan was launched and something went wrong — so every listing names them instead of letting
+    them vanish. A run-id folder with no run.json in it is not a run anyone could show."""
+    base = runs_root / site
+    if not base.is_dir():
+        return []
+    return [folder.name for folder in sorted(base.iterdir(), reverse=True)
+            if RUN_ID_RE.fullmatch(folder.name) and load_run(folder) is None
+            and (folder / "run.json").is_file()]
+
+
+def unreadable_row(run_dir: Path) -> dict:
+    """A runs-list row for one of those folders: every key an ordinary row has, emptied, and the one
+    fact there is to tell — the state word the pages print as "unreadable run". Nothing else about
+    the run is known, so nothing else is claimed: no range, no counts, no start time, which lands the
+    row under "Undated". Used by the manager's history and by the manager-less listing alike, so one
+    kind of broken run folder cannot look different on two pages."""
+    return asdict(RunState(id=run_dir.name, range="", profile="", started="",
+                           scanner_ip=None, privileged=False, stages={}, state="unreadable"))
+
+
 LOGO_ROUTE = "/brand/logo"
 
 
@@ -105,11 +128,13 @@ class Console:
 
     def overview(self) -> list[dict]:
         """One row per site for the dashboard: its newest run, what that run found, and why the
-        site may not be usable. A site that will not load still gets a row and a reason."""
+        site may not be usable. A site that will not load still gets a row and a reason, and a site
+        whose run folder holds a run.json we cannot read says so (`unreadable`), rather than
+        counting that run out of existence (audit item 7)."""
         rows = []
         for name in self.site_names():
             row = {"site": name, "display_name": name, "error": None, "run": None,
-                   "counts": None, "runs": 0}
+                   "counts": None, "runs": 0, "unreadable": unreadable_runs(self.runs_root, name)}
             try:
                 row["display_name"] = load_site(name, self.sites_root).display_name
             except (SiteError, OSError) as exc:     # a bad or unreadable site is a row, not a 500

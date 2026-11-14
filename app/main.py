@@ -61,9 +61,10 @@ def site_board(c: Console, site: str) -> dict | None:
     """The site's headline numbers, address map and first findings, recounted from the files of
     its newest run that finished: a run still going has an inventory that grows while you watch,
     and a site with no finished run has nothing to show — None, which the template says as
-    nothing, not as zeroes."""
+    nothing, not as zeroes. A `partial` run counts as finished (audit item 1): its artefacts are all
+    there, it simply says one stage failed, and the site row's own chip carries that word."""
     for run in c.runs(site):                        # newest first: a run id starts with its date
-        if run.state == "done":
+        if run.state in rundata.COMPLETE:
             rd = rundata.load_run(c.runs_root, site, run.id)
             if rd is None:
                 return None

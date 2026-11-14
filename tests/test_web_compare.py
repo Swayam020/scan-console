@@ -149,18 +149,19 @@ def build(tmp_path):
 
 
 def plant(runs_root, run_id, *, devices, site=SITE, rng=RANGE, profile=PROFILE, state="done",
-          run_json=None):
+          stages=None, run_json=None):
     """One run as analyse leaves it: `run.json` and the inventory it was analysed into.
-    `devices=None` writes no inventory, and `run_json` replaces run.json's body, so a test can
-    plant an unreadable one."""
+    `devices=None` writes no inventory, `stages` replaces the stage body so a test can plant a
+    failed scan stage, and `run_json` replaces run.json's body, so a test can plant an unreadable
+    one."""
     run_dir = runs_root / site / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     RunState(id=run_id, range=rng, profile=profile, started=STARTED, scanner_ip="192.0.2.6",
              privileged=False,
-             stages={"analyse": StageState(state="done",
-                                           counts={"devices": len(devices or []), "findings": 0,
-                                                   "rule_errors": 0})},
-             state=state, finished=None if state != "done" else FINISHED,
+             stages=stages or {"analyse": StageState(
+                 state="done", counts={"devices": len(devices or []), "findings": 0,
+                                       "rule_errors": 0})},
+             state=state, finished=None if state == "running" else FINISHED,
              site=site).save(run_dir)
     if run_json is not None:
         (run_dir / "run.json").write_text(run_json, encoding="utf-8")
@@ -651,5 +652,72 @@ def test_comparing_two_imported_runs_warns_instead_of_comparing_silently(tmp_pat
 
 def test_a_pair_of_live_scans_has_no_imported_warning(client):
     body = diff_body(client)
+    assert block_start(body, "warning") is None
+    assert block_start(body, "notice") is None
+
+
+# --- a pair whose one side failed a stage (audit item 8) ------------------------------------------
+
+def failed_stages_body(count: int, *failed: str) -> dict:
+    """A stage body that finished with the named scan stages failed, as a `partial` run's does."""
+    body = {"analyse": StageState(state="done", counts={"devices": count, "findings": 0,
+                                                        "rule_errors": 0})}
+    for name in failed:
+        body[name] = StageState(state="failed", reason="the tool was not there")
+    return body
+
+
+def test_a_partial_baseline_is_offered_compared_and_named_in_a_warning(tmp_path):
+    """A partial run finished and its artefacts are all there, so it is a run the page can compare —
+    but the older side is the baseline, and a host it never looked at reads as gone. The page warns
+    which stages did not run instead of letting the diff imply they disappeared."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, PREV_ID, devices=PREV, state="partial",
+          stages=failed_stages_body(len(PREV), "discover"))
+    plant(runs_root, CUR_ID, devices=CUR)
+    body = made.get(COMPARE_URL, params={"a": PREV_ID, "b": CUR_ID}).text
+    for name in ("a", "b"):
+        assert PREV_ID in option_values(body, name), name        # finished: it is on offer
+    assert block_start(body, "diff") is not None                 # comparable, with a warning
+    assert block_start(body, "notice") is None
+    warning = visible(block_html(body, "warning"))
+    assert re.search(r"baseline has failed stages", warning, re.I)
+    assert PREV_ID in warning and re.search(r"discover", warning, re.I)
+    assert device_rows(body, "new") == ["192.0.2.30"]             # the real differences are shown
+
+
+def test_a_partial_newer_run_is_named_in_the_warning_too(tmp_path):
+    """Both sides owe the reader the same line: the newer run's failed stage is why a host or a port
+    may look new when it was simply never looked at before — or looked at now and missed."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, PREV_ID, devices=PREV)
+    plant(runs_root, CUR_ID, devices=CUR, state="partial",
+          stages=failed_stages_body(len(CUR), "ports", "web"))
+    body = diff_body(made, a=PREV_ID, b=CUR_ID)
+    warning = visible(block_html(body, "warning"))
+    assert re.search(rf"run {CUR_ID} has failed stages", warning, re.I)
+    assert re.search(r"ports", warning) and re.search(r"web", warning)
+    assert CUR_ID in warning
+
+
+def test_both_sides_failing_stages_says_so_for_each_of_them(tmp_path):
+    runs_root, made = build(tmp_path)
+    plant(runs_root, PREV_ID, devices=PREV, state="partial",
+          stages=failed_stages_body(len(PREV), "discover"))
+    plant(runs_root, CUR_ID, devices=CUR, state="partial",
+          stages=failed_stages_body(len(CUR), "ports"))
+    warning = visible(block_html(diff_body(made, a=PREV_ID, b=CUR_ID), "warning"))
+    assert re.search(r"baseline has failed stages", warning, re.I)
+    assert re.search(rf"run {CUR_ID} has failed stages", warning, re.I)
+
+
+def test_a_failed_advisory_post_stage_warnes_the_compare_page_nothing(tmp_path):
+    """The two post stages are advisory (audit item 1): a run that only lost the analyst or the
+    report still looked at the whole network, so there is nothing for the diff to be careful about."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, PREV_ID, devices=PREV, state="partial",
+          stages=failed_stages_body(len(PREV), "analyst"))
+    plant(runs_root, CUR_ID, devices=CUR)
+    body = diff_body(made, a=PREV_ID, b=CUR_ID)
     assert block_start(body, "warning") is None
     assert block_start(body, "notice") is None

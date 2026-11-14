@@ -10,10 +10,13 @@ agent.
 What a run may be missing is most of the care taken here. An M1 run wrote no `diff.json` and no
 `wazuh.json`, and an inventory written before agent coverage was checked says nothing about it, so
 `load_run` hands back empty lists and `None` rather than raising, and `kpis` reports coverage as
-not checked rather than claiming every device was looked at. `run.json` is the one file we cannot
-do without: a folder whose run.json is missing or unreadable is not a run at all, exactly as
-`app.console.load_run` already reads a run folder, so a half-written folder never reaches a page as
-a run whose everything is empty.
+not checked rather than claiming every device was looked at. Three answers are kept apart, because
+they are three facts: no such file (`None`), a file this run wrote that this loader cannot parse
+(`RunData.unreadable`, which a page prints as "unreadable: findings.json"), and a file that parses.
+`run.json` is the one file we cannot do without: a folder whose run.json is missing or unreadable is
+not a run this module can show, exactly as `app.console.load_run` already reads a run folder, so a
+half-written folder never reaches a page as a run whose everything is empty — `app.manager.history`
+is where such a folder is listed, as an unreadable run rather than as nothing.
 
 Names are validated before the disk is touched — a site must be a site name and a run id must be an
 id the engine could have written — so a URL can neither climb out of the runs tree nor ask for a
@@ -31,13 +34,30 @@ from scanengine.site import NAME_RE
 
 INVENTORY_FILE, FINDINGS_FILE, DIFF_FILE, WAZUH_FILE = (
     "inventory.json", "findings.json", "diff.json", "wazuh.json")
-DONE = "done"           # the one run state whose artefacts are all there
+# The run states whose artefacts are all there, so a page may show the run's numbers: `done`, and
+# `partial`, which finished with a failed stage and says which (audit item 1 — every reader that
+# treated `done` as "the scan happened" now treats `partial` as happened-but-flagged), and
+# `imported`, a harness run `scan import-harness` recorded whole (audit item 9).
+COMPLETE = ("done", "partial", "imported")
+ARTIFACTS = (INVENTORY_FILE, FINDINGS_FILE, DIFF_FILE, WAZUH_FILE)
+
+
+class _Unreadable:
+    """The third answer a run file can give, beside its JSON and beside `None`."""
+
+    def __repr__(self) -> str:
+        return "UNREADABLE"
+
+
+UNREADABLE = _Unreadable()
 
 
 @dataclass(frozen=True)
 class RunData:
     """One run folder read once. `state` is run.json as it stands, keys and all; the rest are the
-    artefacts, empty or None when this run did not write them."""
+    artefacts, empty or None when this run did not write them. `unreadable` names the artefacts this
+    run DID write that this loader could not parse, in the order above: a page says so rather than
+    showing their counts as zeroes."""
     site: str
     run_id: str
     dir: Path
@@ -47,6 +67,13 @@ class RunData:
     rule_errors: list[str] = field(default_factory=list)
     diff: dict | None = None
     wazuh: dict | None = None
+    unreadable: list[str] = field(default_factory=list)
+
+
+def unreadable_note(rd: RunData) -> str | None:
+    """What a page says about artefacts that exist but cannot be read: "unreadable: findings.json",
+    or None when every artefact this run wrote could be read."""
+    return f"unreadable: {', '.join(rd.unreadable)}" if rd.unreadable else None
 
 
 def run_dir_for(runs_root: Path, site: str, run_id: str) -> Path | None:
@@ -57,13 +84,20 @@ def run_dir_for(runs_root: Path, site: str, run_id: str) -> Path | None:
 
 
 def _read_json(path: Path):
-    """A run file as parsed JSON, or None: a file that is missing, half-written, truncated or not
-    JSON at all reads as a file this run never wrote, so a page says "not available" instead of
-    failing. The caller decides what shape it wanted."""
+    """A run file as parsed JSON, `None` for one this run never wrote, or `UNREADABLE` for one it
+    wrote and this loader cannot parse (audit item 6: a half-written `findings.json` is not the same
+    fact as no `findings.json`, and a page has to be able to tell the reader which it is). The
+    caller decides what shape it wanted; a file that is not the shape wanted reads as nothing."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):        # JSONDecodeError and UnicodeDecodeError are ValueErrors
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError):        # a folder, an unreadable file, bytes that are not UTF-8
+        return UNREADABLE
+    try:
+        return json.loads(text)
+    except ValueError:                   # a half-written, truncated or hand-edited file
+        return UNREADABLE
 
 
 def _read_state(run_dir: Path) -> dict | None:
@@ -88,13 +122,15 @@ def load_run(runs_root: Path, site: str, run_id: str) -> RunData | None:
     errors = block.get("rule_errors") if isinstance(block, dict) else None
     diff = _read_json(run_dir / DIFF_FILE)
     wazuh = _read_json(run_dir / WAZUH_FILE)
+    read = {INVENTORY_FILE: devices, FINDINGS_FILE: block, DIFF_FILE: diff, WAZUH_FILE: wazuh}
     return RunData(
         site=site, run_id=run_id, dir=run_dir, state=state,
         devices=devices if isinstance(devices, list) else [],
         findings=found if isinstance(found, list) else [],
         rule_errors=[e for e in errors if isinstance(e, str)] if isinstance(errors, list) else [],
         diff=diff if isinstance(diff, dict) else None,
-        wazuh=wazuh if isinstance(wazuh, dict) else None)
+        wazuh=wazuh if isinstance(wazuh, dict) else None,
+        unreadable=[name for name in ARTIFACTS if read[name] is UNREADABLE])
 
 
 AGENT_SCOPE = {"in": "in scope", "out": "outside scope"}
@@ -191,7 +227,7 @@ def comparable_runs(runs_root: Path, site: str, run_id: str) -> list[str]:
         if folder.name == run_id or not RUN_ID_RE.fullmatch(folder.name):
             continue                                # audit.jsonl, a notes folder, junk
         state = _read_state(folder)
-        if state is None or state.get("state") != DONE:       # running or stopped: not analysed
+        if state is None or state.get("state") not in COMPLETE:   # running or stopped: no inventory
             continue
         if (state.get("range") == ours.get("range")
                 and profiles_comparable(str(state.get("profile") or ""),

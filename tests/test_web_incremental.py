@@ -173,6 +173,14 @@ def test_merge_drops_a_carried_line_found_afresh(tmp_path):
     assert ids == ["a", "b", "c"]
 
 
+def test_merge_reports_the_lines_that_held_no_finding(tmp_path):
+    """Item 5: the merged file's unreadable lines travel with the findings total, which is what the
+    stage publishes as `nuclei_lines_dropped`; a stop mid-write used to show up as fewer findings."""
+    (tmp_path / web.PASS_A_JSONL).write_text(json.dumps(nl("a")) + "\n" + '{"template-id": "torn')
+    assert web._merge_findings_counted(tmp_path) == (1, 1)      # one finding, one line lost
+    assert web._merge_findings(tmp_path) == 1                   # the total alone, for a plain caller
+
+
 def test_item3_a_swapped_device_is_scanned_not_carried(tmp_path):
     """Only the MAC for 192.0.2.2 differs between the runs: that service is scanned."""
     run_dir = setup(tmp_path, base_lines=[nl("a")])

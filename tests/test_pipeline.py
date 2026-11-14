@@ -43,6 +43,60 @@ def test_runs_in_order_and_records_state(tmp_path):
     assert (run / "inventory.json").exists() and (run / "findings.json").exists()
 
 
+def test_a_run_with_a_failed_stage_is_partial_not_done(tmp_path):
+    """Audit item 1: nmap exits 2 in discover, the rest of the scan is skipped, and the run used to
+    finish `done` — a green Done on the console for a run that scanned nothing."""
+    run = setup(tmp_path)
+    registry = {"discover": lambda ctx: StageResult("failed", reason="nmap exited 2"),
+                "ports": ok(), "wazuh": ok()}
+    state = run_pipeline(new_state(["discover", "ports", "wazuh"]), make_ctx(run), {}, registry)
+    assert state.stages["ports"].state == "skipped"
+    assert state.state == "partial"
+    assert json.loads((run / "run.json").read_text())["state"] == "partial"
+
+
+def test_a_stopped_run_with_a_failed_stage_is_stopped(tmp_path):
+    """Stop wins over a failure: an operator who stopped a run after a stage broke stopped it."""
+    run = setup(tmp_path)
+    guard = FakeGuard(run)
+
+    def failed_and_stopped(ctx):
+        guard.stopped = True
+        return StageResult("failed", reason="nmap exited 2")
+
+    state = run_pipeline(new_state(["discover", "ports", "wazuh"]), make_ctx(run, guard), {},
+                         {"discover": failed_and_stopped, "ports": ok(), "wazuh": ok()})
+    assert state.stages["discover"].state == "failed"
+    assert state.stages["ports"].state == "stopped"
+    assert state.state == "stopped"
+
+
+def test_a_failed_post_stage_leaves_the_run_done(tmp_path, monkeypatch):
+    """pipeline's own rule: a model that is down is a failed stage, never a failed scan, so the two
+    advisory post stages cannot turn a whole scan into a partial one."""
+    from types import SimpleNamespace
+
+    from scanengine import analyst, report
+    from scanengine.analyst_validate import AnalystError
+
+    def down(run_dir, site, now):
+        raise AnalystError("the model is down")
+
+    monkeypatch.setattr(analyst, "run_analyst", down)
+    monkeypatch.setattr(report, "generate",
+                        lambda run_dir, site, now, chrome=None: (run_dir / "report.html",
+                                                                 run_dir / "report.pdf"))
+    run = setup(tmp_path)
+    state = new_state(["discover"])
+    state.stages |= {"analyst": StageState(), "report": StageState()}
+    ctx = make_ctx(run)
+    ctx.site = SimpleNamespace(analyst=object())          # the site has an analyst configured
+    finished = run_pipeline(state, ctx, {}, {"discover": ok()})
+    assert finished.stages["analyst"].state == "failed"
+    assert finished.stages["report"].state == "done"
+    assert finished.state == "done"
+
+
 def test_failed_dependency_skips_dependents(tmp_path):
     run = setup(tmp_path)
     registry = {"discover": lambda ctx: StageResult("failed", reason="boom"),

@@ -37,7 +37,7 @@ from scanengine.nuclei_pass_a import (
     pass_a_template_paths,
     requests_per_service,
 )
-from scanengine.parsers import jsonl, parse_httpx, parse_nuclei
+from scanengine.parsers import jsonl, nuclei_lines, parse_httpx
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, unusable_reason, usable
 
@@ -100,9 +100,11 @@ def _record_pass_a_stats(counts: dict, total: int, n_services: int,
     report(dict(counts))
 
 
-def _merge_findings(run_dir: Path) -> int:
-    """Pass A + Pass B + the carried lines into nuclei.jsonl. A carried line whose (template,
-    matched-at) a pass found afresh this run is dropped: fresh beats carried, never twice."""
+def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
+    """Pass A + Pass B + the carried lines into nuclei.jsonl, as (findings, dropped lines): a
+    carried line whose (template, matched-at) a pass found afresh this run is dropped — fresh beats
+    carried, never twice — and a line the reader cannot use is counted, not silently lost (audit
+    item 5: nine findings off twelve lines used to report `findings: 9` and nothing else)."""
     parts, fresh = [], set()
     for name in (PASS_A_JSONL, PASS_B_JSONL):
         path = run_dir / name
@@ -114,7 +116,20 @@ def _merge_findings(run_dir: Path) -> int:
         if (obj.get("template-id"), obj.get("matched-at")) not in fresh:
             parts.append(json.dumps(obj) + "\n")
     (run_dir / MERGED_JSONL).write_text("".join(parts))
-    return len(parse_nuclei(run_dir / MERGED_JSONL))
+    results, dropped = nuclei_lines(run_dir / MERGED_JSONL)
+    return len(results), dropped
+
+
+def _merge_findings(run_dir: Path) -> int:
+    """The same merge, read for the one number a caller that does not report the dropped lines
+    wants: how many findings the merged file holds."""
+    return _merge_findings_counted(run_dir)[0]
+
+
+def _publish_findings(counts: dict, run_dir: Path) -> None:
+    """What the merged file says, into the stage's own counts: the number of findings and the number
+    of lines that held none, side by side, so a partial answer cannot read as a whole one."""
+    counts["findings"], counts["nuclei_lines_dropped"] = _merge_findings_counted(run_dir)
 
 
 ALL_CARRIED = "not run (all carried)"
@@ -217,8 +232,8 @@ def run(ctx: StageContext) -> StageResult:
     if not urls:                                   # every service unchanged: no nuclei call at all
         counts |= {"pass_a_total_requests": ALL_CARRIED, "pass_a_requests_per_service": ALL_CARRIED,
                    "pass_b_templates_selected": ALL_CARRIED, "pass_b_total_requests": ALL_CARRIED,
-                   "pass_b_services_without_tags": ALL_CARRIED,
-                   "findings": _merge_findings(ctx.run_dir)}
+                   "pass_b_services_without_tags": ALL_CARRIED}
+        _publish_findings(counts, ctx.run_dir)
         return StageResult("done", counts=counts)
 
     url_args = [a for url in urls for a in ("-u", url)]
@@ -243,13 +258,13 @@ def run(ctx: StageContext) -> StageResult:
         if got is not None:
             _record_pass_a_stats(counts, got[1], len(urls), ctx.report_counts)
     if rc_a != 0:
-        counts["findings"] = _merge_findings(ctx.run_dir)
+        _publish_findings(counts, ctx.run_dir)
         return StageResult("failed", reason=f"nuclei pass A exited {rc_a}", counts=counts)
 
     args_b = [*url_args, "-as", "-jle", PASS_B_JSONL, "-nc"]
     rc_b = ctx.guard.call("nuclei", args_b, PASS_B_LOG)
     counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
-    counts["findings"] = _merge_findings(ctx.run_dir)
+    _publish_findings(counts, ctx.run_dir)
     ctx.report_counts(dict(counts))
     if rc_b != 0:
         return StageResult("failed", reason=f"nuclei pass B exited {rc_b}", counts=counts)

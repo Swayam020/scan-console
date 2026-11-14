@@ -15,14 +15,15 @@ tools' raw output, and this page has no business handing those out.
 State words, lights and labels come from app/views.py, the same maps the dashboard uses, so a
 `stopped` run is grey in the list and on its own page."""
 from dataclasses import asdict
+import json
 import re
 from datetime import datetime
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-from app import views
-from app.console import Console, console
+from app import rundata, views
+from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
 from scanengine.run import RUN_ID_RE
 from scanengine import report
@@ -106,9 +107,20 @@ def _summary(status: dict) -> str:
     return views.counts_line(analyse.get("counts"))
 
 
+def _unreadable(c: Console, site: str, run_id: str) -> str | None:
+    """What the run's own artefacts say about themselves (audit item 6): "unreadable: findings.json"
+    when this run wrote a file this console cannot parse, so the page says the counts it shows are
+    not this run's counts instead of printing zeroes and looking like an empty scan. Read through
+    app/rundata.py, the one reader of a run's files, so the two pages cannot disagree."""
+    rd = rundata.load_run(c.runs_root, site, run_id)
+    return rundata.unreadable_note(rd) if rd is not None else None
+
+
 def _rows(c: Console, site: str | None) -> list[dict]:
     """One row per run, newest first, over one site or all of them: the manager's history when
-    this console has one, and the same rows built from run.json when it does not."""
+    this console has one, and the same rows built from run.json when it does not — the unreadable
+    folders included either way (audit item 7), so a run a power loss left half-written is on the
+    list whichever kind of console is showing it."""
     if c.manager is not None:
         rows = c.manager.history(site)
     else:
@@ -117,6 +129,10 @@ def _rows(c: Console, site: str | None) -> list[dict]:
             for run in c.runs(name):
                 row = asdict(run)
                 row["site"], row["run_id"] = name, run.id
+                rows.append(row)
+            for run_id in unreadable_runs(c.runs_root, name):
+                row = unreadable_row(c.runs_root / name / run_id)
+                row["site"], row["run_id"] = name, run_id
                 rows.append(row)
         rows.sort(key=lambda row: row["run_id"], reverse=True)
     for row in rows:
@@ -166,7 +182,11 @@ def _report_info(run_dir) -> dict | None:
 
 
 def _analyst_info(c, site: str, run_dir) -> dict:
-    """Whether this site has an analyst, and where this run's analysis stands."""
+    """Whether this site has an analyst, and where this run's analysis stands. A run whose
+    analyst.json exists but will not parse has no notes to show and no successful analysis either:
+    the panel says the output is unreadable rather than offering a link to a page that 404s (audit
+    item 10), and the failed word stands in for the run.json stage row, which the engine wrote
+    before whatever truncated the file."""
     try:
         configured = load_site(site, c.sites_root).analyst is not None
     except (SiteError, OSError):
@@ -175,8 +195,15 @@ def _analyst_info(c, site: str, run_dir) -> dict:
         status = (run_dir / "analyst.status").read_text(encoding="utf-8").strip() or None
     except OSError:
         status = None
-    return {"configured": configured, "status": status,
-            "notes": (run_dir / "analyst.json").is_file()}
+    notes = (run_dir / "analyst.json").is_file()
+    if notes:
+        try:
+            json.loads((run_dir / "analyst.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            notes = False
+            if status in (None, "done"):        # the file is there, and nothing can read it
+                status = f"failed: analyst output unreadable: {exc}"
+    return {"configured": configured, "status": status, "notes": notes}
 
 
 @router.get("/runs/{site}/{run_id}")
@@ -196,7 +223,7 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
             "site": site, "run_id": run_id, "run": status, "state": "starting",
             "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
             "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
-            "summary": "", "artefacts": [],
+            "summary": "", "artefacts": [], "failed": [], "unreadable": None,
         })
     status = _status(c, site, run_id)
     running = status["state"] == "running"
@@ -210,6 +237,10 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
         "current": status.get("current_stage"), "log_tail": tail,
         "summary": _summary(status), "artefacts": artefacts,
+        # the scan stages that failed, which a `partial` run has to name (audit item 1), and the
+        # artefacts this run wrote that this console cannot read (audit item 6)
+        "failed": views.failed_stages(status.get("stages")),
+        "unreadable": None if running else _unreadable(c, site, run_id),
         "report": None if running else _report_info(_run_dir(c, site, run_id)),
         "analyst": None if running else _analyst_info(c, site, _run_dir(c, site, run_id)),
         "report_error": report_error,

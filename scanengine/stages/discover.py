@@ -30,6 +30,10 @@ def run(ctx: StageContext) -> StageResult:
     status, arp_scan = _arp_scan(ctx, targets)
     result = derive(ctx.run_dir, targets, ctx.read_neigh(), arp_scan)
     result.counts["arp_scan"] = status
+    if not result.counts.get("live"):
+        # a sweep that found nobody is a fact worth the run page, not a quiet `done` with a zero in
+        # a count: say how many hosts, and how the ARP part of the sweep went, in the reason line
+        result.reason = f"0 hosts found ({status})"
     return result
 
 

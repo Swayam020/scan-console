@@ -32,7 +32,10 @@ class RunState:
     scanner_ip: str | None
     privileged: bool
     stages: dict[str, StageState]
-    state: str = "running"   # running | done | stopped | interrupted
+    state: str = "running"   # running | done | partial | stopped | interrupted
+    # `partial`: the run finished but a scan stage failed, so its artefacts are there and incomplete
+    # (scanengine.pipeline.failed_scan_stages); every reader that treats `done` as "the scan
+    # happened" treats `partial` as happened-but-flagged and says which stages failed.
     finished: str | None = None
     site: str = ""           # site name, "" for an M1 run with no site
     engagement: str | None = None

@@ -133,12 +133,14 @@ def run_files(over: dict) -> dict:
 
 
 def plant(tmp_path: Path, *, site_name: str = SITE, engagement: str | None = EID,
-          tools: dict | None = TOOL_VERSIONS, artefacts: dict | None = None) -> Path:
+          tools: dict | None = TOOL_VERSIONS, artefacts: dict | None = None,
+          state: str = "done", stages: dict | None = None) -> Path:
     """One finished run folder as the engine leaves it: run.json, then every artefact named."""
     run_dir = tmp_path / "runs" / (site_name or "no-site") / RUN_ID
     run_dir.mkdir(parents=True)
     RunState(id=RUN_ID, range=RANGE, profile=PROFILE, started=STARTED, scanner_ip=SCANNER,
-             privileged=True, stages=STAGES, state="done", finished=FINISHED, site=site_name,
+             privileged=True, stages=STAGES if stages is None else stages, state=state,
+             finished=FINISHED, site=site_name,
              engagement=engagement, tools=tools or {}).save(run_dir)
     for name, value in (FULL if artefacts is None else artefacts).items():
         (run_dir / name).write_text(json.dumps(value), encoding="utf-8")
@@ -178,7 +180,41 @@ def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
         # a themed cover's words: site.yml report.* or the neutral defaults
         "marking": REPORT_TEXT_DEFAULTS["marking"],
         "cover_kicker": REPORT_TEXT_DEFAULTS["cover_kicker"],
-        "cover_note": REPORT_TEXT_DEFAULTS["cover_note"]}
+        "cover_note": REPORT_TEXT_DEFAULTS["cover_note"],
+        "state": "done", "failed_stages": []}
+
+
+def test_a_partial_run_names_its_failed_stages_for_the_cover(tmp_path, site):
+    """Audit item 1: a run whose discover failed is `partial`, and the cover has to say so rather
+    than print a clean report over a run that scanned almost nothing."""
+    stages = dict(STAGES, discover=StageState(state="failed", reason="nmap exited 2"))
+    run_dir = plant(tmp_path, artefacts=run_files({}), state="partial", stages=stages)
+    meta = build_context(run_dir, site, NOW)["meta"]
+    assert meta["state"] == "partial"
+    assert meta["failed_stages"] == ["discover"]
+
+
+def test_a_failed_advisory_post_stage_is_not_a_failed_scan_on_the_cover(tmp_path, site):
+    """pipeline's rule again: a model that is down fails its own stage, it does not make the run
+    partial, and the cover must not list the analyst as a stage that failed to scan."""
+    stages = dict(STAGES, analyst=StageState(state="failed", reason="the model is down"))
+    run_dir = plant(tmp_path, artefacts=run_files({}), state="done", stages=stages)
+    meta = build_context(run_dir, site, NOW)["meta"]
+    assert meta["state"] == "done"
+    assert meta["failed_stages"] == []
+
+
+def test_a_corrupt_analyst_file_says_the_output_is_unreadable(tmp_path, site):
+    """Audit item 10: analyst.json truncated mid-write used to print "the analyst stage was done",
+    which reads as "the analyst had nothing to say"."""
+    stages = dict(STAGES, analyst=StageState(state="done"))
+    run_dir = plant(tmp_path, artefacts=run_files({}), stages=stages)
+    (run_dir / "analyst.json").write_text('{"summary": [{"text"', encoding="utf-8")   # truncated
+    ctx = build_context(run_dir, site, NOW)
+    assert ctx["analyst"] is None
+    assert ctx["method"]["analyst"]["included"] is False
+    assert ctx["method"]["analyst"]["why_not"].startswith("analyst output unreadable")
+    assert "analyst.json" in ctx["method"]["analyst"]["why_not"]
 
 
 def test_kpis_are_counted_from_the_run_files(tmp_path, site):

@@ -72,6 +72,15 @@ def test_previous_run_skips_a_run_with_a_failed_stage(tmp_path):
     assert previous_run(cur, "192.0.2.0/24", "standard") == want
 
 
+def test_an_imported_run_is_still_an_automatic_baseline(tmp_path):
+    """Item 9 gave a harness import the state word `imported`, and it has no stage of its own to
+    have failed: as far as an automatic baseline goes it is a finished run like any other, so the
+    next import of the same range gets its diff. The compare page's own warning is separate."""
+    want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "imported", state="imported")
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "imported", state="imported")
+    assert previous_run(cur, "192.0.2.0/24", "imported") == want
+
+
 def test_previous_run_skips_an_incomplete_run(tmp_path):
     want = save_run(tmp_path, "20261101_100000", "192.0.2.0/24", "standard")
     save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard", state="running")

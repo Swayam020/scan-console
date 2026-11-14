@@ -66,9 +66,13 @@ def diff(prev: list[dict], cur: list[dict]) -> dict:
 
 
 def _comparable(state: RunState) -> bool:
-    """Only a finished run with no failed stage is worth comparing against. An imported harness
-    run has no stages at all and state done, so it counts."""
-    return state.state == "done" and not any(s.state == "failed" for s in state.stages.values())
+    """Only a finished run with no failed stage is worth taking as a baseline automatically, with no
+    warning line to go with it. `done` counts, and so does a harness import — audit item 9 gave it
+    the state word `imported` (the same string as its profile word), and it has no failed stage
+    because it ran no stage of its own. A `partial` run does not: the compare page can name the
+    stages that did not run, an automatic baseline gets no such line."""
+    return (state.state in ("done", IMPORTED)
+            and not any(s.state == "failed" for s in state.stages.values()))
 
 
 def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
@@ -86,9 +90,9 @@ def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
             state = RunState.load(d)
         except (ValueError, TypeError, KeyError, OSError):
             continue                      # a half-written or corrupt run.json is not a baseline
-        # Same profile only. An imported harness run is never picked automatically: this
-        # baseline feeds the report's "changes since last run" with no warning, so a different
-        # stage set would print as network change. Imported runs belong on the compare page.
+        # Same profile only, and only a run `_comparable` accepts as finished: an import counts
+        # (it has no stage of its own to have failed), a `partial` run does not — this baseline
+        # feeds the report's "changes since last run" with no warning line to go with it.
         if state.range == target_range and state.profile == profile and _comparable(state):
             return d
     return None

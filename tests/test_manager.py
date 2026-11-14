@@ -362,11 +362,15 @@ def test_history_is_newest_first_and_skips_junk(runs_root):
     junk.mkdir()
     (junk / "run.json").write_text("{ not json")                       # unreadable
     manager = ScanManager(runs_root)
+    # the unreadable run is listed, not hidden: a scan was launched and something went wrong, and a
+    # history that drops it says it never happened (brief item 6/7)
     assert [row_id(r) for r in manager.history()] == ["20261112_150000", "20261112_145000",
-                                                      "20261112_144500"]
-    assert [row_fields(r).get("site") for r in manager.history()] == [SITE, SITE, OTHER_SITE]
+                                                      "20261112_144500", "20261112_120000"]
+    assert [row_fields(r).get("site") for r in manager.history()] == [SITE, SITE, OTHER_SITE, SITE]
+    assert row_fields(manager.history()[-1])["state"] == "unreadable"
     assert [row_id(r) for r in manager.history(site=SITE)] == ["20261112_150000",
-                                                              "20261112_145000"]
+                                                              "20261112_145000",
+                                                              "20261112_120000"]
     assert manager.history(site="nosite") == []
 
 

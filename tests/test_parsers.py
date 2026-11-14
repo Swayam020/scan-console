@@ -3,7 +3,7 @@ import json
 
 from helpers import nmap_xml, xhost, xport, xscript
 from scanengine import oui
-from scanengine.parsers import parse_ip_neigh, parse_nmap, parse_nuclei
+from scanengine.parsers import nuclei_lines, parse_ip_neigh, parse_nmap, parse_nuclei
 
 
 def test_parse_nmap_open_ports_scripts_and_cert(tmp_path):
@@ -58,6 +58,21 @@ def test_parse_nuclei_skips_torn_and_unusable_lines(tmp_path):
     assert parse_nuclei(tmp_path / "n.jsonl") == [{
         "template": "tech-detect", "severity": "info", "name": "t", "ip": "192.0.2.5",
         "port": 80, "matched": "http://192.0.2.5:80", "extracted": []}]
+
+
+def test_nuclei_lines_counts_the_lines_that_held_no_finding(tmp_path):
+    """Item 5: the web stage publishes this count, so the torn line above is a number of its own
+    and not just a findings total that quietly came out smaller."""
+    good = {"template-id": "tech-detect", "info": {"severity": "info", "name": "t"},
+            "host": "http://192.0.2.5:80", "ip": "192.0.2.5", "port": "80"}
+    (tmp_path / "n.jsonl").write_text("\n".join([
+        json.dumps(good), '{"template-id": "x", "inf', "[1]",
+        json.dumps({"info": {"severity": "info"}}),            # no template-id
+        ""]) + "\n")
+    results, dropped = nuclei_lines(tmp_path / "n.jsonl")
+    assert [f["template"] for f in results] == ["tech-detect"]
+    assert dropped == 3                                   # torn, not JSON, no template-id
+    assert nuclei_lines(tmp_path / "none.jsonl") == ([], 0)   # no file: nothing, dropped nothing
 
 
 def test_oui_vendor(tmp_path):

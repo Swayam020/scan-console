@@ -314,7 +314,7 @@ def hosts_table(request: Request, site: str, run_id: str, role: str = "", agent:
     needle = q.strip().lower()
     kept = [d for d in devices if _kept(d, role, agent, needle)]
     return c.render(request, "hosts.html", {
-        "site": site, "run_id": run_id, "run": rd.state,
+        "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
         "rows": [_row(rd, d) for d in kept], "total": len(devices),
         "roles": sorted({_role(d) for d in devices}),
         "agents": AGENT_STATES, "agent_labels": AGENT_LABELS,
@@ -338,6 +338,7 @@ def host_page(request: Request, site: str, run_id: str, device_id: str):
         raise HTTPException(status_code=404, detail=f"this run saw no device at {device_id}")
     return c.render(request, "host.html", {
         "site": site, "run_id": run_id, "run": rd.state, "device": _detail(device),
+        **views.run_notice(rd.state),
         "findings": [{"severity": _text(f, "severity") or "unknown", "rule": _text(f, "rule"),
                       "title": _text(f, "title"), "action": _text(f, "action"),
                       "evidence": _str_list(f, "evidence")}

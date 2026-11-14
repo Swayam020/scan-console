@@ -320,8 +320,10 @@ def cmd_import(args) -> int:
         ports.derive(run_dir)
     if (run_dir / "versions.xml").exists():
         versions.derive(run_dir)
+    # `imported`, never `done`: this run called no scanner of its own, so it can never claim a scan
+    # happened (audit item 9). The one stage record it gets is the vulns step below, which did run.
     RunState(id=run_dir.name, range=args.range, profile="imported", started=args.started,
-             scanner_ip=args.scanner_ip, privileged=False, stages={}, state="done",
+             scanner_ip=args.scanner_ip, privileged=False, stages={}, state="imported",
              finished=args.started, site=site.name).save(run_dir)
     table = _oui_table(Path(args.oui) if args.oui else None)
     _vulns_step(run_dir, site.scope(), table)

@@ -448,6 +448,19 @@ def test_import_harness_writes_under_the_site(site, tmp_path):
     assert "devices 1" in cli.summary(run_dir)
 
 
+def test_import_harness_records_state_imported(site, tmp_path):
+    """Item 9: an import called no scanner of its own, so run.json says `imported` and not `done` —
+    a reader that takes `done` as "this run scanned the network" would take an import for a scan.
+    The one stage record it may carry is the vulns step it really did run."""
+    run_dir = imported_run(tmp_path)
+    state = json.loads((run_dir / "run.json").read_text())
+    assert state["state"] == "imported"
+    assert state["state"] != "done"
+    assert state["profile"] == "imported"
+    assert list(state["stages"]) == ["vulns"]            # no scanner of its own is claimed
+    assert not any(s["state"] == "failed" for s in state["stages"].values())
+
+
 def test_rebuild_uses_the_site_in_run_json(site, tmp_path, capsys):
     harness = make_harness(tmp_path)
     assert cli.main(["import-harness", str(harness), "--site", SITE, "--range", "192.0.2.0/24",

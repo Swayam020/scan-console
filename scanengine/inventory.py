@@ -128,11 +128,13 @@ def _load(run_dir: Path, name: str, default):
 
 def _agents(run_dir: Path) -> list[dict] | None:
     """The agent register this run holds, newest format first; None when the stage wrote neither
-    file, which is the one thing that makes `wazuh_checked` false."""
+    file, which is the one thing that makes `wazuh_checked` false. The unreadable-line count the old
+    text format carries belongs to the stage that read it, not to a device record, so only the rows
+    are kept here."""
     if (run_dir / AGENTS_JSON).exists():
         return json.loads((run_dir / AGENTS_JSON).read_text())
     if (run_dir / AGENTS_TXT).exists():
-        return parse_agents((run_dir / AGENTS_TXT).read_text())
+        return list(parse_agents((run_dir / AGENTS_TXT).read_text()))
     return None
 
 
@@ -154,7 +156,7 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
     for a in _agents(run_dir) or []:
         agents[a["ip"]].append(a)
     web, fresh, carried = defaultdict(set), defaultdict(set), defaultdict(dict)
-    for f in parse_nuclei(run_dir / "nuclei.jsonl"):
+    for f in parse_nuclei(run_dir / "nuclei.jsonl"):     # the dropped lines are the stage's news
         web[f["ip"]].add(f["template"])
         if f.get("carried_from"):           # copied from an earlier run (incremental web)
             carried[f["ip"]][f["template"]] = {"carried_from": f["carried_from"],

@@ -8,16 +8,21 @@ from pathlib import Path
 from typing import Protocol
 
 from scanengine.site import Site
-from scanengine.wazuh import AGENTS_PY, ALERTS_PY, SshRunner, parse_agents
+from scanengine.wazuh import AGENTS_PY, ALERTS_PY, Register, SshRunner, parse_agents
 
 
 class Siem(Protocol):
-    """Read-only SIEM queries: agents() rows carry id, name, ip, status and os, alerts_since()
-    rows have the ALERTS_PY record shape."""
+    """Read-only SIEM queries: agents() returns the register rows — id, name, ip, status and os. A
+    connector that read the register but not all of it returns a `scanengine.wazuh.Register`, whose
+    `.dropped` says how many lines were not a row, so it can report a half-readable register instead
+    of reporting nobody; a connector that returns plain rows is read as having dropped none.
+    alerts_since() rows have the ALERTS_PY record shape."""
 
     def agents(self) -> list[dict]: ...
 
-    def alerts_since(self, since_utc: str, scanner_ip: str) -> list[dict]: ...
+    def alerts_since(self, since_utc: str, scanner_ip: str | None) -> list[dict]: ...
+    # a stage only calls this when it knows the scanner's own address; with none the run says
+    # "alerts not checked" rather than asking a SIEM to search for nothing
 
 
 class WazuhSiem:
@@ -27,7 +32,7 @@ class WazuhSiem:
     def __init__(self, host: str, credential_file: Path, runner=None):
         self.runner = runner if runner is not None else SshRunner(host, credential_file)
 
-    def agents(self) -> list[dict]:
+    def agents(self) -> Register:
         return parse_agents(self.runner(AGENTS_PY, []))
 
     def alerts_since(self, since_utc: str, scanner_ip: str) -> list[dict]:

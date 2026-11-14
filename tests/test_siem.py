@@ -13,7 +13,7 @@ from scanengine.inventory import build
 from scanengine.siem import WazuhSiem, for_site
 from scanengine.site import Site
 from scanengine.stages import wazuh as wazuh_stage
-from scanengine.wazuh import AGENTS_PY, ALERTS_PY, WazuhError
+from scanengine.wazuh import AGENTS_PY, ALERTS_PY, Register, WazuhError
 
 AGENTS_TEXT = ("0|wazuh-server|127.0.0.1|127.0.0.1|active|253402300799|Amazon Linux\n"
                "6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n")
@@ -53,6 +53,14 @@ class FakeSiem:
     def alerts_since(self, since_utc, scanner_ip):
         self.calls.append(("alerts_since", since_utc, scanner_ip))
         return self.alerts
+
+
+class NoAlertSiem(FakeSiem):
+    """A SIEM that must not be asked about alerts at all: with no scanner address to search for
+    there is nothing to look up, and it says so by refusing the question."""
+
+    def alerts_since(self, since_utc, scanner_ip):
+        raise AssertionError("asked about alerts with no scanner address to search for")
 
 
 def make_site(root: Path, siem_type: str, host=None, cred=None) -> Site:
@@ -116,6 +124,47 @@ def test_stage_writes_agents_json_and_summary(tmp_path):
     assert fake.calls == [("agents",), ("alerts_since", "2026-11-12T09:20:00", "192.0.2.6")]
     assert result.state == "done"
     assert result.counts == {"agents_active": 2, "alerts_from_scan": 2}
+
+
+def test_no_scanner_address_means_alerts_not_checked(tmp_path):
+    """Item 2: with no scanner address there is no address to search the alert log for, so the
+    count is `not checked` and the summary holds None — a 0 there would read as a SIEM that saw the
+    scan and did not mind. The register is still the run's own and is still written."""
+    fake = NoAlertSiem()
+    ctx = make_ctx(tmp_path, siem=fake)
+    ctx.scanner_ip = None
+    result = wazuh_stage.run(ctx)
+    assert result.state == "done" and result.reason == "scanner address unknown"
+    assert result.counts["alerts_from_scan"] == "not checked"
+    summary = json.loads((tmp_path / "wazuh.json").read_text())
+    assert summary["alerts_from_scan"] is None and summary["alerts"] == []
+    assert summary["scanner_ip"] is None and summary["agents_active"] == 2
+    assert json.loads((tmp_path / "wazuh_agents.json").read_text()) == AGENTS
+    assert fake.calls == [("agents",)]                    # the alert log was never asked
+
+
+def test_a_few_unreadable_register_lines_are_counted_not_fatal(tmp_path):
+    """Item 3: a register the reader could mostly read is still a register, but the lines it lost
+    are a number of the stage's own, so the run page can say the fleet KPI is short by those."""
+    fake = FakeSiem(agents=Register(AGENTS, dropped=1), alerts=ALERTS)
+    result = wazuh_stage.run(make_ctx(tmp_path, siem=fake))
+    assert result.state == "done"
+    assert result.counts == {"agents_lines_dropped": 1, "agents_active": 2, "alerts_from_scan": 2}
+    summary = json.loads((tmp_path / "wazuh.json").read_text())
+    assert summary["agents_lines_dropped"] == 1 and summary["agents_total"] == 2
+    assert json.loads((tmp_path / "wazuh_agents.json").read_text()) == AGENTS
+
+
+def test_a_register_that_is_mostly_unreadable_fails_the_stage(tmp_path):
+    """Half of it unreadable is not "nobody is registered": the stage fails, writes no register,
+    and every device keeps its agent state unclaimed rather than reading as agent: no (item 3)."""
+    fake = FakeSiem(agents=Register(AGENTS[:1], dropped=3), alerts=ALERTS)
+    result = wazuh_stage.run(make_ctx(tmp_path, siem=fake))
+    assert result.state == "failed"
+    assert "3 of 4" in result.reason
+    assert result.counts == {"agents_lines_dropped": 3}
+    assert not (tmp_path / "wazuh_agents.json").exists()    # nothing to build a fleet from
+    assert fake.calls == [("agents",)]                      # the alert log is not asked either
 
 
 def test_stage_without_a_siem_is_skipped(tmp_path):

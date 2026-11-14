@@ -35,6 +35,13 @@
   </div>
 </div>
 
+{% if state == "partial" and failed %}
+{# A partial run finished and wrote everything, but a scan stage failed: part of this network was
+   never looked at, and the amber light alone does not say which part. #}
+<section class="notice notice-warn" id="partial-run"><p>Partial run: {{ failed|join(", ") }} failed
+  — what is listed below is what the rest of the run saw.</p></section>
+{% endif %}
+
 {% if not live %}{{ run_links(site, run_id, "run") }}{% endif %}
 
 <section id="run" class="run" data-site="{{ site }}" data-run-id="{{ run_id }}"
@@ -87,7 +94,11 @@
       {% endfor %}
     </ol>
     {% else %}
-    <p class="empty">No stages yet: the engine has not written this run's plan.</p>
+    {# An imported harness run called no tool here, so it has no plan to show and never will have
+       one; say which of the two emptinesses this is. #}
+    <p class="empty">{% if state == "imported" %}This run was imported from a harness: it called no
+      scanner of its own, so it recorded no stages of its own.{% else %}No stages yet: the engine has
+      not written this run's plan.{% endif %}</p>
     {% endif %}
   </section>
 
@@ -147,6 +158,12 @@
         <div class="panel-head"><h2>What it found</h2></div>
         <p class="summary">{% if summary %}{{ summary }}{% else %}No summary: this run never reached
           the analyse stage.{% endif %}</p>
+        {% if unreadable %}
+        {# The third answer a run file gives (audit item 6): not "this run wrote nothing", which is
+           what a count of zero would read as, but "this run wrote it and we cannot read it". #}
+        <p class="notice notice-warn" id="unreadable">{{ unreadable }} — this run wrote that file, so
+          the counts above and on its other pages are not this run's counts.</p>
+        {% endif %}
         {% if artefacts %}
         <p class="actions files">
           {% for name in artefacts %}<a class="button secondary"

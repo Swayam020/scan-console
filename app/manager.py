@@ -11,6 +11,7 @@ engine's run as interrupted without rewriting it.
 
 The launcher is the seam the tests use: pass any callable that takes (argv, log_path, env) and
 returns a Popen, and the manager never touches the real CLI."""
+import logging
 import os
 import signal
 import subprocess
@@ -22,9 +23,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from app.console import unreadable_row
 from scanengine.run import RUN_ID_RE, RunState, now_iso
 from scanengine.site import NAME_RE
 
+LOG = logging.getLogger("scan-console.manager")
 REPO_ROOT = Path(__file__).resolve().parents[1]        # the engine is launched from the repo root
 # the logs a running stage writes, as run-folder globs: a stage that calls several tools, or one
 # tool per target, is tailed at whichever of its logs was written last
@@ -272,14 +275,20 @@ class ScanManager:
         return ""
 
     def history(self, site: str | None = None) -> list[dict]:
-        """Every run whose run.json we can read, newest first, from every site or one. A run id
-        starts with its start time, so the ids sort in that order; junk is simply not a run."""
+        """Every run folder of a run id's shape, newest first, from every site or one: a run whose
+        run.json we can read as its own state says, and one whose run.json exists and we cannot read
+        as `unreadable` (audit item 7) — a run a power loss left half-written is a run that happened,
+        and a list that drops it says it never did. A run id starts with its start time, so the ids
+        sort in that order; junk, and a run-id folder with no run.json at all, is not a run."""
         rows = []
         for run_dir in self._run_dirs(site):
             state = self._load(run_dir)
             if state is None:
-                continue
-            row = asdict(state)
+                if not (run_dir / "run.json").is_file():
+                    continue                            # an empty or foreign folder, not a run
+                row = unreadable_row(run_dir)
+            else:
+                row = asdict(state)
             row["site"], row["run_id"] = run_dir.parent.name, run_dir.name   # the path is the truth
             rows.append(row)
         rows.sort(key=lambda row: row["run_id"], reverse=True)
@@ -289,13 +298,20 @@ class ScanManager:
 
     def recover(self) -> list[str]:
         """Fix what a dead engine left: every run.json saying `running` over a dead engine.pid
-        becomes `interrupted`, its running stages `stopped`. A live pid is left alone."""
+        becomes `interrupted`, its running stages `stopped`. A live pid is left alone, and so is a
+        run.json this manager cannot read — there is nothing to rewrite and no state to trust, but
+        the folder is named in the log, so an abandoned run is never silently skipped (item 7)."""
         fixed = []
         for run_dir in self._run_dirs():
             if self._active and (run_dir.parent.name, run_dir.name) == self.active():
                 continue                                   # this console is running it
             state = self._load(run_dir)
-            if state is None or state.state != "running" or self._engine_pid_alive(run_dir):
+            if state is None:
+                if (run_dir / "run.json").is_file():
+                    LOG.warning("run %s/%s: run.json is unreadable, left out of recovery",
+                                run_dir.parent.name, run_dir.name)
+                continue
+            if state.state != "running" or self._engine_pid_alive(run_dir):
                 continue
             state.state, state.finished = "interrupted", now_iso()
             self._stop_running_stages(state, "console restarted")

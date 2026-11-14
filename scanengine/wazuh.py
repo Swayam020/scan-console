@@ -77,16 +77,45 @@ def _keepalive(value: str) -> int | None:
     return epoch if epoch > 0 else None
 
 
-def parse_agents(text: str) -> list[dict]:
+REGISTER_FIELDS = 7         # AGENTS_PY's SELECT list, in that order; os_name is the last field
+
+
+class Register(list):
+    """The register rows, with `dropped` on them: how many lines of the register were not a row.
+    A plain list of rows everywhere it is used, so every reader that only wants the agents keeps
+    working — a SIEM that reports rows and nothing else is read as nothing dropped — and the one
+    reader that has to say how much of the register it could not read (audit item 3) reads the
+    count off the rows it was handed, instead of calling a dropped register an empty one."""
+
+    def __init__(self, rows, dropped: int = 0):
+        super().__init__(rows)
+        self.dropped = dropped
+
+
+def register_dropped(rows) -> int:
+    """How many register lines the reader could not use: 0 for anything that is not a `Register`."""
+    return getattr(rows, "dropped", 0)
+
+
+def parse_agents(text: str) -> Register:
     """The register as rows: every agent whatever its connection_status (active, disconnected,
-    never_connected, pending), so an installed agent that stopped reporting is still visible."""
-    agents = []
+    never_connected, pending), so an installed agent that stopped reporting is still visible, plus
+    the count of lines that are not one (`Register.dropped`). The split is capped at the register's
+    own field count because the last field — the OS name — is free text and may hold a `|` itself:
+    an exact field count used to drop such a row, and a whole register of them, with no count and no
+    reason (audit item 3). A line with fewer fields than the register has is no row and is counted;
+    a blank line is neither."""
+    agents, dropped = [], 0
     for line in text.splitlines():
-        f = line.split("|")
-        if len(f) == 7:
-            agents.append({"id": f[0], "name": f[1], "ip": f[2], "status": f[4], "os": f[6],
-                           "last_keepalive": _keepalive(f[5])})
-    return agents
+        if not line.strip():
+            continue
+        f = line.split("|", REGISTER_FIELDS - 1)
+        if len(f) != REGISTER_FIELDS:
+            dropped += 1
+            continue
+        agents.append({"id": f[0], "name": f[1], "ip": f[2], "status": f[4], "os": f[6],
+                       "last_keepalive": _keepalive(f[5])})
+    return Register(agents, dropped)
 
 
 class SshRunner:

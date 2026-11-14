@@ -17,9 +17,14 @@
 
 {{ run_links(site, run_id, "hosts") }}
 
-{% if run.state != "done" %}
+{% if not run_finished %}
 <p class="notice notice-warn">This run is {{ run_label(run.state) }}. Its devices are written by the
   analyse stage, so what is listed here is what that stage has finished with so far.</p>
+{% elif partial_failed %}
+{# A partial run is over and its inventory is complete as far as the run got: the news is the stage
+   that never scanned anything, which the amber light alone does not say. #}
+<p class="notice notice-warn">Partial run: {{ partial_failed|join(", ") }} failed — what is listed
+  here is what the rest of the run saw.</p>
 {% endif %}
 {% if total and not coverage.agents_checked %}
 <p class="notice notice-warn">This run read no register of agents, or not one covering every

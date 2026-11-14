@@ -120,16 +120,18 @@ def build(tmp_path):
 
 
 def plant(runs_root, run_id, *, devices, findings=(), site=SITE, rng=RANGE,
-          profile=PROFILE, state="done", run_json=None):
+          profile=PROFILE, state="done", run_json=None, stages=None):
     """One finished run as analyse leaves it: run.json, `inventory.json`, `findings.json`.
     `devices=None` writes no inventory at all — a run that never reached analyse — and `run_json`
-    replaces run.json's body, so a test can plant an unreadable one."""
+    replaces run.json's body, so a test can plant an unreadable one. `stages` replaces the stage
+    list, so a test can plant a run with a failed stage or with no stage at all."""
     run_dir = runs_root / site / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     RunState(id=run_id, range=rng, profile=profile, started=STARTED, scanner_ip="192.0.2.6",
              privileged=False,
-             stages={"analyse": StageState(state="done", counts={"devices": 3, "findings": 3,
-                                                                  "rule_errors": 0})},
+             stages=stages if stages is not None else
+             {"analyse": StageState(state="done", counts={"devices": 3, "findings": 3,
+                                                          "rule_errors": 0})},
              state=state, finished=None if state == "running" else FINISHED,
              site=site).save(run_dir)
     if run_json is not None:
@@ -439,6 +441,40 @@ def test_hosts_pages_of_a_run_folder_we_cannot_read_are_404(tmp_path):
     plant(runs_root, RUN_ID, devices=DEVICES, run_json="{ truncated")
     assert made.get(HOSTS_URL).status_code == 404
     assert made.get(f"{HOSTS_URL}/192.0.2.10").status_code == 404
+
+
+# The stage list of a run that finished but scanned part of the network only: the run page says
+# which stage failed (item 1), and so do the pages that used to call every non-`done` run "still
+# being written". `analyse` itself finished, so the devices listed are all there are.
+PARTIAL_STAGES = {"analyse": StageState(state="done", counts={"devices": 3, "findings": 3,
+                                                              "rule_errors": 0}),
+                  "ports": StageState(state="failed", reason="nmap exited 2")}
+
+
+def test_a_partial_run_names_its_failed_stage_on_both_hosts_pages(tmp_path):
+    """Item 4: a partial run is over — its devices are not "what the analyse stage has finished with
+    so far" — so the notice says which stage failed, the same words the run page uses."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS, state="partial",
+          stages=PARTIAL_STAGES)
+    for url in (HOSTS_URL, f"{HOSTS_URL}/192.0.2.10"):
+        body = made.get(url).text
+        assert "Partial run: ports failed" in body
+        assert "finished with so far" not in body       # the "still being written" notice, absent
+        assert "had finished with" not in body
+
+
+def test_an_imported_run_shows_no_run_state_notice_on_both_hosts_pages(tmp_path):
+    """An import (item 9's `imported`) wrote everything it will ever write and failed no stage, so
+    these pages say nothing about its state at all."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS, state="imported",
+          profile="imported", stages={})
+    for url in (HOSTS_URL, f"{HOSTS_URL}/192.0.2.10"):
+        body = made.get(url).text
+        assert "3 of 3 devices" in body or "192.0.2.10" in body     # the page itself is unchanged
+        assert "This run is" not in body
+        assert "Partial run" not in body
 
 
 def test_a_hostile_vendor_string_is_escaped_on_both_hosts_pages(tmp_path):
