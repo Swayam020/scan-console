@@ -11,6 +11,11 @@ from pathlib import Path
 
 STAGE_STATES = ("queued", "running", "done", "skipped", "failed", "stopped")
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
+# The run states whose artefacts are all there, so a reader may treat the run as finished: `done`,
+# `partial` (it finished, naming the scan stage that failed) and `imported` (a harness run
+# `scan import-harness` recorded whole). The engine owns the tuple because a keep rule inside it
+# cannot import the app; app.rundata aliases it, so every page's import still resolves (M7b).
+COMPLETE = ("done", "partial", "imported")
 
 
 @dataclass

@@ -26,6 +26,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scanengine import run
 from scanengine.inventory import agent_active
 from scanengine.rules import SEVERITIES
 from scanengine.diff import profiles_comparable
@@ -37,8 +38,9 @@ INVENTORY_FILE, FINDINGS_FILE, DIFF_FILE, WAZUH_FILE = (
 # The run states whose artefacts are all there, so a page may show the run's numbers: `done`, and
 # `partial`, which finished with a failed stage and says which (audit item 1 — every reader that
 # treated `done` as "the scan happened" now treats `partial` as happened-but-flagged), and
-# `imported`, a harness run `scan import-harness` recorded whole (audit item 9).
-COMPLETE = ("done", "partial", "imported")
+# `imported`, a harness run `scan import-harness` recorded whole (audit item 9). The tuple is the
+# engine's own, because a purge's keep rule reads it and cannot import this module (M7b).
+COMPLETE = run.COMPLETE
 ARTIFACTS = (INVENTORY_FILE, FINDINGS_FILE, DIFF_FILE, WAZUH_FILE)
 
 
