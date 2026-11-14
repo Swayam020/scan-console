@@ -1,6 +1,6 @@
-"""What a site's folder holds, what class each file is, how old each run is, and which whole runs a
-purge may not touch: the reading half of `scan purge` (M7b Tasks 6-7; the plan is Task 8, the delete
-Task 9).
+"""What a site's folder holds, what class each file is, how old each run is, which whole runs a purge
+may not touch, and what one purge would therefore take: the reading half of `scan purge` (M7b
+Tasks 6-8; the delete is Task 9).
 
 Every path here is site-relative and POSIX-shaped — `20261113_133041/tls/192.0.2.1_443.log`,
 `.20261113_133041.engine.log` (app/manager.py:256), `audit.jsonl` — because that is what a plan line
@@ -23,12 +23,22 @@ file of its folder, whatever its class or its age — while its engine is still 
 engagement holds it, while the site's `keep_last` quota reaches it, while a run that survives still
 names it as its diff baseline or the source it carried web findings from, and whenever its
 `run.json` cannot be read at all.
+
+The plan (`build_plan`) is what a dry run prints and what `--apply` re-checks: one entry per file the
+site's policy ages out, carrying the rule line that selected it (`raw>90d`), the age that satisfied
+it, and the size the delete re-checks before unlinking (Task 9); one line per run the keep rules hold,
+rather than one per file of it; and the files this plan knows no class for, listed whatever the
+operator's filters say, because the operator is owed the "we left this alone" line. `plan_hash`
+covers the tree, the policy and the filters and nothing else — no timestamp, no age — so the same
+tree hashes the same at two times and a promise survives the gap between the dry run and the apply.
+`write_plan` leaves it as `run.json` is left: a `.tmp`, then `os.replace`.
 """
 import fnmatch
+import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -36,9 +46,9 @@ import yaml
 
 from scanengine.auditlog import AUDIT, ROTATED_GLOB
 from scanengine.engagement import EngagementError, _engagement_path
-from scanengine.run import COMPLETE, RUN_ID_RE, RunState
+from scanengine.run import COMPLETE, RUN_ID_RE, RunState, now_iso
 from scanengine.sitelock import LOCK_FILE
-from scanengine.site import Site
+from scanengine.site import Retention, Site
 
 # Raw is a pattern first, because that is how roadmap §5 :123 defines the class: every stage's log,
 # every tool's raw XML, and the half-written `.tmp` an atomic save left behind (scanengine/run.py:55).
@@ -418,3 +428,199 @@ def protected(site_dir: Path, runs: list[RunDir], *, site: Site,
                     added = True
         if not added:
             return kept
+
+
+# --- the plan (Task 8): what one purge would take, what it left alone, and the hash of both -------
+
+# The three classes a policy can age out, each with the `retention:` knob that says how long it is
+# kept (scanengine/site.py:137-148). A knob of None is "never purge this class", which is a keep
+# reason and not an age, and it is the product default for records (D3).
+CLASS_DAYS = {"raw": "raw_days", "derived": "derived_days", "record": "record_days"}
+# The filters `scan purge` passes through (Task 11). Read with `.get` and stored normalised, so an
+# absent key and an explicit None are the same "no filter" to a plan and to its hash.
+FILTER_KEYS = ("older_than_days", "class", "run")
+RUN_CLASS = "run"             # a whole protected run's `kept` line: the folder, not one of its files
+NO_AGE = "not part of a run folder, so this plan has no age to measure it by"
+NEVER_KEPT = "{cls} is never purged"        # this site's policy gives that class no age at all
+NO_RUN_JSON = "run {run_id} has no readable run.json in site {site}"
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One file a purge would take. `site_rel` is the path relative to the site dir, so a run
+    folder's file is `20261113_133041/ports.xml` and a site-level engine log is
+    `.20261113_133041.engine.log`, its `run_id` read out of its own name; two runs' `ports.xml` are
+    two entries. `size_bytes` is what the delete re-checks before it unlinks (Task 9), `rule` is the
+    line the dry run prints (`raw>90d`), `age_days` the age that satisfied it."""
+    site_rel: str
+    run_id: str | None
+    cls: str
+    size_bytes: int
+    rule: str
+    age_days: int
+
+
+@dataclass(frozen=True)
+class Kept:
+    """One line under the dry run's `kept:` heading: something the plan refused to touch. Either a
+    whole run the keep rules hold — `site_rel` is then the run folder, `cls` is `run`, and the run
+    gets one line rather than one per file of it, engine log included — or a single file whose class
+    this site's policy never purges. A file that is simply not due yet is neither of these: it is
+    nothing."""
+    site_rel: str
+    cls: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Plan:
+    """One purge's whole answer, as the dry run prints it and `--apply` re-checks it: the entries,
+    sorted by `site_rel`; what was refused, and why; the files this plan knows no class for; and the
+    hash of the tree, the policy and the filters. `filters` is the normalised filter triple, so a
+    plan reads back out of its own plan file unchanged."""
+    site: str
+    policy: Retention
+    filters: dict
+    entries: list[Entry]
+    kept: list[Kept]
+    unclassified: list[str]
+    plan_hash: str
+
+
+def _log_run_id(name: str) -> str | None:
+    """The run id out of a site-level engine log's name: the id's own body between the leading dot
+    and the fixed tail, the name app/manager.py:256 writes and :381 reads back."""
+    got = name.removeprefix(".").removesuffix(".engine.log")
+    return got if RUN_ID_RE.fullmatch(got) else None
+
+
+def _belongs_to(rel: str) -> tuple[str | None, bool]:
+    """(the run this site-relative file belongs to, whether it is that run's site-level engine log).
+    A run folder's file is led by its run id; an engine log names its run inside its own name, so it
+    shares that run's protection while ageing by itself (D2); a stray beside the run folders belongs
+    to no run, so it has no age, and a file with no age can only ever be kept."""
+    head, sep, _ = rel.partition("/")
+    if sep and RUN_ID_RE.fullmatch(head):
+        return head, False
+    if ENGINE_LOG_RE.fullmatch(rel):
+        return _log_run_id(rel), True
+    return None, False
+
+
+def _own_age(run_id: str, now: datetime) -> int:
+    """How old a site-level engine log is, from its own id: the run folder it belongs to may already
+    be gone, and an age read from an id is never negative."""
+    return max(0, (now - _aware(run_id_time(run_id))).days)
+
+
+def build_plan(site: Site, site_dir: Path, *, policy: Retention, filters: dict,
+               now: datetime) -> Plan:
+    """The plan one `scan purge` of this site would carry out, read from disk at `now`, touching
+    nothing.
+
+    A file becomes an entry when its class has an age (its `*_days` is not None), its run's age — or,
+    for a site-level engine log, its own age from its own id — has reached that age, its run is not
+    one the keep rules hold, and the operator's filters allow it. `older_than_days` is a floor on top
+    of the class age, never a widening of it, so `0` adds nothing and a large number only narrows.
+    `class` and `run` say which files are looked at at all: an unlisted class contributes no entries,
+    and a `run` takes that folder plus the engine log that belongs to it.
+
+    What the plan refuses is listed whether or not a filter excludes it, because the operator is owed
+    the "we left this alone" line: a held run, once for the whole folder, a file whose class this
+    site's policy never purges, and every unclassified file. A `run` naming a folder whose `run.json`
+    cannot be read is a refusal rather than an empty plan — the keep rules hold that run whole anyway
+    (rule 5), so silence there would read as "nothing to do"; Task 11 prints the line and exits 2.
+
+    The age an entry carries is the one that selected it, and neither the age nor `now` is in the
+    hash, so a dry run and an apply a day apart over an unchanged tree agree."""
+    at = _aware(now)
+    want = {k: filters.get(k) for k in FILTER_KEYS}
+    runs = run_dirs(site_dir, now=at)
+    named = [r for r in runs if r.id == want["run"]]
+    if want["run"] is not None and (not named or named[0].state is None):
+        raise ValueError(NO_RUN_JSON.format(run_id=want["run"], site=site.name))
+    held = protected(site_dir, runs, site=site, now=at)
+    ages = {r.id: r.age_days for r in runs}
+    entries, kept, unclassified = [], [], []
+    for rel, path in site_files(site_dir):
+        cls = classify(rel)
+        run_id, is_log = _belongs_to(rel)
+        if cls == "unclassified":
+            unclassified.append(rel)             # kept, and printed, whatever the filters say (D2)
+            continue
+        if run_id in held:
+            continue                             # the whole run is kept, and named once, below
+        days = getattr(policy, CLASS_DAYS[cls])
+        if days is None:
+            kept.append(Kept(site_rel=rel, cls=cls, reason=NEVER_KEPT.format(cls=cls)))
+            continue
+        if is_log:
+            age = _own_age(run_id, at)           # belongs to that run, ages by its own id
+        elif run_id in ages:
+            age = ages[run_id]
+        else:
+            kept.append(Kept(site_rel=rel, cls=cls, reason=NO_AGE))
+            continue
+        floor = days if want["older_than_days"] is None else max(days, want["older_than_days"])
+        if age < floor:
+            continue
+        if want["class"] is not None and cls != want["class"]:
+            continue
+        if want["run"] is not None and run_id != want["run"]:
+            continue
+        entries.append(Entry(site_rel=rel, run_id=run_id, cls=cls, size_bytes=path.stat().st_size,
+                             rule=f"{cls}>{days}d", age_days=age))
+    for run_id, reason in held.items():
+        kept.append(Kept(site_rel=run_id, cls=RUN_CLASS, reason=reason))
+    plan = Plan(site=site.name, policy=policy, filters=want,
+                entries=sorted(entries, key=lambda e: e.site_rel),
+                kept=sorted(kept, key=lambda k: k.site_rel),
+                unclassified=sorted(unclassified), plan_hash="")
+    _assert_plan(plan)
+    return replace(plan, plan_hash=plan_hash(plan))
+
+
+def _assert_plan(plan: Plan) -> None:
+    """The invariants a plan has to satisfy before anyone prints a line of it or deletes a byte of
+    it: a site-relative path with no `..` and no leading `/`, in one of the three shapes `site_files`
+    can enumerate — a run folder's file, a run folder's file inside a raw tool's own directory, or a
+    site-level engine log — of a class a policy can age out and never `never`, naming a run that is a
+    run id. A failure here is a bug in this module, not a refusal: a traceback is honest, where half
+    a printed plan followed by a full delete is not."""
+    for e in plan.entries:
+        parts = e.site_rel.split("/")
+        assert ".." not in parts and not e.site_rel.startswith("/"), e.site_rel
+        assert (len(parts) == 2 and RUN_ID_RE.fullmatch(parts[0])
+                or len(parts) == 3 and RUN_ID_RE.fullmatch(parts[0]) and f"{parts[1]}/" in RAW_DIRS
+                or len(parts) == 1 and ENGINE_LOG_RE.fullmatch(e.site_rel)), e.site_rel
+        assert e.cls in CLASS_DAYS and classify(e.site_rel) != "never", e.site_rel
+        assert e.run_id is None or RUN_ID_RE.fullmatch(e.run_id), e.site_rel
+
+
+def plan_hash(plan: Plan) -> str:
+    """What this plan promises, hashed: the site, the policy, the filters and every entry as
+    `[site_rel, class, size]` — the payload style of a signed approval
+    (scanengine/engagement.py:217-236), so the same bytes hash the same way. `now` is not in it and
+    no `age_days` is, so an unchanged tree hashes identically at two times, while one more file, one
+    changed size, one moved policy number or one different filter changes it: that is the promise
+    `--apply` re-checks before it deletes anything (roadmap §5 :141-142, Task 12)."""
+    payload = {"version": 1, "site": plan.site, "policy": asdict(plan.policy),
+               "filters": plan.filters,
+               "entries": sorted([e.site_rel, e.cls, e.size_bytes] for e in plan.entries)}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def write_plan(site_dir: Path, plan: Plan) -> Path:
+    """The plan as the file `--apply` will re-check: `site_dir/.purge-plan.json`, written by
+    `os.replace` of a `.tmp` (the pattern of scanengine/run.py:54-57), so a crash leaves the previous
+    plan or this one and never half of either. `ts` says when the dry run ran and is not hashed; the
+    file itself is a `never` file, so writing it changes no entry and no hash."""
+    f = site_dir / PLAN_FILE
+    doc = {"site": plan.site, "plan_hash": plan.plan_hash, "ts": now_iso(),
+           "policy": asdict(plan.policy), "filters": plan.filters,
+           "entries": [asdict(e) for e in plan.entries]}
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=1), encoding="utf-8")
+    os.replace(tmp, f)
+    return f
