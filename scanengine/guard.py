@@ -19,7 +19,6 @@ and a call's timeout is capped at the seconds left in the window, so a run canno
 packets past the time the client approved. A tool killed for that reason stops the run exactly as a
 user's Stop does, with "engagement window ended" as the reason the stage and the audit give.
 """
-import json
 import os
 import signal
 import subprocess
@@ -29,6 +28,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from scanengine.auditlog import append
 from scanengine.grammar import GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, tls_parallel_of
 
@@ -198,11 +198,11 @@ class Guard:
             _kill_group(proc)
 
     def _audit(self, record: dict) -> None:
-        record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run": self.ctx.run_dir.name,
-                  **self.audit_extra, **record}
-        self.audit_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.audit_path, "a") as f:
-            f.write(json.dumps(record) + "\n")
+        """The record is this guard's, the write is auditlog's, so a site's log has one writer and a
+        purge can rotate it in front of a line this guard is about to add."""
+        append(self.audit_path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 "run": self.ctx.run_dir.name,
+                                 **self.audit_extra, **record})
 
 
 def _kill_group(proc: subprocess.Popen, grace: float = 5.0) -> None:
