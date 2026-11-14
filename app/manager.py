@@ -5,7 +5,10 @@ The console never calls a scanning tool itself (spec §7 "M2 decisions"): it sta
 runs tree it reads, so engine and console cannot drift apart — watches the child and the run
 folder the engine writes, and can stop a run — politely with SIGINT first, then by killing the
 whole process group, the engine's and every tool group the guard recorded, re-reading that list
-until a pass finds no new group. Everything it reports comes from run.json, so a run outlives this
+until a pass finds no new group. A run whose engine is already gone is stopped rather than refused:
+`kill_tool_groups` reaches the groups the guard left behind, but kills a group only once its leader
+is checked to be one of this run's tools still, because a pid written down minutes ago may be some
+unrelated program's by now. Everything it reports comes from run.json, so a run outlives this
 process: `recover()` fixes up what a crashed console left behind, and `status()` reports a dead
 engine's run as interrupted without rewriting it.
 
@@ -91,6 +94,92 @@ def _kill_group(pgid: int) -> None:
         os.killpg(pgid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass                                               # already gone, or not ours to kill
+
+
+# The four reads a pid-based kill needs, as module functions so a test can hand kill_tool_groups a
+# pid that is no process on this machine at all and say exactly what /proc claims about it.
+def _session_id(pid: int) -> int:
+    return os.getsid(pid)
+
+
+def _proc_exe(pid: int) -> str | None:
+    """The real path of the binary that pid runs, or None when /proc cannot say: no procfs, a pid
+    that is gone, a process whose files are not ours to read."""
+    try:
+        return os.path.realpath(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+
+
+def _proc_argv(pid: int) -> list[str] | None:
+    """That pid's own argv from /proc, or None. NUL-separated, so a tool started as a script
+    through an interpreter (testssl.sh under bash) names the run's tool as argv[1]."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return None
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part] or None
+
+
+def _tool_pgids(run_dir: Path) -> list[int]:
+    """The pgids the guard recorded, one per line; a tool started in its own session."""
+    try:
+        lines = (run_dir / "tool-pgids").read_text().split()
+    except OSError:
+        return []
+    return [int(line) for line in lines if line.isdigit()]
+
+
+def _tool_exes(tools: dict) -> set[str]:
+    """Every binary path the run recorded in run.json, resolved the way /proc resolves an exe."""
+    exes = set()
+    for entry in (tools or {}).values():           # an old or hand-made run.json may say null
+        path = entry.get("path") if isinstance(entry, dict) else None
+        if isinstance(path, str) and path:
+            exes.add(os.path.realpath(path))
+    return exes
+
+
+def _is_run_tool(pgid: int, exes: set[str]) -> bool:
+    """Whether that group's leader is one of this run's tools: its own binary, or, when the leader
+    is an interpreter, the script it was started with — testssl.sh is a shell script, so its group
+    leader's exe is bash and the run's tool is the script in argv[1]."""
+    if _proc_exe(pgid) in exes:
+        return True
+    argv = _proc_argv(pgid)
+    return bool(argv) and len(argv) > 1 and os.path.realpath(argv[1]) in exes
+
+
+def kill_tool_groups(run_dir: Path, tools: dict | None,
+                     skip: frozenset[int] | set[int] = frozenset()) -> list[int]:
+    """Kill the tool groups this run's guard recorded whose leader is still one of its tools, and
+    return the pgids killed (audit 1, 14 Nov).
+
+    A guard starts every tool in its own session, so killing the engine never reaches it, and an
+    engine that was SIGTERM'd, OOM-killed or crashed leaves nmap, naabu and nuclei firing at the
+    client network with nothing left to stop them. By then a recorded pid may have been recycled, so
+    a group is killed only when that pid still leads its own session AND its leader resolves — by
+    /proc/<pid>/exe, or by argv[1] for a script — to a path run.json recorded for this run's tools.
+    Anything else is left running and named in the log; a group that has already died, that is not
+    ours to signal, or a machine without procfs is skipped, never an error. `skip`: groups an earlier
+    pass already handled, so a re-read of the list neither re-checks nor re-logs them."""
+    killed, exes = [], _tool_exes(tools)
+    for pgid in _tool_pgids(run_dir):
+        if pgid in skip:
+            continue
+        try:
+            # a group that is gone (ProcessLookupError), not ours (PermissionError) or a machine
+            # without procfs (FileNotFoundError) is an OSError of some kind: all of them a skip
+            ours = _session_id(pgid) == pgid and _is_run_tool(pgid, exes)
+        except OSError:
+            ours = False
+        if not ours:
+            LOG.warning("pgid %d is no longer a scan tool; not killed", pgid)
+            continue
+        _kill_group(pgid)
+        killed.append(pgid)
+    return killed
 
 
 def _decode_tail(chunk: bytes) -> str:
@@ -193,11 +282,17 @@ class ScanManager:
 
     def stop(self, site: str, run_id: str) -> bool:
         """SIGINT the engine of the active run; after stop_grace, kill everything by force: the
-        engine's session, then every tool group the guard wrote down, late ones included."""
+        engine's session, then every tool group the guard wrote down, late ones included.
+
+        A run this console is not running is stopped rather than refused when its engine has already
+        died: those tool groups are precisely what nothing else can reach, and its run.json is still
+        saying `running`. Anything else — no such run, a run already over, an engine still alive —
+        stays a refusal, which the page reports as it always has."""
         with self._lock:
-            if self._active_locked() != (site, run_id):
-                return False                               # only the run that is running
-            proc = self._active["proc"]
+            running = self._active_locked() == (site, run_id)
+            proc = self._active["proc"] if running else None
+        if proc is None:
+            return self._stop_dead_engine(site, run_id)
         try:
             os.kill(proc.pid, signal.SIGINT)               # the engine stops its tools and exits
         except ProcessLookupError:
@@ -215,20 +310,34 @@ class ScanManager:
                 proc.kill()
         return True
 
+    def _stop_dead_engine(self, site: str, run_id: str) -> bool:
+        """Stop a run whose engine is already gone: kill the groups it left, and write the stop that
+        engine never got to record."""
+        run_dir = self._run_dir(site, run_id)              # a name that cannot climb or smuggle
+        if run_dir is None:
+            return False
+        state = self._load(run_dir)
+        if state is None or state.state != "running" or self._engine_pid_alive(run_dir):
+            return False               # no such run, already over, or an engine still working on it
+        kill_tool_groups(run_dir, state.tools)
+        return self._mark_stopped(run_dir, "engine gone, stopped by console")
+
     def _kill_tool_groups(self, run_dir: Path) -> None:
-        """Kill every tool group the guard recorded, re-reading the list between passes: a guard
+        """Kill the tool groups the guard recorded, re-reading the list between passes: a guard
         mid-way through starting a tool writes its pgid after the first read, so one pass would
         leave that group scanning. A pass that finds nothing new ends it — a tool started in the
-        middle of the kill just costs one more pass, and the passes are bounded."""
-        killed: set[int] = set()
+        middle of the kill just costs one more pass, and the passes are bounded. Every group is
+        checked first, because a pid written down minutes ago can be an unrelated program's by now."""
+        state = self._load(run_dir)
+        tools = state.tools if state is not None else {}
+        seen: set[int] = set()
         for _ in range(TOOL_KILL_PASSES):
-            fresh = [pgid for pgid in self._tool_pgids(run_dir) if pgid not in killed]
+            fresh = [pgid for pgid in _tool_pgids(run_dir) if pgid not in seen]
             if not fresh:
                 return
-            for pgid in fresh:
-                _kill_group(pgid)                          # tools the guard started outside it
-                killed.add(pgid)
-            time.sleep(0.05)                               # let a tool starting now record itself
+            kill_tool_groups(run_dir, tools, skip=seen)   # checked kill; a group it skips is left alone
+            seen.update(fresh)
+            time.sleep(0.05)                     # let a tool starting now record itself
 
     # -- reading -------------------------------------------------------------------------------
 
@@ -298,7 +407,8 @@ class ScanManager:
 
     def recover(self) -> list[str]:
         """Fix what a dead engine left: every run.json saying `running` over a dead engine.pid
-        becomes `interrupted`, its running stages `stopped`. A live pid is left alone, and so is a
+        becomes `interrupted`, its running stages `stopped`, and the tool groups it recorded — still
+        scanning, with nothing left to stop them — killed. A live pid is left alone, and so is a
         run.json this manager cannot read — there is nothing to rewrite and no state to trust, but
         the folder is named in the log, so an abandoned run is never silently skipped (item 7)."""
         fixed = []
@@ -313,6 +423,7 @@ class ScanManager:
                 continue
             if state.state != "running" or self._engine_pid_alive(run_dir):
                 continue
+            kill_tool_groups(run_dir, state.tools)          # before rewriting: they may still run
             state.state, state.finished = "interrupted", now_iso()
             self._stop_running_stages(state, "console restarted")
             state.save(run_dir)
@@ -372,23 +483,16 @@ class ScanManager:
             return False                                   # no pid file: nothing proves it lives
         return _pid_alive(pid)
 
-    @staticmethod
-    def _tool_pgids(run_dir: Path) -> list[int]:
-        """The pgids the guard recorded, one per line; a tool started in its own session."""
-        try:
-            lines = (run_dir / "tool-pgids").read_text().split()
-        except OSError:
-            return []
-        return [int(line) for line in lines if line.isdigit()]
-
-    def _mark_stopped(self, run_dir: Path, reason: str) -> None:
-        """After a forced kill the engine wrote nothing: say here what its run looks like."""
+    def _mark_stopped(self, run_dir: Path, reason: str) -> bool:
+        """After a forced kill, or an engine that died without writing anything, say here what its
+        run looks like; False when there was no running run in there to stop."""
         state = self._load(run_dir)
         if state is None or state.state != "running":
-            return
+            return False
         state.state, state.finished = "stopped", now_iso()
         self._stop_running_stages(state, reason)
         state.save(run_dir)
+        return True
 
     @staticmethod
     def _stop_running_stages(state: RunState, reason: str) -> None:

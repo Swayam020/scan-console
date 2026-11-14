@@ -34,6 +34,63 @@ def test_paths_drops_missing(tmp_path):
     assert tools.paths(tools.inventory(search=str(tmp_path))) == {"nmap": str(tmp_path / "nmap")}
 
 
+# --- cap_net_raw (audit 10: getcap echoes the path, so only its capability field decides) ------
+
+def getcap(out):
+    """A getcap stand-in: a subprocess.run that prints exactly this and nothing else."""
+    def run(cmd, **kwargs):
+        assert cmd[0] == "getcap" and kwargs["timeout"] == 5
+        return SimpleNamespace(stdout=out, stderr="")
+    return run
+
+
+@pytest.fixture
+def not_root(monkeypatch):
+    """The euid check is real code too: these tests are about what getcap said, not about who ran."""
+    monkeypatch.setattr(tools.os, "geteuid", lambda: 1000)
+
+
+@pytest.mark.parametrize("out", ["/usr/bin/nmap cap_net_raw=ep\n",                  # current
+                                 "/usr/bin/nmap = cap_net_raw+ep\n",                 # older format
+                                 "/usr/bin/nmap cap_net_raw,cap_net_bind_service=ep\n",
+                                 "/usr/bin/nmap = cap_net_raw,cap_net_admin+eip\n"])
+def test_getcap_granting_cap_net_raw_effective_and_permitted_is_privileged(out, not_root):
+    assert tools.has_raw_caps("/usr/bin/nmap", run=getcap(out)) is True
+
+
+@pytest.mark.parametrize("out", [
+    "/opt/cap_net_raw/nmap\n",                            # the trap: the words are the path only
+    "/opt/cap_net_raw/nmap cap_net_bind_service=ep\n",    # a real cap, but not that one
+    "/opt/cap_net_raw/nmap cap_net_raw=i\n",        # inherited only: unusable once exec'd
+    "/opt/cap_net_raw/nmap cap_net_raw=ei\n",       # effective and inheritable, but not permitted
+    "",                                                     # getcap said nothing: nothing is capped
+])
+def test_a_path_holding_cap_net_raw_is_not_privilege(out, not_root):
+    assert tools.has_raw_caps("/opt/cap_net_raw/nmap", run=getcap(out)) is False
+
+
+def test_a_path_with_a_blank_cannot_grant_itself_the_capability(not_root):
+    """The path is cut off by its length: "/opt/x cap_net_raw=ep/nmap" holds the words of a grant."""
+    path = "/opt/x cap_net_raw=ep/nmap"
+    assert tools.has_raw_caps(path, run=getcap(path + "\n")) is False
+    assert tools.has_raw_caps(path, run=getcap(path + " cap_net_raw=ep\n")) is True
+
+
+def test_root_is_privileged_without_asking_getcap(monkeypatch):
+    monkeypatch.setattr(tools.os, "geteuid", lambda: 0)
+    def never(cmd, **kwargs):
+        raise AssertionError("getcap run as root")
+    assert tools.has_raw_caps("/usr/bin/nmap", run=never) is True
+
+
+@pytest.mark.parametrize("exc", [OSError("getcap: not found"),
+                                 subprocess.TimeoutExpired(["getcap"], 5)])
+def test_a_getcap_that_cannot_run_is_no_privilege(exc, not_root):
+    def run(cmd, **kwargs):
+        raise exc
+    assert tools.has_raw_caps("/usr/bin/nmap", run=run) is False
+
+
 # --- version probes (M4: the report says which tool built it) ---------------------
 # Every argv here is fixed and local, and the ProjectDiscovery tools get -duc so a probe can
 # never reach the update server; a fake run() stands in for subprocess.run throughout.

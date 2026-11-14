@@ -23,6 +23,24 @@ def test_parse_nmap_open_ports_scripts_and_cert(tmp_path):
     assert hosts["192.0.2.5"]["hostscripts"]["nbstat"].startswith("NetBIOS name: PC1")
 
 
+def test_parse_nmap_skips_a_host_whose_ipv4_is_not_an_address(tmp_path):
+    """parse_nmap took its address straight from the XML, where every other parser checks it with
+    `_ipv4` first (audit 12): a tampered discover.xml must not smuggle a string into hosts.json,
+    where the next guard call would only refuse it and fail the stage — so a host that is not a
+    plain IPv4 is not a host at all."""
+    xml = nmap_xml(
+        xhost("192.0.2.5", ports=xport(22, "ssh")),
+        '<host><status state="up"/>'
+        '<address addr="192.0.2.5; rm -rf /" addrtype="ipv4"/>'
+        f"<ports>{xport(22, 'ssh')}</ports></host>",
+        '<host><status state="up"/><address addr="0x7f000001" addrtype="ipv4"/><ports/></host>',
+        '<host><status state="up"/><address addrtype="ipv4"/><ports/></host>')
+    (tmp_path / "x.xml").write_text(xml)
+    hosts = parse_nmap(tmp_path / "x.xml")
+    assert list(hosts) == ["192.0.2.5"]
+    assert hosts["192.0.2.5"]["ports"][0]["port"] == 22
+
+
 def test_parse_ip_neigh_keeps_live_wanted_only():
     text = ("192.0.2.5 dev wlo1 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n"
             "192.0.2.6 dev wlo1 lladdr aa:bb:cc:dd:ee:02 STALE\n"

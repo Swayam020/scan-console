@@ -4,7 +4,8 @@ it to the audit log, and run it in its own process group so Stop kills it and ev
 Stopping the parent alone is not enough. A child already scanning keeps going
 (the 12 Nov §7.1 lesson), so stop() signals the whole group. Every group started is listed in the
 run folder's tool-pgids as it starts, so a caller that has to kill this engine can still reach the
-tools it left behind.
+tools it left behind; app/manager.py kills a listed group only after checking that pid is still a
+session leader and still one of the tools this run recorded (a pid can be reused).
 
 Every tool inherits the engine's environment except where a tool would otherwise write outside the
 run folder: nxc keeps a host database under $NXC_PATH (default ~/.nxc), so it is pointed into the
@@ -12,6 +13,11 @@ run folder, where the run's other raw output lives and nothing persists between 
 testssl-mass (one testssl.sh over the tls stage's targets file) gets its concurrency caps the same
 way: MAX_PARALLEL from the run's tls_parallel (never above the product ceiling) and MAX_WAIT_TEST,
 testssl's per-child timeout. Its children stay in its process group, so Stop reaches them all.
+
+The guard also holds the engagement's approved end (`not_after`): no tool starts once it has passed,
+and a call's timeout is capped at the seconds left in the window, so a run cannot keep sending
+packets past the time the client approved. A tool killed for that reason stops the run exactly as a
+user's Stop does, with "engagement window ended" as the reason the stage and the audit give.
 """
 import json
 import os
@@ -20,26 +26,39 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from scanengine.grammar import GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, tls_parallel_of
 
+WINDOW_ENDED = "engagement window ended"
+
 
 class Stopped(Exception):
-    """The run was stopped; no further tool may start."""
+    """The run was stopped; no further tool may start. `stage_reason` is what the stage that was
+    running says about it in run.json, so a stop that nobody pressed is not blamed on a person."""
+
+    stage_reason = "stopped by user"
+
+
+class WindowEnded(Stopped):
+    """The approved engagement window closed under the run: the same stop, differently explained."""
+
+    stage_reason = WINDOW_ENDED
 
 
 class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
                  grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None,
-                 intensity: Intensity | None = None):
+                 intensity: Intensity | None = None, not_after: datetime | None = None):
         self.ctx = ctx
         self.audit_path = audit_path
         self.tool_paths = tool_paths
         self.grammars = GRAMMARS if grammars is None else grammars
         self.audit_extra = dict(audit_extra or {})   # site / engagement, on every record
         self.intensity = intensity or DEFAULT_INTENSITY
+        self.not_after = not_after                   # the engagement's window end, or None
         self.stopped = False
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
@@ -93,6 +112,31 @@ class Guard:
                     "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
         return None
 
+    def window_left(self) -> float | None:
+        """Seconds of approved window left, or None when this guard was given no end (a rebuild, a
+        test). Negative once the window has closed."""
+        if self.not_after is None:
+            return None
+        return (self.not_after - datetime.now(self.not_after.tzinfo)).total_seconds()
+
+    def log_path(self, log_name: str) -> Path:
+        """Where a call's own log goes, vetted the way the grammar vets an output path (audit 12):
+        a relative name, no step of it a symlink, resolving to a file inside the run folder. It is
+        the one path a stage picks that never passes through a grammar."""
+        path = Path(log_name)
+        root = self.ctx.run_dir.resolve()
+        if path.is_absolute():
+            raise Refused(f"log {log_name!r} must be a name inside the run folder, not a path")
+        node = root
+        for part in path.parts:            # an appending open() would write through a symlink
+            node = node / part
+            if node.is_symlink():
+                raise Refused(f"log {log_name!r} must not be a symlink")
+        resolved = node.resolve()          # normalises ".." once nothing on the path can hop out
+        if resolved == root or not resolved.is_relative_to(root):
+            raise Refused(f"log {log_name!r} must be a file inside the run folder")
+        return resolved
+
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:
         with self._lock:
             stopped = self.stopped
@@ -100,9 +144,24 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
                          "reason": "run was stopped"})
             raise Stopped("run was stopped")
+        left = self.window_left()
+        if left is not None and left <= 0:
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                         "reason": WINDOW_ENDED})
+            raise WindowEnded(WINDOW_ENDED)
         argv = self.vet(tool, args)
-        with open(self.ctx.run_dir / log_name, "ab") as log:
-            proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
+        try:
+            log = self.log_path(log_name)
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                         "reason": str(exc)})
+            raise
+        # never run past the approved window: at most the seconds left in it, and a tool killed
+        # because that ran out is a stop, not a stage timeout
+        capped = left is not None and (timeout is None or left <= timeout)
+        wait_for = left if capped else timeout
+        with open(log, "ab") as handle:
+            proc = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True,
                                     env=self.env(tool))
             # the pid is also the process group (start_new_session=True): the console reads
@@ -116,9 +175,13 @@ class Guard:
             if raced:
                 _kill_group(proc)
             try:
-                rc = proc.wait(timeout=timeout)
+                rc = proc.wait(timeout=wait_for)
             except subprocess.TimeoutExpired:
                 _kill_group(proc)
+                if capped:
+                    self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                                 "reason": WINDOW_ENDED})
+                    raise WindowEnded(WINDOW_ENDED) from None
                 raise
             finally:
                 with self._lock:

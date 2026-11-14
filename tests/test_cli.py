@@ -213,6 +213,35 @@ def test_every_audit_line_carries_the_site_and_the_engagement(site, tmp_path, mo
     assert lines and all(r["site"] == SITE and r["engagement"] == EID for r in lines)
 
 
+def test_the_guard_holds_the_approved_window_end(site, monkeypatch):
+    """The window cap is only alive if the run hands the guard the engagement's end: without it a
+    standard run keeps sending packets long after the hour the client approved (audit 2)."""
+    end = NOW + timedelta(days=1)
+    approve(site, end=end)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    assert seen["ctx"].guard.not_after == end
+
+
+def test_the_one_scope_hash_and_the_approval_checksum_are_recorded(site, tmp_path, monkeypatch):
+    """Which approval, not just which id: run.json and every audit line carry the file's own
+    `checksum:` and the one scope hash the gate compared (audits 2 and 3)."""
+    approve(site)
+
+    def one_call(ctx):                        # one allowed nmap call writes one audit record
+        ctx.guard.vet("nmap", ["-Pn", "-p", "22", "192.0.2.2"])
+
+    seen = stub_pipeline(monkeypatch, one_call)
+    assert cli.main(run_args()) == 0
+    approved = yaml.safe_load((site.dir / "engagements" / f"{EID}.yml").read_text())
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["engagement_checksum"] == approved["checksum"]
+    assert saved["scope_sha256"] == scope_sha256(site.dir)
+    line, = audit_lines(tmp_path)
+    assert line["engagement_checksum"] == approved["checksum"]
+    assert line["scope_sha256"] == saved["scope_sha256"]
+
+
 def test_the_engagement_ranges_become_the_limit_the_guard_sees(site, monkeypatch):
     approve(site)                                    # the approval covers 192.0.2.0/25 only
     seen = stub_pipeline(monkeypatch)

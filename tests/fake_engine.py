@@ -4,7 +4,9 @@ app/manager.py launches the engine as a child process, so these tests launch thi
 It takes the same flags, makes the same first writes to the run folder (engine.pid, run.json,
 tool-pgids), spawns one tool-like child of its own (`sleep 300` in its own session, so its pid is
 its pgid, exactly as the guard records it) and then waits for a signal: SIGINT kills the tool group
-and writes state `stopped`, as the engine's guard does. It scans nothing and touches no network.
+and writes state `stopped`, as the engine's guard does. run.json records that sleep as a tool of
+this run, because app/manager.py will only kill a group whose leader is one of the tools the run
+recorded. It scans nothing and touches no network.
 
 Env switches (set by the test's launcher):
   FAKE_RUNS=DIR             runs root: the run folder is DIR/<site>/<run id> (required)
@@ -16,6 +18,7 @@ Env switches (set by the test's launcher):
 """
 import argparse
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -58,7 +61,11 @@ def main(argv) -> int:
     first.state, first.started = "running", now_iso()
     state = RunState(id=args.run_id, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip="192.0.2.6", privileged=False, stages=stages, state="running",
-                     site=args.site, engagement=args.engagement, scope_sha256=None)
+                     site=args.site, engagement=args.engagement, scope_sha256=None,
+                     # the guard records the tool it is about to start, and the console matches a
+                     # group leader against this before killing it: our sleep has to be in there
+                     tools={"sleep": {"path": shutil.which("sleep") or "/bin/sleep",
+                                      "version": None, "privileged": False}})
     state.save(run_dir)
     if os.environ.get("FAKE_FINISH") == "1":
         state.state, state.finished = "done", now_iso()

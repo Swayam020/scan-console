@@ -12,6 +12,7 @@ import yaml
 
 from scanengine.engagement import (Engagement, EngagementError, check, engagement_checksum,
                                    load_engagement, new_engagement)
+from scanengine.engagement import checksum as doc_checksum
 from scanengine.intensity import Intensity
 from scanengine.site import load_site, scope_sha256
 
@@ -61,7 +62,17 @@ def base_doc(site) -> dict:
             "scope_sha256": scope_sha256(site.dir)}
 
 
-def write_doc(site, doc: dict, eid: str = EID) -> Path:
+def write_doc(site, doc: dict, eid: str = EID, sign: bool = True) -> Path:
+    """Write an engagement file. `sign` stamps on the checksum line `new_engagement` would have
+    written, so a hand-written document is refused (or not) for the reason the test means and not
+    just for predating checksums; a document that does not validate is written as it came, so load
+    can name the field the test broke. Pass sign=False to write an unsigned (or edited) file."""
+    doc = dict(doc)
+    if sign:
+        try:
+            doc["checksum"] = doc_checksum(doc, eid, site.name)
+        except EngagementError:
+            pass
     d = site.dir / "engagements"
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"{eid}.yml"
@@ -326,6 +337,26 @@ def test_check_of_a_missing_scope_file_is_one_problem(site):
         "write a new engagement"]
 
 
+def test_check_uses_the_hash_the_caller_already_read(site):
+    """Audit 2: a run hashes the scope files once and checks, records and audits that one value, so
+    an edit between the gate and the run folder cannot record a hash that was never compared."""
+    eng = load_doc(site)
+    approved = scope_sha256(site.dir)
+    (site.dir / "scope.fragile").write_text("192.0.2.51/32\n", encoding="utf-8")   # edited on disk
+    assert check(eng, site, "192.0.2.16/28", "quick", NOW) != []                   # stale, as above
+    # but the caller's own hash, read before the edit, is what the run was approved on
+    assert check(eng, site, "192.0.2.16/28", "quick", NOW, current_sha256=approved) == []
+
+
+def test_check_a_hash_the_caller_read_that_is_not_the_approval_is_a_problem(site):
+    eng = load_doc(site)
+    (site.dir / "scope.fragile").write_text("192.0.2.51/32\n", encoding="utf-8")
+    problems = check(eng, site, "192.0.2.16/28", "quick", NOW,
+                     current_sha256=scope_sha256(site.dir))
+    assert problems == [f"scope files changed since engagement {EID} was approved; "
+                        "write a new engagement"]
+
+
 def test_check_reports_every_problem(site):
     eng = load_doc(site)
     (site.dir / "scope.deny").write_text("192.0.2.200/32\n", encoding="utf-8")
@@ -438,6 +469,86 @@ def test_engagement_checksum_covers_intensity(site):
     assert plain != capped != raised and plain != raised
 
 
+def test_new_engagement_writes_a_checksum_over_the_approval(site):
+    doc = yaml.safe_load(new(site).read_text(encoding="utf-8"))
+    assert SHA.fullmatch(str(doc["checksum"]))
+    assert doc["checksum"] == engagement_checksum(load_engagement(site, EID))
+
+
+# audit 3: every one of these is an edit to an approved file, made after the approval and without
+# writing a new engagement; each must be a refusal, not a widening
+EDITED_FIELDS = [("window.end", "2027-06-30T19:00:00+05:30"),
+                 ("window.start", "2026-11-01T09:00:00+05:30"),
+                 ("ranges", ["192.0.2.0/24"]),
+                 ("profiles", ["quick", "standard", "full"]),
+                 ("approver.name", "Ada Ray-II"),
+                 ("approver.role", "CTO"),
+                 ("approver.email", "ada2@example.com"),
+                 ("approved_on", date(2026, 11, 1)),
+                 ("intensity", {"web_rps": 150, "web_concurrency": 25}),
+                 ("scope_sha256", "b" * 64)]
+
+
+@pytest.mark.parametrize("path, value", EDITED_FIELDS, ids=[p for p, _ in EDITED_FIELDS])
+def test_an_edit_to_an_approved_file_is_a_refusal(site, path, value):
+    new(site, intensity=Intensity(40, 8))          # written by the tool, so it carries a checksum
+    f = site.dir / "engagements" / f"{EID}.yml"
+    doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+    apply_edit(doc, path, value)                   # the edit alone: nobody re-hashed it
+    write_doc(site, doc, sign=False)
+    with pytest.raises(EngagementError, match=r"edited after approval \(or predates checksums\)"):
+        load_engagement(site, EID)
+
+
+def test_an_engagement_written_before_checksums_is_stale_by_default(site):
+    f = write_doc(site, base_doc(site), sign=False)
+    assert "checksum" not in yaml.safe_load(f.read_text(encoding="utf-8"))
+    with pytest.raises(EngagementError, match="predates checksums"):
+        load_engagement(site, EID)
+
+
+def test_a_forged_checksum_line_does_not_save_an_edit(site):
+    new(site)
+    f = site.dir / "engagements" / f"{EID}.yml"
+    doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+    doc["window"] = {"start": "2026-11-12T09:00:00+05:30", "end": "2027-12-31T19:00:00+05:30"}
+    doc["checksum"] = "0" * 64                     # a hash of nothing in particular
+    write_doc(site, doc, sign=False)
+    with pytest.raises(EngagementError, match="edited after approval"):
+        load_engagement(site, EID)
+
+
+def test_reformatting_a_file_changes_nothing(site):
+    """The checksum covers what the tool read, not the bytes: a re-serialised, re-ordered file that
+    says the same thing still loads, so the refusal is about the approval, not the editor's habits."""
+    f = new(site, intensity=Intensity(40, 8))
+    doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+    f.write_text(yaml.safe_dump(doc, sort_keys=True, default_flow_style=True, width=40),
+                 encoding="utf-8")
+    assert load_engagement(site, EID).intensity == Intensity(40, 8)
+
+
+def test_the_checksum_covers_the_approver_and_the_approval_date(site):
+    """Audit 3: the file's own hash must bind who approved and when, not just the technical fields."""
+    plain = doc_checksum(base_doc(site), EID, site.name)
+    for path, value in EDITED_FIELDS:
+        if path == "scope_sha256":
+            continue                               # already bound by the hash inside the hash
+        assert doc_checksum(edited(base_doc(site), [(path, value)]), EID, site.name) != plain, path
+
+
+def test_the_checksum_normalises_ranges(site):
+    """Hashed as used: the host-bit spelling and the netmask spelling of one approved range are the
+    same approval, so the checksum cannot be sidestepped by rewriting a range in another form."""
+    dotted = doc_checksum(edited(base_doc(site), [("ranges", ["192.0.2.0/255.255.255.128"])]),
+                          EID, site.name)
+    assert dotted == doc_checksum(base_doc(site), EID, site.name)
+
+
+def test_the_checksum_is_not_the_scope_hash(site):
+    assert doc_checksum(base_doc(site), EID, site.name) != scope_sha256(site.dir)
+
+
 def test_engagement_checksum_stable_when_intensity_unchanged(site):
     write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8})]))
     eng = load_engagement(site, EID)
@@ -459,7 +570,11 @@ def test_engagement_checksum_unchanged_without_tls_parallel_and_covers_it(site):
     import dataclasses
     import hashlib
     import json as _json
-    payload = {"id": eng.id, "site": eng.site, "ranges": list(eng.ranges),
+    payload = {"id": eng.id, "site": eng.site,
+               "approver": {"name": eng.approver_name, "role": eng.approver_role,
+                            "email": eng.approver_email},
+               "approved_on": eng.approved_on.isoformat(),
+               "ranges": list(eng.ranges),
                "profiles": list(eng.profiles), "window": {"start": eng.start.isoformat(),
                                                           "end": eng.end.isoformat()},
                "scope_sha256": eng.scope_sha256,

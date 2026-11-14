@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from app import manager as manager_module
 from app.manager import RunInProgress, ScanManager, ScanRequest
 from scanengine.run import RunState, StageState
 
@@ -88,7 +89,7 @@ def row_id(row: dict):
 
 def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "done",
               stages: dict[str, StageState] | None = None, pid: int | None = None,
-              started: str = STARTED) -> Path:
+              started: str = STARTED, tools: dict | None = None) -> Path:
     """Write runs_root/<site>/<run_id>/ with a run.json and an engine.pid, as the engine would."""
     run_dir = runs_root / site / run_id
     run_dir.mkdir(parents=True)
@@ -96,9 +97,49 @@ def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "d
              privileged=False, stages=stages if stages is not None else
              {"discover": StageState(state="done", counts={"live": 3})},
              state=state, finished=None if state == "running" else FINISHED,
-             site=site, engagement=EID, scope_sha256=None).save(run_dir)
+             site=site, engagement=EID, scope_sha256=None,
+             tools=tools if tools is not None else {}).save(run_dir)
     (run_dir / "engine.pid").write_text(f"{dead_pid() if pid is None else pid}\n")
     return run_dir
+
+
+def plant_pgids(run_dir: Path, *pgids: int) -> Path:
+    """tool-pgids as the guard writes it: one pid per line, and a line is never removed."""
+    (run_dir / "tool-pgids").write_text("".join(f"{pgid}\n" for pgid in pgids))
+    return run_dir
+
+
+# The tools a planted run recorded, so kill_tool_groups has paths to recognise its own leaders by.
+RUN_TOOLS = {"nmap": {"path": "/usr/bin/nmap", "version": None, "privileged": True},
+             "testssl": {"path": "/opt/testssl.sh", "version": None, "privileged": False}}
+
+
+class FakeProc:
+    """What /proc says about a list of pids, and what got killed, with no process behind any of it.
+
+    The four functions of app/manager.py that touch a pid or /proc are the seam
+    (`_session_id`, `_proc_exe`, `_proc_argv`, `_kill_group`), so a test can say exactly which pids
+    still lead a session, which binary each runs and which argv it was started with — including a
+    pid number that has never been a process on this machine."""
+
+    def __init__(self, leaders=(), exes=None, argvs=None, raises=None):
+        self.leaders, self.exes, self.argvs = set(leaders), dict(exes or {}), dict(argvs or {})
+        self.raises = dict(raises or {})          # pid -> the OSError os.getsid would raise
+        self.killed: list[int] = []               # what kill_tool_groups SIGKILLed, in order
+
+    def session_id(self, pid):
+        if pid in self.raises:
+            raise self.raises[pid]
+        return pid if pid in self.leaders else 1     # reused: now a member of someone else's session
+
+    def exe(self, pid):
+        return self.exes.get(pid)
+
+    def argv(self, pid):
+        return self.argvs.get(pid)
+
+    def kill(self, pgid):
+        self.killed.append(pgid)
 
 
 class Harness:
@@ -180,6 +221,21 @@ def harness(runs_root):
     yield build
     for h in built:
         h.kill_all()
+
+
+@pytest.fixture
+def fake_proc(monkeypatch):
+    """`/proc` and `killpg` as the manager sees them, so kill_tool_groups can be shown a pid that
+    is not a process here at all; the test then reads back what it decided to kill."""
+    def build(**kwargs) -> FakeProc:
+        seen = FakeProc(**kwargs)
+        monkeypatch.setattr(manager_module, "_session_id", seen.session_id)
+        monkeypatch.setattr(manager_module, "_proc_exe", seen.exe)
+        monkeypatch.setattr(manager_module, "_proc_argv", seen.argv)
+        monkeypatch.setattr(manager_module, "_kill_group", seen.kill)
+        return seen
+
+    return build
 
 
 def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root):
@@ -311,6 +367,137 @@ def test_stop_only_works_for_the_run_that_is_running(harness, runs_root):
     assert h.manager.stop(SITE, RUN_ID) is True
 
 
+# --- killing a dead engine's tool groups, without killing a stranger (audit 1, 14 Nov) --------
+# A guard puts every tool in its own session, so killing the engine never reaches it, and a run
+# folder's pid may belong to some unrelated program by the time anyone reads the list again.
+
+def test_a_group_that_is_still_one_of_the_runs_tools_is_killed(runs_root, fake_proc):
+    """The normal case, and the only one: the leader is the tool run.json recorded."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4001, 4002)
+    seen = fake_proc(leaders={4001, 4002},
+                     exes={4001: "/usr/bin/nmap", 4002: "/usr/bin/python3"})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [4001]
+    assert seen.killed == [4001]                     # 4002: a session leader, but not a scan tool
+
+
+def test_a_reused_pid_is_not_killed_and_says_so(runs_root, fake_proc, caplog):
+    """/proc/<pid>/exe names the program, so a pid the kernel handed to something else since the
+    run wrote it down is left alone — loudly, because a tool may still be scanning."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4003)
+    seen = fake_proc(leaders={4003}, exes={4003: "/usr/bin/python3"})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert seen.killed == []
+    assert "pgid 4003 is no longer a scan tool; not killed" in caplog.text
+
+
+def test_a_group_that_no_longer_leads_its_own_session_is_not_killed(runs_root, fake_proc):
+    """os.getsid(pgid) != pgid: that pid is a member of somebody else's session now, whatever it
+    runs, so a group kill would hit an unrelated process tree."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4004)
+    seen = fake_proc(leaders=set(), exes={4004: "/usr/bin/nmap"})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+    assert seen.killed == []
+
+
+def test_a_script_tool_started_through_an_interpreter_is_killed_by_its_script(runs_root, fake_proc):
+    """testssl.sh is a shell script: its group leader's exe is bash, so the run's tool is the
+    script in argv[1] — which is what a leader has to resolve to for the group to be killed."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4005)
+    fake_proc(leaders={4005}, exes={4005: "/usr/bin/bash"},
+              argvs={4005: ["/usr/bin/bash", "/opt/testssl.sh", "--mode", "parallel"]})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [4005]
+
+
+def test_a_group_that_has_vanished_or_is_not_ours_is_skipped(runs_root, fake_proc):
+    """A tool that already died, or another user's, is nobody's error: skip, never raise."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4006, 4007, 4008)
+    fake_proc(leaders={4006}, raises={4006: ProcessLookupError(), 4007: PermissionError(),
+                                      4008: FileNotFoundError()})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+
+
+def test_no_pgids_file_is_nothing_to_kill(runs_root, fake_proc):
+    """A run that never started a tool (or an engine that died before its first call)."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    fake_proc()
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == []
+
+
+def test_a_run_json_whose_tools_are_null_kills_nothing_and_does_not_raise(runs_root, fake_proc):
+    """An old or hand-made run.json may say `tools: null`: recover() must not crash on it."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4009)
+    seen = fake_proc(leaders={4009}, exes={4009: "/usr/bin/nmap"})
+    assert manager_module.kill_tool_groups(run_dir, None) == []
+    assert seen.killed == []
+
+
+def test_a_group_an_earlier_pass_handled_is_neither_checked_nor_logged_again(runs_root, fake_proc,
+                                                                           caplog):
+    """The forced kill re-reads the list between passes; a group it already killed is gone by
+    then and must not be reported as "no longer a scan tool"."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4010, 4011)
+    seen = fake_proc(leaders={4011}, exes={4011: "/usr/bin/nmap"})
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS, skip={4010}) == [4011]
+    assert seen.killed == [4011] and "pgid 4010" not in caplog.text
+
+
+def test_stop_of_a_run_whose_engine_already_died_kills_its_tools_and_says_stopped(runs_root,
+                                                                                 fake_proc):
+    """The 409 of the 12 Nov lesson: once the child is reaped Stop refused, so an engine killed or
+    OOM'd left its tools firing at the client network with nothing left to stop them."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED),
+                                "ports": StageState(state="queued")})
+    plant_pgids(run_dir, 4011, 4012)                 # a real tool and a pid that was reused
+    seen = fake_proc(leaders={4011, 4012},
+                     exes={4011: "/usr/bin/nmap", 4012: "/usr/bin/python3"})
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert seen.killed == [4011]
+    state = RunState.load(run_dir)
+    assert state.state == "stopped" and state.finished            # the stop its engine never wrote
+    assert state.stages["discover"].state == "stopped"
+    assert state.stages["discover"].reason == "engine gone, stopped by console"
+    assert state.stages["ports"].state == "queued"                # only what was under way changes
+
+
+def test_stop_of_a_run_with_no_folder_at_all_is_still_refused(runs_root, fake_proc):
+    fake_proc()
+    assert ScanManager(runs_root).stop(SITE, "20261112_160000") is False
+
+
+def test_stop_does_not_touch_a_run_whose_engine_is_still_running(runs_root, fake_proc):
+    """engine.pid alive: another console, or this one's own run, is still driving those tools."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS, pid=os.getpid())
+    plant_pgids(run_dir, 4013)
+    seen = fake_proc(leaders={4013}, exes={4013: "/usr/bin/nmap"})
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is False
+    assert seen.killed == []
+    assert RunState.load(run_dir).state == "running"
+
+
+def test_stop_a_real_run_whose_engine_was_killed_externally(harness, runs_root):
+    """End to end over the fake engine: kill it the way `kill` or systemd does, then Stop."""
+    h = harness()
+    h.manager.start(request())
+    run_dir = runs_root / SITE / RUN_ID
+    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+    tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
+    engine_pid = int((run_dir / "engine.pid").read_text())
+    os.kill(engine_pid, signal.SIGKILL)
+    assert wait_until(lambda: h.manager.active() is None), "the watcher never freed the slot"
+    assert wait_until(lambda: not alive(engine_pid))
+    assert h.manager.stop(SITE, RUN_ID) is True                   # was a 409, and the tool survived
+    assert wait_until(lambda: not alive(tool_pgid)), "the tool the dead engine left is still there"
+    assert RunState.load(run_dir).state == "stopped"
+
+
 def test_recover_marks_a_dead_running_run_interrupted_and_leaves_the_rest(runs_root):
     mine = plant_run(runs_root, RUN_ID, state="running",
                      stages={"discover": StageState(state="running", started=STARTED)})
@@ -326,6 +513,19 @@ def test_recover_marks_a_dead_running_run_interrupted_and_leaves_the_rest(runs_r
     assert RunState.load(live).state == "running"            # its engine.pid is a live process
     assert RunState.load(finished).state == "done"           # a finished run is nobody's business
     assert ScanManager(runs_root).recover() == []            # a second pass has nothing to fix
+
+
+def test_recover_kills_the_tool_groups_of_the_run_it_interrupts(runs_root, fake_proc):
+    """A console that died mid-run leaves its tools scanning too: interrupting the run is only
+    half of it, and the other console that comes after has to reach those groups (audit 1)."""
+    mine = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                     stages={"discover": StageState(state="running", started=STARTED)})
+    plant_pgids(mine, 4021, 4022)                            # the run's nmap, and a reused pid
+    seen = fake_proc(leaders={4021, 4022},
+                     exes={4021: "/usr/bin/nmap", 4022: "/usr/bin/python3"})
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert seen.killed == [4021]
+    assert RunState.load(mine).state == "interrupted"
 
 
 def test_status_rejects_a_bad_site_or_run_id(runs_root):

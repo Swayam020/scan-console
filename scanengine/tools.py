@@ -61,14 +61,42 @@ def find(name: str, search: str | None = None) -> str | None:
     return None
 
 
-def has_raw_caps(path: str) -> bool:
+def _cap_field(line: str, path: str) -> str:
+    """What getcap says about a file's capabilities: everything after the path it printed, minus
+    the bare "=" some versions write between the two. The path is cut off by its own length, never
+    by splitting on blanks: a path holding a space and "cap_net_raw=ep" would otherwise grant
+    itself the capability. "" for a line that is not about that path, or names the path only."""
+    if not line.startswith(path):
+        return ""
+    rest = line[len(path):].split()
+    return " ".join(rest[1:] if rest[:1] == ["="] else rest)
+
+
+def _grants_raw(field: str) -> bool:
+    """Whether that capability field grants cap_net_raw in both the effective and the permitted
+    set. One entry (`cap_net_raw=ep`), a comma list sharing its flags at the end
+    (`cap_net_raw,cap_net_bind_service=ep`), or the older `+ep` spelling."""
+    for entry in field.split():
+        caps, sep, flags = entry.rpartition("=")
+        if not sep:
+            caps, sep, flags = entry.rpartition("+")
+        if sep and "e" in flags and "p" in flags \
+                and "cap_net_raw" in caps.replace(",", " ").split():
+            return True
+    return False
+
+
+def has_raw_caps(path: str, run=subprocess.run) -> bool:
+    """Whether the tool may open a raw socket: root, or getcap showing cap_net_raw effective AND
+    permitted on the file itself. Only the text after the path counts (audit 10): getcap prints the
+    path first, so a tool installed under a path containing cap_net_raw proves nothing."""
     if os.geteuid() == 0:
         return True
     try:
-        out = subprocess.run(["getcap", path], capture_output=True, text=True, timeout=5).stdout
+        out = run(["getcap", path], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return "cap_net_raw" in out
+    return any(_grants_raw(_cap_field(line, path)) for line in (out or "").splitlines())
 
 
 def _output(path: str, argv: list[str], run) -> str | None:

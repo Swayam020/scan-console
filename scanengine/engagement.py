@@ -1,9 +1,11 @@
 """sites/<site>/engagements/<id>.yml: the client's written approval, checked before every run.
 
 An engagement records who approved which ranges, under which profiles, for how long, and the
-hash of the site's three scope files at approval time (spec §8b). The hash is a checksum, not a
-signature: any edit to a scope file makes the engagement stale until a new one is written.
-Every refusal is an EngagementError naming the file and the field.
+hash of the site's three scope files at approval time (spec §8b). The file carries a `checksum:`
+over that whole approval, so an edit to anything in it — the window, a range, a profile, the
+intensity cap, the approver — is a refusal, not a widening. Both hashes are checksums, not
+signatures: any edit to a scope file, or to this file, makes the engagement stale until a new one
+is written. Every refusal is an EngagementError naming the file and the field.
 """
 import hashlib
 import ipaddress
@@ -180,7 +182,15 @@ def load_engagement(site: Site, eid: str) -> Engagement:
         doc = yaml.safe_load(f.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         raise EngagementError(f"{f}: {exc}") from exc
-    return _engagement(str(f), eid, site.name, doc)
+    eng = _engagement(str(f), eid, site.name, doc)
+    written = doc.get("checksum") if isinstance(doc, dict) else None
+    if written != engagement_checksum(eng):
+        # recomputed from what the file was read as: reformatting it changes nothing, an edit is a
+        # refusal whatever the editor meant, and a file written before checksums is stale by default
+        raise EngagementError(
+            f"{f}: engagement {eid} was edited after approval (or predates checksums); "
+            "write a new engagement")
+    return eng
 
 
 def _in_scope(scope: Scope, ranges, site: Site, where: str) -> None:
@@ -205,24 +215,39 @@ def _intensity_doc(intensity: Intensity) -> dict:
 
 
 def engagement_checksum(eng: Engagement) -> str:
-    """Checksum of the approval, including the optional intensity cap.
+    """Checksum of the whole approval: who approved, when, what window, which ranges, profiles,
+    intensity cap and the scope hash it was given.
 
-    scope_sha256 still binds the three scope files; this hash also covers intensity
-    so a cap cannot be edited without the checksum changing.
+    `scope_sha256` inside it still binds the three scope files; this hash also covers the approver,
+    the approval date and the intensity cap, so none of them can be edited after the fact without
+    `load_engagement` refusing the file. It is a checksum, not a signature: it catches an edit of a
+    file somebody could as easily re-hash — it does not prove who approved, and someone with write
+    access to the file who forges both the change and the line is not stopped by it.
     """
     intensity = None if eng.intensity is None else _intensity_doc(eng.intensity)
-    payload = {"id": eng.id, "site": eng.site, "ranges": list(eng.ranges),
+    payload = {"id": eng.id, "site": eng.site,
+               "approver": {"name": eng.approver_name, "role": eng.approver_role,
+                            "email": eng.approver_email},
+               "approved_on": eng.approved_on.isoformat(),
+               "ranges": list(eng.ranges),
                "profiles": list(eng.profiles), "window": {"start": eng.start.isoformat(),
                                                           "end": eng.end.isoformat()},
                "scope_sha256": eng.scope_sha256, "intensity": intensity}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def checksum(doc: dict, eid: str, site_name: str) -> str:
+    """The `checksum:` line this document would be approved with: it validates first, then hashes
+    what the tool understood, so ranges and window times are hashed as they are used."""
+    return engagement_checksum(_engagement("<document>", eid, site_name, doc))
+
+
 def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                    approver_email: str, ranges: list[str], profiles: list[str],
                    start: datetime, end: datetime, approved_on: date,
                    intensity: Intensity | None = None) -> Path:
-    """Write engagements/<eid>.yml for an approved window; refuses to overwrite an existing one."""
+    """Write engagements/<eid>.yml for an approved window, with a `checksum:` over the whole
+    approval; refuses to overwrite an existing one."""
     f = _engagement_path(site, eid)
     where = str(f)
     try:
@@ -252,6 +277,7 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
            "scope_sha256": eng.scope_sha256}
     if eng.intensity is not None:
         doc["intensity"] = _intensity_doc(eng.intensity)
+    doc["checksum"] = engagement_checksum(eng)     # what load_engagement recomputes on every read
     f.parent.mkdir(parents=True, exist_ok=True)        # nothing is written until every check passes
     f.write_text("# Written approval to scan (spec §8b). Holds no secrets.\n"
                  + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
@@ -259,8 +285,14 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
 
 
 def check(eng: Engagement, site: Site, target_range: str, profile: str,
-          now: datetime) -> list[str]:
-    """Every reason this run may not go ahead now; empty means OK. Problems are lines, not raises."""
+          now: datetime, current_sha256: str | None = None) -> list[str]:
+    """Every reason this run may not go ahead now; empty means OK. Problems are lines, not raises.
+
+    `current_sha256`: the site's scope files as they hash now, when the caller has already read them
+    — a run hashes them once and then checks, records and audits exactly that one value, so a scope
+    edit between the gate and the run folder cannot record a hash that was never compared to the
+    approval. Read from disk here when the caller has not (an `engagement check`, a page).
+    """
     if not isinstance(now, datetime) or now.tzinfo is None or now.tzinfo.utcoffset(now) is None:
         raise EngagementError("check: now must be an offset-aware datetime")
     problems = []
@@ -276,7 +308,7 @@ def check(eng: Engagement, site: Site, target_range: str, profile: str,
         problems.append(f"profile {profile!r} is not in engagement {eng.id} "
                         f"(covers {', '.join(eng.profiles)})")
     try:
-        current = scope_sha256(site.dir)
+        current = current_sha256 if current_sha256 is not None else scope_sha256(site.dir)
     except SiteError as exc:                  # a missing scope file is stale scope, same refusal
         problems.append(f"scope files changed since engagement {eng.id} was approved ({exc}); "
                         "write a new engagement")

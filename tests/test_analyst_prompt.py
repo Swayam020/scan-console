@@ -1,9 +1,11 @@
 """M4b Task 2: the system prompt and the model client. No network: post is always a fake."""
 import json
 import urllib.error
+import urllib.request
 
 import pytest
 
+from scanengine import analyst_prompt
 from scanengine.analyst import build_facts
 from scanengine.analyst_prompt import SYSTEM_PROMPT, ask, build_messages
 from scanengine.analyst_validate import AnalystError
@@ -91,3 +93,73 @@ def test_the_output_budget_leaves_room_for_reasoning_and_a_full_answer():
     post = FakePost(content="{}")
     ask(CFG, [], post=post)
     assert post.calls[0][1]["max_tokens"] >= 64000
+
+
+# --- the bearer key never follows a redirect (audit 13) ----------------------------------------
+# urllib re-sends the original request's headers to the URL a redirect names, so following one lets
+# the endpoint choose where the key goes. Every 3xx passes through redirect_request, so that is
+# where refusing happens. No network here: the opener is the seam.
+
+def test_the_redirect_handler_refuses_instead_of_following():
+    handler = analyst_prompt._NoRedirect()
+    request = urllib.request.Request("http://198.51.100.20:8888/v1/chat/completions")
+    with pytest.raises(analyst_prompt.Redirected):
+        handler.redirect_request(request, None, 302, "Found", {}, "http://198.51.100.99/x")
+
+
+def test_the_opener_is_built_from_the_refusing_handler(monkeypatch):
+    """No network: what the client's opener is made of, since that is the whole point of it."""
+    given = []
+
+    def build(*handlers):
+        given.extend(handlers)
+        return "the opener"
+
+    monkeypatch.setattr(analyst_prompt.urllib.request, "build_opener", build)
+    assert analyst_prompt._opener() == "the opener"
+    assert [type(h) for h in given] == [analyst_prompt._NoRedirect]
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+class FakeOpener:
+    """The opener's seam: it records the request, then answers the way the endpoint would."""
+
+    def __init__(self, response=None, error=None):
+        self.requests, self.response, self.error = [], response, error
+
+    def open(self, request, timeout):
+        self.requests.append((request, timeout))
+        if self.error:
+            raise self.error
+        return self.response
+
+
+def test_post_goes_out_through_the_module_opener(monkeypatch):
+    opener = FakeOpener(response=FakeResponse(b'{"choices": []}'))
+    monkeypatch.setattr(analyst_prompt, "OPENER", opener)
+    body = analyst_prompt._post("http://198.51.100.20:8888/v1/chat/completions", {"model": "m"},
+                                {"Authorization": "Bearer s3cret"}, 30)
+    assert body == {"choices": []}
+    request, timeout = opener.requests[0]
+    assert request.get_header("Authorization") == "Bearer s3cret"   # the key rides, to that URL only
+    assert json.loads(request.data) == {"model": "m"} and timeout == 30
+
+
+def test_a_redirect_from_the_model_endpoint_is_refused_as_an_analyst_error(monkeypatch):
+    monkeypatch.setattr(analyst_prompt, "OPENER", FakeOpener(
+        error=analyst_prompt.Redirected(analyst_prompt.REDIRECT_REFUSED)))
+    with pytest.raises(AnalystError, match="the model endpoint redirected; refused"):
+        ask(CFG, [], post=analyst_prompt._post)

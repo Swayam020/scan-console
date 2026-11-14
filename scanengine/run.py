@@ -47,6 +47,9 @@ class RunState:
     # the engagement's approved ranges the run's scope was narrowed to; None for an import or an
     # older run.json. A rebuild narrows the site scope by them again, so it judges as the run did.
     ranges: list[str] | None = None
+    # the `checksum:` of the approval this run was gated on (scanengine.engagement): the record of
+    # which approval, not just which id; None for a run recorded before engagements were hashed
+    engagement_checksum: str | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"

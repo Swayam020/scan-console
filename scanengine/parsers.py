@@ -42,13 +42,18 @@ def parse_nmap(path: Path) -> dict[str, dict]:
         addr = host.find("address[@addrtype='ipv4']")
         if addr is None:
             continue
+        ip = addr.get("addr")
+        if not isinstance(ip, str) or not _ipv4(ip):
+            # a hostile or tampered XML must not reach hosts.json with an address the next guard
+            # call would only refuse and fail the stage on (audit 12), like every other parser here
+            continue
         status = host.find("status")
         ports = [_port(p) for p in host.iter("port")
                  if p.find("state") is not None and p.find("state").get("state") == "open"]
         hostscripts = {s.get("id"): (s.get("output") or "").strip()
                        for s in host.findall("hostscript/script")}
-        hosts[addr.get("addr")] = {"state": status.get("state") if status is not None else "unknown",
-                                   "ports": ports, "hostscripts": hostscripts}
+        hosts[ip] = {"state": status.get("state") if status is not None else "unknown",
+                     "ports": ports, "hostscripts": hostscripts}
     return hosts
 
 

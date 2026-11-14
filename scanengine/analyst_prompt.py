@@ -4,7 +4,8 @@ The system prompt (templates/analyst-system.txt) describes methods only — no s
 example from a real run (Ruling M4b-1). The facts travel as one JSON block between <facts> tags,
 declared as data; `<` and `>` inside it are JSON-escaped so a hostile name cannot close the block
 (Ruling M4b-2). The client is stdlib urllib against the site's OpenAI-compatible endpoint; the key,
-if any, is read from its file per call and sent only as a header.
+if any, is read from its file per call and sent only as a header, to that endpoint's URL — a
+redirect is refused rather than followed, because urllib would take the header with it.
 """
 import json
 import urllib.error
@@ -28,9 +29,34 @@ def build_messages(pack: dict) -> list[dict]:
                                         f"<facts>\n{facts}\n</facts>"}]
 
 
+class Redirected(Exception):
+    """The endpoint answered with a redirect. Following it would send the bearer key to a URL the
+    endpoint chose, so it is refused instead (audit 13); `ask` turns it into an AnalystError."""
+
+
+REDIRECT_REFUSED = "the model endpoint redirected; refused"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """`redirect_request` is the hook every 3xx passes through, and the answer to it is the new
+    request to send — headers included, so the Authorization line would travel. Raising here means
+    no request is ever built for the new URL, for 301/302/303/307/308 alike."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise Redirected(REDIRECT_REFUSED)
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    """The client's own opener: everything `urlopen` does, minus following a redirect."""
+    return urllib.request.build_opener(_NoRedirect())
+
+
+OPENER = _opener()
+
+
 def _post(url: str, body: dict, headers: dict, timeout: int) -> dict:
     request = urllib.request.Request(url, json.dumps(body).encode("utf-8"), headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with OPENER.open(request, timeout=timeout) as response:
         return json.loads(response.read())
 
 
@@ -47,6 +73,8 @@ def ask(cfg: AnalystConfig, messages: list[dict], post=_post, timeout: int = TIM
             "chat_template_kwargs": {"enable_thinking": True}}
     try:
         data = post(f"{cfg.url}/chat/completions", body, headers, timeout)
+    except Redirected as exc:                             # never follow: the key stays at cfg.url
+        raise AnalystError(str(exc)) from exc
     except urllib.error.HTTPError as exc:
         raise AnalystError(f"the model did not answer: HTTP {exc.code}") from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:   # TimeoutError is an OSError

@@ -42,6 +42,15 @@ def target_ip_list(value: str, ctx: Ctx) -> str:
     return value
 
 
+# a port as a stage writes it: plain ASCII digits, so a stray "٣" or "²" is a refusal and never a
+# ValueError out of int() (a stage crash reported as `failed: ValueError: …`, not an audited refusal)
+ASCII_PORT = re.compile(r"[0-9]{1,5}")
+
+
+def _port_ok(port: str) -> bool:
+    return ASCII_PORT.fullmatch(port) is not None and 1 <= int(port) <= 65535
+
+
 def target_url(value: str, ctx: Ctx) -> str:
     try:
         parts = urlsplit(value)
@@ -55,6 +64,8 @@ def target_url(value: str, ctx: Ctx) -> str:
         port = parts.port
     except ValueError:
         raise Refused(f"target {value!r} has an invalid port") from None
+    if port is not None and not 1 <= port <= 65535:      # 0 is inside urlsplit's range, not a port
+        raise Refused(f"target {value!r} has an invalid port")
     host = parts.hostname or ""
     if parts.netloc != (host if port is None else f"{host}:{port}"):
         raise Refused(f"target {value!r} host part is not a plain IPv4")
@@ -64,7 +75,7 @@ def target_url(value: str, ctx: Ctx) -> str:
 
 def target_hostport(value: str, ctx: Ctx) -> str:
     host, sep, port = value.partition(":")
-    if sep and not (port.isdigit() and 1 <= int(port) <= 65535):
+    if sep and not _port_ok(port):
         raise Refused(f"target {value!r} has an invalid port")
     target_ip(host, ctx)
     return value
@@ -128,9 +139,15 @@ class Grammar:
     lead: tuple[str, ...] = ()                   # fixed leading tokens, e.g. nxc's "smb"
     required_any: frozenset[str] = frozenset()   # at least one of these flags must appear
     forced: tuple[str, ...] = ()                 # appended by the guard, never by the caller
-    # (flag, value) pairs the guard appends when the caller did not give that flag; a valued flag
-    # here may appear at most once, so a caller can lower the default but never stack a second one
+    # (flag, value) pairs the guard appends when the caller did not give that flag; a caller can
+    # lower the default but never stack a second one (no valued flag may be given twice unless it
+    # is listed as repeatable below)
     defaults: tuple[tuple[str, str], ...] = ()
+    # valued flags a call may give more than once, because the tool takes that flag per target or
+    # per template (nuclei/httpx -u per URL, nuclei -t per template). Everything else is a refusal
+    # the second time: two -oX or two -t for nxc mean two values, one of them silently winning,
+    # and the audit record shows both.
+    repeatable: frozenset[str] = frozenset()
     # forced tokens the guard puts straight after the lead, before the caller's: for a tool that
     # stops parsing options at its target (testssl.sh: "URI comes last")
     forced_before: tuple[str, ...] = ()
@@ -149,7 +166,7 @@ class Grammar:
                 seen.add(token)
                 i += 1
             elif token in self.valued:
-                if token in seen and token in dict(self.defaults):
+                if token in seen and token not in self.repeatable:
                     raise Refused(f"{token} may be given once")
                 if i + 1 >= len(rest):
                     raise Refused(f"{token} needs a value")
@@ -186,15 +203,21 @@ TESTSSL_STARTTLS = ("ldap", "smtp", "imap", "pop3", "ftp", "xmpp", "postgres", "
 
 GRAMMARS: dict[str, Grammar] = {
     "nmap": Grammar(
-        bare=frozenset({"-sT", "-sS", "-sU", "-sV", "-sn", "-Pn", "-n"}),
+        # connect scanning only: -sS/-sU (SYN, UDP) were dropped 14 Nov as unused — no stage passes
+        # them, and either would need its own rate ceiling (spec §5 planned -sU for the `full`
+        # profile; still unimplemented). --dns-servers went with them: every stage passes -n, so
+        # nmap never resolves and a resolver address would have meant nothing.
+        bare=frozenset({"-sT", "-sV", "-sn", "-Pn", "-n"}),
         valued={"-p": port_list, "--top-ports": int_between(1, 1000), "-oX": out_path,
                 "--script": one_of("default"), "--stats-every": one_of("10s", "30s"),
-                "--max-retries": int_between(0, 2), "--dns-servers": target_ip},
+                "--max-retries": int_between(0, 2)},
         positional=target_ip,
         forced=("-T3",)),
     "nuclei": Grammar(
         bare=frozenset({"-as", "-stats", "-sj", "-silent", "-nc"}),
         valued={"-u": target_url, "-t": template, "-jle": out_path, "-si": int_between(5, 60)},
+        # one -u per candidate URL and one -t per template: the web stage's whole pass is one call
+        repeatable=frozenset({"-u", "-t"}),
         target_flags=frozenset({"-u"}),
         required_any=frozenset({"-t", "-as"}),
         # -rl/-c are not in the grammar: the guard injects the run's capped limits.
@@ -227,6 +250,7 @@ GRAMMARS.update({
         # writes hash.body_sha256; it sends no extra request. sha256 only: no other algorithm,
         # no comma list.
         valued={"-u": target_url, "-o": out_path, "-hash": one_of("sha256")},
+        repeatable=frozenset({"-u"}),                    # one -u per candidate URL, one call
         target_flags=frozenset({"-u"}),
         forced=("-rl", "50", "-t", "10")),
     # NetExec: unauthenticated SMB fingerprint only. No -u/-p/-H, no modules, no actions.

@@ -54,8 +54,8 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     unparsed = jsonl(ctx.run_dir / "naabu.json")[1]
     if found:
         union = sorted({p for ps in found.values() for p in ps})
-        # -sT even with caps: nmap needs --privileged on top of file caps for -sS, which the
-        # grammar never allows, and a connect scan of known-open ports costs nothing extra
+        # -sT whatever the caps allow: the grammar has no -sS at all (dropped 14 Nov as unused),
+        # and a connect scan of known-open ports costs nothing extra
         rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, union)),
                                      "--max-retries", "1", "--stats-every", "30s",
                                      *sorted(found, key=ip_key), "-oX", "ports.xml"], "ports.log")

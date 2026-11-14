@@ -52,7 +52,7 @@ from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
-from scanengine.site import Site, load_site, scope_sha256
+from scanengine.site import Site, SiteError, load_site, scope_sha256
 from scanengine.stages import StageContext, discover, ports, versions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,13 +112,18 @@ def _site_clock(state_time: str, site: Site) -> str:
 
 
 def install_stop_handler(guard) -> None:
-    """Ctrl-C / SIGINT (also the console's Stop) stops the run. The handler only starts a thread:
+    """SIGINT (Ctrl-C, and the console's Stop), SIGTERM and SIGHUP all stop the run: an engine killed
+    any of those ways would otherwise leave its tools scanning in their own process groups, sending
+    packets with nothing left to stop them (audit 1, 14 Nov). The handler only starts a thread:
     a signal handler runs in the main thread, which is usually blocked in the tool's Popen.wait()
     holding that Popen's wait lock, so a stop that waits on the same Popen inside the handler
     deadlocks (found 13 Nov by the M2 Stop test). Not a daemon thread: the escalation to SIGKILL
     must finish even if the main thread is already on its way out."""
-    signal.signal(signal.SIGINT,
-                  lambda *_: threading.Thread(target=guard.stop, name="stop").start())
+    def stop_now(*_):
+        threading.Thread(target=guard.stop, name="stop").start()
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop_now)
 
 
 def cmd_run(args) -> int:
@@ -143,8 +148,18 @@ def cmd_run(args) -> int:
     # the engagement gate (spec §8b): the approval, the window, the range, the profile and the
     # scope hash. Every problem is printed; nothing below runs until there are none.
     eng = engagement.load_engagement(site, args.engagement)
+    approval_hash = engagement.engagement_checksum(eng)   # which approval, not just which id
     now = datetime.now().astimezone()
-    problems = engagement.check(eng, site, args.range, args.profile, now=now)
+    # the scope files are hashed once, here: the gate, run.json and every audit line then carry this
+    # one value, so an edit between the gate and the run folder cannot record a hash that was never
+    # compared to the approval (audit 2). None = a scope file cannot be read at all, and check()
+    # reads them itself so the refusal can name the missing file.
+    try:
+        scope_hash = scope_sha256(site.dir)
+    except SiteError:
+        scope_hash = None
+    problems = engagement.check(eng, site, args.range, args.profile, now=now,
+                                current_sha256=scope_hash)
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
@@ -171,7 +186,8 @@ def cmd_run(args) -> int:
                      scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
                      stages={s: StageState() for s in STAGE_ORDER if s in selected}
                      | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
-                     site=site.name, engagement=eng.id, scope_sha256=scope_sha256(site.dir),
+                     site=site.name, engagement=eng.id, scope_sha256=scope_hash,
+                     engagement_checksum=approval_hash,
                      ranges=list(eng.ranges),
                      full_web=args.full_web,
                      # what built this run, for the report: found tools only, version included;
@@ -186,8 +202,10 @@ def cmd_run(args) -> int:
         print(f"scan: warning: {note}", file=sys.stderr)
     guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
                   tools.paths(infos),
-                  audit_extra={"site": site.name, "engagement": eng.id},
-                  intensity=resolved)
+                  audit_extra={"site": site.name, "engagement": eng.id,
+                               "engagement_checksum": approval_hash,
+                               "scope_sha256": scope_hash},
+                  intensity=resolved, not_after=eng.end)
     ctx = StageContext(run_dir=run_dir, target_range=args.range, scope=scope, guard=guard,
                        profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
                        read_addrs=discover.read_addrs,

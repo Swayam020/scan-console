@@ -47,8 +47,15 @@ rebuild whose step is skipped renames an earlier `vulns.json` to `vulns.stale.js
 A **site** (`sites/<site>/`, git-ignored except `sites/example/`; `SCAN_SITES_DIR` moves them) is
 one organisation: timezone, SIEM, scope, nuclei templates, report strings, extra rules. No run
 starts without a written **engagement** approving range + profile + window, hash-bound to the
-scope files. Refusals are one stderr line, exit 2, before any run folder; runs sit per site in
-`runs/<site>/<run id>/`, with site and engagement in `run.json` and every `audit.jsonl` line.
+scope files. That file also carries a `checksum:` over the whole approval — the window, the ranges,
+the profiles, the approver, the intensity cap and the scope hash: loading one whose `checksum:` is
+missing or wrong refuses it ("engagement <id> was edited after approval (or predates checksums);
+write a new engagement"), so an edit after approval is a refusal and a file written before
+checksums existed has to be rewritten. Both hashes are **checksums, not signatures**: they catch an
+edit, they do not prove who approved, and anyone who can write the file can write a new line.
+Refusals are one stderr line, exit 2, before any run folder; runs sit per site in
+`runs/<site>/<run id>/`, with the site, the engagement, its checksum and the approved scope hash in
+`run.json` and in every `audit.jsonl` line.
 
 Every tool call goes through `scanengine/guard.py`.
 `runs/` holds sensitive network data and is never committed.

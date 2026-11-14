@@ -41,8 +41,8 @@ def _attempt(stage, func) -> None:
     try:
         result = func()
         stage.state, stage.reason, stage.counts = result.state, result.reason, result.counts
-    except Stopped:
-        stage.state, stage.reason = "stopped", "stopped by user"
+    except Stopped as exc:
+        stage.state, stage.reason = "stopped", exc.stage_reason   # a user's Stop, or a closed window
     except Refused as exc:
         stage.state, stage.reason = "failed", f"guard refused: {exc}"
     except Exception as exc:  # a stage bug must not kill the run or lose run.json
