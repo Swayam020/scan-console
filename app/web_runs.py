@@ -28,6 +28,7 @@ from app.security import check_token
 from scanengine.run import RUN_ID_RE
 from scanengine import report
 from scanengine.site import NAME_RE, SiteError, load_site
+from scanengine.sitelock import LockHeld, acquire
 
 router = APIRouter()
 
@@ -299,7 +300,10 @@ def stop_run(request: Request, site: str, run_id: str, token: str = Form(default
 def make_report(request: Request, site: str, run_id: str, token: str = Form(default="")):
     """Write report.html and report.pdf for a finished run, in the request (a print takes a
     second or two). A run that cannot be reported comes back as its own page with the reason:
-    409 when the run's files cannot make one, 503 when this machine cannot print it."""
+    409 when the run's files cannot make one, 503 when this machine cannot print it. A site a
+    purge is emptying is a third refusal, a 409 that says so and can be asked again after: the
+    print writes into the run folder, and a purge moving its bytes out from under it would leave a
+    page half written (M7b Task 5). Shared, so a scan of this site does not stop a report."""
     c = console(request)
     check_token(c, token)
     run_dir = _run_dir(c, site, run_id)
@@ -313,11 +317,18 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
     except (SiteError, OSError):
         loaded = None                              # a run whose site folder is gone still reports
     try:
+        lock = acquire(run_dir.parent, shared=True)     # the run's own site, the purge's territory
+    except LockHeld:
+        raise HTTPException(status_code=409,
+                            detail=f"site {site} is busy: a purge or a scan holds {run_dir.parent}")
+    try:
         report.generate(run_dir, loaded, datetime.now().astimezone())
     except report.PrintError as exc:
         return _run_page(request, site, run_id, report_error=str(exc), status_code=503)
     except report.ReportError as exc:
         return _run_page(request, site, run_id, report_error=str(exc), status_code=409)
+    finally:
+        lock.release()                             # freed whichever way the print went
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
 
 

@@ -15,6 +15,7 @@ from app.web_runs import _run_dir, _status
 from scanengine import analyst
 from scanengine.run import RUN_ID_RE
 from scanengine.site import SiteError, load_site
+from scanengine.sitelock import LockHeld, acquire
 
 router = APIRouter()
 _LOCK = threading.Lock()                    # one status transition at a time across requests
@@ -32,14 +33,29 @@ def analyst_status(run_dir) -> str | None:
         return None
 
 
-def _work(run_dir, site) -> None:
-    try:
-        analyst.run_analyst(run_dir, site, datetime.now().astimezone())
-        status = "done"
-    except Exception as exc:                # any failure is a status line, never a dead thread
-        status = f"failed: {exc}"
+def _save_status(run_dir, status: str) -> None:
+    """One line about where this run's analysis stands, as the run page and the poll read it."""
     (run_dir / "analyst.status").write_text(status, encoding="utf-8")
-    _STARTED.discard(run_dir)
+
+
+def _work(run_dir, site) -> None:
+    """The thread's own work: the site lock first (M7b Task 5), so notes written minutes after the
+    request cannot land in a folder a `scan purge` is emptying out from under them. A busy site is
+    one more status line, the same channel as any other failure, so the operator sees a failed
+    analyst the run page re-offers rather than a `running` nothing will ever end. Shared: only a
+    purge is excluded; a scan of this site and the analyst still overlap as they did."""
+    try:
+        with acquire(run_dir.parent, shared=True):
+            analyst.run_analyst(run_dir, site, datetime.now().astimezone())
+            _save_status(run_dir, "done")       # inside the lock: the notes and the line saying they
+                                                # are there arrive in the site as one unit
+    except LockHeld:
+        _save_status(run_dir, f"failed: site {site.name} is busy "
+                              f"(a purge or a scan holds the site)")
+    except Exception as exc:                    # any failure is a status line, never a dead thread
+        _save_status(run_dir, f"failed: {exc}")
+    finally:
+        _STARTED.discard(run_dir)               # a status line this process no longer owns
 
 
 def recover_analyst(runs_root) -> list[str]:
