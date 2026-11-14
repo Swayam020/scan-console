@@ -19,13 +19,19 @@
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan tools                          which tools are installed / privileged
   scan update-oui                     download the IEEE OUI registry
+  scan purge --site S [--apply] [--older-than 90d] [--class raw|derived|record] [--run ID]
+             [--trash | --no-trash] [--operator NAME]
+                                      what this site's retention policy would take: one line per
+                                      file, the rule that selected it, then the totals; a dry run
+                                      unless --apply, which deletes exactly the plan it printed
 
 A run needs a site and a written engagement (spec §8b): every refusal below is one stderr line
 and exit 2, before any run folder exists. Runs live in runs/<site>/<run id>/, audit in
 runs/<site>/audit.jsonl — or under SCAN_RUNS_DIR, which is how the console points the engine at
 the same tree it reads (see runs_dir()). --run-id lets the console pick the id (spec §7 "M2
 decisions") so it can watch that folder from the moment it starts the child; every run folder also
-carries engine.pid, the pid a caller uses to stop an engine that will not die on its own.
+carries engine.pid, the pid a caller uses to stop an engine that will not die on its own. Nothing
+here ever deletes any of it, at any age: only `scan purge` does, and only when a person runs it.
 
 Every command that writes into a run folder — `run`, `rebuild`, `report`, `analyst`,
 `import-harness` — first takes that site's shared lock (scanengine/sitelock.py), so a `scan purge`
@@ -33,10 +39,14 @@ moving its bytes away is refused like any other refusal, before a file is writte
 commands still overlap each other, since a shared lock excludes only a purge.
 
 Exit codes: 0 the run finished, 1 a stage failed or the run stopped, 2 the request was refused.
+`scan purge` answers the same three: 0 the plan was printed, or applied with every planned file gone,
+1 a file could not be moved or unlinked, 2 an unknown site, a busy site, a bad filter or a plan file
+that is not there refused it.
 """
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -47,8 +57,8 @@ from pathlib import Path
 
 import yaml
 
-from scanengine import (analyst, baseline, engagement, inventory, oui, report, siem, tools,
-                        vulns)
+from scanengine import (analyst, baseline, engagement, inventory, oui, purge, purge_delete,
+                        report, siem, tools, vulns)
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
@@ -57,7 +67,7 @@ from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
-from scanengine.site import Site, SiteError, load_site, scope_sha256
+from scanengine.site import Retention, Site, SiteError, load_site, scope_sha256
 from scanengine.sitelock import LockHeld, acquire
 from scanengine.stages import StageContext, discover, ports, versions
 
@@ -65,6 +75,15 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config"           # product defaults: rules.yml and profiles.yml only
 RUNS = ROOT / "runs"               # the default runs root: an unset SCAN_RUNS_DIR keeps it
 HARNESS_FILES = ("discover.xml", "ports.xml", "versions.xml", "nuclei.jsonl", "wazuh_agents.txt")
+# `scan purge` (M7b Task 11): the three classes a site's policy can age out, the one age unit
+# `--older-than` speaks, and the floor under which a dry run warns rather than refuses. The floor is a
+# warning and not a refusal because compliance scope is still an open product question
+# (scanengine/site.py:155-159) — a site that keeps less than six months of raw is a decision, not a
+# mistake, and it is the operator's to make with the number in front of them.
+PURGE_CLASSES = ("raw", "derived", "record")
+OLDER_THAN_RE = re.compile(r"^(?P<days>\d+)d$")
+COMPLIANCE_FLOOR_DAYS = 180
+UNCLASSIFIED_HEADING = "unclassified (kept: this plan knows no class for it)"
 
 
 def runs_dir() -> Path:
@@ -474,6 +493,124 @@ def cmd_update_oui(args) -> int:
     return 0
 
 
+def _class_age(name: str, days: int | None) -> str:
+    """One class in the dry run's header: the age it is kept for, or `keep` — this site's policy gives
+    that class no age at all, which is how records are kept unless the site says otherwise (D3)."""
+    return f"{name}>{days}d" if days is not None else f"{name}=keep"
+
+
+def _policy_line(site: Site, policy: Retention, trash: bool) -> str:
+    """The dry run's header: this site, and the policy its plan was built under exactly as loaded.
+    `trash` is the effective answer — the site's own unless the flag overrode it — because the line
+    tells the operator what an apply would do with the bytes, not what site.yml happens to say."""
+    trash_token = (f"trash={'on' if trash else 'off'}"
+                   + (f"({policy.trash_days}d)" if trash else ""))
+    return (f"purge: site {site.name} · policy "
+            + " ".join([_class_age("raw", policy.raw_days),
+                        _class_age("derived", policy.derived_days),
+                        _class_age("record", policy.record_days),
+                        f"keep_last={policy.keep_last}", trash_token,
+                        f"audit_max={policy.audit_max_bytes // (1024 * 1024)}MiB"]))
+
+
+def _floor_warning(site: Site, policy: Retention) -> str | None:
+    """One line, naming the floor and this site's own number, when it keeps raw or derived under six
+    months (Task 1): a warning at dry-run time and never a load error, because compliance scope is
+    still open. A class this site never purges is under no floor — it is kept, not kept briefly."""
+    under = [f"{name} {days}d" for name, days in (("raw", policy.raw_days),
+                                                  ("derived", policy.derived_days))
+             if days is not None and days < COMPLIANCE_FLOOR_DAYS]
+    if not under:
+        return None
+    return (f"scan: warning: site {site.name} keeps {', '.join(under)}, under the "
+            f"{COMPLIANCE_FLOOR_DAYS}d compliance floor")
+
+
+def _purge_filters(args):
+    """The plan's filter triple, checked before the site is locked, because a bad one is a refusal and
+    a refusal should not have to wait for a lock: `--older-than` is a whole number in the plan's own
+    unit (`90d`, and nothing else reads as an age), `--class` is one of the three classes a policy can
+    age out, `--run` is a run id of the shape the engine writes (`scanengine/run.py:13`). That such a
+    folder exists and has a readable `run.json` is `build_plan`'s to answer, and it answers with a
+    refusal too. Returns the filters, or an error line for `_refused`."""
+    if args.klass is not None and args.klass not in PURGE_CLASSES:
+        return None, f"unknown --class {args.klass!r}; choose from {', '.join(PURGE_CLASSES)}"
+    older_than = None
+    if args.older_than is not None:
+        got = OLDER_THAN_RE.fullmatch(args.older_than)
+        if not got:
+            return None, (f"--older-than {args.older_than!r} is not an age: a whole number and a d, "
+                          f"like 90d")
+        older_than = int(got["days"])
+    if args.run is not None and not RUN_ID_RE.fullmatch(args.run):
+        return None, (f"--run {args.run!r} is not a run id: 20261112_145000, "
+                      f"or 20261112_145000-2 for a second run in the same second")
+    return {"older_than_days": older_than, "class": args.klass, "run": args.run}, None
+
+
+def _print_plan(plan: purge.Plan) -> None:
+    """The plan as the dry run shows it: one line per file it would take — the run it belongs to, its
+    site-relative path, class, age, size and the rule that selected it, so a person can check the rule
+    against the age rather than trust the set. Then one line per thing it refused, a whole protected
+    run being one line and not one per file of it (its engine log goes with it); then every file this
+    plan knows no class for, which the operator is owed as much as the deletions (D2); then the
+    totals. The paths are printed as the plan names them, which is how an apply looks them up."""
+    for e in plan.entries:
+        print(f"{e.run_id or '-'}  {e.site_rel}  {e.cls}  {e.age_days}  {e.size_bytes}  {e.rule}")
+    for k in plan.kept:
+        print(f"kept: {k.site_rel}  {k.cls}  {k.reason}")
+    if plan.unclassified:
+        print(UNCLASSIFIED_HEADING)
+        for rel in plan.unclassified:
+            print(rel)
+    held = sum(1 for k in plan.kept if k.cls == purge.RUN_CLASS)
+    print(f"totals: {len(plan.entries)} files, {sum(e.size_bytes for e in plan.entries)} bytes, "
+          f"{held} runs protected, {len(plan.unclassified)} unclassified")
+
+
+def cmd_purge(args) -> int:
+    site = load_site(args.site)                     # a bad site is a message and exit 2
+    filters, error = _purge_filters(args)           # a bad filter is one, before the site is locked
+    if error:
+        return _refused(error)
+    site_dir = runs_dir() / site.name               # where this site's runs and its audit log live
+    # The site, locked exclusive, before one byte of it is opened, read or hashed (D6): a dry run that
+    # planned against a live engine would promise files that are still being written, and an apply
+    # would move them out from under it. Never waits, so a busy site is one refusal line.
+    try:
+        lock = acquire(site_dir, shared=False, block=False)
+    except LockHeld as held:
+        return _refused(str(held))
+    try:
+        policy = site.retention                     # the plan hash covers these numbers, as loaded
+        trash = policy.trash if args.trash is None else args.trash    # the flag, else D3's default
+        now = datetime.now().astimezone()
+        try:
+            plan = purge.build_plan(site, site_dir, policy=policy, filters=filters, now=now)
+        except ValueError as exc:         # a --run whose run.json cannot be read (purge.py:540-541)
+            return _refused(str(exc))
+        planned = site_dir / purge.PLAN_FILE
+        if args.apply and not planned.is_file():
+            # the stored plan is what an apply is allowed to spend: no dry run, no permission to
+            # delete, so a mistyped `--apply` on a site nobody has dry-run deletes nothing.
+            return _refused(f"{planned}: no plan to apply; run the dry run first")
+        print(_policy_line(site, policy, trash))
+        warning = _floor_warning(site, policy)
+        if warning:
+            print(warning, file=sys.stderr)
+        _print_plan(plan)
+        if not args.apply:
+            print(f"plan: {purge.write_plan(site_dir, plan)}")
+            return 0                            # the tree was only read; one plan file was written
+        summary = purge_delete.apply(site_dir, plan, policy=policy, now=now,
+                                     operator=args.operator, trash=trash)
+        print(f"applied: {summary.files} files, {summary.bytes} bytes, {summary.kept} kept, "
+              f"{summary.failed} failed  (plan {summary.plan_hash})")
+        return 1 if summary.failed else 0
+    finally:
+        lock.release()
+
+
 def _kb_store(args):
     """--store, or the KB the vulns step reads (SCAN_VULNKB, else the default path)."""
     args.store = args.store or str(vulns.kb_path())
@@ -536,6 +673,19 @@ def main(argv: list[str] | None = None) -> int:
     i.set_defaults(func=cmd_import)
     sub.add_parser("tools").set_defaults(func=cmd_tools)
     sub.add_parser("update-oui").set_defaults(func=cmd_update_oui)
+    # run-data retention (M7b): no `--dry-run`, because the absence of `--apply` is the dry run and a
+    # flag that can only be turned on to get the default is a way to lie (roadmap §5 :139 sketches one)
+    g = sub.add_parser("purge")
+    g.add_argument("--site", required=True)
+    g.add_argument("--apply", action="store_true")     # without it nothing is deleted
+    g.add_argument("--older-than")                     # 90d: a floor on top of the class's own age
+    g.add_argument("--class", dest="klass")            # one class only; checked, argparse's 2 is not it
+    g.add_argument("--run")                            # one run folder, and the engine log that is its
+    g.add_argument("--trash", action=argparse.BooleanOptionalAction, default=None,
+                   help="move purged files to the site's trash first (default: site.yml "
+                        "retention.trash)")
+    g.add_argument("--operator")                       # whose name every audit line carries
+    g.set_defaults(func=cmd_purge)
     # the local vulnerability KB (scanengine.vulnkb): update-kb is the only one that downloads,
     # and only with --download AND the confirm flag; the default store is the one the vulns step reads
     from scanengine.vulnkb import __main__ as kb
