@@ -9,8 +9,8 @@ those bytes keeps them; `os.path.realpath` inside the site, because a path is no
 failure keeps the file, printed and counted under its keep reason.
 
 `apply` works the plan deepest path first: rotate the audit log first, so the purge lines land below
-the handover line (Task 2), then drain the trash (Task 10's hook, a documented no-op here), then per
-file `check` → hash the bytes → unlink → one `purge` line; then an emptied run subdirectory is
+the handover line (Task 2), then drain the trash (`expire_trash`, whose own rules are Task 10's), then
+per file `check` → hash the bytes → unlink → one `purge` line; then an emptied run subdirectory is
 `rmdir`'d and a run folder that is now empty with it (D8), while a folder still holding anything is a
 husk and says so in one printed line. One `purge_summary` line closes the run. A per-file failure — a
 read-only directory, a file that vanished between the plan and the apply — aborts nothing: it is
@@ -19,7 +19,8 @@ counted and printed, and it is what makes the command exit 1 (Task 11).
 The planted site is the synthetic `lab` under `tmp_path`: two runs of one profile, one 399 days old
 and one the `keep_last 1` quota holds, an audit log with one rotation of its own, and a site-level raw
 file no run folder ages out. RFC 5737 addresses only, no network, and every byte deleted is inside
-`tmp_path`. Trash itself is Task 10's: here `trash=True` is one keep reason.
+`tmp_path`. Trash itself is Task 10's (`tests/test_purge_trash.py`): here `trash=False` throughout, so
+what a delete takes is an `unlink` and nothing else.
 """
 import dataclasses
 import hashlib
@@ -62,7 +63,6 @@ PLAN_FILE = ".purge-plan.json"                  # the dry run's own file, which 
 PURGE_KEYS = {"ts", "action", "site", "run", "path", "class", "bytes", "sha256", "rule", "operator",
               "plan_hash", "trash"}
 SUMMARY_KEYS = {"ts", "action", "site", "files", "bytes", "kept", "failed", "plan_hash", "trash"}
-TRASH_NOT_YET = "trash support is not in yet"   # Task 9's answer for trash=True
 
 
 def make_lab(tmp_path, **retention):
@@ -409,18 +409,19 @@ def test_one_unlink_that_fails_is_counted_and_stops_nothing(tmp_path, capsys):
     assert summary["failed"] == 1 and summary["files"] == 2          # and counted, for the exit code
 
 
-def test_trash_true_is_answered_with_the_not_yet_keep_reason(tmp_path, capsys):
+def test_trash_true_is_a_move_and_a_delete_of_the_planned_set(tmp_path):
+    """Task 10's answer, in full in `tests/test_purge_trash.py`: a `trash=True` purge takes the whole
+    planned set — a move, not a keep — and every line it writes says so. The delete half's own answers
+    (the checks, the counts, the summary) are the same ones made above of an `unlink`."""
     site, site_dir = planted(tmp_path)
     plan = plan_at(site, site_dir)
-    before = tree(site_dir)
     got = apply(site_dir, plan, policy=site.retention, trash=True)
-    assert got.files == 0 and got.kept == 3 and got.failed == 0
-    assert unchanged(site_dir, before)                              # nothing moved, nothing deleted
-    assert TRASH_NOT_YET in capsys.readouterr().out                 # one reason per kept file, printed
-    assert not purge_lines(audit_lines(site_dir))                   # a keep writes no purge line
-    summary = audit_lines(site_dir)[-1]
-    assert summary["files"] == 0 and summary["kept"] == 3
-    assert summary["trash"] is True                                 # the line says what was asked
+    assert got.files == 3 and got.kept == 0 and got.failed == 0
+    assert all(not (site_dir / e.site_rel).exists() for e in plan.entries)
+    lines = audit_lines(site_dir)
+    assert [line["action"] for line in lines] == [*(["purge"] * 3), "purge_summary"]
+    assert all(line["trash"] is True for line in lines)             # every line, the summary included
+    assert (site_dir / purge.TRASH).is_dir()                        # parked, not unlinked
 
 
 def test_trash_false_is_a_plain_unlink_and_leaves_no_trash_folder(tmp_path):
@@ -435,7 +436,8 @@ def test_trash_false_is_a_plain_unlink_and_leaves_no_trash_folder(tmp_path):
 
 def test_a_purge_drains_the_trash_it_may_not_have_filled(tmp_path, monkeypatch):
     """Expiry runs whether or not this purge used the trash, so a site that later sets
-    `trash: false` still sheds the trash it left behind (Task 10 fills the body in)."""
+    `trash: false` still sheds the trash it left behind. The body's own rules are Task 10's
+    (`tests/test_purge_trash.py`); what is pinned here is the call and the two arguments it takes."""
     site, site_dir = planted(tmp_path)
     seen = []
     monkeypatch.setattr(purge_delete, "expire_trash",
@@ -445,8 +447,9 @@ def test_a_purge_drains_the_trash_it_may_not_have_filled(tmp_path, monkeypatch):
     assert seen == [{"trash_days": site.retention.trash_days, "now": NOW}] * 2
 
 
-def test_expire_trash_is_the_hook_task_10_fills_in(tmp_path):
-    """Documented as a no-op for now: a site with no trash empties no folders."""
+def test_expire_trash_on_a_site_that_has_never_trashed_empties_no_folder(tmp_path):
+    """No trash folder at all is the ordinary state of a site that has never purged with trash on: the
+    expiry needs no existence check from its caller and names no folder it emptied."""
     _, site_dir = planted(tmp_path)
     assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW) == []
 

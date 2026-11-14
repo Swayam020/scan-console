@@ -1,4 +1,4 @@
-"""`scanengine/purge_delete.py`: the delete half of `scan purge` (M7b Task 9).
+"""`scanengine/purge_delete.py`: the delete half of `scan purge` (M7b Tasks 9-10).
 
 `check` answers one question about one planned file, and answers it before a single byte goes: may
 these exact bytes go? `os.lstat` must succeed and say a regular file — a symlink fails the `S_ISREG`
@@ -12,12 +12,12 @@ that never deletes bytes nobody hashed.
 
 `apply` works the plan deepest path first, so a run folder empties from the inside out. It rotates
 the audit log before anything else, so this purge's lines land below the handover line (Task 2) and
-the log a reader opens reads as one event, then drains the trash (`expire_trash`, Task 10's hook, a
-documented no-op here, and run whether or not this purge uses the trash, so a site that later sets
-`trash: false` still sheds the trash it left behind). Per file that leaves: `check`, the bytes hashed
-— the value audited —, the unlink, then one `purge` line naming the run whose file went, `null` for
-one of a site's own (roadmap §5 :147-148). Then D8's folder rule: a raw tool's own folder this
-purge emptied is `rmdir`'d, and the run folder with it, only if it is now empty; a folder that still
+the log a reader opens reads as one event, then drains the trash (`expire_trash`, and run whether or
+not this purge uses the trash, so a site that later sets `trash: false` still sheds the trash it left
+behind). Per file that leaves: `check`, the bytes hashed — the value audited —, the move into the
+trash or the unlink, then one `purge` line naming the run whose file went, `null` for one of a site's
+own (roadmap §5 :147-148). Then D8's folder rule: a raw tool's own folder this purge emptied is
+`rmdir`'d, and the run folder with it, only if it is now empty; a folder that still
 holds anything — an unclassified stray, a rotated file, a file another process just wrote — is a
 husk, and stays visibly: one printed line says how many files it keeps. Such a folder has no
 readable `run.json`, so the next purge holds it whole (`purge.protected`, rule 5) and the listings
@@ -27,17 +27,32 @@ second). A per-file failure — a read-only directory, a file that vanished betw
 apply — aborts nothing: counted, printed, and what makes the command exit 1 (Task 11). The operator
 is `--operator` else `$USER` else `unknown`, so an audit line always names somebody, even from a
 cron entry with no environment at all.
+
+Under `trash: true` (D3, the product default) a file that leaves is moved rather than ended:
+`trash_dir` names it `.trash/<YYYY-MM-DD>/<run id or "_site">/<basename>` — the day this purge ran,
+so a folder's own name is its expiry and no file's `st_mtime` is trusted (D10); the run folder the
+file lived in, or `_site` for one that lived beside them and so in none; the basename alone, so a
+`tls/` and an `ssh/` log of one name are two parked files and not one overwrite. A name already taken
+is bumped `-2`, `-3` … to `-100`, and a hundred taken names keep the source file where it is (D7):
+overwriting a parked file would leave the audit line that claims it naming bytes nobody has, so a
+full folder is a keep reason, printed and counted, exactly as a failed check is. The move is
+`os.rename`, and a cross-device one is answered as the failure it is — printed, `failed`, and never a
+silent copy of data that may not leave the host. `expire_trash` is the other half: a dated folder
+older than the site's cap has the files it parked removed and itself `rmdir`'d only when nothing is
+left, never a non-empty one, while a folder holding a file the trash did not park, or a name that is
+no date at all, is left standing and printed: a name that says nothing of its age ages nothing out.
 """
 import hashlib
 import os
 import stat
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from scanengine import auditlog
 from scanengine.auditlog import AUDIT
-from scanengine.purge import RAW_DIRS, Entry, Plan, _aware
+from scanengine.purge import RAW_DIRS, TRASH, Entry, Plan, _aware
+from scanengine.run import RUN_ID_RE
 from scanengine.site import Retention
 
 # The keep reasons a check gives. None of them is a verdict on the file, only on this moment: a
@@ -47,19 +62,30 @@ NOT_A_FILE = "not a regular file"                   # a folder, a link, a device
 LINKED = "hard-linked to another name"              # st_nlink > 1: these bytes outlive this one name
 OUTSIDE = "outside the site folder"                 # its realpath is somebody else's location
 CHANGED = "size changed since the plan was built"   # not the bytes the operator agreed to
-TRASH_NOT_YET = "trash support is not in yet"       # Task 10's answer for a policy that uses trash
+TRASH_FULL = "the trash's hundred names for this file are all taken"   # D7's answer to a full one
 UNKNOWN_OPERATOR = "unknown"                        # neither --operator nor $USER was given
 # D8's one line: an empty folder is removed, a non-empty one is left, and the operator is told why.
 HUSK = ("husk: {run_id} keeps {n} file(s) this plan will not touch; an empty folder is removed, "
         "a non-empty one is left")
+# The trash's own naming: the folder for a file that lived in no run folder, the format a dated
+# folder is named by (`strftime` at the move, `strptime` at the expiry — one format, both halves),
+# and D7's cap on one basename's bumps: the plain name plus `-2` … `-100`.
+SITE_TRASH = "_site"
+TRASH_DATE = "%Y-%m-%d"
+TRASH_NAMES = 100
+# The two lines the expiry prints: a folder nothing here may age out, and a folder the files it holds
+# keep alive. Both name it, so the operator can find the bytes again.
+NOT_A_DATE = "trash: {name}: no date in its name, so nothing here can tell its age"
+NOT_EMPTY = ("trash: {day} keeps {n} file(s) it did not park; an empty folder is removed, "
+             "a non-empty one is left")
 
 
 @dataclass(frozen=True)
 class Summary:
     """What one apply did, as the command reads it to decide its exit code: the files that went and
-    their bytes, the entries a check refused, the ones an unlink could not take, and the promise they
-    were all taken under. `failed` is what makes `scan purge` exit 1; `kept` is no failure, and a
-    purge that took nothing and refused nothing is a purge that had nothing to do."""
+    their bytes, the entries a check refused, the ones a move or an unlink could not take, and the
+    promise they were all taken under. `failed` is what makes `scan purge` exit 1; `kept` is no
+    failure, and a purge that took nothing and refused nothing is a purge that had nothing to do."""
     site: str
     files: int = 0
     bytes: int = 0
@@ -90,13 +116,98 @@ def check(site_dir: Path, site_rel: str, want_size: int) -> str | None:
     return None
 
 
+def trash_dir(site_dir: Path, *, date: str, run_id: str | None,
+              site_rel: str) -> Path | str:
+    """Where one parked file goes: `.trash/<date>/<run id or `_site">/<basename>`, the parents made
+    rather than assumed, and nothing moved — naming a target takes no byte. `date` is the day this
+    purge ran, so a trash folder's own name is its expiry date and no `st_mtime` is read (D10);
+    `run_id` is the run folder the file lived in, None for one of a site's own, and only the basename
+    follows it, so two runs' `ports.xml` and a `tls/` plus an `ssh/` log of one name are four files
+    and not three overwrites. Never overwrite (D7): a name already taken — a file, or a link left
+    where one stood — belongs to a purge whose audit line still claims it, so this one takes `-2`,
+    then `-3`, up to `-100`; when all hundred are taken no name is free, and the answer is the keep
+    reason a caller prints and counts rather than a move that would lose somebody's bytes."""
+    folder = site_dir / TRASH / date / (run_id or SITE_TRASH)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = Path(site_rel).name
+    stem, suffix = Path(name).stem, Path(name).suffix
+    for n in range(1, TRASH_NAMES + 1):
+        target = folder / (name if n == 1 else f"{stem}-{n}{suffix}")
+        if not os.path.lexists(target):
+            return target
+    return TRASH_FULL
+
+
+def _trash_home(site_rel: str) -> str | None:
+    """The run folder this file lived in, which is not always the run its audit line names: a
+    site-level engine log records a run inside its own name, but it sits beside the run folders, in
+    none of them, so its bytes wait under `_site` where no run's own log can be overwritten by them."""
+    head, sep, _ = site_rel.partition("/")
+    return head if sep and RUN_ID_RE.fullmatch(head) else None
+
+
+def _day_name(name: str) -> date | None:
+    """A dated folder's own claim as the day it says, or None for a name that claims none: a folder
+    whose name is no date says nothing about its age, and nothing here may age out what it cannot
+    read. Only the fixed `%Y-%m-%d` a move wrote counts, so `bananas` and `2026-4-2` are both left."""
+    try:
+        return datetime.strptime(name, TRASH_DATE).date()
+    except ValueError:
+        return None
+
+
+def _rm_parked(folder: Path) -> None:
+    """The bytes one purge parked inside one dated folder: its files, deepest first, then every folder
+    those files left empty. Everything under here is a move's own target, so `os.remove` of it loses
+    nothing nobody audited, and a folder that is not empty — something dropped in since — is left."""
+    for f in sorted((p for p in folder.rglob("*") if p.is_file()), reverse=True):
+        os.remove(f)
+    for d in sorted((p for p in folder.rglob("*") if p.is_dir()), reverse=True):
+        _rmdir_empty(d)
+    _rmdir_empty(folder)
+
+
+def _expire_day(day_dir: Path) -> int:
+    """One dated trash folder, emptied: the run folders inside it drained and removed, and the dated
+    folder itself removed when nothing is left. A file sitting in the folder itself is no move's
+    target — a parked file always lives inside a run folder or `_site` — so it stays, and it keeps
+    that day's folder alive: the count returned is how many such files there are, and a caller prints
+    the folder when it is not zero."""
+    for folder in (p for p in sorted(day_dir.iterdir()) if p.is_dir()):
+        _rm_parked(folder)
+    left = sum(1 for p in day_dir.iterdir() if not p.is_dir())
+    if left == 0:
+        _rmdir_empty(day_dir)
+    return left
+
+
 def expire_trash(site_dir: Path, *, trash_days: int, now: datetime) -> list[str]:
-    """The trash's own expiry — Task 10's hook, and a documented no-op until then: it drains nothing
-    and returns the empty list of folder names it emptied. `apply` calls it on every purge, whether or
-    not this purge used the trash, so a site that later sets `trash: false` still sheds the trash it
-    left behind; `trash_days` is that site's own cap and `now` this purge's own instant, the two the
-    body will need."""
-    return []
+    """Drain the trash, and return the names of the dated folders emptied. Age is a folder's own name
+    against this site's cap: the day a purge parked these bytes, never an `st_mtime` a `cp -a` rewrote
+    (D10), and a folder standing exactly at the cap is not yet older than it, so every reading errs
+    towards keeping. `apply` calls this on every purge, whether or not this purge used the trash, so a
+    site that later sets `trash: false` still sheds the trash it left behind. A dated folder holding a
+    file the trash itself did not park keeps its files, its folder and a printed line; a folder whose
+    name is no date is left whole and printed too. An absent trash folder is a site that has never
+    trashed, and needs no existence check from its caller."""
+    root = site_dir / TRASH
+    if not root.is_dir():
+        return []
+    today = _aware(now).date()
+    emptied = []
+    for day_dir in (p for p in sorted(root.iterdir()) if p.is_dir()):
+        day = _day_name(day_dir.name)
+        if day is None:
+            print(NOT_A_DATE.format(name=day_dir.name))
+            continue
+        if (today - day).days <= trash_days:
+            continue                          # not yet older than this site's cap: a day kept
+        left = _expire_day(day_dir)
+        if left:
+            print(NOT_EMPTY.format(day=day_dir.name, n=left))
+        else:
+            emptied.append(day_dir.name)
+    return emptied
 
 
 def _ts(value: datetime) -> str:
@@ -147,15 +258,19 @@ def apply(site_dir: Path, plan: Plan, *, policy: Retention, now: datetime,
     The order is the design. Rotate first, so the purge lines land below the handover line and one
     purge reads as one file (Task 2; a dry run never gets here). Drain the trash next, trash or no
     trash. Then the entries, deepest first: a check with a reason keeps that file and prints why, a
-    check with none hashes the bytes it just checked and unlinks them, and each unlink is one `purge`
-    line carrying the sha256 of the bytes as they were read, the rule that selected them, the plan's
-    own hash and the operator's own name. Then the folders (D8), then the one summary line.
+    check with none hashes the bytes it just checked and moves them into the trash or unlinks them,
+    and each one that leaves is one `purge` line carrying the sha256 of the bytes as they were read,
+    the rule that selected them, the plan's own hash and the operator's own name. A name that cannot
+    be had — a hundred of this basename's names all taken — is a keep reason, and a move that cannot
+    be a rename (`EXDEV`) a failure: either way the file stands where it stood, printed, and nothing
+    is copied over to a device nobody agreed to. Then the folders (D8), then the one summary line.
     `policy`, not `plan.policy`, is what the rotation cap and the trash read: either knob may have
     been retaken between the dry run and the apply, and the apply obeys what it stands under. Nothing
     here is fatal but a log that will not rotate: a file that cannot go is counted, printed, and left
     for the next purge to try again."""
     at = _aware(now)
     stamp = _ts(at)
+    day = at.strftime(TRASH_DATE)      # the day this purge ran, which names the folders it makes
     who = operator or os.environ.get("USER") or UNKNOWN_OPERATOR
     auditlog.rotate(site_dir, max_bytes=policy.audit_max_bytes, ts=at, site=plan.site)
     expire_trash(site_dir, trash_days=policy.trash_days, now=at)
@@ -163,8 +278,12 @@ def apply(site_dir: Path, plan: Plan, *, policy: Retention, now: datetime,
     touched: set[str] = set()          # the run folders this purge took a byte out of: D8's lot
     for entry in sorted(plan.entries, key=_deepest_first):
         reason = check(site_dir, entry.site_rel, entry.size_bytes)
-        if reason is None and trash:
-            reason = TRASH_NOT_YET     # Task 10 answers this one branch with the move, nothing else
+        target = None
+        if reason is None and trash:   # a free name to move to, or the reason this file is kept
+            target = trash_dir(site_dir, date=day, run_id=_trash_home(entry.site_rel),
+                               site_rel=entry.site_rel)
+            if isinstance(target, str):
+                reason = target
         if reason is not None:
             kept += 1
             print(f"kept: {entry.site_rel}: {reason}")
@@ -172,8 +291,11 @@ def apply(site_dir: Path, plan: Plan, *, policy: Retention, now: datetime,
         path = site_dir / entry.site_rel
         try:
             data = path.read_bytes()   # the bytes as they now are, which are the bytes audited
-            os.unlink(path)
-        except OSError as exc:         # vanished, or the folder gave no leave to unlink
+            if target is None:
+                os.unlink(path)
+            else:
+                os.rename(path, target)    # D7: this name was free a moment ago, so nothing is lost
+        except OSError as exc:         # vanished, EXDEV, or the folder gave no leave to move it
             failed += 1
             print(f"failed: {entry.site_rel}: {exc}")
             continue
