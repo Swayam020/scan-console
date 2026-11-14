@@ -27,3 +27,8 @@ report: { org: "Example Org", footer: "Example Org · SOC" }
 # ignore_dark_older_than_days: a number leaves agents silent for longer out of the finding.
 # coverage: { dark_agent_severity_inscope: medium, dark_agent_severity_offscope: info,
 #             ignore_dark_older_than_days: null }
+# Optional retention of this site's run files (product defaults shown; an unknown key is a load
+# error). `null` for a *_days means that class is never purged; the last keep_last runs of every
+# class are always kept, and a purge moves files to a trash folder for trash_days instead of
+# deleting them.
+# retention: { raw_days: 90, derived_days: 365, record_days: null, keep_last: 3, trash: true, trash_days: 7, audit_max_bytes: 8388608 }

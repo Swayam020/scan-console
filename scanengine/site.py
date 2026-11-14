@@ -134,6 +134,71 @@ class Theme:
 
 
 @dataclass(frozen=True)
+class Retention:
+    """site.yml `retention:`: how long this site's run files are kept. A `*_days` of None means
+    "never purge this class"; `keep_last` spares the newest runs of every class whatever their age,
+    so a purge can never leave a site with nothing to look at; a purge moves files to the site's
+    trash folder (kept trash_days) instead of deleting them."""
+    raw_days: int | None = 90            # the run's own capture: nmap/testssl/nuclei output
+    derived_days: int | None = 365       # what that capture produced: parsed findings, report inputs
+    record_days: int | None = None       # the run's record: run.json, audit log, report
+    keep_last: int = 3                   # newest runs kept of every class
+    trash: bool = True                   # move purged files to a trash folder, do not delete them
+    trash_days: int = 7                  # how long the trash keeps them
+    # 8 MiB, not 64: the scope page reads the whole audit log on every request (app/web_scope.py:107)
+    audit_max_bytes: int = 8 * 1024 * 1024
+
+
+DEFAULT_RETENTION = Retention()         # what a site.yml with no `retention:` key gets
+RETENTION_KEYS = ("raw_days", "derived_days", "record_days", "keep_last", "trash", "trash_days",
+                  "audit_max_bytes")
+# The shortest policy that still leaves a run rebuildable and an audit trail readable; under it is a
+# refusal, not a clamp. Being under the 180-day compliance floor is NOT refused here (compliance
+# scope is still an open product question): it only warns at dry-run time.
+RETENTION_BOUNDS = {"raw_days": 7, "derived_days": 30, "record_days": 7, "keep_last": 1,
+                    "trash_days": 1, "audit_max_bytes": 1048576}
+# The knobs a written `null` is meaningful for: null says "never purge this class", which is NOT the
+# same as saying nothing (an absent knob takes the product policy, e.g. raw_days 90). Writing 0 is a
+# refusal, never a way to spell "never". The other knobs have no "never" reading, so a null there is
+# just their product default.
+RETENTION_NEVER_KEYS = ("raw_days", "derived_days", "record_days", "trash_days")
+
+
+def parse_retention(block, where: str) -> Retention:
+    """The `retention:` mapping, checked like coverage:/vulns:; ValueError naming the file and the
+    dotted key. An absent block or an absent knob is the product policy; a written null on a `*_days`
+    is "never purge this class", and a null on any other knob is that knob's product policy."""
+    if block is None:
+        return DEFAULT_RETENTION
+    if not isinstance(block, dict):
+        raise ValueError(f"{where}: retention must be a mapping")
+    unknown = sorted(str(k) for k in block if k not in RETENTION_KEYS)
+    if unknown:
+        raise ValueError(f"{where}: retention: unknown key(s) {', '.join(unknown)} "
+                         f"(known: {', '.join(RETENTION_KEYS)})")
+    out = {}
+    for key in RETENTION_KEYS:
+        if key not in block:
+            continue                                     # absent = this knob's product policy
+        value = block[key]
+        if value is None:
+            if key in RETENTION_NEVER_KEYS:              # written null = never, not the default
+                out[key] = None
+            continue
+        if key == "trash":
+            if type(value) is not bool:                  # `yes` and 1 are not true/false, as in vulns
+                raise ValueError(f"{where}: retention.trash must be true or false, got {value!r}")
+        elif type(value) is not int:                     # a bool here is a mistake, not a 0 or a 1
+            raise ValueError(f"{where}: retention.{key} must be null or a whole number, "
+                             f"got {value!r}")
+        elif value < RETENTION_BOUNDS[key]:
+            raise ValueError(f"{where}: retention.{key} must be ≥ {RETENTION_BOUNDS[key]}, "
+                             f"got {value}")
+        out[key] = value
+    return Retention(**out)
+
+
+@dataclass(frozen=True)
 class Site:
     name: str
     display_name: str
@@ -158,6 +223,8 @@ class Site:
     vulns_hide_low_nofix: bool = True
     # site.yml `coverage:` (the fleet-coverage finding); the product defaults when absent
     coverage: CoverageConfig = CoverageConfig()
+    # site.yml `retention:` (how long this site's run files are kept); the product policy when absent
+    retention: Retention = DEFAULT_RETENTION
 
     def scope(self) -> Scope:
         return Scope.load(self.dir)
@@ -264,6 +331,10 @@ def load_site(name: str, root: Path | None = None) -> Site:
         coverage = parse_coverage(cfg.get("coverage"), str(f))
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
+    try:
+        retention = parse_retention(cfg.get("retention"), str(f))
+    except ValueError as exc:
+        raise SiteError(str(exc)) from exc
 
     for fname in SCOPE_FILES:
         if not (d / fname).is_file():
@@ -280,7 +351,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 theme=theme, report_marking=report_text["marking"],
                 report_cover_kicker=report_text["cover_kicker"],
                 report_cover_note=report_text["cover_note"],
-                vulns_hide_low_nofix=hide_low_nofix, coverage=coverage)
+                vulns_hide_low_nofix=hide_low_nofix, coverage=coverage, retention=retention)
 
 
 VULNS_KEYS = ("hide_low_nofix",)
