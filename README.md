@@ -78,8 +78,8 @@ per file, the rule that selected it, then the totals — and deletes nothing unl
 Under the product policy a run's raw output is due at 90 days and its derived files at 365, the
 bytes move into `runs/<site>/.trash/` for 7 days rather than unlinked (`retention: {trash: false}`
 ends them at once), and a run's record — `run.json`, its report — is never due, while the newest 3
-runs of each profile, a run still running, a held run and a run another run still compares itself
-against are kept whole. Nothing here deletes itself: no scan, rebuild or report calls a purge, so a
+runs of each profile, a run still running, a held run and the baseline or carry source of any run
+kept whole are kept whole. Nothing here deletes itself: no scan, rebuild or report calls a purge, so a
 site that wants its folders pruned puts `scan purge --site S --apply --operator cron` on a
 schedule.
 

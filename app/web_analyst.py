@@ -51,7 +51,7 @@ def _work(run_dir, site) -> None:
                                                 # are there arrive in the site as one unit
     except LockHeld:
         _save_status(run_dir, f"failed: site {site.name} is busy "
-                              f"(a purge or a scan holds the site)")
+                              f"(a purge holds the site)")
     except Exception as exc:                    # any failure is a status line, never a dead thread
         _save_status(run_dir, f"failed: {exc}")
     finally:
@@ -61,15 +61,25 @@ def _work(run_dir, site) -> None:
 def recover_analyst(runs_root) -> list[str]:
     """At console start: an analyst.status still `running` that no thread of this process owns was
     left by a console that died mid-call, and nothing will ever finish it — the run page would
-    poll forever. Rewritten as failed, so Ask again is offered. Returns the "site/run" fixed."""
+    poll forever. Rewritten as failed, so Ask again is offered. Returns the "site/run" fixed.
+
+    The rewrite is a write into a site, so it asks for that site's shared lock and a refusal skips
+    the run: the line stays `running`, which is what it already said, and the next console start
+    rewrites it, where writing here would be a write under a purge's feet for a status nobody is
+    waiting on yet."""
     fixed = []
     for status in sorted(Path(runs_root).glob("*/*/analyst.status")):
         run_dir = status.parent
         if not RUN_ID_RE.fullmatch(run_dir.name) or run_dir in _STARTED:
             continue
-        if analyst_status(run_dir) == "running":
-            status.write_text(RESTARTED, encoding="utf-8")
-            fixed.append(f"{run_dir.parent.name}/{run_dir.name}")
+        if analyst_status(run_dir) != "running":
+            continue
+        try:
+            with acquire(run_dir.parent, shared=True):
+                status.write_text(RESTARTED, encoding="utf-8")
+        except LockHeld:
+            continue                                        # this site is a purge's right now
+        fixed.append(f"{run_dir.parent.name}/{run_dir.name}")
     return fixed
 
 
@@ -86,11 +96,17 @@ def start_analyst(request: Request, site: str, run_id: str, token: str = Form(de
         raise HTTPException(status_code=409, detail=f"site {site}: {exc}")
     if loaded.analyst is None:
         raise HTTPException(status_code=409, detail=f"no analyst configured for site {site}")
-    with _LOCK:
-        if analyst_status(run_dir) == "running":
-            raise HTTPException(status_code=409, detail="the analyst is already working on this run")
-        (run_dir / "analyst.status").write_text("running", encoding="utf-8")
-        _STARTED.add(run_dir)
+    try:
+        with acquire(run_dir.parent, shared=True):        # `running` is a promise, so it is made
+            with _LOCK:                                   # under the site lock, like its fulfilment
+                if analyst_status(run_dir) == "running":
+                    raise HTTPException(status_code=409,
+                                        detail="the analyst is already working on this run")
+                _save_status(run_dir, "running")
+                _STARTED.add(run_dir)
+    except LockHeld:
+        raise HTTPException(status_code=409, detail=f"site {site} is busy: a purge holds the site; "
+                                                   f"try again after it")
     threading.Thread(target=_work, args=(run_dir, loaded), daemon=True).start()
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
 

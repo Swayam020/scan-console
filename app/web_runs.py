@@ -320,7 +320,7 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
         lock = acquire(run_dir.parent, shared=True)     # the run's own site, the purge's territory
     except LockHeld:
         raise HTTPException(status_code=409,
-                            detail=f"site {site} is busy: a purge or a scan holds {run_dir.parent}")
+                            detail=f"site {site} is busy: a purge holds {run_dir.parent}")
     try:
         report.generate(run_dir, loaded, datetime.now().astimezone())
     except report.PrintError as exc:

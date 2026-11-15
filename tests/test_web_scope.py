@@ -6,8 +6,8 @@ written by `new_engagement`, run folders as analyse leaves them, and a `runs/<si
 synthetic guard records, all on RFC 5737 addresses — so these tests cover what the two pages promise
 and nothing else: which facts about a site the page states, that the SIEM's credential *file* is
 named while its contents never appear, that the engagement table says valid or not and why, that
-the audit tail is the last 50 lines and no more, that a site which will not load is a panel and not
-a crash, what the dashboard's KPI strip says about the newest finished run, and which missing tool
+the audit tail is the newest 50 records of the live log and its rotations and no more, that a site
+which will not load is a panel and not a crash, what the dashboard's KPI strip says about the newest finished run, and which missing tool
 is a warning. No scanner runs, no socket is opened, and the Wazuh password is a word we wrote in a
 tmp file. Nothing is frozen on the clock: the windows these tests approve are wide enough that
 "valid now" cannot go stale for a decade.
@@ -86,6 +86,7 @@ APPROVED = date(2020, 1, 1)
 APPROVER = ("Ada Ray", "CISO", "ada@example.com")
 EID_OK, EID_OLD, EID_BROKEN = "2026-12-lab", "2020-01-lab", "broken"
 AUDIT_LINES = 60                        # more than the tail shows
+HANDOVER = "2026-11-12T10:00:00+05:30"  # the newest stamp of all: a rotation's own handover line
 HOSTILE = 'Canon <script>alert(1)</script>" onmouseover="alert(2)'
 
 # The run the dashboard's KPI strip is read from: three devices on four addresses, two of them
@@ -189,6 +190,14 @@ def allowed(n, *, tool="nmap", targets=("192.0.2.5",)):
                        "targets": list(targets)})
 
 
+def allowed_at(n, hour):
+    """An allowed call stamped in another hour, so rows from two rotated logs cannot be mistaken for
+    one another: the hour says which file the walk read."""
+    return json.dumps({"ts": f"2026-11-12T{hour}:{n:02d}:00+05:30", "run": RUN_ID, "site": SITE,
+                       "engagement": EID_OK, "result": "ALLOWED", "tool": "nmap",
+                       "args": ["-oX", "-"], "targets": ["192.0.2.5"]})
+
+
 def refused(n, *, tool="nuclei", reason="tool 'nuclei' is not installed"):
     return json.dumps({"ts": ts(n), "run": RUN_ID, "site": SITE, "result": "REFUSED",
                        "tool": tool, "args": [], "reason": reason})
@@ -201,6 +210,22 @@ def write_audit(runs_root, lines, site=SITE) -> Path:
     f = d / "audit.jsonl"
     f.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
     return f
+
+
+def write_rotated(runs_root, name, lines, site=SITE) -> Path:
+    """One rotated log, `runs/<site>/<name>`, as `scanengine.auditlog.rotate` leaves it: written once,
+    never opened for writing again, and older than the live log by whoever rotated it."""
+    d = runs_root / site
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / name
+    f.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    return f
+
+
+def handover(prev: str, stamp: str) -> str:
+    """The one line a rotation leaves in the new log, as `auditlog.rotate` writes it."""
+    return json.dumps({"ts": stamp, "action": "audit_rotate", "site": SITE, "prev": prev,
+                       "prev_bytes": 1234, "prev_sha256": "0" * 64})
 
 
 def fake_inventory(monkeypatch, found, raw=()):
@@ -409,6 +434,41 @@ def test_the_audit_tail_shows_the_last_fifty_lines_with_the_newest_last(tmp_path
     assert [data_attr(row, "data-ts") for row in rows] == [ts(n) for n in range(10, AUDIT_LINES)]
     for row in rows:                                       # the stamp is shown, not only carried
         assert data_attr(row, "data-ts")[11:16] in visible(row)
+
+
+def test_the_audit_tail_reaches_into_the_rotated_log_and_shows_the_newest_fifty_of_every_log(
+        tmp_path):
+    """A rotation is this site's own history, not somebody else's file: the tail reads the live log
+    and every rotation of it, so a site whose `audit.jsonl` holds only the handover line still shows
+    what happened before the rotation — the fifty newest records across all of them, and the handover
+    line itself, the newest record of the lot and the last row of the table."""
+    runs_root, _sites, _cred, made = build(tmp_path)
+    prev = "audit-20261112T095900Z-1.jsonl"
+    write_rotated(runs_root, prev, [allowed(n, targets=(f"192.0.2.{n + 5}",))
+                                    for n in range(AUDIT_LINES)])
+    write_audit(runs_root, [handover(prev, HANDOVER)])
+    rows = audit_rows(scope_body(made))
+    assert len(rows) == 50                                              # the cap, over two logs
+    assert [data_attr(row, "data-ts") for row in rows] == [ts(n) for n in range(11, AUDIT_LINES)] \
+        + [HANDOVER]                       # the 11 oldest of the rotation are past the cap, and gone
+    assert HANDOVER in visible(rows[-1])                                 # newest last, as ever
+    assert "audit_rotate" not in visible(rows[-1])     # a rotate line has no result: no fake ALLOWED
+
+
+def test_the_audit_tail_stops_reading_once_it_has_fifty_and_never_opens_an_old_rotation(tmp_path):
+    """The cap is what the walk is for: a rotated log is up to `audit_max_bytes` of the site's
+    history, and a page that shows fifty rows reads no more than the newest file that fills them. An
+    older rotation is a third file here, whose rows are stamped at another hour, so the page says
+    which files the walk reached."""
+    runs_root, _sites, _cred, made = build(tmp_path)
+    old, new = "audit-20261112T080000Z-1.jsonl", "audit-20261112T090000Z-1.jsonl"
+    write_rotated(runs_root, old, [allowed_at(n, "08") for n in range(AUDIT_LINES)])
+    write_rotated(runs_root, new, [allowed_at(n, "09") for n in range(AUDIT_LINES)])
+    write_audit(runs_root, [handover(new, HANDOVER)])
+    stamps = [data_attr(row, "data-ts") for row in audit_rows(scope_body(made))]
+    assert len(stamps) == 50
+    assert stamps == [f"2026-11-12T09:{n:02d}:00+05:30" for n in range(11, AUDIT_LINES)] + [HANDOVER]
+    assert not [s for s in stamps if "T08:" in s]              # the older rotation was never read
 
 
 def test_an_allowed_row_counts_its_targets_and_a_refused_row_gives_the_reason(tmp_path):

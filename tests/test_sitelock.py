@@ -94,24 +94,29 @@ def test_two_shared_locks_are_held_at_the_same_time(tmp_path):
 
 
 def test_an_exclusive_holder_refuses_a_shared_acquire_naming_the_lock(tmp_path):
-    """The refusal line, exactly: a purge holds the site, and the message names the lock file."""
+    """The shared refusal line, exactly: only a purge takes the site exclusive, so only a purge can
+    refuse a reader, and the line says so — 'a scan holds the site' was never a possible answer here,
+    since a scan is itself a shared holder and the two overlap by design. The lock file is named."""
     d = tmp_path / SITE
     holder = acquire(d, shared=False)
     try:
         with pytest.raises(LockHeld) as exc:
             acquire(d, shared=True)
-        assert str(exc.value) == (f"site {SITE} is busy: another purge or a scan holds {lock_of(d)}")
+        assert str(exc.value) == (f"site {SITE} is busy: a purge holds {lock_of(d)}")
     finally:
         holder.release()
 
 
 def test_a_shared_holder_refuses_an_exclusive_acquire(tmp_path):
-    """A scan is writing the site, so a purge waits instead of deleting under it."""
+    """A scan is writing the site, so a purge waits instead of deleting under it — and the refusal
+    keeps today's wording, because a shared holder is either of those two things and a purge cannot
+    tell which."""
     d = tmp_path / SITE
     holder = acquire(d, shared=True)
     try:
-        with pytest.raises(LockHeld, match=r"is busy"):
+        with pytest.raises(LockHeld) as exc:
             acquire(d, shared=False)
+        assert str(exc.value) == (f"site {SITE} is busy: another purge or a scan holds {lock_of(d)}")
     finally:
         holder.release()
 

@@ -105,6 +105,16 @@ def test_zero_days_is_refused_while_null_means_never(tmp_path):
     assert got.derived_days == DEFAULT_RETENTION.derived_days      # the rest stays the product policy
 
 
+def test_trash_days_null_never_expires_and_says_nothing_about_the_trash_switch(tmp_path):
+    """The fourth `never` knob: `trash_days: null` means the trash drains never, which is not the
+    product's 7 days and is not `trash: false` either — a purge still parks files there, it just has
+    no age to expire them at (`purge_delete.expire_trash` reads a None cap as "expire nothing")."""
+    got = _site_with(tmp_path / "trash-null", {"trash_days": None}).retention
+    assert got.trash_days is None
+    assert got.trash is DEFAULT_RETENTION.trash is True                  # still parking, never draining
+    assert got.audit_max_bytes == DEFAULT_RETENTION.audit_max_bytes      # no other knob moved
+
+
 # --- the shape of the block ------------------------------------------------------------------------
 
 def test_an_unknown_key_is_refused_by_name_and_the_known_keys_are_listed(tmp_path):

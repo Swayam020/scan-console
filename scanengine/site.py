@@ -138,14 +138,17 @@ class Retention:
     """site.yml `retention:`: how long this site's run files are kept. A `*_days` of None means
     "never purge this class"; `keep_last` spares the newest runs of every class whatever their age,
     so a purge can never leave a site with nothing to look at; a purge moves files to the site's
-    trash folder (kept trash_days) instead of deleting them."""
+    trash folder (kept trash_days) instead of deleting them. `trash_days: null` is the fourth `never`:
+    the trash still takes files, it just has no age to expire them at (purge_delete.expire_trash
+    expires nothing on a None cap), which is not the same site as `trash: false`."""
     raw_days: int | None = 90            # the run's own capture: nmap/testssl/nuclei output
     derived_days: int | None = 365       # what that capture produced: parsed findings, report inputs
     record_days: int | None = None       # the run's record: run.json, audit log, report
     keep_last: int = 3                   # newest runs kept of every class
     trash: bool = True                   # move purged files to a trash folder, do not delete them
-    trash_days: int = 7                  # how long the trash keeps them
-    # 8 MiB, not 64: the scope page reads the whole audit log on every request (app/web_scope.py:107)
+    trash_days: int | None = 7           # how long the trash keeps them; None: never expires
+    # 8 MiB, not 64: the scope page reads an audit log over every request, newest lines first
+    # (app/web_scope.py::_audit_tail), and a rotation is one more file it then has to reach into
     audit_max_bytes: int = 8 * 1024 * 1024
 
 

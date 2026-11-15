@@ -287,7 +287,7 @@ def cmd_rebuild(args) -> int:
     name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
     if error:
         return _refused(error)
-    lock, error = _site_lock(runs_dir() / name)     # the run's own site, the purge's territory
+    lock, error = _site_lock(run_dir.parent)        # the run's own site, the purge's territory
     if error:
         return _refused(error)
     try:
@@ -372,7 +372,7 @@ def cmd_report(args) -> int:
     name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
     if error:
         return _refused(error)
-    lock, error = _site_lock(runs_dir() / name)     # the page is written into the run's own folder
+    lock, error = _site_lock(run_dir.parent)        # the page is written into the run's own folder
     if error:
         return _refused(error)
     try:
@@ -396,7 +396,7 @@ def cmd_analyst(args) -> int:
         return _refused(error)
     # the slow writer of the five: a model call sits between the read of the run and the write of
     # its notes, which is exactly the room a purge needs to take a file out from under it.
-    lock, error = _site_lock(runs_dir() / name)
+    lock, error = _site_lock(run_dir.parent)
     if error:
         return _refused(error)
     try:
@@ -504,9 +504,11 @@ def _class_age(name: str, days: int | None) -> str:
 def _policy_line(site: Site, policy: Retention, trash: bool) -> str:
     """The dry run's header: this site, and the policy its plan was built under exactly as loaded.
     `trash` is the effective answer — the site's own unless the flag overrode it — because the line
-    tells the operator what an apply would do with the bytes, not what site.yml happens to say."""
-    trash_token = (f"trash={'on' if trash else 'off'}"
-                   + (f"({policy.trash_days}d)" if trash else ""))
+    tells the operator what an apply would do with the bytes, not what site.yml happens to say. A
+    `trash_days` of None is a site's own `trash_days: null`: the trash never drains, which reads
+    `trash=on(never expires)` and not `trash=on(Noned)`."""
+    cap = "(never expires)" if policy.trash_days is None else f"({policy.trash_days}d)"
+    trash_token = f"trash={'on' if trash else 'off'}" + (cap if trash else "")
     return (f"purge: site {site.name} · policy "
             + " ".join([_class_age("raw", policy.raw_days),
                         _class_age("derived", policy.derived_days),

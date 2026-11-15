@@ -309,6 +309,38 @@ def test_every_entry_is_a_site_relative_path_of_a_class_a_policy_can_age_out(tmp
                 or len(parts) == 1 and purge.ENGINE_LOG_RE.fullmatch(e.site_rel)), e.site_rel
 
 
+def test_a_raw_file_deep_under_a_run_folder_is_a_plan_entry_and_not_a_broken_invariant(tmp_path):
+    """`classify` is depth-agnostic and `site_files` walks a whole run folder, so a netexec
+    certificate under the raw `.nxc/` folder and a stage log in a folder of that stage's own are
+    ordinary candidates: the invariant admits any depth from a run id down, because anything shallower
+    than that is a tree the engine never wrote."""
+    site, site_dir = six_runs(tmp_path)
+    deep = (".nxc/certs/notary.pem", "web/sub/x.log")
+    for rel in deep:
+        f = site_dir / A / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("raw bytes, deep in the tree\n", encoding="utf-8")
+    by_rel = planned(plan_at(site, site_dir))                    # raises if the invariant disagrees
+    assert {f"{A}/{rel}" for rel in deep} <= set(by_rel)
+    assert all(by_rel[f"{A}/{rel}"].cls == "raw" for rel in deep)
+    assert all(by_rel[f"{A}/{rel}"].run_id == A for rel in deep)     # it belongs to that run, as ever
+
+
+@pytest.mark.parametrize("rel", ["../x", "20261113_133041/../escape.txt", "/abs/ports.xml",
+                                 "20261113_133041/audit.jsonl"])
+def test_a_plan_entry_that_is_not_a_site_relative_path_under_a_run_is_a_value_error(tmp_path, rel):
+    """A broken invariant is a bug in this module, and a bug is answered like every other refusal:
+    `cli.py:615-616` turns a ValueError into one line and exit 2, where a bare `assert` was a
+    traceback the CLI never caught — and one that stopped being checked at all under `python -O`.
+    The fourth case is the class half of the same rule: a plan may not name a `never` file."""
+    site, site_dir = six_runs(tmp_path)
+    bad = dataclasses.replace(plan_at(site, site_dir),
+                              entries=[purge.Entry(site_rel=rel, run_id=None, cls="raw",
+                                                   size_bytes=1, rule="raw>90d", age_days=100)])
+    with pytest.raises(ValueError, match=f"purge plan invariant broken: {rel}$"):
+        purge._assert_plan(bad)
+
+
 def test_the_hash_covers_the_tree_the_policy_and_the_filters_and_nothing_else(tmp_path):
     site, site_dir = six_runs(tmp_path)
     plan = plan_at(site, site_dir)

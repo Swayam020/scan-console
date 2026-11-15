@@ -29,7 +29,7 @@ import errno
 import hashlib
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -74,6 +74,10 @@ OTHER_DAY = "2026-04-19"                        # a trash folder is named for th
 DAY_8 = (NOW - timedelta(days=8)).strftime("%Y-%m-%d")   # past trash_days 7: due to be emptied
 DAY_7 = (NOW - timedelta(days=7)).strftime("%Y-%m-%d")   # exactly at the cap: not older than it
 DAY_1 = (NOW - timedelta(days=1)).strftime("%Y-%m-%d")   # yesterday: kept
+DAY_10 = (NOW - timedelta(days=10)).strftime("%Y-%m-%d")  # 10 d of trash, two files in it
+DAY_400 = (NOW - timedelta(days=400)).strftime("%Y-%m-%d")   # a site that never expires its trash
+
+EXPIRE_KEYS = {"ts", "action", "site", "day", "files", "bytes"}   # an emptied day's audit line
 
 PURGE_KEYS = {"ts", "action", "site", "run", "path", "class", "bytes", "sha256", "rule", "operator",
               "plan_hash", "trash"}
@@ -150,6 +154,17 @@ def audit_lines(site_dir, *, skip=1):
 
 def purge_lines(lines):
     return [line for line in lines if line["action"] == "purge"]
+
+
+def written(site_dir):
+    """Every line of the site's audit log. The expiry's own cases plant no log at all, so the file a
+    pass leaves holds that pass's lines and nothing else, and a pass that wrote nothing leaves no
+    file: `OSError` here is the answer "nothing was audited", which is one of the answers."""
+    try:
+        body = (site_dir / AUDIT).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return [json.loads(line) for line in body.splitlines()]
 
 
 def dated(site_dir, day, *, files=("ports.xml",), extra=()):
@@ -345,7 +360,7 @@ def test_an_expired_folder_is_emptied_and_a_recent_one_is_left(tmp_path):
     due = dated(site_dir, DAY_8, files=("ports.xml", "inventory.json"))
     at_the_cap = dated(site_dir, DAY_7)
     yesterday = dated(site_dir, DAY_1)
-    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW) == [DAY_8]
+    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW, site=SITE) == [DAY_8]
     assert not due.exists()                                     # its files went, then the empty folder
     for still in (at_the_cap, yesterday):
         assert (still / OLD / "ports.xml").is_file()            # a day of trash kept is a day kept
@@ -357,7 +372,7 @@ def test_an_expired_folder_holding_a_stray_survives_and_says_so(tmp_path, capsys
     left for a reader to conclude that the disk space came back."""
     site_dir = bare(tmp_path)
     day = dated(site_dir, DAY_8, extra=("README",))
-    purge_delete.expire_trash(site_dir, trash_days=7, now=NOW)
+    purge_delete.expire_trash(site_dir, trash_days=7, now=NOW, site=SITE)
     assert day.is_dir() and (day / "README").is_file()          # the stray, and the folder holding it
     assert DAY_8 in capsys.readouterr().out                     # named, so it can be found again
 
@@ -370,7 +385,7 @@ def test_a_folder_that_is_not_a_date_is_left_alone_and_printed(tmp_path, capsys)
     junk.mkdir(parents=True)
     (junk / "ports.xml").write_text(MOVED, encoding="utf-8")
     due = dated(site_dir, DAY_8)
-    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW) == [DAY_8]
+    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW, site=SITE) == [DAY_8]
     assert not due.exists()
     assert (junk / "ports.xml").is_file()                       # untouched, whatever it is
     assert "bananas" in capsys.readouterr().out
@@ -392,4 +407,54 @@ def test_expire_trash_on_a_site_with_no_trash_names_no_folder_it_emptied(tmp_pat
     """A site that has never trashed has no folder, needs no existence check from its caller, and
     empties nothing — the answer a purge of a brand-new site gets before it deletes a single byte."""
     site_dir = bare(tmp_path)
-    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW) == []
+    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW, site=SITE) == []
+
+
+def test_a_site_that_never_expires_its_trash_keeps_a_400_day_old_folder(tmp_path):
+    """`retention: {trash_days: null}`: no cap at all. A dated folder is not compared against a None,
+    because `None` is the absence of a cap and not a very small one, and every reading of this rule
+    errs towards keeping: a folder of 400 days stands, and so does an apply over it."""
+    site_dir = bare(tmp_path)
+    due = dated(site_dir, DAY_400, files=("ports.xml", "inventory.json"))
+    assert purge_delete.expire_trash(site_dir, trash_days=None, now=NOW, site=SITE) == []
+    assert due.is_dir()                                          # the folder, and every byte in it
+    assert [p.name for p in (due / OLD).iterdir()] == ["inventory.json", "ports.xml"]
+    assert written(site_dir) == []                               # nothing went, so nothing was audited
+
+
+# --- what an emptied day costs: an audit line of its own -------------------------------------------
+
+def test_an_emptied_day_is_audited_with_its_own_name_its_file_count_and_its_bytes(tmp_path):
+    """Bytes the trash parked are bytes this pass ends, so they are worth the same one line a delete
+    is worth: one per day it emptied, naming the site, the day, and the count and size of the files as
+    they were before the removals — a reader can add the day's lines back up and get the space back."""
+    site_dir = bare(tmp_path)
+    dated(site_dir, DAY_10, files=("ports.xml", "inventory.json"))
+    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW, site=SITE) == [DAY_10]
+    lines = written(site_dir)
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert set(line) == EXPIRE_KEYS, line
+    assert line["action"] == "trash_expire" and line["site"] == SITE and line["day"] == DAY_10
+    assert line["files"] == 2                                    # counted, and sized, before the unlink
+    assert line["bytes"] == 2 * len(MOVED.encode("utf-8"))
+    assert datetime.fromisoformat(line["ts"]).astimezone(timezone.utc) == NOW.astimezone(timezone.utc)
+
+
+def test_a_day_inside_the_window_is_left_and_audits_nothing(tmp_path):
+    """The other half of the rule, and the reason the line is worth having: a day that is not yet old
+    enough loses nothing, so it writes nothing, and the log a reader opens says only what went."""
+    site_dir = bare(tmp_path)
+    kept = dated(site_dir, DAY_1, files=("ports.xml", "inventory.json"))
+    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW, site=SITE) == []
+    assert written(site_dir) == []
+    assert (kept / OLD / "ports.xml").is_file()                  # a day of trash kept is a day kept
+
+
+def test_a_day_a_stray_keeps_alive_audits_nothing_it_did_not_lose(tmp_path):
+    """The files that survive are not this expiry's loss, so they are not in its line: the day is
+    announced on stdout, as today, and the log carries no byte total that a reader could reconcile."""
+    site_dir = bare(tmp_path)
+    dated(site_dir, DAY_10, extra=("README",))
+    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW, site=SITE) == []
+    assert written(site_dir) == []

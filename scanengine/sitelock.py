@@ -61,5 +61,9 @@ def acquire(site_dir: Path, *, shared: bool, block: bool = False) -> SiteLock:
         fcntl.flock(fd, lock_op)
     except OSError:
         os.close(fd)                                  # nothing was locked: give the fd back
-        raise LockHeld(f"site {site_dir.name} is busy: another purge or a scan holds {path}")
+        # Who refused says what the caller may do next. A shared acquire is refused by an exclusive
+        # holder alone, and the only exclusive holder is a purge; an exclusive acquire is refused by
+        # either kind of holder, and a purge cannot tell a scan from another purge from here.
+        held_by = "a purge" if shared else "another purge or a scan"
+        raise LockHeld(f"site {site_dir.name} is busy: {held_by} holds {path}")
     return SiteLock(fd, path)

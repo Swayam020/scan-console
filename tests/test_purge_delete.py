@@ -12,7 +12,9 @@ failure keeps the file, printed and counted under its keep reason.
 the handover line (Task 2), then drain the trash (`expire_trash`, whose own rules are Task 10's), then
 per file `check` → hash the bytes → unlink → one `purge` line; then an emptied run subdirectory is
 `rmdir`'d and a run folder that is now empty with it (D8), while a folder still holding anything is a
-husk and says so in one printed line. One `purge_summary` line closes the run. A per-file failure — a
+husk and says so in one printed line. A file `check` refused is not silence: it is one printed line and
+one `purge_keep` line carrying its reason, so the log alone says what this purge left and why. One
+`purge_summary` line closes the run. A per-file failure — a
 read-only directory, a file that vanished between the plan and the apply — aborts nothing: it is
 counted and printed, and it is what makes the command exit 1 (Task 11).
 
@@ -26,6 +28,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import pathlib
 from datetime import datetime, timezone
 
 import pytest
@@ -63,6 +66,9 @@ PLAN_FILE = ".purge-plan.json"                  # the dry run's own file, which 
 PURGE_KEYS = {"ts", "action", "site", "run", "path", "class", "bytes", "sha256", "rule", "operator",
               "plan_hash", "trash"}
 SUMMARY_KEYS = {"ts", "action", "site", "files", "bytes", "kept", "failed", "plan_hash", "trash"}
+# A keep's own line: the same instant, the same site and the same name behind it as a delete's, and
+# the reason in place of a hash — nothing went, so there is no byte to claim.
+KEEP_KEYS = {"ts", "action", "site", "run", "file", "reason", "operator"}
 
 
 def make_lab(tmp_path, **retention):
@@ -149,6 +155,11 @@ def purge_lines(lines):
     return [line for line in lines if line["action"] == "purge"]
 
 
+def keep_lines(lines):
+    """The lines a keep wrote: one per entry `check` refused, the reason beside the path."""
+    return [line for line in lines if line["action"] == "purge_keep"]
+
+
 # --- check: what one planned file is allowed to be -----------------------------------------------
 
 def test_check_answers_none_for_a_plain_file_and_a_reason_for_everything_else(tmp_path):
@@ -161,21 +172,34 @@ def test_check_answers_none_for_a_plain_file_and_a_reason_for_everything_else(tm
     assert purge_delete.check(site_dir, "notes.md", 0)                 # not there at all
 
 
-def test_a_site_rel_that_walks_out_of_the_site_is_refused(tmp_path):
+def test_a_site_rel_that_walks_out_of_the_site_is_refused_and_audited(tmp_path):
     """A plan line is a site-relative path, and `..` makes it somebody else's: the bytes at the far
-    end of `<run id>/../` are not this site's to delete, whoever they belong to."""
+    end of `<run id>/../` are not this site's to delete, whoever they belong to. The refusal is one
+    line in the log — a purge that kept a file it had planned to take is a purge a reader can only
+    second-guess from the log, so the keep is stated there, with its reason, as it is on stdout."""
     site, site_dir = planted(tmp_path)
     outside = site_dir.parent / "escape.txt"           # `runs/escape.txt`, beside the site folder
     outside.write_text("not this site's bytes\n", encoding="utf-8")
     size = outside.stat().st_size
-    rel = f"{OLD}/../escape.txt"                       # through the site's own run folder, and out
+    rel = f"{OLD}/../../escape.txt"                    # through the site's own run folder, and out
     assert purge_delete.check(site_dir, rel, size)     # a keep reason, never None
     entry = purge.Entry(site_rel=rel, run_id=OLD, cls="raw", size_bytes=size,
                         rule="raw>90d", age_days=399)
     got = apply(site_dir, hand_plan(site, site_dir, entry), policy=site.retention)
     assert got.files == 0 and got.kept == 1 and got.failed == 0
     assert outside.is_file() and outside.read_text(encoding="utf-8") == "not this site's bytes\n"
-    assert not purge_lines(audit_lines(site_dir))      # a keep deletes nothing and audits nothing
+    lines = audit_lines(site_dir)
+    assert not purge_lines(lines)                                   # a keep deletes nothing
+    assert [line["action"] for line in lines if line["action"] != "purge_summary"] == ["purge_keep"]
+    keeps = keep_lines(lines)                                       # ... and it is audited, once
+    assert len(keeps) == 1, keeps
+    keep = keeps[0]
+    assert set(keep) == KEEP_KEYS, keep                             # no byte fields: nothing went
+    assert (keep["file"], keep["reason"]) == (rel, purge_delete.OUTSIDE)
+    assert keep["site"] == SITE and keep["run"] == OLD and keep["operator"] == OPERATOR
+    stamp = datetime.fromisoformat(keep["ts"])                      # one purge, one instant
+    assert stamp.astimezone(timezone.utc) == NOW.astimezone(timezone.utc)
+    assert lines[-1]["kept"] == 1 == got.kept                       # counted, as it always was
 
 
 # --- apply: the delete, the audit lines, and nothing else ----------------------------------------
@@ -265,6 +289,55 @@ def test_a_rotation_hands_over_first_and_the_summary_still_comes_last(tmp_path):
     assert lines[-1]["files"] == 3 == got.files
 
 
+# --- the bytes go hashed, not read, and not only three segments deep --------------------------------
+
+DEEP_FILES = {".nxc/certs/notary.pem": "an nxc cert, four segments deep\n",
+              "web/sub/x.log": "a stage log in a folder of the stage's own\n"}
+
+
+@pytest.mark.parametrize("trash", [False, True])
+def test_a_raw_file_deeper_than_a_run_s_raw_directory_is_planned_and_taken(tmp_path, trash):
+    """`classify` is depth-agnostic and `site_files` walks a whole run folder, so a raw file at four
+    or five segments is an ordinary plan line: a netexec certificate under the raw `.nxc/` folder, a
+    stage log in a folder of that stage's own. The plan's own invariant is the only thing that has to
+    agree, and it is a refusal, never a bare `assert`: an AssertionError escaping here is a traceback
+    where the operator was owed one line and exit 2."""
+    site, site_dir = planted(tmp_path, files={**PLANTED, **DEEP_FILES})
+    plan = plan_at(site, site_dir)                      # an unfixed invariant raised right here
+    entries = {e.site_rel: e for e in plan.entries}
+    deep = {f"{OLD}/{rel}" for rel in DEEP_FILES}
+    assert deep <= set(entries)                                         # planned, whatever the depth
+    assert {entries[rel].cls for rel in deep} == {"raw"}                # both of them, as raw
+    got = apply(site_dir, plan, policy=site.retention, trash=trash)
+    assert got.failed == 0 and got.kept == 0
+    assert deep <= {line["path"] for line in purge_lines(audit_lines(site_dir))}
+    for rel in sorted(deep):
+        assert not (site_dir / rel).exists()                            # and both of them left
+
+
+def test_a_purge_hashes_a_file_it_cannot_read_whole(tmp_path, monkeypatch):
+    """One run's raw XML is tens of megabytes, so an apply that read each planned file whole before
+    unlinking it cost the site its own memory to audit it: the digest is taken as a stream, the same
+    1 MiB pass `auditlog.rotate` hashes a rotated log with, and the size off the `lstat` the checks
+    already trusted. Hashed before it goes, exactly as before: what the line claims is the bytes."""
+    site, site_dir = planted(tmp_path)
+    plan = plan_at(site, site_dir)
+    body = saved(site_dir, plan)                        # the bytes, read while reading is still allowed
+
+    def no_whole_file(*_a, **_kw):
+        raise AssertionError("apply read a planned file into memory")
+
+    monkeypatch.setattr(pathlib.Path, "read_bytes", no_whole_file)
+    got = apply(site_dir, plan, policy=site.retention)
+    assert got.files == 3 and got.kept == 0 and got.failed == 0
+    lines = purge_lines(audit_lines(site_dir))
+    assert len(lines) == 3
+    for line in lines:                                  # every claim re-verifies against the original
+        assert line["sha256"] == hashlib.sha256(body[line["path"]]).hexdigest()
+        assert line["bytes"] == len(body[line["path"]])
+    assert all(not (site_dir / rel).exists() for rel in body)           # hashed, then gone
+
+
 # --- the checks, on real bytes, in the middle of a delete ----------------------------------------
 
 def test_a_symlinked_ports_xml_is_kept_with_its_reason_and_its_target_survives(tmp_path, capsys):
@@ -287,6 +360,8 @@ def test_a_symlinked_ports_xml_is_kept_with_its_reason_and_its_target_survives(t
     deleted = {line["path"] for line in purge_lines(audit_lines(site_dir))}
     assert deleted == PLANNED - {f"{OLD}/ports.xml"}                # everything else in the plan went
     assert f"{OLD}/ports.xml" in capsys.readouterr().out           # kept, and printed under its reason
+    assert [(l["file"], l["reason"]) for l in keep_lines(audit_lines(site_dir))] == [
+        (f"{OLD}/ports.xml", purge_delete.NOT_A_FILE)]              # ... and audited under it too
 
 
 def test_a_file_with_a_second_name_outside_the_site_is_kept(tmp_path):
@@ -437,21 +512,23 @@ def test_trash_false_is_a_plain_unlink_and_leaves_no_trash_folder(tmp_path):
 def test_a_purge_drains_the_trash_it_may_not_have_filled(tmp_path, monkeypatch):
     """Expiry runs whether or not this purge used the trash, so a site that later sets
     `trash: false` still sheds the trash it left behind. The body's own rules are Task 10's
-    (`tests/test_purge_trash.py`); what is pinned here is the call and the two arguments it takes."""
+    (`tests/test_purge_trash.py`); what is pinned here is the call and the three arguments it takes —
+    the cap, the instant, and the name the emptied day's audit line has to carry, since the site's own
+    audit log is the only place a reader can find out which site lost a day of trash."""
     site, site_dir = planted(tmp_path)
     seen = []
     monkeypatch.setattr(purge_delete, "expire_trash",
                         lambda _site_dir, **kw: seen.append(kw) or [])
     apply(site_dir, plan_at(site, site_dir), policy=site.retention, trash=False)
     apply(site_dir, plan_at(site, site_dir), policy=site.retention, trash=True)
-    assert seen == [{"trash_days": site.retention.trash_days, "now": NOW}] * 2
+    assert seen == [{"trash_days": site.retention.trash_days, "now": NOW, "site": SITE}] * 2
 
 
 def test_expire_trash_on_a_site_that_has_never_trashed_empties_no_folder(tmp_path):
     """No trash folder at all is the ordinary state of a site that has never purged with trash on: the
     expiry needs no existence check from its caller and names no folder it emptied."""
     _, site_dir = planted(tmp_path)
-    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW) == []
+    assert purge_delete.expire_trash(site_dir, trash_days=7, now=NOW, site=SITE) == []
 
 
 def test_the_operator_falls_back_to_the_environment_and_never_crashes(tmp_path, monkeypatch):

@@ -581,20 +581,29 @@ def build_plan(site: Site, site_dir: Path, *, policy: Retention, filters: dict,
 
 
 def _assert_plan(plan: Plan) -> None:
-    """The invariants a plan has to satisfy before anyone prints a line of it or deletes a byte of
-    it: a site-relative path with no `..` and no leading `/`, in one of the three shapes `site_files`
-    can enumerate — a run folder's file, a run folder's file inside a raw tool's own directory, or a
-    site-level engine log — of a class a policy can age out and never `never`, naming a run that is a
-    run id. A failure here is a bug in this module, not a refusal: a traceback is honest, where half
-    a printed plan followed by a full delete is not."""
+    """The invariants a plan has to satisfy before anyone prints a line of it or deletes a byte of it:
+    a site-relative path with no `..` and no leading `/`, either a site-level engine log or something
+    at least two segments deep whose first segment is a run id, of a class a policy can age out and
+    never `never`, naming a run that is a run id.
+
+    The depth is not capped: `classify` is pattern-first and `site_files` walks a whole run folder, so
+    a stage's own working directory two folders down (`20261113_133041/.nxc/certs/notary.pem`) is an
+    ordinary raw candidate, and a rule that admitted three segments and refused four would abort a
+    purge over a folder the engine wrote. A run id as the first segment is what makes a path this
+    site's, whatever follows it.
+
+    A failure here is a bug in this module, and a bug is refused like any other refusal: a ValueError,
+    which `cli.py` answers with one line and exit 2. A bare `assert` was worse than a traceback —
+    under `python -O` it was no check at all, and a plan that promised somebody else's bytes would
+    have gone out the door."""
     for e in plan.entries:
         parts = e.site_rel.split("/")
-        assert ".." not in parts and not e.site_rel.startswith("/"), e.site_rel
-        assert (len(parts) == 2 and RUN_ID_RE.fullmatch(parts[0])
-                or len(parts) == 3 and RUN_ID_RE.fullmatch(parts[0]) and f"{parts[1]}/" in RAW_DIRS
-                or len(parts) == 1 and ENGINE_LOG_RE.fullmatch(e.site_rel)), e.site_rel
-        assert e.cls in CLASS_DAYS and classify(e.site_rel) != "never", e.site_rel
-        assert e.run_id is None or RUN_ID_RE.fullmatch(e.run_id), e.site_rel
+        shaped = (len(parts) >= 2 and RUN_ID_RE.fullmatch(parts[0])
+                  or len(parts) == 1 and ENGINE_LOG_RE.fullmatch(e.site_rel))
+        if not (".." not in parts and not e.site_rel.startswith("/") and shaped
+                and e.cls in CLASS_DAYS and classify(e.site_rel) != "never"
+                and (e.run_id is None or RUN_ID_RE.fullmatch(e.run_id))):
+            raise ValueError(f"purge plan invariant broken: {e.site_rel}")
 
 
 def plan_hash(plan: Plan) -> str:

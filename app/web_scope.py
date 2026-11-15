@@ -19,10 +19,12 @@ a run's — window, ranges, profiles, scope hash, at this instant — with the e
 range and first profile standing in for the run that would use it, so the two checks a reader here
 cares about, the window and the hash, are read exactly as they are on the command line.
 
-The audit tail is the last fifty readable records of `runs/<site>/audit.jsonl` in file order,
-oldest first: the log is appended to by a process this one does not control, so a torn or
-hand-edited line is skipped, not fatal. An allowed call shows how many addresses it let through;
-a refusal shows the guard's own reason, escaped like everything else on the page.
+The audit tail is the last fifty readable records of `runs/<site>/audit.jsonl` and every rotation of
+it, in file order, oldest first — a rotation is this site's own history, left there by `scan purge`
+rather than truncated away, so it is read (scanengine/auditlog.py:49-56). The log is appended to by a
+process this one does not control, so a torn or hand-edited line is skipped, not fatal. An allowed
+call shows how many addresses it let through; a refusal shows the guard's own reason, escaped like
+everything else on the page.
 
 The tool inventory is reached as `tools.inventory()` through the module, never imported by name:
 the pages and the tests must be looking at the same attribute. The site name is checked against
@@ -36,13 +38,12 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 
 from app.console import Console, console
-from scanengine import engagement, tools
+from scanengine import auditlog, engagement, tools
 from scanengine.site import NAME_RE, SCOPE_FILES, SiteError, load_site, scope_sha256
 
 router = APIRouter()
 
-AUDIT_FILE = "audit.jsonl"      # what scanengine.guard appends to, one JSON record per line
-AUDIT_TAIL = 50                 # rows shown, however long the file is: the newest of them last
+AUDIT_TAIL = 50                 # rows shown, however long the log is: the newest of them last
 UNREADABLE = "(this file cannot be read right now)"
 
 
@@ -99,30 +100,43 @@ def _engagement_rows(site, now: datetime) -> list[dict]:
 
 
 def _audit_tail(c: Console, site: str) -> list[dict]:
-    """The last AUDIT_TAIL readable records of this site's guard log, file order kept: a line
-    that is not a JSON object is not a row, and a log that is missing, half-written or unreadable
-    is simply a table with nothing in it. `targets` is the count for an allowed call and None for
-    anything else, so a refusal's row cannot borrow an allowed call's number."""
-    try:
-        text = (c.runs_root / site / AUDIT_FILE).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
+    """The last AUDIT_TAIL readable records of this site's guard log and every rotation of it, file
+    order kept: a line that is not a JSON object is not a row, and a log that is missing,
+    half-written or unreadable is simply a table with nothing in it. `targets` is the count for an
+    allowed call and None for anything else, so a refusal's row cannot borrow an allowed call's
+    number.
+
+    Rotations are read because they are this site's own history: a purge rotates the log rather than
+    truncating it (scanengine/auditlog.py:77), so a site whose live `audit.jsonl` holds one handover
+    line did not spend that week doing nothing. The walk starts at the newest file and the newest
+    line of it and stops the moment the cap is full, so an over-large rotation the page will never
+    show rows from is never opened."""
     rows = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
+    for log in reversed(auditlog.audit_files(c.runs_root / site)):   # newest rotation last of all
         try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
-        targets = record.get("targets")
-        rows.append({"ts": _text(record, "ts"), "result": _text(record, "result"),
-                     "tool": _text(record, "tool"),
-                     "targets": len(targets) if isinstance(targets, list) else None,
-                     "reason": _text(record, "reason")})
-    return rows[-AUDIT_TAIL:]
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue                                    # this file costs its rows, not the page
+        for line in reversed(text.splitlines()):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            targets = record.get("targets")
+            rows.append({"ts": _text(record, "ts"), "result": _text(record, "result"),
+                         "tool": _text(record, "tool"),
+                         "targets": len(targets) if isinstance(targets, list) else None,
+                         "reason": _text(record, "reason")})
+            if len(rows) == AUDIT_TAIL:
+                break
+        if len(rows) >= AUDIT_TAIL:
+            break
+    rows.reverse()                                      # file order again: oldest first, newest last
+    return rows
 
 
 @router.get("/sites/{site}/scope")

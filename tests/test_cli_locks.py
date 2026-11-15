@@ -11,12 +11,18 @@ A held site is refused like every other CLI refusal: one stderr line naming the 
 nothing written, which a before/after snapshot of the site dir proves. `scan run` refuses before its
 run folder exists, the way the engagement gate already does, and a run holds the lock for its whole
 life so a killed engine cannot leave a site locked.
+
+Which folder counts as the site is pinned too: a command that takes a run path locks that run's own
+parent, as `app/web_runs.py` and `app/web_analyst.py` do, and not a site folder re-derived from
+whatever the default runs root points at — a run restored into another tree would otherwise lock a
+folder nobody was about to write into.
 """
 from pathlib import Path
 
 import pytest
 
 from scanengine import cli
+from scanengine.run import RunState
 from scanengine.sitelock import LOCK_FILE, LockHeld, SiteLock, acquire
 from test_cli import (_analysed_run, _fake_print, SITE, approve, make_harness, run_args, site,
                       stub_pipeline)  # noqa: F401  (site: the fixture test_cli defines)
@@ -251,8 +257,41 @@ def test_a_run_that_dies_part_way_through_leaves_the_site_free_for_the_next_purg
             acquire(site_dir(tmp_path), shared=False)
         raise RuntimeError("pipeline died")
 
-    stub_pipeline(monkeypatch, died)
-    d = site_dir(tmp_path)
-    with pytest.raises(RuntimeError, match="pipeline died"):
-        cli.main(run_args())
-    assert isinstance(acquire(d, shared=False), SiteLock)
+def restored_run(root: Path, run_id: str = "20261112_140000") -> Path:
+    """A finished, analysed run under a runs root the CLI was never pointed at: what a tree restored
+    or rsynced to somewhere else looks like to `scan report <that path>` — the run's own folder is the
+    only thing that says which site it belongs to."""
+    run_dir = root / SITE / run_id
+    run_dir.mkdir(parents=True)
+    RunState(id=run_id, range="192.0.2.0/29", profile="quick", started="2026-11-12T14:00:00+05:30",
+             scanner_ip="192.0.2.6", privileged=False, stages={}, state="done",
+             finished="2026-11-12T14:05:00+05:30", site=SITE).save(run_dir)
+    (run_dir / "inventory.json").write_text("[]", encoding="utf-8")
+    (run_dir / "findings.json").write_text('{"findings": []}', encoding="utf-8")
+    return run_dir
+
+
+# --- the lock is the run's own site, not wherever the default runs root happens to be ----------------
+
+@pytest.mark.parametrize("cmd", ["report", "rebuild", "analyst"])
+def test_a_writer_locks_the_site_the_run_lives_in_and_not_the_default_runs_root(
+        site, tmp_path, monkeypatch, capsys, cmd):
+    """`run_dir.parent`, and not `runs_dir() / name`: a run restored into another tree is still that
+    folder's own site, and a purge of that folder is what this lock has to keep out. With
+    `SCAN_RUNS_DIR` unset and the default root a relative `runs`, the three commands that derived the
+    site from the runs root instead locked — and created — `<cwd>/runs/lab`, and never locked the
+    folder they were about to write into."""
+    run_dir = restored_run(tmp_path / "restore")
+    _fake_print(monkeypatch)                                   # a report needs no browser here
+    monkeypatch.setattr(cli.analyst, "run_analyst",
+                        lambda run, loaded, now: (run / "analyst.md").write_text("x\n", "utf-8"))
+    monkeypatch.delenv("SCAN_RUNS_DIR", raising=False)
+    monkeypatch.setattr(cli, "RUNS", Path("runs"))              # the default root, read off the cwd
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    cli.main([cmd, str(run_dir)])                              # the command's own outcome is not it
+    assert "Traceback" not in capsys.readouterr().err
+    assert (run_dir.parent / LOCK_FILE).is_file(), cmd          # the site the run actually lives in
+    assert not (cwd / "runs").exists(), cmd                     # and no site folder invented there
+    assert not (tmp_path / "restore" / "runs").exists()

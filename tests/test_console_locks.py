@@ -11,10 +11,12 @@ can lose a file — a purge moving bytes out from under a writer — is the one 
 call `scanengine.sitelock.acquire` directly, with no new `app` module in between.
 
 A held site is an answer the operator sees and can act on, never a stall and never a silent nothing:
-the report POST is a 409 naming the site, the analyst a `failed:` status line the run page already
-shows and can be asked again after. What a held site costs a request that finds the site free is one
-`flock`: the cases in `tests/test_web_report.py` and `tests/test_analyst_run.py` pin both writers
-unchanged, and are the "no lock held" half of this file.
+the report POST is a 409 naming the site, as is the analyst POST — `analyst.status: running` is a
+promise this process means to keep, so it is written under the same shared lock and refused before
+anything is written — and an analyst whose site a purge took after the request was accepted is one
+more `failed:` status line the run page already shows and can be asked again after. What a held site
+costs a request that finds the site free is one `flock`: the cases in `tests/test_web_report.py` and
+`tests/test_analyst_run.py` pin both writers unchanged, and are the "no lock held" half of this file.
 
 Runs are planted and the print and the model call are faked, as in those two files. The analyst
 thread runs through a seam that joins it, so nothing here waits on a wall clock.
@@ -31,8 +33,11 @@ from test_analyst_run import console_with_analyst
 from test_web_report import ANALYSED, fake_print, post
 from test_web_runs import DONE_ID, RUN_ID, SITE, build, plant_run, start_active_run
 
-BUSY = f"site {SITE} is busy: a purge or a scan holds "      # the console's own refusal line
-BUSY_ANALYST = f"failed: site {SITE} is busy (a purge or a scan holds the site)"
+# A SHARED acquire can only be refused by a purge (an exclusive holder): a scan, which is itself a
+# shared holder, is never the reason for this line, and neither of these two writers says otherwise.
+BUSY = f"site {SITE} is busy: a purge holds "                 # the console's own refusal line
+BUSY_ANALYST = f"failed: site {SITE} is busy (a purge holds the site)"
+BUSY_POST = BUSY + "the site; try again after it"             # the analyst POST's own 409
 
 
 def site_dir(tmp_path):
@@ -175,30 +180,61 @@ def test_a_scan_holding_the_site_shared_does_not_block_the_report_post(tmp_path,
 
 # --- the analyst's background thread -----------------------------------------------------------------
 
-def test_a_purge_holding_the_site_fails_the_analyst_the_operator_can_ask_again(
+def test_a_purge_holding_the_site_answers_the_analyst_post_with_409_and_writes_nothing(
         tmp_path, monkeypatch):
-    """The button still answers 303 — a busy site can only be found after the request was accepted,
-    and `running` is already written — and the thread reports the refusal through the same channel as
-    any other failure. So a busy site is a failed analyst the run page shows and re-offers, not a
-    spinner nothing will ever end; the model is never asked about a folder being emptied, and asking
+    """`running` is a promise this process means to keep, so it is written under the site's shared
+    lock: a site a purge is emptying cannot be promised to, and the answer is the refusal the request
+    can still give — one 409, the same shape as the report POST's, saying when to ask again. Nothing is
+    written into the run folder, so no `running` is left for a thread that never started, and asking
     again once the purge has gone works."""
     app, client, run_dir = console_with_analyst(tmp_path, monkeypatch)
     joined_threads(monkeypatch)
     holder = acquire(site_dir(tmp_path), shared=False)
     try:
-        assert ask(client, app).status_code == 303
+        resp = ask(client, app)
+        assert resp.status_code == 409, resp.json()
+        assert resp.json()["detail"] == BUSY_POST
+        assert not (run_dir / "analyst.status").exists()           # no promise a thread cannot keep
+        for name in ("analyst.json", "analyst.md", "analyst.raw.txt"):
+            assert not (run_dir / name).exists()                   # nothing was written into the site
     finally:
         holder.release()
-    assert (run_dir / "analyst.status").read_text() == BUSY_ANALYST
-    for name in ("analyst.json", "analyst.md", "analyst.raw.txt"):
-        assert not (run_dir / name).exists()                  # nothing was written into the site
     page = client.get(f"/runs/{SITE}/{DONE_ID}").text
-    assert f"Analyst {BUSY_ANALYST}" in page                  # the failure, on the run page …
-    assert "Ask the analyst" in page                          # … and asking again is offered
-    assert client.get(f"/runs/{SITE}/{DONE_ID}/analyst/status").json() == {"status": BUSY_ANALYST}
+    assert "Ask the analyst" in page                               # the button is still offered
     assert ask(client, app).status_code == 303                     # the operator asks again …
     assert (run_dir / "analyst.status").read_text() == "done"      # … and this time it works
     assert isinstance(acquire(site_dir(tmp_path), shared=False), SiteLock)   # nothing was left held
+
+
+def test_a_purge_that_walks_in_after_the_request_fails_the_analyst_the_operator_can_ask_again(
+        tmp_path, monkeypatch):
+    """The other half of taking the lock twice: the request found the site free and wrote `running`,
+    and a purge took the site in the moment before the thread started. That is one more status line,
+    the same channel as any other failure, so the run page shows a failed analyst and re-offers it
+    rather than a spinner nothing will ever end — and the model is never asked about a folder that is
+    being emptied. `web_analyst.acquire` is the seam: the first acquire (the request) is the real one,
+    the second (the thread) is the site a purge has just taken."""
+    app, client, run_dir = console_with_analyst(tmp_path, monkeypatch)
+    joined_threads(monkeypatch)
+    real = web_analyst.acquire
+    taken = []
+
+    def once(dir_, **kw):
+        taken.append(dir_)
+        if len(taken) > 1:
+            raise LockHeld(f"site {dir_.name} is busy: a purge holds {dir_ / LOCK_FILE}")
+        return real(dir_, **kw)
+
+    monkeypatch.setattr(web_analyst, "acquire", once)
+    assert ask(client, app).status_code == 303
+    assert (run_dir / "analyst.status").read_text() == BUSY_ANALYST
+    for name in ("analyst.json", "analyst.md", "analyst.raw.txt"):
+        assert not (run_dir / name).exists()                       # nothing was written into the site
+    page = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert f"Analyst {BUSY_ANALYST}" in page                       # the failure, on the run page …
+    assert "Ask the analyst" in page                               # … and asking again is offered
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/analyst/status").json() == {"status": BUSY_ANALYST}
+    assert taken == [site_dir(tmp_path), site_dir(tmp_path)]       # the request, then the thread
 
 
 def test_the_analyst_thread_holds_the_site_while_the_model_answers(tmp_path, monkeypatch):
@@ -251,3 +287,20 @@ def test_the_recovery_glob_walks_past_the_lock_file(tmp_path, monkeypatch):
     finally:
         holder.release()
     assert (run_dir / "analyst.status").read_text() == web_analyst.RESTARTED
+
+
+def test_a_purge_holding_the_site_leaves_a_stale_running_status_for_the_next_pass(
+        tmp_path, monkeypatch):
+    """Recovery writes, so recovery asks for the shared lock too: a purge mid-plan is exactly the
+    moment one site's folder must not be written into. Skipping is no loss — the line stays `running`,
+    which is what it said before, and the next console start rewrites it — while rewriting it here
+    would be a write under a purge's feet for a status no one is waiting on yet."""
+    _app, _l, _client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, files={"analyst.status": "running"})
+    holder = acquire(site_dir(tmp_path), shared=False)
+    try:
+        assert web_analyst.recover_analyst(tmp_path / "runs") == []
+    finally:
+        holder.release()
+    assert (run_dir / "analyst.status").read_text() == "running"     # untouched, and still stale
+    assert web_analyst.recover_analyst(tmp_path / "runs") == [f"{SITE}/{DONE_ID}"]   # next pass fixes it
