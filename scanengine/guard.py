@@ -14,7 +14,10 @@ run folder: nxc keeps a host database under $NXC_PATH (default ~/.nxc), so it is
 run folder, where the run's other raw output lives and nothing persists between runs.
 testssl-mass (one testssl.sh over the tls stage's targets file) gets its concurrency caps the same
 way: MAX_PARALLEL from the run's tls_parallel (never above the product ceiling) and MAX_WAIT_TEST,
-testssl's per-child timeout. Its children stay in its process group, so Stop reaches them all.
+testssl's per-child timeout. Its children stay in its process group, so Stop reaches them all. A
+single call can add or unset variables of its own through `env_extra` — the one route a secret may
+take to a tool, since a value handed over that way is never audited and the call is refused if the
+same value also appears in the arguments.
 
 The guard is also the only source of any tool's rate, so a site or an approval can quiet every loud
 tool down and not just two of them (audit 5): nuclei gets -rl/-c, httpx -rl/-t (never above httpx's
@@ -234,6 +237,8 @@ from scanengine.tools import scrubbed_environ
 from scanengine.stages import confirmed_only
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
+SECRET_IN_ARGV = "a value passed by environment appears in the arguments"
+REDACTED = "<redacted>"          # what an argument holding such a value is audited as
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
 PINNED_CONFIG_TOOLS = ("nuclei", "httpx", "naabu")      # the tools that read a config.yaml under XDG_CONFIG_HOME/HOME
@@ -2383,16 +2388,19 @@ class Guard:
         sizes its batch budget and counts from, so the two can never disagree."""
         return tls_parallel_of(self.intensity)
 
-    def env(self, tool: str) -> dict[str, str]:
+    def env(self, tool: str,
+            env_extra: dict[str, str | None] | None = None) -> dict[str, str]:
         """The environment a tool starts with: the engine's own, minus every variable that would let a
-        tool upload results or fetch from outside, or route through a shell proxy (`scrubbed_environ`), plus the tool's own settings."""
+        tool upload results or fetch from outside, or route through a shell proxy (`scrubbed_environ`), plus the tool's own settings.
+        `env_extra` is what this one call adds, or unsets when its value is None — the route a secret
+        takes, since an extra is never audited. No extra rebuilds exactly the environment main built."""
         base = scrubbed_environ()
         if tool in PINNED_CONFIG_TOOLS:
             base = {**base, "XDG_CONFIG_HOME": str(self._pinned_config_home(tool))}
         if tool == "nxc":
             home = self.ctx.run_dir / ".nxc"
             home.mkdir(exist_ok=True)
-            return {**base, "NXC_PATH": str(home)}
+            base = {**base, "NXC_PATH": str(home)}
         if tool == "testssl-mass":
             # Checked against testssl.sh 3.2.5 (the reviewer 20:54, re-read 13 Nov): `--mode parallel` is a
             # mass-testing option (l.24613); MAX_PARALLEL and MAX_WAIT_TEST are read from the
@@ -2400,9 +2408,17 @@ class Guard:
             # over MAX_WAIT_TEST is killed (l.23801-23804); children are started with a plain `&`
             # (l.23759-23762, no setsid), so they share this call's process group and Stop's group
             # kill reaches them. tests/test_tls_parallel.py re-checks this against an installed copy.
-            return {**base, "MAX_PARALLEL": str(self.mass_parallel()),
+            base = {**base, "MAX_PARALLEL": str(self.mass_parallel()),
                     "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
-        return base
+        if not env_extra:
+            return base
+        merged = dict(base)
+        for key, value in env_extra.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        return merged
 
     def _pinned_config_home(self, tool: str) -> Path:
         """The engine-owned XDG_CONFIG_HOME of nuclei, httpx and naabu (NEXT 105): `<run>/.tool-config`. Each of them
@@ -2473,17 +2489,30 @@ class Guard:
         return left
 
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
-             exclusive: bool = False) -> int:
+             exclusive: bool = False,
+             env_extra: dict[str, str | None] | None = None) -> int:
         """Run one vetted tool call to its end and return its exit code. In order: refuse after a
         Stop or past the window; vet; wait for the family's slot and the call's IPs (no longer than
         the window); check Stop and the window again and recompute the seconds left; vet again
         (what a grammar reads may have changed during the wait) and write the ALLOWED line with the
         slot; start the tool. The slot is released however the call ends. `exclusive`: the stage
-        says this call runs alone, so it waits for and holds every slot of its family."""
-        return self._call(tool, args, log_name, timeout, exclusive=exclusive)
+        says this call runs alone, so it waits for and holds every slot of its family.
+        `env_extra`: variables this one call adds (or unsets when None) on top of the scrubbed
+        environment — the route a secret takes. FIRST, before any REFUSED line can record the raw
+        args: a call whose arguments carry any such value is refused and the line keeps a
+        placeholder, so a stage bug cannot put the secret in the audit log or on the command line."""
+        secrets = [v for v in (env_extra or {}).values() if v]      # an empty value matches anything
+        leaks = [any(s in a for s in secrets) for a in args]
+        if any(leaks):
+            self._audit({"result": "REFUSED", "tool": tool,
+                         "args": [REDACTED if leak else a for a, leak in zip(args, leaks)],
+                         "reason": SECRET_IN_ARGV})
+            raise Refused(SECRET_IN_ARGV)
+        return self._call(tool, args, log_name, timeout, exclusive=exclusive, env_extra=env_extra)
 
     def _call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
-              exclusive: bool = False, wall_s: float | None = None, tier: "TierCall | None" = None) -> int:
+              exclusive: bool = False, wall_s: float | None = None, tier: "TierCall | None" = None,
+              env_extra: dict[str, str | None] | None = None) -> int:
         """`call`, plus the guard's own wall for its own calls (NEXT 343 T5: the final check's ping): `wall_s` seconds
         from now bound the wait for the slot and the tool's timeout, as the window does, and can only shorten either.
         A wait or a start past it is refused (audited) with _WallReached. No stage reaches this: `call` passes none.
@@ -2528,7 +2557,8 @@ class Guard:
                 timeout = rest if timeout is None else min(timeout, rest)
             self._audit_allowed(tool, final, targets, names, slot, exclusive)
             started = {"on_start": tier.started.set} if tier is not None else {}
-            return self._run(tool, args, [self.tool_paths[tool], *final], log_name, timeout, left, **started)
+            return self._run(tool, args, [self.tool_paths[tool], *final], log_name, timeout, left,
+                             env_extra=env_extra, **started)
         finally:
             self.budget.release(slot)
 
@@ -2549,7 +2579,8 @@ class Guard:
         return final, targets, names
 
     def _run(self, tool: str, args: list[str], argv: list[str], log_name: str,
-             timeout: float | None, left: float | None, on_start=None) -> int:
+             timeout: float | None, left: float | None, on_start=None,
+             env_extra: dict[str, str | None] | None = None) -> int:
         try:
             log = self.log_path(log_name)
         except Refused as exc:
@@ -2574,7 +2605,7 @@ class Guard:
             proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL if out is not None else handle,
                                     stderr=handle if out is not None else subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, start_new_session=True,
-                                    env=self.env(tool))
+                                    env=self.env(tool, env_extra))
             # the pid is also the process group (start_new_session=True): the console reads
             # tool-pgids to kill what this engine left behind, so every started tool is recorded
             # and no line is ever removed. r1 MINOR-1: the process is recorded for Stop and the door's deep step

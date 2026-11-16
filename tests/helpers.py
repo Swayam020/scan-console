@@ -117,7 +117,8 @@ _VETTING_GUARDS: list["FakeGuard"] = []
 class FakeGuard:
     """Records calls and writes canned output files instead of running tools. `handler`, when
     given, plays the tool instead: handler(tool, args, log_name) writes what that one call would
-    and returns its exit code (stages that call several tools, or one tool per target).
+    and returns its exit code (stages that call several tools, or one tool per target). A call's
+    `env_extra` is recorded as a copy, so a test sees what the stage would have handed the tool.
 
     Every call is also vetted, as it is recorded, by the real allow-only grammar (TEST1, architect
     review 20 Nov): a fake that took any argv proved only that the stage built *an* argv, not one
@@ -139,6 +140,8 @@ class FakeGuard:
         self.logs: list[str] = []
         self.timeouts: list[float | None] = []
         self.exclusive: list[bool] = []        # each call's `exclusive=` (NMAP-1, ruling R17)
+        # what each call passed by environment (a copy), in step with the three lists above
+        self.env_extras: list[dict[str, str | None] | None] = []
         self.stopped = False
         self.intensity = None        # like Guard.intensity; None = the product default
         self.vet = vet
@@ -204,7 +207,7 @@ class FakeGuard:
         from scanengine.intensity import DEFAULT_INTENSITY, tls_parallel_of
         return tls_parallel_of(self.intensity or DEFAULT_INTENSITY)
 
-    def call(self, tool, args, log_name, timeout=None, *, exclusive=False):
+    def call(self, tool, args, log_name, timeout=None, *, exclusive=False, env_extra=None):
         self.calls.append((tool, list(args)))
         self.exclusive.append(exclusive)
         if self.vet:
@@ -212,6 +215,7 @@ class FakeGuard:
             self._vet_log(tool, log_name)
         self.logs.append(log_name)
         self.timeouts.append(timeout)
+        self.env_extras.append(dict(env_extra) if env_extra else None)
         if self.handler is not None:
             return self.handler(tool, list(args), log_name)
         for name, content in self.outputs.items():
