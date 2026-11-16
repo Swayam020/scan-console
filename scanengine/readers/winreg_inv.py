@@ -1,9 +1,11 @@
 """The reader's logic: `read_host` over an injected `Remote`, with no impacket anywhere near it.
 
-Everything Windows-facing sits behind the nine calls of the protocol below — Task 5's
-`ImpacketRemote` is the only code that imports impacket, and it runs under the tool environment's
-own Python — so a whole read is testable offline against a fake answering from a fixture. Three
-rules, each pinned by a test in `tests/test_winreg_inv.py`:
+Everything Windows-facing sits behind the nine calls of the protocol below — `ImpacketRemote`, at the
+bottom of this file, is the only code that imports impacket and it does so inside `connect()`, since
+the tool runs under the tool environment's own Python — so a whole read is testable offline against a
+fake answering from a fixture. Its own command line is below, and that file's three rules are pinned
+by `tests/test_winreg_inv_cli.py`. Three rules here, each pinned by a test in
+`tests/test_winreg_inv.py`:
 
 The service. A remote read needs `RemoteRegistry`, which on a workstation is stopped and sometimes
 disabled. It is started only where it has to be, a disabled one is set to `demand` for the read and
@@ -23,7 +25,14 @@ is often simply not there, which is no programs and not a failed read. An entry 
 uninstaller merely mentions, so both are dropped; what is left is stripped, collapsed to one line
 per exact repeat and ordered by name, then version.
 """
+import argparse
+import json
+import os
+import signal
+import sys
 from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
 from typing import Protocol
 
 SERVICE = "RemoteRegistry"        # the ONLY service any call may name
@@ -44,8 +53,8 @@ WIN11_BUILD = 22000
 # A 64-bit host runs its own code natively and 32-bit code under WOW64, so its two views carry the
 # two architectures; a 32-bit host has only the one it booted with.
 X64_ARCHES = ("AMD64", "ARM64")
-# A key the host does not have at all reaches us as "other" (Task 5's mapping). The 32-bit view is
-# commonly absent and an entry can be enumerated and then gone: neither is a failed read.
+# A key the host does not have at all reaches us as "other" (`ImpacketRemote`'s mapping). The 32-bit
+# view is commonly absent and an entry can be enumerated and then gone: neither is a failed read.
 ABSENT = "other"
 
 
@@ -58,7 +67,8 @@ class RemoteError(Exception):
 
 
 class Abort(Exception):
-    """Raised by Task 5's signal handlers: the read is over, restore what it started."""
+    """Raised by this module's own signal handlers (`_deadline`): the read is over, restore what it
+    started."""
 
     def __init__(self, kind: str):
         super().__init__(kind)
@@ -232,3 +242,343 @@ def _number(value) -> int:
         return int(_text(value))
     except ValueError:
         return 0
+
+
+# --- the transport: one SMB login, two named pipes, and the only impacket this file imports
+
+WINREG = r"\pipe\winreg"                # the registry, for the five `rrp` calls
+SVCCTL = r"\pipe\svcctl"                # the service control manager, for the eight `scmr` ones
+# Windows' own numbers for a service, spelled as numbers and not as somebody else's constants: a
+# rename in an impacket release must not be able to turn a read into a write on a production host.
+STATES = {1: "stopped", 2: "start-pending", 3: "stop-pending", 4: "running",
+          5: "continue-pending", 6: "pause-pending", 7: "paused"}
+START_TYPES = {0: "boot", 1: "system", 2: "auto", 3: "demand", 4: "disabled"}
+START_CODES = {name: code for code, name in START_TYPES.items()}
+SERVICE_NO_CHANGE = 0xFFFFFFFF          # every field of the config a read has no opinion about
+SERVICE_CONTROL_STOP = 0x1              # the one control a read sends, and the only one it may send
+# The two failures that are an answer rather than a fault: the end of an enumeration, and a value the
+# host does not hold (`read_host` wants a None for that one, not a failed read).
+ENUM_DONE = ("ERROR_NO_MORE_ITEMS", "STATUS_NO_MORE_ITEMS")
+NO_SUCH_VALUE = ("ERROR_FILE_NOT_FOUND", "STATUS_OBJECT_NAME_NOT_FOUND")
+
+
+def _codes(exc: BaseException) -> str:
+    """The code names a transport failure carries, upper-cased: impacket spells the status out in what
+    it raises, and the code is what decides a kind — never the English sentence next to it."""
+    return f"{type(exc).__name__} {exc}".upper()
+
+
+def _kind_of(exc: BaseException, connecting: bool = False, started: bool = False) -> str:
+    """One transport failure as one of ERRORS: the credential, then the permission, then the host,
+    then the service, then what nobody predicted. `started` is this read having started
+    `RemoteRegistry`: after that a registry that stays shut is the service's fault, which the stage
+    counts apart from a host that simply will not answer."""
+    codes = _codes(exc)
+    if isinstance(exc, OSError):                     # the socket: refused, reset, or too slow
+        return "smb-unreachable"
+    if "STATUS_LOGON_FAILURE" in codes or "STATUS_ACCOUNT_" in codes:
+        return "auth-failed"                        # the credential, not the host: never retried
+    if "ACCESS_DENIED" in codes:               # rpc_s_access_denied, STATUS_/ERROR_ACCESS_DENIED
+        return "access-denied"
+    if "SERVICE_DOES_NOT_EXIST" in codes or "PIPES_AVAILABLE" in codes:
+        return "no-remote-registry"           # nothing behind the pipe: the service is not listening
+    if connecting:                                   # any other status at login or at first connect
+        return "smb-unreachable"
+    if started and "STATUS_" in codes:
+        return "no-remote-registry"           # it started, and the registry is still not there
+    return "other"                            # an absent key, junk, anything else a host can do
+
+
+def _failed(exc: BaseException, connecting: bool = False, started: bool = False) -> RemoteError:
+    """`_kind_of` wrapped as the one exception type a transport failure may leave the class as."""
+    return RemoteError(_kind_of(exc, connecting, started))
+
+
+class ImpacketRemote(Remote):
+    """The transport, and the only code here that knows impacket exists: it imports it inside its
+    methods, never at the top of the file, so the logic above still imports in the console's own venv
+    where the library is not installed and never needed. One login, at most one service start, both
+    pipes riding that one login, and every failure leaving as a `RemoteError` with one of ERRORS: an
+    impacket type never escapes, and no write happens at all — the thirteen `rrp`/`scmr` names below
+    are the whole surface, and the source test in `tests/test_winreg_inv_cli.py` is what pins it."""
+
+    def __init__(self, ip: str, user: str, domain: str = "", password: str = "", timeout: int = 60):
+        self.ip, self.user, self.domain, self.password = ip, user, domain, password
+        self.timeout = int(timeout)           # the CLI's --timeout, which is also the alarm's
+        self._smb = None                      # the one login; nothing in here retries
+        self._dces: dict[str, object] = {}    # pipe name -> the bound dce, made on first use
+        self._manager = None                  # the one service-control handle
+        self._services: dict[str, object] = {}   # service name -> its open handle
+        self._started = False                 # this read is why RemoteRegistry may be running
+
+    # --- the session: one login, taken down whole
+
+    def connect(self) -> None:
+        """Log in over SMB, and nothing else: a second login is somebody else's failure to explain, so
+        a host gets exactly one attempt and the pipes open themselves over it."""
+        from impacket.smbconnection import SMBConnection
+        with self._mapped(connecting=True):
+            self._smb = SMBConnection(self.ip, self.ip, timeout=self.timeout)
+            self._smb.login(self.user, self.password, self.domain)
+
+    def close(self) -> None:
+        """Hand the handles back and log out. Nothing here raises: by now the read is over and what it
+        learned is already in the out file, so a handle the host took back first is no news."""
+        if self._smb is None:                 # it never logged in, so there is nothing to take down
+            return
+        try:
+            from impacket.dcerpc.v5 import scmr
+            for handle in (self._manager, *self._services.values()):
+                if handle is not None:
+                    scmr.hRCloseServiceHandle(self._dces[SVCCTL], handle)
+        except Exception:                     # a handle the host already dropped: see the above
+            pass
+        finally:
+            self._manager, self._services = None, {}
+            try:
+                self._smb.close()
+            except Exception:                 # ... and a socket that went on its own is less
+                pass
+
+    def _dce(self, pipe: str):
+        """The bound DCE/RPC connection for one pipe, made on first use: `ncacn_np` over this login's
+        own SMB session, which is how one password buys two pipes and no second login."""
+        if pipe not in self._dces:
+            from impacket.dcerpc.v5 import transport
+            rpc = transport.DCERPCTransportFactory(f"ncacn_np:{self.ip}[{pipe}]")
+            rpc.set_smb_connection(self._smb)
+            dce = rpc.connect()
+            dce.bind()
+            self._dces[pipe] = dce
+        return self._dces[pipe]
+
+    @contextmanager
+    def _mapped(self, connecting: bool = False):
+        """Every call runs inside this, so an impacket failure leaves as a `RemoteError` carrying one
+        of ERRORS: `read_host` knows this module's two exception types and no others."""
+        try:
+            yield
+        except (RemoteError, Abort):
+            raise                             # already one of ours, mapped or signalled
+        except Exception as exc:                # everything unexpected is "other", never a traceback
+            raise _failed(exc, connecting, self._started) from None
+
+    # --- the registry side: five calls, four of them the read itself
+
+    def open_hklm(self):
+        """HKLM itself: the one handle every key path below is relative to."""
+        from impacket.dcerpc.v5 import rrp
+        with self._mapped():
+            base = rrp.hOpenLocalMachine(self._dce(WINREG))["BaseHandle"]
+        return base
+
+    def open_key(self, parent, path: str):
+        """One key under another, in the read access `hBaseRegOpenKey` asks for by default."""
+        from impacket.dcerpc.v5 import rrp
+        with self._mapped():
+            opened = rrp.hBaseRegOpenKey(self._dce(WINREG), parent, path)["OutHandle"]
+        return opened
+
+    def enum_subkeys(self, key) -> list[str]:
+        """One name at a time until the host runs out: `NO_MORE_ITEMS` is how an enumeration says it is
+        finished, so it ends this loop instead of failing the read."""
+        from impacket.dcerpc.v5 import rrp
+        found, index = [], 0
+        with self._mapped():
+            dce = self._dce(WINREG)
+            while True:
+                try:
+                    answer = rrp.hBaseRegEnumKey(dce, key, index)
+                except Exception as exc:
+                    if any(marker in _codes(exc) for marker in ENUM_DONE):
+                        return found
+                    raise _failed(exc, started=self._started) from None
+                found.append(_text(answer["EnumKey"]["Name"]))
+                index += 1
+
+    def query_value(self, key, name: str):
+        """One value, decoded by impacket into text or an int. A name the host does not hold is the
+        protocol's None: a fact about the host, and not a failed read."""
+        from impacket.dcerpc.v5 import rrp
+        with self._mapped():
+            try:
+                answer = rrp.hBaseRegQueryValue(self._dce(WINREG), key, name)
+            except Exception as exc:
+                if any(marker in _codes(exc) for marker in NO_SUCH_VALUE):
+                    return None
+                raise _failed(exc, started=self._started) from None
+        return answer["Data"]
+
+    def close_key(self, key) -> None:
+        """A handle this transport opened, handed back: five opens, five closes, none left over."""
+        from impacket.dcerpc.v5 import rrp
+        with self._mapped():
+            rrp.hBaseRegCloseKey(self._dce(WINREG), key)
+
+    # --- the service-control side: one service, read, and the two changes a read may make
+
+    def _service(self, name: str):
+        """The service's handle, under the scmanager handle, both opened once and held until `close`."""
+        from impacket.dcerpc.v5 import scmr
+        dce = self._dce(SVCCTL)
+        if self._manager is None:
+            self._manager = scmr.hROpenSCManagerW(dce)["ScManagerHandle"]
+        if name not in self._services:
+            self._services[name] = scmr.hROpenServiceW(dce, self._manager, name)["ServiceHandle"]
+        return self._services[name]
+
+    def service_status(self, name: str) -> tuple[str, str]:
+        """Where the service is and how it is set to start, in the words `read_host` compares against.
+        A number no Windows version uses comes back "unknown", which no branch there changes: only a
+        `disabled` one may be touched, and only for the length of the read."""
+        from impacket.dcerpc.v5 import scmr
+        with self._mapped():
+            handle = self._service(name)
+            status = scmr.hRQueryServiceStatus(self._dce(SVCCTL), handle)["lpServiceStatus"]
+            config = scmr.hRQueryServiceConfigW(self._dce(SVCCTL), handle)["lpServiceConfig"]
+        return (STATES.get(status["dwCurrentState"], "unknown"),
+                START_TYPES.get(config["dwStartType"], "unknown"))
+
+    def set_start_type(self, name: str, start_type: str) -> None:
+        """The one write a read makes, and the one field of the service it writes: every other field of
+        the config goes back unchanged, so a start type moves for the read and moves back, and nothing
+        else about the service can come out of this call different."""
+        from impacket.dcerpc.v5 import scmr
+        with self._mapped():
+            scmr.hRChangeServiceConfigW(self._dce(SVCCTL), self._service(name), SERVICE_NO_CHANGE,
+                                        START_CODES[start_type], SERVICE_NO_CHANGE)
+
+    def start_service(self, name: str) -> None:
+        """The one start; `read_host` decides where it is needed and stops it again in its `finally`."""
+        from impacket.dcerpc.v5 import scmr
+        with self._mapped():
+            scmr.hRStartServiceW(self._dce(SVCCTL), self._service(name))
+        self._started = True          # from here, a registry that will not open is this service's doings
+
+    def stop_service(self, name: str) -> None:
+        """The one control a read sends: stop, which is the undo of the start above."""
+        from impacket.dcerpc.v5 import scmr
+        with self._mapped():
+            scmr.hRControlService(self._dce(SVCCTL), self._service(name), SERVICE_CONTROL_STOP)
+
+
+# --- the command line: one host, one read, one file, and an exit code that says which it was
+
+PROG = "winreg-inv"                   # the tool's name: the first word of `--version`, too
+EXIT_OK, EXIT_HOST_ERROR, EXIT_USAGE = 0, 3, 2
+
+
+def _parser() -> argparse.ArgumentParser:
+    """One host, one secret, no secret in argv: argv is in `ps`, in the guard's audit line and in a
+    stage log, and the password belongs in none of the three."""
+    parser = argparse.ArgumentParser(
+        prog="winreg_inv.py",
+        description="Read one Windows host's OS build and installed programs over the SMB remote "
+                    "registry: read-only, one login, one service started and put back")
+    parser.add_argument("--target", required=True, help="the host to read, as an IPv4 address")
+    parser.add_argument("--user", required=True, help="the account to log in as")
+    parser.add_argument("--domain", default="", help="its domain; absent is a local account")
+    parser.add_argument("--password-env", required=True, metavar="NAME",
+                        help="the environment variable that holds the password")
+    parser.add_argument("--timeout", required=True, type=int,
+                        help="seconds for the whole read, alarm included")
+    parser.add_argument("--out", required=True, type=Path, help="the JSON file to write")
+    parser.add_argument("--version", action="store_true",
+                        help="print this reader's identity and stop: no host, no login, no file")
+    return parser
+
+
+@contextmanager
+def _deadline(seconds: int):
+    """The read's own clock (review F5): `signal.alarm(N)`, and handlers for that alarm, the guard's
+    `SIGTERM` and a keyboard that all raise `Abort("timeout")` from wherever the read has got to. That
+    is what makes a timeout safe on a production host: the raise unwinds through `read_host`, whose
+    `finally` stops the service this read started, and the out file is still written — as `timeout`,
+    with the restore it actually managed. The guard kills the process at N + 15 s, after all of this
+    has had its turn."""
+
+    def aborted(signum, frame):       # the two arguments the signal module hands a handler
+        raise Abort("timeout")
+
+    held = {sig: signal.signal(sig, aborted)
+            for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT)}
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)               # nothing that happens next is the read's business
+        for sig, handler in held.items():
+            signal.signal(sig, handler)
+
+
+def _impacket_version() -> str:
+    """The identity `doctor` shows for this tool: which impacket this reader would drive. Asked for
+    here, in a function, because a version line must not be the reason the logic half cannot import;
+    two spellings, because the package has kept the string in both places across its versions."""
+    import impacket
+    for name in ("VERSION", "IMPACKET_VERSION", "__version__"):
+        value = getattr(impacket, name, None)
+        if value is not None:
+            return str(value)
+    try:
+        from impacket.version import VERSION       # ... or in a module of its own
+        return str(VERSION)
+    except ImportError:
+        return "unknown"              # an impacket silent about itself still drives the read fine
+
+
+def main(argv, remote_factory=ImpacketRemote) -> int:
+    """The whole command line: read the one host `--target` names, write the reader's object to
+    `--out`, and say what happened by exit code — 0 read, 3 the host answered with an error kind, 2 a
+    usage error. `remote_factory` is the seam the tests drive; the default is the transport, so the
+    program needs no argument for it and no test needs impacket, a network or a host."""
+    if "--version" in argv:                       # the identity probe: no target, so nothing to read
+        print(f"{PROG} {_impacket_version()}")
+        return EXIT_OK
+    args = _parser().parse_args(argv)             # a command line that is not this one is argparse's 2
+    password = os.environ.get(args.password_env)
+    if not password:
+        # the name of the variable and no value of anything, since this line reaches a stage log
+        print(f"{PROG}: --password-env names {args.password_env}, which holds no password",
+              file=sys.stderr)
+        return EXIT_USAGE
+    args.out.parent.mkdir(parents=True, exist_ok=True)   # a bad path fails before a login does
+    remote = remote_factory(args.target, args.user, args.domain, password, args.timeout)
+    try:
+        with _deadline(args.timeout):
+            remote.connect()                      # one login, and never a retry of it
+            record = read_host(remote, args.target, _now())
+    except (RemoteError, Abort) as exc:    # it never got as far as a call: the same object, less said
+        record = _refused(args.target, exc.kind)
+    finally:
+        remote.close()
+    _write(args.out, record)
+    return EXIT_OK if record["ok"] else EXIT_HOST_ERROR
+
+
+def _refused(ip: str, kind: str) -> dict:
+    """What a transport that never logged in writes, which is the object `read_host` writes for a host
+    that refuses its very first call: nothing read, nothing started, nothing to restore."""
+    return {"ip": ip, "ok": False, "error": kind, "read_at": _now(), "os": None, "programs": [],
+            "remote_registry": {"before": None, "started": False, "restored": True}}
+
+
+def _write(out: Path, record: dict) -> None:
+    """`--out`, written the way every other artefact here is: the bytes to a `.tmp` beside the target
+    and one `os.replace` over it (the pattern of `scanengine/run.py`), so a reader killed mid-write
+    leaves the previous answer and never half of this one. Every read is written, an error included:
+    a missing file tells the stage nothing about which host said what."""
+    tmp = out.with_name(f"{out.name}.tmp")
+    tmp.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, out)
+
+
+def _now() -> str:
+    """The stamp the object carries, in the shape every run file uses — `scanengine.run.now_iso`,
+    repeated rather than imported because this file is exec'd by its path, under the tool's own
+    Python, where `scanengine` is not on the path at all."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
