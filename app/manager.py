@@ -8,12 +8,15 @@ whole process group, the engine's and every tool group the guard recorded, re-re
 until a pass finds no new group. A run whose engine is already gone is stopped rather than refused:
 `kill_tool_groups` reaches the groups the guard left behind, but kills a group only once its leader
 is checked to be one of this run's tools still, because a pid written down minutes ago may be some
-unrelated program's by now. Everything it reports comes from run.json, so a run outlives this
-process: `recover()` fixes up what a crashed console left behind, and `status()` reports a dead
-engine's run as interrupted without rewriting it.
+unrelated program's by now. A line of that list that is not a whole number names no group this
+console can kill — a torn append, a hand-edit — so it is reported (stderr, the site's audit log, and
+the reason written into run.json), never dropped as if the file had said nothing. Everything it
+reports comes from run.json, so a run outlives this process: `recover()` fixes up what a crashed
+console left behind, and `status()` reports a dead engine's run as interrupted without rewriting it.
 
 The launcher is the seam the tests use: pass any callable that takes (argv, log_path, env) and
 returns a Popen, and the manager never touches the real CLI."""
+import json
 import logging
 import os
 import signal
@@ -38,6 +41,15 @@ STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "p
               "versions": ("versions.log",), "smb": ("smb.log",),
               "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
+KILLED_BY_CONSOLE = "killed by console"        # what a forced kill leaves on the stage under way
+
+
+def _junk_pgids_note(junk: list[str]) -> str:
+    """One sentence naming every tool-pgids line that is not a whole number (audit 18). A line the
+    guard did not write — a torn append, a hand-edit — names no group this console can kill, so a
+    tool may still be scanning: said out loud, never dropped as if the file had said nothing."""
+    return ("tool-pgids held " + ("a line" if len(junk) == 1 else f"{len(junk)} lines")
+            + " that is not a process group id: " + ", ".join(repr(line) for line in junk))
 
 
 class RunInProgress(Exception):
@@ -130,6 +142,16 @@ def _tool_pgids(run_dir: Path) -> list[int]:
     except OSError:
         return []
     return [int(line) for line in lines if line.isdigit()]
+
+
+def _tool_pgid_junk(run_dir: Path) -> list[str]:
+    """The lines of tool-pgids that are not a whole number at all (audit 18): a torn append or a
+    hand-edit names no group to kill, so it is handed back to be reported, never filtered away."""
+    try:
+        lines = (run_dir / "tool-pgids").read_text().split()
+    except OSError:
+        return []
+    return [line for line in lines if not line.isdigit()]
 
 
 def _tool_exes(tools: dict) -> set[str]:
@@ -309,8 +331,13 @@ class ScanManager:
             time.sleep(0.05)
         if proc.poll() is None:                            # it ignored SIGINT: kill the session
             _kill_group(proc.pid)                          # own session: pgid == pid
-            self._kill_tool_groups(self.runs_root / site / run_id)
-            self._mark_stopped(self.runs_root / site / run_id, "killed by console")
+            run_dir = self.runs_root / site / run_id
+            # a tool-pgids line that names no group is a tool this kill cannot reach: the operator's
+            # stderr and the site's audit log are told, and the run says so in its own reason, so it
+            # is never dropped in silence (audit 18)
+            note = self._kill_tool_groups(run_dir)
+            self._mark_stopped(run_dir, f"{KILLED_BY_CONSOLE}; {note}" if note
+                               else KILLED_BY_CONSOLE)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:              # SIGKILL cannot be ignored, only stalled
@@ -329,22 +356,50 @@ class ScanManager:
         kill_tool_groups(run_dir, state.tools)
         return self._mark_stopped(run_dir, "engine gone, stopped by console")
 
-    def _kill_tool_groups(self, run_dir: Path) -> None:
+    def _kill_tool_groups(self, run_dir: Path) -> str:
         """Kill the tool groups the guard recorded, re-reading the list between passes: a guard
         mid-way through starting a tool writes its pgid after the first read, so one pass would
         leave that group scanning. A pass that finds nothing new ends it — a tool started in the
         middle of the kill just costs one more pass, and the passes are bounded. Every group is
-        checked first, because a pid written down minutes ago can be an unrelated program's by now."""
+        checked first, because a pid written down minutes ago can be an unrelated program's by now.
+
+        Returns "" or the one sentence about the lines that are not a process group id at all, for
+        the caller to put in the run's reason; it is also written to stderr and the audit log, once,
+        here, where the file was read."""
         state = self._load(run_dir)
         tools = state.tools if state is not None else {}
         seen: set[int] = set()
+        junk: list[str] = []
         for _ in range(TOOL_KILL_PASSES):
+            for line in _tool_pgid_junk(run_dir):
+                if line not in junk:                       # the same torn line on every pass
+                    junk.append(line)
             fresh = [pgid for pgid in _tool_pgids(run_dir) if pgid not in seen]
             if not fresh:
-                return
+                break
             kill_tool_groups(run_dir, tools, skip=seen)   # checked kill; a group it skips is left alone
             seen.update(fresh)
             time.sleep(0.05)                     # let a tool starting now record itself
+        return self._report_junk_pgids(run_dir, junk)
+
+    def _report_junk_pgids(self, run_dir: Path, junk: list[str]) -> str:
+        """Say the one sentence in the two places a person looks — this process's stderr, as it
+        happens, and this site's guard log, the file the scope page shows (one record, in the
+        guard's own shape, so its row reads like every other row there) — and hand it back."""
+        if not junk:
+            return ""
+        note = _junk_pgids_note(junk)
+        print(f"scan: warning: {run_dir.parent.name}/{run_dir.name}: {note}", file=sys.stderr)
+        record = {"ts": now_iso(), "run": run_dir.name, "result": "NOTED", "tool": "tool-pgids",
+                  "reason": note}
+        try:
+            audit = self.runs_root / run_dir.parent.name / "audit.jsonl"
+            audit.parent.mkdir(parents=True, exist_ok=True)
+            with open(audit, "a") as f:                    # the guard appends to the same file
+                f.write(json.dumps(record) + "\n")
+        except OSError:
+            pass                    # a note that cannot be written must not abort the kill
+        return note
 
     # -- reading -------------------------------------------------------------------------------
 

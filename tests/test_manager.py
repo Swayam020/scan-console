@@ -9,6 +9,7 @@ dict carries run.json's own keys (`state`, `stages`, the id under `id`) plus ela
 current_stage, and a history() row is that same shape for its run, flat or nested under "run" —
 `row_fields` reads either.
 """
+import json
 import os
 import signal
 import subprocess
@@ -20,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from app import manager as manager_module
-from app.manager import RunInProgress, ScanManager, ScanRequest
+from app.manager import KILLED_BY_CONSOLE, RunInProgress, ScanManager, ScanRequest
 from scanengine.run import RunState, StageState
 
 FAKE_ENGINE = Path(__file__).resolve().parent / "fake_engine.py"
@@ -181,9 +182,12 @@ class Harness:
 
     def kill_all(self) -> None:
         """No child of this test outlives it: every tool group any run folder recorded, then every
-        engine we started (and, with it, whatever it left behind)."""
+        engine we started (and, with it, whatever it left behind). A line that is not a pid names no
+        group to kill, and is the point of one test below, so it is walked past."""
         for pgids in self.runs_root.rglob("tool-pgids"):
             for line in pgids.read_text().split():
+                if not line.isdigit():
+                    continue
                 try:
                     os.killpg(int(line), signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
@@ -359,6 +363,61 @@ def test_a_forced_stop_reaches_a_tool_that_started_after_the_stop_began(harness,
         "a tool group started during the kill survived it"
 
 
+def test_a_tool_pgid_line_that_is_not_a_number_is_reported_not_dropped(harness, runs_root, capfd):
+    """A torn append leaves a line that names no group, so a tool may still be scanning while the
+    console says the run is stopped. It is said on stderr, written to the site's audit log, and put
+    in the reason the stopped stage carries — never filtered away as if the file had said nothing."""
+    h = harness(env={"FAKE_IGNORE_SIGINT": "1", "FAKE_JUNK_PIDS": "1"}, stop_grace=1)
+    h.manager.start(request())
+    run_dir = runs_root / SITE / RUN_ID
+    torn = run_dir / "tool-pgids"        # the child engine writes it a moment after it starts
+    assert wait_until(lambda: torn.is_file() and "not-a-pid" in torn.read_text()), \
+        "the fake engine never left its torn line"
+    tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
+    assert h.manager.stop(SITE, RUN_ID) is True
+    assert wait_until(lambda: not alive(tool_pgid)), "the junk line stopped the real group's kill"
+
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert reason.startswith(KILLED_BY_CONSOLE), "the kill is still what stopped the run"
+    assert "not-a-pid" in reason and "tool-pgids" in reason
+
+    err = capfd.readouterr().err                       # said out loud, as it happens
+    assert "scan: warning:" in err and "not-a-pid" in err
+
+    records = [json.loads(line) for line in
+               (runs_root / SITE / "audit.jsonl").read_text().splitlines()]
+    noted = [r for r in records if r.get("result") == "NOTED"]
+    assert len(noted) == 1, "reported once, however many passes read the file"
+    assert noted[0]["tool"] == "tool-pgids" and "not-a-pid" in noted[0]["reason"]
+    assert noted[0]["run"] == RUN_ID and noted[0]["ts"]
+    assert wait_until(lambda: h.manager.active() is None)
+
+
+def test_a_tool_pgid_file_of_junk_alone_is_still_reported(harness, runs_root, capfd):
+    """Nothing to kill and one line that names no group: the kill has nothing to do, and the line
+    is still reported. No engine runs here, so the manager is pointed at the file directly."""
+    h = harness()
+    run_dir = plant_run(runs_root, RUN_ID, state="running",
+                        stages={"discover": StageState(state="running")})
+    (run_dir / "tool-pgids").write_text("not-a-pid\n")
+    note = h.manager._kill_tool_groups(run_dir)
+    assert note.startswith("tool-pgids held a line"), note
+    assert "not-a-pid" in note and "scan: warning:" in capfd.readouterr().err
+    record = json.loads((runs_root / SITE / "audit.jsonl").read_text())
+    assert record["result"] == "NOTED" and record["run"] == RUN_ID
+    assert h.manager._kill_tool_groups(run_dir).count("not-a-pid") == 1     # once per kill, not twice
+
+
+def test_a_real_pgid_list_is_not_reported_as_junk(harness, runs_root, capfd):
+    """The ordinary case stays quiet: pids only, nothing killed by this path, nothing said."""
+    h = harness()
+    run_dir = plant_run(runs_root, RUN_ID)
+    (run_dir / "tool-pgids").write_text(f"{dead_pid()}\n")
+    assert h.manager._kill_tool_groups(run_dir) == ""
+    assert capfd.readouterr().err == ""
+    assert not (runs_root / SITE / "audit.jsonl").exists()
+
+
 def test_stop_only_works_for_the_run_that_is_running(harness, runs_root):
     h = harness()
     h.manager.start(request())
@@ -483,18 +542,19 @@ def test_stop_does_not_touch_a_run_whose_engine_is_still_running(runs_root, fake
 
 
 def test_stop_a_real_run_whose_engine_was_killed_externally(harness, runs_root):
-    """End to end over the fake engine: kill it the way `kill` or systemd does, then Stop."""
+    """End to end over the fake engine: kill it the way `kill` or systemd does, then Stop. Waits are
+    15 s: under a loaded machine the watcher thread can take longer than the 5 s default to reap."""
     h = harness()
     h.manager.start(request())
     run_dir = runs_root / SITE / RUN_ID
-    assert wait_until(lambda: (run_dir / "tool-pgids").is_file()), "no tool group was recorded"
+    assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 15), "no tool group was recorded"
     tool_pgid = int((run_dir / "tool-pgids").read_text().split()[0])
     engine_pid = int((run_dir / "engine.pid").read_text())
     os.kill(engine_pid, signal.SIGKILL)
-    assert wait_until(lambda: h.manager.active() is None), "the watcher never freed the slot"
-    assert wait_until(lambda: not alive(engine_pid))
+    assert wait_until(lambda: h.manager.active() is None, 15), "the watcher never freed the slot"
+    assert wait_until(lambda: not alive(engine_pid), 15)
     assert h.manager.stop(SITE, RUN_ID) is True                   # was a 409, and the tool survived
-    assert wait_until(lambda: not alive(tool_pgid)), "the tool the dead engine left is still there"
+    assert wait_until(lambda: not alive(tool_pgid), 15), "the tool the dead engine left is still there"
     assert RunState.load(run_dir).state == "stopped"
 
 

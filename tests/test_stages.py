@@ -1079,3 +1079,231 @@ def test_web_takes_an_ai_port_from_versions_too(tmp_path):
     guard = FakeGuard(tmp_path)
     web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, tools=tool_infos("nuclei")))
     assert guard.calls[0][1][:2] == ["-u", "http://192.0.2.2:11434"]
+
+
+# --- every call has a ceiling (audit 8) ------------------------------------------------------
+# The guard kills the tool's whole group past the timeout it was given and raises TimeoutExpired;
+# these tests play that raise, so no real tool starts. A hung nmap or nuclei ends as a stage that
+# says "timed out after N min", not a run sitting `running` until somebody presses Stop.
+from scanengine.stages import timeout_reason                          # noqa: E402
+
+
+def test_timeout_reason_says_the_minutes_and_nothing_else():
+    assert timeout_reason(20 * 60) == "timed out after 20 min"
+    assert timeout_reason(45 * 60) == "timed out after 45 min"
+    assert timeout_reason(120 * 60) == "timed out after 120 min"
+
+
+def test_every_stage_names_the_ceiling_the_audit_gave_it():
+    assert discover.SWEEP_TIMEOUT == 20 * 60
+    assert ports.NAABU_TIMEOUT == 30 * 60 and ports.NMAP_TIMEOUT == 45 * 60
+    assert versions.VERSIONS_TIMEOUT == 90 * 60
+    assert smb.NXC_TIMEOUT == 20 * 60
+    assert web.HTTPX_TIMEOUT == 30 * 60 and web.NUCLEI_TIMEOUT == 120 * 60
+
+
+def test_no_stage_call_is_left_without_a_timeout():
+    """A new call must name its ceiling: read the stages' source rather than trust a run."""
+    import ast
+
+    missing = []
+    for path in sorted(Path(discover.__file__).parent.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "call" and isinstance(node.func.value, ast.Attribute)
+                    and node.func.value.attr == "guard"
+                    and not any(kw.arg == "timeout" for kw in node.keywords)):
+                missing.append(f"{path.name}:{node.lineno}")
+    assert missing == []
+
+
+def hangs(tool, others=None, nth=0):
+    """A guard handler that raises what the guard raises once it has killed the group, on the
+    `nth`th call of `tool` (0 = the first). Any other call goes to `others(tool, args, log)`."""
+    seen = {"n": 0}
+
+    def handler(tool_name, args, log_name):
+        if tool_name == tool:
+            if seen["n"] == nth:
+                raise subprocess.TimeoutExpired(tool_name, 0)
+            seen["n"] += 1
+        return others(tool_name, args, log_name) if others else 0
+
+    return handler
+
+
+def live_hosts(tmp_path, ips=("192.0.2.2",)):
+    (tmp_path / "hosts.json").write_text(
+        json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"} for ip in ips]))
+
+
+def test_discover_a_hung_ping_sweep_fails_the_stage(tmp_path):
+    guard = FakeGuard(tmp_path, handler=hangs("nmap"))
+    result = discover.run(make_ctx(tmp_path, guard))
+    assert guard.timeouts == [discover.SWEEP_TIMEOUT]
+    assert result.state == "failed" and result.reason == "timed out after 20 min"
+
+
+def test_discover_a_hung_arp_scan_is_noted_and_the_sweep_stands(tmp_path):
+    def others(tool_name, args, log_name):
+        if tool_name == "nmap":
+            (tmp_path / "discover.xml").write_text(nmap_xml(xhost("192.0.2.2")))
+        return 0
+
+    guard = FakeGuard(tmp_path, handler=hangs("arp-scan", others))
+    result = discover.run(make_ctx(tmp_path, guard, addrs=ON_LINK,
+                                   tools=tool_infos("nmap", "arp-scan",
+                                                    privileged=("arp-scan",))))
+    assert guard.timeouts == [discover.SWEEP_TIMEOUT, discover.SWEEP_TIMEOUT]
+    # a lost ARP sweep is a note, never a failed stage: the sweep and the kernel table still stand
+    assert result.state == "done" and result.counts["live"] == 1
+    assert result.counts["arp_scan"] == "failed: arp-scan timed out after 20 min"
+
+
+def test_ports_a_hung_nmap_only_scan_fails_the_stage(tmp_path):
+    live_hosts(tmp_path)
+    guard = FakeGuard(tmp_path, handler=hangs("nmap"))
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000}))
+    assert guard.timeouts == [ports.NMAP_TIMEOUT]
+    assert result.state == "failed" and result.reason == "timed out after 45 min"
+    assert not (tmp_path / "ports.json").exists()        # nothing half-written for the next stage
+
+
+def test_ports_a_hung_naabu_fails_the_stage_and_nmap_never_runs(tmp_path):
+    live_hosts(tmp_path)
+    guard = FakeGuard(tmp_path, handler=hangs("naabu"))
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu")))
+    assert guard.timeouts == [ports.NAABU_TIMEOUT] and [t for t, _ in guard.calls] == ["naabu"]
+    assert result.state == "failed" and result.reason == "timed out after 30 min"
+
+
+def test_ports_a_hung_confirming_nmap_fails_the_stage(tmp_path):
+    live_hosts(tmp_path)
+
+    def others(tool_name, args, log_name):
+        if tool_name == "naabu":
+            (tmp_path / "naabu.json").write_text(
+                json.dumps({"ip": "192.0.2.2", "port": 22, "protocol": "tcp", "tls": False}) + "\n")
+        return 0
+
+    guard = FakeGuard(tmp_path, handler=hangs("nmap", others))
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu")))
+    assert [t for t, _ in guard.calls] == ["naabu", "nmap"]
+    assert guard.timeouts == [ports.NAABU_TIMEOUT, ports.NMAP_TIMEOUT]
+    assert result.state == "failed" and result.reason == "timed out after 45 min"
+
+
+def test_versions_a_hung_version_scan_fails_the_stage(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [445]})
+    guard = FakeGuard(tmp_path, handler=hangs("nmap"))
+    result = versions.run(make_ctx(tmp_path, guard))
+    assert guard.timeouts == [versions.VERSIONS_TIMEOUT]
+    assert result.state == "failed" and result.reason == "timed out after 90 min"
+
+
+def test_smb_a_hung_fingerprint_fails_the_stage(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [445]})
+    guard = FakeGuard(tmp_path, handler=hangs("nxc"))
+    result = smb.run(make_ctx(tmp_path, guard, tools=tool_infos("nxc")))
+    assert guard.timeouts == [smb.NXC_TIMEOUT]
+    assert result.state == "failed" and result.reason == "timed out after 20 min"
+
+
+def test_web_a_hung_httpx_fails_the_stage_before_any_nuclei(tmp_path):
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    guard = FakeGuard(tmp_path, handler=hangs("httpx"))
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
+                              tools=tool_infos("httpx", "nuclei")))
+    assert guard.timeouts == [web.HTTPX_TIMEOUT] and [t for t, _ in guard.calls] == ["httpx"]
+    assert result.state == "failed" and result.reason == "timed out after 30 min"
+
+
+def nuclei_files(tmp_path):
+    """An `others` handler over one run folder: a nuclei call writes one finding to the pass's own
+    `-jle` file and its `-stats` line, so a later pass has something to read."""
+
+    def write(tool_name, args, log_name):
+        out = args[args.index("-jle") + 1] if "-jle" in args else "nuclei.jsonl"
+        (tmp_path / out).write_text(json.dumps(
+            {"template-id": "env-disclosure", "info": {"severity": "info", "name": "a"},
+             "host": "http://192.0.2.2:80", "ip": "192.0.2.2", "port": "80"}) + "\n")
+        (tmp_path / log_name).write_text("[0:00:05] | Templates: 0/9 | Hosts: 0/1 | RPS: 50 | "
+                                         "Errors: 0 | Requests: 10/230 (4%)\n")
+        return 0
+
+    return write
+
+
+def run_two_nuclei_passes_hanging(tmp_path, nth):
+    """web.run without httpx, so the only calls are nuclei pass A then pass B, and the `nth`th of
+    them is the one that hangs."""
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    guard = FakeGuard(tmp_path, handler=hangs("nuclei", nuclei_files(tmp_path), nth=nth))
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
+                              tools=tool_infos("nuclei")))
+    return guard, result
+
+
+def test_web_a_hung_pass_a_fails_the_stage_without_running_pass_b(tmp_path):
+    guard, result = run_two_nuclei_passes_hanging(tmp_path, nth=0)
+    assert [t for t, _ in guard.calls] == ["nuclei"]
+    assert guard.timeouts == [web.NUCLEI_TIMEOUT] and guard.logs == ["web-pass-a.log"]
+    assert result.state == "failed" and result.reason == "timed out after 120 min"
+    assert "pass_b_timed_out" not in result.counts
+
+
+def test_web_a_hung_pass_b_fails_the_stage_and_keeps_what_pass_a_found(tmp_path):
+    guard, result = run_two_nuclei_passes_hanging(tmp_path, nth=1)
+    assert [t for t, _ in guard.calls] == ["nuclei", "nuclei"]
+    assert guard.timeouts == [web.NUCLEI_TIMEOUT, web.NUCLEI_TIMEOUT]
+    assert guard.logs == ["web-pass-a.log", "web-pass-b.log"]
+    assert result.state == "failed" and result.reason == "timed out after 120 min"
+    assert result.counts["pass_b_timed_out"] is True
+    assert result.counts["findings"] == 1                    # pass A's finding is not lost
+    assert (tmp_path / "nuclei.jsonl").read_text().count("env-disclosure") == 1
+
+
+# A hung extra_ports call (AI1) is that call's failure, never the stage's: the top-N result stands.
+
+def test_ports_a_hung_naabu_extra_call_is_counted_and_the_stage_is_done(tmp_path):
+    live_hosts(tmp_path)
+
+    def others(tool_name, args, log_name):
+        if tool_name == "naabu":
+            (tmp_path / "naabu.json").write_text(naabu_line("192.0.2.2", 22))
+        else:
+            (tmp_path / "ports.xml").write_text(nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+        return 0
+
+    guard = FakeGuard(tmp_path, handler=hangs("naabu", others, nth=1))
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000, "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap", "naabu")))
+    assert guard.timeouts[:2] == [ports.NAABU_TIMEOUT, ports.NAABU_TIMEOUT]
+    assert result.state == "done"
+    assert result.counts["extra_ports"] == "failed: timed out after 30 min"
+    assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22]
+
+
+def test_ports_a_hung_nmap_extra_call_sets_its_xml_aside(tmp_path):
+    live_hosts(tmp_path)
+
+    def others(tool_name, args, log_name):
+        (tmp_path / "ports.xml").write_text(nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+        return 0
+
+    def handler(tool_name, args, log_name):
+        if log_name == "ports-extra.log":            # wrote a partial file, then hung
+            (tmp_path / "ports-extra.xml").write_text(
+                nmap_xml(xhost("192.0.2.2", ports=xport(11434, "unknown"))))
+            raise subprocess.TimeoutExpired(tool_name, 0)
+        return others(tool_name, args, log_name)
+
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000, "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap")))
+    assert result.state == "done"
+    assert result.counts["extra_ports"] == "failed: timed out after 45 min"
+    assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22]
+    assert (tmp_path / "ports-extra.failed.xml").exists() and not (tmp_path / "ports-extra.xml").exists()

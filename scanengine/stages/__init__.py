@@ -73,3 +73,10 @@ def unusable_reason(ctx: StageContext, name: str) -> str:
     """Why a stage could not use a tool, naming it: the identity-check reason, or not installed."""
     info = ctx.tools.get(name)
     return info.rejected if info is not None and info.rejected else f"{name} is not installed"
+
+
+def timeout_reason(seconds: float) -> str:
+    """What a stage says when a tool ran past the ceiling it was given (audit 8): the stage name is
+    already in run.json, so the reason names the one thing worth knowing — how long it was given.
+    Minutes, the unit every ceiling here is written in."""
+    return f"timed out after {int(seconds) // 60} min"

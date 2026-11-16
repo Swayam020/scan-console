@@ -16,10 +16,10 @@ not read are stated beside the run's own malformed rules. No site, no file, noth
 
 `render_html` fills `scanengine/templates/report.html` with that context and nothing else — the
 page is standalone (the house stylesheet is inlined, no script, no external asset), and every value
-the run read off the wire is escaped. `render_pdf` prints that page with headless Chrome, and
-`generate` does both into the run folder it read. A missing browser, a Chrome that fails, hangs or
-leaves no PDF behind is a `ReportError`: a report that could not be printed is stated, not handed
-out half-made.
+the run read off the wire is escaped. `render_pdf` prints that page with headless Chrome, in its own
+process group and with a throwaway profile inside the run folder, and `generate` does both into the
+run folder it read. A missing browser, a Chrome that fails, hangs or leaves no PDF behind is a
+`ReportError`: a report that could not be printed is stated, not handed out half-made.
 """
 import base64
 import json
@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from datetime import date, datetime
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
 from scanengine import exceptions as site_exceptions, report_vulns, unclassified, vulns
+from scanengine.guard import _kill_group
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState
@@ -604,6 +606,29 @@ NO_CHROME = "no Chrome found: install google-chrome or chromium, or point CHROME
 PDF_FLAGS = ("--headless=new", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer")
 PDF_BUDGET = "--virtual-time-budget=10000"
 PDF_TIMEOUT = 120                     # a browser that hangs must not hang the report with it
+# one throwaway profile per print, made inside the run folder and deleted again (audit 13): with no
+# --user-data-dir Chrome makes one under $HOME, so two runs share a profile, a locked profile fails
+# the print, and browser state from a run lands in a home directory
+PROFILE_PREFIX = ".chrome-"
+
+
+def _print_in_group(argv, *, timeout, capture_output: bool = False, **kwargs):
+    """The one print of the report: Chrome in its own process group, and past the timeout the whole
+    group goes, the way the guard kills a tool (audit 13). `subprocess.run` kills only the leader,
+    which leaves a browser daemon behind holding the profile and the pipe. Everything else — the
+    captured output, the text mode, the closed stdin — is handed to `Popen` as the caller asks;
+    `capture_output` is a `run` word, so it becomes the two pipes `Popen` does take."""
+    if capture_output:
+        kwargs.setdefault("stdout", subprocess.PIPE)
+        kwargs.setdefault("stderr", subprocess.PIPE)
+    proc = subprocess.Popen(argv, start_new_session=True, **kwargs)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)                     # the daemon and its children, not the leader alone
+        proc.communicate()                    # close the pipes the killed browser left open
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 CSS_PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;_()/'·-")
@@ -683,18 +708,23 @@ def find_chrome() -> str | None:
 
 
 def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
-               timeout: int = PDF_TIMEOUT, run=subprocess.run) -> Path:
+               timeout: int = PDF_TIMEOUT, run=_print_in_group) -> Path:
     """Print an already-written page to `pdf_path` and hand the path back. Every way the print can
     fail is a `ReportError` naming the file: no browser to ask, a browser that could not be started
     or that hung past its timeout, a browser that said it failed, and — the one a caller would
-    otherwise never notice — a browser that exited 0 and left no PDF, or an empty one, behind."""
+    otherwise never notice — a browser that exited 0 and left no PDF, or an empty one, behind.
+
+    The browser gets a profile of its own, made in the folder the PDF lands in and deleted again
+    either way (`PROFILE_PREFIX`), and it runs in its own process group so a timeout takes its
+    children with it; see `_print_in_group`."""
     chrome = chrome or find_chrome()
     if not chrome:
         raise PrintError(NO_CHROME)
     target = pdf_path.resolve()
     target.unlink(missing_ok=True)       # an earlier print must not pass for this one
-    argv = [chrome, *PDF_FLAGS, f"--print-to-pdf={target}", PDF_BUDGET,
-            html_path.resolve().as_uri()]
+    profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX, dir=str(target.parent))
+    argv = [chrome, *PDF_FLAGS, f"--user-data-dir={profile}", f"--print-to-pdf={target}",
+            PDF_BUDGET, html_path.resolve().as_uri()]
     try:
         printed = run(argv, capture_output=True, text=True, timeout=timeout,
                       stdin=subprocess.DEVNULL)
@@ -702,6 +732,8 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
         raise PrintError(f"{target}: Chrome did not finish in {timeout} s") from exc
     except OSError as exc:
         raise PrintError(f"{target}: cannot run {chrome} ({exc})") from exc
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)     # no browser state outlives the print
     if printed.returncode != 0:
         raise PrintError(f"{target}: Chrome exited {printed.returncode}")
     if not target.is_file() or target.stat().st_size == 0:

@@ -9,7 +9,11 @@ from pathlib import Path
 
 from scanengine.parsers import parse_arp_scan, parse_ip_addr, parse_ip_neigh, parse_nmap
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult
+from scanengine.stages import StageContext, StageResult, timeout_reason
+
+# a ping sweep of the whole range gets 20 min (audit 8): past that the run says so and stops,
+# instead of sitting `running` over a hung nmap until somebody presses Stop
+SWEEP_TIMEOUT = 20 * 60
 
 
 def read_neigh() -> str:
@@ -24,7 +28,11 @@ def run(ctx: StageContext) -> StageResult:
     targets = ctx.scope.hosts(ctx.target_range, exclude=ctx.local_ips)
     if not targets:
         return StageResult("failed", reason="no in-scope addresses in the range")
-    rc = ctx.guard.call("nmap", ["-sn", "-n", *targets, "-oX", "discover.xml"], "discover.log")
+    try:
+        rc = ctx.guard.call("nmap", ["-sn", "-n", *targets, "-oX", "discover.xml"],
+                            "discover.log", timeout=SWEEP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return StageResult("failed", reason=timeout_reason(SWEEP_TIMEOUT))
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}")
     status, arp_scan = _arp_scan(ctx, targets)
@@ -61,7 +69,11 @@ def _arp_scan(ctx: StageContext, targets: list[str]) -> tuple[str, dict[str, str
     iface = _on_link_iface(ctx)
     if iface is None:
         return "off-link", {}
-    rc = ctx.guard.call("arp-scan", ["--plain", "--quiet", "-I", iface, *targets], "arp.txt")
+    try:
+        rc = ctx.guard.call("arp-scan", ["--plain", "--quiet", "-I", iface, *targets], "arp.txt",
+                            timeout=SWEEP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return f"failed: arp-scan {timeout_reason(SWEEP_TIMEOUT)}", {}
     if rc != 0:
         return f"failed: arp-scan exited {rc}", {}
     return "used", parse_arp_scan((ctx.run_dir / "arp.txt").read_text(errors="replace"))

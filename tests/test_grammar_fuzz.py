@@ -63,6 +63,12 @@ def assert_safe(tool, final, targets, ctx):
     if tool == "nuclei":
         assert "-rl" not in final and "-c" not in final, final
         assert "-per-host-rate-limit" not in final, final
+    if tool == "httpx":
+        # audit 5: -rl/-t are the guard's to inject from the run's caps, so the grammar's own
+        # output is clean of them and a caller cannot smuggle a louder pair in
+        assert "-rl" not in final and "-t" not in final, final
+    if tool == "naabu":
+        assert "-rate" not in final, final             # ditto: the guard injects the run's rate
     if tool == "nxc":
         # smb, in-scope targets, and exactly one thread count of at most 32 (nxc's default is 256)
         assert final[0] == "smb" and final.count("-t") == 1, final

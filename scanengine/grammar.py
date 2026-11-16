@@ -239,7 +239,10 @@ GRAMMARS.update({
                 "-top-ports": one_of("100", "1000", "full"), "-o": out_path,
                 "-s": one_of("s", "c")},
         target_flags=frozenset({"-host"}),
-        forced=("-rate", "300", "-c", "25", "-retries", "1")),
+        # -rate is not here either: the guard injects the run's port_rate (intensity), never above
+        # the product ceiling, so a fragile network can be calmer than 300 pps. Callers can't pass
+        # it (an unknown flag), and the guard refuses the call if a copy ever appears.
+        forced=("-c", "25", "-retries", "1")),
     "httpx": Grammar(
         bare=frozenset({"-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code",
                         "-tls-grab", "-web-server", "-irh"}),
@@ -251,8 +254,9 @@ GRAMMARS.update({
         # no comma list.
         valued={"-u": target_url, "-o": out_path, "-hash": one_of("sha256")},
         repeatable=frozenset({"-u"}),                    # one -u per candidate URL, one call
-        target_flags=frozenset({"-u"}),
-        forced=("-rl", "50", "-t", "10")),
+        # -rl/-t are not here either: like nuclei's, the guard injects them from the run's
+        # intensity, capped by HTTPX_RPS_MAX / HTTPX_THREADS_MAX. A caller can pass neither.
+        target_flags=frozenset({"-u"})),
     # NetExec: unauthenticated SMB fingerprint only. No -u/-p/-H, no modules, no actions.
     # Threads: nxc's own default is 256 concurrent hosts; at most 32, 16 unless the caller says.
     "nxc": Grammar(lead=("smb",), valued={"-t": int_between(1, 32)}, positional=target_ip,

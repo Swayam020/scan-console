@@ -1,13 +1,14 @@
 """Per-run intensity: site default, optional engagement cap, product ceiling.
 
-web_rps / web_concurrency: nuclei's -rl/-c. tls_parallel: how many testssl.sh children the tls
-stage's one mass-mode call may run at once (testssl's MAX_PARALLEL). The guard is the last word:
-callers can never pass -rl/-c or MAX_PARALLEL, and values above the product ceiling are clamped
-here and in the guard, never forwarded as-is.
+web_rps / web_concurrency: nuclei's -rl/-c, and httpx's -rl/-t (never above httpx's own caps of
+HTTPX_RPS_MAX / HTTPX_THREADS_MAX). tls_parallel: how many testssl.sh children the tls stage's one
+mass-mode call may run at once (testssl's MAX_PARALLEL). port_rate: naabu's -rate, packets per
+second. The guard is the last word: callers can never pass -rl/-c/-t/-rate or MAX_PARALLEL, and
+values above a product or a tool ceiling are clamped here and in the guard, never forwarded as-is.
 
-tls_parallel is optional everywhere: None on a site means the product default (4), None on an
-engagement means no cap. It stays None through resolve_intensity when neither sets it, so an
-engagement written before tls_parallel existed keeps its checksum.
+tls_parallel and port_rate are optional everywhere: None on a site means the product default (4
+and 300), None on an engagement means no cap. Both stay None through resolve_intensity when neither
+sets it, so an engagement written before they existed keeps its checksum.
 """
 from __future__ import annotations
 
@@ -19,6 +20,12 @@ WEB_RPS_CEILING = 150
 WEB_CONCURRENCY_CEILING = 25
 TLS_PARALLEL_DEFAULT = 4
 TLS_PARALLEL_CEILING = 8
+PORT_RATE_DEFAULT = 300        # what naabu has always been forced with, now a cap that can lower
+PORT_RATE_CEILING = 300        # a site or an engagement can only slow naabu down, never speed it up
+# httpx's own two rate flags, the values the grammar used to force before the run's caps existed:
+# a louder site does not make httpx louder, but a fragile network does make it quieter.
+HTTPX_RPS_MAX = 50
+HTTPX_THREADS_MAX = 10
 
 
 @dataclass(frozen=True)
@@ -26,6 +33,7 @@ class Intensity:
     web_rps: int
     web_concurrency: int
     tls_parallel: int | None = None    # None: product default on a site, no cap on an engagement
+    port_rate: int | None = None       # naabu -rate: ditto (product default 300, ceiling 300)
 
 
 DEFAULT_INTENSITY = Intensity(WEB_RPS_DEFAULT, WEB_CONCURRENCY_DEFAULT)
@@ -43,30 +51,33 @@ def parse_intensity(block, where: str, *, required: bool) -> Intensity | None:
 
     When required is True (site.yml), a missing block yields the product defaults.
     A present mapping may omit a key (site defaults apply). On an engagement both
-    keys are required if the block is present.
+    keys are required if the block is present. tls_parallel and port_rate are
+    optional on either: absent means the product default (site) or no cap (engagement).
     """
     if block is None:
         return DEFAULT_INTENSITY if required else None
     if not isinstance(block, dict):
         raise ValueError(f"{where}: intensity must be a mapping of web_rps and web_concurrency")
-    unknown = set(block) - {"web_rps", "web_concurrency", "tls_parallel"}
+    unknown = set(block) - {"web_rps", "web_concurrency", "tls_parallel", "port_rate"}
     if unknown:
         key = sorted(unknown)[0]
         raise ValueError(f"{where}: intensity.{key}: unknown key")
     tls = (None if "tls_parallel" not in block
            else _positive_int(block["tls_parallel"], "intensity.tls_parallel", where))
+    rate = (None if "port_rate" not in block
+            else _positive_int(block["port_rate"], "intensity.port_rate", where))
     if required:
         rps = (WEB_RPS_DEFAULT if "web_rps" not in block
                else _positive_int(block["web_rps"], "intensity.web_rps", where))
         conc = (WEB_CONCURRENCY_DEFAULT if "web_concurrency" not in block
                 else _positive_int(block["web_concurrency"], "intensity.web_concurrency", where))
-        return Intensity(rps, conc, tls)
+        return Intensity(rps, conc, tls, rate)
     if "web_rps" not in block or "web_concurrency" not in block:
         missing = "web_rps" if "web_rps" not in block else "web_concurrency"
         raise ValueError(f"{where}: intensity.{missing}: missing required key")
     return Intensity(_positive_int(block["web_rps"], "intensity.web_rps", where),
                      _positive_int(block["web_concurrency"], "intensity.web_concurrency", where),
-                     tls)
+                     tls, rate)
 
 
 def resolve_intensity(site: Intensity, engagement: Intensity | None = None,
@@ -105,7 +116,18 @@ def resolve_intensity(site: Intensity, engagement: Intensity | None = None,
     if tls is None and note_default:
         notes.append(f"tls_parallel {TLS_PARALLEL_DEFAULT} = product default, not set in site or "
                      "engagement")
-    return Intensity(rps, conc, tls), notes
+    rate = site.port_rate
+    if engagement is not None and engagement.port_rate is not None:
+        current = PORT_RATE_DEFAULT if rate is None else rate
+        if engagement.port_rate < current:
+            notes.append(f"engagement intensity port_rate {engagement.port_rate} caps the "
+                         f"site port_rate {current}")
+        rate = min(current, engagement.port_rate)
+    if rate is not None and rate > PORT_RATE_CEILING:
+        notes.append(f"port_rate {rate} exceeds product ceiling {PORT_RATE_CEILING}; "
+                     f"clamped to {PORT_RATE_CEILING}")
+        rate = PORT_RATE_CEILING
+    return Intensity(rps, conc, tls, rate), notes
 
 
 def tls_parallel_source(site: Intensity, engagement: Intensity | None = None) -> str:
@@ -128,3 +150,17 @@ def tls_parallel_of(intensity: Intensity) -> int:
     """The testssl MAX_PARALLEL to use: the set value (default 4), never above the ceiling."""
     n = TLS_PARALLEL_DEFAULT if intensity.tls_parallel is None else intensity.tls_parallel
     return max(1, min(n, TLS_PARALLEL_CEILING))
+
+
+def port_rate_of(intensity: Intensity) -> int:
+    """The naabu -rate to inject: the set value (default 300 pps), never above the ceiling."""
+    n = PORT_RATE_DEFAULT if intensity.port_rate is None else intensity.port_rate
+    return max(1, min(n, PORT_RATE_CEILING))
+
+
+def httpx_limits(intensity: Intensity) -> tuple[int, int]:
+    """The (-rl, -t) to inject for httpx: the run's web caps, capped by the product ceiling and
+    then by httpx's own two maxima — a loud site never makes httpx louder than the 50/10 it had
+    before the caps existed, and a quiet one makes it quieter."""
+    capped, _ = clamp_to_ceiling(intensity)                 # the run was already told about these
+    return min(capped.web_rps, HTTPX_RPS_MAX), min(capped.web_concurrency, HTTPX_THREADS_MAX)

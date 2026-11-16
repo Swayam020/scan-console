@@ -276,6 +276,54 @@ def test_guard_default_intensity_matches_today(ctx, tmp_path):
     assert nuclei_guard(ctx, tmp_path).intensity == DEFAULT_INTENSITY
 
 
+# --- httpx and naabu take the run's caps as nuclei does (audit 5) ------------------------------
+from scanengine.intensity import Intensity as _I    # noqa: E402
+
+
+def rate_guard(ctx, tmp_path, tool, intensity=None):
+    return Guard(ctx, tmp_path / "audit.jsonl", {tool: "/bin/true"}, intensity=intensity)
+
+
+@pytest.mark.parametrize("intensity,want", [
+    (None, ["-rl", "50", "-t", "10"]),                 # exactly what the grammar used to force
+    (_I(80, 20), ["-rl", "50", "-t", "10"]),           # never louder than httpx's own 50/10
+    (_I(20, 4), ["-rl", "20", "-t", "4"]),             # a fragile network: a quieter httpx
+    (_I(200, 40), ["-rl", "50", "-t", "10"])])         # the product ceiling applies first
+def test_guard_injects_httpx_limits_from_the_run_caps(ctx, tmp_path, intensity, want):
+    argv = rate_guard(ctx, tmp_path, "httpx", intensity).vet(
+        "httpx", ["-u", "http://192.0.2.5:80", "-json"])
+    assert argv[-4:] == want
+    assert argv.count("-rl") == 1 and argv.count("-t") == 1
+    assert audit_lines(tmp_path)[-1]["args"][-4:] == want      # the audited line carries them
+
+
+@pytest.mark.parametrize("extra", [["-rl", "50"], ["-t", "10"], ["-t", "1"]])
+def test_guard_refuses_a_caller_httpx_rate_flag(ctx, tmp_path, extra):
+    g = rate_guard(ctx, tmp_path, "httpx")
+    with pytest.raises(Refused):
+        g.vet("httpx", ["-u", "http://192.0.2.5:80", *extra])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+@pytest.mark.parametrize("intensity,want", [
+    (None, "300"),                     # what naabu has always been forced with
+    (_I(50, 10, None, 100), "100"),    # a site or an approval can only lower it
+    (_I(50, 10, None, 400), "300")])   # and never above the ceiling
+def test_guard_injects_naabu_rate_from_the_run_caps(ctx, tmp_path, intensity, want):
+    argv = rate_guard(ctx, tmp_path, "naabu", intensity).vet("naabu", ["-host", "192.0.2.5"])
+    assert argv[-2:] == ["-rate", want] and argv.count("-rate") == 1
+    # the binary, the vetted call, the grammar's own forced flags, then the guard's rate
+    assert argv[1:] == ["-host", "192.0.2.5", "-c", "25", "-retries", "1", "-rate", want]
+    assert audit_lines(tmp_path)[-1]["args"][-2:] == ["-rate", want]
+
+
+def test_guard_refuses_a_caller_naabu_rate(ctx, tmp_path):
+    g = rate_guard(ctx, tmp_path, "naabu")
+    with pytest.raises(Refused):
+        g.vet("naabu", ["-host", "192.0.2.5", "-rate", "9999"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
 
 # --- testssl-mass: MAX_PARALLEL / MAX_WAIT_TEST from the run's intensity (plan E) ---------------
 from scanengine.grammar import mass_line, mass_targets_path    # noqa: E402

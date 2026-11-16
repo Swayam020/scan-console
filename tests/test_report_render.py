@@ -17,8 +17,10 @@ no script and no inline handler at all. The stylesheet is the skill's, copied ve
 
 `render_pdf` is tested against a fake subprocess, never a real browser: the exact argv the plan pins,
 and a refusal for every way the print can fail — no Chrome, a non-zero exit, a timeout, a PDF never
-written or written empty. The data is the Task 2 fixture: three RFC 5737 hosts, three findings, a
-diff against an earlier run, two alert groups.
+written or written empty. The print's own process handling (a throwaway profile in the run folder, a
+new session, a whole-group kill) is tested against a plain Python script standing in for the browser:
+no scanning tool and no browser starts anywhere here. The data is the Task 2 fixture: three RFC 5737
+hosts, three findings, a diff against an earlier run, two alert groups.
 
 Section 7 also states what the pre-run doctor found on this host (M7 Task 10), and there the two
 properties above are the whole test: the sentence is asserted *inside* section 7, between headings
@@ -39,6 +41,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from html import unescape
 from pathlib import Path
 
@@ -1041,10 +1044,103 @@ def test_render_pdf_hands_chrome_exactly_the_argv_the_plan_pins(page_files):
     assert render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome",
                       run=printed) == pdf_path
     argv, kwargs = printed.calls[0]
-    assert argv == ["/usr/bin/google-chrome", "--headless=new", "--disable-gpu", "--no-sandbox",
-                    "--no-pdf-header-footer", f"--print-to-pdf={pdf_path.resolve()}",
-                    "--virtual-time-budget=10000", html_path.resolve().as_uri()]
+    # one flag is the run's, not the plan's: the throwaway profile this print made for itself
+    assert argv[:5] == ["/usr/bin/google-chrome", "--headless=new", "--disable-gpu",
+                        "--no-sandbox", "--no-pdf-header-footer"]
+    assert argv[5].startswith("--user-data-dir=")
+    assert argv[6:] == [f"--print-to-pdf={pdf_path.resolve()}", "--virtual-time-budget=10000",
+                        html_path.resolve().as_uri()]
     assert kwargs.get("timeout") == 120           # a browser that hangs must not hang the report
+
+
+# --- the throwaway profile, and killing a hung browser whole (audit 13) -------------------------
+
+class ProfileProbe(FakeChrome):
+    """The fake browser, looking at the profile it was handed: a directory, in the folder the PDF
+    lands in, that exists while the print is running."""
+
+    def __call__(self, argv, **kwargs):
+        dirs = [a.split("=", 1)[1] for a in argv if a.startswith("--user-data-dir=")]
+        assert len(dirs) == 1, f"not exactly one --user-data-dir= in {argv}"
+        self.profile, self.existed = dirs[0], Path(dirs[0]).is_dir()
+        return super().__call__(argv, **kwargs)
+
+
+def test_chrome_gets_a_profile_of_its_own_inside_the_run_folder(page_files):
+    """No --user-data-dir and Chrome makes a profile under $HOME: two runs share one profile, a
+    locked profile fails the print, and browser state from a run sits in a home directory."""
+    html_path, pdf_path = page_files
+    probe = ProfileProbe()
+    render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=probe)
+    assert probe.existed, "the profile was named but not there for the browser to use"
+    assert Path(probe.profile).is_absolute() and Path(probe.profile).parent == pdf_path.parent
+    assert Path(probe.profile).name.startswith(report.PROFILE_PREFIX)
+
+
+def test_the_profile_is_left_behind_by_no_print(page_files):
+    """A print that fails leaves the run folder as it found it: the profile goes either way, so a
+    failed report does not pile browser junk into the folder the analyst reads."""
+    html_path, pdf_path = page_files
+    for broken in (FakeChrome(returncode=1), FakeChrome(payload=None),
+                   FakeChrome(raises=lambda argv: subprocess.TimeoutExpired(argv, 120))):
+        with pytest.raises(ReportError):
+            render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=broken)
+        assert not [p for p in pdf_path.parent.iterdir()
+                    if p.name.startswith(report.PROFILE_PREFIX)]
+
+
+def test_print_in_group_starts_the_browser_in_its_own_session(tmp_path):
+    """`subprocess.run` puts the child in this process's group; a timeout would then kill the
+    leader and leave a daemon. A new session makes the leader its own group, so the kill is whole."""
+    seen = tmp_path / "pids"
+    script = tmp_path / "browser.py"
+    script.write_text("#!" + sys.executable + "\n"
+                      "import os, sys\n"
+                      f"with open({str(seen)!r}, 'w') as f:\n"
+                      "    f.write(f'{os.getpid()} {os.getpgid(0)} ' + sys.stdin.read())\n"
+                      "sys.stdout.write('printed\\n')\n", encoding="utf-8")
+    script.chmod(0o755)
+    done = report._print_in_group([sys.executable, str(script)], timeout=60, capture_output=True,
+                                  text=True, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0 and done.stdout == "printed\n"    # the caller still gets a run()
+    pid, pgid = seen.read_text().split()
+    assert pid == pgid, "the browser is not its own session: a group kill would miss its children"
+
+
+def test_a_hung_browser_and_its_child_are_both_killed(tmp_path):
+    """The real thing, with a stand-in browser that hangs: the timeout is a ReportError, the child
+    the browser started is gone with it, and no profile dir is left in the run folder."""
+    import os
+    import time
+
+    child_pid = tmp_path / "child.pid"
+    browser = tmp_path / "fake-browser.py"
+    browser.write_text("#!" + sys.executable + "\n"
+                       "import subprocess, sys, time\n"
+                       f"child = subprocess.Popen(['sleep', '30'])   # a child in this group\n"
+                       f"with open({str(child_pid)!r}, 'w') as f:\n"
+                       "    f.write(str(child.pid))\n"
+                       "time.sleep(30)\n", encoding="utf-8")
+    browser.chmod(0o755)
+    html_path = tmp_path / "report.html"
+    html_path.write_text("<!doctype html><p>x</p>", encoding="utf-8")
+    pdf_path = tmp_path / "report.pdf"
+    with pytest.raises(ReportError, match="did not finish in 1 s"):
+        render_pdf(html_path, pdf_path, chrome=str(browser), timeout=1)
+    pid = int(child_pid.read_text())
+
+    def gone() -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    deadline = time.time() + 10                       # SIGTERM, then SIGKILL, both to the group
+    while time.time() < deadline and not gone():
+        time.sleep(0.1)
+    assert gone(), "the browser's child outlived the print that hung"
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(report.PROFILE_PREFIX)]
 
 
 @pytest.mark.parametrize("broken", [

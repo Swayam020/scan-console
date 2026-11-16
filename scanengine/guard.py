@@ -14,6 +14,12 @@ testssl-mass (one testssl.sh over the tls stage's targets file) gets its concurr
 way: MAX_PARALLEL from the run's tls_parallel (never above the product ceiling) and MAX_WAIT_TEST,
 testssl's per-child timeout. Its children stay in its process group, so Stop reaches them all.
 
+The guard is also the only source of any tool's rate, so a site or an approval can quiet every loud
+tool down and not just two of them (audit 5): nuclei gets -rl/-c, httpx -rl/-t (never above httpx's
+own 50 req/s and 10 threads) and naabu -rate packets/s, each from the run's resolved intensity and
+each capped by its ceiling. No caller can pass those flags; the grammar has them, and the guard
+refuses a call whose argv still carries a copy.
+
 The guard also holds the engagement's approved end (`not_after`): no tool starts once it has passed,
 and a call's timeout is capped at the seconds left in the window, so a run cannot keep sending
 packets past the time the client approved. A tool killed for that reason stops the run exactly as a
@@ -30,7 +36,8 @@ from pathlib import Path
 
 from scanengine.auditlog import append
 from scanengine.grammar import GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused
-from scanengine.intensity import DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, tls_parallel_of
+from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
+                                  port_rate_of, tls_parallel_of)
 
 WINDOW_ENDED = "engagement window ended"
 
@@ -74,21 +81,48 @@ class Guard:
             final, targets = grammar.vet(list(args), self.ctx)
             if tool == "nuclei":
                 final = self._nuclei_limits(final)
+            elif tool == "httpx":
+                final = self._httpx_limits(final)
+            elif tool == "naabu":
+                final = self._naabu_rate(final)
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
         self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets})
         return [path, *final]
 
-    def _nuclei_limits(self, final: list[str]) -> list[str]:
-        """Append the run's -rl/-c, always capped by the product ceiling. Callers never pass them."""
+    def _capped(self) -> Intensity:
+        """The intensity as this guard will use it, plus any ceiling note the run has not heard."""
         capped, notes = clamp_to_ceiling(self.intensity)
         for note in notes:
             print(f"scan: warning: {note}", file=sys.stderr)
+        return capped
+
+    def _nuclei_limits(self, final: list[str]) -> list[str]:
+        """Append the run's -rl/-c, always capped by the product ceiling. Callers never pass them."""
+        capped = self._capped()
         # belt: refuse to stack a second copy if a grammar change ever put them back
         if "-rl" in final or "-c" in final:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
         return [*final, "-rl", str(capped.web_rps), "-c", str(capped.web_concurrency)]
+
+    def _httpx_limits(self, final: list[str]) -> list[str]:
+        """httpx takes the run's caps too (audit 5): -rl/-t, min(run web caps, httpx's own 50/10).
+        Before this the grammar forced 50/10 and no site or approval could lower either."""
+        rps, threads = httpx_limits(self._capped())      # clamped once, so the notes print once
+        # belt: refuse to stack a second copy if a grammar change ever put them back
+        if "-rl" in final or "-t" in final:
+            raise Refused("httpx rate limits are injected by the guard and cannot appear in the call")
+        return [*final, "-rl", str(rps), "-t", str(threads)]
+
+    def _naabu_rate(self, final: list[str]) -> list[str]:
+        """naabu's -rate (packets/s): the run's port_rate, never above the product ceiling, so a
+        fragile network can be quieter than the 300 pps this call always carried (audit 5)."""
+        rate = port_rate_of(self.intensity)
+        # belt: refuse to stack a second copy if a grammar change ever put it back
+        if "-rate" in final:
+            raise Refused("naabu's -rate is injected by the guard and cannot appear in the call")
+        return [*final, "-rate", str(rate)]
 
     def mass_parallel(self) -> int:
         """The MAX_PARALLEL this guard injects for testssl-mass: the one value the tls stage also

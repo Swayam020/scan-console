@@ -22,6 +22,7 @@ http from https), else from ports.json by port number, so the quick profile (no 
 still gets httpx. Without httpx, nuclei runs on the candidates as in M1. Fragile hosts get no
 web probe of any kind.
 """
+import subprocess
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -41,7 +42,7 @@ from scanengine.nuclei_pass_a import (
 )
 from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, unusable_reason, usable
+from scanengine.stages import StageContext, StageResult, timeout_reason, unusable_reason, usable
 
 # 11434 Ollama, 7860 Gradio/Langflow, 8188 ComfyUI, 6274 MCP Inspector, 6333 Qdrant: the AI
 # services AI1 scans for by name, so a port number alone is enough to try HTTP on them (AI2).
@@ -52,6 +53,11 @@ HTTPX_FLAGS = ("-json", "-silent", "-nc", "-title", "-tech-detect", "-status-cod
 PASS_A_JSONL, PASS_B_JSONL = "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl"
 PASS_A_LOG, PASS_B_LOG = "web-pass-a.log", "web-pass-b.log"
 MERGED_JSONL = "nuclei.jsonl"
+# what each tool may take before this stage gives up on it (audit 8): httpx answers every candidate
+# in minutes, a nuclei pass over a whole range is the slow half of the run, and neither may sit on
+# the pipeline forever. The guard kills the whole group past the ceiling.
+HTTPX_TIMEOUT = 30 * 60
+NUCLEI_TIMEOUT = 120 * 60
 
 
 def web_urls(versions: dict) -> list[str]:
@@ -183,7 +189,10 @@ def run(ctx: StageContext) -> StageResult:
     counts: dict = {"urls": len(urls)}
     if httpx and urls:
         args = [a for url in urls for a in ("-u", url)] + [*HTTPX_FLAGS, "-o", "httpx.json"]
-        rc = ctx.guard.call("httpx", args, "httpx.log")
+        try:
+            rc = ctx.guard.call("httpx", args, "httpx.log", timeout=HTTPX_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
         if rc != 0:
             return StageResult("failed", reason=f"httpx exited {rc}")
         asked = set(urls)
@@ -256,8 +265,11 @@ def run(ctx: StageContext) -> StageResult:
                                      ctx.report_counts, stop),
                                daemon=True, name="nuclei-pass-a-stats")
     watcher.start()
+    pass_a_timed_out = False
     try:
-        rc_a = ctx.guard.call("nuclei", args_a, PASS_A_LOG)
+        rc_a = ctx.guard.call("nuclei", args_a, PASS_A_LOG, timeout=NUCLEI_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        pass_a_timed_out = True
     finally:
         stop.set()
         watcher.join(timeout=1)
@@ -265,12 +277,21 @@ def run(ctx: StageContext) -> StageResult:
         got = first_nuclei_stats((ctx.run_dir / PASS_A_LOG).read_text(errors="replace"))
         if got is not None:
             _record_pass_a_stats(counts, got[1], len(urls), ctx.report_counts)
+    if pass_a_timed_out:
+        # what pass A got through before the guard killed the group is still worth merging
+        _publish_findings(counts, ctx.run_dir)
+        return StageResult("failed", reason=timeout_reason(NUCLEI_TIMEOUT), counts=counts)
     if rc_a != 0:
         _publish_findings(counts, ctx.run_dir)
         return StageResult("failed", reason=f"nuclei pass A exited {rc_a}", counts=counts)
 
     args_b = [*url_args, "-as", "-jle", PASS_B_JSONL, "-nc"]
-    rc_b = ctx.guard.call("nuclei", args_b, PASS_B_LOG)
+    try:
+        rc_b = ctx.guard.call("nuclei", args_b, PASS_B_LOG, timeout=NUCLEI_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        counts["pass_b_timed_out"] = True
+        _publish_findings(counts, ctx.run_dir)
+        return StageResult("failed", reason=timeout_reason(NUCLEI_TIMEOUT), counts=counts)
     counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
     _publish_findings(counts, ctx.run_dir)
     ctx.report_counts(dict(counts))

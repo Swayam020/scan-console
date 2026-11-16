@@ -14,12 +14,15 @@ report: { org: "Example Org", footer: "Example Org · SOC" }
 # theme: neutral                                 # the plain look: shows no logo, so `logo:` here is refused
 # Optional words a themed report shows (neutral defaults otherwise), under report:
 #   marking: "Confidential · internal"   cover_kicker: "Security assessment"   cover_note: "..."
-# Optional scan intensity (product defaults shown; values above the ceiling are clamped):
+# Optional scan intensity (product defaults shown; values above the ceiling are clamped). The
+# guard injects every one of them, so no stage can pass a louder value:
 #   nuclei -rl/-c: web_rps 50 (ceiling 150), web_concurrency 10 (ceiling 25);
+#   httpx -rl/-t: the same two, never above httpx's own 50 req/s and 10 threads;
+#   port_rate 300 (ceiling 300): naabu's packets per second;
 #   tls_parallel 4 (ceiling 8): testssl.sh targets run at once in the tls stage's one mass-mode
 #   call (1 = one testssl call per target, as before).
-# An engagement's intensity can only lower these.
-# intensity: { web_rps: 50, web_concurrency: 10, tls_parallel: 4 }
+# An engagement's intensity can only lower these, and the checksum binds it.
+# intensity: { web_rps: 50, web_concurrency: 10, tls_parallel: 4, port_rate: 300 }
 # Optional CVE report option (default shown): Ubuntu "no fix released" CVEs under CVSS 7 leave the
 # report's main CVE tables and are listed (and counted) in Appendix G; false keeps them in place.
 # vulns: { hide_low_nofix: true }

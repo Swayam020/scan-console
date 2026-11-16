@@ -14,17 +14,22 @@ those ports and nothing else — the counts say `extra_ports: failed: <tool> exi
 is still done with everything the first call found. `full` asks for none: it already covers them.
 """
 import json
+import subprocess
 from pathlib import Path
 
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, usable
+from scanengine.stages import StageContext, StageResult, timeout_reason, usable
 
 NMAP_TOP_MAX = 1000          # the nmap grammar's --top-ports ceiling
 CAPPED = f"full range needs naabu; nmap scanned the top {NMAP_TOP_MAX}"
 EXTRA_JSON, EXTRA_XML = "naabu-extra.json", "ports-extra.xml"    # the extra_ports call's own files
 EXTRA_LOG, EXTRA_XML_LOG = "naabu-extra.log", "ports-extra.log"
 EXTRA_XML_FAILED = "ports-extra.failed.xml"     # a failed extra call's output, kept as raw, never merged
+# how long each tool may take before the stage gives up on it (audit 8): naabu lists ports fast,
+# nmap's connect scan of the found ones is the slower half, and neither may hang the run
+NAABU_TIMEOUT = 30 * 60
+NMAP_TIMEOUT = 45 * 60
 
 
 def run(ctx: StageContext) -> StageResult:
@@ -41,9 +46,13 @@ def run(ctx: StageContext) -> StageResult:
     # "full" is naabu's word; the grammar's -p would take 1-65535, but an unprivileged nmap
     # connect scan of every port on a /24 is the 12 Nov stall many times over, so it is capped
     capped = top == "full"
-    rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "--top-ports",
-                                 str(NMAP_TOP_MAX) if capped else top, "--max-retries", "1",
-                                 "--stats-every", "30s", *ips, "-oX", "ports.xml"], "ports.log")
+    try:
+        rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "--top-ports",
+                                     str(NMAP_TOP_MAX) if capped else top, "--max-retries", "1",
+                                     "--stats-every", "30s", *ips, "-oX", "ports.xml"],
+                            "ports.log", timeout=NMAP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT))
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}")
     # a profile that names extra ports and is not already asking for the whole range (AI1): a
@@ -61,9 +70,13 @@ def run(ctx: StageContext) -> StageResult:
 
 def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bool,
                      extra: list[int]) -> StageResult:
-    rc = ctx.guard.call("naabu", ["-host", ",".join(ips), "-top-ports", top,
-                                  "-s", "s" if privileged else "c",
-                                  "-json", "-silent", "-nc", "-o", "naabu.json"], "naabu.log")
+    try:
+        rc = ctx.guard.call("naabu", ["-host", ",".join(ips), "-top-ports", top,
+                                      "-s", "s" if privileged else "c",
+                                      "-json", "-silent", "-nc", "-o", "naabu.json"],
+                            "naabu.log", timeout=NAABU_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return StageResult("failed", reason=timeout_reason(NAABU_TIMEOUT))
     if rc != 0:
         return StageResult("failed", reason=f"naabu exited {rc}")
     wanted = set(ips)
@@ -77,9 +90,13 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
         union = sorted({p for ps in found.values() for p in ps})
         # -sT whatever the caps allow: the grammar has no -sS at all (dropped 14 Nov as unused),
         # and a connect scan of known-open ports costs nothing extra
-        rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, union)),
-                                     "--max-retries", "1", "--stats-every", "30s",
-                                     *sorted(found, key=ip_key), "-oX", "ports.xml"], "ports.log")
+        try:
+            rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, union)),
+                                         "--max-retries", "1", "--stats-every", "30s",
+                                         *sorted(found, key=ip_key), "-oX", "ports.xml"],
+                                "ports.log", timeout=NMAP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT))
         if rc != 0:
             return StageResult("failed", reason=f"nmap exited {rc}")
         confirmed = {ip: h["ports"] for ip, h in parse_nmap(ctx.run_dir / "ports.xml").items()}
@@ -96,9 +113,13 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
 def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged: bool,
                  found: dict[str, list[int]], wanted: set[str]):
     """The extra_ports call, merged into `found` in place; what run.counts should say about it."""
-    rc = ctx.guard.call("naabu", ["-host", ",".join(ips), "-p", ",".join(map(str, extra)),
-                                  "-s", "s" if privileged else "c",
-                                  "-json", "-silent", "-nc", "-o", EXTRA_JSON], EXTRA_LOG)
+    try:
+        rc = ctx.guard.call("naabu", ["-host", ",".join(ips), "-p", ",".join(map(str, extra)),
+                                      "-s", "s" if privileged else "c",
+                                      "-json", "-silent", "-nc", "-o", EXTRA_JSON], EXTRA_LOG,
+                            timeout=NAABU_TIMEOUT)
+    except subprocess.TimeoutExpired:                # the extra call may not hang the run either
+        return f"failed: {timeout_reason(NAABU_TIMEOUT)}"
     if rc != 0:
         return f"failed: naabu exited {rc}"          # the top-N result stands: not a stage failure
     more = {ip: ps for ip, ps in parse_naabu(ctx.run_dir / EXTRA_JSON).items() if ip in wanted}
@@ -109,14 +130,19 @@ def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged
 
 def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
     """The same call for the no-naabu path, into ports-extra.xml; derive merges the two XMLs."""
-    rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, extra)),
-                                 "--max-retries", "1", "--stats-every", "30s",
-                                 *ips, "-oX", EXTRA_XML], EXTRA_XML_LOG)
+    try:
+        rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, extra)),
+                                     "--max-retries", "1", "--stats-every", "30s",
+                                     *ips, "-oX", EXTRA_XML], EXTRA_XML_LOG, timeout=NMAP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        rc, why = None, timeout_reason(NMAP_TIMEOUT)
+    else:
+        why = f"nmap exited {rc}"
     if rc != 0:
         # the top-1000 result stands; whatever a failed call wrote is set aside, never merged by derive
         if (ctx.run_dir / EXTRA_XML).exists():
             (ctx.run_dir / EXTRA_XML).replace(ctx.run_dir / EXTRA_XML_FAILED)
-        return f"failed: nmap exited {rc}"
+        return f"failed: {why}"
     if not (ctx.run_dir / EXTRA_XML).exists():        # nmap wrote nothing: it found nothing
         return 0
     return sum(len(h["ports"]) for h in parse_nmap(ctx.run_dir / EXTRA_XML).values())

@@ -206,11 +206,13 @@ def _in_scope(scope: Scope, ranges, site: Site, where: str) -> None:
 
 
 def _intensity_doc(intensity: Intensity) -> dict:
-    """The intensity block as written and hashed. tls_parallel only when set, so an approval
-    written before it existed keeps the same checksum."""
+    """The intensity block as written and hashed. tls_parallel and port_rate only when set, so an
+    approval written before either existed keeps the same checksum."""
     doc = {"web_rps": intensity.web_rps, "web_concurrency": intensity.web_concurrency}
     if intensity.tls_parallel is not None:
         doc["tls_parallel"] = intensity.tls_parallel
+    if intensity.port_rate is not None:
+        doc["port_rate"] = intensity.port_rate
     return doc
 
 

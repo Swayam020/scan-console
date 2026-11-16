@@ -304,6 +304,17 @@ def test_site_intensity_rejects_bad_values(tmp_path):
         load_site("lab", root=tmp_path)
 
 
+def test_site_intensity_tls_and_port_rate_are_loaded(tmp_path):
+    """The two optional caps (audit 5 adds port_rate, naabu's packets/s): absent means the product
+    default, and an unknown key next to them is still a load error."""
+    make_site(tmp_path, "lab", config=site_config("lab", intensity={"tls_parallel": 2,
+                                                                    "port_rate": 120}))
+    assert load_site("lab", root=tmp_path).intensity == Intensity(50, 10, 2, 120)
+    make_site(tmp_path, "lab2", config=site_config("lab2", intensity={"port_rates": 120}))
+    with pytest.raises(SiteError, match="port_rates: unknown key"):
+        load_site("lab2", root=tmp_path)
+
+
 def test_example_site_uses_default_intensity(monkeypatch):
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
     assert load_site("example").intensity == DEFAULT_INTENSITY

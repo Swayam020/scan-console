@@ -13,6 +13,8 @@ Env switches (set by the test's launcher):
   FAKE_IGNORE_SIGINT=1      ignore SIGINT, so only the manager's forced kill stops it
   FAKE_LATE_TOOL=SEC        with FAKE_IGNORE_SIGINT: SEC after a SIGINT, start one more tool and
                             record it, as a guard still mid-way through starting one would
+  FAKE_JUNK_PIDS=1          also leave one torn line (`not-a-pid`) in tool-pgids, as an append that
+                            was cut off would: a group the console cannot reach
   FAKE_FINISH=1             write state `done` and exit at once
   FAKE_REFUSE=1             one stderr line and exit 2, with no run folder at all
 """
@@ -83,6 +85,10 @@ def main(argv) -> int:
         return tool
 
     sleeper = spawn_tool()
+    if os.environ.get("FAKE_JUNK_PIDS") == "1":
+        # one line that is not a pid at all, as a torn append would leave: no group to kill
+        with open(run_dir / "tool-pgids", "a") as pgids:
+            pgids.write("not-a-pid\n")
 
     def stop_on_sigint(*_):
         """What the guard does: kill the tool's group, reap it, mark the run stopped, leave."""

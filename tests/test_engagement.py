@@ -680,3 +680,62 @@ def test_a_bad_profile_file_names_the_file_and_the_profile(tmp_path):
 def test_validate_profile_leaves_every_other_key_alone():
     entry = {"stages": ["nonsense"], "top_ports": 99999, "nuclei": "maybe"}
     assert validate_profile("quick", entry) is entry
+
+
+# --- port_rate: the naabu cap an approval can set, and the hash that binds it (audit 5) --------
+
+def test_new_engagement_writes_and_loads_port_rate(site):
+    cap = Intensity(40, 8, None, 120)
+    doc = yaml.safe_load(new(site, intensity=cap).read_text(encoding="utf-8"))
+    assert doc["intensity"] == {"web_rps": 40, "web_concurrency": 8, "port_rate": 120}
+    assert load_engagement(site, EID).intensity == cap
+
+
+def test_the_checksum_covers_port_rate(site):
+    """An approved naabu cap cannot be hand-raised (or lowered) inside an approved file."""
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40,
+                                                           "web_concurrency": 8})]))
+    plain = engagement_checksum(load_engagement(site, EID))
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8,
+                                                           "port_rate": 120})]))
+    capped = engagement_checksum(load_engagement(site, EID))
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8,
+                                                           "port_rate": 300})]))
+    raised = engagement_checksum(load_engagement(site, EID))
+    assert plain != capped != raised and plain != raised
+
+
+def test_an_approval_without_port_rate_keeps_its_checksum(site):
+    """Written before port_rate existed: the same approval, the same hash, no re-approval."""
+    import hashlib
+    import json as _json
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8})]))
+    eng = load_engagement(site, EID)
+    assert eng.intensity.port_rate is None
+    payload = {"id": eng.id, "site": eng.site,
+               "approver": {"name": eng.approver_name, "role": eng.approver_role,
+                            "email": eng.approver_email},
+               "approved_on": eng.approved_on.isoformat(), "ranges": list(eng.ranges),
+               "profiles": list(eng.profiles),
+               "window": {"start": eng.start.isoformat(), "end": eng.end.isoformat()},
+               "scope_sha256": eng.scope_sha256,
+               "intensity": {"web_rps": 40, "web_concurrency": 8}}
+    assert engagement_checksum(eng) == hashlib.sha256(
+        _json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def test_an_edited_port_rate_cap_is_a_refusal(site):
+    new(site, intensity=Intensity(40, 8, None, 200))     # written by the tool, so it is hashed
+    f = site.dir / "engagements" / f"{EID}.yml"
+    doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+    apply_edit(doc, "intensity.port_rate", 3000)         # the edit alone: nobody re-hashed it
+    write_doc(site, doc, sign=False)
+    with pytest.raises(EngagementError, match=r"edited after approval \(or predates checksums\)"):
+        load_engagement(site, EID)
+
+
+def test_load_rejects_a_bad_port_rate(site):
+    write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8,
+                                                           "port_rate": 0})]))
+    with pytest.raises(EngagementError, match="positive integer"):
+        load_engagement(site, EID)

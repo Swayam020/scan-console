@@ -1,11 +1,17 @@
 """versions: service versions and nmap's default scripts on known-open ports.
 Fragile hosts (scope.fragile) are never probed."""
 import json
+import subprocess
 from pathlib import Path
 
 from scanengine.parsers import parse_nmap
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult
+from scanengine.stages import StageContext, StageResult, timeout_reason
+
+# -sV with the default scripts over every known-open port is the slowest call in a run (audit 8);
+# 90 min is generous next to the plan's own numbers, and past it the run says so instead of sitting
+# `running` over a hung nmap
+VERSIONS_TIMEOUT = 90 * 60
 
 
 def run(ctx: StageContext) -> StageResult:
@@ -17,10 +23,13 @@ def run(ctx: StageContext) -> StageResult:
         (ctx.run_dir / "versions.json").write_text("{}")
         return StageResult("done", counts={"probed": 0, "fragile_skipped": skipped})
     union = sorted({p for ps in targets.values() for p in ps})
-    rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-sV", "--script", "default",
-                                 "--stats-every", "30s", "-p", ",".join(map(str, union)),
-                                 *sorted(targets, key=ip_key), "-oX", "versions.xml"],
-                        "versions.log")
+    try:
+        rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-sV", "--script", "default",
+                                     "--stats-every", "30s", "-p", ",".join(map(str, union)),
+                                     *sorted(targets, key=ip_key), "-oX", "versions.xml"],
+                            "versions.log", timeout=VERSIONS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return StageResult("failed", reason=timeout_reason(VERSIONS_TIMEOUT))
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}")
     result = derive(ctx.run_dir)
