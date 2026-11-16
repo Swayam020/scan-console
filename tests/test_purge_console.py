@@ -75,6 +75,7 @@ DERIVED_FILES = {"inventory.json": json.dumps([DEVICE]) + "\n",
                  "diff.json": json.dumps({"new": [], "gone": [], "changed": []}) + "\n",
                  "wazuh.json": json.dumps({"alerts_from_scan": 3}) + "\n",
                  "vulns.json": json.dumps({"matches": []}) + "\n",
+                 "rule-stats.json": json.dumps({"version": 1, "rules": {}}) + "\n",   # M7 E9: derived, listed
                  "analyst.json": json.dumps({"summary": [], "chains": [], "priorities": [],
                                              "gaps": [], "rule_proposals": []}) + "\n",
                  "analyst.md": "## Notes\n", "analyst.status": "done\n"}
@@ -150,7 +151,7 @@ def tree(site_dir):
 
 def run_files_on(page):
     """The artefact list the run page offers, read off its own download links."""
-    return re.findall(rf'/runs/{SITE}/\d{{8}}_\d{{6}}/files/([\w.]+)"', page)
+    return re.findall(rf'/runs/{SITE}/\d{{8}}_\d{{6}}/files/([\w.-]+)"', page)
 
 
 def log_tail_on(page):

@@ -67,6 +67,7 @@ RAW_NAMES = ("arp.txt", "naabu.json", "httpx.json", "nuclei.jsonl", "nuclei-pass
 # `scan rebuild` regenerates them from this run's own raw (D3).
 DERIVED_NAMES = ("hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
                  "wazuh.json", "web-services.json", "inventory.json", "findings.json", "diff.json",
+                 "rule-stats.json",      # scanengine/rulestats.py: `scan rebuild` rewrites it (E9)
                  "vulns.json", "vulns.stale.json", "analyst.json", "analyst.md", "analyst.raw.txt",
                  "analyst.status")
 RECORD_NAMES = ("run.json", "report.html", "report.pdf")     # what nothing can rebuild (D3)

@@ -7,13 +7,16 @@
 {% macro run_links(site, run_id, here="") -%}
 {# The pages a finished run has, the same row wherever you are on one of them: nothing else on the
    console gets you from a run to its devices, and the sidebar cannot hold a link per run. `here` is
-   this page's own slug, so the page you are on is named rather than linked. The Compare link picks
-   this run as the newer half of the pair; a later task adds Scope. #}
+   this page's own slug, so the page you are on is named rather than linked. Unknowns is the run's own
+   count of the devices its rules gave no role to; the Compare link picks this run as the newer half
+   of the pair; a later task adds Scope. #}
 <nav class="run-links">
   {% for slug, label, href in (("run", "Run", "/runs/" ~ site ~ "/" ~ run_id),
                                ("hosts", "Devices", "/runs/" ~ site ~ "/" ~ run_id ~ "/hosts"),
                                ("findings", "Findings",
                                 "/runs/" ~ site ~ "/" ~ run_id ~ "/findings"),
+                               ("unclassified", "Unknowns",
+                                "/runs/" ~ site ~ "/" ~ run_id ~ "/unclassified"),
                                ("compare", "Compare",
                                 "/sites/" ~ site ~ "/compare?b=" ~ run_id)) %}
   {%- if slug == here %}<span class="label">{{ label }}</span>

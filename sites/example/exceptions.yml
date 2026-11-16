@@ -1,0 +1,30 @@
+# Accepted risks and false positives, one item per finding this site has signed off. Optional: a
+# site folder without this file has no exceptions, and that is no gap, so this committed example is
+# a template only — every item below is a comment, and the example site's findings are the ones a
+# site with no exceptions file gets. Copy it into sites/<your site>/ and uncomment what applies.
+# Details: scanengine/exceptions.py (spec §8d site loop).
+#
+# An item matches on two things, both compared exactly: the rule id, and the device — the inventory
+# id, which is that device's first address. Its decision is one of the two forms: `accepted-risk`
+# (real, and this site is living with it) or `false-positive` (not what the rule thinks it is). A
+# finding naming several devices is annotated only when every one of them is excepted for that
+# rule, and the date shown is the acceptance that lapses first.
+#
+# Two promises, which are the whole point of the file: the finding stays in the report, annotated
+# "accepted until DATE" — it keeps its row in findings.json and its place in every count and in the
+# per-rule statistics — and an expired line annotates nothing, so the finding reappears on its own
+# the morning after the date written below. Nothing here deletes a finding or rewrites one, and
+# nothing here needs a run to be re-done.
+#
+# One bad item costs one exception, never the file: the rest still count, and the run page and
+# `scan doctor` print one line per unreadable item. An id no rule has is kept and only questioned,
+# since this site may write that rule next week; a fleet finding's id is dropped with a line of its
+# own, because that finding names agents, not devices.
+#
+# exceptions:
+#   - rule: smbv1-enabled                    # a product rule, one of this site's, or a fleet id
+#     device: 192.0.2.10                     # the inventory id: that device's first address
+#     decision: accepted-risk                # or: false-positive
+#     reason: "kiosk on the visitor VLAN; its firmware is fixed and it holds no data"
+#     approver: "Ada Ray (CISO)"             # the name behind the decision, and in what capacity
+#     expires: 2026-12-31                    # a day, not a timestamp: it lapses the day after

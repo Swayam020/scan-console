@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,6 +60,32 @@ class VulnsResult:
 def kb_path() -> Path:
     env = os.environ.get(KB_ENV)
     return Path(env) if env else default_store_path()
+
+
+def kb_meta_rows():
+    """The KB's meta rows in the shape the doctor dates them — `(feed, retrieved_at)` pairs, the two
+    fields of a `VulnStore.iter_meta()` row (`scanengine/vulnkb/store.py:118-121`) — of the store
+    `kb_path()` names, so every reader that dates this host's knowledge dates one file: the run's gate
+    and `scan doctor` (`scanengine/cli.py`: `_kb_rows` is this) and the console's launch gate
+    (`app/web_scans.py`: `_gate_lines`), which would otherwise tell the operator about a stale KB only
+    once the run it started has refused and died. None when there is nothing to date: no store file,
+    or one that will not open. Both are the KB check's own line to
+    say, and a store this reader cannot open is one `scan: warning:` line on stderr, never a traceback
+    on the caller's — the same line wherever the KB is opened, so a page view says what the command
+    would have said rather than nothing."""
+    path = kb_path()
+    if not path.is_file():
+        return None
+    try:
+        store = VulnStore.open_readonly(path)
+    except sqlite3.Error as exc:
+        print(f"scan: warning: {path}: the vulnerability KB would not open ({exc})",
+              file=sys.stderr)
+        return None
+    try:
+        return [(meta.feed, meta.retrieved_at) for meta in store.iter_meta()]
+    finally:
+        store.close()
 
 
 def _matchable(p: dict) -> bool:

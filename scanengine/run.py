@@ -55,6 +55,12 @@ class RunState:
     # the `checksum:` of the approval this run was gated on (scanengine.engagement): the record of
     # which approval, not just which id; None for a run recorded before engagements were hashed
     engagement_checksum: str | None = None
+    # every gap the doctor found and this run did not block on (`scanengine/doctor.py`: `gap_lines`),
+    # the one it was refused for first when `--allow-gaps` started it anyway, marked
+    # `started despite: <detail>`; [] for a clean host, and for a `run.json` written before this key
+    # existed — `load` defaults an absent key, so a reader never has to tell "no gaps" from "older
+    # engine" (spec §8d step 2, decision E1)
+    pre_run_gaps: list = field(default_factory=list)
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"

@@ -637,3 +637,32 @@ def test_a_site_that_is_there_but_will_not_load_keeps_todays_agent_column(tmp_pa
 def test_a_device_page_of_an_older_inventory_shows_none_of_the_new_blocks(client):
     body = client.get(f"{HOSTS_URL}/192.0.2.20").text
     assert "SMBv1" not in body and "ssh-audit" not in body
+
+
+# --- M7 Task 18: the run's unclassified devices, and the row of links that reaches them -----------
+
+UNCLASSIFIED_URL = f"/runs/{SITE}/{RUN_ID}/unclassified"
+
+
+def test_the_run_page_links_to_its_unknowns_page(tmp_path):
+    """The row of run links is what gets you from a run to everything it has, so it names the
+    unclassified-device page too, the way it already names its devices, its findings and the
+    compare — a run whose devices are half unlabelled is the run this page is for."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS)
+    body = made.get(f"/runs/{SITE}/{RUN_ID}").text
+    assert f'href="{UNCLASSIFIED_URL}"' in body
+    assert "Unknowns" in body
+
+
+def test_the_unknowns_page_lists_the_devices_the_role_filter_keeps(client):
+    """Two pages, one rule (`scanengine/unclassified.py` is the hosts table's own): the devices a
+    `role=unknown` filter keeps are the devices that page lists, and a device it drops is on
+    neither, so a reader cannot be shown two different answers about the same inventory."""
+    filtered = client.get(HOSTS_URL, params={"role": "unknown"}).text
+    assert "/hosts/192.0.2.30" in filtered                       # the one device with no role …
+    assert "/hosts/192.0.2.10" not in filtered                   # … and the two that have one
+    unknowns = client.get(UNCLASSIFIED_URL).text
+    assert "192.0.2.30" in unknowns
+    for device in ("192.0.2.10", "192.0.2.20"):
+        assert device not in unknowns, device

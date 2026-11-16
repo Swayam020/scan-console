@@ -9,6 +9,11 @@ from those files, so a number the run never proved cannot appear. Anything a run
 with no tool versions) reads here as an explicit "not checked"/"not recorded" value, never as a
 zero and never as a crash.
 
+A run that recorded a site also reads that site's own `exceptions.yml` (spec §8d), which annotates
+section 2 and moves nothing: a finding the site has accepted for a date keeps its card, its severity
+count and its action, and gains the date and the decision, while lines of that file the loader could
+not read are stated beside the run's own malformed rules. No site, no file, nothing to annotate.
+
 `render_html` fills `scanengine/templates/report.html` with that context and nothing else — the
 page is standalone (the house stylesheet is inlined, no script, no external asset), and every value
 the run read off the wire is escaped. `render_pdf` prints that page with headless Chrome, and
@@ -22,13 +27,13 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import report_vulns, vulns
+from scanengine import exceptions as site_exceptions, report_vulns, unclassified, vulns
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState
@@ -87,9 +92,16 @@ def _run_state(run_dir: Path) -> RunState:
     if not path.is_file():
         raise ReportError(f"{run_dir}: no run.json; not a run folder")
     try:
-        return RunState.load(run_dir)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        state = RunState.load(run_dir)
     except (ValueError, TypeError, KeyError, OSError) as exc:
         raise ReportError(f"{path}: unreadable run.json ({exc})") from exc
+    # A run.json written before M7 never carried `pre_run_gaps`, and `load` defaults an absent key
+    # to the same [] a clean host writes. Only the file still knows that nobody checked this host,
+    # so the absence is kept here as None: section 7's third answer, beside gaps and no gaps.
+    if isinstance(raw, dict) and "pre_run_gaps" not in raw:
+        state.pre_run_gaps = None
+    return state
 
 
 def _stamp(value, site: Site | None) -> str:
@@ -123,6 +135,9 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None) -> dict
         by_severity[f["severity"]] += 1
     alerts = wazuh.get("alerts_from_scan") if isinstance(wazuh, dict) else None
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
+            # the devices no role was found for, by the hosts table's own rule, printed in the
+            # devices tile's caption: a KPI, so it is here and falls run over run (spec §8d)
+            "unknown_role": len(unclassified.unknown(devices)),
             "agents": {"checked": checked, "devices": len(agented),
                        "addresses": sum(len(d["ips"]) for d in agented),
                        "not_reporting": len(silent)},
@@ -132,14 +147,30 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None) -> dict
             else None}
 
 
-def _expand_findings(findings: list[dict], devices: list[dict]) -> list[dict]:
-    """Worst first, each hit carrying the addresses its device answered on as well as the name."""
+def _expand_findings(findings: list[dict], devices: list[dict], items: list,
+                     today: date) -> list[dict]:
+    """Worst first, each hit carrying the addresses its device answered on as well as the name, and
+    every device the SITE has excepted carrying what that exception says of it under `accepted`
+    (None for every other device, the finding naming no exception at all included). A finding is
+    accepted as a whole only when every device of it is — the rule the findings page applies too,
+    the one function `site_exceptions.accepted` — and then the annotation the card prints is the
+    acceptance that lapses first, the date that answer is given by, so the line under the action and
+    the dates beside the devices cannot disagree."""
     by_id = {d["id"]: d for d in devices}
     expanded = []
     for f in findings:
+        rule = str(f.get("rule") or "")
         hits = [{"id": h["id"], "name": h.get("name") or h["id"],     # a nameless host: the address
-                 "ips": by_id.get(h["id"], {}).get("ips", [h["id"]])} for h in f["devices"]]
-        expanded.append({**f, "devices": hits})
+                 "ips": by_id.get(h["id"], {}).get("ips", [h["id"]]),
+                 "accepted": site_exceptions.status(items, rule, h["id"], today)}
+                for h in f["devices"]]
+        got = site_exceptions.accepted(items, f, today)
+        accepted = None
+        if got is not None and not got["partial"]:
+            # every device is covered, so there is one annotation per device to choose from
+            accepted = next(a for a in (h["accepted"] for h in hits)
+                            if a is not None and a["until"] == got["until"])
+        expanded.append({**f, "devices": hits, "accepted": accepted})
     return expanded
 
 
@@ -308,13 +339,16 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
     run whose engine recorded none, which the template states rather than leaves blank — the
     hosts only ever listed, the site's scope and the site's retention policy, both of which a run
-    that recorded no site cannot state either. The two post-scan stages are not scan stages:
-    `report` is this very page (still running while it prints), and `analyst` gets its own line
-    saying whether section 8 exists and, if not, why. `analyst_error` is that why when the file is
-    there and this reader cannot parse it: a half-written note reads as an unreadable note, never as
-    a stage that was done and said nothing."""
+    that recorded no site cannot state either, and what the pre-run doctor left in
+    `pre_run_gaps` — the names the host lacked, never a value measured off it (None when run.json
+    carried no such key, a run written before the check existed). The two post-scan stages are not
+    scan stages: `report` is this very page (still running while it prints), and `analyst` gets its
+    own line saying whether section 8 exists and, if not, why. `analyst_error` is that why when the
+    file is there and this reader cannot parse it: a half-written note reads as an unreadable note,
+    never as a stage that was done and said nothing."""
     stage = run.stages.get("analyst")
     return {
+        "pre_run_gaps": run.pre_run_gaps,
         "stages": [{"name": name, "state": s.state, "reason": s.reason, "counts": s.counts}
                    for name, s in run.stages.items() if name not in POST_STAGES],
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
@@ -441,7 +475,8 @@ def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     """Everything the report template is filled from, counted from this run folder. `site` may be
     None (an M1 run, or a folder whose site is gone): the report then knows no organisation, has
-    no scope and no retention policy to show and prints the stamps exactly as run.json holds them."""
+    no scope, no retention policy and no site exceptions to show, and prints the stamps exactly as
+    run.json holds them."""
     run = _run_state(run_dir)
     devices = _required_json(run_dir, "inventory.json")
     report = _required_json(run_dir, "findings.json")
@@ -457,6 +492,13 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
         # advisory: an unreadable note is no section, not no report — but section 7 has to say the
         # notes could not be read, not that the stage was done and had nothing to say (audit item 10)
         notes, analyst_error = None, f"analyst output unreadable: {exc}"
+    # what this site has accepted beside the run, read behind the same guard every other site fact
+    # uses: a run with no site has no site file to read, and an unreadable line of that file is a
+    # problem to state (`exceptions.for_site` never raises) rather than a reason to refuse the page.
+    # The rule ids are the engine's one union, so a page and a report give one unknown id one problem
+    # line each and not two readings of one file (`scanengine/exceptions.py`: `known_rule_ids`).
+    items, problems = (site_exceptions.for_site(
+        site.dir, site_exceptions.known_rule_ids(site.dir)) if site else ([], []))
     try:
         return _context(run, devices, report, diff, wazuh, site, now, notes,
                         _fleet(run_dir, devices, site),
@@ -464,7 +506,7 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                             vulns.load_vulns(run_dir), devices, run.stages.get("vulns"),
                             site.vulns_hide_low_nofix if site else True,
                             (vulns.load_kb_as_of(run_dir) or {}).get("line")),
-                        analyst_error)
+                        analyst_error, exception_items=items, exception_problems=problems)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -483,10 +525,15 @@ def _finished(run: RunState) -> str | None:
 def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | None,
              site: Site | None, now: datetime, notes: dict | None = None,
              fleet_ctx: dict | None = None, vulns_ctx: dict | None = None,
-             analyst_error: str | None = None) -> dict:
+             analyst_error: str | None = None, exception_items: list | None = None,
+             exception_problems: list | None = None) -> dict:
     findings = sorted(report.get("findings") or [],
                       key=lambda f: SEVERITIES.index(f["severity"]))   # stable: file order stands
-    expanded = _with_agent_stamps(_expand_findings(findings, devices), site)
+    # an exception lapses on a calendar date, and the date this report is written on is the site's
+    # own: a reader in that office reads an acceptance as lapsed when that site's clock says so
+    today = now.astimezone(site.tz()).date() if site else now.date()
+    expanded = _with_agent_stamps(
+        _expand_findings(findings, devices, exception_items or [], today), site)
     kpis = _kpis(devices, findings, wazuh)
     coverage = _coverage(devices, kpis, wazuh, site)   # the summary asks it whether there is a SIEM
     appendix_a, appendix_b, appendix_c = _appendices(devices)
@@ -512,6 +559,11 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "findings": expanded,
         "rule_errors": report.get("rule_errors") or [],
         "warnings": [w for w in report.get("warnings") or [] if isinstance(w, str)],
+        # the site's two answers, beside the run's own two above: how many findings every device of
+        # which the site has excepted for a date (annotated, so still listed and still counted under
+        # their own severity) and the lines of that file the loader could not read
+        "accepted_count": sum(1 for f in expanded if f["accepted"]),
+        "exception_problems": list(exception_problems or []),
         "services": _services(devices),
         "coverage": coverage, "fleet": fleet_ctx,
         "changes": _changes(diff),

@@ -40,6 +40,7 @@ from app.web_hosts import router as hosts_router
 from app.web_runs import router as runs_router
 from app.web_scans import router as scans_router
 from app.web_scope import router as scope_router
+from app.web_unclassified import router as unclassified_router
 from scanengine import purge, tools
 from scanengine.site import SiteError, load_site
 
@@ -71,7 +72,7 @@ def site_board(c: Console, site: str) -> dict | None:
     there, it simply says one stage failed, and the site row's own chip carries that word."""
     for run in c.runs(site):                        # newest first: a run id starts with its date
         if run.state in rundata.COMPLETE:
-            rd = rundata.load_run(c.runs_root, site, run.id)
+            rd = rundata.load_run(c.runs_root, site, run.id, sites_root=c.sites_root)
             if rd is None:
                 return None
             found = [f for f in rd.findings if isinstance(f, dict)]   # worst first, as written
@@ -138,6 +139,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.include_router(scope_router)               # M3 Task 5: GET /sites/{site}/scope
     app.include_router(analyst_router)             # M4b Task 4: the advisory analyst
     app.include_router(brand_router)               # site theme: GET /brand/logo, cached
+    app.include_router(unclassified_router)        # M7 Task 18: one run's devices with no role
 
     @app.get("/")
     def dashboard(request: Request):

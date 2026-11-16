@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scanengine import exceptions
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity
 from scanengine.site import SiteError, load_site, scope_sha256, sites_dir
 
@@ -63,6 +64,16 @@ def test_example_site_rules_file_exists():
     site = load_site("example")
     assert site.rules_file() == site.dir / "rules.yml"
     assert site.rules_file().is_file()
+
+
+def test_example_site_exceptions_file_exists_and_is_inert(monkeypatch):
+    """The committed exceptions template (Task 21): every item of it is a comment, so the site
+    loop's file loads as no items and no problems and the example's findings are what they were
+    before the file existed (spec §8d site loop :479-482)."""
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    site = load_site("example")
+    assert (site.dir / exceptions.EXCEPTIONS_FILE).is_file()
+    assert exceptions.for_site(site.dir) == ([], [])
 
 
 # --- a wazuh site ------------------------------------------------------------

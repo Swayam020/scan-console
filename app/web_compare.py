@@ -61,7 +61,7 @@ def _finished(c: Console, site: str) -> list[rundata.RunData]:
     for folder in sorted(site_dir.iterdir(), reverse=True):
         if not RUN_ID_RE.fullmatch(folder.name):
             continue                                # audit.jsonl, a notes folder, junk
-        rd = rundata.load_run(c.runs_root, site, folder.name)
+        rd = rundata.load_run(c.runs_root, site, folder.name, sites_root=c.sites_root)
         if rd is not None and rd.state.get("state") in rundata.COMPLETE:
             runs.append(rd)
     return runs

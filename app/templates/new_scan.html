@@ -17,6 +17,16 @@
   <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
 </div>
 {% endif %}
+{% if gaps and not submitted %}
+{# The same lines a refused POST prints above, and not under that heading: a page nobody has posted
+   to has refused nothing. These are what `scan run` would refuse this host on
+   (`scanengine/cli.py`: the blocking checks of one `doctor.check_site` call), so they are said here
+   as what to fix, beside the box that starts it anyway further down this form. #}
+<div class="notice notice-warn">
+  <p class="notice-errors">Before this scan can start:</p>
+  <ul>{% for g in gaps %}<li>{{ g }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
 {% if running %}
 <div class="notice notice-warn">
   <p>A scan is already running: <a href="{{ running.link }}">{{ running.site }} ·
@@ -110,6 +120,15 @@
     <label class="check"><input type="checkbox" name="full_web" value="on"
       {% if values.full_web %}checked{% endif %}> Full web check (re-scan every web service; by
       default a repeat run carries findings for services unchanged since the last run)</label>
+    {% if gaps %}
+    {# What this host cannot do for the stages above, in `scan doctor`'s and `scan run`'s own words:
+       the run refuses on these, so the box that starts it anyway has to be beside them. #}
+    <p class="help">This host cannot run this scan: {% for g in gaps %}<code>{{ g }}</code>
+      {% endfor %} — the run refuses until that is fixed.</p>
+    <label class="check"><input type="checkbox" name="allow_gaps" value="on"
+      {% if values.allow_gaps %}checked{% endif %}> Start despite the gaps (the run records
+      what this host could not do)</label>
+    {% endif %}
     <p><button class="primary" type="submit">Start scan</button></p>
   </section>
 </form>

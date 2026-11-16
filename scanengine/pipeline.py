@@ -7,9 +7,9 @@ model) and `report` (report.html + report.pdf). Neither can fail the run: the fi
 with its reason, never a failed scan. A run.json that does not list them (an older caller) runs
 neither."""
 import threading
-from datetime import datetime
+from datetime import date, datetime
 
-from scanengine import analyst, inventory, report, vulns
+from scanengine import analyst, exceptions as site_exceptions, inventory, report, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -86,7 +86,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         final.counts = analyse(ctx.run_dir, ctx.config_dir, ctx.scope, oui_table,
                                state.range, state.profile, site_rules=ctx.site_rules,
                                coverage=getattr(ctx.site, "coverage", None),
-                               scope_sha256=_scope_now(ctx.site))
+                               scope_sha256=_scope_now(ctx.site),
+                               exceptions=_site_exceptions(ctx.site), today=date.today())
         final.state = "done"
     except Exception as exc:
         final.state, final.reason = "failed", f"{type(exc).__name__}: {exc}"
@@ -136,6 +137,20 @@ def _scope_now(site) -> str | None:
         return scope_sha256(site_dir)
     except (SiteError, OSError):
         return None
+
+
+def _site_exceptions(site) -> list:
+    """The site's exception items, as analyse counts them into `rule-stats.json`. What its file
+    complained about is the pages' business — they read the same file with the problems to print
+    (`app/rundata.py:147-154`) — so this takes the items and says nothing of the rest: an exception
+    annotates a run and can never fail one. No site, no site folder, no `exceptions.yml` and a file
+    that is not YAML are all the same nothing, because every site starts without one. No rule-id
+    check: nothing here is dropped on an id, and the ids this site can fire are not to hand."""
+    site_dir = getattr(site, "dir", None)
+    if site_dir is None:
+        return []
+    items, _problems = site_exceptions.for_site(site_dir)
+    return items
 
 
 def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:

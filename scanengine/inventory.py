@@ -85,9 +85,20 @@ def netbios_name(hostscripts: dict) -> str | None:
     return m.group(1) if m else None
 
 
+def _scripts(port: dict) -> dict:
+    """A port record's script output; anything but a block of it says nothing, it does not raise.
+    Every other optional key of a `ports.json` record is read this way (`_records` takes service,
+    product, version and cpes with `.get`), as `scanengine/webcarry.py:134-159` reads the same file:
+    a record written without a script block — a port listing that ran no scripts, a hand-edited or
+    harness-supplied artefact, one from before a key existed — carries no name, which is an answer,
+    not a broken run."""
+    scripts = port.get("scripts")
+    return scripts if isinstance(scripts, dict) else {}
+
+
 def rdp_name(ports: list[dict]) -> str | None:
     for p in ports:
-        m = re.search(r"Target_Name: (\S+)", p["scripts"].get("rdp-ntlm-info", ""))
+        m = re.search(r"Target_Name: (\S+)", _scripts(p).get("rdp-ntlm-info", ""))
         if m:
             return m.group(1)
     return None
@@ -96,7 +107,7 @@ def rdp_name(ports: list[dict]) -> str | None:
 def tls_names(ports: list[dict]) -> list[str]:
     names = set()
     for p in ports:
-        m = re.search(r"commonName=([^/\n]+)", p["scripts"].get("ssl-cert", ""))
+        m = re.search(r"commonName=([^/\n]+)", _scripts(p).get("ssl-cert", ""))
         if m:
             names.add(m.group(1).strip())
     return sorted(names)

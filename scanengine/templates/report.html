@@ -62,9 +62,12 @@
    The two SIEM tiles are printed only for a site that names a SIEM: on one whose site.yml says
    `siem: {type: none}` there is no register to have read and no alert that could have come back,
    so a "not checked" or a dash would blame the run for what the site decided — the strip prints
-   three tiles there and five anywhere else, and the sheet lays out either number evenly. #}
+   three tiles there and five anywhere else, and the sheet lays out either number evenly.
+   The count of devices the run gave no role to is a KPI (§8d step 4) and lives inside the devices
+   tile's own caption, not in a sixth cell: a number that should fall run over run has to be on the
+   page for it to fall, and the strip's five figures keep their size. #}
 <div class="kpis">
-  <div class="kpi"><span class="v">{{ kpis.devices }}</span><span class="l">Devices found</span></div>
+  <div class="kpi"><span class="v">{{ kpis.devices }}</span><span class="l">Devices found; {{ kpis.unknown_role }} of unknown role</span></div>
   {% if coverage.siem_configured %}
   <div class="kpi"><span class="v{% if not kpis.agents.checked %} text{% endif %}">{% if kpis.agents.checked %}{{ kpis.agents.devices }}/{{ kpis.devices }}{% else %}not checked{% endif %}</span><span class="l">SIEM agent coverage (active){% if kpis.agents.checked and kpis.agents.not_reporting %}; {{ kpis.agents.not_reporting }} not reporting{% endif %}</span></div>
   {% endif %}
@@ -83,6 +86,13 @@
 {% if warnings %}
 <div class="note" id="engine-warnings">{% for w in warnings %}<p>{{ w }}</p>{% endfor %}</div>
 {% endif %}
+{% if accepted_count %}
+{# One line above the cards, once: how many of the findings this report lists this site has
+   accepted for a date (`sites/NAME/exceptions.yml`). Counted, never removed — an accepted finding
+   is still a finding this run found, still listed below and still counted by severity above. #}
+<p class="quiet" id="accepted-findings">{{ accepted_count }} of {{ findings | length }} findings are
+accepted for a date; an accepted finding is still listed.</p>
+{% endif %}
 {% for f in findings %}
 <div class="finding f-{{ f.severity }}">
   <p><span class="badge b-{{ f.severity }}">{{ f.severity }}</span> <span class="rule">{{ f.rule }}</span></p>
@@ -96,19 +106,37 @@
   {% endfor %}</tbody>
   </table>
   {% else %}
-  <p>Affects {% for d in f.devices %}{{ d.name }} ({{ d.ips | join(", ") }}){% if not loop.last %}, {% endif %}{% endfor %}.</p>
+  {# A device the site has excepted for this rule says so beside its own name, with the date the
+     acceptance runs to — that date, never a word about how far off it is. #}
+  <p>Affects {% for d in f.devices %}{{ d.name }} ({{ d.ips | join(", ") }}){% if d.accepted %} (accepted until {{ d.accepted.until }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
   {% endif %}
   <p>Action: {{ f.action }}</p>
+  {% if f.accepted %}
+  {# Every device this finding names is excepted, so the site's decision stands under the action the
+     run still asks for. The badge, the card and that action are the ones this finding always had. #}
+  <p class="note">{{ "Accepted risk" if f.accepted.decision == "accepted-risk" else "Marked false positive" }} by {{ f.accepted.approver }} — {{ f.accepted.reason }}.</p>
+  {% endif %}
   {% if f.classified_with is defined and f.classified_with.scope_changed_since_approval %}<p class="note">Scope files changed since this run was approved; classification uses the current files.</p>{% endif %}
 </div>
 {% else %}
 <p class="empty">Nothing was found: no rule matched anything in this run.</p>
 {% endfor %}
-{% if rule_errors %}
-<div class="note">These rules could not be read, so what they would have caught is unknown:
+{# One block, two lists: what this run's rules would have caught and what this site's exception
+   lines would have annotated are the same kind of unknown, and a reader who came for the rules that
+   did not run has to be told about the file that would not read too. #}
+{% if rule_errors or exception_problems %}
+<div class="note">
+{% if rule_errors %}<p>These rules could not be read, so what they would have caught is unknown:</p>
 <ul>
 {% for error in rule_errors %}<li>{{ error }}</li>
 {% endfor %}</ul>
+{% endif %}
+{% if exception_problems %}<p>These site exception lines could not be read, so what they would have
+annotated is unknown:</p>
+<ul>
+{% for problem in exception_problems %}<li>{{ problem }}</li>
+{% endfor %}</ul>
+{% endif %}
 </div>
 {% endif %}
 
@@ -269,6 +297,19 @@ rather than left out.</p>
 {% endif %}
 {% set skipped = method.stages | selectattr("state", "ne", "done") | list %}
 <p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% elif skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.reason %} — {{ st.reason }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>
+{# What the pre-run doctor found on the host this run started from (M7 Task 10): gap names, run.json's
+   own list in its own order, and never a value read off the host — a run folder is treated as
+   sensitive, and no reader of this section has a use for an address. What to do about a gap is not
+   repeated here: `scan doctor --site NAME` prints one fix per check it reports, and this section is
+   written from a run folder, not from a doctor run. A run written before anyone checked is the third
+   answer, and it may not read as a host that passed. #}
+{% if method.pre_run_gaps is none %}
+<p>This run recorded no pre-run host check, so this report cannot say what the host lacked.</p>
+{% elif method.pre_run_gaps %}
+<p>This host was checked before the run and was found to lack: {{ method.pre_run_gaps | join("; ") }}. scan doctor --site {{ meta.site or "SITE" }} prints the fix for each of them.</p>
+{% else %}
+<p>This host passed its pre-run check with no gaps.</p>
+{% endif %}
 <p>{{ method.fragile_devices }} host(s) on the site's fragile list were discovered and port-listed
 only, never probed for versions, SMB, web, TLS or SSH.</p>
 {% if method.tools %}

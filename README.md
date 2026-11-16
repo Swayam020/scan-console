@@ -8,6 +8,8 @@ uv sync
 uv run pytest -q
 uv run scan tools                 # what is installed / privileged
 uv run scan update-oui            # once: IEEE vendor list
+uv run scan site new NAME --display-name D --timezone T --nuclei-templates P --siem none
+uv run scan doctor --site S --detect   # what this host and this site cannot do, before a run costs it
 
 # one organisation: site.yml + scope files under sites/<site>/ (SCAN_SITES_DIR moves them)
 uv run scan engagement new --site example --id 2026-11-lab \
@@ -15,14 +17,59 @@ uv run scan engagement new --site example --id 2026-11-lab \
   --ranges 192.0.2.0/24 --profiles quick,standard \
   --from 2026-11-12T09:00:00+05:30 --to 2026-12-31T19:00:00+05:30   # writes the file, prints its path
 uv run scan engagement check --site example --id 2026-11-lab --range 192.0.2.0/25 --profile quick
-uv run scan run --site example --engagement 2026-11-lab --range 127.0.0.1/32 \
+uv run scan run --site example --engagement 2026-11-lab --range 192.0.2.1/32 \
   --profile quick --no-baseline
 uv run scan rebuild RUN_DIR [--site S]        # re-run inventory/rules/diff on existing raw files
 uv run scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
+uv run scan stats [--site S] [--since YYYY-MM-DD]   # what each rule did, as counts and nothing else
+uv run scan eval [CASE] [--freeze]            # the corpus under eval/corpus/, offline, in this process
 uv run scan purge --site example          # what a 90-day raw purge would delete; --apply deletes it
 uv run scan update-kb --download --i-understand-this-downloads-publisher-feeds   # online: CVE KB
 uv run scan export-kb --dest DIR   |   uv run scan import-kb --from DIR            # offline copy
 ```
+
+## Tool installation
+
+`scan tools` is the inventory of this host: for each tool whether it was found and at what path,
+whether it may open a raw socket, its version, and why a found binary was not used. Every tool is
+optional to a run that does not select its stage and required to one that does; a selected stage
+with no tool of its own is a gap `scan doctor` refuses the run over, and an unselected one is
+nothing at all.
+
+- `nmap` — the discover sweep and the versions stage's `-sV`, and the ports stage's fallback route
+  when naabu is absent.
+- `naabu` — the ports stage's TCP sweep, the faster of its two routes.
+- `arp-scan` — same-subnet hosts by ARP, which is where a device's MAC comes from; a subnet the
+  scanner is not on answers no ARP either way, so nothing carries between runs there and every
+  service is rescanned.
+- `httpx` — which open ports really answer HTTP(S), and the fingerprint a repeat run compares
+  against to skip nuclei on a service that has not changed.
+- `nuclei` — the web stage's template checks; a site's `nuclei_templates:` points at the tree it
+  reads, and the doctor dates that tree as it dates the vendor table.
+- `nxc` (NetExec) — the smb stage's message-block probes; without it that stage skips.
+- `testssl` (testssl.sh) — the tls stage, in the one mass-mode call over that stage's target list.
+- `ssh-audit` — the ssh stage's key-exchange and cipher list.
+
+`~/.local/bin` is searched **before** `PATH`, because ProjectDiscovery's `httpx` installs there and
+Fedora's `/usr/bin/httpx` is a different program (the Python HTTP client). A name on a path proves
+nothing: a found binary must pass an identity check — a fixed local version argv whose output has to
+match a pattern only that program prints (`nxc` is read from its `--help` banner, since its
+`--version` prints just a number and a codename) — or it is recorded as rejected, its stage skips as
+missing, and `scan tools` prints `REJECTED` with the reason beside the path. Every probe is a fixed
+local argv, the ProjectDiscovery ones with their update-server check switched off, so looking for a
+tool on this host never reaches the network.
+
+`nmap`, `naabu` and `arp-scan` open raw sockets, so they need root or the capability on the binary
+itself: `sudo setcap cap_net_raw,cap_net_admin+eip $(which nmap)`. With neither, SYN and UDP fall
+back to a connect scan, the doctor says so, and the run still finishes.
+
+Two knowledge sources are dated as the tools are, and each age check prints the product's own
+command for it: the IEEE vendor table (`scan update-oui`, once, then when the doctor says it is old
+— without a table every vendor reads "Unknown" and no maker-based role fires) and the vulnerability
+knowledge base (`scan update-kb`, the only command that downloads, or `scan import-kb` for a KB
+copied in offline). With no KB the `vulns` step is skipped and the run page and report say so; one
+whose feeds are over 30 days old answers a question wrongly rather than not at all, and is a
+blocking gap.
 
 ## Known vulnerabilities (CVEs)
 
@@ -67,6 +114,50 @@ no stylesheet and no logo. `theme: {name: navy, logo: brand/logo.png}` keeps a c
 site folder (never in the repo); the console wears one theme only when its sites agree on one, and
 wears a logo only when every site wearing that theme has that same logo. `docs/UI-DECISION.md`
 records why navy is the default.
+
+## Onboarding a new network
+
+Everything one network needs lives in that network's site folder, so a new client is a new folder and
+no product file is opened, edited or restarted: `scanengine/`, `app/` and `config/` hold only what is
+true on any network, and a test fails the build if product config names a client. The steps, in the
+order that works:
+
+1. `scan site new NAME --display-name D --timezone T --nuclei-templates P --siem none|wazuh` —
+   `sites/NAME/` made from the committed example: the three scope files copied, a generated
+   `site.yml`, a `rules.yml` holding no role (the example's one role is the example's), an empty
+   `engagements/`. It prints the folder, then these commands in this order.
+2. Edit the three scope files — `scope.allow`, `scope.deny`, `scope.fragile` — by hand, never from
+   the UI. The copied example allows `192.0.2.0/24` and nothing else, and an approval hashes these
+   three files, so write the scope before the engagement that binds it, not after.
+3. `scan doctor --site NAME --detect` — one line per check, every failure naming the one command
+   that fixes it: each tool a stage needs and whether it passed its identity check, raw sockets,
+   the vendor table and its age, this site's nuclei templates, the approvals and the scope.
+   `--detect` first reads this host into `sites/NAME/env.json` (the environment descriptor the
+   stages read and the run page prints what it says is missing); `--probe` also asks this site's
+   SIEM and its analyst endpoint, the two checks that leave this host. For a fact no probe can
+   decide — a hypervisor that hides itself, whether this host has egress, a host with no
+   `timedatectl` — `scan doctor --site NAME --confirm KIND --operator NAME` records the name
+   vouching for it, `$USER` when `--operator` is left out, and refuses when there is neither.
+4. `scan engagement new --site NAME …`, then `scan run --site NAME --engagement ID --range CIDR
+   --profile quick`: the first quick-profile run is this site's baseline. After it, the console's
+   unknown-device list says what belongs in the site's own `rules.yml` and `scope.fragile`, and
+   `sites/NAME/exceptions.yml` — the template is the committed `sites/example/exceptions.yml` —
+   says which findings the site has accepted.
+
+Two kinds of "no", two exit codes. A **refusal** is one line on stderr and **exit 2**: a site that
+does not load, an approval that does not cover the range or the profile or the window, scope files
+edited after the approval, a range with nothing in it that is in scope, a run id that is not one —
+all of it printed before any run folder exists, so nothing is ever half-run. `scan doctor` answers
+**exit 1** when a check blocks a run and 0 when none does.
+
+**Blocking** is three things and nothing else: a tool a stage this run selected has no way around
+(missing, or found but not the program it is named after), a vulnerability knowledge base whose
+feeds are over 30 days old, and the engagement and scope problems a run refuses on anyway. So a
+blocking check stops `scan run` — each one's own reason and fix on stderr, exit 2 — unless you pass
+`--allow-gaps`, which starts the run and still records every gap in its `run.json`
+(`pre_run_gaps`) and in the report's method note. Everything else only annotates: no ARP on a routed
+subnet, no root and no capabilities, no vendor table, no analyst endpoint, a site with no
+exceptions file.
 
 ## Keeping run data
 

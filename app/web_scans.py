@@ -1,9 +1,10 @@
 """The new-scan page: pick a site, an engagement, a range and stages, and start the run.
 
 The page checks what the CLI checks — the site loads, the engagement is in window and covers the
-range and profile, the range sits inside the site scope and leaves targets — using the engine's
-own functions, so a refusal here says what the CLI would have said, before a run folder or a
-child process exists. The engine re-checks everything anyway (spec §7 "M2 decisions").
+range and profile, the range sits inside the site scope and leaves targets, and this host can run
+the stages the form selected — using the engine's own functions, so a refusal here says what the
+CLI would have said, before a run folder or a child process exists. The engine re-checks everything
+anyway (spec §7 "M2 decisions").
 
 STAGE_ORDER and profiles.yml: the app must not import the engine's pipeline — it pulls in
 `scanengine.guard`, and the app only ever launches the CLI — so the stage names are mirrored
@@ -20,6 +21,8 @@ from fastapi.responses import RedirectResponse
 from app.console import Console, console
 from app.manager import RunInProgress, ScanRequest
 from app.security import check_token
+from scanengine import doctor, tools, vulns
+from scanengine import exceptions as site_exceptions
 from scanengine.engagement import Engagement, EngagementError
 from scanengine.engagement import check as engagement_check, load_engagement
 from scanengine.run import local_ips
@@ -123,11 +126,61 @@ def _preview(site: Site, range_text: str) -> dict:
     return {"text": text, "lines": lines}
 
 
+# The probed tool inventory, read **once per console process**: the gate has to know what a run of
+# this host could start, and the only way to know is to run each found tool's fixed version argv
+# (`scanengine/tools.py:144-159`, each capped at 10 s). A page view may not pay that on every request,
+# so the first gate call probes the host and every later one reuses that answer — it is a property of
+# this host, not of this request. Keyed on the identity of the seam itself, because a replaced
+# `tools.inventory` *is* a different host (a test's fake, a reloaded module), and an inventory cached
+# across that would tell a page about tools this machine has not got.
+_PROBED: tuple[object, dict] | None = None
+
+
+def _probed_inventory() -> dict:
+    """This host's probing inventory: probed the first time the gate is asked, remembered after."""
+    global _PROBED
+    seam = tools.inventory
+    if _PROBED is None or _PROBED[0] is not seam:
+        _PROBED = (seam, seam(probe=True))
+    return _PROBED[1]
+
+
+def _gate_lines(site: Site, now: datetime, stages: list[str], engagement: str = "") -> list[str]:
+    """The lines `scan run` would refuse this site on (decision E1, the console's half of it), in the
+    doctor's own words: a tool one of the chosen stages needs and this machine does not have or cannot
+    prove it is, a KB whose newest feed is past `doctor.KB_HARD_MAX_AGE_DAYS` — that one answers a
+    lookup **wrongly**, which is a wrong answer and not no answer, so it refuses — and a scope that
+    would let a run scan nothing.
+
+    The gate is handed the same three answers `cmd_run` refuses on: this host's probing inventory
+    (`_probed_inventory`, once per process, so a page load spawns no probes) and this host's KB meta
+    rows (`scanengine/vulns.py`: `kb_meta_rows`, the very rows the run's gate dates). Without them the
+    page cannot see two of the three blocking families: it shows no gap and no `--allow-gaps` box,
+    starts the run, and the engine refuses it before the run folder exists — a 404 for a reason the
+    operator can only read out of `runs/NAME/ID/.ID.engine.log`. The site's `exceptions.yml` problems
+    are read in as well, the engine's one reading of them, so both gates ask the same questions of one
+    folder; they annotate a run, never a launch, so they are no part of the lines returned here. An
+    approval other than the one the form chose is another engagement's problem, and the chosen one is
+    `engagement_check`'s, above — `doctor.for_run` drops the first, and the page has already printed
+    the second."""
+    checks = doctor.for_run(doctor.check_site(
+        site, now=now, selected=stages, tools_infos=_probed_inventory(),
+        kb_meta=vulns.kb_meta_rows(),
+        exceptions=site_exceptions.problem_lines(site.dir)), engagement)
+    return [c.fix for c in doctor.blocking(checks)]
+
+
 def _render(request: Request, status_code: int, *, site_name: str, site: Site | None,
             engagements: list[dict], profiles: list[str], values: dict,
-            errors: list[str], running: dict | None = None):
+            errors: list[str], gaps: list[str], running: dict | None = None,
+            submitted: bool = False):
     """The whole page, from the values the caller holds: a fresh GET and a refused POST render
-    the same form, the POST with its errors on top and what the user typed kept in the fields."""
+    the same form, the POST with its errors on top and what the user typed kept in the fields.
+    `gaps` is what a run of this host would be refused for, tick-the-box and start anyway, and
+    `submitted` says whether this page is an answer to a launch attempt: only a POST has refused
+    something, so only a POST says "This scan cannot start:". On a form nobody has posted to yet the
+    same lines stand under "Before this scan can start:" — the one thing on this page the operator can
+    still act on, and not a verdict on a submission that never happened."""
     c = console(request)
     loadable, broken = _sites(c)
     return c.render(request, "new_scan.html", {
@@ -140,7 +193,7 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
         "show_baseline": site is not None and site.baseline_file is not None,
         # the analyst box only for a site that has one; a site without one skips the stage anyway
         "show_analyst": site is not None and site.analyst is not None,
-        "errors": errors, "running": running,
+        "errors": errors, "gaps": gaps, "running": running, "submitted": submitted,
     }, status_code)
 
 
@@ -160,13 +213,20 @@ def new_scan(request: Request, site: str = ""):
     engagements = _engagements(chosen, now) if chosen is not None else []
     ready = next((e for e in engagements if e["selectable"]), None)
     profile = ready["profiles"][0] if ready is not None else ""
+    stages = _profile_stages(profile)
+    # what a run of the form as it opens would be refused for, said on the page that would start it —
+    # as what to fix (`gaps`, under its own heading), not as a refusal: nothing has been refused yet
+    gaps = (_gate_lines(chosen, now, stages,
+                        ready["id"] if ready is not None else "")
+            if chosen is not None else [])
     return _render(request, 200, site_name=site, site=chosen, engagements=engagements,
                    profiles=ready["profiles"] if ready is not None else [],
                    values={"engagement": ready["id"] if ready is not None else "",
                            "range": ready["ranges"][0] if ready is not None else "",
-                           "profile": profile, "stages": _profile_stages(profile),
-                           "baseline": True, "analyst": True, "full_web": False},
-                   errors=errors)
+                           "profile": profile, "stages": stages,
+                           "baseline": True, "analyst": True, "full_web": False,
+                           "allow_gaps": False},
+                   errors=errors, gaps=gaps)
 
 
 @router.post("/scans")
@@ -175,11 +235,14 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
                 profile: str = Form(default=""), stages: list[str] = Form(default_factory=list),
                 baseline: str | None = Form(default=None),
                 analyst: str | None = Form(default=None),
-                full_web: str | None = Form(default=None)):
+                full_web: str | None = Form(default=None),
+                allow_gaps: str | None = Form(default=None)):
     """Check every promise the form makes, then hand the manager a command line to launch.
 
     Every problem is a line for the re-rendered form and nothing is launched; the CLI would
-    refuse the same way, later and in a log file nobody is watching."""
+    refuse the same way, later and in a log file nobody is watching. A doctor gap is one of those
+    lines unless the box that answers `--allow-gaps` was ticked, in which case the flag goes into
+    the argv and the engine records what it started despite."""
     c = console(request)
     check_token(c, token)
     now = datetime.now().astimezone()
@@ -217,6 +280,13 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
         else:
             if not targets:
                 errors.append("no in-scope addresses in that range")
+    # the doctor's gate, one call before `manager.start` is reached, so a refusal never builds an
+    # argv: the same lines `scan run` prints and exits 2 on, and the same one box that says the
+    # operator read them and is starting anyway (`--allow-gaps`, which the run records).
+    gaps = (_gate_lines(chosen, now, chosen_stages, eng.id if eng is not None else "")
+            if chosen is not None else [])
+    if gaps and allow_gaps is None:
+        errors.extend(gaps)
 
     def re_render(status_code: int, running: dict | None = None):
         return _render(request, status_code, site_name=site, site=chosen,
@@ -224,8 +294,9 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
                        profiles=profiles,
                        values={"engagement": engagement, "range": range, "profile": profile,
                                "stages": chosen_stages, "baseline": baseline is not None,
-                               "analyst": analyst is not None, "full_web": full_web is not None},
-                       errors=errors, running=running)
+                               "analyst": analyst is not None, "full_web": full_web is not None,
+                               "allow_gaps": allow_gaps is not None},
+                       errors=errors, gaps=gaps, running=running, submitted=True)
 
     if errors:
         return re_render(400)
@@ -238,7 +309,7 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
             stages=chosen_stages, baseline=baseline is not None,
             # an unticked box posts nothing, so absent means off — but only where a box was shown
             analyst=analyst is not None or chosen is None or chosen.analyst is None,
-            full_web=full_web is not None))
+            full_web=full_web is not None, allow_gaps=allow_gaps is not None))
     except RunInProgress as exc:
         return re_render(409, running={"site": exc.site, "run_id": exc.run_id,
                                        "link": f"/runs/{exc.site}/{exc.run_id}"})

@@ -1,0 +1,3 @@
+SETCAP = "sudo setcap cap_net_raw,cap_net_admin+eip $(which nmap)"
+A = "sudo setcap cap_net_raw,cap_net_admin+eip $(which nmap)"
+B = "not found on PATH (~/.local/bin first)"

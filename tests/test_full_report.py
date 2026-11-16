@@ -5,6 +5,12 @@ analyst block and without --no-analyst) and then `report`, recording both in run
 other stage, so the run page shows them live and Stop works between them. Either can fail without
 the run failing: the deterministic findings are the record. No network: the analyst and the
 printer are fakes, and the one real report render has no Chrome to call.
+
+The page the run writes is also where the SITE's accepted risks appear (M7 Task 14): the site's
+`exceptions.yml` annotates section 2 — a date, a decision, one count line — and a line of that file
+the loader could not read is stated in the same block as this run's malformed rules. An exception
+annotates and never removes: the findings this run found are the record either way, so both of those
+tests read the whole section, between the §2 heading and the CVE section that follows it.
 """
 import json
 import shutil
@@ -27,10 +33,11 @@ WITH_ANALYST = SimpleNamespace(name="lab", analyst=SimpleNamespace(model="m"))
 NO_ANALYST = SimpleNamespace(name="lab", analyst=None)
 
 
-def new_state(stages=("discover",), post=("analyse", "analyst", "report")):
+def new_state(stages=("discover",), post=("analyse", "analyst", "report"), gaps=()):
     return RunState(id="20261112_145000", range="192.0.2.0/29", profile="quick",
                     started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6", privileged=False,
-                    stages={s: StageState() for s in [*stages, *post]})
+                    stages={s: StageState() for s in [*stages, *post]},
+                    pre_run_gaps=list(gaps))
 
 
 def setup(tmp_path):
@@ -147,6 +154,65 @@ def test_no_chrome_fails_the_report_stage_but_the_page_is_written(tmp_path, monk
     assert state.stages["report"].state == "failed"
     assert state.stages["report"].reason == report.NO_CHROME
     assert (run / "report.html").is_file() and state.state == "done"
+
+
+def test_the_report_the_run_writes_names_the_gaps_it_carried(tmp_path, monkeypatch):
+    """M7 Task 10, end to end: a run started past the doctor's gaps carries them in run.json, and the
+    page the report stage writes for itself — the deliverable — repeats every one of them by name
+    inside section 7, beside the stages that ran, and does not claim a check it never recorded."""
+    from test_report_context import GAP_FIX_NO_SITE, GAP_SENTENCE, GAPS
+    run = setup(tmp_path)
+    monkeypatch.setattr(report, "find_chrome", lambda: None)
+    monkeypatch.setattr(analyst, "run_analyst", lambda *a: pytest.fail("no analyst configured"))
+    run_pipeline(new_state(gaps=GAPS), ctx_for(run, site=None), {}, {"discover": ok})
+    assert json.loads((run / "run.json").read_text())["pre_run_gaps"] == GAPS
+    page = (run / "report.html").read_text(encoding="utf-8")
+    # Both bounds are headings the page prints, not bare section letters: this page inlines
+    # report-extra.css into its <head>, and that stylesheet's comment says "Appendix A" before any
+    # section starts, so `page.index("Appendix A")` would cut the slice empty. The heading whole is
+    # what this file's other section slices use (below, and tests/test_report_render.py's `section`).
+    start, end = page.index("Methodology"), page.index("Appendix A — Inventory</h2>")
+    assert start < end                                        # §7 is what is being bounded
+    method = " ".join(page[start:end].split())
+    assert " ".join(GAP_SENTENCE.split()) in method
+    # the sentence saying where the fixes are, in the page the run wrote: this run's record has no
+    # site, so the command the operator can paste names the placeholder, not a host
+    assert " ".join(GAP_FIX_NO_SITE.split()) in method
+    for gap in GAPS:
+        assert gap in method, f"a gap this run carried is not named: {gap}"
+    assert "This run recorded no pre-run host check" not in method   # it recorded one, gaps and all
+
+
+def test_the_page_the_run_writes_marks_what_the_site_accepted(tmp_path, lab_site):
+    """M7 Task 14, the deliverable: this site's own `exceptions.yml` annotates section 2 of the page
+    the report writes for itself — the date beside the devices it excepted, the decision under the
+    action the run still asks for, the one count line above the cards — inside §2's own bounds, and
+    takes no finding out of the section."""
+    from test_report_context import (EXC_ACCEPTED, EXC_COUNT_LINE, EXC_UNTIL_TEXT, SITE,
+                                     accept_both_hosts, exc_run)
+    accept_both_hosts(tmp_path / SITE)
+    html = rendered(exc_run(tmp_path), lab_site)
+    start, end = html.index("<h2>2 Findings"), html.index('<h2 id="cves">2b')
+    assert start < end                                        # §2 is what is being bounded
+    body = " ".join(html[start:end].split())
+    for text in (EXC_UNTIL_TEXT, EXC_ACCEPTED, EXC_COUNT_LINE):
+        assert text in body, text
+    assert html.count('<div class="finding') == 2             # both findings are still listed
+
+
+def test_the_page_the_run_writes_states_an_exception_line_it_could_not_read(tmp_path, lab_site):
+    """The site's file is a different document from this run's rules, and a reader of the deliverable
+    has to be told that a line of it would not read in the same place they are told a rule did not
+    run — and neither may cost a finding, nor a word of the run's own figures."""
+    from test_report_context import (EXC_NOT_SIGNED, EXC_PROBLEM, EXC_PROBLEM_HEADING, RULE_ERRORS,
+                                     SITE, exc_run, plant_exceptions)
+    plant_exceptions(tmp_path / SITE, EXC_NOT_SIGNED)         # an acceptance nobody signed
+    html = rendered(exc_run(tmp_path), lab_site)
+    body = " ".join(html[html.index("<h2>2 Findings"):html.index('<h2 id="cves">2b')].split())
+    assert EXC_PROBLEM_HEADING in body and EXC_PROBLEM in body
+    assert RULE_ERRORS[0] in body                             # the run's own malformed rule too
+    assert html.count('<div class="finding') == 2
+    assert "are accepted for a date" not in body              # nothing to count, so no line
 
 
 def test_a_stop_before_the_analyst_marks_both_stopped(tmp_path, monkeypatch):

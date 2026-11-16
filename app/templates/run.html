@@ -162,12 +162,40 @@
         </dl>
       </section>
 
+      {# What the doctor found on this host before the run started (M7): run.json's own
+         `pre_run_gaps`, a name each, and never a value measured off the host. Three answers, one
+         per case — gaps, a host it found nothing missing from, and a run written before the check
+         existed — so the panel is never an empty box. #}
+      {% set gaps = run.get("pre_run_gaps") %}
+      <section class="panel" id="run-gaps">
+        <div class="panel-head"><h2>Pre-run host check</h2></div>
+        {% if gaps %}
+        <ul>
+          {% for gap in gaps %}<li>{{ gap }}</li>
+          {% endfor %}
+        </ul>
+        {% elif gaps is none %}
+        <p class="empty">No pre-run host check was recorded for this run.</p>
+        {% else %}
+        <p class="empty">Nothing was missing from this host.</p>
+        {% endif %}
+      </section>
+
       {% if not live %}
       {# The finished run's own summary, from the analyse stage's counts, and what it left behind. #}
       <section class="panel">
         <div class="panel-head"><h2>What it found</h2></div>
         <p class="summary">{% if summary %}{{ summary }}{% else %}No summary: this run never reached
           the analyse stage.{% endif %}</p>
+        {% if unknowns %}
+        {# The run's own count of the devices its rules gave no role to, counted off the same
+           inventory the devices table is built from, and the way to the page that says what a site
+           rule could say for each of them. No such device, no line: a run that labelled everything
+           has nothing to send anyone to. #}
+        <p class="quiet" id="run-unknowns"><a href="/runs/{{ site }}/{{ run_id }}/unclassified">
+          {{ unknowns|plural("device") }} with no role</a> — the unknowns page says what a site rule
+          could name for each.</p>
+        {% endif %}
         {% if unreadable %}
         {# The third answer a run file gives (audit item 6): not "this run wrote nothing", which is
            what a count of zero would read as, but "this run wrote it and we cannot read it". #}

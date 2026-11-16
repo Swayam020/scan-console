@@ -345,13 +345,17 @@ def test_stop_kills_a_mass_process_and_its_backgrounded_children(ctx, tmp_path):
     g.stop()
     th.join(15)
     assert not th.is_alive() and done == ["stopped"]
-    for pid in map(int, pids.read_text().split()):
-        try:
-            os.kill(pid, 0)
-            alive = True
-        except ProcessLookupError:
-            alive = False
-        assert not alive, pid
+    left = [int(p) for p in pids.read_text().split()]
+    deadline = time.time() + 3          # an orphaned child may linger briefly as a zombie
+    while left and time.time() < deadline:
+        for pid in list(left):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                left.remove(pid)                        # gone: whoever had to reap it did
+        if left:
+            time.sleep(0.05)
+    assert not left, left                               # none of them may still be running
 
 
 def _call_quiet(g, path):

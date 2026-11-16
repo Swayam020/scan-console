@@ -34,6 +34,10 @@ from fastapi import APIRouter, HTTPException, Request
 from app import rundata, views
 from app.console import Console, console
 from scanengine.inventory import agent_active, agent_status
+# the engine's one role rule, under this module's own name: the table's rows, its filter and its
+# select all read `_role`, and so do the engine's KPI and statistics readers
+# (`scanengine/roles.py`, `scanengine/unclassified.py`, `scanengine/rulestats.py`)
+from scanengine.roles import role as _role
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
 from scanengine.site import SiteError, load_site
@@ -51,7 +55,7 @@ AGENT_LABELS = {"yes": "yes", "not-reporting": "installed, not reporting", "no":
 
 def _run(c: Console, site: str, run_id: str) -> rundata.RunData:
     """The run's files, or a 404: a name that cannot be one, no folder, an unreadable run.json."""
-    rd = rundata.load_run(c.runs_root, site, run_id)
+    rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
     if rd is None:
         raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
     return rd
@@ -142,12 +146,6 @@ def _keepalive_text(epoch) -> str:
         return f"{datetime.fromtimestamp(epoch).astimezone():%Y-%m-%d %H:%M}"
     except (OverflowError, OSError, ValueError):
         return str(epoch)
-
-
-def _role(device: dict) -> str:
-    """The role the rules assigned; a run that assigned none, or an inventory that predates roles,
-    says `unknown` — which is a role of its own, and filterable as one."""
-    return _text(device, "role") or "unknown"
 
 
 def _haystack(device: dict) -> str:
@@ -303,7 +301,7 @@ def _history(c: Console, rd: rundata.RunData, device: dict) -> list[dict]:
     macs, device_id = set(_macs(device)), device["id"]
     rows = []
     for run_id in rundata.comparable_runs(c.runs_root, rd.site, rd.run_id):
-        past = rundata.load_run(c.runs_root, rd.site, run_id)
+        past = rundata.load_run(c.runs_root, rd.site, run_id, sites_root=c.sites_root)
         match = _match(_devices(past), device_id, macs) if past is not None else None
         rows.append({
             "run_id": run_id, "seen": match is not None,

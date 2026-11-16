@@ -5,8 +5,9 @@ Runs are planted the way the analyse stage writes them — `run.json`, `inventor
 what the page promises and nothing else: the KPI strip's five counts, the order the cards are shown
 in, what one card holds, how the severity filter narrows the list, what a run that found nothing
 still says (including a run that wrote no `findings.json`, or one nobody can parse), and which
-requests are a 404 rather than a page. No scanner runs, no socket is opened, and no site folder is
-needed: this page reads run files and nothing else.
+requests are a 404 rather than a page. No scanner runs and no socket is opened: this page reads run
+files, plus — from Task 13 — the one site file `scanengine/exceptions.py` reads, planted under
+tmp_path and never written back.
 
 Hooks the template has to expose, because a test can only check what it can point at (the same kind
 of hook `id="history"` is on a device's page):
@@ -25,15 +26,29 @@ of hook `id="history"` is on a device's page):
 * the malformed-rule list is an element with `id="rule-errors"` below the last card, headed with
   the words "rules skipped because they are malformed", and it is absent when there were none;
 * the zero-findings panel is an element with `id="no-findings"` that says "No findings" and counts
-  the findings it did not have: 0.
+  the findings it did not have: 0;
+* a card the site has excepted on EVERY device its finding names carries
+  `<span class="badge accepted">accepted until DATE</span>`, an ISO date; a finding excepted on only
+  some of its devices puts no badge on its card and marks the excepted device's own link with
+  `· accepted until DATE` instead;
+* the accepted-count line reads "N of M findings are accepted for a date; an accepted finding is
+  still listed." and is there exactly once whenever the run holds an accepted finding, whatever
+  severity the page is filtered to, because the count is a fact about the run;
+* a site `exceptions.yml` that could not be read is listed in that same block as the malformed
+  rules, under its own heading, the words "Site exception files that could not be read", and the
+  block is absent for a site that has written no such file or wrote one that read cleanly.
 """
 import json
 import re
+from datetime import date
+from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from scanengine.exceptions import EXCEPTIONS_FILE, NOT_PARSEABLE
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState, StageState
 
@@ -120,6 +135,34 @@ JUNK = [F_SMBV1, dict(F_TLS, rule="junk-severity", severity="urgent"), "not a fi
          "action": "look again"},
         dict(F_TLS, rule="devices-not-a-list", devices="192.0.2.5")]
 
+# The M7 exception fixtures. A site's `exceptions.yml` is checked against the rule ids this site can
+# fire (`app/rundata.py:130-144`: `config/rules.yml`, the site's own `rules.yml`,
+# `coverage.FLEET_RULES`) and an id it does not know costs the item a problem line of its own, so
+# these two findings are keyed on two of the product's OWN ids — the ids in FINDINGS above are this
+# file's made-up ones. One names the printer this run found, so one item excepts every device it has;
+# the other names two of them, so one item cannot cover it.
+EX_RULE = "printer-on-lan"                  # config/rules.yml:104
+EX_PART = "ssh-weak-algorithms"             # config/rules.yml:99
+UNTIL = date(2027, 3, 31)                   # the date every badge and marker on these pages shows
+UNTIL_ISO = "2027-03-31"                    # ... shown as the day the site wrote, and no other way
+EXPIRED = date(2000, 1, 1)                  # a day every day these tests can run on is past
+F_PRINTER = {"rule": EX_RULE, "severity": "high", "title": "Printer management answers on the LAN",
+             "action": "move it onto its own VLAN", "evidence": [],
+             "devices": [{"id": "192.0.2.10", "name": "printer-01.lab"}]}
+F_SSH = {"rule": EX_PART, "severity": "medium", "title": "SSH offers a weak algorithm",
+         "action": "rewrite the algorithm list", "evidence": [],
+         "devices": [{"id": "192.0.2.20", "name": "SRV01"}, {"id": "192.0.2.5", "name": "DC01"}]}
+EX_FINDINGS = FINDINGS + [F_PRINTER, F_SSH]     # the run's six, plus this site's two signed-off ones
+EX_TOTAL = len(EX_FINDINGS)
+EX_ORDER = ["smb-v1", "rdp-on-vault", "no-agent", "printer-on-lan", "smb-signing",
+            "ssh-weak-algorithms", "tls-old", "http-title"]          # the eight, worst first
+EX_COUNTS = {"critical": 2, "high": 2, "medium": 2, "low": 1, "info": 1}
+EXCEPTION_HEAD = "Site exception files that could not be read"
+ACCEPTED_LINE = (f"1 of {len(EX_FINDINGS)} findings are accepted for a date; an accepted finding is "
+                 f"still listed.")                     # the one line a non-zero count buys
+BAD_FILE = "exceptions: [oops\n"            # a file no document can be read out of
+BAD_LINE = f"{EXCEPTIONS_FILE}: {NOT_PARSEABLE}"        # named by file name, never by path
+
 
 def no_launch(argv, log_path, env):
     """The manager's launcher: this page launches nothing, so nothing may call it."""
@@ -179,6 +222,62 @@ def errors_client(tmp_path):
     runs_root, made = build(tmp_path)
     plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS, rule_errors=RULE_ERRORS)
     return made
+
+
+# --- the site's own exceptions --------------------------------------------------------------------
+
+def sites_root_of(runs_root):
+    """The sites tree `build` made beside that runs tree, for a test that has only the runs one."""
+    return runs_root.parent / "sites"
+
+
+def plant_exceptions(sites_root: Path, *items, text: str | None = None,
+                     site: str = SITE) -> Path:
+    """sites_root/<site>/exceptions.yml holding these items — or exactly this text, to plant a file
+    that will not read — and the site folder back, the way `tests/test_rundata.py:144-153` does.
+    Nothing else is written: a site folder with no `site.yml` and no `rules.yml` is still where this
+    site's exceptions live."""
+    site_dir = sites_root / site
+    site_dir.mkdir(parents=True, exist_ok=True)
+    body = text if text is not None else yaml.safe_dump({"exceptions": list(items)})
+    (site_dir / EXCEPTIONS_FILE).write_text(body, encoding="utf-8")
+    return site_dir
+
+
+def ex_item(device: str, rule: str = EX_RULE, *, expires: date = UNTIL,
+            decision: str = "accepted-risk") -> dict:
+    """One exception item as a site writes it — signed, reasoned, dated — for one device of one rule,
+    the same item `tests/test_exceptions.py:36-42` and `tests/test_rundata.py:156-163` build."""
+    return {"rule": rule, "device": device, "decision": decision,
+            "reason": "The owner accepts it: a box with nothing on it worth losing",
+            "approver": "A. Reviewer", "expires": expires}
+
+
+def exceptions_client(tmp_path, *items, text: str | None = None, findings=EX_FINDINGS,
+                      rule_errors=()):
+    """A client over the eight-finding run plus this site's `exceptions.yml` holding these items — or
+    exactly this text, to plant a file that will not read. The eight findings stand in for a real
+    run's: the page must annotate two cards out of eight and leave the other six alone."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=findings, rule_errors=rule_errors)
+    plant_exceptions(sites_root_of(runs_root), *items, text=text)
+    return made
+
+
+def accepted_badges(html: str) -> list[str]:
+    """The text of every accepted-exception badge in this markup. The hook is the one the brief
+    fixes, `<span class="badge accepted">accepted until DATE</span>`, so a test reads the date the
+    page gives and nothing around it."""
+    return [visible(m.group(1)) for m in re.finditer(
+        r'<span\b[^>]*\bclass="badge accepted"[^>]*>(.*?)</span>', html, re.S)]
+
+
+def accepted_lines(body: str) -> list[str]:
+    """Every accepted-count line on the page, its markup gone and its whitespace folded, so a test
+    reads the sentence rather than the element holding it — and more than one is a page saying the
+    same quiet thing twice."""
+    return re.findall(r"\d+ of \d+ findings are accepted for a date;[^.]*\.",
+                      re.sub(r"\s+", " ", visible(body)))
 
 
 def url_for(run_id: str) -> str:
@@ -545,3 +644,151 @@ def test_the_page_counts_the_files_as_they_are_now(client, tmp_path):
     assert kpi_value(body, "critical") == 3
     assert counts_shown(body) == (len(FINDINGS) + 1, len(FINDINGS) + 1)
     assert "smbv1-share" in cards_on_page(body)
+
+
+# --- M7, Task 13: what the site has accepted, on the card and nowhere else -------------------------
+#
+# An exception annotates (`app/rundata.py:245-265`): the finding keeps its card, its badge, its
+# action, its place in the order and its severity count, and the only thing the site's file buys is
+# the date the acceptance runs to, printed as the date and not as a word about how far off it is.
+
+@pytest.mark.parametrize("decision", ["accepted-risk", "false-positive"])
+def test_a_finding_excepted_on_every_device_keeps_its_card_and_says_until_when(tmp_path, decision):
+    """Every device the finding names is excepted and in date, so the card says so — and it is still
+    the card it was, badged, titled, with its action, its device link and its place in the order.
+    Both decisions read the same way to someone working down the page: what matters is the date."""
+    body = exceptions_client(tmp_path, ex_item("192.0.2.10", decision=decision)).get(
+        FINDINGS_URL).text
+    card = card_html(body, EX_RULE)
+    assert accepted_badges(card) == [f"accepted until {UNTIL_ISO}"]  # one badge, holding a date
+    assert re.fullmatch(r"accepted until \d{4}-\d{2}-\d{2}", accepted_badges(card)[0])
+    assert f'sev-{F_PRINTER["severity"]}' in card                    # badged, as every card is
+    words = visible(card)
+    for text in (F_PRINTER["title"], F_PRINTER["action"], EX_RULE, "printer-01.lab",
+                 f"accepted until {UNTIL_ISO}"):
+        assert text in words, f"{text} is missing from the card"
+    assert cards_on_page(body) == EX_ORDER                 # all eight cards, in the order they were
+    assert counts_shown(body) == (EX_TOTAL, EX_TOTAL)      # nothing filtered, nothing deleted
+    assert accepted_lines(body) == [ACCEPTED_LINE]         # said once, and it counts the run
+    assert block_start(body, "rule-errors") is None        # a file that read cleanly says nothing
+
+
+def test_an_accepted_finding_adds_no_cell_to_the_strip_and_still_counts_as_its_severity(tmp_path):
+    """No new KPI tile: the strip keeps exactly its five severities, and an accepted finding is
+    counted under its own severity as well as in the accepted line — an exception annotates a
+    finding, it does not move it out of the run."""
+    body = exceptions_client(tmp_path, ex_item("192.0.2.10")).get(FINDINGS_URL).text
+    values = kpi_values(body)
+    assert set(values) == set(SEVERITIES) and len(values) == len(SEVERITIES)
+    for severity in SEVERITIES:
+        assert kpi_value(body, severity) == EX_COUNTS[severity], severity
+
+
+def test_the_accepted_line_is_the_runs_own_count_however_the_page_is_filtered(tmp_path):
+    """`accepted_count` comes from the run's KPIs, like the five cells beside it: it is a fact about
+    the run and not about the filter someone applied, so a page of criticals still says one of this
+    run's findings is accepted — the card that says so is simply not on show here."""
+    made = exceptions_client(tmp_path, ex_item("192.0.2.10"))
+    whole, filtered = made.get(FINDINGS_URL).text, made.get(
+        FINDINGS_URL, params={"severity": "critical"}).text
+    assert accepted_lines(filtered) == accepted_lines(whole)     # the same sentence either way
+    assert accepted_badges(filtered) == []                       # its own card is filtered away,
+    assert cards_on_page(filtered) == ["smb-v1", "rdp-on-vault"]  # and only that card's badge
+
+
+def test_a_finding_excepted_on_one_device_only_marks_that_device_and_no_card(tmp_path):
+    """Some but not all (`app/rundata.py:245-265`): that is not an acceptance, so no badge goes on
+    the card, the date rides on the link of the device the site did except, and the count line stays
+    away: half a run signed off is not one finding accepted."""
+    body = exceptions_client(tmp_path, ex_item("192.0.2.20", EX_PART)).get(FINDINGS_URL).text
+    card = card_html(body, EX_PART)
+    assert accepted_badges(body) == []                                   # no badge, on any card
+    assert "sev-medium" in card                                          # the card is still a card
+    assert "rewrite the algorithm list" in visible(card)                 # with its own action
+    marked = visible(device_link_text(card, "192.0.2.20"))
+    assert "SRV01" in marked                                             # the name is still the name
+    assert re.search(r"·\s*accepted until 2027-03-31", marked), marked    # the marker, in its link
+    assert "accepted until" not in visible(device_link_text(card, "192.0.2.5"))
+    assert accepted_lines(body) == []                                    # a partial counts as none
+    assert cards_on_page(body) == EX_ORDER                               # both cards, same order
+    assert block_start(body, "rule-errors") is None
+
+
+def test_an_expired_exception_prints_nowhere(tmp_path):
+    """`expires >= today` (`scanengine/exceptions.py:124-135`): the morning after the date a site
+    wrote, its findings are findings again — no badge, no device marker, no count line, and no
+    mention of the file that used to cover them, because an expired item is no problem with it."""
+    body = exceptions_client(tmp_path, ex_item("192.0.2.10", expires=EXPIRED),
+                             ex_item("192.0.2.20", EX_PART, expires=EXPIRED),
+                             ex_item("192.0.2.5", EX_PART, expires=EXPIRED)).get(FINDINGS_URL).text
+    assert accepted_badges(body) == [] and accepted_lines(body) == []
+    assert "accepted until" not in visible(body)
+    assert cards_on_page(body) == EX_ORDER
+    assert counts_shown(body) == (EX_TOTAL, EX_TOTAL)
+    for severity in SEVERITIES:
+        assert kpi_value(body, severity) == EX_COUNTS[severity], severity
+    assert block_start(body, "rule-errors") is None
+
+
+def test_a_site_with_no_exceptions_file_changes_no_byte_of_the_page(tmp_path):
+    """No sites tree to ask — every caller that names no `sites_root` (`app/rundata.py:147-154`
+    reads exceptions out of a file only when the file is there), and every site that has not written
+    one yet — renders this page byte for byte as it did before exceptions existed. An empty line of
+    its own would be a change on every run of every site. One client, because the form token is per
+    app."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=DEVICES, findings=EX_FINDINGS)
+    no_tree = made.get(FINDINGS_URL).text                        # no site folder in the tree at all
+    (sites_root_of(runs_root) / SITE).mkdir(parents=True)        # the site folder, still no file
+    body = made.get(FINDINGS_URL).text
+    assert body == no_tree
+    assert accepted_lines(body) == [] and accepted_badges(body) == []
+    assert "accepted until" not in body
+    assert block_start(body, "rule-errors") is None
+    assert counts_shown(body) == (EX_TOTAL, EX_TOTAL)
+
+
+def test_a_site_file_that_will_not_read_is_listed_and_changes_no_count(tmp_path):
+    """A site's half-written `exceptions.yml` is not this run's unreadable `findings.json`
+    (`app/rundata.py:71-91`): it gets one line under its own heading, below the cards, and it says
+    nothing about the run's numbers, which are the run's own."""
+    body = exceptions_client(tmp_path, text=BAD_FILE).get(FINDINGS_URL).text
+    block = block_html(body, "rule-errors")
+    assert re.search(EXCEPTION_HEAD, block, re.I)
+    assert BAD_LINE in block                                     # the file's own words, named by name
+    assert accepted_lines(body) == [] and accepted_badges(body) == []
+    assert cards_on_page(body) == EX_ORDER                       # nothing annotated, nothing lost
+    assert counts_shown(body) == (EX_TOTAL, EX_TOTAL)
+    for severity in SEVERITIES:
+        assert kpi_value(body, severity) == EX_COUNTS[severity], severity
+    cards = [m.start() for m in re.finditer(r'\bdata-rule="', body)]
+    assert cards and max(cards) < block_start(body, "rule-errors")     # at the bottom, after the cards
+
+
+def test_the_sites_lines_and_the_rules_lines_keep_their_own_lists(tmp_path):
+    """Both kinds of "this did not read" on one page: the rules the engine skipped keep their own
+    heading and their own list, the site's exception files get their own beside them, and no line
+    lands in the other's list."""
+    body = exceptions_client(tmp_path, text=BAD_FILE, rule_errors=RULE_ERRORS).get(
+        FINDINGS_URL).text
+    block = block_html(body, "rule-errors")
+    assert re.search(r"rules skipped because they are malformed", block, re.I)
+    assert re.search(EXCEPTION_HEAD, block, re.I)
+    for line in RULE_ERRORS:
+        assert line in block                                     # the engine's own words, unedited
+    head = block.lower().index(EXCEPTION_HEAD.lower())
+    assert block.index(BAD_LINE) > head                          # the site's line, under its heading …
+    assert all(line not in block[head:block.index(BAD_LINE)] for line in RULE_ERRORS)
+    assert counts_shown(body) == (EX_TOTAL, EX_TOTAL)            # … and neither list is a count
+
+
+@pytest.mark.parametrize("path", [f"/runs/{SITE}/20261112_160000/findings",   # no such run, either
+                                  "/runs/Lab/20261112_140000/findings",         # not a site name
+                                  "/runs/%2e%2e/20261112_140000/findings",      # not a climb
+                                  f"/runs/{SITE}/2026-11-12_140000/findings"])  # not a run id
+def test_a_sites_exceptions_file_changes_nothing_about_the_404s(tmp_path, path):
+    """The site's file annotates a run this page found: it invents no run, rescues no name that
+    cannot be one, and the run folder is still the only thing that makes a page."""
+    made = exceptions_client(tmp_path, ex_item("192.0.2.10"))
+    assert made.get(FINDINGS_URL).status_code == 200                # there is a page to answer …
+    assert made.get(path).status_code == 404, path                  # … just not for this run

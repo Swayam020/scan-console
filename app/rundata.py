@@ -21,12 +21,19 @@ is where such a folder is listed, as an unreadable run rather than as nothing.
 Names are validated before the disk is touched — a site must be a site name and a run id must be an
 id the engine could have written — so a URL can neither climb out of the runs tree nor ask for a
 folder the engine never made.
+
+A run is not the only place a fact about it can come from: the SITE may have accepted some of what
+the run found, in `sites/NAME/exceptions.yml` (`scanengine/exceptions.py`), and `load_run` reads
+that too when the caller names the sites tree. A site file's problems go to `exception_problems` and
+never to `unreadable`, which names this run's own artefacts, and an exception only annotates: a run
+folder is read here and never written.
 """
 import json
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
-from scanengine import run
+from scanengine import exceptions as site_exceptions, run, unclassified
 from scanengine.inventory import agent_active
 from scanengine.rules import SEVERITIES
 from scanengine.diff import profiles_comparable
@@ -42,6 +49,12 @@ INVENTORY_FILE, FINDINGS_FILE, DIFF_FILE, WAZUH_FILE = (
 # engine's own, because a purge's keep rule reads it and cannot import this module (M7b).
 COMPLETE = run.COMPLETE
 ARTIFACTS = (INVENTORY_FILE, FINDINGS_FILE, DIFF_FILE, WAZUH_FILE)
+# The product's rules, the first layer of every site's: read to make the rule ids a site's
+# `exceptions.yml` is checked against, beside the site's own rules and the built-in fleet ones
+# (`scanengine/exceptions.py`: `known_rule_ids`, which the findings page, the report and the doctor all
+# call, names the same file). Re-exported under this name for `app/web_unclassified.py`, which layers a
+# site's own rules over it to show what a suggestion would add.
+PRODUCT_RULES = site_exceptions.PRODUCT_RULES
 
 
 class _Unreadable:
@@ -59,7 +72,10 @@ class RunData:
     """One run folder read once. `state` is run.json as it stands, keys and all; the rest are the
     artefacts, empty or None when this run did not write them. `unreadable` names the artefacts this
     run DID write that this loader could not parse, in the order above: a page says so rather than
-    showing their counts as zeroes."""
+    showing their counts as zeroes. `exceptions` is what the SITE has accepted beside this run
+    (`scanengine/exceptions.py:39-46`), read from its own folder, and `exception_problems` what
+    that file complained about — a site file is a different fact from a missing artefact of this
+    run, so it gets its own list and never lands in `unreadable`."""
     site: str
     run_id: str
     dir: Path
@@ -70,6 +86,8 @@ class RunData:
     diff: dict | None = None
     wazuh: dict | None = None
     unreadable: list[str] = field(default_factory=list)
+    exceptions: list = field(default_factory=list)
+    exception_problems: list = field(default_factory=list)
 
 
 def unreadable_note(rd: RunData) -> str | None:
@@ -108,10 +126,24 @@ def _read_state(run_dir: Path) -> dict | None:
     return state if isinstance(state, dict) else None
 
 
-def load_run(runs_root: Path, site: str, run_id: str) -> RunData | None:
+def _site_exceptions(sites_root: Path, site: str) -> tuple[list, list[str]]:
+    """This site's accepted risks and what its file complained about. No sites tree, no site folder,
+    no `exceptions.yml` is no items and no problems — every site starts without one, and a run of a
+    site someone deleted still renders — so the site's rules are only read once a file asks. The rule
+    ids are the engine's own union, the one the report and the doctor check the same file against
+    (`scanengine/exceptions.py`: `known_rule_ids`), so three readers cannot disagree about one site."""
+    site_dir = Path(sites_root) / site
+    if not (site_dir / site_exceptions.EXCEPTIONS_FILE).is_file():
+        return [], []
+    return site_exceptions.for_site(site_dir, site_exceptions.known_rule_ids(site_dir))
+
+
+def load_run(runs_root: Path, site: str, run_id: str,
+             sites_root: Path | None = None) -> RunData | None:
     """Everything an M3 page needs about one run, or None for a run there is nothing to show: a
     name that cannot be one, no folder, no readable run.json. Artefacts that are not there, or not
-    readable, come back as nothing rather than as a guess."""
+    readable, come back as nothing rather than as a guess. `sites_root` is where the SITE's own
+    `exceptions.yml` lives (M7); left out, there is no site to ask and the run loads as itself."""
     run_dir = run_dir_for(runs_root, site, run_id)
     if run_dir is None or not run_dir.is_dir():
         return None
@@ -125,6 +157,7 @@ def load_run(runs_root: Path, site: str, run_id: str) -> RunData | None:
     diff = _read_json(run_dir / DIFF_FILE)
     wazuh = _read_json(run_dir / WAZUH_FILE)
     read = {INVENTORY_FILE: devices, FINDINGS_FILE: block, DIFF_FILE: diff, WAZUH_FILE: wazuh}
+    items, problems = _site_exceptions(sites_root, site) if sites_root is not None else ([], [])
     return RunData(
         site=site, run_id=run_id, dir=run_dir, state=state,
         devices=devices if isinstance(devices, list) else [],
@@ -132,7 +165,8 @@ def load_run(runs_root: Path, site: str, run_id: str) -> RunData | None:
         rule_errors=[e for e in errors if isinstance(e, str)] if isinstance(errors, list) else [],
         diff=diff if isinstance(diff, dict) else None,
         wazuh=wazuh if isinstance(wazuh, dict) else None,
-        unreadable=[name for name in ARTIFACTS if read[name] is UNREADABLE])
+        unreadable=[name for name in ARTIFACTS if read[name] is UNREADABLE],
+        exceptions=items, exception_problems=problems)
 
 
 AGENT_SCOPE = {"in": "in scope", "out": "outside scope"}
@@ -179,6 +213,19 @@ def device_findings(rd: RunData, device_id: str) -> list[dict]:
     return named
 
 
+def accepted(rd: RunData, finding, today: date) -> dict | None:
+    """What the site's exceptions say about this finding as of `today`, or None: the annotation a
+    page puts beside a row the site has signed off, and nothing else — the finding keeps its place
+    in the list, because an exception annotates and never rewrites.
+
+    The rule is the engine's own (`scanengine/exceptions.py:accepted`), because the report's section
+    2 answers the same question and the two must not disagree: a finding is accepted only when EVERY
+    device it names is excepted for its rule and still in date, the acceptance that lapses first is
+    the one shown, and some but not all gives the answer with `partial` true, which counts as none.
+    Expired items hold nothing down."""
+    return site_exceptions.accepted(rd.exceptions, finding, today)
+
+
 def kpis(rd: RunData) -> dict:
     """The counts a page puts in its KPI strip, recounted from this run's files on every request.
 
@@ -186,7 +233,12 @@ def kpis(rd: RunData) -> dict:
     looked up, so a skipped or failed wazuh stage — and an inventory written before that key
     existed — reads as not checked. A run that found no devices proves nothing either, so it reads
     as not checked too, rather than as coverage of nothing. `alerts_from_scan` is wazuh.json's own
-    total, and None when there is no wazuh.json to take it from: unknown, not zero.
+    total, and None when there is no wazuh.json to take it from: unknown, not zero. `accepted`
+    counts the findings every device of which the SITE has excepted, as of today — annotated, not
+    removed, so the same finding still counts under its own severity too. `unknown_role` is how
+    many devices this run gave no role to, however the inventory words that: the hosts table's own
+    rule (`scanengine/unclassified.py`), so this count and that page's `role=unknown` filter can
+    never be counting different devices.
     """
     devices = [d for d in rd.devices if isinstance(d, dict)]
     by_severity = dict.fromkeys(SEVERITIES, 0)      # all five, always, so a page can loop
@@ -196,16 +248,22 @@ def kpis(rd: RunData) -> dict:
             by_severity[severity] += 1
     alerts = rd.wazuh.get("alerts_from_scan") if rd.wazuh is not None else None
     counted = alerts if isinstance(alerts, int) and not isinstance(alerts, bool) else None
+    today = date.today()                            # an exception lapses on a date, not on a count
+    accepts = [accepted(rd, f, today) for f in rd.findings]
     return {
         "devices": len(devices),
         "addresses": sum(len(d["ips"]) for d in devices if isinstance(d.get("ips"), list)),
+        # the devices no rule recognised, whichever way the record says it (`unknown`, a null, an
+        # empty string, no key): the number the report's caption and the dashboard's line print
+        "unknown_role": len(unclassified.unknown(devices)),
         "agents_checked": bool(devices) and all(d.get("wazuh_checked") for d in devices),
         # monitored = an active agent; one installed but silent is counted on its own
         "agented_devices": sum(1 for d in devices if agent_active(d)),
         "agent_not_reporting": sum(1 for d in devices
                                    if isinstance(d.get("wazuh"), dict) and not agent_active(d)),
         "findings_by_severity": by_severity,
-        "alerts_from_scan": counted}
+        "alerts_from_scan": counted,
+        "accepted": sum(1 for a in accepts if a is not None and not a["partial"])}
 
 
 def comparable_runs(runs_root: Path, site: str, run_id: str) -> list[str]:

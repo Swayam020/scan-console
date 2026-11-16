@@ -19,7 +19,23 @@ no script and no inline handler at all. The stylesheet is the skill's, copied ve
 and a refusal for every way the print can fail — no Chrome, a non-zero exit, a timeout, a PDF never
 written or written empty. The data is the Task 2 fixture: three RFC 5737 hosts, three findings, a
 diff against an earlier run, two alert groups.
+
+Section 7 also states what the pre-run doctor found on this host (M7 Task 10), and there the two
+properties above are the whole test: the sentence is asserted *inside* section 7, between headings
+located on the rendered page rather than hard-coded, and no value the site's `env.json` holds may
+appear in it at all — a gap is a name, never a measured address or distro.
+
+Section 2 also carries what the SITE has accepted (M7 Task 14), and here the same rule holds: the
+date, the decision and the count line are asserted inside section 2 — inside the finding's own card
+for the first two — and an exception moves no other word on the page. Lines of that file the loader
+could not read are stated inside the block that already carries the run's malformed rules, because a
+reader who came for one wants the other too.
+
+Section 1's KPI strip keeps its five tiles (M7 Task 17, E6): the count of devices the run gave no
+role to is a KPI, and it is printed inside the devices tile's own caption, so a test that counts the
+tiles or reads their classes says what it said before this number existed.
 """
+import json
 import re
 import shutil
 import subprocess
@@ -29,13 +45,20 @@ from pathlib import Path
 import pytest
 
 from scanengine import report
+from scanengine.exceptions import EXCEPTIONS_FILE
 from scanengine.report import (ReportError, build_context, find_chrome, generate, render_html,
                                render_pdf)
 from scanengine.site import load_site
-from test_report_context import (ALERTS, DEFAULT_RETENTION_LINE, DEVICES, DIFF, EID, F_AGENT,
-                                FOOTER, NO_SIEM, ORG, PROFILE, RANGE, RETENTION_BLOCK,
+from test_report_context import (ALERTS, DEFAULT_RETENTION_LINE, DEVICES, DESC_ADDRESS, DIFF, EID,
+                                EXC_ACCEPTED, EXC_ACTION, EXC_APPROVER, EXC_COUNT_LINE, EXC_DOC,
+                                EXC_FALSE_POSITIVE, EXC_LAPSED, EXC_NOT_SIGNED, EXC_PROBLEM,
+                                EXC_PROBLEM_HEADING, EXC_REASON, EXC_TITLE, EXC_UNTIL_TEXT,
+                                F_AGENT, FOOTER, GAPS, GAP_FIX, GAP_SENTENCE, NO_CHECK_SENTENCE,
+                                NO_GAP_SENTENCE, NO_SIEM, ORG, PROFILE, RANGE, RETENTION_BLOCK,
                                 RETENTION_LINE, RULE_ERRORS, RUN_ID, SCANNER, SITE, NOW,
-                                build_ctx, device, make_site, plant, port)
+                                accept_both_hosts, build_ctx, device, exception_item, exc_run,
+                                make_site, plant, plant_descriptor, plant_exceptions, port,
+                                unrecord_gaps)
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "scanengine" / "templates"
 HOSTILE = "<script>hostile</script>"        # a device name that must arrive as text, not markup
@@ -44,6 +67,10 @@ UNKNOWN = r"not checked|not available|not recorded|no site|unknown"
 # Section 7's fallback for a run that recorded no site (an M1 folder): the policy is not unknown to
 # the product, only to this report, and the page says which.
 NO_POLICY = "No site is recorded for this run, so its retention policy is not known here."
+# One analyst note, so a page has a section 8 to bound section 7 with (M7 Task 10).
+NOTE = {"summary": [{"text": "Fix SMB signing on the file server first.",
+                    "cites": ["F:smb-unsigned"]}],
+        "chains": [], "priorities": [], "gaps": [], "rule_proposals": [], "dropped": []}
 
 
 # --- the run whose report is rendered, and the two shapes the wording turns on -------------------
@@ -112,6 +139,31 @@ def section(html, heading):
     rest = html[match.end():]
     nxt = re.search(r"<h[1-3]", rest)
     return rest[:nxt.start()] if nxt else rest
+
+
+def heading_at(html, words):
+    """Where the section whose heading says these words begins. The section numbers and their titles
+    moved twice this month, so a test that asks *where* something is printed locates the heading
+    rather than hard-coding the number it had when the test was written."""
+    match = re.search(rf"<h[1-3][^>]*>[^<]*{words}", html, re.I)
+    assert match, f"no section heading matching {words!r}"
+    return match.start()
+
+
+def heading_after(html, pos):
+    """Where the section that begins at `pos` ends: the start of the next heading of any level."""
+    match = re.search(r"<h[1-3]", html[pos + 1:])
+    assert match, "nothing follows this section, so it bounds nothing"
+    return pos + 1 + match.start()
+
+
+def sentence_at(html, sentence):
+    """Where a sentence is on the page — a position, not merely a presence — tolerant of wherever the
+    template chose to break its lines and of what autoescape did to an apostrophe. Pass the page with
+    its entities resolved, so the offsets and the words are both the reader's."""
+    match = re.search(r"\s+".join(re.escape(w) for w in sentence.split()), html)
+    assert match, f"the page does not print {sentence!r}"
+    return match.start()
 
 
 def shows_number(body, value):
@@ -286,6 +338,29 @@ def test_a_kpi_with_no_alert_figure_says_so_while_the_figures_it_has_stay_big(ba
     assert any(cls == "v" and "/" in text for cls, text in tiles), tiles
 
 
+def test_the_devices_tile_carries_the_unknown_count_in_its_caption(tmp_path, site):
+    """E6: the unknown count is a KPI that should fall run over run, and the strip keeps the five
+    tiles the tests above pin — the number goes inside the devices tile's own caption, so no sixth
+    cell appears and no figure loses the big setting."""
+    hosts = [device("192.0.2.5", netbios="HOST01", role="workstation",
+                    ports=[port(22, service="ssh", product="OpenSSH 9.6")],
+                    agent={"id": "3", "name": "host01.lab", "os": "Linux"}),
+             device("192.0.2.7", netbios="BOX02", role="unknown", ports=[port(8888)])]
+    page = render_html(build_ctx(tmp_path, site, over={
+        "inventory.json": hosts, "diff.json": None,
+        "findings.json": {"findings": [], "rule_errors": []}}))
+    assert "Devices found; 1 of unknown role" in plain(section(page, "Executive summary"))
+    tiles = kpi_tiles(page)
+    assert len(tiles) == 5, f"five tiles, found {len(tiles)}"
+    assert [cls for cls, _ in tiles] == ["v"] * 5, tiles
+
+
+def test_a_run_that_gave_every_device_a_role_says_so_in_the_same_caption(html):
+    """The same caption over a run that labelled all three hosts: the count is printed at nought too,
+    which is the only way a reader can see it fall from one report to the next."""
+    assert "Devices found; 0 of unknown role" in plain(section(html, "Executive summary"))
+
+
 # --- 2 findings ---------------------------------------------------------------------------------
 
 def test_every_finding_is_a_card_with_its_rule_its_devices_and_its_action(html):
@@ -320,6 +395,125 @@ def test_the_rule_errors_the_run_reported_are_stated_on_the_findings_page(html):
     body = section(html, "Findings")
     assert RULE_ERRORS[0] in body
     assert re.search(r'class="[^"]*\bnote\b', body), "a rule error is not in a note"
+
+
+# --- 2's accepted risks (M7 Task 14): a date, a name, and the file that would not read ------------
+
+SECOND_CARD = "Web panel exposed"        # the finding of the same run the site accepted nothing on
+
+
+def exc_page(tmp_path, site, **run) -> str:
+    """The page of a run holding one finding the site can accept and one it cannot."""
+    return render_html(build_context(exc_run(tmp_path, **run), site, NOW))
+
+
+def between(body, first, last) -> str:
+    """The section's text between two things it prints in this order, as a reader reads it: an
+    assertion about a line inside a card is about that card, not about the section somewhere."""
+    start, end = body.index(first), body.index(last)
+    assert start < end, f"{last!r} does not follow {first!r}"
+    return plain(body[start:end])
+
+
+def note_blocks(page, needle) -> list:
+    """Every `note` block of the page holding this text, markup and all."""
+    return [m for m in re.findall(r'<div class="note"[^>]*>(.*?)</div>', page, re.S)
+            if needle in plain(m)]
+
+
+@pytest.fixture
+def accepted_page(tmp_path, site):
+    """A page whose site has accepted one finding on every device it names, to a date after the day
+    this report is built: `sites/NAME/exceptions.yml`, written by the site, read beside the run."""
+    accept_both_hosts(site.dir)
+    return exc_page(tmp_path, site)
+
+
+def test_an_accepted_finding_prints_its_date_in_its_device_line(accepted_page):
+    """The date sits where the run names the devices it fired on, once for each device the site
+    excepted, and nowhere else on the page — a suffix on a name, not a finding of its own."""
+    body = section(accepted_page, "Findings")
+    assert EXC_UNTIL_TEXT in between(body, EXC_TITLE, "Action:")
+    assert body.count(EXC_UNTIL_TEXT) == 2, "one date per excepted device"
+
+
+def test_the_acceptance_says_who_signed_it_and_the_card_is_unchanged(accepted_page):
+    """Under the action the run still asks for, in the words the plan pins: the decision, the person,
+    the reason. The badge, the card and the action are the ones this finding always had."""
+    body = section(accepted_page, "Findings")
+    assert EXC_ACCEPTED in between(body, EXC_ACTION, SECOND_CARD)
+    assert 'class="finding f-high"' in body
+    assert EXC_ACTION in body
+
+
+def test_the_count_line_sits_above_the_findings_and_counts_them_all(accepted_page):
+    """One line, once, above the cards, saying the count out of the findings this report lists: an
+    accepted finding is still listed, which is the whole point of counting it this way."""
+    body = plain(section(accepted_page, "Findings"))
+    assert EXC_COUNT_LINE in body
+    assert body.index("are accepted for a date") < body.index(EXC_TITLE)
+
+
+@pytest.mark.parametrize("decision, words", [("accepted-risk", EXC_ACCEPTED),
+                                             ("false-positive", EXC_FALSE_POSITIVE)])
+def test_either_decision_prints_its_own_words(tmp_path, site, decision, words):
+    """Two decisions, two sentences: a risk the site chose to carry is not the same statement as a
+    finding the site says was never true, and the page does not merge them."""
+    plant_exceptions(site.dir, exception_item(decision=decision),
+                     exception_item(device="192.0.2.7", decision=decision))
+    assert words in plain(section(exc_page(tmp_path, site), "Findings"))
+
+
+def test_a_partly_excepted_finding_prints_one_date_and_no_line(tmp_path, site):
+    """Half a finding signed off is not one finding accepted: the date belongs to the host the site
+    did except, the card carries no acceptance, and nothing is counted above the cards."""
+    plant_exceptions(site.dir, exception_item())                # 192.0.2.9 of the two hosts
+    body = section(exc_page(tmp_path, site), "Findings")
+    assert body.count(EXC_UNTIL_TEXT) == 1
+    assert "Accepted risk by" not in body
+    assert "are accepted for a date" not in body
+
+
+def test_an_expired_exception_prints_nowhere_on_the_page(tmp_path, site):
+    """A lapsed acceptance annotates nothing at all — not a date, not an approver, not a reason, not
+    a count — so the finding reappears on its own the morning after the date the site wrote."""
+    plant_exceptions(site.dir, exception_item(expires=EXC_LAPSED),
+                     exception_item(device="192.0.2.7", expires=EXC_LAPSED))
+    page = exc_page(tmp_path, site)
+    for text in ("accepted until", EXC_APPROVER, EXC_REASON, "are accepted for a date"):
+        assert text not in page, text
+
+
+def test_a_site_that_wrote_nothing_prints_no_word_about_acceptance(tmp_path, site):
+    """The same run, a site with no `exceptions.yml`: every card reads as it did before M7."""
+    assert "accepted" not in section(exc_page(tmp_path, site), "Findings").lower()
+
+
+def test_an_exception_line_the_site_cannot_read_joins_the_rule_errors(tmp_path, site):
+    """One block, two lists: what the run's rules would have caught and what this site's exception
+    lines would have annotated are the same kind of unknown, and a reader who came for the rules that
+    did not run has to be told the file that would not read, too."""
+    plant_exceptions(site.dir, EXC_NOT_SIGNED)                  # every key but the approver
+    page = exc_page(tmp_path, site)
+    blocks = note_blocks(page, "These rules could not be read")
+    assert len(blocks) == 1, "the two lists are in the one block the page already had"
+    assert RULE_ERRORS[0] in blocks[0]
+    assert EXC_PROBLEM in blocks[0]
+    assert EXC_PROBLEM_HEADING in plain(blocks[0])
+    assert len(re.findall(r"<ul\b", blocks[0])) == 2, blocks[0]
+    assert plain(page).count("what they would have annotated is unknown") == 1
+
+
+def test_an_exception_file_that_holds_no_list_is_stated_without_any_rule_error(tmp_path, site):
+    """A whole file that says nothing readable is one line, and the block prints for it alone: this
+    run's rules all read, both findings are still listed, and no figure elsewhere changed."""
+    (site.dir / EXCEPTIONS_FILE).write_text("exceptions: 3\n", encoding="utf-8")
+    page = exc_page(tmp_path, site, doc=dict(EXC_DOC, rule_errors=[]))
+    body = section(page, "Findings")
+    assert EXC_PROBLEM_HEADING in plain(body)
+    assert "exceptions must be a list of items" in body
+    assert body.count('class="finding') == 2, "both findings are still on the page"
+    assert "are accepted for a date" not in body
 
 
 # --- 3 exposed services -------------------------------------------------------------------------
@@ -579,6 +773,87 @@ def test_a_run_with_no_site_says_its_retention_policy_is_not_known_here(tmp_path
                    "Methodology")
     assert NO_POLICY in plain(body)
     assert "Data handling:" not in body
+
+
+# --- 7's pre-run host gaps (M7 Task 10): named, never measured ----------------------------------
+
+@pytest.fixture
+def gap_html(tmp_path, site):
+    """The standard run, recorded on a host the doctor found three gaps on, with one analyst note
+    beside it so the page has a section 8 for section 7 to be bounded against."""
+    run_dir = plant(tmp_path, gaps=GAPS)
+    (run_dir / "analyst.json").write_text(json.dumps(NOTE), encoding="utf-8")
+    return render_html(build_context(run_dir, site, NOW))
+
+
+@pytest.fixture
+def unchecked_html(tmp_path, site):
+    """The standard run as a folder written before run.json carried `pre_run_gaps` at all: nobody
+    checked this host, which is not the same page as one that checked it and found nothing."""
+    return render_html(build_context(unrecord_gaps(plant(tmp_path, gaps=GAPS)), site, NOW))
+
+
+def test_the_gap_sentence_sits_inside_section_7(gap_html):
+    """The bounds are the two headings this page actually prints — methodology's own and the
+    analyst's — located by their words, so a gap that satisfied an assertion by turning up in
+    section 2's warnings or in an appendix still fails here."""
+    page = unescape(gap_html)
+    start = heading_at(page, "Methodology")
+    end = heading_at(page, "Analyst notes")
+    assert heading_after(page, start) == end          # the analyst's section is what follows §7
+    assert start < sentence_at(page, GAP_SENTENCE) < end
+    # and the sentence that says where the fixes are is part of the same section: a reader who came
+    # for one gap is told, on the spot, how to find out what to do about it
+    assert start < sentence_at(page, GAP_FIX) < end
+
+
+def test_the_gap_sentence_names_every_gap_the_run_recorded(gap_html):
+    body = plain(section(gap_html, "Methodology"))
+    assert GAP_SENTENCE in body
+    assert GAP_FIX in body                        # `scan doctor --site lab`, named as this site's
+    for gap in GAPS:
+        assert gap in body, f"a gap the run carried is not named: {gap}"
+
+
+def test_a_gap_is_methodology_and_not_a_finding_warning(gap_html):
+    """Section 2's `#engine-warnings` block is what the tools could not do during this run; a gap is
+    what the host lacked before it. Two blocks, never one merged list."""
+    body = section(gap_html, "Findings")
+    assert 'id="engine-warnings"' not in body
+    assert "was found to lack" not in body
+
+
+def test_a_clean_host_is_said_to_have_passed_its_check(html):
+    """The standard run recorded the key with nothing in it, so the page states the pass in words
+    instead of leaving an empty list a reader could take for a gap that was never written down."""
+    body = plain(section(html, "Methodology"))
+    assert NO_GAP_SENTENCE in body
+    assert "was found to lack" not in body
+    assert NO_CHECK_SENTENCE not in body
+
+
+def test_a_run_that_recorded_no_check_does_not_claim_a_pass(unchecked_html):
+    """The third answer (M7 Task 10): a run written before the pre-run check existed may not read as
+    a host that passed it, and it is not the "no gaps" answer either — the report says what it
+    cannot say."""
+    body = plain(section(unchecked_html, "Methodology"))
+    assert NO_CHECK_SENTENCE in body
+    assert NO_GAP_SENTENCE not in body
+    assert "was found to lack" not in body
+
+
+def test_section_7_names_the_gaps_and_repeats_no_descriptor_value(tmp_path, site):
+    """E3, on the page: this site's own `env.json` says the host is `labos` at 198.51.100.77, and
+    neither the address nor the distro reaches the section that lists what the host lacked — a run
+    folder is treated as sensitive, and a gap is a name."""
+    plant_descriptor(tmp_path / SITE)
+    body = plain(section(render_html(build_context(plant(tmp_path, gaps=GAPS), site, NOW)),
+                         "Methodology"))
+    assert GAP_SENTENCE in body
+    assert GAP_FIX in body                            # naming the site is not naming the host
+    assert DESC_ADDRESS not in body
+    for value in ("labos", "Lab OS", "12.3"):
+        assert value not in body, value
 
 
 # --- appendices --------------------------------------------------------------------------------

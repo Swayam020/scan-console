@@ -21,7 +21,7 @@ from app.main import create_app
 from scanengine import report
 from scanengine.report import build_context, generate, render_html
 from scanengine.site import REPORT_TEXT_DEFAULTS, THEMES, SiteError, Theme, load_site
-from test_report_context import SITE, NOW, plant
+from test_report_context import DEVICES, NOW, RUN_ID, SITE, device, plant, port, run_files
 from test_site import make_site, site_config
 
 PNG = base64.b64decode(  # a 1x1 transparent PNG
@@ -328,3 +328,44 @@ def test_report_text_defaults_are_neutral_and_overridable(tmp_path):
     assert site.report_cover_kicker == REPORT_TEXT_DEFAULTS["cover_kicker"]
     page = render_html(build_context(plant(tmp_path), site, NOW), theme=Theme(name="navy"))
     assert "Security assessment" in page            # the neutral default, from the site layer
+
+
+# --- the console's unknown-role line (M7 Task 17) ----------------------------------------------------
+
+def test_the_dashboard_says_how_many_devices_have_no_role_yet(tmp_path, monkeypatch):
+    """E6: the count is a quiet line under the coverage bar, not a sixth cell in a strip pinned to
+    the five severities. Two of the five hosts this run saw carry no role, however the inventory
+    words it, and the page says so once, in words a reader can act on."""
+    client = client_over(tmp_path, monkeypatch)     # makes the runs tree the run is then planted in
+    make_site(tmp_path / "sites")
+    unlabelled = [device("192.0.2.30", role="unknown", ports=[port(8888, service="unknown")]),
+                  device("192.0.2.31", role=None, ports=[])]
+    plant(tmp_path, artefacts=run_files({"inventory.json": [*DEVICES, *unlabelled]}))
+    page = client.get("/").text
+    assert "2 devices have no role yet." in page
+    assert page.index("coverage-bar") < page.index("devices have no role yet")
+    assert page.count('class="kpi"') == 5, "the severity strip gained a cell"
+
+
+# --- the unclassified-device page (M7 Task 18): a new page of a run still wears the site ----------
+
+UNLABELLED = device("192.0.2.30", role="unknown", ports=[port(554, service="rtsp")])
+
+
+def test_the_unknowns_page_wears_the_sites_theme_and_the_console_shell(tmp_path, monkeypatch):
+    """A page added to the row of links every run carries is still a page of this console, so it is
+    asked the same two questions every themed page is: does it wear the site's theme, and does it
+    load the site's own stylesheet. Nothing is inlined into the page and nothing is fetched from
+    further than this host, and the page arrives inside the shell — a new page cannot slip out of the
+    site's look, and it cannot arrive as a bare fragment either."""
+    themed(tmp_path / "sites", "navy")                  # the site these runs belong to, no logo
+    client = client_over(tmp_path, monkeypatch)         # makes the runs tree the run is planted in
+    plant(tmp_path, artefacts=run_files({"inventory.json": [*DEVICES, UNLABELLED]}))
+    page = client.get(f"/runs/{SITE}/{RUN_ID}/unclassified")
+    assert page.status_code == 200
+    assert "192.0.2.30" in page.text                    # the device this run gave no role to
+    assert 'data-theme="navy"' in page.text
+    assert '<link rel="stylesheet" href="/static/themes/navy.css">' in page.text
+    assert 'class="brand-logo"' not in page.text        # a default theme brings no logo
+    assert "data:image/png;base64," not in page.text    # and nothing is inlined per page
+    assert 'id="nav"' in page.text                     # inside the shell, not a bare fragment

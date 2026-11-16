@@ -115,6 +115,10 @@
       </div>
       <p class="bar-key"><span class="on">Active agent</span>{% if k.agent_not_reporting %}<span class="silent">Installed, not reporting</span>{% endif %}<span>No agent</span></p>
       {% endif %}
+      {# The unknown count is a KPI (spec §8d step 4) and this is where it fits: a quiet line, not a
+         sixth cell in the five severities above. Printed at nought too, because a count that should
+         fall run over run has to be there to be seen falling. #}
+      <p class="quiet">{{ k.unknown_role }} devices have no role yet.</p>
       <section class="panel fix-panel">
         <div class="panel-head"><h2 class="fix-head">Fix next</h2><p class="quiet">worst first · from {{ b.run_id }}</p></div>
         {% for f in b.fix_next %}

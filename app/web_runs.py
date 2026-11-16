@@ -26,15 +26,18 @@ from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
 from scanengine.run import RUN_ID_RE
-from scanengine import report
+from scanengine import report, rulestats
 from scanengine.site import NAME_RE, SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire
 
 router = APIRouter()
 
 # What /files may serve, in the order the page lists them. Everything else a run folder holds —
-# audit.jsonl, the stage logs, run.json.tmp — stays inside it.
-RUN_FILES = ("run.json", "inventory.json", "findings.json", "diff.json", "wazuh.json")
+# audit.jsonl, the stage logs, run.json.tmp, the rule-stats.json.tmp its atomic write renames —
+# stays inside it. `rule-stats.json` is the one artefact meant to leave the folder (E9, spec §8d
+# `:483-485`: counts only, never hostnames), named by the writer so the two cannot drift.
+RUN_FILES = ("run.json", "inventory.json", "findings.json", "diff.json", "wazuh.json",
+             rulestats.STATS_FILE)
 LOG_TAIL_BYTES = 16384            # the same window the manager tails for the status endpoint
 
 
@@ -45,11 +48,27 @@ def _run_dir(c: Console, site: str, run_id: str):
     return c.runs_root / site / run_id
 
 
+def _gaps_as_recorded(status: dict, run_dir) -> list | None:
+    """run.json's own `pre_run_gaps`, or None when the file never carried the key at all. The
+    manager's state defaults an absent key to the same [] a host the doctor found nothing missing
+    from writes, so only the file still tells a clean host from a run written before the pre-run
+    check existed (M7 Task 10); the page prints a third sentence for that third case."""
+    try:
+        raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return status.get("pre_run_gaps")        # unreadable here too, so the state's word stands
+    gaps = raw.get("pre_run_gaps") if isinstance(raw, dict) else None
+    return gaps if isinstance(gaps, list) else None
+
+
 def _status(c: Console, site: str, run_id: str) -> dict:
-    """The manager's status for this run, or a 404: a bad name, no folder, unreadable run.json."""
+    """The manager's status for this run, or a 404: a bad name, no folder, unreadable run.json.
+    `pre_run_gaps` is replaced by what run.json itself holds, so an old run's page can say it
+    recorded no check rather than claim a host passed one."""
     status = c.manager.status(site, run_id) if c.manager is not None else None
     if status is None:
         raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
+    status["pre_run_gaps"] = _gaps_as_recorded(status, _run_dir(c, site, run_id))
     return status
 
 
@@ -114,8 +133,18 @@ def _unreadable(c: Console, site: str, run_id: str) -> str | None:
     when this run wrote a file this console cannot parse, so the page says the counts it shows are
     not this run's counts instead of printing zeroes and looking like an empty scan. Read through
     app/rundata.py, the one reader of a run's files, so the two pages cannot disagree."""
-    rd = rundata.load_run(c.runs_root, site, run_id)
+    rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
     return rundata.unreadable_note(rd) if rd is not None else None
+
+
+def _unknowns(c: Console, site: str, run_id: str) -> int:
+    """How many of this run's devices its rules gave no role to. Counted by
+    `app/rundata.py` over the run's own inventory — the count the dashboard's line and the unknowns
+    page's rows are built from too — so the run page, that page and the hosts table cannot show
+    three numbers for one run. 0 for a run whose files this console cannot read, which the page
+    already says in its own words."""
+    rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
+    return rundata.kpis(rd)["unknown_role"] if rd is not None else 0
 
 
 def _rows(c: Console, site: str | None) -> list[dict]:
@@ -248,6 +277,8 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         # artefacts this run wrote that this console cannot read (audit item 6)
         "failed": views.failed_stages(status.get("stages")),
         "unreadable": None if running else _unreadable(c, site, run_id),
+        # the devices this run's rules gave no role to, counted the way every other page counts them
+        "unknowns": None if running else _unknowns(c, site, run_id),
         "report": None if running else _report_info(_run_dir(c, site, run_id)),
         "analyst": None if running else _analyst_info(c, site, _run_dir(c, site, run_id)),
         "report_error": report_error,

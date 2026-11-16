@@ -5,7 +5,12 @@ folder under tmp_path — and the only "active" run is one the manager starts th
 launcher, so these tests cover what the page and its endpoints promise: the rows, links and
 lights, the shape app.js polls, the file allow-list, and which stops are refused, all without a
 child process or a network. Synthetic data only (RFC 5737 ranges).
+
+The page also repeats what the pre-run doctor found on this host (M7 Task 10): one item per gap run
+.json carries, its own panel, and a word for each of the three answers — gaps, none, and a run
+written before anyone checked — so the panel is never an empty box.
 """
+import json
 import os
 import re
 import threading
@@ -34,11 +39,23 @@ SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n"
                "scope.fragile": "192.0.2.50/32\n"}
 FILES = {"inventory.json": '{"devices": []}\n', "findings.json": '{"findings": []}\n',
          "diff.json": '{"new": []}\n', "wazuh.json": '{"alerts": 0}\n'}
+# What Task 16 adds to the allow-list: the run's own per-rule statistics, counts and nothing else,
+# and the temp its atomic write renames — on disk, off the list.
+RULE_STATS = ('{"version": 1, "rules": [{"rule": "printer-on-lan", "fired": 1, '
+              '"accepted": 0, "false_positive": 0, "expired": 0}]}\n')
+TORN = "{"
 RUNNING_STAGES = {"discover": StageState(state="running", started=STARTED),
                   "ports": StageState(state="queued")}
 DONE_STAGES = {"discover": StageState(state="done", counts={"live": 3}),
                "analyse": StageState(state="done",
                                      counts={"devices": 3, "findings": 2, "rule_errors": 0})}
+# What the doctor leaves in run.json's `pre_run_gaps` (M7 Task 9), the check the run was started
+# past first; the page's three answers about them, one per case, none of them an empty box.
+GAPS = ["started despite: environment descriptor is 40 h old",
+        "no templates at ~/nuclei-templates: no web finding from a template",
+        "no raw sockets: SYN and UDP fall back"]
+GAPS_CLEAN = "Nothing was missing from this host."
+GAPS_UNRECORDED = "No pre-run host check was recorded for this run."
 
 
 def make_site(sites_root: Path, name: str = SITE) -> Path:
@@ -56,15 +73,18 @@ def make_site(sites_root: Path, name: str = SITE) -> Path:
 
 def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "done",
               stages: dict | None = None, files: dict | None = None,
-              engine_log: str | None = None, pid: int | None = None) -> Path:
+              engine_log: str | None = None, pid: int | None = None,
+              gaps: list | None = None) -> Path:
     """Write runs_root/<site>/<run_id>/ the way the engine would: run.json plus whatever the
-    test asks for. `files` are extra artefacts in the folder, `engine_log` sits beside it."""
+    test asks for. `files` are extra artefacts in the folder, `engine_log` sits beside it, `gaps`
+    are what the pre-run doctor left in run.json (None: a host it found nothing to say about)."""
     run_dir = runs_root / site / run_id
     run_dir.mkdir(parents=True)
     RunState(id=run_id, range=RANGE, profile="quick", started=STARTED, scanner_ip="192.0.2.6",
              privileged=False, stages=DONE_STAGES if stages is None else stages,
              state=state, finished=None if state == "running" else FINISHED,
-             site=site, engagement=EID, scope_sha256=None).save(run_dir)
+             site=site, engagement=EID, scope_sha256=None,
+             pre_run_gaps=list(gaps or [])).save(run_dir)
     for name, content in (files or {}).items():
         (run_dir / name).write_text(content, encoding="utf-8")
     if engine_log is not None:
@@ -72,6 +92,23 @@ def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "d
     if pid is not None:
         (run_dir / "engine.pid").write_text(f"{pid}\n", encoding="utf-8")
     return run_dir
+
+
+def unrecord_gaps(run_dir: Path) -> Path:
+    """run.json as a run written before M7 left it: the `pre_run_gaps` key was never in it.
+    `RunState.load` defaults an absent key, so only the file says nobody checked this host."""
+    raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    raw.pop("pre_run_gaps")
+    (run_dir / "run.json").write_text(json.dumps(raw), encoding="utf-8")
+    return run_dir
+
+
+def gaps_panel(body: str) -> str:
+    """The run page's pre-run gaps panel, from its id to its own closing tag: an assertion about the
+    panel is about the panel, not about the rest of the page."""
+    assert 'id="run-gaps"' in body, "the run page has no pre-run gaps panel"
+    start = body.index('id="run-gaps"')
+    return body[start:body.index("</section>", start)]
 
 
 class FakeProc:
@@ -172,6 +209,46 @@ def test_run_page_shows_a_planted_done_run_with_counts_and_download_links(tmp_pa
     assert "/stop" not in body                            # a finished run cannot be stopped
 
 
+def test_the_run_page_lists_the_pre_run_gaps_the_run_recorded(tmp_path, monkeypatch):
+    """Names only, one item each, in its own panel after the run's facts: what the doctor said
+    before the run started is what the page says after it finished (M7 Task 10)."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, gaps=GAPS, files=FILES)
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert 'id="run-gaps"' in body
+    assert body.index(">Run</h2>") < body.index('id="run-gaps"')      # after the Run panel
+    panel = gaps_panel(body)
+    for gap in GAPS:
+        assert gap in panel, f"a gap this run carried is not named: {gap}"
+    assert len(re.findall(r"<li\b", panel)) == len(GAPS)              # one item per gap
+    assert GAPS_CLEAN not in panel                                    # never both answers
+
+
+def test_a_clean_host_gets_a_sentence_and_not_an_empty_panel(tmp_path, monkeypatch):
+    """A host the doctor found nothing missing about gets a sentence, not a blank: an empty box
+    reads as a panel that forgot to fill in."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=FILES)                # the key, nothing in it
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert 'id="run-gaps"' in body
+    assert GAPS_CLEAN in body
+    assert GAPS_UNRECORDED not in body        # this run was checked; it simply had nothing missing
+
+
+def test_a_run_written_before_the_check_says_it_was_never_checked(tmp_path, monkeypatch):
+    """The third answer, and why an absent key may not print as a clean host: a run written before
+    the pre-run check existed cannot claim a pass it never had, so the two differ by what run.json
+    holds, not by what the loader defaults."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, files=FILES)
+    assert GAPS_CLEAN in client.get(f"/runs/{SITE}/{DONE_ID}").text
+    unrecord_gaps(run_dir)
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert 'id="run-gaps"' in body                     # the panel stays, with its own words
+    assert GAPS_UNRECORDED in body
+    assert GAPS_CLEAN not in body
+
+
 def test_an_active_run_page_offers_stop_and_carries_the_poller_hooks(tmp_path, monkeypatch):
     app, launcher, client = build(tmp_path, monkeypatch)
     start_active_run(app, tmp_path / "runs")
@@ -267,6 +344,36 @@ def test_files_refuses_a_secret_that_sits_in_the_run_folder(tmp_path, monkeypatc
         assert refused.status_code == 404
         assert "hunter2" not in refused.text                   # a 404, not a file read
     assert "hunter2" not in client.get(f"/runs/{SITE}/{DONE_ID}/files/run.json").text
+
+
+def test_the_run_page_offers_its_rule_statistics_and_files_serves_them(tmp_path, monkeypatch):
+    """`rule-stats.json` is the one run artefact meant to leave the run folder (E9, spec §8d
+    `:483-485`: counts only, never hostnames), so it is on the allow-list: the page offers it when
+    the run wrote one, and the route serves its bytes as JSON. Nothing else about it joined the
+    list — the temp the atomic write renames over is still the run's own."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID,
+              files=FILES | {"rule-stats.json": RULE_STATS, "rule-stats.json.tmp": TORN})
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert re.search(rf'href=["\']/runs/{SITE}/{DONE_ID}/files/rule-stats\.json["\']', body)
+    resp = client.get(f"/runs/{SITE}/{DONE_ID}/files/rule-stats.json")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.text == RULE_STATS
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/files/rule-stats.json.tmp").status_code == 404
+
+
+def test_a_run_that_wrote_no_rule_statistics_offers_no_button_and_404s_the_route(tmp_path,
+                                                                                 monkeypatch):
+    """A run scanned before the artefact existed has no such file: no button on its page, and the
+    route answers the way an allow-listed name it does not have always has — which file is missing,
+    and no empty object pretending the run found nothing."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=FILES)
+    assert "files/rule-stats.json" not in client.get(f"/runs/{SITE}/{DONE_ID}").text
+    refused = client.get(f"/runs/{SITE}/{DONE_ID}/files/rule-stats.json")
+    assert refused.status_code == 404
+    assert refused.json()["detail"] == "this run has no rule-stats.json"
 
 
 def test_stop_without_the_form_token_is_refused(tmp_path, monkeypatch):

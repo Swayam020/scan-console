@@ -22,14 +22,27 @@ crash, it simply names no finding, exactly as an unknown agent word names no dev
 table. The rules that did not run are the engine's own words from `findings.json`; zero of them is
 not a fact worth the space, so that block appears only when there is at least one to show.
 
+A site's `exceptions.yml` annotates this page and shortens it by nothing: a finding the site has
+accepted on every device it names keeps its card, its badge, its action and its severity count and
+gains the date the acceptance runs to, printed as that date and not as a word about how far off it
+is (`scanengine/exceptions.py`); one accepted on some of its devices puts nothing on the card and
+marks the excepted device's own link instead. How many findings are accepted is the run's own count,
+like the five cells beside it, so a filtered page says it too, and a site file that will not read is
+one line under a heading of its own below the cards — a different fact from this run's own
+unreadable artefact, which is why it joins that list and never the other one. An expired exception
+annotates nothing at all.
+
 Site and run id are checked before the disk is touched, as everywhere else in the console, and every
 string a card shows — a rule's title, its action, a device name a probe answered with — is text the
 template escapes.
 """
+from datetime import date
+
 from fastapi import APIRouter, HTTPException, Request
 
 from app import rundata, views
 from app.console import Console, console
+from scanengine import exceptions as site_exceptions
 from scanengine.rules import SEVERITIES
 
 router = APIRouter()
@@ -41,7 +54,7 @@ UNKNOWN_RANK = len(SEVERITIES)
 
 def _run(c: Console, site: str, run_id: str) -> rundata.RunData:
     """The run's files, or a 404: a name that cannot be one, no folder, an unreadable run.json."""
-    rd = rundata.load_run(c.runs_root, site, run_id)
+    rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
     if rd is None:
         raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
     return rd
@@ -63,7 +76,9 @@ def _devices(finding: dict) -> list[dict]:
     """The devices one finding names, each as its page link and the words to put on it: the name the
     finding carries, or the address where this run never named it. A finding keyed on a port probe
     names no device, and a `devices` that is not a list names none either — a card with no link says
-    less than a card with a link to nothing."""
+    less than a card with a link to nothing. `until` starts empty for every device and is filled in
+    by `_card` for the ones the site's exceptions cover, because on a partly excepted finding the
+    date is a fact about one device and not about the card."""
     hits = finding.get("devices")
     if not isinstance(hits, list):
         return []
@@ -71,25 +86,36 @@ def _devices(finding: dict) -> list[dict]:
     for hit in hits:
         ident = _text(hit, "id") if isinstance(hit, dict) else ""
         if ident:
-            devices.append({"id": ident, "name": _text(hit, "name") or ident})
+            devices.append({"id": ident, "name": _text(hit, "name") or ident, "until": None})
     return devices
 
 
-def _card(finding: dict) -> dict:
+def _card(finding: dict, rd: rundata.RunData, today: date) -> dict:
     """One finding as its card shows it, with the sort rank beside its severity so the order is
-    decided once, here, and not by a template."""
+    decided once, here, and not by a template. `accepted` is what this site's exceptions say of the
+    finding as a whole (`app/rundata.py:245-265`), or None; a partial one puts no badge on this card
+    and lends its date to each excepted device's own link instead, since half a finding signed off
+    is not one finding accepted."""
     severity = _text(finding, "severity")
+    devices = _devices(finding)
+    accepted = rundata.accepted(rd, finding, today)
+    if accepted is not None and accepted["partial"]:
+        rule = _text(finding, "rule")
+        for device in devices:
+            held = site_exceptions.status(rd.exceptions, rule, device["id"], today)
+            device["until"] = held["until"] if held else None
     return {"rule": _text(finding, "rule"), "severity": severity,
             "rank": SEVERITIES.index(severity) if severity in SEVERITIES else UNKNOWN_RANK,
             "title": _text(finding, "title"), "action": _text(finding, "action"),
-            "evidence": _str_list(finding, "evidence"), "devices": _devices(finding),
-            "agents": rundata.agent_rows(finding)}
+            "evidence": _str_list(finding, "evidence"), "devices": devices,
+            "accepted": accepted, "agents": rundata.agent_rows(finding)}
 
 
-def _cards(rd: rundata.RunData) -> list[dict]:
+def _cards(rd: rundata.RunData, today: date) -> list[dict]:
     """One card per finding this run recorded, worst first and in file order within a severity.
-    Anything in the list that is not a finding — a bare string, a number — costs its own card."""
-    cards = [_card(f) for f in rd.findings if isinstance(f, dict)]
+    Anything in the list that is not a finding — a bare string, a number — costs its own card. One
+    `today` for the whole page, so no two cards disagree about what has lapsed."""
+    cards = [_card(f, rd, today) for f in rd.findings if isinstance(f, dict)]
     return sorted(cards, key=lambda card: card["rank"])
 
 
@@ -97,15 +123,18 @@ def _cards(rd: rundata.RunData) -> list[dict]:
 def findings_page(request: Request, site: str, run_id: str, severity: str = ""):
     """This run's findings, worst first, all of them or the ones `severity` names. The KPI strip
     holds the run's five counts whatever the filter, the counts line says how many cards are shown
-    out of how many the run holds, and a run with nothing to show says so and lists the rules that
-    never ran."""
+    out of how many the run holds, the accepted line is the run's own count of what its site has
+    signed off for a date, and a run with nothing to show says so and lists the rules that never ran
+    — beside the site's exception files that would not read, which are not this run's fault."""
     c = console(request)
     rd = _run(c, site, run_id)
-    cards = _cards(rd)
+    today = date.today()                    # an exception lapses on a date, not on a count
+    cards = _cards(rd, today)
+    kpis = rundata.kpis(rd)
     return c.render(request, "findings.html", {
         "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
         "cards": [card for card in cards if not severity or card["severity"] == severity],
         "total": len(cards), "severities": SEVERITIES, "severity": severity,
         "filtered": bool(severity),
-        "kpis": rundata.kpis(rd)["findings_by_severity"],
-        "rule_errors": rd.rule_errors})
+        "kpis": kpis["findings_by_severity"], "accepted_count": kpis["accepted"],
+        "rule_errors": rd.rule_errors, "exception_problems": rd.exception_problems})

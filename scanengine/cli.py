@@ -1,23 +1,60 @@
 """scan: command line for the engine.
 
   scan run --site S --engagement ID --range CIDR --profile quick|standard|full
-           [--stages a,b] [--no-baseline] [--no-analyst] [--full-web] [--run-id ID]
+           [--stages a,b] [--no-baseline] [--no-analyst] [--full-web] [--allow-gaps]
+           [--run-id ID]
                                       after the scan, `analyse`, then `analyst` (only for a site
                                       with an analyst block; --no-analyst skips it) and `report`.
                                       A repeat run skips nuclei on web services unchanged since
                                       the previous same-profile run (at most 7 days) and carries
                                       their findings, marked; --full-web scans every service.
+                                      `scan doctor`'s questions are asked of this host and of this
+                                      site first: what stops a selected stage is a refusal, what
+                                      stops nothing is recorded in run.json's `pre_run_gaps`, and
+                                      --allow-gaps starts the run past a refusal, marking it there.
+                                      A site with no `env.json`, or one older than the doctor would
+                                      trust, gets it re-read from this host first (the step
+                                      `scan doctor --detect` takes).
+  scan site new NAME --display-name D --timezone T --nuclei-templates PATH
+                   --siem none|wazuh [--siem-host H] [--credential-file F]
+                   [--report-org O] [--report-footer F]
+                                      a site folder that loads, made from the one site this repo
+                                      commits: the three scope files copied, a generated site.yml,
+                                      a rules.yml stub and an empty engagements/, then the next
+                                      commands in the order that works (spec §8d step 1)
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
                       --ranges A,B --profiles quick,standard --from ISO --to ISO
                       [--approved-on YYYY-MM-DD]
   scan engagement check --site S --id ID --range CIDR --profile P
-  scan rebuild RUN_DIR [--site S]     re-derive versions.json from versions.xml and re-run
-                                      inventory/rules/diff on existing raw files, in the site
-                                      run.json records (--site only for an M1 run, or the same)
+  scan doctor --site S [--detect] [--probe] [--json] [--confirm KIND [--operator NAME]]
+             [--profile quick|standard|full]
+                                      what this host cannot do and what this site's folder lacks,
+                                      said before a run costs it twenty minutes (spec §8d step 2):
+                                      one line per check, every failure naming the one command that
+                                      fixes it, exit 1 when a check stops a run. --detect reads this
+                                      host into sites/<site>/env.json first (step 2a); --probe also
+                                      asks this site's SIEM and model endpoint, the two checks that
+                                      leave this host; --confirm KIND records the name vouching for
+                                      one descriptor kind, $USER when --operator is absent.
+  scan rebuild RUN_DIR [--site S]     re-derive versions.json from versions.xml, re-run
+                                      inventory/rules/diff on existing raw files and write the run's
+                                      rule-stats.json, in the site run.json records (--site only for
+                                      an M1 run, or the same)
   scan report RUN_DIR [--site S]      write report.html and report.pdf into the run folder
   scan analyst RUN_DIR [--site S]     AI notes (advisory) beside the run: analyst.md/json
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
+  scan eval [CASE]… [--root DIR] [--freeze]
+                                      the corpus under eval/corpus/, offline and in this process: no
+                                      target, no site, no tool (spec §8d product loop `:483-487`)
   scan tools                          which tools are installed / privileged
+  scan stats [--site S]… [--since YYYY-MM-DD] [--json]
+                                      what each rule did across a site's runs, as counts and nothing
+                                      else: fired, what the site accepted, called a false positive or
+                                      let lapse, how often it was wrong, and the unknown-role trend
+                                      (spec §8d product loop `:483-485`: exported as counts only,
+                                      never hostnames). A run whose rule-stats.json is missing or
+                                      unreadable is named, never summed as zeroes; a site with no
+                                      statistics of any kind is an absence and exits 0
   scan update-oui                     download the IEEE OUI registry
   scan purge --site S [--apply] [--older-than 90d] [--class raw|derived|record] [--run ID]
              [--trash | --no-trash] [--operator NAME]
@@ -26,8 +63,10 @@
                                       unless --apply, which deletes exactly the plan the last dry
                                       run printed and spends it
 
-A run needs a site and a written engagement (spec §8b): every refusal below is one stderr line
-and exit 2, before any run folder exists. Runs live in runs/<site>/<run id>/, audit in
+A run needs a site, a written engagement and a host that can run the stages it was asked for
+(spec §8b, §8d step 2): every refusal below is a line on stderr and exit 2, before any run folder
+exists — a doctor gap prints the check's own reason and the one command that fixes it, and what the
+run started past is in run.json as `pre_run_gaps`. Runs live in runs/<site>/<run id>/, audit in
 runs/<site>/audit.jsonl — or under SCAN_RUNS_DIR, which is how the console points the engine at
 the same tree it reads (see runs_dir()). --run-id lets the console pick the id (spec §7 "M2
 decisions") so it can watch that folder from the moment it starts the child; every run folder also
@@ -39,7 +78,8 @@ Every command that writes into a run folder — `run`, `rebuild`, `report`, `ana
 moving its bytes away is refused like any other refusal, before a file is written; two of these
 commands still overlap each other, since a shared lock excludes only a purge.
 
-Exit codes: 0 the run finished, 1 a stage failed or the run stopped, 2 the request was refused.
+Exit codes: 0 finished or nothing blocking, 1 a stage failed, the run stopped or a blocking gap,
+2 refused.
 `scan purge` answers the same three: 0 the plan was printed, or applied with every planned file gone,
 1 a file could not be moved or unlinked, 2 an unknown site, a busy site, a bad filter, no plan file
 to apply, or a stored plan that no longer matches this tree under this policy (both hashes named,
@@ -51,16 +91,20 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.request
+from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
 import yaml
 
-from scanengine import (analyst, baseline, engagement, inventory, oui, purge, purge_delete,
-                        report, siem, tools, vulns)
+from scanengine import (analyst, baseline, doctor, engagement, environment, evalcorpus, inventory,
+                        onboarding, oui, purge, purge_delete, report, rulestats, siem, tools, vulns)
+from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
@@ -69,7 +113,8 @@ from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
-from scanengine.site import Retention, Site, SiteError, load_site, scope_sha256
+from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
+                             sites_dir)
 from scanengine.sitelock import LockHeld, acquire
 from scanengine.stages import StageContext, discover, ports, versions
 
@@ -151,6 +196,41 @@ def _site_clock(state_time: str, site: Site) -> str:
     return datetime.fromisoformat(state_time).astimezone(site.tz()).isoformat()
 
 
+def _redetect_env(site: Site, now: datetime, infos: dict) -> None:
+    """This site's `env.json`, re-read from this host when the folder has none or one older than the
+    doctor would trust (`doctor.ENV_MAX_AGE_HOURS`): the console has no `scan doctor --detect` to
+    press, so a run is what keeps a site's descriptor from rotting, and a run is never doomed to carry
+    "no environment descriptor" (spec §8d 2a, decision E2). The doctor's own two calls, through the
+    same seams, and nothing else here writes a descriptor.
+
+    `infos` is the inventory the gate is about to be checked against, passed in rather than probed
+    here: the two readers describe one host, and a probing inventory is every found tool's version
+    argv, each capped at ten seconds, so a second probe would cost a minute before a run folder
+    existed (`scanengine/environment.py`: `detect` probes for itself only when given nothing).
+
+    Every failure is swallowed, which is the whole design: a host that will not say what it is costs
+    the run the gate's own annotation about its descriptor, never a refusal, so a step a run takes on
+    the operator's behalf can never refuse the run it was meant to let happen. Reading the file the
+    run is about to replace is part of that step, not a precondition of it: a truncated `env.json` — a
+    killed write, an editor's stub — is read inside the swallow, so it lands as a descriptor to
+    replace rather than as a traceback or a refusal two lines before the gate."""
+    try:
+        d = environment.load(site.dir)
+    except (OSError, ValueError, TypeError):  # `load` is total today; this is the same promise again
+        d = None                              # a file that will not read is a descriptor to replace
+    if d is not None:
+        try:
+            if environment.age_hours(d, now) <= doctor.ENV_MAX_AGE_HOURS:
+                return                        # a descriptor this fresh describes this host
+        except (TypeError, ValueError):
+            pass                              # a stamp that is not a date is a descriptor to replace
+    try:
+        environment.write(site.dir, environment.detect(site, _host_probes(), now=now,
+                                                       tools_infos=infos))
+    except Exception:                         # noqa: BLE001 - an annotation, not a gate; see above
+        pass
+
+
 def install_stop_handler(guard) -> None:
     """SIGINT (Ctrl-C, and the console's Stop), SIGTERM and SIGHUP all stop the run: an engine killed
     any of those ways would otherwise leave its tools scanning in their own process groups, sending
@@ -213,6 +293,32 @@ def cmd_run(args) -> int:
         # a scan without its baseline window looks like an incident, so refuse before starting
         return _refused(f"baseline file {window} is not writable; fix it or pass --no-baseline")
     infos = tools.inventory(probe=True)
+    # the descriptor first, so the gaps recorded below describe the host this run has just read
+    # rather than one the last `--detect` saw (`scan doctor --detect`'s own step, decision E2), and
+    # from this one probe: the inventory is passed in, so the two readers of this host cost one pass
+    # over the tools' version argv, not two.
+    _redetect_env(site, now, infos)
+    # the doctor's gate (decision E1): this host and this site's folder asked the questions
+    # `scan doctor` asks, from the inventory this run just probed, before the run folder, its pid file
+    # and the audit log exist. What a selected stage has no way around is a refusal — the check's own
+    # reason and its one fix, the shape of every other refusal here — and what stops nothing goes into
+    # run.json as `pre_run_gaps`, off this one call, so even a run that stopped at stage one says what
+    # this host could not do. `doctor.for_run` drops the approvals this run is not using. This site's
+    # `exceptions.yml` problems ride along, read the way the findings page reads them: an unreadable
+    # item annotates the run, as the committed template promises, and stops nothing.
+    checks = doctor.for_run(doctor.check_site(site, now=now, selected=selected,
+                                              tools_infos=infos, kb_meta=_kb_rows(),
+                                              exceptions=site_exceptions.problem_lines(site.dir)),
+                            eng.id)
+    stopped = doctor.blocking(checks)
+    if stopped and not args.allow_gaps:
+        for check in stopped:
+            print(f"scan: {check.detail}\nscan: fix: {check.fix}", file=sys.stderr)
+        return 2
+    # from here the run starts, so every gap it stores is one it started despite or one that stops
+    # nothing: one list off these checks, `gap_lines`'s own marked shape, so a blocking detail is
+    # recorded once, as `started despite: <its reason>`, and never also plain beside itself
+    gaps = doctor.gap_lines(checks, overridden=True)
     site_runs = runs_dir() / site.name              # one client's runs never sit beside another's
     # the site's shared lock, taken before the run folder exists: a purge moving this site's bytes
     # away is refused like the gate above refuses an unapproved run, so a refusal leaves no
@@ -237,6 +343,7 @@ def cmd_run(args) -> int:
                          engagement_checksum=approval_hash,
                          ranges=list(eng.ranges),
                          full_web=args.full_web,
+                         pre_run_gaps=gaps,
                          # what built this run, for the report: found tools only, version included;
                          # a found binary that failed its identity check says so (its stage skips)
                          tools={i.name: {"path": i.path, "version": i.version,
@@ -321,11 +428,16 @@ def _analyse(run_dir: Path, site: Site, scope, table: dict, target_range: str,
     on. The run folder's own `inventory.json` is no evidence of it: a rebuild's folder predates this
     command, so the file it finds may be the one an earlier rebuild wrote (audit item 20). A failed
     analysis is its own answer, said once, not a traceback and not exit 2: analyse reads this run's
-    half-written artefacts, which is a failed rebuild rather than a refusal to start one."""
+    half-written artefacts, which is a failed rebuild rather than a refusal to start one.
+
+    This is also where a run that scanned before `rule-stats.json` existed gets one (review §2): the
+    file is a derived artefact (E9), and this counts it from the site's exceptions as they stand
+    today — the only answer a rebuild can give, the live run having counted them as of its own day."""
+    items, _problems = site_exceptions.for_site(site.dir)   # its problems are the pages' business
     try:
         analyse(run_dir, CONFIG, scope, table, target_range, profile,
                 site_rules=site.rules_file(), coverage=site.coverage,
-                scope_sha256=scope_sha256(site.dir))
+                scope_sha256=scope_sha256(site.dir), exceptions=items, today=date.today())
     except Exception as exc:                            # noqa: BLE001 - a torn artefact of the run
         print(f"scan: analysis failed ({type(exc).__name__}: {exc})", file=sys.stderr)
         return False
@@ -446,6 +558,61 @@ def cmd_import(args) -> int:
         lock.release()
 
 
+def _eval_state(result, frozen: bool) -> str:
+    """What one case's line says about it: that its frozen answer matched, what moved, or what
+    `--freeze` did to the file — and it did nothing to a case whose run had a problem, a problem
+    being no answer to freeze."""
+    if frozen:
+        return ("expected.json rewritten" if not result.problems
+                else f"expected.json left alone: {len(result.problems)} problem(s)")
+    return (f"{len(result.diffs)} diff(s), {len(result.problems)} problem(s)"
+            if result.diffs or result.problems else "matched")
+
+
+def cmd_eval(args) -> int:
+    """`scan eval` (plan Task 20, spec §8d product loop `:483-487`): the corpus under eval/corpus/
+    run by scanengine.evalcorpus, in this process, over each case's own raw files and its own scope,
+    against config/rules.yml with no site rules — no site, no range, no tool, no lock, nothing under
+    a runs root. Every number is the product's own answer, so a rule edit that moves one count fails
+    here before it fails in a client's report.
+
+    One line per key whose answer moved, printed exactly as the harness writes it, so it can go
+    straight into the commit message of the change that moved it; 1 when anything moved or a case
+    could not be compared, 0 when every case matched. A refusal — a name that is no case, a corpus
+    with no case in it, a case folder with no raw files, a fixture that is not JSON — is one line on
+    stderr and exit 2 like every other refusal here, because an evaluation over nothing is not an
+    evaluation that passed."""
+    root = Path(args.root) if args.root else evalcorpus.corpus_root()
+    results = evalcorpus.run_cases(args.case, root=root)
+    diffs = problems = 0
+    for result in results:
+        for line in (*result.problems, *result.diffs):
+            print(line)
+        if args.freeze:
+            evalcorpus.freeze(root / result.case, result)
+        print(f"eval {result.case}: {_eval_state(result, args.freeze)}")
+        diffs += len(result.diffs)
+        problems += len(result.problems)
+    print(f"eval: {len(results)} case(s), {diffs} diff(s), {problems} problem(s)")
+    return 1 if diffs or problems else 0
+
+
+def cmd_site_new(args) -> int:
+    """`scan site new` (spec §8d step 1): the draft these flags carry, written as a site folder made
+    from the committed example, then the commands that finish the job — printed in the order that
+    works, so nobody writes an engagement over a scope they are about to rewrite."""
+    draft = onboarding.SiteDraft(name=args.name, display_name=args.display_name,
+                                 timezone=args.timezone, siem_type=args.siem,
+                                 nuclei_templates=args.nuclei_templates,
+                                 siem_host=args.siem_host, credential_file=args.credential_file,
+                                 report_org=args.report_org, report_footer=args.report_footer)
+    d = onboarding.new_site(sites_dir(), draft)     # where sites live, read at call time
+    print(d)
+    for line in onboarding.next_steps(d):
+        print(line)
+    return 0
+
+
 def cmd_engagement_new(args) -> int:
     site = load_site(args.site)
     approved_on = date.fromisoformat(args.approved_on) if args.approved_on \
@@ -479,6 +646,264 @@ def cmd_tools(args) -> int:
               f"{'privileged' if info.privileged else '':<11} {info.path or ''}"
               + (f"  ({info.rejected})" if info.rejected else ""))
     return 0
+
+
+# `scan stats` (spec §8d product loop `:483-485`): the per-rule counts a site's runs already wrote,
+# read back as the export. The columns and their order are the table's own; the rule id and the
+# severity read left, everything else is a count and reads right.
+STATS_COLUMNS = ("rule", "severity", "fired", "accepted", "false_positive", "expired",
+                 "fp_rate", "runs")
+STATS_LEFT = ("rule", "severity")
+
+
+def _stats_since(value: str | None):
+    """`--since` as a date, or an error line for `_refused`: the cut is one calendar day, and a
+    half-read filter would print a table of runs the operator never asked for rather than say it
+    could not cut."""
+    if value is None:
+        return None, None
+    try:
+        return date.fromisoformat(value), None
+    except ValueError:
+        return None, f"--since {value!r} is not a date: YYYY-MM-DD"
+
+
+def _stats_sites(args):
+    """The sites to read: the ones named, or every site folder under the runs root when none was. A
+    name is `NAME_RE` (`scanengine/site.py:23`) or the call is refused, because a typo is no table of
+    zeroes, and a well-formed name is refused too when it is no site and never ran: neither
+    `sites_dir()/<name>` (the site a `site.yml` describes) nor `runs_dir()/<name>` (the runs a deleted
+    site left behind) exists, so the two places this command could read counts from both answer nothing
+    and the name is what the operator typed wrong.
+
+    No site folder is loaded, and neither folder has to be the *site*: these are a run's own artefacts,
+    so a site whose folder is gone still gets its counts printed from the runs it left, and a site that
+    exists and has never run gets the absence, not a refusal."""
+    if not args.site:
+        base = runs_dir()
+        if not base.is_dir():
+            return [], None
+        return sorted(d.name for d in base.iterdir()
+                      if d.is_dir() and NAME_RE.fullmatch(d.name)), None
+    for name in args.site:
+        if not NAME_RE.fullmatch(name):
+            return None, (f"unknown site {name!r}: a site name is lower-case letters, digits "
+                          f"and -, and it is a folder under {runs_dir()}")
+        if not (sites_dir() / name).is_dir() and not (runs_dir() / name).is_dir():
+            return None, (f"unknown site {name!r}: no folder under {sites_dir()} or {runs_dir()}")
+    return list(dict.fromkeys(args.site)), None
+
+
+def _stats_sort_key(row: dict):
+    """The row a site argued with most first (`fp_rate` descending, then the rule id): a rule that
+    never fired has no rate, and that row is last, not first by an accident of arithmetic."""
+    rate = rulestats.fp_rate(row)
+    return (-(rate if rate is not None else -1.0), str(row.get("rule") or ""))
+
+
+def _stats_cells(row: dict) -> list[str]:
+    """One aggregated row as the table's cells, in `STATS_COLUMNS`' order. A rule that never fired
+    shows a dash where its rate would be, which is not the claim a printed 0.00 makes."""
+    rate = rulestats.fp_rate(row)
+    cells = {"rule": str(row.get("rule") or "-"), "severity": str(row.get("severity") or "-"),
+             "fp_rate": "-" if rate is None else f"{rate:.2f}"}
+    for column in ("fired", "accepted", "false_positive", "expired", "runs"):
+        cells[column] = str(row.get(column, 0))
+    return [cells[column] for column in STATS_COLUMNS]
+
+
+def _stats_table(rows: list[dict]) -> list[str]:
+    """The table: the header, then one row per rule, every column padded to the widest cell in it."""
+    grid = [list(STATS_COLUMNS)] + [_stats_cells(row) for row in sorted(rows, key=_stats_sort_key)]
+    widths = [max(len(cells[i]) for cells in grid) for i in range(len(STATS_COLUMNS))]
+    return ["  ".join((cell.ljust if STATS_COLUMNS[i] in STATS_LEFT else cell.rjust)(widths[i])
+                      for i, cell in enumerate(cells)).rstrip() for cells in grid]
+
+
+def _stats_silences(meta: dict) -> list[str]:
+    """The two silences, one line each, by run folder: an old run that wrote no `rule-stats.json` and
+    a file nobody can parse are named, never added to a row as a zero (`rulestats.aggregate` keeps
+    the three answers apart, and so does this table)."""
+    lines = []
+    if meta["no_stats"]:
+        lines.append("runs with no rule-stats.json: " + " ".join(meta["no_stats"]))
+    if meta["unreadable"]:
+        lines.append("rule-stats.json this reader cannot parse: " + " ".join(meta["unreadable"]))
+    return lines
+
+
+def cmd_stats(args) -> int:
+    """`scan stats` (spec §8d product loop `:483-485`): what each rule did across a site's runs, as
+    counts and nothing else. It reads `runs/<site>/*/rule-stats.json` and writes nothing, so it takes
+    no site lock — a purge that moves a run folder mid-read costs that run a line in the silence
+    lists, which is the same answer the console would give for it, and never a wrong sum.
+
+    A site with no statistics at all is an absence and says so, still exiting 0: a site whose runs all
+    predate the artefact, or that has never run, is one `scan rebuild` away from the table, not a
+    failure. A refusal is a cut that cannot be made (`--since`), a name that is not a site name, or a
+    name that is no site and no run folder anywhere (`_stats_sites`): a table with one empty section
+    reads as a site that scanned nothing, which is a claim about a site the operator may never have
+    had."""
+    since, error = _stats_since(args.since)
+    if error:
+        return _refused(error)
+    names, error = _stats_sites(args)
+    if error:
+        return _refused(error)
+    today = date.today()
+    # one call for every site, because that is where the guard on the way out lives: `export_rows`
+    # checks each row before it returns it, so a row this command prints has been checked, and the
+    # check is not something a second reader of the same artefacts could forget
+    # (`scanengine/rulestats.py`: `assert_no_hostnames`, spec §8d: counts only, never hostnames).
+    per_site: dict[str, dict] = {}
+    rulestats.export_rows([runs_dir() / name for name in names], today, since, per_site=per_site)
+    sites, blocks = [], []
+    for name in names:                              # one entry per site, in the order it was named
+        got = per_site[name]
+        sites.append({"site": name, "rules": got["rules"],
+                      "unknown_trend": got["unknown_trend"], "no_stats": got["no_stats"],
+                      "unreadable": got["unreadable"]})
+        blocks.append((name, got["rules"], got))
+    if args.json:
+        print(json.dumps({"sites": sites}, indent=1))     # one object, so it parses whole
+        return 0
+    print(f"scan stats: counts as of {today}")
+    for name, rows, meta in blocks:
+        print(f"\nsite {name}")
+        if rows:
+            for line in _stats_table(rows):
+                print(line)
+            if meta["unknown_trend"]:
+                print("unknown-role devices, oldest→newest: "
+                      + " ".join(str(n) for n in meta["unknown_trend"]))
+        else:
+            print(f"no rule statistics yet for {name}; run scan rebuild on its runs")
+        for note in _stats_silences(meta):
+            print(note)
+    return 0
+
+
+# `scan doctor` (spec §8d step 2): every fact below reaches the host through the module that owns
+# that part of it — the tools through `tools`, the descriptor through `environment`, the site folder
+# and the verdicts through `doctor` — so the command reads, prints and refuses, and invents nothing
+# of its own. The two timeouts are the doctor's own: a local argv gets the same cap a tool's version
+# probe gets (`scanengine/tools.py:22-29`), and a probe of someone else's machine never waits long.
+HOST_ARGV_TIMEOUT = 10
+PROBE_TIMEOUT = 10
+
+
+def _read_host_file(path: str) -> str:
+    """One host file, as text. Anything that raises — absent, a directory, no permission — is that
+    kind's silence (`scanengine/environment.py:126-132`), so a host missing a file still detects."""
+    return Path(path).read_text(encoding="utf-8", errors="replace")
+
+
+def _run_host_argv(argv: list[str]) -> str:
+    """One fixed local argv, no shell, and its stdout whatever its exit code:
+    `systemd-detect-virt` prints `none` and exits 1 on a host it cannot place, which is an answer
+    rather than a failure. Nothing in the argv table this reads reaches the network
+    (`scanengine/environment.py:44-61`)."""
+    return subprocess.run(argv, capture_output=True, text=True, timeout=HOST_ARGV_TIMEOUT,
+                          check=False).stdout
+
+
+def _host_probes() -> environment.Probes:
+    """The seam a detection asks this host through, built at call time so a test can plant a host of
+    its own rather than read this machine's `/etc` (`tests/test_cli.py`: `host`)."""
+    return environment.Probes(_read_host_file, _run_host_argv, os.environ)
+
+
+def _kb_rows():
+    """This host's KB meta rows, the doctor's own shape: `scanengine/vulns.py`: `kb_meta_rows`, which
+    the console's launch gate calls too, so the two gates date one store. This name is the seam the
+    tests plant their own KB behind (`tests/test_cli.py`: `fresh_kb`)."""
+    return vulns.kb_meta_rows()
+
+
+def _analyst_models(site: Site) -> list:
+    """What the site's own model endpoint says it has (`GET <url>/models`): the second of the two
+    questions `--probe` pays for, and UNVERIFIED, since the product's only other call to this
+    endpoint is `POST <url>/chat/completions` (`scanengine/analyst_prompt.py:75`). A key, if this
+    site has one, is read per call and sent as a header to the URL the site named, as the analyst's
+    client does (`scanengine/analyst_prompt.py:62-66`); an HTTP answer is refused in the words that
+    client gives one, which is what lets the doctor tell a route it does not support from an
+    endpoint that is not there."""
+    cfg = site.analyst
+    headers = {}
+    if cfg.api_key_file is not None:
+        headers["Authorization"] = f"Bearer {cfg.api_key_file.read_text(encoding='utf-8').strip()}"
+    try:
+        request = urllib.request.Request(f"{cfg.url}/models", headers=headers)
+        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+            return json.loads(response.read()).get("data") or []
+    except urllib.error.HTTPError as exc:
+        raise ValueError(f"the model endpoint answered HTTP {exc.code}") from exc
+
+
+def cmd_doctor(args) -> int:
+    """`scan doctor` (spec §8d step 2): what this host cannot do and what this site's folder lacks,
+    said before a run costs it twenty minutes. It writes only what a person tells it to write —
+    `--detect` (this host, as a descriptor) and `--confirm` (a name on one kind of that descriptor) —
+    and both go through `environment`, which owns the file. Neither writes into a run folder, so the
+    command takes no site lock: `env.json` lives in the site folder, which is no purge's territory.
+
+    Nothing outside this host is asked unless `--probe` says so (constraint 1): with no probe
+    injected the doctor makes no SIEM check and no analyst check at all, so a site declaring a
+    manager is neither asked about nor refused. A host that answered nothing yields a descriptor of
+    gaps, and gaps stop nothing: the three descriptor problems annotate
+    (`scanengine/doctor.py`: `_env_check`), which is what keeps a site that has just been detected —
+    and so, of nothing yet confirmed — runnable."""
+    site = load_site(args.site)                     # a bad site is one line and exit 2, as ever
+    selected = yaml.safe_load((CONFIG / "profiles.yml").read_text())[args.profile]["stages"]
+    now = datetime.now().astimezone()
+    descriptor = None
+    # The host is read first, so a run of both flags vouches for what this detection just wrote
+    # rather than for a descriptor it is about to overwrite.
+    if args.detect:
+        descriptor = environment.detect(site, _host_probes(), now=now)
+        environment.write(site.dir, descriptor)
+    if args.confirm:
+        # E8: an explicit name wins, else this process's user. Neither is a confirmation nobody can
+        # be traced to, which is no audit trail: refused, with the file on disk untouched.
+        operator = args.operator or os.environ.get("USER")
+        if not operator:
+            return _refused("name the operator: --confirm KIND --operator NAME")
+        descriptor = environment.confirm(site.dir, args.confirm, operator, now)
+    d = descriptor if descriptor is not None else environment.load(site.dir)
+    # The two probes are built lazily, inside the doctor's own try: building a connector is the
+    # session's cost, and a site whose manager will not answer owes a gap line and not a crash.
+    siem_agents = (lambda: siem.for_site(site).agents()) if args.probe else None
+    analyst_probe = (lambda: _analyst_models(site)) if args.probe else None
+    # Everything the doctor is asked to date or to call is handed over, never looked up beside it:
+    # the inventory this run would use, the KB store the vulns step would read, this site's
+    # descriptor, and this site's `exceptions.yml` problems — the lines the findings page prints, from
+    # the same loader and the same rule ids (`scanengine/exceptions.py`: `problem_lines`), because the
+    # template a new site is copied from tells the operator that this command prints one line per
+    # unreadable item. A site with no such file gives no lines, which is that loader's own "nothing to
+    # say". The vendor table is the one path read inside the doctor, by the module attribute
+    # `scan update-oui` writes.
+    checks = doctor.check_site(site, now=now, selected=selected,
+                               tools_infos=tools.inventory(probe=True), kb_meta=_kb_rows(),
+                               siem_agents=siem_agents, analyst_probe=analyst_probe, descriptor=d,
+                               exceptions=site_exceptions.problem_lines(site.dir))
+    blocked = doctor.blocking(checks)
+    if args.json:
+        # The console's reading of the same host: one object on stdout and nothing beside it, so it
+        # parses whole. The gaps a run would carry are under constraint 7's name and never the
+        # analyst's bare `gaps` (`scanengine/report.py`: `NOTE_KEYS`).
+        print(json.dumps({"site": site.name, "detected_at": d.detected_at if d else None,
+                          "descriptor": asdict(d) if d else None,
+                          "checks": [asdict(c) for c in checks],
+                          "pre_run_gaps": doctor.gap_lines(checks)}, indent=1))
+        return 1 if blocked else 0
+    print(doctor.render(checks, site))
+    print(f"descriptor: {site.dir / environment.ENV_FILE}")
+    if not blocked:
+        print("scan run is allowed for this site")
+        return 0
+    print(f"{len(blocked)} blocking gap(s): scan run refuses until they are fixed; "
+          f"scan run --allow-gaps starts it anyway")
+    return 1
 
 
 def cmd_update_oui(args) -> int:
@@ -654,8 +1079,24 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--no-baseline", action="store_true")
     r.add_argument("--no-analyst", action="store_true")   # no model call: the report has no notes
     r.add_argument("--full-web", action="store_true")     # nuclei on every web service, none carried
+    r.add_argument("--allow-gaps", action="store_true")   # start past a blocking doctor gap
     r.add_argument("--run-id")                      # the console names the run (20261112_145000)
     r.set_defaults(func=cmd_run)
+    # a client's first site (M7, spec §8d step 1); the siem type is refused by onboarding rather
+    # than by argparse's own 2, as `purge --class` is, so one line says why
+    s = sub.add_parser("site")
+    ssub = s.add_subparsers(dest="site_cmd", required=True)
+    sn = ssub.add_parser("new")
+    sn.add_argument("name")                              # the folder, and site.yml's `name:`
+    sn.add_argument("--display-name", required=True)
+    sn.add_argument("--timezone", required=True)         # checked against this host's zoneinfo
+    sn.add_argument("--nuclei-templates", required=True)   # site.yml requires it, so ask
+    sn.add_argument("--siem", required=True)             # none | wazuh
+    sn.add_argument("--siem-host")                       # with --credential-file, for a wazuh site
+    sn.add_argument("--credential-file")
+    sn.add_argument("--report-org")                      # each defaults to --display-name
+    sn.add_argument("--report-footer")
+    sn.set_defaults(func=cmd_site_new)
     e = sub.add_parser("engagement")
     esub = e.add_subparsers(dest="engagement_cmd", required=True)
     n = esub.add_parser("new")
@@ -676,6 +1117,20 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--range", required=True)
     c.add_argument("--profile", choices=("quick", "standard", "full"), required=True)
     c.set_defaults(func=cmd_engagement_check)
+    # the host and the site folder, read before a run costs it twenty minutes (spec §8d steps 2 and
+    # 2a). `--probe` is the only way this command asks another machine anything (constraint 1) and
+    # `--confirm` the only way it signs a fact with a name (E8).
+    d = sub.add_parser("doctor")
+    d.add_argument("--site", required=True)
+    d.add_argument("--detect", action="store_true")     # read this host into sites/<site>/env.json
+    d.add_argument("--probe", action="store_true")      # the two checks that leave this host
+    d.add_argument("--confirm")                         # one descriptor kind, vouched for
+    d.add_argument("--operator")                        # whose name that confirmation carries
+    d.add_argument("--json", action="store_true")       # one object, for the console
+    # the profile decides which stages' tools may stop a run; `standard` is the one the run page and
+    # the New-scan page offer, so it is the one the doctor assumes
+    d.add_argument("--profile", choices=("quick", "standard", "full"), default="standard")
+    d.set_defaults(func=cmd_doctor)
     b = sub.add_parser("rebuild")
     b.add_argument("run_dir")
     b.add_argument("--site")                            # for an M1 run, or to repeat a recorded site
@@ -696,8 +1151,23 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--started", required=True)
     i.add_argument("--oui")
     i.set_defaults(func=cmd_import)
+    # the corpus (eval/corpus/): every case run offline, in this process, against the committed
+    # answer. No site, no range, no engagement, so nothing to get wrong about a target.
+    ev = sub.add_parser("eval")
+    ev.add_argument("case", nargs="*")                 # case names; the default is every case
+    ev.add_argument("--root")                          # default: SCAN_EVAL_CORPUS, else eval/corpus
+    ev.add_argument("--freeze", action="store_true")   # rewrite expected.json with what the run got
+    ev.set_defaults(func=cmd_eval)
     sub.add_parser("tools").set_defaults(func=cmd_tools)
     sub.add_parser("update-oui").set_defaults(func=cmd_update_oui)
+    # the product loop's own number (spec §8d product loop `:483-485`): a site's rules as counts,
+    # summed over its runs, with nothing but counts in it. No site folder is loaded, so a site whose
+    # folder is gone still gets its runs counted.
+    t = sub.add_parser("stats")
+    t.add_argument("--site", action="append")         # repeatable; the default is every site folder
+    t.add_argument("--since")                         # YYYY-MM-DD, cut on a run's own id
+    t.add_argument("--json", action="store_true")     # one object, for a script or the console
+    t.set_defaults(func=cmd_stats)
     # run-data retention (M7b): no `--dry-run`, because the absence of `--apply` is the dry run and a
     # flag that can only be turned on to get the default is a way to lie (roadmap §5 :139 sketches one)
     g = sub.add_parser("purge")

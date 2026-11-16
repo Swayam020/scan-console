@@ -4,7 +4,12 @@ Sites are built in tmp_path over RFC 5737 ranges and the engine is a fake launch
 records argv, so these tests cover the form's own promises — what it lists, what it refuses and
 with which message, and the command line it hands the manager — without a child process or a
 network. `local_ips` is monkeypatched on app.web_scans so the target preview and the hosts check
-see a machine with no addresses in the test ranges.
+see a machine with no addresses in the test ranges, and `tools.inventory` is faked to a host with
+every stage tool (`host_infos`), because the doctor's gate the page runs asks that host the
+probing question a run asks (`app/web_scans.py`: `_probed_inventory`, once per process) and would
+otherwise pass or fail on what this checkout's machine happens to have installed and answer back.
+The KB is planted the same way (`stale_kb`): `SCAN_VULNKB` points at a store of the test's own, so
+no test here dates this host's knowledge or lacks it by accident.
 """
 import re
 import sys
@@ -17,9 +22,14 @@ from fastapi.testclient import TestClient
 
 from app import web_scans
 from app.main import create_app
+from scanengine import tools
+from scanengine.doctor import INSTALL          # the doctor's own fix line, the words the page must show
 from scanengine.engagement import new_engagement
 from scanengine.pipeline import STAGE_ORDER as ENGINE_STAGE_ORDER
 from scanengine.site import load_site
+from scanengine.vulnkb.store import FeedMeta, VulnStore
+from scanengine.vulnkb.update import ALL_FEEDS
+from scanengine.vulns import GET_A_KB
 
 SITE = "lab"
 BROKEN = "broken"                              # a site folder that will not load
@@ -30,6 +40,10 @@ RANGE = "192.0.2.0/29"                         # inside the engagement and the s
 WIDE_RANGE = "192.0.2.0/24"                    # the whole allowed /24, for the target preview
 OUT_RANGE = "198.51.100.0/29"                  # in site scope but not in the engagement
 STAGES = ["discover", "ports"]
+# The page's two headings about this host: the standing invitation on a form nothing was refused on
+# yet, and the refusal a POST gives. One line, one heading, never the gap shown both ways at once.
+GAPS_HEADING = "Before this scan can start:"
+REFUSAL_HEADING = "This scan cannot start:"
 IST = timezone(timedelta(hours=5, minutes=30))
 NOW = datetime.now(IST)                        # windows are built around the real clock
 SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n198.51.100.0/24\n",
@@ -58,6 +72,34 @@ def write_engagement(sites_root: Path, eid: str, *, start: datetime, end: dateti
     return new_engagement(load_site(SITE, sites_root), eid, "A Approver", "CISO",
                           "a@example.com", list(ranges), list(profiles), start, end,
                           start.date())
+
+
+def host_infos(missing: tuple[str, ...] = ()) -> dict:
+    """What this machine has, as the page reads it: every tool a stage calls, found and uncapped, less
+    the ones a test says are missing — kept as a key with no path, the shape `tools.inventory` answers
+    with (`scanengine/tools.py:150-158`). The page's gate asks for a **probing** inventory, the one a
+    run gets (`app/web_scans.py`: `_probed_inventory`, probed once per process), and this fake answers
+    both ways, so a tool a test removes is one that is *not found* and no identity check is planted
+    beside it."""
+    return {name: tools.ToolInfo(name, None if name in missing else f"/opt/{name}", False)
+            for name in tools.STAGE_TOOLS}
+
+
+def stale_kb(tmp_path: Path, monkeypatch, *, days: int) -> Path:
+    """A knowledge base whose every feed the updater knows was fetched `days` ago, pointed at by
+    `SCAN_VULNKB`: one row per family, dated, and nothing else — `vulns.kb_meta_rows()` reads meta rows
+    and no CVEs, and the doctor folds them by family (`scanengine/doctor.py`: `_is_feed`). Nothing
+    here depends on a KB this checkout's host happens to have."""
+    stamp = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    path = tmp_path / "kb-stale.sqlite"
+    store = VulnStore(path)
+    store.initialize()
+    for feed in ALL_FEEDS:
+        store.set_meta(FeedMeta(feed, f"https://example.invalid/{feed}", stamp, None, None, None,
+                                "synthetic", "synthetic"))
+    store.close()
+    monkeypatch.setenv("SCAN_VULNKB", str(path))
+    return path
 
 
 class FakeProc:
@@ -96,13 +138,16 @@ class FakeLauncher:
         return proc
 
 
-def build(tmp_path, monkeypatch, *, baseline_site=False):
+def build(tmp_path, monkeypatch, *, baseline_site=False, missing=()):
     """The page over tmp roots: a valid site with a live and an expired engagement, a site that
-    will not load, and optionally a third site that has a baseline_file."""
+    will not load, optionally a third site that has a baseline_file, and this machine's stage tools:
+    all found, less `missing`. The doctor's gate the page now runs reads that inventory, so without
+    the fake every test here would pass or fail on what this checkout's host happens to install."""
     runs_root, sites_root = tmp_path / "runs", tmp_path / "sites"
     (runs_root / SITE).mkdir(parents=True)
     sites_root.mkdir()
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    monkeypatch.setattr(tools, "inventory", lambda search=None, probe=False: host_infos(missing))
     monkeypatch.setattr("app.web_scans.local_ips", lambda: set())
     make_site(sites_root)
     (sites_root / BROKEN).mkdir()
@@ -267,3 +312,115 @@ def test_the_full_web_box_passes_full_web_and_is_off_by_default(tmp_path, monkey
     app, launcher, client = build(tmp_path / "again", monkeypatch)
     assert post(client, app, full_web="on").status_code == 303
     assert "--full-web" in launcher.argvs[0]
+
+
+def test_the_page_shows_the_gap_the_cli_refuses_on_and_refuses_the_post_with_it(tmp_path, monkeypatch):
+    """Decision E1, the console's half: a host with no nmap cannot run the discover stage the form
+    selects, so the page says the doctor's own line, on the GET that opens the form and on the POST that
+    refuses to start the run — one wording, the CLI's, and no engine command line was built."""
+    app, launcher, client = build(tmp_path, monkeypatch, missing=("nmap",))
+    assert INSTALL in client.get(f"/scans/new?site={SITE}").text
+    resp = post(client, app)
+    assert resp.status_code == 400
+    assert INSTALL in resp.text
+    assert RANGE in resp.text                                  # the refused run's own values, kept
+    assert launcher.argvs == []
+
+
+def test_a_stale_kb_is_a_gap_the_page_shows_and_the_post_refuses(tmp_path, monkeypatch):
+    """The other two families the CLI refuses on and this page could not see (review #3): a KB whose
+    newest feed row is 40 days old answers a lookup wrongly, so it blocks (`doctor._kb_check`,
+    `KB_HARD_MAX_AGE_DAYS`), and the gate now dates the same rows the run's gate dates. The page says
+    the KB's own fix and shows the box that answers `--allow-gaps`; unticked the POST is refused on the
+    form, and no engine command line was built — before, the run started, the engine refused, and the
+    operator got a 404 run page."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    stale_kb(tmp_path, monkeypatch, days=40)
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert GET_A_KB in body                                      # the vulns step's own words
+    assert 'name="allow_gaps"' in body                            # the box the CLI's flag answers
+    resp = post(client, app)
+    assert resp.status_code == 400
+    assert GET_A_KB in resp.text                # the refused launch, said on the form that starts it
+    assert launcher.argvs == []
+    assert post(client, app, allow_gaps="on").status_code == 303
+    assert "--allow-gaps" in launcher.argvs[0]
+
+
+def test_a_fresh_form_shows_the_gaps_as_gaps_and_a_refused_post_as_a_refusal(tmp_path, monkeypatch):
+    """The page a person lands on has had nothing refused: what this host lacks is shown under
+    "Before this scan can start:", beside the box that starts it anyway, and not under "This scan
+    cannot start:" — the heading for a launch this page refused, which is what `scan run` would have
+    answered with (`scanengine/cli.py`: the same blocking checks, exit 2). After a POST without the
+    box, the gaps are the refusal, so the refusal heading appears and the standing invitation does not."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    stale_kb(tmp_path, monkeypatch, days=40)
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert GAPS_HEADING in body                                   # a thing to fix, not a refusal
+    assert REFUSAL_HEADING not in body
+    assert launcher.argvs == []
+    resp = post(client, app)
+    assert resp.status_code == 400
+    assert REFUSAL_HEADING in resp.text                           # now something was refused
+    assert GAPS_HEADING not in resp.text                          # once, under the one heading
+    assert GET_A_KB in resp.text
+
+
+def test_a_fresh_kb_costs_the_form_no_gap(tmp_path, monkeypatch):
+    """The same store, fetched today: the KB family is dated, not missing, and nothing blocks. Pinned
+    against the stale test above, so neither can pass on a KB check that never ran."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    stale_kb(tmp_path, monkeypatch, days=1)
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert GET_A_KB not in body
+    assert 'name="allow_gaps"' not in body
+    assert post(client, app).status_code == 303
+
+
+def test_a_binary_that_fails_its_identity_check_is_a_gap_only_a_probe_can_find(tmp_path,
+                                                                              monkeypatch):
+    """The second family a page could not see: a binary that is *there* but is not the tool
+    (`ToolInfo.rejected`, set only by a probing inventory, `scanengine/tools.py:153-155`). The gate
+    asks the probing question, so the page says the run's own sentence — replace it, not install it —
+    and refuses the POST the CLI would refuse."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    infos = host_infos()
+    infos["nmap"] = tools.ToolInfo("nmap", "/opt/nmap", False, None,
+                                   "not nmap: identity check failed")
+    monkeypatch.setattr(tools, "inventory",
+                        lambda search=None, probe=False: dict(infos))    # a different host, probed
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert "replace it: the binary at /opt/nmap is not nmap" in body
+    assert INSTALL not in body                                 # the binary is there; installing is not
+    assert post(client, app).status_code == 400
+    assert launcher.argvs == []
+
+
+def test_a_broken_exceptions_file_costs_the_form_nothing_and_starts_the_run(tmp_path, monkeypatch):
+    """The page's gate reads the site's `exceptions.yml` as the CLI's does, so both ask the same
+    questions of one folder — and an unreadable item is an annotation on the run, never a reason to
+    refuse a launch (`scanengine/doctor.py`: `_exception_checks`, blocking False). The loader's line
+    belongs to the findings page, not to this form, and it costs the run no gap box either."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    (tmp_path / "sites" / SITE / "exceptions.yml").write_text(
+        "exceptions:\n  - rule: smbv1-enabled\n    device: 192.0.2.10\n", encoding="utf-8")
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert "missing reason" not in body                        # said nowhere on the launch form
+    assert 'name="allow_gaps"' not in body                     # nothing blocking, so no box
+    assert post(client, app).status_code == 303
+    assert "--allow-gaps" not in launcher.argvs[0]
+
+
+def test_the_gaps_box_starts_the_run_anyway_and_passes_the_flag(tmp_path, monkeypatch):
+    """The checkbox the CLI's `--allow-gaps` answers: unticked, the gap above is a refusal; ticked, the
+    launch goes ahead with the flag and the engine records what it started despite. A host with every
+    tool is shown no gap at all, and an unticked box there costs nothing."""
+    app, launcher, client = build(tmp_path, monkeypatch, missing=("nmap",))
+    assert 'name="allow_gaps"' in client.get(f"/scans/new?site={SITE}").text
+    assert post(client, app).status_code == 400
+    assert post(client, app, allow_gaps="on").status_code == 303
+    assert "--allow-gaps" in launcher.argvs[0]
+    app, launcher, client = build(tmp_path / "again", monkeypatch)
+    assert INSTALL not in client.get(f"/scans/new?site={SITE}").text     # nothing to warn about
+    assert post(client, app).status_code == 303
+    assert "--allow-gaps" not in launcher.argvs[0]

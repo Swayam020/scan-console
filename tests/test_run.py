@@ -52,10 +52,9 @@ def test_new_fields_round_trip(tmp_path):
 
 
 def test_the_new_fields_are_the_last_fields_of_the_dataclass():
-    assert [f.name for f in dataclasses.fields(RunState)][-7:] == ["site", "engagement",
-                                                                   "scope_sha256", "tools",
-                                                                   "full_web", "ranges",
-                                                                   "engagement_checksum"]
+    names = [f.name for f in dataclasses.fields(RunState)]
+    assert names[-8:] == ["site", "engagement", "scope_sha256", "tools", "full_web", "ranges",
+                          "engagement_checksum", "pre_run_gaps"]
 
 
 def test_the_approval_checksum_round_trips(tmp_path):
@@ -90,6 +89,38 @@ def test_an_old_run_json_without_full_web_loads_as_off(tmp_path):
     raw.pop("full_web")
     (tmp_path / "run.json").write_text(json.dumps(raw))
     assert RunState.load(tmp_path).full_web is False
+
+
+def test_pre_run_gaps_round_trip(tmp_path):
+    """M7 Task 9: the gaps a run did not block on are run.json's own, so the run page and the report's
+    method section can say what this host could not do. Two strings, in the order the run recorded
+    them, and nothing else about the state moved."""
+    state = RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
+                     started="2026-11-12T14:50:00+05:30", scanner_ip=None, privileged=False,
+                     stages={}, site="example",
+                     pre_run_gaps=["no environment descriptor: run scan doctor --detect",
+                                   "started despite: not found on PATH (~/.local/bin first)"])
+    state.save(tmp_path)
+    assert RunState.load(tmp_path) == state
+    assert RunState.load(tmp_path).pre_run_gaps == state.pre_run_gaps
+
+
+def test_an_old_run_json_without_pre_run_gaps_loads_as_no_gaps(tmp_path):
+    """A run.json written before the key existed (every run of every earlier milestone) loads
+    unchanged, with no gaps: `load` defaults an absent key and drops one it does not know, so the
+    readers added in Task 10 never have to say "this run recorded nothing" and "no gaps" apart."""
+    RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
+             started="2026-11-12T14:50:00+05:30", scanner_ip=None, privileged=False,
+             stages={}).save(tmp_path)
+    raw = json.loads((tmp_path / "run.json").read_text())
+    raw.pop("pre_run_gaps")
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    assert RunState.load(tmp_path).pre_run_gaps == []
+    # and a run that saw no gap writes the empty list, so the key is always there for a reader
+    RunState(id="20261112_145001", range="192.0.2.0/24", profile="quick",
+             started="2026-11-12T14:51:00+05:30", scanner_ip=None, privileged=False,
+             stages={}).save(tmp_path)
+    assert json.loads((tmp_path / "run.json").read_text())["pre_run_gaps"] == []
 
 
 def test_tools_round_trip_and_default_to_empty(tmp_path):

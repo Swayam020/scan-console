@@ -1,9 +1,10 @@
 """After the stages: inventory -> roles -> findings -> diff, written as JSON in the run folder."""
 import json
+from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import inventory, rules, vulns
+from scanengine import inventory, rulestats, rules, vulns
 from scanengine.diff import diff, previous_run
 from scanengine.scope import Scope
 
@@ -42,11 +43,15 @@ def _with_fleet(findings: list[dict], run_dir: Path, devices: list[dict], scope:
 
 def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
             target_range: str, profile: str, site_rules: Path | None = None,
-            coverage: cov.CoverageConfig | None = None, scope_sha256: str | None = None) -> dict:
+            coverage: cov.CoverageConfig | None = None, scope_sha256: str | None = None,
+            exceptions=None, today: date | None = None) -> dict:
     """site_rules: a site's rules.yml, layered over config/rules.yml (spec §8b); None = default.
     coverage: the site's `coverage:` config for the fleet finding; None = the product defaults.
     scope_sha256: the site's scope files hashed now (site.scope_sha256), recorded with the fleet
-    findings and compared with run.json's approval hash."""
+    findings and compared with run.json's approval hash.
+    exceptions: the site's loaded exception items (`scanengine/exceptions`), counted into
+    rule-stats.json and nothing else — an exception annotates, never rewrites a finding; None = the
+    site has none. today: the date those items are counted as of; None = today."""
     devices = inventory.build(run_dir, oui_table, scope)
     vulns.attach(devices, vulns.load_vulns(run_dir))   # the vulns step's rows, for vuln_* rules
     ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
@@ -57,6 +62,11 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     (run_dir / "findings.json").write_text(json.dumps(
         {"findings": findings, "rule_errors": ruleset.errors,
          "warnings": [] if oui_table else [NO_VENDOR_TABLE]}, indent=1))
+    # the run's per-rule counts, written beside the findings and the inventory they were counted from
+    # (spec §8d :483-485): counts only, so this is the artefact an export can carry out of the folder.
+    rulestats.write(run_dir, rulestats.count(
+        findings, devices, exceptions, today or date.today(),
+        site=str(_run_record(run_dir).get("site") or ""), run_id=run_dir.name))
     prev = previous_run(run_dir, target_range, profile)
     result = {"previous": prev.name if prev else None}
     if prev:

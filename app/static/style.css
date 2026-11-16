@@ -247,6 +247,13 @@ p.empty { border: 1px dashed var(--rule-strong); border-radius: var(--r-sm);
 .panel .empty { padding: var(--s4); }
 td.empty { background: transparent !important; }
 
+/* One unclassified device and what a site rule could say about it (M7 Task 18): the two halves of a
+   pair belong together and the next device does not start where this one's paste block ended. */
+.unknown { margin-bottom: var(--s4); }
+.suggestions { border-top: 1px solid var(--rule); margin-top: var(--s5); padding-top: var(--s4); }
+.suggestions + .unknown { border-top: 1px solid var(--rule); margin-top: var(--s6);
+                          padding-top: var(--s6); }
+
 /* Filters and inputs: one control height everywhere */
 .filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3) var(--s4); margin-bottom: var(--s4); }
 .filters label { display: flex; flex-direction: column; gap: var(--s1); font-size: var(--fs-sm);

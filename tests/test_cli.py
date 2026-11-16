@@ -1,24 +1,29 @@
-"""The CLI: sites, the engagement gate, per-site run folders, the console run-id hooks and the
-engagement commands.
+"""The CLI: sites, the engagement gate, per-site run folders, the console run-id hooks, the
+engagement commands, `scan doctor` and `scan stats`'s per-rule counts.
 
 Synthetic data only (documentation ranges); no real network, no real tools.
 """
 import ipaddress
 import json
 import os
+import re
 import shutil
-from datetime import datetime, timedelta
+import time
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 import yaml
 
-from helpers import nmap_xml, xhost, xport, xscript
-from scanengine import cli, tools
+from helpers import nmap_xml, plant_run, tool_infos, xhost, xport, xscript
+from scanengine import cli, doctor, environment, oui, tools
 from scanengine.engagement import new_engagement
+from scanengine.environment import ENV_FILE, Probes
+from scanengine.rulestats import STATS_FILE
 from scanengine.run import RUN_ID_RE, RunState, StageState
 from scanengine.site import load_site, scope_sha256
 from scanengine.sitelock import LOCK_FILE
+from scanengine.vulnkb.update import ALL_FEEDS
 
 NOW = datetime.now().astimezone()
 SITE = "lab"
@@ -30,34 +35,86 @@ APPROVER = ("Ada Ray", "CISO", "ada@example.com")
 FROM_ISO, TO_ISO = "2026-11-01T00:00:00+05:30", "2030-01-01T00:00:00+05:30"
 SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n",
                "scope.fragile": "192.0.2.50/32\n"}
-INFOS = {name: tools.ToolInfo(name, "/usr/bin/nmap" if name == "nmap" else None,
-                              name == "nmap") for name in tools.BINARIES}
+# The fake host every run test starts on: every tool a stage calls found, nmap with raw sockets.
+# `scan run` now asks this host what its selected stages can run (`scanengine/doctor.py`: the gate,
+# decision E1), and a tool no selected stage can do without is a refusal — so the host these tests
+# share is one that can run a scan, and a test about a tool that is missing says so itself, with
+# `infos=` or with `NO_TOOLS` beside it.
+INFOS = {name: tools.ToolInfo(name, f"/usr/bin/{name}", name == "nmap") for name in tools.BINARIES}
+# The same host with nothing installed, for the test that reads the two tools it does have.
+NO_TOOLS = {name: tools.ToolInfo(name, None, False) for name in tools.BINARIES}
+
+
+def plant_oui(path: Path) -> Path:
+    """A vendor table at `path`, fetched now: `scan update-oui` writes the file and records nothing
+    else (`scanengine/cli.py:507-517`), so the mtime is the only thing saying when it arrived, and
+    the doctor ages it from exactly that (`scanengine/doctor.py`: `_oui_check`)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('RegId,Assigned,Name\n00-11-22,"MA-L",Lab Org\n', encoding="utf-8")
+    return path
+
+
+def plant_env(site_dir: Path, *, age_hours: int = 0, unconfirmed=()) -> environment.Descriptor:
+    """This site's `env.json`, written through the module's own writer: one fact per kind
+    (`scanengine/environment.py:41-42`), detected `age_hours` before the real clock — the instant
+    `scan doctor` counts its ages from — every kind confirmed except the ones this test names, and an
+    operator to have run the detection."""
+    now = datetime.now().astimezone()
+    facts = {kind: environment.Fact(kind=kind, value={"planted": kind}, source=f"planted:{kind}",
+                                    confirmed=kind not in unconfirmed)
+             for kind in environment.KINDS}
+    d = environment.Descriptor(version=environment.DESCRIPTOR_VERSION, site=Path(site_dir).name,
+                               detected_at=(now - timedelta(hours=age_hours)).isoformat(
+                                   timespec="seconds"),
+                               operator="ada", facts=facts)
+    environment.write(Path(site_dir), d)
+    return d
 
 
 def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
-              baseline_file: Path | None = None) -> Path:
-    """Write a minimal site folder (spec §8b) under root and return it."""
+              baseline_file: Path | None = None, timezone: str = "Asia/Kolkata",
+              siem: dict | None = None, with_env: bool = True, unconfirmed=()) -> Path:
+    """Write a minimal site folder (spec §8b) under root and return it.
+
+    `scan doctor` reads a whole site folder, so the folder is one a clean host has nothing to name:
+    a templates tree of its own, planted inside it, and — unless `with_env=False` says otherwise, as
+    a `--detect` test needs — an `env.json` detected now with every kind confirmed but the ones
+    `unconfirmed` names. The approval is **not** planted, because half of this file is about a site
+    with none, or with a broken one; those tests write it with `approve`. `timezone` and `siem` are
+    for the tests reading a refusal or a probe."""
     d = Path(root) / name
     d.mkdir(parents=True)
-    cfg = {"name": name, "display_name": "Lab Org", "timezone": "Asia/Kolkata",
-           "siem": {"type": "none"}, "nuclei_templates": str(Path.home() / "nuclei-templates"),
+    tree = d / "templates"                       # the tree site.yml points nuclei at
+    tree.mkdir()
+    (tree / "tech-detect.yaml").write_text("id: tech-detect\nseverities:\n- info\n",
+                                           encoding="utf-8")
+    cfg = {"name": name, "display_name": "Lab Org", "timezone": timezone,
+           "siem": siem or {"type": "none"}, "nuclei_templates": str(tree),
            "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
     if baseline_file is not None:
         cfg["baseline_file"] = str(baseline_file)
     (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     for fname, text in (SCOPE_FILES if scopes is None else scopes).items():
         (d / fname).write_text(text, encoding="utf-8")
+    if with_env:
+        plant_env(d, unconfirmed=unconfirmed)
     return d
 
 
-def use_site(tmp_path, monkeypatch, load=True, **over):
-    """Sites, runs, config, tools and local addresses all faked: only the gate is real.
-    load=False keeps the site broken (a bad scope line) so the CLI is the first to read it."""
-    make_site(tmp_path / "sites", **over)
+def use_site(tmp_path, monkeypatch, load=True, infos=None, **over):
+    """Sites, runs, config, tools, the vendor table and local addresses all faked: only the gate is
+    real. load=False keeps the site broken (a bad scope line, a bad timezone) so the CLI is the first
+    to read it. `infos` is the tool inventory this host has, which is how a `doctor` test decides
+    which stage can and cannot run; the rest of the file uses the module's `INFOS`. The vendor table
+    moves to a file planted under tmp_path — `oui.DEFAULT_OUI` is the path `scan update-oui` writes
+    and the one the doctor ages, so a check about it never reads this machine's."""
+    d = make_site(tmp_path / "sites", **over)
     monkeypatch.setenv("SCAN_SITES_DIR", str(tmp_path / "sites"))
     monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(cli, "local_ips", lambda: set())        # this host excludes no address
-    monkeypatch.setattr(cli.tools, "inventory", lambda search=None, probe=False: dict(INFOS))
+    monkeypatch.setattr(cli.tools, "inventory",
+                        lambda search=None, probe=False: dict(INFOS if infos is None else infos))
+    monkeypatch.setattr(oui, "DEFAULT_OUI", plant_oui(tmp_path / "oui.csv"))
     config = tmp_path / "config"                                # product rules.yml + profiles.yml
     shutil.copytree(cli.CONFIG, config)
     monkeypatch.setattr(cli, "CONFIG", config)
@@ -265,8 +322,9 @@ def test_a_site_rules_file_reaches_the_analysis(site, monkeypatch):
 
 def test_run_records_the_tools_and_their_versions_in_run_json(site, tmp_path, monkeypatch):
     """The report (M4) has to say which tool built a run, so run.json carries path, version and
-    privilege for every tool that was found — nothing for one that was not."""
-    infos = dict(INFOS,
+    privilege for every tool that was found — nothing for one that was not. A two-tool host, so the
+    gate lets the run start on nmap and the nuclei the web stage can test with."""
+    infos = dict(NO_TOOLS,
                  nmap=tools.ToolInfo("nmap", "/usr/bin/nmap", True, "7.95"),
                  nuclei=tools.ToolInfo("nuclei", "/usr/bin/nuclei", False, "3.4.10"))
     asked = []
@@ -317,7 +375,7 @@ def test_run_records_a_rejected_tool_and_the_guard_never_gets_it(site, monkeypat
 
 def test_scan_tools_probes_and_prints_versions_and_rejections(monkeypatch, capsys):
     asked = []
-    infos = dict(INFOS, nmap=tools.ToolInfo("nmap", "/usr/bin/nmap", True, "7.92"),
+    infos = dict(NO_TOOLS, nmap=tools.ToolInfo("nmap", "/usr/bin/nmap", True, "7.92"),
                  httpx=tools.ToolInfo("httpx", "/usr/bin/httpx", False, None,
                                       "not httpx: identity check failed"))
     monkeypatch.setattr(cli.tools, "inventory",
@@ -776,3 +834,781 @@ def test_item5_the_stage_context_carries_the_approved_scope_hash(site, monkeypat
     assert cli.main(run_args()) == 0
     saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
     assert saved["scope_sha256"] and seen["ctx"].scope_sha256 == saved["scope_sha256"]
+
+
+# --- scan doctor ---------------------------------------------------------------------------------
+#
+# `scan doctor` reads this host and this site's folder, so every test here injects both the way the
+# modules already take them: the tool inventory through the same `tools.inventory` seam the rest of
+# this file patches, the vendor table through `oui.DEFAULT_OUI` (`scanengine/oui.py:5`, the path
+# `scan update-oui` writes), the templates tree through the site's own `nuclei_templates`, the
+# descriptor through `environment.write` and the approval through `new_engagement`. What `--detect`
+# asks of the host goes through `environment.Probes`, the module's only I/O
+# (`scanengine/environment.py:78-84`) and replaced by `host` below, so no test here reads a real
+# `/etc` or runs a real `ip`; the SIEM connector, the one thing that would leave this machine, goes
+# through `siem.for_site` (`scanengine/siem.py:42-45`). This checkout has no vulnerability KB
+# (`tests/conftest.py:10-12`), which is one warning line and no exit code (`scanengine/doctor.py`:
+# `_kb_check`), so these tests read the lines they planted and never a gap count.
+
+DOCTOR_INFOS = tool_infos(*tools.STAGE_TOOLS, privileged=tools.RAW_TOOLS)
+SIEM_HOST = "siem-reader@198.51.100.9"                 # TEST-NET-2: no real manager is named
+BLOCKED = ("1 blocking gap(s): scan run refuses until they are fixed; "
+           "scan run --allow-gaps starts it anyway")
+# One plantable answer per host file and argv a detection reads, keyed by the module's own constants
+# (`scanengine/environment.py:44-61`): a path the module renames breaks these tests, not the host.
+HOST_FILES = {environment.OS_RELEASE: 'ID=labos\nVERSION_ID="12.3"\nPRETTY_NAME="Lab OS 12.3"\n',
+              environment.RESOLV_CONF: "nameserver 192.0.2.53\nsearch lab.example\n",
+              environment.MEMINFO: "MemTotal:       16384000 kB\nMemFree:         819200 kB\n"}
+HOST_ARGV = {" ".join(environment.VIRT_ARGV): "kvm\n",
+             " ".join(environment.INIT_ARGV): "systemd\n",
+             " ".join(environment.IP_ARGV):
+                 "2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n",
+             " ".join(environment.TIMEDATECTL_ARGV): "NTPSynchronized=yes\n"}
+
+
+def host(monkeypatch, files=None, argv=None, environ=None) -> None:
+    """The host `--detect` reads: these files, these command answers, this environment, all through
+    `Probes`. An unplanted file or argv raises, which is how the module says one kind said nothing.
+    `getcap`, which the privilege probe asks outside the seam, answers "not capped": no test of the
+    CLI may start a binary."""
+    planted = HOST_FILES if files is None else files
+    answers = HOST_ARGV if argv is None else argv
+    monkeypatch.setattr(environment.tools, "has_raw_caps", lambda path, run=None: False)
+
+    def read_file(path):
+        if path not in planted:
+            raise OSError(2, f"no such file or directory: {path}")
+        return planted[path]
+
+    def run_argv(asked):
+        key = " ".join(asked)
+        if key not in answers:
+            raise FileNotFoundError(2, f"no such file or directory: {key}")
+        return answers[key]
+
+    probes = Probes(read_file, run_argv, {} if environ is None else environ)
+    monkeypatch.setattr(environment, "Probes", lambda *_a, **_k: probes)
+
+
+def fake_siem(monkeypatch) -> list:
+    """Patch the one call that opens a SIEM session: the connector answers with its rows, and the
+    list records every site one was built for. Building it is the network's cost, so `--probe` is
+    what may pay it."""
+    built: list[str] = []
+
+    class Connector:
+        def agents(self):
+            return [{"id": "01", "name": "lab-host", "ip": "192.0.2.10", "status": "active",
+                     "os": "Linux"}]
+
+    def for_site(site):
+        built.append(site.name)
+        return Connector()
+
+    monkeypatch.setattr(cli.siem, "for_site", for_site)
+    return built
+
+
+def doctor_args(*more) -> list[str]:
+    return ["doctor", "--site", SITE, *more]
+
+
+def said(out: str, cid: str) -> list[str]:
+    """The doctor's lines about one check, whatever its verdict — `[ok ] siem …`, `[WARN] oui …`.
+    Matched after the mark, because a tmp path carries this test's own name and so may carry a
+    check's word; a fix line, a descriptor path and the verdict sentence all start elsewhere and
+    never match. Cut at the **mark's own end**, not at a column: the three marks are not one width
+    (`scanengine/doctor.py`: `MARKS` — `[ok ]` is five, `[WARN]` and `[MISS]` six, and `FIX_INDENT`
+    lines a fix up under the id of the six), so the column the id starts in depends on the verdict,
+    and any one column here would read only some of the three. The end of a mark is its own `]`,
+    which is not the first space of the line: `[ok ]` carries a space inside itself."""
+    lines = []
+    for line in out.splitlines():
+        head, sep, rest = line.partition("]")       # a fix line's first token is `fix:`, not a mark
+        body = rest.removeprefix(" ")
+        if sep and head.startswith("[") and (body == cid or body.startswith(cid + " ")):
+            lines.append(line)
+    return lines
+
+
+def test_doctor_of_a_complete_site_exits_0_and_names_the_descriptor(tmp_path, monkeypatch, capsys):
+    """Nothing to fix, on a host with every stage tool found and capped, a vendor table fetched now,
+    this site's own template in its tree, a descriptor detected now with every kind confirmed and
+    one approval in its window: the checks print, the descriptor this site has is named, and the run
+    is allowed."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    capsys.readouterr()
+    assert cli.main(doctor_args()) == 0
+    out = capsys.readouterr().out
+    assert f"descriptor: {site.dir / ENV_FILE}" in out
+    assert "scan run is allowed for this site" in out
+    assert "[ok ] tool:nmap" in out              # `doctor.render` ran, this host's tools read ok
+
+
+def test_doctor_reports_a_missing_vendor_table_and_still_allows_the_run(tmp_path, monkeypatch,
+                                                                        capsys):
+    """A table that is not there is the analyse step's own sentence and not a second version of it,
+    and it costs a run the roles a maker gives rather than the run (spec §5): rc 0, with the one
+    command that fixes it — the `cmd_update_oui` the product already ships — printed as a fix."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    monkeypatch.setattr(oui, "DEFAULT_OUI", tmp_path / "no-oui" / "oui.csv")
+    assert not (tmp_path / "no-oui" / "oui.csv").exists()
+    capsys.readouterr()
+    assert cli.main(doctor_args()) == 0
+    out = capsys.readouterr().out
+    assert said(out, "oui") and said(out, "oui")[0].startswith("[WARN]")
+    assert "fix: scan update-oui" in out
+    assert "scan run is allowed for this site" in out
+
+
+def test_doctor_prints_a_site_exception_problem_and_still_allows_the_run(tmp_path, monkeypatch,
+                                                                        capsys):
+    """The site's own `exceptions.yml` is written against this command — the committed template says
+    `scan doctor` prints one line per unreadable item — so a broken item is the loader's line, verbatim
+    (`missing reason`, `scanengine/exceptions.py`: `_problem`, not a paraphrase of it), as a check of
+    its own. It
+    annotates, so a site that is otherwise clean still exits 0 and still says a run is allowed; the CLI
+    is exercised rather than `check_site`, because an unpassed parameter is a check that never happens."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    (site.dir / "exceptions.yml").write_text(
+        "exceptions:\n"
+        "  - rule: smbv1-enabled\n"
+        "    device: 192.0.2.10\n"
+        "    decision: accepted-risk\n"
+        "    approver: Ada Ray\n"
+        "    expires: 2026-12-31\n", encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(doctor_args()) == 0
+    out = capsys.readouterr().out
+    got = said(out, "exceptions:0")
+    assert len(got) == 1 and got[0].startswith("[WARN]")
+    assert "exceptions.yml: exceptions[0] (smbv1-enabled): missing reason" in got[0]
+    assert "scan run is allowed for this site" in out
+
+
+def test_doctor_exits_1_when_a_stage_the_profile_selects_has_no_tool(tmp_path, monkeypatch,
+                                                                    capsys):
+    """`quick` runs the discover stage, whose only route is nmap, so this host cannot run it: exit 1,
+    the fix naming the README section rather than a package, and the count saying a run is refused
+    until it is fixed — `scan run --allow-gaps` being how an operator starts it anyway."""
+    site = use_site(tmp_path, monkeypatch,
+                    infos=dict(DOCTOR_INFOS, nmap=tools.ToolInfo("nmap", None, False)))
+    approve(site)
+    capsys.readouterr()
+    assert cli.main(doctor_args("--profile", "quick")) == 1
+    out = capsys.readouterr().out
+    assert said(out, "tool:nmap")[0].startswith("[MISS]")
+    assert "README: Tool installation" in out
+    assert BLOCKED in out
+    assert "scan run is allowed for this site" not in out
+
+
+def test_doctor_detect_writes_a_descriptor_with_a_source_behind_every_fact(tmp_path, monkeypatch,
+                                                                          capsys):
+    """A new site's folder has no `env.json` until something reads the host: `--detect` writes one
+    through `environment.write`, and every fact in it names the file or the command it came out of,
+    which is the whole reason a fact is a record and not a bare value."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS, with_env=False)
+    approve(site)
+    host(monkeypatch)                                            # a whole host, every probe answering
+    assert environment.load(site.dir) is None                    # nothing to read yet
+    assert cli.main(doctor_args("--detect")) == 0
+    d = environment.load(site.dir)
+    assert d is not None and d.site == SITE and d.missing() == []
+    assert all(fact.source for fact in d.facts.values())          # nothing stated without a source
+    assert d.facts["os"].source == f"file:{environment.OS_RELEASE}"
+    assert f"descriptor: {site.dir / ENV_FILE}" in capsys.readouterr().out
+
+
+def test_doctor_detect_with_every_probe_raising_writes_lists_the_kinds_and_exits_0(tmp_path,
+                                                                                   monkeypatch,
+                                                                                   capsys):
+    """A host that answers nothing is a detection of gaps and not a detection that failed: the file
+    is still written, the kinds nobody confirmed are listed for the operator to put a word on, and a
+    gap stops nothing. The kinds that always answer — the privilege route, the directory hint, the
+    outbound route v0 never probes, the tools and the KB — carry the basis for what they do not know."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS, with_env=False)
+    approve(site)
+    host(monkeypatch, files={}, argv={})                          # every file and argv raises
+    assert cli.main(doctor_args("--detect")) == 0
+    d = environment.load(site.dir)
+    assert {"privilege", "directory", "outbound", "tools", "kb"} == set(d.facts)
+    assert {"virtualisation", "os", "init", "interfaces", "dns", "timesync",
+            "capacity"} == set(d.missing())
+    out = capsys.readouterr().out
+    assert f"descriptor: {site.dir / ENV_FILE}" in out            # written, and said so
+    line = next(l for l in out.splitlines() if "unconfirmed" in l)
+    assert all(kind in line for kind in d.facts)                  # every kind the file holds is named
+    assert "scan run is allowed for this site" in out             # and none of it stops a run
+
+
+def test_doctor_confirm_records_the_name_the_environment_gives(tmp_path, monkeypatch):
+    """E8: a confirmation nobody can be traced to is no audit trail, so `--confirm` takes the name
+    from `$USER` when `--operator` is absent, and the fact carries that name beside the instant —
+    which is what takes the kind out of `unconfirmed()` for the next call."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS, unconfirmed=("os",))
+    approve(site)
+    assert environment.load(site.dir).unconfirmed() == ["os"]
+    monkeypatch.setenv("USER", "ada")
+    assert cli.main(doctor_args("--confirm", "os")) == 0
+    fact = environment.load(site.dir).facts["os"]
+    assert fact.confirmed is True and fact.confirmed_by == "ada"
+    assert fact.confirmed_at                                      # the instant, beside the name
+    assert environment.load(site.dir).unconfirmed() == []
+
+
+def test_doctor_confirm_takes_an_explicit_operator_over_the_environment(tmp_path, monkeypatch):
+    """One name per confirmation, and the named one wins: a person confirming a kind for a colleague
+    signs it with the colleague's name, not with their own `$USER`."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS, unconfirmed=("os",))
+    approve(site)
+    monkeypatch.setenv("USER", "ada")
+    assert cli.main(doctor_args("--confirm", "os", "--operator", "bob")) == 0
+    fact = environment.load(site.dir).facts["os"]
+    assert fact.confirmed_by == "bob" and fact.confirmed_by != "ada"
+
+
+def test_doctor_confirm_without_a_name_to_record_refuses_and_writes_nothing(tmp_path, monkeypatch,
+                                                                            capsys):
+    """No `--operator` and no `$USER`: one stderr line naming the flag that would have answered it,
+    exit 2, and the descriptor on disk byte for byte what it was — a refusal that had rewritten the
+    file would have confirmed the kind after all."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS, unconfirmed=("os",))
+    approve(site)
+    monkeypatch.delenv("USER", raising=False)
+    written = (site.dir / ENV_FILE).read_bytes()
+    capsys.readouterr()
+    assert cli.main(doctor_args("--confirm", "os")) == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    lines = [l for l in err.splitlines() if not l.startswith("scan: warning:")]
+    assert len(lines) == 1 and "--operator" in lines[0]
+    assert (site.dir / ENV_FILE).read_bytes() == written
+    assert environment.load(site.dir).unconfirmed() == ["os"]
+
+
+def test_doctor_json_prints_one_object_with_the_five_keys_and_no_human_line(tmp_path, monkeypatch,
+                                                                            capsys):
+    """The console's reading of the same host: one object on stdout and nothing beside it, so it
+    parses whole, and the gaps a run would carry under `pre_run_gaps` — never a bare `gaps`, which is
+    the analyst's word."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    planted = environment.load(site.dir)
+    capsys.readouterr()
+    assert cli.main(doctor_args("--json")) == 0
+    raw = capsys.readouterr().out
+    got = json.loads(raw)                                         # one object, or this line fails
+    assert set(got) == {"site", "detected_at", "descriptor", "checks", "pre_run_gaps"}
+    assert got["site"] == SITE and got["checks"] and "gaps" not in got
+    assert datetime.fromisoformat(got["detected_at"]).tzinfo is not None
+    assert got["detected_at"][:10] == planted.detected_at[:10]     # this descriptor's own moment
+    assert "virtualisation" in json.dumps(got["descriptor"])       # the facts, each with its source
+    assert all(isinstance(line, str) for line in got["pre_run_gaps"])
+    assert "[ok ]" not in raw and "fix:" not in raw                # no human line in the json mode
+
+
+def test_doctor_refuses_a_site_that_will_not_load_in_one_line(tmp_path, monkeypatch, capsys):
+    """The site itself is the problem, so it is the one refusal every other command gives:
+    `load_site`'s own sentence (`scanengine/site.py:277-281`), one stderr line, exit 2 and no
+    traceback (`scanengine/cli.py:763-767`)."""
+    use_site(tmp_path, monkeypatch, load=False, timezone="Not/AZone")
+    capsys.readouterr()
+    assert cli.main(doctor_args()) == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    lines = [l for l in err.splitlines() if not l.startswith("scan: warning:")]
+    assert len(lines) == 1 and "invalid timezone" in lines[0]
+
+
+def test_doctor_asks_the_siem_only_when_probe_allows_it(tmp_path, monkeypatch, capsys):
+    """Constraint 1: the doctor asks nothing outside this host unless `--probe` says so. A site
+    declaring a wazuh manager has a connector to build, and building it is the network's cost, so the
+    default run neither builds it nor says a word about it; the run that pays gets the answer as an
+    ok, with the agent rows counted."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS,
+                    siem={"type": "wazuh", "host": SIEM_HOST,
+                          "credential_file": str(tmp_path / "ssh-pass")})
+    approve(site)
+    built = fake_siem(monkeypatch)
+    assert cli.main(doctor_args()) == 0
+    assert built == []                                            # nothing built, nothing asked
+    assert said(capsys.readouterr().out, "siem") == []
+    assert cli.main(doctor_args("--probe")) == 0
+    assert built == [SITE]                                        # once, for this site, and once only
+    assert said(capsys.readouterr().out, "siem")                  # and its answer is on stdout
+
+
+# --- the doctor's gate on `scan run`: what stops it, and what it records ---------------------------
+#
+# `scan run` asks this host and this site's folder the same questions `scan doctor` answers (Task 9,
+# decision E1): a tool a selected stage has no way around is a refusal **before** the run folder, the
+# pid file and the audit log exist, and everything the host cannot do that stops nothing is recorded in
+# run.json's `pre_run_gaps`, which the run page and the report's method section carry (Task 10). The
+# gate's inputs are the ones this file already injects — the inventory through `use_site`, the vendor
+# table through `oui.DEFAULT_OUI`, the descriptor through `plant_env`, the approval through `approve` —
+# plus the KB's meta rows, which the CLI reads through its own `_kb_rows`, the one seam `cmd_doctor`
+# hands the doctor beside them. These tests read the gap they planted and never a gap count, and this
+# checkout has no KB (`tests/conftest.py:10-12`), which is one annotation and no exit code.
+
+NO_NMAP = dict(DOCTOR_INFOS, nmap=tools.ToolInfo("nmap", None, False))    # no route to a scan
+
+
+def fresh_kb(monkeypatch) -> None:
+    """The KB the gate dates: one row per feed the updater knows, fetched now, handed over the CLI's own
+    `_kb_rows`. Nothing is pinned on it here, so a test that reads `pre_run_gaps` says so and is not
+    pinned against this checkout's own missing store as well."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    monkeypatch.setattr(cli, "_kb_rows", lambda: [(feed, now) for feed in ALL_FEEDS])
+
+
+def planted_runs(tmp_path) -> list[str]:
+    """The run folders this test's site has: the gate sits before the folder and before the pid file, so
+    a refusal leaves none — at most the site lock's own file, which is a file and not a run, the same
+    listing `test_run_refuses_a_run_id_that_already_names_a_run` makes for a taken id."""
+    site_runs = tmp_path / "runs" / SITE
+    if not site_runs.is_dir():
+        return []
+    return sorted(p.name for p in site_runs.iterdir() if p.is_dir())
+
+
+def recorded_gaps(seen) -> list[str]:
+    """run.json's `pre_run_gaps`, read off the folder the fake pipeline stopped in: the run saves its
+    state once before the first stage starts, so even a run that never reached a stage records them."""
+    return json.loads((seen["ctx"].run_dir / "run.json").read_text())["pre_run_gaps"]
+
+
+def test_run_refuses_a_host_that_cannot_run_a_selected_stage_before_any_run_folder(tmp_path, monkeypatch,
+                                                                                  capsys):
+    """`quick` runs the discover stage, whose only route is nmap, so this host cannot run it: exit 2,
+    one line per blocking check with the fix that changes it, and no run folder, no `engine.pid` and no
+    audit line — the refusal happens before the site's runs folder does (decision E1), so the console is
+    never left holding a half-run of a host that could not have scanned anything."""
+    site = use_site(tmp_path, monkeypatch, infos=NO_NMAP)
+    approve(site)
+    fresh_kb(monkeypatch)
+    capsys.readouterr()
+    assert cli.main(run_args()) == 2
+    err = capsys.readouterr().err
+    assert "README: Tool installation" in err and "Traceback" not in err
+    # the gate's whole output, two lines and no third (the assertion `doctor.run_gate` used to carry
+    # about the lines a run refuses on, now read off the command a reader can actually run): the
+    # check's own reason, then the one fix that changes it, both `scan: ` prefixed like every other
+    # refusal. A second nmap-shaped line would mean two functions gating one run.
+    lines = [ln for ln in err.splitlines() if ln]
+    assert lines == [f"scan: {doctor.NOT_FOUND}", f"scan: fix: {doctor.INSTALL}"]
+    assert planted_runs(tmp_path) == []                             # no run folder at all
+    assert not (tmp_path / "runs" / SITE / "audit.jsonl").exists()  # only Guard._audit writes that
+
+
+def test_run_allow_gaps_starts_on_the_same_host_and_records_the_gap_it_started_despite(tmp_path,
+                                                                                      monkeypatch):
+    """The box on the run page and the flag on the command line, one behaviour: a blocking gap stops
+    nothing when a person says so, and the run that started anyway is not allowed to look clean — the
+    gap is recorded, marked as one the operator overrode, beside whatever only annotated.
+
+    Recorded **once**: a run page that printed the same host twice would read as two things wrong with
+    it, and the unmarked twin would read as a gap nobody overrode."""
+    site = use_site(tmp_path, monkeypatch, infos=NO_NMAP)
+    approve(site)
+    fresh_kb(monkeypatch)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args("--allow-gaps")) == 0
+    gaps = recorded_gaps(seen)
+    assert [g for g in gaps if doctor.NOT_FOUND in g] == [f"started despite: {doctor.NOT_FOUND}"]
+    assert doctor.NOT_FOUND not in gaps          # not also stored plain, beside its own twin
+
+
+def test_run_starts_on_a_host_missing_a_tool_the_profile_does_not_select(tmp_path, monkeypatch):
+    """`quick` selects no tls stage, so a host without testssl loses no run (decision E1: a tool only an
+    unselected stage needs can never stop it). The most the missing tool may cost the run is the
+    annotation the doctor already makes for a tool no selected stage calls, and nothing is marked as
+    started despite, because nothing blocked."""
+    infos = {k: v for k, v in DOCTOR_INFOS.items() if k != "testssl"}
+    site = use_site(tmp_path, monkeypatch, infos=infos)
+    approve(site)
+    fresh_kb(monkeypatch)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    gaps = recorded_gaps(seen)
+    assert set(gaps) <= {doctor.NOT_FOUND}                    # nothing about this host else, or empty
+    assert all("started despite" not in g for g in gaps)      # nothing blocked, so nothing overridden
+
+
+def test_a_run_records_a_site_exception_problem_as_an_annotation(tmp_path, monkeypatch):
+    """The gate a run records its gaps from is the gate `scan doctor` prints, so the site's broken
+    exception item reaches `run.json.pre_run_gaps` as the loader's own line and costs the run nothing:
+    no refusal, no "started despite", because an unreadable exception annotates (`scanengine/doctor.py`:
+    `_exception_checks`, blocking False)."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    (site.dir / "exceptions.yml").write_text(
+        "exceptions:\n  - rule: smbv1-enabled\n    device: 192.0.2.10\n    decision: accepted-risk\n",
+        encoding="utf-8")
+    fresh_kb(monkeypatch)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    gaps = recorded_gaps(seen)
+    assert "exceptions.yml: exceptions[0] (smbv1-enabled): missing reason" in gaps
+    assert all("started despite" not in g for g in gaps)
+
+
+def test_a_run_records_a_descriptor_too_old_to_trust_and_starts_anyway(tmp_path, monkeypatch):
+    """A descriptor past `ENV_MAX_AGE_HOURS` describes a host that may no longer be there, which is a gap
+    a run carries and not a gap it refuses on (`scanengine/doctor.py`: `_env_check`). The run would
+    normally re-detect one before the gate (E2); here the host will not be read at all, and a detection
+    that fails is swallowed — an annotation, never a refusal, so the run reaches its own exit path."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    plant_env(site.dir, age_hours=40)                         # written now, detected 40 h ago
+    approve(site)
+    fresh_kb(monkeypatch)
+
+    def no_host(*_a, **_k):
+        raise OSError("this host will not say what it is")
+
+    # the two calls a run's own re-detection is made of, both failing: the CLI's seam for the host and
+    # the module that reads it (`_host_probes`, `environment.detect`)
+    monkeypatch.setattr(cli, "_host_probes", no_host)
+    monkeypatch.setattr(environment, "detect", no_host)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    old = [g for g in recorded_gaps(seen) if "environment descriptor is" in g]
+    assert len(old) == 1 and "40 h old" in old[0]
+
+
+def test_a_run_detects_a_site_that_has_no_descriptor_and_records_no_gap_for_it(tmp_path, monkeypatch):
+    """E2: a console-started run is not doomed to carry "no environment descriptor" forever, because the
+    console has no doctor step to press — the run reads this host into the site's own `env.json` first,
+    so the folder is complete by the time the doctor counts the gaps it will record."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS, with_env=False)
+    approve(site)
+    fresh_kb(monkeypatch)
+    host(monkeypatch)                                         # a whole host, every probe answering
+    assert environment.load(site.dir) is None                 # nothing to read yet
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    assert environment.load(site.dir) is not None             # the run wrote it, like `--detect` does
+    # neither "no environment descriptor" nor an age: a detection of a host that answered everything
+    # leaves the facts no probe can decide (`directory`, `outbound`) for `--confirm` to vouch for, and
+    # those are the doctor's own other line, not a descriptor the run forgot to write.
+    assert all("environment descriptor" not in g for g in recorded_gaps(seen))
+
+
+# A truncated write and an editor's stub: the two shapes a half-written `env.json` takes. Neither may
+# be a refusal or a traceback, because reading this file is a step a run takes on the operator's
+# behalf (`_redetect_env`) and what `scan doctor` prints about it is one line (`doctor.NO_ENV`).
+CORRUPT_ENV = ("{", '{"facts": {}}')
+
+
+@pytest.mark.parametrize("corrupt", CORRUPT_ENV)
+def test_a_run_replaces_a_corrupt_env_json_with_a_fresh_detection(tmp_path, monkeypatch, corrupt,
+                                                                  capsys):
+    """The descriptor two lines before the gate is corrupt, the host will answer, so the run detects
+    this host again: exit 0, a descriptor on disk, no environment line among the gaps, and no
+    traceback anywhere on either stream."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    (site.dir / ENV_FILE).write_text(corrupt, encoding="utf-8")
+    approve(site)
+    fresh_kb(monkeypatch)
+    host(monkeypatch)                                         # a whole host, every probe answering
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+    assert environment.load(site.dir) is not None             # the corrupt file was replaced
+    assert all("environment descriptor" not in g for g in recorded_gaps(seen))
+
+
+@pytest.mark.parametrize("corrupt", CORRUPT_ENV)
+def test_a_run_starts_on_a_corrupt_env_json_a_host_cannot_be_read_to_replace(tmp_path, monkeypatch,
+                                                                            corrupt, capsys):
+    """The same corrupt file on a host that will not say what it is: the re-detection fails, and the
+    most that costs the run is the doctor's own annotation about a descriptor that is not there —
+    never exit 2, never a traceback (`scanengine/cli.py`: every failure of `_redetect_env` swallowed).
+    """
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    (site.dir / ENV_FILE).write_text(corrupt, encoding="utf-8")
+    approve(site)
+    fresh_kb(monkeypatch)
+    def no_host(*_a, **_k):
+        raise OSError("this host will not say what it is")
+
+    monkeypatch.setattr(environment, "detect", no_host)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+    missing = [g for g in recorded_gaps(seen) if "environment descriptor" in g]
+    assert missing == [doctor.NO_ENV]
+
+
+@pytest.mark.parametrize("corrupt", CORRUPT_ENV)
+def test_doctor_of_a_site_whose_env_json_will_not_read_prints_the_missing_descriptor_line(
+        tmp_path, monkeypatch, corrupt, capsys):
+    """`scan doctor` over a corrupt `env.json` is the same site as one with no descriptor at all: the
+    check's own line and its own fix, still not a blocking gap, still exit 0, and no traceback —
+    `environment.load` answers a file it cannot read with None (`scanengine/environment.py`)."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    (site.dir / ENV_FILE).write_text(corrupt, encoding="utf-8")
+    approve(site)
+    capsys.readouterr()
+    assert cli.main(doctor_args()) == 0
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+    got = said(captured.out, "env")
+    assert len(got) == 1 and got[0].startswith("[WARN]")
+    assert doctor.NO_ENV in got[0]
+    assert "scan doctor --site lab --detect" in captured.out   # the fix, as for a site with none
+
+
+# --- `scan stats`: a site's runs as per-rule counts (M7 Task 16) -----------------------------------
+
+OTHER = "other-site"                      # a second site's run folder, for the same table
+QUIET = "quiet-site"                      # a site whose every run predates the artefact
+RULE = "printer-on-lan"                   # stats reads the file, never the rule set
+RULE2 = "database-on-lan"
+SINCE = "2026-01-01"                      # the date this corpus is cut by
+NEW, MID, OLD = "20261113_100000", "20261112_100000", "20251101_101010"   # OLD is before SINCE
+OTHER_RUN, OTHER_TORN = "20261112_120000", "20261113_120000"
+TREND = "unknown-role devices, oldest→newest: "   # the line a site's runs leave behind
+# The table's own columns, in the order its header prints them; only the widths are the command's.
+COLUMNS = ("rule", "severity", "fired", "accepted", "false_positive", "expired", "fp_rate", "runs")
+
+
+def stats_row(rule, fired, *, severity="low", accepted=0, false_positive=0, expired=0) -> dict:
+    """One rule's row as a run wrote it (`rulestats.count`'s own keys)."""
+    return {"rule": rule, "severity": severity, "fired": fired, "devices": 1, "accepted": accepted,
+            "false_positive": false_positive, "expired": expired}
+
+
+def stats_run(tmp_path, site, run_id, rules=None, *, unknown=0, raw=None) -> Path:
+    """`runs/<site>/<run id>/` as an analysed run left it: a `run.json` (whose range and scanner
+    address are RFC 5737), and its `rule-stats.json` — `rules` for the rows, `raw` for a body that
+    will not parse, neither for a run that never wrote one."""
+    files = {}
+    if raw is not None:
+        files[STATS_FILE] = raw
+    elif rules is not None:
+        files[STATS_FILE] = json.dumps({"version": 1, "site": site, "run": run_id,
+                                       "generated": "2026-11-13T10:00:00+05:30",
+                                       "unknown_roles": unknown, "devices": 4, "rules": rules})
+    return plant_run(tmp_path / "runs" / site, run_id, files=files)
+
+
+def plant_stats(tmp_path) -> None:
+    """Two sites and their runs, every folder's mtime set to now: `lab` ran twice since SINCE and
+    once before it, `other-site` once and — newer still — a folder whose statistics were cut off
+    mid-write. The mtime stamp is the point of the corpus: a `--since` that read it would keep the
+    2025 folder, so no `--since` test here can pass by accident."""
+    stats_run(tmp_path, SITE, MID, [stats_row(RULE, 2, accepted=1, false_positive=1),
+                                    stats_row(RULE2, 1, severity="info")], unknown=6)
+    stats_run(tmp_path, SITE, NEW, [stats_row(RULE, 1, false_positive=1)], unknown=4)
+    stats_run(tmp_path, SITE, OLD, [stats_row(RULE, 9, false_positive=9),
+                                    stats_row(RULE2, 3, severity="info")], unknown=8)
+    stats_run(tmp_path, OTHER, OTHER_RUN,
+              [stats_row(RULE2, 4, severity="info", accepted=1)], unknown=1)
+    stats_run(tmp_path, OTHER, OTHER_TORN, raw="{")
+    stamp = time.time()
+    for folder in (tmp_path / "runs").rglob("*"):
+        os.utime(folder, (stamp, stamp))
+
+
+def use_runs(tmp_path, monkeypatch):
+    """Point the CLI at a runs tree of the test's own, and at no sites at all: `scan stats` reads run
+    folders, so a site whose folder is gone still gets its counts printed."""
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(tmp_path / "runs"))
+    monkeypatch.setenv("SCAN_SITES_DIR", str(tmp_path / "no-sites"))
+
+
+def table_rows(out: str, rule: str) -> list[list[str]]:
+    """The printed table's rows for one rule, split into their columns — one row per site that ran
+    that rule, wherever the command chose to put it."""
+    return [line.split() for line in out.splitlines() if line.split()[:1] == [rule]]
+
+
+def test_scan_stats_prints_per_rule_counts_and_the_false_positive_rate_and_no_address(
+        tmp_path, monkeypatch, capsys):
+    """Two sites, three runs of counts: a rule that fired three times and was called wrong twice
+    reads `0.67`, each site keeps its own row for a rule they both ran, and nothing but counts comes
+    out — a run folder holds its range and its scanner address, and this table has no business
+    printing them (spec §8d `:483-485`: exported as counts only, never hostnames)."""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    assert cli.main(["stats", "--since", SINCE]) == 0
+    out = capsys.readouterr().out
+    header = next((line for line in out.splitlines() if "fp_rate" in line), "")
+    assert re.search(".*".join(rf"\b{c}\b" for c in COLUMNS), header), header
+    assert table_rows(out, RULE) == [[RULE, "low", "3", "1", "2", "0", "0.67", "2"]]
+    assert sorted(r[2] for r in table_rows(out, RULE2)) == ["1", "4"]   # one row per site
+    assert SITE in out and OTHER in out
+    for leak in ("192.0.2.", "198.51.100."):
+        assert leak not in out, leak
+
+
+def test_scan_stats_prints_the_unknown_role_trend_and_the_worst_rate_first(
+        tmp_path, monkeypatch, capsys):
+    """One line per site for the trend that tells a thin run from a quiet network, oldest run first,
+    and a table ordered by what a reader acts on: the rule the site argued with most comes before
+    the rule it never questioned."""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    assert cli.main(["stats", "--site", SITE, "--since", SINCE]) == 0
+    out = capsys.readouterr().out
+    assert TREND + "6 4" in out, out                     # the two runs since --since, oldest first
+    assert out.index(RULE) < out.index(RULE2)            # 0.67 before a rule that was never wrong
+
+
+def test_scan_stats_of_two_named_sites_aggregates_both(tmp_path, monkeypatch, capsys):
+    """`--site` twice is two sites in one call, each summed on its own: a rule both sites ran
+    appears with each site's firings, and neither site borrows the other's numbers."""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    assert cli.main(["stats", "--site", SITE, "--site", OTHER, "--since", SINCE]) == 0
+    out = capsys.readouterr().out
+    assert table_rows(out, RULE) == [[RULE, "low", "3", "1", "2", "0", "0.67", "2"]]
+    assert sorted(r[2] for r in table_rows(out, RULE2)) == ["1", "4"]
+    assert TREND + "6 4" in out and TREND + "1" in out
+
+
+def test_scan_stats_json_is_one_object_with_one_entry_per_site_and_no_address(
+        tmp_path, monkeypatch, capsys):
+    """The machine's answer: one entry per site, the rows the table shows, the trend, and the two
+    silences as lists of run ids — and the serialised text holds no address, because this is the
+    export that leaves the building."""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    assert cli.main(["stats", "--json", "--since", SINCE]) == 0
+    text = capsys.readouterr().out
+    sites = json.loads(text)["sites"]
+    assert sorted(s["site"] for s in sites) == [SITE, OTHER]        # both sites, and no third
+    for s in sites:
+        assert {"site", "rules", "unknown_trend", "no_stats", "unreadable"} <= set(s)
+    by_name = {s["site"]: s for s in sites}
+    assert by_name[OTHER]["unreadable"] == [OTHER_TORN]   # named, and not summed as a zero
+    assert by_name[OTHER]["no_stats"] == []
+    assert {r["rule"]: r["fired"] for r in by_name[OTHER]["rules"]} == {RULE2: 4}
+    assert by_name[OTHER]["unknown_trend"] == [1]
+    assert by_name[SITE]["no_stats"] == [] and by_name[SITE]["unreadable"] == []
+    assert by_name[SITE]["unknown_trend"] == [6, 4]
+    for leak in ("192.0.2.", "198.51.100."):
+        assert leak not in text, leak
+
+
+def test_since_cuts_on_the_run_id_and_not_on_the_folder_mtime(tmp_path, monkeypatch, capsys):
+    """The folder named `20251101_101010` is older than `--since` and was made this morning: a run's
+    date is the one in its id — the order `app/console.py`'s listing already uses — and never the
+    date a filesystem happens to remember, which a restore or a copy resets."""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    old = tmp_path / "runs" / SITE / OLD
+    assert date(int(OLD[:4]), int(OLD[4:6]), int(OLD[6:8])) < date.fromisoformat(SINCE)
+    assert datetime.now().timestamp() - old.stat().st_mtime < 3600      # today, by the clock
+    assert cli.main(["stats", "--site", SITE, "--json"]) == 0
+    lab = json.loads(capsys.readouterr().out)["sites"][0]
+    assert {r["rule"]: (r["fired"], r["runs"]) for r in lab["rules"]} \
+        == {RULE: (12, 3), RULE2: (4, 2)}                               # every run: all three in
+    assert lab["unknown_trend"] == [8, 6, 4]
+    assert cli.main(["stats", "--site", SITE, "--json", "--since", SINCE]) == 0
+    lab = json.loads(capsys.readouterr().out)["sites"][0]
+    assert {r["rule"]: (r["fired"], r["runs"]) for r in lab["rules"]} \
+        == {RULE: (3, 2), RULE2: (1, 1)}                                # the 2025 folder is gone
+    assert lab["unknown_trend"] == [6, 4]
+
+
+def test_a_site_with_no_statistics_says_so_and_still_exits_0(tmp_path, monkeypatch, capsys):
+    """A site whose every run predates the artefact has an absence, not a failure: it is named, the
+    command exits 0, and the sites that do have statistics are still printed beside it."""
+    use_runs(tmp_path, monkeypatch)
+    stats_run(tmp_path, QUIET, MID)                     # a run folder, and no rule-stats.json
+    plant_stats(tmp_path)
+    assert cli.main(["stats", "--since", SINCE]) == 0
+    out = capsys.readouterr().out
+    assert f"no rule statistics yet for {QUIET}; run scan rebuild on its runs" in out
+    assert table_rows(out, RULE) == [[RULE, "low", "3", "1", "2", "0", "0.67", "2"]]
+
+
+def test_scan_stats_refuses_an_unknown_site_in_one_line(tmp_path, monkeypatch, capsys):
+    """A site name is `NAME_RE` (`scanengine/site.py:23`) and a site is a folder under the runs
+    root; neither is a table of zeroes, so it is refused — one line, on stderr, nothing on stdout."""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    assert cli.main(["stats", "--site", "No Such"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "No Such" in captured.err
+
+
+def test_scan_stats_refuses_a_since_that_is_not_a_date(tmp_path, monkeypatch, capsys):
+    """`--since` is a date or the cut cannot be made: one line and exit 2, the same answer a bad site
+    gets, and no table of what a half-read filter would have kept."""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    assert cli.main(["stats", "--since", "last-tuesday"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.strip().splitlines()) == 1
+
+
+def test_scan_stats_refuses_a_site_name_with_a_folder_nowhere(tmp_path, monkeypatch, capsys):
+    """`--site labb` where `labb` is a well-formed name and neither of the two folders it could mean
+    exists: the sites root (`scanengine/site.py`: `sites_dir`) has no site, the runs root
+    (`scanengine/cli.py`: `runs_dir`) has no run of it, so there is nothing to sum and an empty table
+    would read as a clean network rather than as a name the operator typed wrong. One line naming both
+    places it looked, exit 2, nothing on stdout — the same answer a malformed name gets.
+    (`scan stats` reads run artefacts, so a site whose folder is gone but whose runs remain is *not*
+    refused: this is the name that matches nothing at all.)"""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    assert cli.main(["stats", "--site", "labb"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == (f"unknown site 'labb': no folder under "
+                                    f"{tmp_path / 'no-sites'} or {tmp_path / 'runs'}")
+
+
+def test_scan_stats_of_a_site_folder_that_has_never_run_says_so_and_exits_0(tmp_path, monkeypatch,
+                                                                           capsys):
+    """The other half of the rule: a site that exists and has never run is an absence, not a bad name.
+    `labb` has a site folder and no runs folder at all, so the command prints the absence in the words
+    it already uses for a run predating the artefact and exits 0 — one `scan rebuild`-less site, not a
+    refusal, and the operator who meant `lab` still sees the site named."""
+    use_runs(tmp_path, monkeypatch)
+    plant_stats(tmp_path)
+    (tmp_path / "no-sites" / "labb").mkdir(parents=True)
+    assert cli.main(["stats", "--site", "labb"]) == 0
+    out = capsys.readouterr().out
+    assert f"no rule statistics yet for labb; run scan rebuild on its runs" in out
+    assert table_rows(out, RULE) == []            # the other site's runs are not this site's
+
+
+def test_one_run_probes_this_host_once_for_the_gate_and_the_descriptor(tmp_path, monkeypatch,
+                                                                      capsys):
+    """The gate and the descriptor are two readers of one host, and a probing inventory is every found
+    tool's version argv, each capped at ten seconds (`scanengine/tools.py:144-159`): a run that asked
+    twice would spend a minute on a box with six tools before it wrote a run folder. `cmd_run` probes
+    once and hands the answer to both readers — the doctor's `tools_infos`, and now
+    `environment.detect`'s (`scanengine/environment.py`), which probes for itself only when given
+    nothing (`scan doctor --detect` still asks its own)."""
+    # with_env=False: the re-detection only happens when the folder has nothing to read, and the
+    # descriptor the run writes is the second half of what this test reads back
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS, with_env=False)
+    approve(site)
+    fresh_kb(monkeypatch)
+    host(monkeypatch)                                 # the descriptor reads a planted host
+    stub_pipeline(monkeypatch)
+    asked: list = []
+
+    def inventory(search=None, probe=False):          # the seam `use_site` planted, with a counter
+        asked.append(probe)
+        return dict(DOCTOR_INFOS)
+
+    monkeypatch.setattr(tools, "inventory", inventory)     # cli.tools IS environment.tools IS tools
+    capsys.readouterr()
+    assert cli.main(run_args()) == 0
+    assert asked == [True]                              # probed once, for the gate, and reused
+    assert environment.load(site.dir).facts["tools"].value == {
+        name: info.version for name, info in DOCTOR_INFOS.items()}   # the same answers, recorded
