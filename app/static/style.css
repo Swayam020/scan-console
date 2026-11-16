@@ -488,6 +488,8 @@ h1 .chip { font-size: var(--fs-xs); }
 .chip-warn, .chip:has(.light-warn) { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
 .chip .light-bad { box-shadow: none; }
 .trust .status.chip { font-weight: 500; }
+/* A row of filter chips: link pills that wrap instead of crowding the panel's width */
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; }
 
 /* Cards: a header bar with its own rule, then the body; tables bleed to the card's edges */
 .panel { background: var(--panel); border-color: var(--rule); border-radius: var(--r); padding: var(--s5);

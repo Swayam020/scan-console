@@ -13,7 +13,11 @@ Artefacts are served from a fixed allow-list: a run folder also holds `audit.jso
 tools' raw output, and this page has no business handing those out.
 
 State words, lights and labels come from app/views.py, the same maps the dashboard uses, so a
-`stopped` run is grey in the list and on its own page."""
+`stopped` run is grey in the list and on its own page.
+
+The CVE tile row a finished run shows is `scanengine.report_vulns.vulns_context`'s own figures —
+the ones the report prints — never a second count of the run's rows, and a run whose vulns step
+skipped keeps the step's own sentence instead of a strip of noughts."""
 from dataclasses import asdict
 import json
 import re
@@ -26,7 +30,7 @@ from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
 from scanengine.run import RUN_ID_RE
-from scanengine import report, rulestats
+from scanengine import report, report_vulns, rulestats, vulns
 from scanengine.site import NAME_RE, SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire
 
@@ -147,6 +151,35 @@ def _unknowns(c: Console, site: str, run_id: str) -> int:
     return rundata.kpis(rd)["unknown_role"] if rd is not None else 0
 
 
+class _StageRow:
+    """One run.json stage row with the attributes `report_vulns.vulns_context` reads a stage for
+    (state, reason, counts): the page holds the manager's dict, the context wants an object."""
+
+    def __init__(self, row: dict):
+        self.state = row.get("state") or ""
+        self.reason = row.get("reason") or ""
+        self.counts = row.get("counts")
+
+
+def _vulns(c: Console, site: str, run_id: str, status: dict) -> dict | None:
+    """The run's CVE tiers exactly as `scanengine.report_vulns.vulns_context` computes them for
+    the report, so the run page, the report and a later export cannot each invent their own
+    arithmetic — the page counts nothing a second time. None for a run with no vulns step of its
+    own: no section, not an empty one. `hide_low_nofix` is not read for these tiles: the tiers
+    count every row the lookup decided, hidden from the report's tables or shown in them."""
+    row = (status.get("stages") or {}).get("vulns")
+    if row is None:
+        return None
+    run_dir = _run_dir(c, site, run_id)
+    rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
+    return report_vulns.vulns_context(
+        vulns.load_vulns(run_dir), rd.devices if rd is not None else [], _StageRow(row), True,
+        (vulns.load_kb_as_of(run_dir) or {}).get("line"),
+        # None is the run whose vulns.json holds no `ruled_out` key: "not recorded", which is not
+        # "none ruled out"
+        vulns.load_ruled_out(run_dir))
+
+
 def _rows(c: Console, site: str | None) -> list[dict]:
     """One row per run, newest first, over one site or all of them: the manager's history when
     this console has one, and the same rows built from run.json when it does not — the unreadable
@@ -259,7 +292,7 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
             "site": site, "run_id": run_id, "run": status, "state": "starting",
             "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
             "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
-            "summary": "", "artefacts": [], "failed": [], "unreadable": None,
+            "summary": "", "artefacts": [], "failed": [], "unreadable": None, "vulns": None,
         })
     status = _status(c, site, run_id)
     running = status["state"] == "running"
@@ -281,6 +314,8 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         "unknowns": None if running else _unknowns(c, site, run_id),
         "report": None if running else _report_info(_run_dir(c, site, run_id)),
         "analyst": None if running else _analyst_info(c, site, _run_dir(c, site, run_id)),
+        # the CVE tier tiles, counted once by the report's own context reader
+        "vulns": None if running else _vulns(c, site, run_id, status),
         "report_error": report_error,
     }, status_code=status_code)
 

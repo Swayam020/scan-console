@@ -211,6 +211,36 @@
         {% endif %}
       </section>
 
+      {% if vulns %}
+      {# Every CVE the lookup decided, by verdict. The five figures are the ones
+         `report_vulns.vulns_context` put in this run's own context — the report prints the same
+         ones — so no page counts the run's rows a second time. #}
+      <section class="panel">
+        <div class="panel-head"><h2>CVEs</h2>
+          <p class="quiet">what became of every CVE this run's lookup decided</p></div>
+        {% if vulns.unreadable %}
+        {# The results are in vulns.json and cannot be read: a different fact from a lookup that
+           did not happen (audit item 13), so not the sentence below. #}
+        <p class="notice notice-warn" id="vuln-unreadable">CVE results unreadable:
+          {{ vulns.note }}.</p>
+        {% elif vulns.tiers %}
+        <div class="stats" id="vuln-tiers" style="--n:5">
+          {% for name, words in [("checked", "Checked"), ("confirmed", "Confirmed"),
+                                 ("likely", "Likely"), ("possible", "Possible"),
+                                 ("ruled_out", "Ruled out")] %}
+          <div class="stat" data-tier="{{ name }}"><span class="k">{{ words }}</span>
+            <span class="v">{% if name == "checked" %}{{ vulns.checked }}{% elif name == "ruled_out" and not vulns.ruled_out_recorded %}not recorded (older run){% else %}{{ vulns.tiers[name].count }}{% endif %}</span></div>
+          {% endfor %}
+        </div>
+        {% else %}
+        {# The step was there and did not look anything up: its own words, and no tiles — noughts
+           here would read as a clean network. #}
+        <p class="empty" id="vuln-not-looked-up">CVEs were not looked up in this run
+          ({{ vulns.status }}): {{ vulns.note }}.</p>
+        {% endif %}
+      </section>
+      {% endif %}
+
       <section class="panel">
         <div class="panel-head"><h2>Report</h2>
           {% if report %}<p class="quiet">generated {{ report.generated }}</p>{% endif %}</div>

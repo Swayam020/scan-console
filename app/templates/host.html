@@ -170,6 +170,40 @@
 </section>
 {% endif %}
 
+{% if cves %}
+{# Every CVE this run checked against this device, with the verdict the lookup came to beside it —
+   the ones a distro backport rules out alike, because nothing the lookup decided is hidden here.
+   Rows are known-exploited first, then the tier order, then CVSS. The chips are plain links
+   carrying `?tier=`, so a filtered list stays a link someone can paste and no script is needed. #}
+<section class="panel" id="cves">
+  <div class="panel-head"><h2>CVEs</h2>
+    <p class="quiet">Every CVE this run's lookup decided about this device. A
+      <em>ruled out</em> row is the decision a distro fix came to, not a finding.</p>
+  </div>
+  <p class="chips" id="cve-filter">
+    {% for chip in cves.chips %}<a class="chip" href="{{ chip.href }}">{{ chip.words }}
+      {{ chip.count }}</a>
+    {% endfor %}
+  </p>
+  {% if cves.rows %}
+  <table class="grid">
+    <thead><tr><th class="num-col">Port</th><th>CVE</th><th class="num-col">CVSS</th>
+      <th>Known exploited</th><th>Tier</th></tr></thead>
+    <tbody>
+      {% for r in cves.rows %}
+      <tr data-tier="{{ r.tier }}"><td class="num num-col">{{ r.port }}</td>
+        <td class="mono">{{ r.cve }}</td><td class="num num-col">{{ r.cvss_label }}</td>
+        <td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.tier_label }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No CVE of this run matches this device{% if cves.tier != "all" %} under that
+    filter — the chips above show what the other verdicts hold.{% endif %}.</p>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="panel">
   <div class="panel-head"><h2>Findings</h2>
     <p class="quiet">This device is named by {{ findings|length|plural("finding") }} of this run.</p>

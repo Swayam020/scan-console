@@ -16,6 +16,10 @@ shows an agent column, an agent filter or an agent block for it — that is read
 site.yml, and a site that will not load keeps the pages as they are, because a load error says
 nothing about what the site has got.
 
+A device's own page carries the CVEs table too: every CVE this run's lookup checked against the
+device, each with its verdict — a distro-patched unverified or a backport-ruled-out row is a
+decision the lookup came to, and this page hides none of them — filtered by plain `?tier=` links.
+
 A device's own page ends with its history: its presence and open ports in every run this one may
 be compared with (same range, same profile, finished), matched by MAC when the device shows one —
 an address changes, a hardware address rarely does — and by its id when it shows none. So a device
@@ -37,10 +41,12 @@ from scanengine.inventory import agent_active, agent_status
 # the engine's one role rule, under this module's own name: the table's rows, its filter and its
 # select all read `_role`, and so do the engine's KPI and statistics readers
 # (`scanengine/roles.py`, `scanengine/unclassified.py`, `scanengine/rulestats.py`)
+from scanengine.report_vulns import TIERS, cvss_label, tier as _tier_of
 from scanengine.roles import role as _role
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
 from scanengine.site import SiteError, load_site
+from scanengine.vulns import load_ruled_out, load_vulns
 
 router = APIRouter()
 
@@ -51,6 +57,12 @@ AGENT_STATES = ("yes", "not-reporting", "no", "not-checked")
 # is a space waiting to be lost.
 AGENT_LABELS = {"yes": "yes", "not-reporting": "installed, not reporting", "no": "no",
                 "not-checked": "not checked"}
+# The CVE table's filter chips, in the order the page offers them: `all` is this device's page
+# with nothing filtered, and each tier word keeps that one verdict's rows. Plain links carrying
+# `?tier=`, so a filtered list stays a link someone can paste; a value that names no tier is the
+# whole list, not an error.
+CVE_CHIPS = (("all", "All"), ("confirmed", "Confirmed"), ("likely", "Likely"),
+             ("possible", "Possible"), ("ruled_out", "Ruled out"))
 
 
 def _run(c: Console, site: str, run_id: str) -> rundata.RunData:
@@ -247,6 +259,43 @@ def _ssh(device: dict) -> list[dict]:
              "cves": _str_list(a, "cves")} for a in _dicts(device, "ssh")]
 
 
+def _cvss_score(cvss) -> float:
+    """A CVSS as a number to sort by; a CVE with no score yet sorts as 0."""
+    return float(cvss) if isinstance(cvss, (int, float)) and not isinstance(cvss, bool) else 0.0
+
+
+def _cves(rd: rundata.RunData, device_id: str, tier: str, base: str) -> dict | None:
+    """Everything this run's CVE lookup decided about this device, as the CVEs panel shows it: one
+    row per checked CVE — the confirmed, the likely, the distro-patched unverified and the ones a
+    distro backport rules out alike, because the point of the panel is that nothing the lookup
+    decided is hidden. In Task 2's order: a known-exploited CVE first whatever its tier, then the
+    tier order, then CVSS. `tier` keeps one verdict's rows; a value that names no tier is the
+    whole list, not an error. None for a run with no readable vulns.json: a run that looked
+    nothing up has decided nothing to list. `base` is this device's own page URL, the one the
+    chips hang `?tier=` off."""
+    rows = load_vulns(rd.dir)
+    if not isinstance(rows, list):        # no vulns.json, or an unreadable one: nothing decided
+        return None
+    mine = [r for r in rows if r.get("device") == device_id]
+    mine += [r for r in load_ruled_out(rd.dir) or [] if r.get("device") == device_id]
+    order = sorted(mine, key=lambda r: (not r.get("kev"), TIERS.index(_tier_of(r)),
+                                        -_cvss_score(r.get("cvss")), str(r.get("cve"))))
+    keep = order if tier not in TIERS else [r for r in order if _tier_of(r) == tier]
+    counts = {key: len(mine) if key == "all"
+              else sum(1 for r in mine if _tier_of(r) == key) for key, _ in CVE_CHIPS}
+    return {
+        "tier": tier if tier in TIERS else "all",
+        "rows": [{"port": r.get("port", "?"), "cve": _text(r, "cve"),
+                  "cvss_label": cvss_label(r.get("cvss")), "kev": bool(r.get("kev")),
+                  "tier": _tier_of(r), "tier_label": _tier_of(r).replace("_", " ").capitalize()}
+                 for r in keep],
+        # a chip's figure is this device's whole count for its verdict, so a filtered page still
+        # says what each other chip would show
+        "chips": [{"words": words, "count": counts[key],
+                   "href": base if key == "all" else f"{base}?tier={key}"}
+                  for key, words in CVE_CHIPS]}
+
+
 def _web_carried(device: dict) -> dict:
     """{template: {carried_from, checked_in}} for matches copied from an earlier run (incremental
     web); an inventory from before it, or anything malformed, carries nothing."""
@@ -352,10 +401,12 @@ def hosts_table(request: Request, site: str, run_id: str, role: str = "", agent:
 
 
 @router.get("/runs/{site}/{run_id}/hosts/{device_id}")
-def host_page(request: Request, site: str, run_id: str, device_id: str):
+def host_page(request: Request, site: str, run_id: str, device_id: str, tier: str = ""):
     """One device: its identity, its agent (or either of the two reasons it may not have one) on a
-    site that has a SIEM, its ports, the web templates that hit it, the findings that name it, the
-    evidence behind its identity, and its history in the runs of this site it can be compared with."""
+    site that has a SIEM, its ports, the CVEs this run checked against it with the verdict each
+    one earned (`?tier=` keeps one verdict's rows; anything else, nothing included, is the whole
+    list), the web templates that hit it, the findings that name it, the evidence behind its
+    identity, and its history in the runs of this site it can be compared with."""
     c = console(request)
     if parse_ipv4(device_id) is None:
         raise HTTPException(status_code=404,
@@ -367,6 +418,7 @@ def host_page(request: Request, site: str, run_id: str, device_id: str):
     return c.render(request, "host.html", {
         "site": site, "run_id": run_id, "run": rd.state, "device": _detail(device),
         **views.run_notice(rd.state), "siem_configured": _siem_configured(c, site),
+        "cves": _cves(rd, device["id"], tier, f"/runs/{site}/{run_id}/hosts/{device['id']}"),
         "findings": [{"severity": _text(f, "severity") or "unknown", "rule": _text(f, "rule"),
                       "title": _text(f, "title"), "action": _text(f, "action"),
                       "evidence": _str_list(f, "evidence")}
