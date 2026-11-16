@@ -35,3 +35,24 @@ table.inventory td:nth-child(2) { max-width: 7em }
    a table fit — and the column gets a floor so the ids wrap into lines instead of the table
    layout squeezing the list to one id per line. */
 table.unverified td:last-child { min-width: 16em; overflow-wrap: anywhere; word-break: normal }
+
+/* Section 2b's tier row: the same figures as section 1's KPI strip, one tile per verdict, each
+   with a severity strip whose segments wear the house's own band colours (b-critical … b-low) and
+   a share of the tier as their width. Auto-fit like the KPI row, never a pinned column count. */
+.tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(30mm, 1fr)); gap: 3mm; margin: 0 0 5mm }
+.tier { background: var(--ear); border: 0.3mm solid var(--rule); border-radius: 1.5mm; padding: 3mm;
+        break-inside: avoid; page-break-inside: avoid }
+.tier .v { display: block; font-size: 20pt; line-height: 1.1; font-weight: 600 }
+.tier .l { display: block; color: var(--steel); margin-top: 1.5mm }
+.strip { display: block; margin-top: 1.5mm; background: var(--rule); border-radius: 0.8mm;
+         white-space: nowrap }
+.strip i { display: inline-block; height: 1.6mm }
+.b-unknown { background: var(--steel) }
+
+/* CVEs by host: one block per host, kept whole on a printed page where it fits; a service's own
+   label and a group's line lead what follows them, and a group's CVE id list is a wrapping
+   paragraph at the table's own type, never a preformatted block. */
+.cve-host { break-inside: avoid; page-break-inside: avoid }
+.cve-host .svc, .cve-host .gline { margin: 2.5mm 0 0; font-weight: 600 }
+.cve-host .ids { color: var(--steel); margin-top: 0.5mm; overflow-wrap: anywhere;
+                 word-break: normal }

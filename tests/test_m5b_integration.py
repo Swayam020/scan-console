@@ -405,6 +405,15 @@ def _ctx(tmp_path, **kw):
     return report.build_context(_report_run(tmp_path, **kw), site, NOW)
 
 
+def _cve_tables(html):
+    """Section 2b's own tables — the cards and the three of them, up to the "CVEs by host" view. Task
+    3 of docs/superpowers/plans/2026-11-16-vuln-tiers.md prints every checked CVE in that view, the
+    ones Appendices G and H keep out of these tables among them, so what is left out of the tables is
+    left out of these and no more."""
+    sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
+    return sec[:sec.index("CVEs by host")]
+
+
 def test_the_site_vulns_option_defaults_on_and_is_checked(tmp_path):
     from scanengine.site import SiteError
     assert _site(tmp_path / "a").vulns_hide_low_nofix is True
@@ -469,7 +478,10 @@ def test_the_page_labels_banner_rows_and_carries_the_notices(tmp_path, no_networ
     assert NVD_NOTICE_TOU in sec and "EPSS data: FIRST.org" in sec
     assert "banner (not confirmed)" in sec and "distro, no fix released" in sec
     assert sec.count("confirmed") == sec.count("not confirmed")      # never shown as confirmed
-    assert "CVE-0000-0101" in sec and "CVE-0000-0202" not in sec     # hidden from the main tables
+    tables = _cve_tables(html)
+    # hidden from these tables, counted and listed in Appendix G (the per-host view below the tables
+    # is the tiers' own listing of every checked CVE, and carries it too)
+    assert "CVE-0000-0101" in tables and "CVE-0000-0202" not in tables
     appendix = html[html.index("Appendix G"):]
     assert "CVE-0000-0202" in appendix
 
@@ -569,7 +581,13 @@ def test_3_unverified_rows_leave_the_cards_and_tables_for_an_appendix(tmp_path, 
     assert "192.0.2.30" not in json.dumps(v["cards"])
     html = report.render_html(ctx)
     sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
-    assert "CVE-0000-0301" not in sec and "1 unverified, see Appendix H" in sec
+    assert "1 unverified, see Appendix H" in sec
+    # out of the cards and the tables, where an unverified row is no finding, and out of no rule; the
+    # per-host view below the tables is the section's own place for a possible CVE, so its id is
+    # there, as one group with its ids, and Appendix H still lists the whole group.
+    assert "CVE-0000-0301" not in _cve_tables(html)
+    hosts = sec[sec.index("CVEs by host"):]
+    assert "CVE-0000-0301" in hosts and "possible, see list" in hosts
     appendix = html[html.index("Appendix H"):]
     assert "CVE-0000-0301" in appendix and "distro-patched, unverified" in appendix
 

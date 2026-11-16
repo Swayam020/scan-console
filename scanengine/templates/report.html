@@ -31,6 +31,12 @@
 {% macro host(ip) -%}
 {{ ip }}{%- set name = names.get(ip) %}{% if name and name != ip %} ({{ name }}){% endif %}
 {%- endmacro %}
+{% macro strip(counts, total) -%}
+{# A tier tile's severity strip: one segment per severity this tier counted, its class the house's
+   own band (`b-critical` … `b-low`, `b-unknown` below) and its style the share of the tier. A band
+   the tier did not count prints no segment. #}
+<span class="strip">{% for b in ("critical", "high", "medium", "low", "unknown") %}{% if counts[b] %}<i class="b-{{ b }}" style="width: {{ '%.1f' | format(100.0 * counts[b] / total) }}%"></i>{% endif %}{% endfor %}</span>
+{%- endmacro %}
 
 <header class="cover">
   {% if theme_logo %}<img class="brand-logo" src="{{ theme_logo }}" alt="{{ meta.org }}">{% endif %}
@@ -148,6 +154,22 @@ annotated is unknown:</p>
 <p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
 {% else %}
 <p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}{% if vulns.hidden_nofix %} {{ vulns.hidden_nofix | plural("Ubuntu no-fix CVE") }} below CVSS 7 {{ "is" if vulns.hidden_nofix == 1 else "are" }} left out of these tables and listed in Appendix G.{% endif %}</p>
+{% if vulns.tiers %}
+{# Every CVE this run's lookup decided, by verdict: Checked is the four tiers added, and a tile's
+   strip bands that tile's own count. The two verdicts no table below shows are explained here, in
+   this one sentence, once. A run whose vulns.json holds no ruled_out key says "not recorded",
+   never a nought: an older run recorded nothing, which is not a run that ruled nothing out. #}
+{% set checked_bands = {"critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0} %}
+{% for name in ("confirmed", "likely", "possible", "ruled_out") %}{% for b, n in vulns.tiers[name].by_severity.items() %}{% set _ = checked_bands.update({b: checked_bands[b] + n}) %}{% endfor %}{% endfor %}
+<div class="tiers">
+<div class="tier"><span class="v">{{ vulns.checked }}</span><span class="l">Checked</span>{{ strip(checked_bands, vulns.checked) }}</div>
+<div class="tier"><span class="v">{{ vulns.tiers.confirmed.count }}</span><span class="l">Confirmed</span>{{ strip(vulns.tiers.confirmed.by_severity, vulns.tiers.confirmed.count) }}</div>
+<div class="tier"><span class="v">{{ vulns.tiers.likely.count }}</span><span class="l">Likely</span>{{ strip(vulns.tiers.likely.by_severity, vulns.tiers.likely.count) }}</div>
+<div class="tier"><span class="v">{{ vulns.tiers.possible.count }}</span><span class="l">Possible</span>{{ strip(vulns.tiers.possible.by_severity, vulns.tiers.possible.count) }}</div>
+<div class="tier"><span class="v">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}not recorded (older run){% endif %}</span><span class="l">Ruled out</span>{{ strip(vulns.tiers.ruled_out.by_severity, vulns.tiers.ruled_out.count) }}</div>
+</div>
+<p class="quiet">Possible: the advertised upstream version is affected and the distribution has most likely patched it; a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
+{% endif %}
 {% if vulns.shown %}
 <div class="cards">
 {% set c = vulns.cards %}
@@ -185,6 +207,43 @@ annotated is unknown:</p>
 {% else %}
 <p class="empty">No CVE in the knowledge base matched a service found in this run.</p>
 {% endif %}
+{% endif %}
+{% if vulns.hosts and vulns.hosts.rows %}
+{# The same CVEs as the tables above, laid out per host: a service's table holds only its
+   confirmed and likely rows (the KEV header is set lowercase here and uppercase by the sheet's
+   own th rule, so a host that ruled a KEV out prints no badge and no uppercase KEV at all), and
+   a host carries the possible and the ruled-out group as one line each, the ids in the
+   paragraph under it — a service standing on its groups alone prints no table. The ruled-out
+   ids belong to the line's own paragraph, after what decided them; the full group is the
+   appendix's. The tier words are the tiles' own labels, capitalized: this section's one lowercase
+   "confirmed" is the label "banner (not confirmed)", and a tier word written small would read as
+   that claim about a row's confidence. #}
+<h3>CVEs by host</h3>
+{% for h in vulns.hosts.rows %}
+<div class="cve-host">
+<h4>{{ h.name }}{% if h.name != h.id %} ({{ h.id }}){% endif %}{% if h.kev %} <span class="badge b-info">KEV</span>{% endif %} — Confirmed {{ h.counts.confirmed }}, Likely {{ h.counts.likely }}, Possible {{ h.counts.possible }}{% if vulns.ruled_out_recorded %}, Ruled out {{ h.counts.ruled_out }}{% endif %}</h4>
+{% for s in h.services %}
+{% if s.rows %}
+<p class="svc">Port {{ s.port }} — {{ s.product }}</p>
+<table class="grid">
+<thead><tr><th>CVE</th><th>CVSS</th><th title="Known exploited">Kev</th><th>EPSS</th><th>Tier</th></tr></thead>
+<tbody>
+{% for r in s.rows %}<tr><td>{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td class="num">{{ "%.2f"|format(r.epss) if r.epss is not none else "n/a" }}</td><td>{{ r.tier | capitalize }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% if s.possible %}
+<p class="gline">{{ s.possible.count | plural("CVE") }} {{ "matches" if s.possible.count == 1 else "match" }} {{ s.product }} upstream — possible, see list</p>
+<p class="ids">{{ s.possible.cves | join(", ") }}</p>
+{% endif %}
+{% if s.ruled_out %}
+<p class="gline">{{ s.ruled_out.count }} ruled out: fixed in {{ s.ruled_out.release }} {{ s.ruled_out.fixed_version }}</p>
+<p class="ids">{{ s.ruled_out.cves | join(", ") }}</p>
+{% endif %}
+{% endfor %}
+</div>
+{% endfor %}
+{% if vulns.hosts.more %}<p class="quiet">… and {{ vulns.hosts.more }} more hosts.</p>{% endif %}
 {% endif %}
 {% endif %}
 {% if vulns.kb_as_of %}<p class="quiet">{{ vulns.kb_as_of }}</p>{% endif %}
@@ -508,6 +567,22 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endfor %}</tbody>
 </table>
 {% if vulns.appendix_unverified.more %}<p class="quiet">… and {{ vulns.appendix_unverified.more }} more device and product rows.</p>{% endif %}
+{% endif %}
+
+{% set ruled_groups = [] %}
+{% if vulns and vulns.hosts %}{% for h in vulns.hosts.rows %}{% for s in h.services if s.ruled_out %}{% set _ = ruled_groups.append((h, s)) %}{% endfor %}{% endfor %}{% endif %}
+{% if ruled_groups %}
+{# One row per service with a group the distro's own security data rules out, the release and the
+   package version that decided it beside the ids: the host view's decided negatives, listed in
+   full. No group, no appendix. #}
+<h2 class="pb">Appendix I — CVEs the distro's own security data rules out</h2>
+<p class="quiet">Other scanners report these; this distro's security data shows the installed package already carries the fix, so each is ruled out as a vulnerability on this host. One row per device and service, every CVE id listed.</p>
+<table class="grid">
+<thead><tr><th>Device</th><th>Port / product</th><th>Release</th><th>Fixed in</th><th>CVEs</th><th>CVE ids</th></tr></thead>
+<tbody>
+{% for h, s in ruled_groups %}<tr><td>{{ h.name }}{% if h.name != h.id %} ({{ h.id }}){% endif %}</td><td>{{ s.port }} {{ s.product }}</td><td>{{ s.ruled_out.release }}</td><td>{{ s.ruled_out.fixed_version }}</td><td class="num">{{ s.ruled_out.count }}</td><td>{{ s.ruled_out.cves | join(", ") }}</td></tr>
+{% endfor %}</tbody>
+</table>
 {% endif %}
 
 <p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>
