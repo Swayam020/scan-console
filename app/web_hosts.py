@@ -38,11 +38,12 @@ from fastapi import APIRouter, HTTPException, Request
 from app import rundata, views
 from app.console import Console, console
 from scanengine.inventory import agent_active, agent_status
-# the engine's one role rule, under this module's own name: the table's rows, its filter and its
-# select all read `_role`, and so do the engine's KPI and statistics readers
-# (`scanengine/roles.py`, `scanengine/unclassified.py`, `scanengine/rulestats.py`)
+# the engine's one role rule, under this module's own name: the table's filter and its select read
+# `_role`, and so do the engine's KPI and statistics readers (`scanengine/roles.py`,
+# `scanengine/unclassified.py`, `scanengine/rulestats.py`); only the list's role cell may instead
+# show the ping TTL's family hint, labelled a guess (`role_or_guess`)
 from scanengine.report_vulns import TIERS, cvss_label, tier as _tier_of
-from scanengine.roles import role as _role
+from scanengine.roles import role as _role, role_or_guess as _role_or_guess
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
 from scanengine.site import SiteError, load_site
@@ -186,7 +187,7 @@ def _row(rd: rundata.RunData, device: dict) -> dict:
         "id": device["id"],
         "other": [ip for ip in _str_list(device, "ips") if ip != device["id"]],
         "name": names[0] if names else "",
-        "vendor": _text(device, "vendor"), "role": _role(device),
+        "vendor": _text(device, "vendor"), "role": _role_or_guess(device),
         "agent": AGENT_LABELS[_agent_state(device)],
         "port_count": len(ports), "ports_shown": [_port_text(p) for p in ports[:PORTS_SHOWN]],
         "ports_more": max(len(ports) - PORTS_SHOWN, 0),

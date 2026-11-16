@@ -274,6 +274,14 @@ GRAMMARS.update({
         bare=frozenset({"-j"}),
         valued={"-p": int_between(1, 65535)},
         positional=target_ip),
+    # ping: the discover stage's per-host TTL probe, the loudest call being one echo request.
+    # A fragile host can take exactly that, so fragility is no reason to refuse: the stage's own
+    # live-host list is the limiter. No other flag — no spacing, packet size or own TTL — and
+    # no hostname: -n prints numbers, and the run resolves nothing.
+    "ping": Grammar(
+        bare=frozenset({"-n"}),
+        valued={"-c": one_of("1"), "-W": one_of("1", "2")},
+        positional=target_ip),
 })
 
 

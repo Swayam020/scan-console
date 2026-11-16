@@ -253,6 +253,9 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
         hostscripts = v.get("hostscripts", {})
         nxc = smb.get(ip)
         records[ip] = {"mac": h.get("mac", ""), "vendor": vendor(h.get("mac", ""), oui_table),
+                       # the ping reply's family hint (stages/discover.py); a run without ping, or
+                       # without a reply, or one saved before the key existed, says nothing
+                       "os_family_guess": h.get("os_family_guess"),
                        # nmap's nbstat first (it is the NetBIOS name service); nxc's SMB name next
                        "netbios": netbios_name(hostscripts) or (nxc or {}).get("name") or None,
                        "rdp": rdp_name(vports),
@@ -348,6 +351,9 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
         devices.append({
             "id": ips[0], "ips": ips, "macs": sorted({r["mac"].lower() for r in recs if r["mac"]}),
             "vendor": _first(r["vendor"] for r in recs) or "",
+            # the guess of whichever member's TTL answered: a TTL settles no role (that stays None
+            # until a rule or a stage says one)
+            "os_family_guess": _first(r["os_family_guess"] for r in recs),
             "names": {"netbios": _first(r["netbios"] for r in recs), "rdp": _first(r["rdp"] for r in recs),
                       "tls": sorted({n for r in recs for n in r["tls"]})},
             "ports": sorted(ports, key=lambda p: (p["proto"], p["port"])),

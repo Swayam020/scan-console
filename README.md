@@ -49,6 +49,9 @@ nothing at all.
 - `nxc` (NetExec) — the smb stage's message-block probes; without it that stage skips.
 - `testssl` (testssl.sh) — the tls stage, in the one mass-mode call over that stage's target list.
 - `ssh-audit` — the ssh stage's key-exchange and cipher list.
+- `ping` — one echo request per live host after the discover sweep, whose reply's TTL hints at the
+  OS family; the hint is shown as the guess it is, and a run without it says nothing about
+  families — the sweep and every other stage stand.
 
 `~/.local/bin` is searched **before** `PATH`, because ProjectDiscovery's `httpx` installs there and
 Fedora's `/usr/bin/httpx` is a different program (the Python HTTP client). A name on a path proves

@@ -13,11 +13,14 @@ from pathlib import Path
 LOCAL_BIN = Path.home() / ".local" / "bin"
 BINARIES = {"nmap": ("nmap",), "nuclei": ("nuclei",), "naabu": ("naabu",), "httpx": ("httpx",),
             "arp-scan": ("arp-scan",), "nxc": ("nxc",), "testssl": ("testssl", "testssl.sh"),
-            "ssh-audit": ("ssh-audit",)}
+            "ssh-audit": ("ssh-audit",), "ping": ("ping",)}
 RAW_TOOLS = {"nmap", "naabu", "arp-scan"}
 # The tools a stage calls: since M5, every tool in BINARIES. Only these are a gap worth
 # a dashboard warning (a test keeps this in step with the guard.call sites in stages/).
-STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc", "httpx", "testssl", "ssh-audit")
+# ping joins as optional, the way arp-scan is: the discover sweep stands without it, the
+# TTL family hint is simply not said.
+STAGE_TOOLS = ("nmap", "nuclei", "naabu", "arp-scan", "nxc", "httpx", "testssl", "ssh-audit",
+               "ping")
 # Guard tool names that run another tool's binary under their own grammar: testssl-mass is
 # testssl.sh in mass mode (one call over the tls stage's targets file, plan E).
 TOOL_ALIASES = {"testssl-mass": "testssl"}
@@ -26,7 +29,7 @@ TOOL_ALIASES = {"testssl-mass": "testssl"}
 VERSION_ARGS = {"nmap": ["--version"], "nuclei": ["-version", "-duc"],
                 "naabu": ["-version", "-duc"], "httpx": ["-version", "-duc"],
                 "nxc": ["--version"], "testssl": ["--version"],
-                "ssh-audit": ["-h"], "arp-scan": ["--version"]}
+                "ssh-audit": ["-h"], "arp-scan": ["--version"], "ping": ["--version"]}
 VERSION_RE = re.compile(r"v?(\d+\.\d+(?:\.\d+)?)")
 # Binary identity: the guard runs whatever PATH order found, and a name proves nothing (Fedora's
 # /usr/bin/httpx is the Python HTTP client). Per tool: the argv to probe (None = VERSION_ARGS) and
@@ -36,7 +39,9 @@ IDENTITY: dict[str, tuple[list[str] | None, str]] = {
     "nmap": (None, r"Nmap version"), "nuclei": (None, r"Nuclei Engine Version"),
     "naabu": (None, r"projectdiscovery\.io"), "httpx": (None, r"projectdiscovery\.io"),
     "arp-scan": (None, r"^arp-scan \d"), "ssh-audit": (None, r"ssh-audit v"),
-    "testssl": (None, r"testssl\.sh"), "nxc": (["--help"], r"netexec")}
+    "testssl": (None, r"testssl\.sh"), "nxc": (["--help"], r"netexec"),
+    # only iputils' ping names its suite; a BusyBox ping prints its own usage banner instead
+    "ping": (None, r"iputils")}
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 

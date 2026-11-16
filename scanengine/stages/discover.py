@@ -1,9 +1,12 @@
 """discover: who is alive. Unprivileged nmap ping sweep (TCP 80/443) plus the kernel ARP table,
 which catches hosts that drop TCP (15 of 67 on 12 Nov). arp-scan (M5) adds an active ARP sweep
 when it can run: raw-socket caps, and a range on the scanner's own subnet (ARP stops at a router).
-Its replies count as ARP sightings exactly as the kernel table's do."""
+Its replies count as ARP sightings exactly as the kernel table's do. Each live host then gets one
+ping whose reply's TTL is kept as an OS-family guess — a hint, never a sighting, and no ping
+binary says nothing."""
 import ipaddress
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -14,6 +17,9 @@ from scanengine.stages import StageContext, StageResult, timeout_reason
 # a ping sweep of the whole range gets 20 min (audit 8): past that the run says so and stops,
 # instead of sitting `running` over a hung nmap until somebody presses Stop
 SWEEP_TIMEOUT = 20 * 60
+# one echo request per live host, its own small ceiling: the reply costs at most the -W wait,
+# so 10 s covers start-up, ARP retries and a slow answer without a dead host holding the stage
+PING_TIMEOUT = 10
 
 
 def read_neigh() -> str:
@@ -37,6 +43,7 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("failed", reason=f"nmap exited {rc}")
     status, arp_scan = _arp_scan(ctx, targets)
     result = derive(ctx.run_dir, targets, ctx.read_neigh(), arp_scan)
+    _ping_families(ctx)
     result.counts["arp_scan"] = status
     if not result.counts.get("live"):
         # a sweep that found nobody is a fact worth the run page, not a quiet `done` with a zero in
@@ -93,3 +100,61 @@ def derive(run_dir: Path, targets: list[str], neigh_text: str,
     (run_dir / "hosts.json").write_text(json.dumps(hosts, indent=1))
     return StageResult("done", counts={"targets": len(targets), "live": len(hosts),
                                        "tcp": len(up), "arp_only": len(set(arp) - up)})
+
+
+# --- the reply's TTL, kept as the family guess it is --------------------------------------------
+
+TTL_RE = re.compile(r"ttl=(\d+)")
+
+
+def ttl_family(ttl: int | None) -> str | None:
+    """One reply's TTL as a family: 64 left is the usual unix default, 128 the usual Windows one,
+    anything above the two a router or a device. Hops crossed are unknown, so this is a family and
+    not an OS, and a reply that never came says nothing."""
+    if ttl is None:
+        return None
+    if ttl <= 64:
+        return "unix-like"
+    if ttl <= 128:
+        return "windows"
+    if ttl <= 255:
+        return "network-device"
+    return None
+
+
+def _reply_ttl(ctx: StageContext, ip: str) -> int | None:
+    """One echo request through the guard, and the ttl= its reply printed. Anything that is not a
+    reply with a number in it — no answer, a kill, a log that holds an error line — is a null."""
+    log = f"ping/{ip}.log"
+    try:
+        rc = ctx.guard.call("ping", ["-c", "1", "-W", "2", "-n", ip], log, timeout=PING_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None                                 # a hint nobody answered fails no stage
+    if rc != 0:
+        return None                                 # iputils exits 1 on no reply
+    try:
+        text = (ctx.run_dir / log).read_text(errors="replace")
+    except OSError:
+        return None
+    match = TTL_RE.search(text)
+    return int(match.group(1)) if match else None
+
+
+def _ping_families(ctx: StageContext) -> None:
+    """One ping per live host, sequentially, and the two extra keys on each hosts.json row. The
+    guess replaces no sighting: a host answers tcp, arp, or both, whatever its TTL says. No ping
+    binary, or one rejected, asks for nothing and says nothing; an older run folder re-reads
+    without the keys and no page notices."""
+    info = ctx.tools.get("ping")
+    if info is None or not info.path or info.rejected:
+        return
+    path = ctx.run_dir / "hosts.json"
+    rows = json.loads(path.read_text())
+    if not rows:
+        return
+    (ctx.run_dir / "ping").mkdir(exist_ok=True)
+    for row in rows:
+        ttl = _reply_ttl(ctx, row["ip"])
+        row["ttl"] = ttl
+        row["os_family_guess"] = ttl_family(ttl)
+    path.write_text(json.dumps(rows, indent=1))

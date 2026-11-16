@@ -15,6 +15,12 @@ depend on a page nobody was looking at."""
 
 UNKNOWN = "unknown"          # the product's own word for a device nothing recognised
 
+# the discover stage's TTL hint (scanengine/stages/discover.py), spelled out for a table cell:
+# a family the reply's TTL suggests, printed as the guess it is and never over a role a rule,
+# a stage or an agent did settle
+TTL_GUESS_LABELS = {"unix-like": "Unix-like (TTL guess)", "windows": "Windows family (TTL guess)",
+                    "network-device": "Network device (TTL guess)"}
+
 
 def role(device: dict) -> str:
     """The role the rules assigned; a run that assigned none, or an inventory that predates roles,
@@ -25,3 +31,13 @@ def role(device: dict) -> str:
     what the absence shows as, so a KPI and a filter can never be counting different devices."""
     value = device.get("role")
     return value if isinstance(value, str) and value else UNKNOWN
+
+
+def role_or_guess(device: dict) -> str:
+    """What one table cell shows where `role` would say `unknown` and the ping's TTL hinted a
+    family: the hint, labelled a guess. Only the cell — every count, filter and rule keeps reading
+    `role`, so a hinted device stays the unknown it is."""
+    shown = role(device)
+    if shown != UNKNOWN:
+        return shown
+    return TTL_GUESS_LABELS.get(device.get("os_family_guess")) or UNKNOWN

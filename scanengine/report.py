@@ -34,7 +34,8 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import exceptions as site_exceptions, report_vulns, unclassified, vulns
+from scanengine import (exceptions as site_exceptions, report_vulns, roles as role_rules,
+                        unclassified, vulns)
 from scanengine.guard import _kill_group
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
@@ -418,7 +419,8 @@ def _appendices(devices: list[dict]) -> tuple[list, list, list]:
     product — a port that answered with nothing is not evidence of anything. C: web results."""
     inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
                   "name": _device_name(d), "vendor": d.get("vendor") or "",
-                  "role": d.get("role") or "unknown",
+                  # a run that decided no role shows the ping TTL's family hint, labelled a guess
+                  "role": role_rules.role_or_guess(d),
                   "agent": ("not checked" if not d.get("wazuh_checked")        # the run cannot say
                             else "no" if not d.get("wazuh")
                             else d["wazuh"]["name"] if agent_active(d)
