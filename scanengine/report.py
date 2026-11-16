@@ -518,7 +518,11 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
                         report_vulns.vulns_context(
                             vulns.load_vulns(run_dir), devices, run.stages.get("vulns"),
                             site.vulns_hide_low_nofix if site else True,
-                            (vulns.load_kb_as_of(run_dir) or {}).get("line")),
+                            (vulns.load_kb_as_of(run_dir) or {}).get("line"),
+                            # the CVEs a distro backport rules out, which the tiers count and no
+                            # table or total shows; None is the run that wrote no such key, which is
+                            # "not recorded" and never "none ruled out"
+                            vulns.load_ruled_out(run_dir)),
                         analyst_error, exception_items=items, exception_problems=problems)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file

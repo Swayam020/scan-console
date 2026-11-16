@@ -12,12 +12,21 @@ with every CVE id of that group, so a banner with 168 matches is one row and not
 The count that announces Appendix H stays the number of CVE rows, grouped or not. Long tables show
 the first TABLE_CAP rows and a count of the rest. The KB's feed dates (vulns.json
 knowledge_base.line) are shown.
+
+Beside the findings, the tiers say what became of every CVE the lookup decided: `tiers` counts
+them per verdict, `checked` is those four counts added and `hosts` lays the same CVEs out per host
+and service, so the ones a distro backport rules out are shown as that decision (with the release
+and the package version that decided it) instead of vanishing. A `possible` or `ruled_out` row is
+never called a vulnerability here and joins none of the tables, cards or totals above; it counts in
+its tier alone. `ruled_out_recorded` is what separates the run that wrote vulns.json's `ruled_out`
+key from the older one that wrote no such key: not recorded, which is not none ruled out.
 """
 from scanengine.text import plural
-from scanengine.vulnkb.model import NOFIX, UNVERIFIED
+from scanengine.vulnkb.model import NOFIX, RULED_OUT, UNVERIFIED
 from scanengine.vulnkb.nvd import NVD_NOTICE_TOU
 from scanengine.vulns import UNREADABLE, VULNS_JSON
 
+TIERS = ("confirmed", "likely", "possible", "ruled_out")
 TABLE_CAP = 25
 APPENDIX_CAP = 200
 NOFIX_HIDE_BELOW = 7.0
@@ -41,6 +50,33 @@ def band(cvss) -> str:
         return "unknown"
     return ("critical" if cvss >= 9 else "high" if cvss >= 7 else "medium" if cvss >= 4
             else "low" if cvss > 0 else "unknown")
+
+
+def tier(row: dict) -> str:
+    """The one verdict of one checked CVE, read off what the lookup itself decided: the ruled-out
+    row by its status (the way `scanengine.vulns.load_ruled_out` hands it over), the unverified row
+    by its, a distro or authenticated row as present on the host, and anything left — a banner with
+    no distro opinion — as likely. Never re-decided here."""
+    status = row.get("status")
+    if status == RULED_OUT:
+        return "ruled_out"
+    if status == UNVERIFIED:
+        return "possible"
+    if row.get("confidence") in ("distro", "authenticated"):
+        return "confirmed"
+    return "likely"
+
+
+def _tier_counts(rows: list[dict]) -> dict:
+    """One tier per verdict, each with its count and its own bands over the five severities. These
+    counts join no risk total: a possible or a ruled-out row is counted and never called a
+    vulnerability."""
+    out = {t: {"count": 0, "by_severity": dict.fromkeys(SEVERITY_BANDS, 0)} for t in TIERS}
+    for r in rows:
+        t = out[tier(r)]
+        t["count"] += 1
+        t["by_severity"][band(r.get("cvss"))] += 1
+    return out
 
 
 def _score(cvss) -> float:
@@ -85,10 +121,13 @@ def _stage_counts(stage) -> dict:
 
 
 def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
-                  hide_low_nofix: bool, kb_as_of: str | None = None) -> dict | None:
+                  hide_low_nofix: bool, kb_as_of: str | None = None,
+                  ruled_out: list[dict] | None = None) -> dict | None:
     """None for a run from before the vulns step (no stage, no vulns.json): no section at all.
     `UNREADABLE` rows get a section that says the results cannot be read, which is a different fact
-    from a lookup that did not happen."""
+    from a lookup that did not happen. `ruled_out` is the run's own `ruled_out` rows, or None when
+    it wrote no such key: either way they are decided negatives, so they join no table and no total,
+    and only the tiers and the per-host view carry them."""
     if rows is None and stage is None:
         return None
     status = stage.state if stage is not None else "done"
@@ -111,6 +150,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     rest = [r for r in rows if r.get("status") != UNVERIFIED]
     shown = [r for r in rest if not hidden(r, hide_low_nofix)]
     low_nofix = [r for r in rest if hidden(r, hide_low_nofix)]
+    # every CVE the lookup decided, the ones a distro backport rules out among them and the rows
+    # Appendix G hides too: only the tiers and the per-host view below count all of them
+    checked = [*rows, *(ruled_out or [])]
 
     def name(dev_id):
         d = by_id.get(dev_id)
@@ -204,6 +246,65 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             ordered.append((order, row))
         ordered.sort(key=lambda kv: kv[0])
         return _capped([row for _, row in ordered], APPENDIX_CAP)
+
+    def service_rows(rs):
+        """One service's confirmed and likely rows: a KEV outranks any tier and any CVSS, then the
+        tier order, then the CVSS."""
+        def order(r):
+            return (not r.get("kev"), TIERS.index(tier(r)), -_score(r.get("cvss")),
+                    str(r.get("cve")))
+        return [{"cve": r.get("cve"), "cvss": r.get("cvss"),
+                 "cvss_label": cvss_label(r.get("cvss")), "kev": bool(r.get("kev")),
+                 "epss": r.get("epss"), "tier": tier(r)} for r in sorted(rs, key=order)]
+
+    def possible_group(rs):
+        """A service's unverified rows, Appendix H's shape in small: a count, the highest CVSS and
+        the ids, so a service carrying 168 of them is still one line."""
+        top = _max(r.get("cvss") for r in rs)
+        by_score = sorted(rs, key=lambda r: (-_score(r.get("cvss")), str(r.get("cve"))))
+        return {"count": len(rs), "max_cvss_label": cvss_label(top),
+                "kev": sorted({str(r.get("cve")) for r in rs if r.get("kev")}),
+                "cves": [str(r.get("cve")) for r in by_score]}
+
+    def ruled_group(rs):
+        """The CVEs a distro backport rules out on one service, with the release and the package
+        version that decided it: a decided negative, so no CVSS of its own is shown beside it."""
+        by_cve = sorted(rs, key=lambda r: str(r.get("cve")))
+        return {"count": len(rs), "fixed_version": by_cve[0].get("fixed_version"),
+                "release": by_cve[0].get("release"), "cves": [str(r.get("cve")) for r in by_cve]}
+
+    def hosts_table():
+        """One row per host the lookup decided anything about (`checked`, the ruled-out rows
+        included), its services in port order, each standing on its rows or on its two groups
+        alone: a host with nothing but unverified or nothing but ruled-out CVEs is still a host the
+        lookup looked at. Hosts are ordered by what a reader would look at first — KEVs, then the
+        verdicts, worst first — then by device id."""
+        per_host: dict[str, list[dict]] = {}
+        for r in checked:
+            per_host.setdefault(r.get("device"), []).append(r)
+        out = []
+        for dev, rs in per_host.items():
+            per_port: dict[str, list[dict]] = {}
+            for r in rs:
+                per_port.setdefault(r.get("port"), []).append(r)
+            services = []
+            for port_, prs in sorted(per_port.items(), key=lambda kv: kv[0] or 0):
+                by_tier = {t: [r for r in prs if tier(r) == t] for t in TIERS}
+                poss, ruled = by_tier["possible"], by_tier["ruled_out"]
+                services.append({"port": port_, "product": prod(prs[0]),
+                                 "rows": service_rows(by_tier["confirmed"] + by_tier["likely"]),
+                                 "possible": possible_group(poss) if poss else None,
+                                 "ruled_out": ruled_group(ruled) if ruled else None})
+            # a KEV the distro ruled out gives this host no badge: that row is the negative the
+            # distro decided, and no KEV count here is a claim that the host is exposed
+            kev = sum(1 for r in rs if r.get("kev") and tier(r) != "ruled_out")
+            out.append({"id": dev, "name": name(dev), "kev": kev,
+                        "counts": {t: sum(1 for r in rs if tier(r) == t) for t in TIERS},
+                        "services": services})
+        out.sort(key=lambda h: (-h["kev"], -h["counts"]["confirmed"], -h["counts"]["likely"],
+                                -h["counts"]["possible"], str(h["id"])))
+        return _capped(out, TABLE_CAP)
+
     return {"status": status, "note": stage.reason if stage is not None else None,
             "total": len(rows), "shown": len(shown), "hidden_nofix": len(low_nofix),
             "unverified": len(unverified), "kb_as_of": kb_as_of,
@@ -214,10 +315,29 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             "kev": len({r.get("cve") for r in shown if r.get("kev")}),
             "banner": sum(1 for r in shown if r.get("confidence") == "banner"),
             "hide_low_nofix": hide_low_nofix, "cards": cards,
+            # every CVE the lookup decided, with its verdict beside it: the four tiers counted,
+            # all four added, and the run's own answer about its `ruled_out` key
+            "tiers": _tier_counts(checked), "checked": len(checked),
+            "ruled_out_recorded": ruled_out is not None, "hosts": hosts_table(),
             "by_device": _capped(by_device, TABLE_CAP), "by_product": _capped(by_product, TABLE_CAP),
             "by_cve": _capped(by_cve, TABLE_CAP),
             "appendix_nofix": listed(low_nofix), "appendix_unverified": unverified_groups(unverified),
             "notices": list(NOTICES)}
+
+
+def _tier_lead(v: dict) -> str | None:
+    """The clause that leads the CVE point when the run counted its tiers: every CVE the lookup
+    decided, with its verdict. A run that wrote no `ruled_out` key says nothing about ruled-out CVEs
+    and nothing about zero either: not recorded is not none ruled out."""
+    if "checked" not in v or not v.get("tiers"):
+        return None
+    n = {t: v["tiers"][t]["count"] for t in TIERS}
+    lead = (f"Checked {plural(v['checked'], 'CVE')} against the services found: "
+            f"{n['confirmed']} confirmed, {n['likely']} likely, "
+            f"{n['possible']} possible (distro-patched, unverified)")
+    if v.get("ruled_out_recorded"):
+        lead += f", {n['ruled_out']} ruled out by distro fixes"
+    return lead
 
 
 def summary_point(v: dict | None) -> str | None:
@@ -226,6 +346,11 @@ def summary_point(v: dict | None) -> str | None:
     text = (f"{plural(v['shown'], 'CVE')} matched on {plural(v['devices'], 'device')} "
             f"({v['kev']} known-exploited); "
             f"{v['banner']} from service banners only, not confirmed")
+    lead = _tier_lead(v)
+    if lead:
+        # the verdict on every CVE the lookup looked at comes first; what it counted as a finding
+        # is the second thing a reader of this line learns
+        text = f"{lead}; {text}"
     if v.get("unverified"):
         text += f"; {v['unverified']} unverified, see Appendix H"
     if v["hidden_nofix"]:

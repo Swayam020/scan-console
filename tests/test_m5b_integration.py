@@ -494,7 +494,13 @@ def test_a_run_from_before_the_vulns_step_has_no_cve_section(tmp_path):
 
 def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_network):
     points = _ctx(tmp_path)["summary_points"]
-    assert ("4 CVEs matched on 2 devices (1 known-exploited); 2 from service banners only, "
+    # the tiers lead the point now: this run wrote vulns.json's `ruled_out` key, so the verdict on
+    # every checked CVE comes first (the 6 rows: 3 distro, 2 banner, 1 unverified, + 1 CVE the
+    # distro backport of 0204 rules out) and the counts this sentence always carried follow,
+    # unchanged. Task 2 of docs/superpowers/plans/2026-11-16-vuln-tiers.md changed this line.
+    assert ("Checked 7 CVEs against the services found: 3 confirmed, 2 likely, "
+            "1 possible (distro-patched, unverified), 1 ruled out by distro fixes; "
+            "4 CVEs matched on 2 devices (1 known-exploited); 2 from service banners only, "
             "not confirmed; 1 unverified, see Appendix H; "
             "1 Ubuntu no-fix CVE below CVSS 7 in Appendix G") in points
 
