@@ -30,7 +30,7 @@ from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
 from scanengine.run import RUN_ID_RE
-from scanengine import report, report_vulns, rulestats, vulns
+from scanengine import cli, report, report_vulns, rulestats, vulns
 from scanengine.site import NAME_RE, SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire
 
@@ -293,6 +293,7 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
             "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
             "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
             "summary": "", "artefacts": [], "failed": [], "unreadable": None, "vulns": None,
+            "cves_csv": False,
         })
     status = _status(c, site, run_id)
     running = status["state"] == "running"
@@ -316,6 +317,8 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         "analyst": None if running else _analyst_info(c, site, _run_dir(c, site, run_id)),
         # the CVE tier tiles, counted once by the report's own context reader
         "vulns": None if running else _vulns(c, site, run_id, status),
+        # the run page only offers the CVE download when the route can answer with rows
+        "cves_csv": None if running else (_run_dir(c, site, run_id) / vulns.VULNS_JSON).is_file(),
         "report_error": report_error,
     }, status_code=status_code)
 
@@ -419,3 +422,24 @@ def report_pdf(request: Request, site: str, run_id: str):
     name = re.sub(r"[^A-Za-z0-9_-]+", "_", org).strip("_") or site
     return FileResponse(pdf, media_type="application/pdf",
                         headers={"Content-Disposition": f'inline; filename="{name}_{run_id}.pdf"'})
+
+
+@router.get("/runs/{site}/{run_id}/cves.csv")
+def run_cves_csv(request: Request, site: str, run_id: str):
+    """Every CVE this run's lookup decided, with its verdict, as a download — the very rows
+    `scan export-cves` writes, because `scanengine.cli.cves_csv` builds both, so the console and
+    the command cannot give one run two answers. A run with no readable vulns.json has no such
+    file, the way it has no PDF: the 404 names the missing file rather than serving a header over
+    no rows (a lookup that decided nothing, when nothing was looked up)."""
+    c = console(request)
+    run_dir = _run_dir(c, site, run_id)
+    text, error = cli.cves_csv(run_dir)
+    if text is None:
+        raise HTTPException(status_code=404, detail=error)
+    try:
+        org = load_site(site, c.sites_root).report_org
+    except (SiteError, OSError):
+        org = site
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", org).strip("_") or site
+    return Response(content=text, media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{name}_{run_id}.csv"'})

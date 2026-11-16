@@ -232,6 +232,12 @@
             <span class="v">{% if name == "checked" %}{{ vulns.checked }}{% elif name == "ruled_out" and not vulns.ruled_out_recorded %}not recorded (older run){% else %}{{ vulns.tiers[name].count }}{% endif %}</span></div>
           {% endfor %}
         </div>
+        {% if cves_csv %}
+        {# Every checked CVE with its verdict, one row each: the same bytes `scan export-cves`
+           writes (scanengine/cli.py builds both), so the download and the command cannot differ. #}
+        <p class="actions"><a class="button secondary" href="/runs/{{ site }}/{{ run_id }}/cves.csv"
+           download>Download CVEs (CSV)</a></p>
+        {% endif %}
         {% else %}
         {# The step was there and did not look anything up: its own words, and no tiles — noughts
            here would read as a clean network. #}

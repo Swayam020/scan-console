@@ -41,6 +41,12 @@
                                       rule-stats.json, in the site run.json records (--site only for
                                       an M1 run, or the same)
   scan report RUN_DIR [--site S]      write report.html and report.pdf into the run folder
+  scan export-cves RUN_DIR [--out FILE]
+                                      every CVE the lookup decided, with its verdict, as CSV: one
+                                      row each — the `ruled_out` ones and the ones the report's
+                                      tables hide included — on stdout, or into the file --out
+                                      names; the run page offers the console's own download of
+                                      the same rows
   scan analyst RUN_DIR [--site S]     AI notes (advisory) beside the run: analyst.md/json
   scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
   scan eval [CASE]… [--root DIR] [--freeze]
@@ -86,6 +92,8 @@ to apply, or a stored plan that no longer matches this tree under this policy (b
 nothing deleted, the plan kept for the next dry run).
 """
 import argparse
+import csv
+import io
 import json
 import os
 import re
@@ -101,7 +109,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from scanengine import (analyst, baseline, doctor, engagement, environment, evalcorpus, inventory,
-                        onboarding, oui, purge, purge_delete, report, rulestats, siem, tools, vulns)
+                        onboarding, oui, purge, purge_delete, report, report_vulns, rulestats,
+                        siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
@@ -520,6 +529,114 @@ def cmd_analyst(args) -> int:
         return 0
     finally:
         lock.release()
+
+
+# `scan export-cves`: one CSV row per CVE the lookup decided, the `ruled_out` ones and the ones
+# `hide_low_nofix` keeps out of the report's tables alike, because the point of the file is that
+# nothing the lookup decided is missing from it. The verdict beside each row is the one
+# `report_vulns` already works out for the report (`tier`, `band`), so the export invents no
+# arithmetic of its own. `cves_csv` is the one builder behind the command and the console's
+# `/cves.csv` download (`app/web_runs.py`), so the two cannot give one run two answers.
+CVES_CSV_COLUMNS = ("ip", "hostname", "port", "product", "cve", "cvss", "severity", "kev",
+                    "epss", "tier", "status", "release", "fixed_version")
+FORMULA_STARTS = ("=", "+", "-", "@")        # a value a spreadsheet would run, not show
+
+
+def _is_num(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _cves_num(value) -> str:
+    """A CVSS or an EPSS as text, and empty for the row that has neither: no invented zero."""
+    return str(value) if _is_num(value) else ""
+
+
+def _cves_cell(value) -> str:
+    """One CSV cell — quoting is the `csv` module's — with the guard on the value itself, so a
+    banner of `=cmd` lands as `'=cmd` and a reader can still read the banner."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in FORMULA_STARTS else text
+
+
+def _cves_sort_key(row: dict) -> tuple:
+    """ip, then port, then the tier order, then CVSS descending — an unknown CVSS last within its
+    tier — then the CVE id, so two equal rows still land in one order every time."""
+    cvss, port = row.get("cvss"), row.get("port")
+    return (str(row.get("device") or ""), port or 0,
+            report_vulns.TIERS.index(report_vulns.tier(row)),
+            0 if _is_num(cvss) else 1, -(float(cvss) if _is_num(cvss) else 0.0),
+            str(row.get("cve") or ""))
+
+
+def _cves_inventory(run_dir: Path) -> tuple[dict, dict]:
+    """This run's inventory as the two lookups the CSV needs: device id to the name that
+    inventory gave it (the order the report reads, netbios then rdp then a TLS name then the id),
+    and (device, port) to the product string of the service the row matched. A missing or
+    unreadable inventory costs the rows their names, not the rows."""
+    try:
+        devices = json.loads((run_dir / "inventory.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        devices = []
+    by_id = {d["id"]: d for d in devices if isinstance(d, dict) and "id" in d} \
+        if isinstance(devices, list) else {}
+    names, products = {}, {}
+    for dev_id, d in by_id.items():
+        n = d.get("names") or {}
+        names[dev_id] = n.get("netbios") or n.get("rdp") or (n.get("tls") or [""])[0] or dev_id
+        for p in d.get("ports") or []:
+            if isinstance(p, dict):
+                products[(dev_id, p.get("port"))] = \
+                    p.get("product") or p.get("service") or "unknown"
+    return names, products
+
+
+def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
+    """(csv, refusal): every CVE this run's lookup decided as CSV text — `vulns.json`'s own rows
+    and its `ruled_out` rows alike, sorted by ip, port, tier order and CVSS descending — or the
+    one line saying why there is no CSV at all: a header over no rows would read as a lookup that
+    decided nothing, when this run did no looking up. The tier and the severity band are
+    `report_vulns`'s own, a KEV reads `yes` or `no`, an unknown CVSS and an absent EPSS are empty,
+    and the release and fixed version stand on the ruled-out rows alone. `scan export-cves`
+    writes the text to stdout or to `--out`; the console's `/cves.csv` route serves it as a
+    download; both call this, so the rows are built once."""
+    rows = vulns.load_vulns(run_dir)
+    if rows is None:
+        return None, (f"{run_dir / 'vulns.json'}: no CVE results to export — this run wrote no "
+                      f"vulns.json")
+    if rows is vulns.UNREADABLE:
+        return None, (f"{run_dir / 'vulns.json'}: no CVE results to export — this run wrote it "
+                      f"and it cannot be read")
+    names, products = _cves_inventory(run_dir)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(CVES_CSV_COLUMNS)
+    checked = [*rows, *(vulns.load_ruled_out(run_dir) or [])]
+    for r in sorted(checked, key=_cves_sort_key):
+        dev = str(r.get("device") or "")
+        port = r.get("port")
+        writer.writerow([_cves_cell(v) for v in (
+            dev, names.get(dev, dev), None if port is None else str(port),
+            products.get((dev, port), "unknown"), str(r.get("cve") or ""),
+            _cves_num(r.get("cvss")), report_vulns.band(r.get("cvss")),
+            "yes" if r.get("kev") else "no", _cves_num(r.get("epss")),
+            report_vulns.tier(r), str(r.get("status") or ""),
+            r.get("release"), r.get("fixed_version"))])
+    return out.getvalue(), None
+
+
+def cmd_export_cves(args) -> int:
+    """`scan export-cves RUN_DIR [--out FILE]`: the CSV of every checked CVE on stdout, or into
+    the file --out names. The run folder is only read, so this command takes no site lock (like
+    `stats`)."""
+    text, error = cves_csv(Path(args.run_dir))
+    if error:
+        return _refused(error)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    else:
+        sys.stdout.write(text)
+    return 0
 
 
 def cmd_import(args) -> int:
@@ -1143,6 +1260,11 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("run_dir")
     a.add_argument("--site")
     a.set_defaults(func=cmd_analyst)
+    # every checked CVE with its verdict, as CSV: the run folder is only read
+    x = sub.add_parser("export-cves")
+    x.add_argument("run_dir")
+    x.add_argument("--out")                                 # the default is stdout
+    x.set_defaults(func=cmd_export_cves)
     i = sub.add_parser("import-harness")
     i.add_argument("harness_run")
     i.add_argument("--site", required=True)
