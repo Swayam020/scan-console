@@ -232,6 +232,17 @@ annotated is unknown:</p>
 {% endfor %}</tbody>
 </table>
 {% endif %}
+{% if coverage.previous_agents %}
+{# FM1: the address answered, but the only registration on it had been dark for over 7 days before
+   this run started — DHCP handed it on, or the host was re-enrolled — so this device has no agent
+   and the old one is listed as history, not as an agent installed here. #}
+<p id="previous-agents" class="quiet">These addresses answered, but their only agent registration
+  had been silent for over 7 days before this run started, so it is not counted as this device's
+  agent:</p>
+<ul class="quiet">
+{% for a in coverage.previous_agents %}<li>{{ a.id }} ({{ a.name }}): address last used by agent {{ a.agent_name }} (last seen {{ a.last_keepalive }})</li>
+{% endfor %}</ul>
+{% endif %}
 {% if coverage.without_agent_by_role or coverage.without_agent_other %}<h4>No agent</h4>{% endif %}
 {% if coverage.without_agent_by_role %}
 <p class="quiet">No agent registered, grouped by the role this run gave the host:</p>
@@ -467,11 +478,11 @@ run.json, so the build each tool ran as is not available here.</p>
 
 {% if fleet and fleet.agents %}
 <h2 class="pb">Appendix F — SIEM agents not reporting</h2>
-<p class="quiet">{{ fleet.line }}. Every registered agent whose status is not active, with the address it last reported from; "seen online" means that address answered in this scan (it may since belong to another device).</p>
+<p class="quiet">{{ fleet.line }}. Every registered agent whose status is not active, with the address it last reported from; "seen online" means that address answered in this scan <em>and</em> this agent had been seen within 7 days of the run's start — an older registration on an address that answers today is listed as that address having been reused (it belongs to another device now).</p>
 <table class="grid">
 <thead><tr><th>Agent</th><th>Last address</th><th>Status</th><th>Last keepalive</th><th>Seen online in this scan</th></tr></thead>
 <tbody>
-{% for a in fleet.agents %}<tr><td>{{ a.name }}</td><td>{{ a.ip }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td><td>{% if a.seen_online %}yes ({{ host(a.device) }}){% else %}no{% endif %}</td></tr>
+{% for a in fleet.agents %}<tr><td>{{ a.name }}</td><td>{{ a.ip }}</td><td>{{ a.status }}</td><td>{{ a.last_keepalive }}</td><td>{% if a.seen_online %}yes ({{ host(a.device) }}){% elif a.address_reused %}no — {{ a.reused }}{% else %}no{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 {% endif %}
@@ -489,14 +500,14 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endif %}
 {% if vulns and vulns.appendix_unverified and vulns.appendix_unverified.rows %}
 <h2 class="pb">Appendix H — CVE matches the distro has likely patched (distro-patched, unverified)</h2>
-<p class="quiet">Left out of section 2b, its cards and every rule: the service banner names a distro (for example Ubuntu) but carries no package revision, so the installed package could not be checked and the distro has likely backported the fix. Confirm on the host before acting.</p>
-<table class="grid">
-<thead><tr><th>Device</th><th>Port / product</th><th>CVE</th><th>CVSS</th><th>KEV</th><th>Confidence</th></tr></thead>
+<p class="quiet">Left out of section 2b, its cards and every rule: the service banner names a distro (for example Ubuntu) but carries no package revision, so the installed package could not be checked and the distro has likely backported the fix. Confirm on the host before acting. One row per device and product; every CVE id is listed.</p>
+<table class="grid unverified">
+<thead><tr><th>Device</th><th>Port / product</th><th>CVEs</th><th>Highest CVSS</th><th>Known exploited (KEV)</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td>{{ r.cve }}</td><td class="num">{{ r.cvss_label }}</td><td>{{ "yes" if r.kev else "no" }}</td><td>{{ r.confidence }}</td></tr>
+{% for r in vulns.appendix_unverified.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.max_cvss_label }}</td><td>{{ r.kev | join(", ") if r.kev else "none" }}</td><td>{{ r.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
-{% if vulns.appendix_unverified.more %}<p class="quiet">… and {{ vulns.appendix_unverified.more }} more.</p>{% endif %}
+{% if vulns.appendix_unverified.more %}<p class="quiet">… and {{ vulns.appendix_unverified.more }} more device and product rows.</p>{% endif %}
 {% endif %}
 
 <p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>

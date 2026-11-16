@@ -100,8 +100,6 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-import yaml
-
 from scanengine import (analyst, baseline, doctor, engagement, environment, evalcorpus, inventory,
                         onboarding, oui, purge, purge_delete, report, rulestats, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
@@ -248,7 +246,9 @@ def install_stop_handler(guard) -> None:
 
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
-    profiles = yaml.safe_load((CONFIG / "profiles.yml").read_text())
+    # a bad profile file is one refusal line and exit 2 (ProfileError is a ValueError, so main's
+    # own handler prints it): never a traceback from the ports stage half way through a scan
+    profiles = engagement.load_profiles(CONFIG / "profiles.yml")
     profile = profiles[args.profile]
     selected = args.stages.split(",") if args.stages else profile["stages"]
     unknown = sorted(set(selected) - set(STAGE_ORDER))
@@ -854,7 +854,7 @@ def cmd_doctor(args) -> int:
     (`scanengine/doctor.py`: `_env_check`), which is what keeps a site that has just been detected —
     and so, of nothing yet confirmed — runnable."""
     site = load_site(args.site)                     # a bad site is one line and exit 2, as ever
-    selected = yaml.safe_load((CONFIG / "profiles.yml").read_text())[args.profile]["stages"]
+    selected = engagement.load_profiles(CONFIG / "profiles.yml")[args.profile]["stages"]
     now = datetime.now().astimezone()
     descriptor = None
     # The host is read first, so a run of both flags vouches for what this detection just wrote

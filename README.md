@@ -86,7 +86,8 @@ announced version only: shown as "not confirmed", never raised to critical by a 
 cards and tables by device, product and CVE. `vulns.hide_low_nofix` in site.yml (on by default)
 moves Ubuntu "no fix released" CVEs with a known CVSS under 7 to Appendix G (no CVSS stays in the
 tables as "CVSS unknown"); "distro-patched, unverified" matches go to Appendix H and no rule
-fires on them. Both are still counted. The section and `vulns.json` (`{knowledge_base, vulns}`)
+fires on them — Appendix H prints one row per device, port and product, listing every CVE id of
+that group. Both are still counted, by CVE. The section and `vulns.json` (`{knowledge_base, vulns}`)
 carry a "Knowledge base as of: NVD …, OVAL …, KEV …, EPSS …" line from the KB's feed dates. A
 rebuild whose step is skipped renames an earlier `vulns.json` to `vulns.stale.json`, never read.
 

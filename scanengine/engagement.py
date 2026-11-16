@@ -317,3 +317,70 @@ def check(eng: Engagement, site: Site, target_range: str, profile: str,
         problems.append(f"scope files changed since engagement {eng.id} was approved; "
                         "write a new engagement")
     return problems
+
+
+# --- config/profiles.yml: the product's own profile list -------------------------------------------
+# An engagement approves runs under named profiles, so this module owns what a profile may say.
+# Everything above reads one site's approval; this part reads the product config both the CLI and
+# the console load before they use a profile name, and refuses a bad value the same way: one line
+# naming the file, the profile and the field, before a run folder or a child process exists.
+
+EXTRA_PORTS_MAX = 32            # the extra call is one more scan: a longer list is a mistake
+PORT_MIN, PORT_MAX = 1, 65535
+
+
+class ProfileError(ValueError):
+    pass
+
+
+def _extra_ports(value, where: str) -> list[int]:
+    """`extra_ports` (AI1): an optional list of at most EXTRA_PORTS_MAX distinct port numbers."""
+    if not isinstance(value, (list, tuple)):
+        raise ProfileError(f"{where}: extra_ports: must be a list of port numbers "
+                           f"from {PORT_MIN} to {PORT_MAX}")
+    ports: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int) or not PORT_MIN <= item <= PORT_MAX:
+            raise ProfileError(f"{where}: extra_ports: {item!r} is not a port number "
+                               f"from {PORT_MIN} to {PORT_MAX}")
+        if item in ports:
+            raise ProfileError(f"{where}: extra_ports: port {item} is listed twice")
+        ports.append(item)
+    if len(ports) > EXTRA_PORTS_MAX:
+        raise ProfileError(f"{where}: extra_ports: at most {EXTRA_PORTS_MAX} ports, "
+                           f"got {len(ports)}")
+    return ports
+
+
+def validate_profile(name: str, entry) -> dict:
+    """One profile's entry, checked, and returned. `extra_ports` is the only key checked beyond the
+    entry's shape: the stages and top_ports are the stages' own business, as they always were, and
+    refusing them here would break every run written before this key existed."""
+    where = f"profiles.yml: {name}"
+    if not isinstance(entry, dict):
+        raise ProfileError(f"{where}: must be a mapping of profile settings")
+    if entry.get("extra_ports") is not None:
+        entry["extra_ports"] = _extra_ports(entry["extra_ports"], where)
+    return entry
+
+
+def load_profiles(path) -> dict:
+    """config/profiles.yml as {name: settings}, every profile validated. An unreadable or malformed
+    file is a ProfileError too, so a caller refuses with one line rather than a traceback."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ProfileError(f"{path}: {exc}") from exc
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ProfileError(f"{path}: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ProfileError(f"{path}: must be a mapping of profile names to settings")
+    return {name: validate_profile(str(name), entry) for name, entry in doc.items()}
+
+
+def extra_ports(profile) -> list[int]:
+    """The AI-service ports (AI1) one loaded profile names, [] when it names none."""
+    ports = profile.get("extra_ports") if isinstance(profile, dict) else None
+    return list(ports) if ports else []

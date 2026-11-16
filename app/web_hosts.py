@@ -198,11 +198,17 @@ def _agent_info(device: dict) -> dict:
     return {"id": _text(info, "id"), "name": _text(info, "name"), "os": _text(info, "os"),
             "status": agent_status(device) if info else "",
             "last_keepalive": _keepalive_text(info.get("last_keepalive")) if info else "",
-            # other registrations on the same address: stale ones a re-enrol or DHCP left behind
+            # other registrations on the same address: recent ones a re-enrol or DHCP left behind
             "others": [{"id": _text(a, "id"), "name": _text(a, "name"),
                         "status": _text(a, "status"),
                         "last_keepalive": _keepalive_text(a.get("last_keepalive"))}
-                       for a in _dicts(info, "other_agents")]}
+                       for a in _dicts(info, "other_agents")],
+            # FM1: registrations too dark to be this device's agent, kept as the address's history:
+            # {name, status, last_keepalive}, printed as "address last used by agent <name>"
+            "previous": [{"id": _text(a, "id"), "name": _text(a, "name"),
+                          "status": _text(a, "status"),
+                          "last_keepalive": _keepalive_text(a.get("last_keepalive"))}
+                         for a in _dicts(device, "previous_agents")]}
 
 
 def _dicts(item: dict, key: str) -> list[dict]:

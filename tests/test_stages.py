@@ -551,7 +551,7 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert result.state == "done"
     assert result.counts["urls"] == 1
     assert result.counts["findings"] == 2
-    assert result.counts["pass_a_rule"] == "A-recommended/v1"
+    assert result.counts["pass_a_rule"] == "A-recommended/v2"
     assert result.counts["pass_a_templates_selected"] == 9
     assert result.counts["pass_a_total_requests"] == 230
     assert result.counts["pass_a_requests_per_service"] == 230
@@ -890,3 +890,192 @@ def test_versions_json_preserves_cpes(tmp_path):
     assert by_port[2222]["cpes"] == ["cpe:/a:acme:widget:9.9p9", "cpe:/o:example:os:1"]
     assert by_port[2222]["version"] == "9.9p9"
     assert (by_port[8081]["cpes"], by_port[8081]["version"]) == ([], "")
+
+
+# --- AI services: the profile's extra_ports beside the top N (AI1) -------------------------------
+# Ollama, Gradio/Langflow, ComfyUI, MCP Inspector and Qdrant all default to ports outside nmap's
+# top 1000, so the standard profile names them itself and the ports stage makes one more guarded
+# call for them. Synthetic RFC 5737 addresses only.
+
+AI_PORTS = [11434, 7860]
+
+
+def naabu_extra_handler(tmp_path, top_found, extra_found, extra_rc=0, xml=None):
+    """Plays the two naabu calls (top-N -> naabu.json, extra_ports -> naabu-extra.json) and then
+    the confirming nmap call, which answers with `xml`."""
+    def handler(tool, args, log):
+        if tool == "naabu":
+            if "-p" in args:
+                if extra_rc == 0:
+                    (tmp_path / "naabu-extra.json").write_text(
+                        "".join(naabu_line(*f) for f in extra_found))
+                return extra_rc
+            (tmp_path / "naabu.json").write_text("".join(naabu_line(*f) for f in top_found))
+            return 0
+        (tmp_path / "ports.xml").write_text(xml or nmap_xml())
+        return 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_ports_naabu_makes_one_extra_call_for_the_profiles_ai_ports(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:2]))
+    xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(11434, "unknown")))
+    guard = naabu_extra_handler(tmp_path, [("192.0.2.2", 22)],
+                                [("192.0.2.2", 11434), ("192.0.2.9", 7860)], xml=xml)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
+                                                          "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap", "naabu")))
+    assert guard.calls[1] == ("naabu", ["-host", "192.0.2.2,192.0.2.3", "-p", "11434,7860",
+                                        "-s", "c", "-json", "-silent", "-nc",
+                                        "-o", "naabu-extra.json"])
+    assert guard.logs[1] == "naabu-extra.log"
+    # merged before the confirmation: the extra port is in the union nmap is asked to confirm
+    assert guard.calls[2][1][guard.calls[2][1].index("-p") + 1] == "22,11434"
+    vet_calls(guard)
+    saved = read(tmp_path, "ports.json")
+    assert [p["port"] for p in saved["192.0.2.2"]] == [22, 11434]
+    assert saved["192.0.2.3"] == []                  # live, nothing open: still listed, as in M1
+    assert result.state == "done"
+    assert result.counts["extra_ports"] == 1         # one open port on an address of ours
+
+
+def test_ports_naabu_extra_call_finds_ports_the_top_n_call_missed(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    xml = nmap_xml(xhost("192.0.2.2", ports=xport(6333, "unknown")))
+    guard = naabu_extra_handler(tmp_path, [], [("192.0.2.2", 6333)], xml=xml)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
+                                                          "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap", "naabu")))
+    assert [t for t, _ in guard.calls] == ["naabu", "naabu", "nmap"]
+    assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [6333]
+    assert result.counts["extra_ports"] == 1
+
+
+def test_ports_makes_no_extra_call_when_the_profile_names_none(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_extra_handler(tmp_path, [("192.0.2.2", 22)], [])
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                                tools=tool_infos("nmap", "naabu")))       # the quick profile
+    assert [t for t, _ in guard.calls] == ["naabu", "nmap"]
+    assert "extra_ports" not in result.counts
+
+
+def test_ports_makes_no_extra_call_for_the_full_profile(tmp_path):
+    """`full` already hands naabu the whole range: a second call for five ports would re-scan."""
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_extra_handler(tmp_path, [("192.0.2.2", 22)], [])
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": "full",
+                                                          "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap", "naabu")))
+    assert [t for t, _ in guard.calls] == ["naabu", "nmap"]
+    assert "extra_ports" not in result.counts
+
+
+def test_ports_a_failing_extra_call_is_no_stage_failure(tmp_path):
+    """An AI port nobody answers on, or a naabu that dies on it, must not lose the top-1000 result."""
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")))
+    guard = naabu_extra_handler(tmp_path, [("192.0.2.2", 22)], [], extra_rc=2, xml=xml)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
+                                                          "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap", "naabu")))
+    assert result.state == "done"
+    assert result.counts["extra_ports"] == "failed: naabu exited 2"
+    assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22]
+
+
+def nmap_fallback_extra(tmp_path, extra_rc=0):
+    """The no-naabu path: nmap answers for the top ports, and again for the extra list."""
+    def handler(tool, args, log):
+        if log == "ports.log":
+            (tmp_path / "ports.xml").write_text(
+                nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(80, "http"))))
+        else:
+            # one port the first call never saw, one it did: a merge must not list it twice
+            (tmp_path / "ports-extra.xml").write_text(
+                nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(11434, "unknown"))))
+        return extra_rc if log == "ports-extra.log" else 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_ports_without_naabu_scans_the_ai_ports_and_merges_the_two_xmls(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = nmap_fallback_extra(tmp_path)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
+                                                          "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap")))
+    assert guard.calls[1] == ("nmap", ["-sT", "-Pn", "-n", "-p", "11434,7860", "--max-retries",
+                                       "1", "--stats-every", "30s", "192.0.2.2",
+                                       "-oX", "ports-extra.xml"])
+    assert guard.logs == ["ports.log", "ports-extra.log"]
+    vet_calls(guard)
+    saved = read(tmp_path, "ports.json")["192.0.2.2"]
+    assert [p["port"] for p in saved] == [22, 80, 11434]      # de-duplicated, lowest port first
+    assert result.counts["extra_ports"] == 2                  # both ports the extra call reported
+    assert result.counts["scanner"] == "nmap"
+
+
+def test_ports_without_naabu_makes_no_extra_call_for_the_full_profile(tmp_path):
+    """No naabu and `full`: the top-1000 cap is said out loud, and `full` asks for no second call."""
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = nmap_fallback_extra(tmp_path)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": "full",
+                                                          "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap")))
+    assert guard.logs == ["ports.log"]
+    assert result.counts["capped"] == ports.CAPPED
+    assert "extra_ports" not in result.counts
+
+
+def test_ports_without_naabu_makes_no_extra_call_without_extra_ports(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = nmap_fallback_extra(tmp_path)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                                tools=tool_infos("nmap")))
+    assert guard.logs == ["ports.log"]
+    assert "extra_ports" not in result.counts
+
+
+def test_ports_without_naabu_a_failing_extra_call_is_no_stage_failure(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = nmap_fallback_extra(tmp_path, extra_rc=3)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
+                                                          "extra_ports": AI_PORTS},
+                                tools=tool_infos("nmap")))
+    assert result.state == "done"
+    assert result.counts["extra_ports"] == "failed: nmap exited 3"
+    assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22, 80]
+
+
+def test_ports_derive_ignores_an_absent_extra_xml(tmp_path):
+    (tmp_path / "ports.xml").write_text(nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+    result = ports.derive(tmp_path)
+    assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22]
+    assert "extra_ports" not in result.counts
+
+
+# --- AI2: those ports are web candidates too ------------------------------------------------------
+
+def test_web_ports_names_the_ai_service_ports():
+    assert {11434, 7860, 8188, 6274, 6333} <= web.WEB_PORTS
+
+
+def test_web_takes_a_port_json_ai_port_as_a_candidate_without_versions(tmp_path):
+    """An Ollama on 11434 answers with HTTP and no version pass ever named the service, so the
+    quick path has to know the number: one candidate URL per AI port, none for 3389."""
+    ports_json(tmp_path, {"192.0.2.2": [11434, 7860, 8188, 6274, 6333, 3389]})
+    guard = FakeGuard(tmp_path)
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, tools=tool_infos("nuclei")))
+    urls = [args[i + 1] for args in [guard.calls[0][1]] for i, a in enumerate(args) if a == "-u"]
+    assert urls == [f"http://192.0.2.2:{p}" for p in (11434, 7860, 8188, 6274, 6333)]
+    assert "http://192.0.2.2:3389" not in urls
+    assert result.counts["urls"] == 5
+
+
+def test_web_takes_an_ai_port_from_versions_too(tmp_path):
+    (tmp_path / "versions.json").write_text(json.dumps({
+        "192.0.2.2": {"ports": [{"port": 11434, "service": "unknown", "scripts": {}}],
+                      "hostscripts": {}}}))
+    guard = FakeGuard(tmp_path)
+    web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, tools=tool_infos("nuclei")))
+    assert guard.calls[0][1][:2] == ["-u", "http://192.0.2.2:11434"]

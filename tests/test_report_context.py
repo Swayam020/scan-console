@@ -388,6 +388,7 @@ def test_coverage_lists_agents_and_hosts_without_one_grouped_by_role(tmp_path, s
         "not_reporting": [],
         "without_agent_by_role": {"workstation": ["192.0.2.9"]},
         "without_agent_other": ["192.0.2.7"],
+        "previous_agents": [],                   # FM1: no address here was handed on from an agent
         "alerts": ALERTS}
 
 

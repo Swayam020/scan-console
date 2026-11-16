@@ -5,6 +5,7 @@ from pathlib import Path
 
 from helpers import FIXTURES
 from scanengine.nuclei_pass_a import (
+    PASS_A_AI,
     PASS_A_API_DOCS,
     PASS_A_EXPOSURE_DIRS,
     PASS_A_GENERIC_MISCONFIG,
@@ -36,7 +37,7 @@ FIXTURE_SELECTED = [
 
 
 def test_pass_a_rule_is_versioned_a_recommended():
-    assert PASS_A_RULE == "A-recommended/v1"
+    assert PASS_A_RULE == "A-recommended/v2"
     assert PASS_A_EXPOSURE_DIRS == (
         "http/exposures/files",
         "http/exposures/configs",
@@ -73,12 +74,66 @@ def test_list_pass_a_drops_excluded_tags_and_product_or_tech_paths():
 def test_pass_a_template_paths_are_dirs_plus_allowlists_not_whole_trees():
     paths = pass_a_template_paths()
     assert paths[:5] == list(PASS_A_EXPOSURE_DIRS)
-    assert set(paths[5:]) == set(PASS_A_API_DOCS) | set(PASS_A_GENERIC_MISCONFIG)
+    assert set(paths[5:]) == (set(PASS_A_API_DOCS) | set(PASS_A_GENERIC_MISCONFIG)
+                              | set(PASS_A_AI))
     assert "http/exposures" not in paths
     assert "http/misconfiguration" not in paths
     assert "http/technologies" not in paths
     assert "http/exposed-panels" not in paths
     assert "ssl" not in paths
+
+
+# --- AI3: the AI exposure checks, as an explicit list (rule v2) -------------------------------------
+
+def tree_with(tmp_path, rel, tags):
+    """One template file planted in a miniature tree, with these tags."""
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"id: {rel.rsplit('/', 1)[-1]}\ninfo:\n  name: {rel}\n  severity: info\n"
+                    f"  tags: {tags}\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_pass_a_ai_is_the_eight_ai_service_templates():
+    assert PASS_A_AI == (
+        "http/misconfiguration/ollama-improper-authorization.yaml",
+        "http/misconfiguration/litellm-unauth-model-exposure.yaml",
+        "http/exposed-panels/ollama-llm-panel.yaml",
+        "http/exposed-panels/anythingllm-panel.yaml",
+        "http/exposed-panels/fooocus-panel.yaml",
+        "http/technologies/comfyui-detect.yaml",
+        "http/technologies/langflow-detect.yaml",
+        "http/technologies/litellm-swagger-detect.yaml",
+    )
+    # detect and misconfig only: the guard's forced -etags drop default-login anyway (AI3)
+    assert not any("/default-login/" in rel for rel in PASS_A_AI)
+    assert len(PASS_A_AI) == 8
+
+
+def test_pass_a_template_paths_include_the_ai_templates():
+    paths = pass_a_template_paths()
+    for rel in PASS_A_AI:
+        assert rel in paths
+    assert len(paths) == (5 + len(PASS_A_API_DOCS) + len(PASS_A_GENERIC_MISCONFIG) + len(PASS_A_AI))
+
+
+def test_list_pass_a_selects_the_ai_templates_and_drops_a_default_login_one(tmp_path):
+    for rel in PASS_A_AI:
+        tree_with(tmp_path, rel, "ai,misconfig")
+    tree_with(tmp_path, "http/default-login/ollama-default-login.yaml", "default-login,ai")
+    assert list_pass_a(tmp_path) == sorted(PASS_A_AI)
+
+
+def test_list_pass_a_drops_an_ai_template_the_forced_etags_would_exclude(tmp_path):
+    """Same is_file + excluded-tags filter as the other explicit lists: a tagged AI template goes."""
+    tree_with(tmp_path, "http/technologies/comfyui-detect.yaml", "tech,fuzz")
+    tree_with(tmp_path, "http/exposed-panels/ollama-llm-panel.yaml", "panel,exposed")
+    assert list_pass_a(tmp_path) == ["http/exposed-panels/ollama-llm-panel.yaml"]
+
+
+def test_list_pass_a_says_nothing_about_ai_templates_the_tree_does_not_have(tmp_path):
+    tree_with(tmp_path, "http/misconfiguration/webdav-enabled.yaml", "misc")
+    assert list_pass_a(tmp_path) == ["http/misconfiguration/webdav-enabled.yaml"]
 
 
 def test_parse_nuclei_stats_reads_requests_total():

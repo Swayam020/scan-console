@@ -594,3 +594,89 @@ def test_new_engagement_writes_tls_parallel_only_when_set(site):
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert doc["intensity"] == {"web_rps": 40, "web_concurrency": 8, "tls_parallel": 3}
     assert load_engagement(site, EID).intensity == Intensity(40, 8, 3)
+
+
+# --- config/profiles.yml: the product's own profile file (AI1) -------------------------------------
+# The shipped file is the one a run reads, so it is checked here too: an engagement approves runs
+# "under standard", and standard now names the AI services' default ports.
+
+from scanengine.engagement import (  # noqa: E402
+    ProfileError, extra_ports, load_profiles, validate_profile)
+
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+
+
+def write_profiles(tmp_path, text):
+    f = tmp_path / "profiles.yml"
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def load_text(tmp_path, standard_extra):
+    """A two-profile file whose standard entry carries exactly these extra_ports, or none."""
+    body = {"quick": {"stages": ["discover"], "top_ports": 100, "nuclei": False},
+            "standard": {"stages": ["discover"], "top_ports": 1000, "nuclei": True}}
+    if standard_extra is not None:
+        body["standard"]["extra_ports"] = standard_extra
+    return load_profiles(write_profiles(tmp_path, yaml.safe_dump(body)))
+
+
+def test_the_shipped_profiles_name_the_ai_ports_for_standard_only():
+    profiles = load_profiles(CONFIG_DIR / "profiles.yml")
+    assert extra_ports(profiles["standard"]) == [11434, 7860, 8188, 6274, 6333]
+    assert extra_ports(profiles["quick"]) == [] and extra_ports(profiles["full"]) == []
+
+
+def test_a_profile_without_extra_ports_loads_as_it_always_did(tmp_path):
+    profiles = load_text(tmp_path, None)
+    assert "extra_ports" not in profiles["standard"] and extra_ports(profiles["standard"]) == []
+
+
+def test_extra_ports_is_an_optional_list_of_port_numbers(tmp_path):
+    assert extra_ports(load_text(tmp_path, [11434, 7860])["standard"]) == [11434, 7860]
+    assert extra_ports(load_text(tmp_path, [])["standard"]) == []
+
+
+@pytest.mark.parametrize("bad", [{"80": "an int-keyed mapping"}, "80,443", 80, True])
+def test_extra_ports_must_be_a_list(tmp_path, bad):
+    with pytest.raises(ProfileError) as got:
+        load_text(tmp_path, bad)
+    assert "profiles.yml: standard: extra_ports: must be a list" in str(got.value)
+
+
+@pytest.mark.parametrize("bad", [0, -1, 65536, 99999, "80", 80.0, None])
+def test_every_extra_port_is_a_port_number(tmp_path, bad):
+    with pytest.raises(ProfileError) as got:
+        load_text(tmp_path, [11434, bad])
+    assert f"profiles.yml: standard: extra_ports: {bad!r} is not a port number" in str(got.value)
+
+
+def test_extra_ports_may_not_repeat_a_port(tmp_path):
+    with pytest.raises(ProfileError) as got:
+        load_text(tmp_path, [11434, 7860, 11434])
+    assert "port 11434 is listed twice" in str(got.value)
+
+
+def test_extra_ports_is_capped_at_32_ports(tmp_path):
+    with pytest.raises(ProfileError) as got:
+        load_text(tmp_path, list(range(1, 34)))
+    assert "at most 32 ports, got 33" in str(got.value)
+    assert extra_ports(load_text(tmp_path, list(range(1, 33)))["standard"])[-1] == 32
+
+
+def test_a_bad_profile_file_names_the_file_and_the_profile(tmp_path):
+    f = write_profiles(tmp_path, "standard: [discover]\n")
+    with pytest.raises(ProfileError) as got:
+        load_profiles(f)
+    assert str(got.value).startswith("profiles.yml: standard: must be a mapping")
+    with pytest.raises(ProfileError) as got:
+        load_profiles(tmp_path / "nope.yml")             # an unreadable file is a refusal too
+    assert "nope.yml" in str(got.value)
+    with pytest.raises(ProfileError) as got:
+        load_profiles(write_profiles(tmp_path, "quick: [\n"))     # malformed YAML
+    assert "profiles.yml" in str(got.value)
+
+
+def test_validate_profile_leaves_every_other_key_alone():
+    entry = {"stages": ["nonsense"], "top_ports": 99999, "nuclei": "maybe"}
+    assert validate_profile("quick", entry) is entry

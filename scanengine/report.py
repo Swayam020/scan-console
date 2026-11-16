@@ -274,12 +274,20 @@ def _coverage(devices: list[dict], kpis: dict, wazuh: dict | None, site: Site | 
                               for d in devices if checked and d.get("wazuh")
                               and not agent_active(d)],
             "without_agent_by_role": by_role, "without_agent_other": other,
+            # FM1: a device that answered on an address whose only registrations were too dark to
+            # assign to it: no agent of its own, and this says whose address it was last.
+            "previous_agents": [{"id": d["id"], "name": _device_name(d), "agent_name": a["name"],
+                                 "status": a.get("status") or "",
+                                 "last_keepalive": _keepalive(a.get("last_keepalive"), site)}
+                                for d in devices if checked and not d.get("wazuh")
+                                for a in (d.get("previous_agents") or []) if isinstance(a, dict)],
             "alerts": wazuh.get("alerts") if isinstance(wazuh, dict) else None}
 
 
 def _fleet(run_dir: Path, devices: list[dict], site: Site | None) -> dict | None:
     """The whole register beside this scan (inventory.fleet) with its one-line verdict and every
-    silent agent's keepalive on the site clock; None when the run read no register."""
+    silent agent's keepalive on the site clock; None when the run read no register. A stale one
+    whose address answered says whose address it now answers for (FM1), instead of "seen online"."""
     f = fleet(run_dir, devices)
     if f is None:
         return None
@@ -287,7 +295,10 @@ def _fleet(run_dir: Path, devices: list[dict], site: Site | None) -> dict | None
     line = (f"{f['not_reporting']} of {f['registered']} registered SIEM agents are not reporting; "
             f"{seen} of them {'was' if seen == 1 else 'were'} seen online in this scan")
     return {**f, "line": line,
-            "agents": [{**a, "last_keepalive": _keepalive(a["last_keepalive"], site)}
+            "agents": [{**a, "last_keepalive": _keepalive(a["last_keepalive"], site),
+                        "reused": (f"address last used by agent {a['name']} (last seen "
+                                   f"{_keepalive(a['last_keepalive'], site)})")
+                                  if a.get("address_reused") else ""}
                        for a in f["agents"]]}
 
 

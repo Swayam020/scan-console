@@ -9,6 +9,7 @@ whose agent is silent — never for a camera or a printer, whose address may hav
 stale registration. Synthetic RFC 5737 data only; the register is planted.
 """
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -287,3 +288,155 @@ def test_diff_and_cli_summary_count_active_agents_only():
     before = [dict(dev("windows", SILENT), id="192.0.2.9", ports=[], macs=[])]
     after = [dict(dev("windows", dict(SILENT, status="active")), id="192.0.2.9", ports=[], macs=[])]
     assert diff(before, after)["agents"] == {"before": 0, "after": 1}
+
+
+# --- FM1: a stale agent is not given to the device that answers on its old address now -------------
+# An agent last seen months ago whose address answers today belongs to whatever took that lease,
+# so the device is not "installed but not reporting" — it has no agent, and the address was last
+# used by that agent. The run's own start (run.json) is the clock, never the wall clock.
+
+RUN_START = "2026-11-16T09:00:00+05:30"
+START_EPOCH = int(datetime.fromisoformat(RUN_START).timestamp())
+DAY = 86400
+ANCIENT = START_EPOCH - 90 * DAY            # three months dark, the 16 Nov camera case
+
+
+def plant_run(tmp_path, ips, agents, started=RUN_START):
+    """A run folder with a register AND a run.json: staleness is measured to the run's own start."""
+    plant(tmp_path, ips, agents)
+    (run := tmp_path / "run.json").write_text(json.dumps({"id": "20261116_090000",
+                                                          "started": started}))
+    return run
+
+
+def test_a_stale_agent_is_seven_days_of_nothing_and_a_missing_keepalive():
+    from scanengine.inventory import STALE_AGENT_DAYS, is_stale
+
+    assert STALE_AGENT_DAYS == 7
+    assert is_stale({"status": "disconnected", "last_keepalive": ANCIENT}, START_EPOCH)
+    assert not is_stale({"status": "disconnected",
+                         "last_keepalive": START_EPOCH - 2 * DAY}, START_EPOCH)
+    assert not is_stale({"status": "disconnected", "last_keepalive": ANCIENT}, None)
+    assert is_stale({"status": "never_connected", "last_keepalive": None}, START_EPOCH)
+    assert not is_stale({"status": "active", "last_keepalive": ANCIENT}, START_EPOCH)
+
+
+def test_an_active_agent_is_assigned_whatever_its_keepalive(tmp_path):
+    plant_run(tmp_path, ["192.0.2.9"],
+              [agent("8", "pc-now", "192.0.2.9", "active", ANCIENT)])
+    device, = build(tmp_path, {}, SCOPE)
+    assert device["wazuh"]["name"] == "pc-now" and agent_status(device) == "active"
+    assert device["previous_agents"] == []
+
+
+def test_an_agent_seen_two_days_ago_is_still_installed_not_reporting(tmp_path):
+    """The unchanged case (Feature B): a week is nothing, so the device keeps its silent agent."""
+    plant_run(tmp_path, ["192.0.2.9"],
+              [agent("7", "pc-b", "192.0.2.9", "disconnected", START_EPOCH - 2 * DAY)])
+    device, = build(tmp_path, {}, SCOPE)
+    assert device["wazuh"]["status"] == "disconnected" and agent_status(device) == "disconnected"
+    assert device["previous_agents"] == []
+
+
+def test_an_agent_last_seen_three_months_ago_is_not_given_to_the_camera(tmp_path):
+    plant_run(tmp_path, ["192.0.2.9"],
+              [agent("7", "old-cam", "192.0.2.9", "disconnected", ANCIENT)])
+    device, = build(tmp_path, {}, SCOPE)
+    assert device["wazuh"] is None and agent_status(device) == "absent"
+    assert device["wazuh_checked"] is True                  # the register was read; it is not ours
+    assert device["previous_agents"] == [{"id": "7", "name": "old-cam", "status": "disconnected",
+                                         "last_keepalive": ANCIENT}]
+
+
+def test_a_stale_agent_beside_an_active_one_is_previous_not_other(tmp_path):
+    plant_run(tmp_path, ["192.0.2.9"], [
+        agent("8", "pc-now", "192.0.2.9", "active", START_EPOCH - DAY),
+        agent("7", "old-pc", "192.0.2.9", "disconnected", ANCIENT),
+        agent("9", "recent-pc", "192.0.2.9", "disconnected", START_EPOCH - 3 * DAY)])
+    device, = build(tmp_path, {}, SCOPE)
+    assert device["wazuh"]["name"] == "pc-now"
+    assert [a["name"] for a in device["wazuh"]["other_agents"]] == ["recent-pc"]
+    assert [a["name"] for a in device["previous_agents"]] == ["old-pc"]
+
+
+def test_each_device_keeps_the_stale_agent_of_its_own_address(tmp_path):
+    plant_run(tmp_path, ["192.0.2.9", "192.0.2.10"], [
+        agent("7", "old-a", "192.0.2.9", "disconnected", ANCIENT),
+        agent("8", "old-b", "192.0.2.10", "never_connected", None)])
+    devices = by_id(build(tmp_path, {}, SCOPE))
+    for ip in ("192.0.2.9", "192.0.2.10"):
+        assert devices[ip]["wazuh"] is None
+        assert len(devices[ip]["previous_agents"]) == 1
+
+
+def test_fleet_a_stale_agent_on_an_answered_address_is_address_reused(tmp_path):
+    plant_run(tmp_path, ["192.0.2.9"], [
+        agent("7", "old-cam", "192.0.2.9", "disconnected", ANCIENT),
+        agent("8", "dark-pc", "192.0.2.30", "disconnected", START_EPOCH - DAY)])
+    f = fleet(tmp_path, build(tmp_path, {}, SCOPE))
+    assert {a["name"]: (a["seen_online"], a["address_reused"]) for a in f["agents"]} == {
+        "old-cam": (False, True), "dark-pc": (False, False)}
+    assert (f["registered"], f["active"], f["not_reporting"], f["seen_online"]) == (2, 0, 2, 0)
+
+
+def test_fleet_an_agent_that_answered_recently_is_still_seen_online(tmp_path):
+    plant_run(tmp_path, ["192.0.2.9"],
+              [agent("7", "pc-b", "192.0.2.9", "disconnected", START_EPOCH - 2 * DAY)])
+    f = fleet(tmp_path, build(tmp_path, {}, SCOPE))
+    assert [(a["seen_online"], a["address_reused"]) for a in f["agents"]] == [(True, False)]
+    assert f["seen_online"] == 1
+
+
+# --- FM1 in the report and on the device page -------------------------------------------------------
+
+def stale_run(tmp_path):
+    """The standard report run, but the camera's address holds a three-months-dark registration."""
+    from test_report_context import AGENTED, CAMERA, WORKSTATION, plant as plant_report, run_files
+    OLD = KEEP_OLD - 30 * DAY                # run.json starts 2026-11-12: 30 days dark
+    camera = dict(CAMERA, wazuh=None, previous_agents=[
+        {"id": "7", "name": "old-cam", "status": "disconnected", "last_keepalive": OLD}])
+    run_dir = plant_report(tmp_path, artefacts=run_files(
+        {"inventory.json": [AGENTED, camera, WORKSTATION]}))
+    (run_dir / "wazuh_agents.json").write_text(json.dumps([
+        agent("3", "file01.lab", "192.0.2.5"),
+        agent("7", "old-cam", "192.0.2.7", "disconnected", OLD)]))
+    return run_dir
+
+
+def test_the_report_context_lists_the_address_each_stale_agent_last_used(tmp_path, lab_site):
+    from test_report_context import NOW
+    ctx = report.build_context(stale_run(tmp_path), lab_site, NOW)
+    assert [(a["id"], a["agent_name"], a["status"]) for a in ctx["coverage"]["previous_agents"]] \
+        == [("192.0.2.7", "old-cam", "disconnected")]
+    row = next(a for a in ctx["fleet"]["agents"] if a["name"] == "old-cam")
+    assert row["address_reused"] is True and row["seen_online"] is False
+    assert row["reused"] == f"address last used by agent old-cam (last seen {row['last_keepalive']})"
+
+
+def test_the_report_page_says_the_address_was_last_used_by_that_agent(tmp_path, lab_site):
+    from test_report_context import NOW
+    ctx = report.build_context(stale_run(tmp_path), lab_site, NOW)
+    html = report.render_html(ctx)
+    stamp = next(a["last_keepalive"] for a in ctx["fleet"]["agents"] if a["name"] == "old-cam")
+    assert f"address last used by agent old-cam (last seen {stamp})" in html
+    # the camera is no longer a device with an agent installed: the register's one dark agent was
+    # seen long before this run started, so the fleet line cannot claim anyone was seen online
+    assert "1 of 2 registered SIEM agents are not reporting; 0 of them were seen online" in html
+    appendix = html[html.index("SIEM agents not reporting</h2>"):]
+    assert "address last used by agent old-cam" in appendix
+    # section 4 says it too, right after the three states, and it is not the appendix's copy
+    section4 = html[html.index("have no agent registered"):html.index("Appendix A —")]
+    assert "address last used by agent old-cam" in section4
+    assert 'id="previous-agents"' in section4
+
+
+def test_the_device_page_shows_the_agent_that_last_used_the_address(tmp_path):
+    from test_web_hosts import DEVICE_B, RUN_ID, SITE, build as build_hosts, plant as plant_hosts
+    runs_root, client = build_hosts(tmp_path)
+    camera = dict(DEVICE_B, wazuh=None, previous_agents=[
+        {"id": "7", "name": "old-cam", "status": "disconnected", "last_keepalive": KEEP_OLD}])
+    plant_hosts(runs_root, RUN_ID, devices=[camera])
+    body = client.get(f"/runs/{SITE}/{RUN_ID}/hosts/192.0.2.20").text
+    assert "address last used by agent old-cam (last seen 2026-11-1" in body
+    table = client.get(f"/runs/{SITE}/{RUN_ID}/hosts", params={"agent": "no"}).text
+    assert "192.0.2.20" in table                     # the device reads as having no agent

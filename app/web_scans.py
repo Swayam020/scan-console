@@ -9,12 +9,12 @@ anyway (spec §7 "M2 decisions").
 STAGE_ORDER and profiles.yml: the app must not import the engine's pipeline — it pulls in
 `scanengine.guard`, and the app only ever launches the CLI — so the stage names are mirrored
 here (scanengine/pipeline.py defines the same tuple; keep them in sync) and the profiles file is
-read directly, the way the CLI's own `run` command reads it."""
+read through the engine's own loader, `engagement.load_profiles`, so a profile the CLI would refuse
+is refused here as well."""
 import ipaddress
 from datetime import datetime
 from pathlib import Path
 
-import yaml
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse
 
@@ -25,6 +25,8 @@ from scanengine import doctor, tools, vulns
 from scanengine import exceptions as site_exceptions
 from scanengine.engagement import Engagement, EngagementError
 from scanengine.engagement import check as engagement_check, load_engagement
+from scanengine.engagement import load_profiles
+from scanengine.engagement import ProfileError
 from scanengine.run import local_ips
 from scanengine.site import Site, SiteError, load_site
 
@@ -39,12 +41,13 @@ PREVIEW_NAMED = 8                  # excluded addresses named on the line before
 
 
 def _profiles() -> dict:
-    """config/profiles.yml as a dict; unreadable means no known profiles, not a 500."""
+    """config/profiles.yml as a dict, through the engine's own loader so a profile the CLI would
+    refuse (a bad `extra_ports`, AI1) is refused here too; unreadable or invalid means no known
+    profiles, which the form shows as its own error line, never as a 500."""
     try:
-        doc = yaml.safe_load(PROFILES_FILE.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+        return load_profiles(PROFILES_FILE)
+    except (OSError, ProfileError):                 # ProfileError covers an unreadable file too
         return {}
-    return doc if isinstance(doc, dict) else {}
 
 
 def _profile_stages(profile: str) -> list[str]:

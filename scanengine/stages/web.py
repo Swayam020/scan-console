@@ -1,7 +1,9 @@
 """web: httpx confirms which candidate URLs really serve HTTP(S), then two nuclei passes run on
 those alone (the guard enforces tags, rate and no callbacks).
 
-Pass A is the versioned A-recommended generic exposures/misconfig set, with -stats so the
+Pass A is the versioned A-recommended generic exposures/misconfig set plus the AI-service
+checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with),
+with -stats so the
 up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
 nuclei's automatic scan (-as) for tech-targeted checks; its estimate is recorded as not
 available, and services that yielded no tech tags are counted. Both passes use the same
@@ -41,7 +43,9 @@ from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, unusable_reason, usable
 
-WEB_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8443, 8888}
+# 11434 Ollama, 7860 Gradio/Langflow, 8188 ComfyUI, 6274 MCP Inspector, 6333 Qdrant: the AI
+# services AI1 scans for by name, so a port number alone is enough to try HTTP on them (AI2).
+WEB_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8443, 8888, 11434, 7860, 8188, 6274, 6333}
 TLS_FIRST_PORTS = {443, 8443}          # by number alone: try https, then plain http
 HTTPX_FLAGS = ("-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code", "-tls-grab",
                "-web-server", "-irh", "-hash", "sha256")

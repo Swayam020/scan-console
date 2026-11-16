@@ -29,3 +29,9 @@ table.inventory td:nth-child(2) { max-width: 7em }
 .footnote { font-size: 9pt; color: #5a6b7d; margin-top: 0 }
 .cite { font-size: 8.5pt; color: #5a6b7d; white-space: nowrap }
 .chain { page-break-inside: avoid; break-inside: avoid }
+
+/* Appendix H (item G1): one row per device and product, every CVE id of that group in the last
+   cell. The list is never set in smaller type than the table's own — type is never shrunk to make
+   a table fit — and the column gets a floor so the ids wrap into lines instead of the table
+   layout squeezing the list to one id per line. */
+table.unverified td:last-child { min-width: 16em; overflow-wrap: anywhere; word-break: normal }

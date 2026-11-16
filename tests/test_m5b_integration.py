@@ -554,8 +554,9 @@ def test_3_unverified_rows_leave_the_cards_and_tables_for_an_appendix(tmp_path, 
     ctx = _ctx(tmp_path)
     v = ctx["vulns"]
     assert v["unverified"] == 1
-    assert [r["cve"] for r in v["appendix_unverified"]["rows"]] == ["CVE-0000-0301"]
+    assert [r["cves"] for r in v["appendix_unverified"]["rows"]] == [["CVE-0000-0301"]]
     assert v["appendix_unverified"]["rows"][0]["product"] == "Apache httpd 9.9.9 ((Ubuntu))"
+    assert v["appendix_unverified"]["rows"][0]["count"] == 1
     for table in ("by_device", "by_product", "by_cve"):
         assert all("unverified" not in " ".join(r["confidence"]) for r in v[table]["rows"]), table
     assert "192.0.2.30" not in json.dumps(v["cards"])

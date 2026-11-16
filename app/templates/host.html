@@ -71,14 +71,21 @@
   <ul class="help">{% for a in device.agent_info.others %}<li>{{ a.name }} (id {{ a.id }}) — {{ a.status }}, last keepalive {{ a.last_keepalive }}</li>{% endfor %}</ul>
   {% endif %}
   {% elif device.agent == "no" %}
-  {# Checked and empty: the register this run read has nothing for these addresses. #}
-  <p class="notice notice-warn">No agent — this run read the register and it has no entry for any of
+  {# Checked and empty: the register this run read has nothing to give this device. #}
+  <p class="notice notice-warn">No agent — this run read the register and it has no agent for any of
     these addresses. An agent that reports under an address this run did not merge in looks the same
-    from here.</p>
+    from here, and so does an address a dark agent's old DHCP lease came back to (listed below).</p>
   {% else %}
   {# The other answer, and it is not the same one: nobody looked. #}
   <p class="notice">Agent state not checked — this run read no register of agents, so nothing is
     known about this device either way.</p>
+  {% endif %}
+  {% if device.agent_info.previous %}
+  {# FM1: the register's own words about this address's past. A registration dark for over 7 days
+     before this run started is not this device's agent: whatever answers here took that lease. #}
+  <p class="help">This address was last used by another agent, which had not reported for over 7
+    days when this run started, so it is not counted as this device's agent:</p>
+  <ul class="help" id="previous-agents">{% for a in device.agent_info.previous %}<li>address last used by agent {{ a.name }} (last seen {{ a.last_keepalive }}) — {{ a.status }}</li>{% endfor %}</ul>
   {% endif %}
   {% endif %}
 </section>

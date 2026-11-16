@@ -3,6 +3,10 @@
 # Without naabu the ports stage falls back to nmap and caps `full` at the top 1000.
 # quick: web runs httpx only (nuclei: false). standard and full run every stage; full hands naabu
 # the whole TCP range.
+# extra_ports (AI1): ports outside the top N the profile asks for anyway, listed one more time in
+# one more guarded call — 11434 Ollama, 7860 Gradio/Langflow, 8188 ComfyUI, 6274 MCP Inspector,
+# 6333 Qdrant. `quick` names none (a fast sweep stays fast) and `full` names none (it scans every
+# port already, so a second call would only re-scan).
 quick:
   stages: [discover, ports, web, wazuh]
   top_ports: 100
@@ -11,6 +15,7 @@ standard:
   stages: [discover, ports, versions, smb, web, tls, ssh, wazuh]
   top_ports: 1000
   nuclei: true
+  extra_ports: [11434, 7860, 8188, 6274, 6333]
 full:
   stages: [discover, ports, versions, smb, web, tls, ssh, wazuh]
   top_ports: full

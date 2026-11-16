@@ -10,7 +10,15 @@ all. A skipped or failed wazuh stage then reads as "unknown", not as "no agent" 
 A device gets the registered agent whose address it answered on, whatever that agent's status, so
 "installed but not reporting" is visible; "monitored" means an active agent (agent_active). When
 several registrations share an address (DHCP hands it on, a PC is re-enrolled) the active one wins,
-then the freshest keepalive, and the rest are kept under `other_agents`, so stale ones show.
+then the freshest keepalive, and the rest are kept under `other_agents`, so recent ones show.
+
+Staleness (FM1) is the other half of that rule: an agent that is not active and has not been seen
+for STALE_AGENT_DAYS before the run's own start (run.json, through coverage.age_days — an unknown
+keepalive on an agent that never reported counts as stale) has lost its address to whatever answers
+there now, so it is never assigned. The device has no agent (`absent`) and the registration is kept
+under `previous_agents` instead: "this address was last used by that agent". A stale agent whose
+address answered is `address_reused` in `fleet`, not `seen_online`, so a camera that took a dark
+agent's old DHCP lease stops reading as a host with an agent installed but not reporting.
 """
 import json
 import re
@@ -26,6 +34,7 @@ from scanengine.wazuh import parse_agents
 AGENTS_JSON = "wazuh_agents.json"     # the wazuh stage writes it; absent means no coverage
 AGENTS_TXT = "wazuh_agents.txt"       # M1 runs and import-harness folders hold the raw register
 ACTIVE = "active"                     # the one connection status that means "monitored"
+STALE_AGENT_DAYS = 7                  # longer than this dark and the address has moved on (FM1)
 
 
 def agent_status(device: dict) -> str:
@@ -49,30 +58,88 @@ def _rank(agent: dict) -> tuple:
     return (agent.get("status") != ACTIVE, -(keep if isinstance(keep, int) else 0))
 
 
-def _pick(candidates: list[dict]) -> dict | None:
-    """The registration a device is given, with the others it shares an address with."""
-    if not candidates:
+def _age(keepalive, reference: int | None) -> int | None:
+    """coverage.age_days, the one age helper the engine has. Imported in the function, not at the
+    top: coverage reads rules, and rules reads this module, so a top-level import is a cycle."""
+    from scanengine.coverage import age_days          # noqa: PLC0415 - the cycle, see above
+    return age_days(keepalive, reference)
+
+
+def is_stale(agent: dict, reference: int | None) -> bool:
+    """FM1: an agent that is not active and has not been seen for more than STALE_AGENT_DAYS before
+    the run's start no longer stands for the address it registered on. The age is the run's own
+    (`_age`, from run.json's `started`, never the wall clock), so a rebuild says the same thing; a
+    non-active agent with no keepalive at all has never reported, which is stale by the same rule.
+    No run start to measure from (an M1 folder, a hand-built register) says nothing: every agent is
+    judged as it was before this rule existed."""
+    if agent.get("status") == ACTIVE or reference is None:
+        return False
+    keep = agent.get("last_keepalive")
+    if isinstance(keep, bool) or not isinstance(keep, int):
+        return True                                   # never reported: no proof it is still there
+    age = _age(keep, reference)
+    return age is not None and age > STALE_AGENT_DAYS
+
+
+def _run_reference(run_dir: Path) -> int | None:
+    """run.json's `started` as epoch seconds: the clock staleness is measured to. None when the
+    folder holds no run.json or none worth reading."""
+    try:
+        started = json.loads((run_dir / "run.json").read_text()).get("started")
+    except (OSError, ValueError, AttributeError):
         return None
-    best, *rest = sorted(candidates, key=_rank)
-    return {"id": best["id"], "name": best["name"], "os": best.get("os", ""),
-            "status": best.get("status") or ACTIVE, "last_keepalive": best.get("last_keepalive"),
-            "other_agents": [{"id": a["id"], "name": a["name"], "status": a.get("status") or ACTIVE,
-                              "last_keepalive": a.get("last_keepalive")} for a in rest]}
+    from scanengine.coverage import run_epoch         # noqa: PLC0415 - see _age
+    return run_epoch(started)
+
+
+def _brief(agent: dict) -> dict:
+    """One registration as another device's record of it: enough to say who last used the address."""
+    return {"id": agent["id"], "name": agent["name"],
+            "status": agent.get("status") or ACTIVE, "last_keepalive": agent.get("last_keepalive")}
+
+
+def _pick(candidates: list[dict], reference: int | None = None) -> tuple[dict | None, list[dict]]:
+    """The registration a device is given and the ones it shares an address with, as
+    (wazuh, previous_agents). A stale registration (FM1) is never assigned: it goes to
+    previous_agents, which says what the address was last used by, whatever else the device got."""
+    stale, fresh = [], []
+    for a in candidates:
+        (stale if is_stale(a, reference) else fresh).append(a)
+    stale.sort(key=_rank)
+    wazuh = None
+    if fresh:
+        best, *rest = sorted(fresh, key=_rank)
+        wazuh = {"id": best["id"], "name": best["name"], "os": best.get("os", ""),
+                 "status": best.get("status") or ACTIVE,
+                 "last_keepalive": best.get("last_keepalive"),
+                 "other_agents": [_brief(a) for a in rest]}
+    return wazuh, [_brief(a) for a in stale]
 
 
 def fleet(run_dir: Path, devices: list[dict]) -> dict | None:
     """The register as a whole, beside this scan: how many agents are registered, how many report,
     and every one that does not — with whether its last address answered in this scan (its device
-    id, or None). None when the run holds no register: nothing can be claimed either way."""
+    id, or None). None when the run holds no register: nothing can be claimed either way.
+
+    An address answering is not the agent being seen (FM1): a stale registration's address is
+    `address_reused`, not `seen_online`, so a dark agent whose old lease now serves a camera is not
+    reported as an agent that was seen online in this scan."""
     agents = _agents(run_dir)
     if agents is None:
         return None
+    reference = _run_reference(run_dir)
     owner = {ip: d["id"] for d in devices if isinstance(d, dict)
              for ip in d.get("ips") or [] if isinstance(ip, str)}
-    silent = [{"id": a["id"], "name": a["name"], "ip": a["ip"], "status": a.get("status") or "",
-               "last_keepalive": a.get("last_keepalive"), "seen_online": a["ip"] in owner,
-               "device": owner.get(a["ip"])}
-              for a in agents if a.get("status") != ACTIVE]
+    silent = []
+    for a in agents:
+        if a.get("status") == ACTIVE:
+            continue
+        answered, stale = a["ip"] in owner, is_stale(a, reference)
+        silent.append({"id": a["id"], "name": a["name"], "ip": a["ip"],
+                       "status": a.get("status") or "", "last_keepalive": a.get("last_keepalive"),
+                       "seen_online": answered and not stale,
+                       "address_reused": bool(answered and stale),
+                       "device": owner.get(a["ip"])})
     silent.sort(key=lambda a: (not a["seen_online"], str(a["status"] or ""),
                                str(a["name"] or "").lower()))
     return {"registered": len(agents), "active": len(agents) - len(silent),
@@ -267,6 +334,7 @@ def _carried(recs: list[dict]) -> dict:
 def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
     records = _records(run_dir, oui_table)
     wazuh_checked = _agents(run_dir) is not None   # without a register neither state can be claimed
+    reference = _run_reference(run_dir)            # the clock staleness is measured to (FM1)
     devices = []
     for ips, evidence in _groups(records):
         recs = [records[ip] for ip in ips]
@@ -276,6 +344,7 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
                 if (p["port"], p["proto"]) not in seen:
                     seen.add((p["port"], p["proto"]))
                     ports.append(p)
+        wazuh, previous = _pick([a for r in recs for a in r["agents"]], reference)
         devices.append({
             "id": ips[0], "ips": ips, "macs": sorted({r["mac"].lower() for r in recs if r["mac"]}),
             "vendor": _first(r["vendor"] for r in recs) or "",
@@ -284,7 +353,10 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
             "ports": sorted(ports, key=lambda p: (p["proto"], p["port"])),
             "smb_signing": _first(r["smb_signing"] for r in recs),
             "smb": _first(r["smb"] for r in recs),
-            "wazuh": _pick([a for r in recs for a in r["agents"]]), "wazuh_checked": wazuh_checked,
+            "wazuh": wazuh, "wazuh_checked": wazuh_checked,
+            # FM1: registrations that were already too dark to assign when this run started: the
+            # address answered, but for this device those agents are someone else's history
+            "previous_agents": previous,
             "web": sorted({t for r in recs for t in r["web"]}),
             # templates whose every match on this device was carried from an earlier run, not
             # re-checked in this one: {template: {carried_from, checked_in}}

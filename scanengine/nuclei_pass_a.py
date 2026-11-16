@@ -1,11 +1,13 @@
 """Pass A of the web stage: the versioned A-recommended generic template set.
 
-The rule is a path filter (exposure leak category dirs + explicit generic API-docs and
-generic misconfig paths), then the same forced -etags the grammar already applies.
+The rule is a path filter (exposure leak category dirs + explicit generic API-docs,
+generic misconfig and AI-service paths), then the same forced -etags the grammar already
+applies.
 The live ~/nuclei-templates tree is not the source of truth: tests pin the count on a
 fixture tree. The web stage logs the live count each run so drift against a template
-update is visible. Rule id A-recommended/v1 is the set the reviewer approved on 2026-11-13
-(723 templates on nuclei-templates v10.5.2 after -etags).
+update is visible. Rule id A-recommended/v2 (16 Nov) adds the AI exposure checks below to
+the set the reviewer approved on 2026-11-13 as A-recommended/v1 (723 templates on
+nuclei-templates v10.5.2 after -etags).
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ import yaml
 
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
-PASS_A_RULE = "A-recommended/v1"
+PASS_A_RULE = "A-recommended/v2"
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
 PASS_A_EXPOSURE_DIRS = (
@@ -81,6 +83,21 @@ PASS_A_GENERIC_MISCONFIG = (
     "http/misconfiguration/xss-deprecated-header.yaml",
 )
 
+# AI services (AI3, rule v2): the checks that answer "what is this thing, and can anyone use it
+# without a password". Explicit files, detect and misconfig only: the ports they run on come from
+# AI1/AI2, and a whole category dir would drag in every product's panel. No default-login template
+# is listed — the guard forces -etags default-login, so one could never run here anyway.
+PASS_A_AI = (
+    "http/misconfiguration/ollama-improper-authorization.yaml",
+    "http/misconfiguration/litellm-unauth-model-exposure.yaml",
+    "http/exposed-panels/ollama-llm-panel.yaml",
+    "http/exposed-panels/anythingllm-panel.yaml",
+    "http/exposed-panels/fooocus-panel.yaml",
+    "http/technologies/comfyui-detect.yaml",
+    "http/technologies/langflow-detect.yaml",
+    "http/technologies/litellm-swagger-detect.yaml",
+)
+
 _EXCLUDED_TAGS = {t.strip().lower() for t in NUCLEI_EXCLUDED_TAGS.split(",") if t.strip()}
 _YAML_SUFFIXES = {".yaml", ".yml"}
 STATS_REQUESTS = re.compile(r"Requests:\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
@@ -89,7 +106,7 @@ SKIP_NO_TAGS = re.compile(r"Skipping automatic scan since no tags were found", r
 
 def pass_a_template_paths() -> list[str]:
     """The -t values Pass A hands nuclei: category dirs plus the explicit allowlists."""
-    return [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG]
+    return [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
 
 
 def list_pass_a(templates_dir: Path | None) -> list[str]:
@@ -100,7 +117,7 @@ def list_pass_a(templates_dir: Path | None) -> list[str]:
     found: list[str] = []
     for rel_dir in PASS_A_EXPOSURE_DIRS:
         found.extend(_yaml_under(root, rel_dir))
-    for rel in (*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG):
+    for rel in (*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI):
         path = root / rel
         if path.is_file() and path.suffix.lower() in _YAML_SUFFIXES:
             found.append(rel)

@@ -7,8 +7,11 @@ can raise a row's confidence. "Vulnerable, no fix released" rows are labelled. W
 left out of the cards and the main tables, counted, and listed in Appendix G instead; one with no
 CVSS stays in the main tables as "CVSS unknown" (unknown never becomes low). "Distro-patched,
 unverified" rows (a distro-named banner the distro has likely patched) never reach the cards or
-the main tables: they are counted and listed in Appendix H. Long tables show the first TABLE_CAP
-rows and a count of the rest. The KB's feed dates (vulns.json knowledge_base.line) are shown.
+the main tables: they are counted and listed in Appendix H, one row per device, port and product
+with every CVE id of that group, so a banner with 168 matches is one row and not 168 (item G1).
+The count that announces Appendix H stays the number of CVE rows, grouped or not. Long tables show
+the first TABLE_CAP rows and a count of the rest. The KB's feed dates (vulns.json
+knowledge_base.line) are shown.
 """
 from scanengine.text import plural
 from scanengine.vulnkb.model import NOFIX, UNVERIFIED
@@ -180,6 +183,27 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                          "cvss": r.get("cvss"), "cvss_label": cvss_label(r.get("cvss")),
                          "kev": bool(r.get("kev")), "confidence": label(r)}
                         for r in sorted(rs, key=place)], APPENDIX_CAP)
+
+    def unverified_groups(rs):
+        """Appendix H's rows: one per device, port and product, so a distro-named banner carrying
+        168 CVEs is a group of 168 ids and not 168 rows (item G1). Groups are ordered by the KEVs
+        they carry, then by their highest CVSS, then in device order (`place`)."""
+        grouped: dict[tuple, list[dict]] = {}
+        for r in rs:
+            grouped.setdefault((r.get("device"), r.get("port"), prod(r)), []).append(r)
+        ordered = []
+        for (dev, port_, product), group in grouped.items():
+            kev = sorted({str(r.get("cve")) for r in group if r.get("kev")})
+            top = _max(r.get("cvss") for r in group)
+            order = (-len(kev), -_score(top), min(place(r) for r in group),
+                     (str(dev), port_ or 0, str(product)))
+            by_score = sorted(group, key=lambda r: (-_score(r.get("cvss")), str(r.get("cve"))))
+            row = {"id": dev, "name": name(dev), "port": port_, "product": product,
+                   "count": len(group), "max_cvss_label": cvss_label(top), "kev": kev,
+                   "cves": [str(r.get("cve")) for r in by_score]}
+            ordered.append((order, row))
+        ordered.sort(key=lambda kv: kv[0])
+        return _capped([row for _, row in ordered], APPENDIX_CAP)
     return {"status": status, "note": stage.reason if stage is not None else None,
             "total": len(rows), "shown": len(shown), "hidden_nofix": len(low_nofix),
             "unverified": len(unverified), "kb_as_of": kb_as_of,
@@ -192,7 +216,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             "hide_low_nofix": hide_low_nofix, "cards": cards,
             "by_device": _capped(by_device, TABLE_CAP), "by_product": _capped(by_product, TABLE_CAP),
             "by_cve": _capped(by_cve, TABLE_CAP),
-            "appendix_nofix": listed(low_nofix), "appendix_unverified": listed(unverified),
+            "appendix_nofix": listed(low_nofix), "appendix_unverified": unverified_groups(unverified),
             "notices": list(NOTICES)}
 
 
