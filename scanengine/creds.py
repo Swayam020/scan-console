@@ -7,16 +7,64 @@ applies the same rules to the very descriptor it read, so a file swapped after a
 judged on the fd the bytes came from. No message here quotes a value or a byte: a refusal names
 `where` and the path, never the content. This module imports nothing from site.py, which is one of
 the modules that calls it.
+
+site.yml `cred:` (M6b-win) adds the pieces above the file-kind rules. `parse_cred` checks the
+block's SHAPE (its keys, a username, an optional domain, a path string) and nothing about the
+filesystem, so the block is read — and may be refused — before anything is opened. Where that path
+may live is `load_site`'s rule, because only the loader knows the roots a secret may not sit in;
+what KIND of file it is is `check_secret_file`, which only ever stats. `read_one_line` is the one
+function for a one-line secret (a Windows login password), layered on `read_secret_file` so the
+checked fd is the one copy.
 """
 import os
+import re
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 
 SECRET_MAX_BYTES = 4096             # one password or key file, with room for a line ending
+CRED_KEYS = ("user", "domain", "secret_file")
+USER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+DOMAIN_RE = re.compile(r"^[A-Za-z0-9.-]{1,64}$")
 
 
 class CredError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class SiteCreds:
+    """The account, and WHERE its secret sits. The default repr names the path and never the bytes,
+    so a Site carrying one is safe to print, to log and to keep in a run's context."""
+    user: str
+    domain: str | None              # None = a local account on each host, not a domain account
+    secret_file: Path               # one line, mode 0600, ours: read_one_line is what reads it
+
+
+def parse_cred(block, where: str) -> SiteCreds:
+    """The `cred:` mapping's shape, checked like coverage:/retention: — a CredError naming `where`
+    and the field. No value is echoed: a stray `password:` key is a shape mistake, and its value may
+    well BE the secret. The path is kept as written; whether it may live there is the loader's rule."""
+    if not isinstance(block, dict):
+        raise CredError(f"{where}: cred must be a mapping of user, domain and secret_file")
+    unknown = sorted(str(k) for k in block if k not in CRED_KEYS)
+    if unknown:
+        raise CredError(f"{where}: cred: unknown key(s) {', '.join(unknown)} "
+                        f"(known: {', '.join(CRED_KEYS)}); the secret is never in site.yml")
+    user = block.get("user")
+    if user is None:
+        raise CredError(f"{where}: cred.user is required")
+    if not isinstance(user, str) or not USER_RE.fullmatch(user):
+        raise CredError(f"{where}: cred.user must be 1-64 characters of [A-Za-z0-9._-]")
+    domain = block.get("domain")
+    if domain is not None and (not isinstance(domain, str) or not DOMAIN_RE.fullmatch(domain)):
+        raise CredError(f"{where}: cred.domain must be 1-64 characters of [A-Za-z0-9.-], or absent")
+    secret = block.get("secret_file")
+    if secret is None:
+        raise CredError(f"{where}: cred.secret_file is required")
+    if not isinstance(secret, str) or not secret.strip():
+        raise CredError(f"{where}: cred.secret_file must be the path of a one-line secret file")
+    return SiteCreds(user=user, domain=domain, secret_file=Path(secret.strip()))
 
 
 def _opened(path: Path, where: str) -> tuple[int, os.stat_result]:
@@ -83,3 +131,21 @@ def read_secret_file(path: Path, where: str) -> bytes:
         return os.read(fd, SECRET_MAX_BYTES + 1)
     finally:
         os.close(fd)
+
+
+def read_one_line(path: Path) -> str:
+    """The one-line secret itself: exactly one trailing LF (or CRLF) stripped and nothing else
+    stripped, on the descriptor `read_secret_file` checked. A refusal names the path alone — it
+    never quotes a byte of what it read."""
+    data = read_secret_file(path, str(path))
+    for ending in (b"\r\n", b"\n"):
+        if data.endswith(ending):
+            data = data[:-len(ending)]
+            break
+    try:
+        line = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise CredError(f"{path}: must hold exactly one line of text") from None
+    if not line or "\n" in line or "\r" in line:      # empty, a blank line, or more than one line
+        raise CredError(f"{path}: must hold exactly one line")
+    return line
