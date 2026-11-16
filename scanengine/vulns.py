@@ -9,15 +9,19 @@ rebuild without a KB never attaches, renders or fires rules on rows from another
 vulns.json that exists but cannot be parsed is `UNREADABLE`, not no rows: the report says the CVE
 results are unreadable, never that the lookup did not happen.
 
-vulns.json is {"knowledge_base": {...}, "vulns": [rows]}: the rows are
+vulns.json is {"knowledge_base": {...}, "vulns": [rows], "ruled_out": [rows]}: the rows are
 scanengine.vulnkb.model's VulnFinding.to_json(), sorted; knowledge_base dates the KB's feeds
-from its meta rows. A bare array (written before the date line) still loads.
+from its meta rows. ruled_out is the CVEs the distro layer decided fixed by a backport
+(RuledOut.to_json()): the negative that was looked up and decided, never a finding, never a
+rule input, never a risk total. A run from before the key has none, which reads as "not
+recorded" (`load_ruled_out` -> None), never as none ruled out. A bare array (written before
+the date line) still loads.
 
 The services are the inventory's port records (inventory.build): the nmap product string as the
 banner, nmap's CPEs and version. Matching, confidence and the KEV/EPSS join are
-scanengine.vulnkb.model.analyse_vulns; nothing is decided here. A port with neither is passed
-over, and counted (`services_without_product`), so a step that matched nothing cannot be read as
-a step that looked everything up and found the network clean.
+scanengine.vulnkb.model.analyse_vulns_all; nothing is decided here. A port with neither is
+passed over, and counted (`services_without_product`), so a step that matched nothing cannot be
+read as a step that looked everything up and found the network clean.
 """
 import json
 import os
@@ -28,7 +32,7 @@ from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from scanengine.vulnkb.model import analyse_vulns
+from scanengine.vulnkb.model import analyse_vulns_all
 from scanengine.vulnkb.observe import ObservedService
 from scanengine.vulnkb.store import VulnStore
 from scanengine.vulnkb.update import VULNKB_TABLES, default_store_path
@@ -157,9 +161,10 @@ def kb_as_of(store: VulnStore) -> dict:
     return kb
 
 
-def _write(path: Path, findings, kb: dict) -> None:
+def _write(path: Path, findings, ruled_out, kb: dict) -> None:
     data = {"knowledge_base": kb,
-            "vulns": [f.to_json() for f in findings]}     # analyse_vulns sorts (device, port, cve)
+            "vulns": [f.to_json() for f in findings],
+            "ruled_out": [r.to_json() for r in ruled_out]}   # both sorted by (device, port, cve)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, path)
@@ -195,7 +200,7 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
             return VulnsResult("skipped", f"the vulnerability knowledge base at {path} holds no "
                                           f"CVEs: {GET_A_KB}")
         services = observed_services(devices)
-        findings = analyse_vulns(services, store)
+        findings, ruled_out = analyse_vulns_all(services, store)
         kb = kb_as_of(store)
     except sqlite3.Error as exc:
         return VulnsResult("failed", f"{path}: cannot read the vulnerability knowledge base "
@@ -203,11 +208,12 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
     finally:
         if store is not None:
             store.close()
-    _write(Path(run_dir) / VULNS_JSON, findings, kb)
+    _write(Path(run_dir) / VULNS_JSON, findings, ruled_out, kb)
     return VulnsResult("done", counts={
         "services": len(services),
         "services_without_product": ports_without_product(devices),
         "cves": len(findings),
+        "ruled_out": len(ruled_out),
         "kev": sum(1 for f in findings if f.kev),
         "distro": sum(1 for f in findings if f.confidence == "distro"),
         "banner": sum(1 for f in findings if f.confidence == "banner")})
@@ -238,6 +244,20 @@ def load_vulns(run_dir: Path) -> "list[dict] | _Unreadable | None":
     if data is UNREADABLE:
         return UNREADABLE
     rows = data.get("vulns") if isinstance(data, dict) else data
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def load_ruled_out(run_dir: Path) -> list[dict] | None:
+    """vulns.json's `ruled_out` rows: the CVEs the distro's own data rules out for the build the
+    banner shows, each with the release and the fixed version that decided it. A row of that kind
+    is never a finding, never a rule input and never a risk total — nothing but the reader that
+    wants the whole lookup attaches it. None when there is no vulns.json, when it cannot be read
+    or when it has no such key (a run written before the key existed): "not recorded", which is
+    not "nothing was ruled out". An empty list is the run that ruled nothing out."""
+    data = _load(run_dir)
+    if not isinstance(data, dict):          # absent, UNREADABLE, or the earliest bare-array form
+        return None
+    rows = data.get("ruled_out")
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
 
 

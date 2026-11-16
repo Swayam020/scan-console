@@ -8,7 +8,9 @@ Wazuh connector. Emission rules (plan Task 11):
    finding for the same (device, port, cve) is not also emitted. Decision
    'vulnerable-nofix' (affected, no fix released) is the same with status
    'vulnerable, no fix released'.
-3. Distro decision 'fixed' (the backport case) -> nothing.
+3. Distro decision 'fixed' (the backport case) -> no finding: a RuledOut row
+   with the release and the fixed version the OVAL row named, under vulns.json's
+   own 'ruled_out' key. Never a vulns row, never a rule input, never a risk.
 4. Distro-named banner the distro layer cannot verify -> at most one object,
    status 'distro-patched, unverified', source 'oval', confidence 'banner'
    (the lowest tier, so nothing can escalate it; cvss is context only).
@@ -34,6 +36,7 @@ from scanengine.vulnkb.store import Confidence, VulnStore
 
 UNVERIFIED = "distro-patched, unverified"
 NOFIX = "vulnerable, no fix released"
+RULED_OUT = "fixed by distro backport"
 
 
 @dataclass(frozen=True)
@@ -58,26 +61,65 @@ class VulnFinding:
                 "nuclei_hint": self.nuclei_hint, "cvss_version": self.cvss_version}
 
 
-def _sort_key(f: VulnFinding) -> tuple:
-    return (f.device, f.port is None, f.port or 0, f.cve)
+@dataclass(frozen=True)
+class RuledOut:
+    """One distro 'fixed' decision: the upstream version is affected, the distro's own
+    OVAL row says this build carries the fix in a backport. Other tools still report it,
+    so it is kept as the negative that was looked up and decided — never a finding, a
+    rule input or a risk."""
+    device: str
+    port: int | None
+    cve: str
+    release: str | None            # the release the OVAL row decided it against
+    fixed_version: str | None      # the package version that carries the fix
+    cvss: float | None
+    kev: bool
+    epss: float | None
+    cvss_version: str | None       # '4.0' | '3.1' | '3.0' | '2.0'
+
+    def to_json(self) -> dict:
+        return {"device": self.device, "port": self.port, "cve": self.cve,
+                "release": self.release, "fixed_version": self.fixed_version,
+                "cvss": self.cvss, "kev": self.kev, "epss": self.epss,
+                "cvss_version": self.cvss_version, "status": RULED_OUT, "source": "oval"}
+
+
+def _sort_key(row: VulnFinding | RuledOut) -> tuple:
+    return (row.device, row.port is None, row.port or 0, row.cve)
 
 
 def analyse_vulns(services: list[ObservedService], store: VulnStore) -> list[VulnFinding]:
     """Banner match, distro match, priority join and hint lookup, with the
     rules in this module's docstring. Sorted by (device, port, cve)."""
+    return analyse_vulns_all(services, store)[0]
+
+
+def analyse_vulns_all(
+    services: list[ObservedService], store: VulnStore
+) -> tuple[list[VulnFinding], list[RuledOut]]:
+    """The same lookup, the 'fixed' decisions kept beside the findings: (findings,
+    ruled out), each sorted by (device, port, cve)."""
     banner = match_banner_layer(services, store)
     decisions = {(d.service.device, d.service.port, d.cve_id): d
                  for d in match_distro_layer(services, store, banner)}
     out: dict[tuple, VulnFinding] = {}
+    ruled: dict[tuple, RuledOut] = {}
     for b in banner:
         key = (b.service.device, b.service.port, b.cve_id)
-        if key in out:
+        if key in out or key in ruled:
             continue
         if not b.suppressed:
             source, confidence, status = "nvd", "banner", "vulnerable"
         else:
             d = decisions.get(key)
             if d is not None and d.decision == "fixed":
+                backport = store.get_cve(b.cve_id)
+                prio = join_priority(b.cve_id, store)
+                ruled[key] = RuledOut(
+                    device=b.service.device, port=b.service.port, cve=b.cve_id,
+                    release=d.release, fixed_version=d.fixed_version,
+                    cvss=backport.cvss_score if backport else None, kev=prio.kev,
+                    epss=prio.epss, cvss_version=backport.cvss_version if backport else None)
                 continue
             if d is not None and d.decision == "vulnerable":
                 source, confidence, status = "oval", "distro", "vulnerable"
@@ -93,7 +135,7 @@ def analyse_vulns(services: list[ObservedService], store: VulnStore) -> list[Vul
             kev=prio.kev, epss=prio.epss, status=status,
             nuclei_hint=hint_for(b.cve_id, store) is not None,
             cvss_version=record.cvss_version if record else None)
-    return sorted(out.values(), key=_sort_key)
+    return sorted(out.values(), key=_sort_key), sorted(ruled.values(), key=_sort_key)
 
 
 def write_vulns_json(findings: list[VulnFinding], path: Path) -> None:

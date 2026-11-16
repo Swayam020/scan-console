@@ -98,8 +98,9 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     assert res.state == "done" and res.reason is None
     assert rows(run) == EXPECTED
     # 9100 has neither product string nor CPE: matched nothing, and counted as what it was
-    assert res.counts == {"services": 3, "services_without_product": 1, "cves": 6, "kev": 1,
-                          "distro": 3, "banner": 3}
+    assert res.counts == {"services": 3, "services_without_product": 1, "cves": 6,
+                          "ruled_out": 1,       # 0204: fixed at exactly this package version
+                          "kev": 1, "distro": 3, "banner": 3}
 
 
 def test_a_missing_kb_skips_the_step_with_a_note_and_creates_nothing(tmp_path, no_network):
