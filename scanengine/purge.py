@@ -32,6 +32,10 @@ operator's filters say, because the operator is owed the "we left this alone" li
 covers the tree, the policy and the filters and nothing else — no timestamp, no age — so the same
 tree hashes the same at two times and a promise survives the gap between the dry run and the apply.
 `write_plan` leaves it as `run.json` is left: a `.tmp`, then `os.replace`.
+
+The walk behind a plan is `_sweep`, and `retention_gap` is that same walk with no filters and only
+raw kept, so the dashboard's "raw is past its keep" line and a dry run's `totals:` cannot disagree
+about what is overdue in a site (Task 14, D9).
 """
 import fnmatch
 import hashlib
@@ -513,6 +517,50 @@ def _own_age(run_id: str, now: datetime) -> int:
     return max(0, (now - _aware(run_id_time(run_id))).days)
 
 
+def _sweep(site_dir: Path, runs: list[RunDir], held: dict[str, str], *, policy: Retention,
+           want: dict, at: datetime) -> tuple[list[Entry], list[Kept], list[str]]:
+    """The one walk `build_plan` and `retention_gap` share: every file `site_files` will hand over,
+    classified, aged and weighed against this policy and these filters, so a file is overdue for one
+    reader exactly when it is overdue for the other.
+
+    `want` is the normalised filter triple (`FILTER_KEYS`, all three keys present); `held` is the
+    `protected` answer for the same `runs` at the same `at`, and a held run contributes nothing here
+    at all — its own `kept` line is the caller's to write, because a whole folder is one line. The
+    size of an entry is one `stat`, never a read and never a hash: the point of the walk being shared
+    is that the dashboard can afford to do it on a page load."""
+    entries, kept, unclassified = [], [], []
+    ages = {r.id: r.age_days for r in runs}
+    for rel, path in site_files(site_dir):
+        cls = classify(rel)
+        run_id, is_log = _belongs_to(rel)
+        if cls == "unclassified":
+            unclassified.append(rel)             # kept, and printed, whatever the filters say (D2)
+            continue
+        if run_id in held:
+            continue                             # the whole run is kept, and named once, by the caller
+        days = getattr(policy, CLASS_DAYS[cls])
+        if days is None:
+            kept.append(Kept(site_rel=rel, cls=cls, reason=NEVER_KEPT.format(cls=cls)))
+            continue
+        if is_log:
+            age = _own_age(run_id, at)           # belongs to that run, ages by its own id
+        elif run_id in ages:
+            age = ages[run_id]
+        else:
+            kept.append(Kept(site_rel=rel, cls=cls, reason=NO_AGE))
+            continue
+        floor = days if want["older_than_days"] is None else max(days, want["older_than_days"])
+        if age < floor:
+            continue
+        if want["class"] is not None and cls != want["class"]:
+            continue
+        if want["run"] is not None and run_id != want["run"]:
+            continue
+        entries.append(Entry(site_rel=rel, run_id=run_id, cls=cls, size_bytes=path.stat().st_size,
+                             rule=f"{cls}>{days}d", age_days=age))
+    return entries, kept, unclassified
+
+
 def build_plan(site: Site, site_dir: Path, *, policy: Retention, filters: dict,
                now: datetime) -> Plan:
     """The plan one `scan purge` of this site would carry out, read from disk at `now`, touching
@@ -540,36 +588,7 @@ def build_plan(site: Site, site_dir: Path, *, policy: Retention, filters: dict,
     if want["run"] is not None and (not named or named[0].state is None):
         raise ValueError(NO_RUN_JSON.format(run_id=want["run"], site=site.name))
     held = protected(site_dir, runs, site=site, now=at)
-    ages = {r.id: r.age_days for r in runs}
-    entries, kept, unclassified = [], [], []
-    for rel, path in site_files(site_dir):
-        cls = classify(rel)
-        run_id, is_log = _belongs_to(rel)
-        if cls == "unclassified":
-            unclassified.append(rel)             # kept, and printed, whatever the filters say (D2)
-            continue
-        if run_id in held:
-            continue                             # the whole run is kept, and named once, below
-        days = getattr(policy, CLASS_DAYS[cls])
-        if days is None:
-            kept.append(Kept(site_rel=rel, cls=cls, reason=NEVER_KEPT.format(cls=cls)))
-            continue
-        if is_log:
-            age = _own_age(run_id, at)           # belongs to that run, ages by its own id
-        elif run_id in ages:
-            age = ages[run_id]
-        else:
-            kept.append(Kept(site_rel=rel, cls=cls, reason=NO_AGE))
-            continue
-        floor = days if want["older_than_days"] is None else max(days, want["older_than_days"])
-        if age < floor:
-            continue
-        if want["class"] is not None and cls != want["class"]:
-            continue
-        if want["run"] is not None and run_id != want["run"]:
-            continue
-        entries.append(Entry(site_rel=rel, run_id=run_id, cls=cls, size_bytes=path.stat().st_size,
-                             rule=f"{cls}>{days}d", age_days=age))
+    entries, kept, unclassified = _sweep(site_dir, runs, held, policy=policy, want=want, at=at)
     for run_id, reason in held.items():
         kept.append(Kept(site_rel=run_id, cls=RUN_CLASS, reason=reason))
     plan = Plan(site=site.name, policy=policy, filters=want,
@@ -578,6 +597,36 @@ def build_plan(site: Site, site_dir: Path, *, policy: Retention, filters: dict,
                 unclassified=sorted(unclassified), plan_hash="")
     _assert_plan(plan)
     return replace(plan, plan_hash=plan_hash(plan))
+
+
+def retention_gap(site: Site, site_dir: Path, *, policy: Retention,
+                  now: datetime) -> dict | None:
+    """What the dashboard says about this site's raw: `{"runs": n, "files": n, "bytes": n,
+    "raw_days": d}` for the raw that is past this site's own keep, or None when there is none of it.
+
+    This is `build_plan`'s raw half and nothing more — the same `run_dirs`, the same `protected`, the
+    same `_sweep` with no operator filters — because the page's numbers and `scan purge`'s `totals:`
+    line have to be the same numbers (Task 14, D9). Only raw is counted: it is the class that grows
+    without anyone noticing, the one the notice nudges about, and the one that never has to be
+    regenerated to be missed. A site whose `raw_days` is None never purges raw at all, so nothing of
+    it can be overdue and no walk is taken for it.
+
+    Cost is one directory walk, one `stat` per candidate and a `run.json` read per run — no file body
+    opened, nothing hashed — which is what makes it honest to do on every page load (open issue 5).
+    A site with no run folders has no raw to report either, and answers None like any other site with
+    nothing overdue."""
+    if policy.raw_days is None:
+        return None                              # this site never purges raw, so raw is never overdue
+    at = _aware(now)
+    runs = run_dirs(site_dir, now=at)
+    held = protected(site_dir, runs, site=site, now=at)
+    entries, _, _ = _sweep(site_dir, runs, held, policy=policy,
+                           want={k: None for k in FILTER_KEYS}, at=at)
+    overdue = [e for e in entries if e.cls == "raw"]
+    if not overdue:
+        return None
+    return {"runs": len({e.run_id for e in overdue}), "files": len(overdue),
+            "bytes": sum(e.size_bytes for e in overdue), "raw_days": policy.raw_days}
 
 
 def _assert_plan(plan: Plan) -> None:

@@ -13,7 +13,12 @@ every number is recounted from that run's files at request time and nothing is r
 the last request. The missing-tool line is page-level and says nothing about a site: a scanner
 that is not installed is a stage every scan here will quietly skip, and which tools the inventory
 could not find is named once, at the top, rather than repeated per site. Like the scope page,
-the inventory is reached as `tools.inventory()` through the module, so one patch covers both."""
+the inventory is reached as `tools.inventory()` through the module, so one patch covers both.
+
+The retention line is the third per-site fact (`retention_notice`): a purge is a command a person
+runs, never a scan side effect, so raw ageing past a site's own keep is something the page says out
+loud rather than cleans up quietly — counted by `scanengine.purge.retention_gap`, the same walk the
+dry run plans from, and affordable on a page load because it only ever stats."""
 import importlib.util
 from collections.abc import Callable
 from datetime import datetime
@@ -35,7 +40,8 @@ from app.web_hosts import router as hosts_router
 from app.web_runs import router as runs_router
 from app.web_scans import router as scans_router
 from app.web_scope import router as scope_router
-from scanengine import tools
+from scanengine import purge, tools
+from scanengine.site import SiteError, load_site
 
 DEFAULT_PORT = 8765
 
@@ -82,6 +88,30 @@ def missing_tools() -> list[str]:
                   if not info.path and name in tools.STAGE_TOOLS)
 
 
+def mib(n: int) -> str:
+    """A byte count the way every size on this console is written: MiB, one decimal. Raw grows by
+    megabytes, so a count of bytes is not a number a person reads; the site's own dry run prints the
+    exact bytes, and this is the same size at the precision the page can carry."""
+    return f"{n / (1024 * 1024):.1f} MiB"
+
+
+def retention_notice(c: Console, site: str, now: Callable[[], datetime]) -> dict | None:
+    """The dashboard's D9 line for one site, or None when there is nothing to say: raw tool output
+    past this site's own `raw_days`, counted by the same function `scan purge` plans from, so the
+    page and a dry run cannot disagree.
+
+    Every part of it is a per-site fact read from that site's own files, so every part of it can fail
+    the way that site has already failed: a site whose `site.yml` or scope file will not load has no
+    policy to be overdue under, and a tree that cannot be walked has no count. Either is the absence
+    of a notice, never an error page — the row's own `error` panel already says what is wrong."""
+    try:
+        loaded = load_site(site, c.sites_root)
+        gap = purge.retention_gap(loaded, c.runs_root / site, policy=loaded.retention, now=now())
+    except (SiteError, OSError):
+        return None
+    return None if gap is None else {**gap, "size": mib(gap["bytes"])}
+
+
 def create_app(runs_root: Path, sites_root: Path, launcher=None,
                clock: Callable[[], datetime] = datetime.now,
                port: int = DEFAULT_PORT, *,
@@ -116,6 +146,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
         for row in overview:                       # each site's own numbers, from its own files
             row["board"] = site_board(c, row["site"])
             row["kpis"] = row["board"]["kpis"] if row["board"] else None
+            row["retention"] = retention_notice(c, row["site"], clock)
         return c.render(request, "dashboard.html",
                         {"overview": overview, "sites_root": c.sites_root,
                          "missing_tools": missing_tools()})

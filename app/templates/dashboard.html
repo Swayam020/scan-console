@@ -35,6 +35,16 @@
     {{ row.error }}</p>
   {% endif %}
 
+  {% if row.retention %}
+  {# D9: nothing here deletes itself, so raw past its keep is a fact to say out loud and a command to
+     run, not a cleanup to do quietly. The numbers are `purge.retention_gap`'s — the same walk
+     `scan purge` plans from — so this line and a dry run's `totals:` cannot disagree. No run ids and
+     no addresses: it is a nudge to run a command, not a second listing of the site. #}
+  <p class="notice notice-warn" id="retention-{{ row.site }}">raw tool output from
+    {{ row.retention.runs }} run(s) is past its {{ row.retention.raw_days }}-day keep
+    ({{ row.retention.size }}); nothing deletes itself — run scan purge --site {{ row.site }}</p>
+  {% endif %}
+
   {% if row.run %}
   {# The facts that say whether the numbers below can be trusted, before the numbers themselves:
      how fresh the run is and what it could not check. data-state keeps the raw state word. #}
