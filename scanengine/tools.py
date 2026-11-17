@@ -29,7 +29,7 @@ TOOL_ALIASES = {"testssl-mass": "testssl"}
 VERSION_ARGS = {"nmap": ["--version"], "nuclei": ["-version", "-duc"],
                 "naabu": ["-version", "-duc"], "httpx": ["-version", "-duc"],
                 "nxc": ["--version"], "testssl": ["--version"],
-                "ssh-audit": ["-h"], "arp-scan": ["--version"], "ping": ["--version"]}
+                "ssh-audit": ["-h"], "arp-scan": ["--version"], "ping": ["-V"]}   # iputils ping refuses --version
 VERSION_RE = re.compile(r"v?(\d+\.\d+(?:\.\d+)?)")
 # Binary identity: the guard runs whatever PATH order found, and a name proves nothing (Fedora's
 # /usr/bin/httpx is the Python HTTP client). Per tool: the argv to probe (None = VERSION_ARGS) and

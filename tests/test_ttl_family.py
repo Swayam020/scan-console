@@ -6,6 +6,7 @@ Windows / NetworkDevice off the TTL; we keep the same cheap hint and never let i
 an OS another stage settled. No network: a FakeGuard plays the sweep and every ping.
 """
 import json
+import re
 import subprocess
 
 import pytest
@@ -234,3 +235,26 @@ def test_an_old_hosts_json_without_the_ttl_keys_reads_unchanged(tmp_path):
         [{"ip": "192.0.2.10", "mac": "", "seen_by": "tcp"}]))
     dev, = build(tmp_path, {}, SCOPE)
     assert dev["role"] is None and dev["vendor"] == "" and dev["os_family_guess"] is None
+
+
+def test_the_ping_identity_probe_is_the_one_iputils_answers():
+    """iputils' ping refuses `--version` (it prints usage, which names no suite): only `-V` prints
+    "ping from iputils", so the probe must be -V or every real box rejects ping and no TTL is read."""
+    argv, pattern = tools.IDENTITY["ping"]
+    assert (argv or tools.VERSION_ARGS["ping"]) == ["-V"]
+    assert re.search(pattern, "ping from iputils 20250605\nlibcap: yes, IDN: yes\n")
+
+
+@pytest.mark.parametrize("error", [Refused("target '192.0.2.2' is not an in-scope literal IPv4"),
+                                   OSError("No such file or directory: 'ping'")])
+def test_discover_a_ping_the_guard_refuses_or_cannot_start_fails_no_stage(tmp_path, error):
+    def handler(tool, args, log):
+        if tool == "nmap":
+            (tmp_path / "discover.xml").write_text(nmap_xml(xhost("192.0.2.2")))
+            return 0
+        raise error
+    result = discover.run(make_ctx(tmp_path, FakeGuard(tmp_path, handler=handler),
+                                   tools=PING_TOOLS))
+    assert result.state == "done" and result.counts["live"] == 1
+    row, = read(tmp_path, "hosts.json")
+    assert row["ttl"] is None and row["os_family_guess"] is None

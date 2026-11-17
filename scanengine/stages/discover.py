@@ -10,6 +10,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from scanengine.grammar import Refused
 from scanengine.parsers import parse_arp_scan, parse_ip_addr, parse_ip_neigh, parse_nmap
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, timeout_reason
@@ -128,7 +129,7 @@ def _reply_ttl(ctx: StageContext, ip: str) -> int | None:
     log = f"ping/{ip}.log"
     try:
         rc = ctx.guard.call("ping", ["-c", "1", "-W", "2", "-n", ip], log, timeout=PING_TIMEOUT)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, Refused, OSError):
         return None                                 # a hint nobody answered fails no stage
     if rc != 0:
         return None                                 # iputils exits 1 on no reply
