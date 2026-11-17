@@ -106,6 +106,9 @@ def analyse_vulns_all(
     ruled: dict[tuple, RuledOut] = {}
     for b in banner:
         key = (b.service.device, b.service.port, b.cve_id)
+        # one key, one decision: only a tcp/udp pair repeats a (device, port, cve), and the tcp row
+        # is always first here (`inventory.build` sorts ports by (proto, port), tcp first, and
+        # `match_banner` sorts stably), so a repeat is the same CVE heard over the other protocol
         if key in out or key in ruled:
             continue
         if not b.suppressed:

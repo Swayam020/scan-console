@@ -237,7 +237,9 @@ annotated is unknown:</p>
 <p class="ids">{{ s.possible.cves | join(", ") }}</p>
 {% endif %}
 {% if s.ruled_out %}
-<p class="gline">{{ s.ruled_out.count }} ruled out: fixed in {{ s.ruled_out.release }} {{ s.ruled_out.fixed_version }}</p>
+{# Every version that decided one of these CVEs, each with the ids it decided; a group decided by
+   one version says no ids here, because the whole group is that one decision. #}
+<p class="gline">{{ s.ruled_out.count }} ruled out: fixed in {% for f in s.ruled_out.fixed %}{{ f.release }} {{ f.fixed_version }}{% if s.ruled_out.fixed | length > 1 %} ({{ f.cves | join(", ") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}</p>
 <p class="ids">{{ s.ruled_out.cves | join(", ") }}</p>
 {% endif %}
 {% endfor %}
@@ -569,20 +571,21 @@ run.json, so the build each tool ran as is not available here.</p>
 {% if vulns.appendix_unverified.more %}<p class="quiet">… and {{ vulns.appendix_unverified.more }} more device and product rows.</p>{% endif %}
 {% endif %}
 
-{% set ruled_groups = [] %}
-{% if vulns and vulns.hosts %}{% for h in vulns.hosts.rows %}{% for s in h.services if s.ruled_out %}{% set _ = ruled_groups.append((h, s)) %}{% endfor %}{% endfor %}{% endif %}
-{% if ruled_groups %}
-{# One row per service with a group the distro's own security data rules out, the release and the
-   package version that decided it beside the ids: the host view's decided negatives, listed in
-   full. No group, no appendix. #}
+{% if vulns and vulns.appendix_ruled and vulns.appendix_ruled.rows %}
+{# One row per service with a group the distro's own security data rules out, every release and
+   package version that decided one of its CVEs beside the ids: the host view's decided negatives,
+   listed in full — over every host the lookup decided anything about, not the 25 the table above
+   prints, because a host with nothing but ruled-out CVEs is just the host that table leaves out.
+   No group, no appendix. #}
 <h2 class="pb">Appendix I — CVEs the distro's own security data rules out</h2>
-<p class="quiet">Other scanners report these; this distro's security data shows the installed package already carries the fix, so each is ruled out as a vulnerability on this host. One row per device and service, every CVE id listed.</p>
+<p class="quiet">Other scanners report these; this distro's security data shows the installed package already carries the fix, so each is ruled out as a vulnerability on this host. One row per device and service, every CVE id listed, one line per release and fixed version that decided one of them.</p>
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>Release</th><th>Fixed in</th><th>CVEs</th><th>CVE ids</th></tr></thead>
 <tbody>
-{% for h, s in ruled_groups %}<tr><td>{{ h.name }}{% if h.name != h.id %} ({{ h.id }}){% endif %}</td><td>{{ s.port }} {{ s.product }}</td><td>{{ s.ruled_out.release }}</td><td>{{ s.ruled_out.fixed_version }}</td><td class="num">{{ s.ruled_out.count }}</td><td>{{ s.ruled_out.cves | join(", ") }}</td></tr>
+{% for r in vulns.appendix_ruled.rows %}<tr><td>{{ r.name }}{% if r.name != r.id %} ({{ r.id }}){% endif %}</td><td>{{ r.port }} {{ r.product }}</td><td>{% for f in r.ruled_out.fixed %}{{ f.release }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{% for f in r.ruled_out.fixed %}{{ f.fixed_version }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td class="num">{{ r.ruled_out.count }}</td><td>{{ r.ruled_out.cves | join(", ") }}</td></tr>
 {% endfor %}</tbody>
 </table>
+{% if vulns.appendix_ruled.more %}<p class="quiet">… and {{ vulns.appendix_ruled.more }} more device and service rows.</p>{% endif %}
 {% endif %}
 
 <p class="quiet">Generated {{ meta.generated }} from the files of run {{ meta.run_id }}.</p>

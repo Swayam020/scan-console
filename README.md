@@ -26,6 +26,7 @@ uv run scan eval [CASE] [--freeze]            # the corpus under eval/corpus/, o
 uv run scan purge --site example          # what a 90-day raw purge would delete; --apply deletes it
 uv run scan update-kb --download --i-understand-this-downloads-publisher-feeds   # online: CVE KB
 uv run scan export-kb --dest DIR   |   uv run scan import-kb --from DIR            # offline copy
+uv run scan export-cves RUN_DIR [--out FILE]  # every CVE the lookup decided, with its tier, as CSV
 ```
 
 ## Tool installation
@@ -90,7 +91,13 @@ cards and tables by device, product and CVE. `vulns.hide_low_nofix` in site.yml 
 moves Ubuntu "no fix released" CVEs with a known CVSS under 7 to Appendix G (no CVSS stays in the
 tables as "CVSS unknown"); "distro-patched, unverified" matches go to Appendix H and no rule
 fires on them — Appendix H prints one row per device, port and product, listing every CVE id of
-that group. Both are still counted, by CVE. The section and `vulns.json` (`{knowledge_base, vulns}`)
+that group. Both are still counted, by CVE. Every CVE the lookup decided also gets one of four
+tiers — `confirmed` (a distro or authenticated match), `likely` (a banner no distro data answers),
+`possible` (a distro-patched, unverified banner) and `ruled_out` — and the last of these is written
+to `vulns.json` under its own `ruled_out` key, one row per CVE with the release and package version
+that decided it, kept out of `vulns` so no rule, finding or risk total can read it as a
+vulnerability. The report's tiles, the console's run and device pages and `scan export-cves` all
+speak those four tiers. The section and `vulns.json` (`{knowledge_base, vulns, ruled_out}`)
 carry a "Knowledge base as of: NVD …, OVAL …, KEV …, EPSS …" line from the KB's feed dates. A
 rebuild whose step is skipped renames an earlier `vulns.json` to `vulns.stale.json`, never read.
 

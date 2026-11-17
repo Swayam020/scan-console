@@ -244,3 +244,51 @@ def test_the_csv_route_refuses_a_name_that_could_climb(tmp_path, monkeypatch):
     _app, _launcher, client = build(tmp_path, monkeypatch)
     assert client.get(f"/runs/BAD!/{RUN_ID}/cves.csv").status_code == 404
 
+
+# --- the two refusals of a run with nothing to export (review #11) --------------------------------
+
+def test_export_cves_refuses_a_run_that_wrote_no_vulns_json(tmp_path):
+    """No file: the refusal names the file, and it is the same one line the command prints."""
+    run_dir = plant(tmp_path, _files(doc=None))
+    text, error = cli.cves_csv(run_dir)
+    assert text is None and error is not None
+    assert str(run_dir / "vulns.json") in error and "wrote no vulns.json" in error
+
+
+def test_export_cves_refuses_a_vulns_json_it_cannot_read(tmp_path):
+    """A file the run wrote and this reader cannot parse is a different refusal from no file at all,
+    and a header over no rows would say neither: it would read as a lookup that decided nothing."""
+    run_dir = plant(tmp_path, _files())
+    (run_dir / "vulns.json").write_text('{"vulns": [{"cve": "CVE-0', encoding="utf-8")
+    text, error = cli.cves_csv(run_dir)
+    assert text is None and error is not None
+    assert str(run_dir / "vulns.json") in error and "cannot be read" in error
+
+
+def test_export_cves_prints_the_unreadable_refusal_as_one_line_and_exit_2(tmp_path, capsys):
+    """The command's answer to a half-written vulns.json: one line on stderr, exit 2, nothing on
+    stdout — the same shape as the refusal for a run with no file at all."""
+    run_dir = plant(tmp_path, _files())
+    (run_dir / "vulns.json").write_text('{"vulns": [{"cve": "CVE-0', encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["export-cves", str(run_dir)]) == 2
+    captured = capsys.readouterr()
+    assert len(captured.err.splitlines()) == 1 and "cannot be read" in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("body,words", [(None, "wrote no vulns.json"),
+                                        ('{"vulns": [{"cve": "CVE-0', "cannot be read")])
+def test_the_csv_route_404s_a_run_with_nothing_to_export(tmp_path, monkeypatch, body, words):
+    """Both answers, and one status: no file, and a file that cannot be read — the route has no rows
+    to serve either way, so it 404s naming the file, as the `/report.pdf` route does for a run with
+    no PDF. Nothing is served but a header over no rows."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    run_dir = plant(tmp_path, _files(doc=None if body is None else VULNS_DOC))
+    if body is not None:
+        (run_dir / "vulns.json").write_text(body, encoding="utf-8")
+    resp = client.get(f"{RUN_URL}/cves.csv")
+    assert resp.status_code == 404
+    assert "vulns.json" in resp.json()["detail"] and words in resp.json()["detail"]
+
+

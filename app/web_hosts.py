@@ -18,7 +18,10 @@ nothing about what the site has got.
 
 A device's own page carries the CVEs table too: every CVE this run's lookup checked against the
 device, each with its verdict — a distro-patched unverified or a backport-ruled-out row is a
-decision the lookup came to, and this page hides none of them — filtered by plain `?tier=` links.
+decision the lookup came to, and this page hides none of them — filtered by plain `?tier=` links. A
+run whose `vulns.json` exists and cannot be parsed says that in the same panel rather than hiding it,
+because "we could not read it" is not the same fact as "this run decided nothing here"; a run that
+wrote no file at all has no panel, because it decided nothing.
 
 A device's own page ends with its history: its presence and open ports in every run this one may
 be compared with (same range, same profile, finished), matched by MAC when the device shows one —
@@ -47,7 +50,9 @@ from scanengine.roles import role as _role, role_or_guess as _role_or_guess
 from scanengine.rules import SEVERITIES
 from scanengine.scope import parse_ipv4
 from scanengine.site import SiteError, load_site
-from scanengine.vulns import load_ruled_out, load_vulns
+# `VULNS_JSON` so the unreadable-results note names the file by the engine's own name for it, the way
+# the run page's own note does (`scanengine/report_vulns.py`)
+from scanengine.vulns import UNREADABLE, VULNS_JSON, load_ruled_out, load_vulns
 
 router = APIRouter()
 
@@ -271,11 +276,17 @@ def _cves(rd: rundata.RunData, device_id: str, tier: str, base: str) -> dict | N
     distro backport rules out alike, because the point of the panel is that nothing the lookup
     decided is hidden. In Task 2's order: a known-exploited CVE first whatever its tier, then the
     tier order, then CVSS. `tier` keeps one verdict's rows; a value that names no tier is the
-    whole list, not an error. None for a run with no readable vulns.json: a run that looked
-    nothing up has decided nothing to list. `base` is this device's own page URL, the one the
-    chips hang `?tier=` off."""
+    whole list, not an error. None for a run that wrote no vulns.json at all: a run that looked
+    nothing up has decided nothing to list. A run whose file this reader cannot parse gets the panel
+    with a sentence saying the results cannot be read — the run page's own warning, for one device —
+    because unreadable is a different fact from not-looked-up, and a panel that hid itself would
+    state the wrong one (`scanengine/vulns.py`: `UNREADABLE`). `base` is this device's own page URL,
+    the one the chips hang `?tier=` off."""
     rows = load_vulns(rd.dir)
-    if not isinstance(rows, list):        # no vulns.json, or an unreadable one: nothing decided
+    if rows is UNREADABLE:
+        return {"unreadable": True,
+                "note": f"CVE results unreadable: {VULNS_JSON} could not be read"}
+    if not isinstance(rows, list):        # no vulns.json: nothing was looked up, so nothing decided
         return None
     mine = [r for r in rows if r.get("device") == device_id]
     mine += [r for r in load_ruled_out(rd.dir) or [] if r.get("device") == device_id]
@@ -311,11 +322,15 @@ def _web_carried(device: dict) -> dict:
 
 def _detail(device: dict) -> dict:
     """One device as its own page shows it: everything the inventory holds about it, in the order
-    the page tells it, with the fields an older inventory never wrote shown as nothing."""
+    the page tells it, with the fields an older inventory never wrote shown as nothing. The role is
+    the one the table's own cell shows, the TTL's labelled guess included, so clicking a row never
+    walks a reader off the hint the row gave them; the filters and their select keep reading `_role`,
+    so a hinted device stays the unknown it is bucketed as."""
     ips = _str_list(device, "ips")
     return {
         "id": device["id"], "ips": ips or [device["id"]], "macs": _macs(device),
-        "names": _names(device), "vendor": _text(device, "vendor"), "role": _role(device),
+        "names": _names(device), "vendor": _text(device, "vendor"),
+        "role": _role_or_guess(device),
         "fragile": bool(device.get("fragile")), "smb_signing": _text(device, "smb_signing"),
         "agent": _agent_state(device), "agent_label": AGENT_LABELS[_agent_state(device)],
         "agent_info": _agent_info(device),

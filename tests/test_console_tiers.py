@@ -38,8 +38,10 @@ from html import unescape
 from pathlib import Path
 
 import pytest
+import yaml
 from test_web_runs import DONE_ID as RUN_ID, SITE, build, plant_run
 
+from app import web_runs
 from scanengine.report_vulns import TIERS, vulns_context
 from scanengine.run import StageState
 from scanengine.vulnkb.model import RULED_OUT, UNVERIFIED
@@ -118,12 +120,15 @@ TWO03["ports"].append({"port": 443, "proto": "tcp", "service": "https", "product
 
 
 def _plant(runs_root: Path, *, doc: dict | None = None, devices: list | None = None,
-           stages: dict | None = None, with_doc: bool = True) -> Path:
+           stages: dict | None = None, with_doc: bool = True, raw: str | None = None) -> Path:
     """The fixture run as the vulns step leaves it: run.json with its vulns stage, an inventory, an
-    empty findings.json and this vulns.json (`with_doc=False` writes none at all)."""
+    empty findings.json and this vulns.json (`with_doc=False` writes none at all, `raw` writes this
+    text instead of a document — a run whose file cannot be parsed)."""
     files = {"inventory.json": json.dumps(DEVICES if devices is None else devices),
              "findings.json": '{"findings": [], "rule_errors": []}'}
-    if with_doc:
+    if raw is not None:
+        files["vulns.json"] = raw
+    elif with_doc:
         files["vulns.json"] = json.dumps(VULNS_DOC if doc is None else doc)
     return plant_run(runs_root, RUN_ID, stages=STAGES if stages is None else stages, files=files)
 
@@ -269,7 +274,53 @@ def test_a_run_that_looked_nothing_up_keeps_the_not_looked_up_sentence(tmp_path,
     assert "data-tier" not in body
 
 
+# --- the site's own policy, and a vulns.json this console cannot read -----------------------------
+
+def _run_page_context(tmp_path, monkeypatch, site_vulns: dict | None):
+    """The fixture run under a site whose `vulns:` block is `site_vulns` (None: no block at all), as
+    `app/web_runs.py` builds it for the run page."""
+    for name in ("runs", "sites"):
+        root = tmp_path / name
+        if root.exists():
+            shutil.rmtree(root)
+    app, _launcher, _client = build(tmp_path, monkeypatch)
+    _plant(tmp_path / "runs")
+    cfg = yaml.safe_load((tmp_path / "sites" / SITE / "site.yml").read_text(encoding="utf-8"))
+    if site_vulns is not None:
+        cfg["vulns"] = site_vulns
+        (tmp_path / "sites" / SITE / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return web_runs._vulns(app.state.console, SITE, RUN_ID,
+                           {"stages": {"vulns": {"state": "done", "counts": {}}}})
+
+
+@pytest.mark.parametrize("site_vulns,expected", [({"hide_low_nofix": False}, False),
+                                                 ({"hide_low_nofix": True}, True),
+                                                 (None, True)])
+def test_the_run_pages_context_carries_the_sites_hide_low_nofix(tmp_path, monkeypatch,
+                                                                site_vulns, expected):
+    """`vulns: {hide_low_nofix: false}` in site.yml reaches the context the run page builds, the way
+    `scan report` passes it (review #4): the tables that context builds — the ones these tiles do not
+    read, and the first page ever to print `shown` will — cannot then describe the other policy than
+    the report's. No key is the product's own on."""
+    v = _run_page_context(tmp_path, monkeypatch, site_vulns)
+    assert v["hide_low_nofix"] is expected
+    assert v["tiers"]["confirmed"]["count"] == 3 and v["checked"] == 7   # the tiles, unchanged
+
+
 # --- a device's own page -------------------------------------------------------------------------
+
+def test_a_device_page_that_cannot_read_the_cve_results_says_so(tmp_path, monkeypatch):
+    """A truncated vulns.json is a different fact from a run that decided nothing about this device:
+    the CVEs panel stays and says the results cannot be read, the run page's own warning for one
+    device, instead of the section vanishing as if there were nothing to show (review #3)."""
+    body = _get(tmp_path, monkeypatch, host_url(WEB), raw='{"vulns": [{"cve": "CVE-0').text
+    assert 'id="cves"' in body, "the panel hid itself, which reads as nothing decided"
+    assert "cve results unreadable: vulns.json could not be read" in _words(body)
+    assert 'id="cve-filter"' not in body                 # nothing to filter, so no chips either
+    assert "data-tier" not in body                       # and no rows claimed for this device
+    # a run that wrote no vulns.json at all keeps the other answer: no panel, no warning
+    assert 'id="cves"' not in _get(tmp_path, monkeypatch, host_url(WEB), with_doc=False).text
+
 
 def test_the_device_page_lists_every_checked_cve_of_that_device_alone(tmp_path, monkeypatch):
     body = _get(tmp_path, monkeypatch, host_url(WEB)).text

@@ -19,7 +19,11 @@ and service, so the ones a distro backport rules out are shown as that decision 
 and the package version that decided it) instead of vanishing. A `possible` or `ruled_out` row is
 never called a vulnerability here and joins none of the tables, cards or totals above; it counts in
 its tier alone. `ruled_out_recorded` is what separates the run that wrote vulns.json's `ruled_out`
-key from the older one that wrote no such key: not recorded, which is not none ruled out.
+key from the older one that wrote no such key: not recorded, which is not none ruled out. A
+ruled-out group states every release and package version that decided one of its CVEs (`fixed`, one
+entry per pair, each with the ids that version decided), never one version for the group; and
+`appendix_ruled` is the same groups walked over every host the lookup decided anything about,
+uncapped, so the appendix can say what the capped host table left out.
 """
 from scanengine.text import plural
 from scanengine.vulnkb.model import NOFIX, RULED_OUT, UNVERIFIED
@@ -267,18 +271,28 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                 "cves": [str(r.get("cve")) for r in by_score]}
 
     def ruled_group(rs):
-        """The CVEs a distro backport rules out on one service, with the release and the package
-        version that decided it: a decided negative, so no CVSS of its own is shown beside it."""
-        by_cve = sorted(rs, key=lambda r: str(r.get("cve")))
-        return {"count": len(rs), "fixed_version": by_cve[0].get("fixed_version"),
-                "release": by_cve[0].get("release"), "cves": [str(r.get("cve")) for r in by_cve]}
+        """The CVEs a distro backport rules out on one service, with every release and package
+        version that decided one of them: a decided negative, so no CVSS of its own is shown beside
+        it. One entry per (release, fixed_version) and no one version for the group, because the
+        OVAL row that fixed one of these CVEs is not the row that fixed the next."""
+        by_fix: dict[tuple, list[str]] = {}
+        for r in rs:
+            by_fix.setdefault((r.get("release"), r.get("fixed_version")),
+                              []).append(str(r.get("cve")))
+        return {"count": len(rs),
+                "fixed": [{"release": release, "fixed_version": version, "cves": sorted(cves)}
+                          for (release, version), cves in
+                          sorted(by_fix.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1])))],
+                "cves": sorted(str(r.get("cve")) for r in rs)}
 
-    def hosts_table():
+    def hosts_rows():
         """One row per host the lookup decided anything about (`checked`, the ruled-out rows
         included), its services in port order, each standing on its rows or on its two groups
         alone: a host with nothing but unverified or nothing but ruled-out CVEs is still a host the
         lookup looked at. Hosts are ordered by what a reader would look at first — KEVs, then the
-        verdicts, worst first — then by device id."""
+        verdicts, worst first — then by device id. Uncapped: the host table caps this list, and
+        Appendix I walks all of it, because the hosts it exists for are the ones this sort puts
+        last."""
         per_host: dict[str, list[dict]] = {}
         for r in checked:
             per_host.setdefault(r.get("device"), []).append(r)
@@ -303,7 +317,17 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                         "services": services})
         out.sort(key=lambda h: (-h["kev"], -h["counts"]["confirmed"], -h["counts"]["likely"],
                                 -h["counts"]["possible"], str(h["id"])))
-        return _capped(out, TABLE_CAP)
+        return out
+
+    def appendix_ruled(hosts):
+        """Appendix I's rows: one per host and service with a group the distro rules
+        out, walked off the uncapped `hosts_rows()` in that list's own order — the hosts with
+        nothing but decided negatives are exactly the ones the capped table sorts away."""
+        return _capped([{"id": h["id"], "name": h["name"], "port": s["port"],
+                         "product": s["product"], "ruled_out": s["ruled_out"]}
+                        for h in hosts for s in h["services"] if s["ruled_out"]], APPENDIX_CAP)
+
+    hosts = hosts_rows()
 
     return {"status": status, "note": stage.reason if stage is not None else None,
             "total": len(rows), "shown": len(shown), "hidden_nofix": len(low_nofix),
@@ -318,7 +342,10 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # every CVE the lookup decided, with its verdict beside it: the four tiers counted,
             # all four added, and the run's own answer about its `ruled_out` key
             "tiers": _tier_counts(checked), "checked": len(checked),
-            "ruled_out_recorded": ruled_out is not None, "hosts": hosts_table(),
+            "ruled_out_recorded": ruled_out is not None,
+            # the per-host view, capped like every other table, and the same groups Appendix I lists
+            # in full: a reader of the capped table is sent to the appendix, not left short of it
+            "hosts": _capped(hosts, TABLE_CAP), "appendix_ruled": appendix_ruled(hosts),
             "by_device": _capped(by_device, TABLE_CAP), "by_product": _capped(by_product, TABLE_CAP),
             "by_cve": _capped(by_cve, TABLE_CAP),
             "appendix_nofix": listed(low_nofix), "appendix_unverified": unverified_groups(unverified),

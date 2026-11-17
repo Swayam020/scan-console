@@ -2,8 +2,10 @@
 which catches hosts that drop TCP (15 of 67 on 12 Nov). arp-scan (M5) adds an active ARP sweep
 when it can run: raw-socket caps, and a range on the scanner's own subnet (ARP stops at a router).
 Its replies count as ARP sightings exactly as the kernel table's do. Each live host then gets one
-ping whose reply's TTL is kept as an OS-family guess — a hint, never a sighting, and no ping
-binary says nothing."""
+ping whose reply's TTL is kept as an OS-family guess — a hint, never a sighting. How that probe went
+is recorded beside the ARP one as `counts["ping"]` (no binary, a rejected binary, nothing to ask,
+nothing answered, or used), so a report reader can tell the four reasons a run has no family hints
+from one another."""
 import ipaddress
 import json
 import re
@@ -44,8 +46,9 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("failed", reason=f"nmap exited {rc}")
     status, arp_scan = _arp_scan(ctx, targets)
     result = derive(ctx.run_dir, targets, ctx.read_neigh(), arp_scan)
-    _ping_families(ctx)
+    ping = _ping_families(ctx)
     result.counts["arp_scan"] = status
+    result.counts["ping"] = ping
     if not result.counts.get("live"):
         # a sweep that found nobody is a fact worth the run page, not a quiet `done` with a zero in
         # a count: say how many hosts, and how the ARP part of the sweep went, in the reason line
@@ -141,21 +144,32 @@ def _reply_ttl(ctx: StageContext, ip: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _ping_families(ctx: StageContext) -> None:
+def _ping_families(ctx: StageContext) -> str:
     """One ping per live host, sequentially, and the two extra keys on each hosts.json row. The
-    guess replaces no sighting: a host answers tcp, arp, or both, whatever its TTL says. No ping
-    binary, or one rejected, asks for nothing and says nothing; an older run folder re-reads
-    without the keys and no page notices."""
+    guess replaces no sighting: a host answers tcp, arp, or both, whatever its TTL says. An older run
+    folder re-reads without the keys and no page notices.
+
+    The return value is the probe's own outcome, recorded beside `arp_scan` as `counts["ping"]`:
+    `missing` (no binary at all), `rejected` (a binary the identity check turned down, a BusyBox
+    banner for one), `no live hosts` (nothing was asked), `no reply` (every host was silent, or
+    every ping was refused: the subnet did not answer), `used`. Which of these it was is the
+    difference between "this box has no ping", "this ping is not ping" and "this range drops ICMP",
+    and a run page that recorded nothing cannot tell a reader any of them."""
     info = ctx.tools.get("ping")
-    if info is None or not info.path or info.rejected:
-        return
+    if info is None or not info.path:
+        return "missing"
+    if info.rejected:
+        return "rejected"
     path = ctx.run_dir / "hosts.json"
     rows = json.loads(path.read_text())
     if not rows:
-        return
+        return "no live hosts"
     (ctx.run_dir / "ping").mkdir(exist_ok=True)
+    answered = 0
     for row in rows:
         ttl = _reply_ttl(ctx, row["ip"])
         row["ttl"] = ttl
         row["os_family_guess"] = ttl_family(ttl)
+        answered += ttl is not None
     path.write_text(json.dumps(rows, indent=1))
+    return "used" if answered else "no reply"

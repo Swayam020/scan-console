@@ -5,8 +5,10 @@ Ruled out, each with its count and a strip of the severities that tier counted �
 explains the two verdicts the tables above do not show, and a "CVEs by host" view after the existing
 tables: per host a heading with its KEV badge and its tier counts, per service a table of its confirmed
 and likely rows, one line for the service's possible group with its ids, one for its ruled-out group
-with the release and the package version that decided it. Appendix H stays as it was; Appendix I lists
-the ruled-out groups. A run whose `vulns.json` holds no `ruled_out` key prints "not recorded (older
+with every release and package version that decided one of its CVEs. Appendix H stays as it was;
+Appendix I lists the ruled-out groups, and it is built from an uncapped walk of the hosts
+(`appendix_ruled`) rather than from the 25-row host table, because the hosts it exists for are the
+ones that table sorts last. A run whose `vulns.json` holds no `ruled_out` key prints "not recorded (older
 run)" on the Ruled-out tile, never a zero.
 
 Nothing is computed here: every figure is the one `scanengine.report_vulns.vulns_context` put in the
@@ -29,7 +31,7 @@ import pytest
 
 import test_report_context as trc
 from scanengine.report import render_html
-from scanengine.report_vulns import NOTICES, vulns_context
+from scanengine.report_vulns import NOTICES, TABLE_CAP, vulns_context
 from scanengine.site import load_site
 from scanengine.vulnkb.model import RULED_OUT, UNVERIFIED
 
@@ -39,6 +41,7 @@ APACHE = "Apache httpd 2.4.52"
 SSH = "OpenSSH 8.9p1"
 RELEASE = "jammy"
 FIXED = "1:8.9p1-1ubuntu0.9"
+FIXED_B = "1:8.9p1-1ubuntu2.0"          # a second fix on the same release, for a two-row group
 WEB, FILE = "192.0.2.20", "192.0.2.21"
 
 # one row of each tier: two confirmed (a KEV on the web host, a medium on the file host), one likely,
@@ -376,6 +379,81 @@ def test_a_run_with_nothing_to_list_prints_no_appendix_i(unrecorded_page, groups
     assert "Appendix I" not in unrecorded_page               # nothing recorded, nothing listed
 
 
+# --- Appendix I over the uncapped walk of the hosts (review #1) -----------------------------------
+
+def _confirmed(device, cve):
+    """One confirmed row of the 30-host fixture below: same service, no KEV, no fan-out."""
+    return {"device": device, "port": 22, "cve": cve, "cvss": 7.5, "kev": False, "epss": None,
+            "confidence": "distro", "status": "vulnerable", "source": "oval"}
+
+
+def _ruled_on(device, cve, fixed):
+    """One ruled-out row of that fixture, on the same ssh service, this CVE's own fix."""
+    return {"device": device, "port": 22, "cve": cve, "release": RELEASE,
+            "fixed_version": fixed, "cvss": 9.1, "kev": False, "epss": None, "cvss_version": "3.1",
+            "status": RULED_OUT, "source": "oval"}
+
+
+def _thirty_hosts():
+    """30 hosts, one ssh service each: 25 with a confirmed CVE and the last 5 — the addresses
+    192.0.2.26 … 192.0.2.30 — carrying nothing but the group the distro rules out. The host table
+    sorts those five last and then caps at TABLE_CAP, so a capped appendix loses them."""
+    rows, devices, ruled = [], [], []
+    for n in range(1, 31):
+        ip = f"192.0.2.{n}"
+        devices.append(trc.device(ip, netbios=f"NODE{n:02d}", role="server",
+                                  ports=[trc.port(22, service="ssh", product=SSH)]))
+        if n <= TABLE_CAP:
+            rows.append(_confirmed(ip, f"CVE-2026-30{n:02d}"))
+        else:
+            ruled.append(_ruled_on(ip, f"CVE-2026-31{n:02d}", FIXED))
+    return rows, devices, ruled
+
+
+def test_the_appendix_context_walks_every_host_the_table_caps(tmp_path, site):
+    """30 hosts, the last 5 nothing but a decided negative: the table holds 25 and says 5 more, and
+    `appendix_ruled` holds all 5 of those groups, in the host table's own order, uncapped."""
+    rows, devices, ruled = _thirty_hosts()
+    ctx = vulns_context(rows, devices, stage=None, hide_low_nofix=True, ruled_out=ruled)
+    assert len(ctx["hosts"]["rows"]) == TABLE_CAP and ctx["hosts"]["more"] == 5
+    assert [r["id"] for r in ctx["appendix_ruled"]["rows"]] == [f"192.0.2.{n}"
+                                                               for n in range(26, 31)]
+    assert ctx["appendix_ruled"]["more"] == 0
+    assert set(ctx["appendix_ruled"]["rows"][0]) == {"id", "name", "port", "product", "ruled_out"}
+
+
+def test_appendix_i_lists_all_30_hosts_ruled_out_groups_however_short_the_table_is(
+        tmp_path, site):
+    """The appendix's own words are "one row per device and service, every CVE id listed", so a run
+    of 30 devices with 5 nothing-but-ruled-out hosts prints all 5 — the five the capped table above
+    has just stopped printing."""
+    rows, devices, ruled = _thirty_hosts()
+    page = _page(tmp_path / "thirty", site, rows, ruled)
+    body = appendix(page, "I")
+    for n in range(26, 31):
+        row_holding(body, f"CVE-2026-31{n:02d}")           # one row each, and no truncation note
+    assert "more device and service rows" not in body
+
+
+def test_appendix_i_states_every_fixed_version_of_a_group_and_its_own_cves(tmp_path, site):
+    """Two CVEs the distro backported at two different versions of one package (review #2): the
+    group's line and the appendix both say both versions, each with the CVE ids it decided, and
+    neither claims the first one fixed the pair."""
+    rows = [_confirmed(FILE, "CVE-2026-4001")]
+    ruled = [_ruled_on(FILE, "CVE-2026-4002", FIXED), _ruled_on(FILE, "CVE-2026-4003", FIXED_B)]
+    page = _page(tmp_path / "two-fixes", site, rows, ruled)
+    body = plain(hosts_body(page))
+    assert ("2 ruled out: fixed in "
+            f"{RELEASE} {FIXED} (CVE-2026-4002), {RELEASE} {FIXED_B} (CVE-2026-4003)" in body)
+    a = appendix(page, "I")
+    row = row_holding(a, "CVE-2026-4002")
+    assert row.count("192.0.2.21") == 1, "one row per device and service, not one per fix"
+    cells = [plain(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+    assert sum(1 for c in cells if RELEASE in c) == 1, f"the release is printed per row: {cells}"
+    assert any(FIXED in c and FIXED_B in c for c in cells), f"one Fixed-in cell, both lines: {cells}"
+    assert "CVE-2026-4002, CVE-2026-4003" in cells[-1], cells
+
+
 # --- a run that recorded nothing about its ruled-out CVEs ----------------------------------------
 
 def test_a_run_that_wrote_no_ruled_out_key_reads_as_not_recorded(unrecorded_page):
@@ -389,15 +467,24 @@ def test_a_run_that_wrote_no_ruled_out_key_reads_as_not_recorded(unrecorded_page
 
 # --- how the new page has to print --------------------------------------------------------------
 
+# Every font-size the report's own sheet sets, spelled out here instead of read back off it: read
+# from the same file, a set of "whatever the sheet says" is true whatever it says. The three are the
+# running header's 8.5 pt, the analyst notes' 9 pt, and the tier tile's figure at 20 pt — the one
+# size section 2b adds, and it is larger than the body's own, never smaller: a long CVE id list is
+# set at the table's own type, never a smaller one (and never in a `pre`). Change one of these
+# numbers in the sheet and this is the test that has to be told.
+ALLOWED_FONT_SIZES = {"8.5pt", "9pt", "20pt"}
+
+
 def test_the_new_markup_adds_no_smaller_type_and_no_preformatted_block(tier_page):
-    """Body text stays 10–12 pt: every size on this page is one the house sheet or the report's own
-    sheet already set, and a long CVE id list is a paragraph, never a `pre`."""
-    known = set()
-    for name in ("house.css", "report-extra.css"):
-        known |= set(re.findall(r"font-size:\s*([^;}]+)",
-                                (TEMPLATES / name).read_text(encoding="utf-8")))
-    added = set(re.findall(r"font-size:\s*([^;}]+)", css_of(tier_page))) - known
-    assert not added, f"new type, smaller than the body's own: {added}"
+    """Body text stays 10–12 pt: the sizes this page's sheet sets are the three above, the tier row's
+    own rule is the tile's figure, and a long CVE id list is a paragraph, never a `pre`."""
+    own = (TEMPLATES / "report-extra.css").read_text(encoding="utf-8")
+    sizes = {s.strip() for s in re.findall(r"font-size:\s*([^;}]+)", own)}
+    assert sizes == ALLOWED_FONT_SIZES, f"type this sheet sets that nobody listed: {sizes}"
+    tile = re.search(r"\.tier \.v\b[^{]*\{[^}]*font-size:\s*([^;}]+)", own)
+    assert tile and tile.group(1).strip() == "20pt", "the tier tile's figure is no longer 20 pt"
+    assert "font-size: 20pt" in css_of(tier_page), "this sheet is not on the page at all"
     assert "<pre" not in tier_page
 
 
@@ -409,7 +496,10 @@ def test_each_host_block_is_kept_whole_on_a_printed_page(tier_page):
 
 def test_the_tier_row_does_not_pin_a_fixed_number_of_columns(tier_page):
     """The KPI strip's rule is the last grid rule the tests read, so a second strip may not pin a
-    fixed column count after it."""
-    for rule in re.findall(r"\.tiers\s*\{([^}]*)\}", css_of(tier_page)):
+    fixed column count after it — and the row has to be reachable under that name at all, or the
+    loop below would check a rule that has moved away or been renamed."""
+    rules = re.findall(r"\.tiers\s*\{([^}]*)\}", css_of(tier_page))
+    assert rules, "no .tiers rule on the page: the tier row's own rule has moved or been renamed"
+    for rule in rules:
         if "grid-template-columns" in rule:
             assert "repeat(auto-fit" in rule, f"the tier row pins its columns: {rule}"

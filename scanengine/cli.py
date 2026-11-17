@@ -600,11 +600,13 @@ def cves_csv(run_dir: Path) -> tuple[str | None, str | None]:
     writes the text to stdout or to `--out`; the console's `/cves.csv` route serves it as a
     download; both call this, so the rows are built once."""
     rows = vulns.load_vulns(run_dir)
+    # the engine's own name for the file, the one the console's download route reads too
+    where = run_dir / vulns.VULNS_JSON
     if rows is None:
-        return None, (f"{run_dir / 'vulns.json'}: no CVE results to export — this run wrote no "
-                      f"vulns.json")
+        return None, (f"{where}: no CVE results to export — this run wrote no "
+                      f"{vulns.VULNS_JSON}")
     if rows is vulns.UNREADABLE:
-        return None, (f"{run_dir / 'vulns.json'}: no CVE results to export — this run wrote it "
+        return None, (f"{where}: no CVE results to export — this run wrote it "
                       f"and it cannot be read")
     names, products = _cves_inventory(run_dir)
     out = io.StringIO()

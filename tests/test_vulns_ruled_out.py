@@ -14,6 +14,7 @@ import pytest
 import scanengine.vulnkb.http as vulnkb_http
 from helpers import make_scope
 from scanengine import inventory, rules, vulns
+from scanengine.report_vulns import vulns_context
 from scanengine.vulnkb.model import RuledOut, analyse_vulns, analyse_vulns_all
 from scanengine.vulnkb.observe import ObservedService
 from scanengine.vulnkb.store import (CpeMatch, CveRecord, EpssRecord, KevRecord, OvalPackageState,
@@ -94,11 +95,18 @@ def test_a_ruled_out_row_carries_the_release_and_the_fixed_version_and_the_join(
 
 
 def test_analyse_vulns_is_still_the_first_answer_of_the_pair(store):
+    """`analyse_vulns` hands over the findings of the same lookup, sorted, whatever order the
+    services came in: compared against the list spelled out here, not against the other half of the
+    same call, which is the same answer twice and no check at all."""
     services = [_ubuntu("192.0.2.52"), _ubuntu("192.0.2.51")]
     pair = analyse_vulns_all(services, store)
     assert isinstance(pair, tuple) and len(pair) == 2
-    assert analyse_vulns(services, store) == pair[0]
-    assert analyse_vulns(list(reversed(services)), store) == pair[0]      # and still sorted
+    # the one CVE the distro leaves vulnerable on both hosts, in (device, port, cve) order
+    findings = [("192.0.2.51", 22, "CVE-0000-3003"), ("192.0.2.52", 22, "CVE-0000-3003")]
+    got = [(f.device, f.port, f.cve) for f in analyse_vulns(services, store)]
+    assert got == findings
+    assert [(f.device, f.port, f.cve)
+            for f in analyse_vulns(list(reversed(services)), store)] == findings   # still sorted
 
 
 def test_a_ruled_out_row_says_who_ruled_it_out():
@@ -109,6 +117,42 @@ def test_a_ruled_out_row_says_who_ruled_it_out():
         "device": "192.0.2.51", "port": 22, "cve": "CVE-0000-3001", "release": "jammy",
         "fixed_version": "1:9.9p9-1ubuntu0.5", "cvss": 9.0, "kev": True, "epss": 0.4,
         "cvss_version": "3.1", "status": FIXED, "source": "oval"}
+
+
+# --- the group a report builds from those rows says every version, not one (review #2) -----------
+
+def _context(store, device="192.0.2.51"):
+    """The report's CVE context over this KB's own ruled-out rows and nothing else: the two fixtures'
+    CVEs, one service, so the group below is the only thing the context has to say."""
+    _, ruled_out = analyse_vulns_all([_ubuntu(device)], store)
+    return vulns_context([], [], stage=None, hide_low_nofix=True,
+                         ruled_out=[r.to_json() for r in ruled_out])
+
+
+def test_a_group_of_two_backports_states_both_fixed_versions(store):
+    """One service, two CVEs the distro backported at two different versions (the fixture's 0.5 and
+    0.4): the group is not fixed at one version, so it lists both, each with the CVE ids that
+    version decided, and the single version of the whole group is gone (review #2)."""
+    group = _context(store)["hosts"]["rows"][0]["services"][0]["ruled_out"]
+    assert group["count"] == 2
+    assert group["fixed"] == [
+        # one entry per (release, fixed_version), by release then version, its own CVE ids sorted
+        {"release": "jammy", "fixed_version": "1:9.9p9-1ubuntu0.4", "cves": ["CVE-0000-3002"]},
+        {"release": "jammy", "fixed_version": "1:9.9p9-1ubuntu0.5", "cves": ["CVE-0000-3001"]}]
+    assert group["cves"] == ["CVE-0000-3001", "CVE-0000-3002"]
+    assert "fixed_version" not in group and "release" not in group
+
+
+def test_the_appendix_walk_carries_the_same_two_version_group(store):
+    """The appendix is the uncapped walk of the same hosts, so it states the same group — and a
+    single-backport service still reads as one entry, the way it always did."""
+    group = _context(store)["appendix_ruled"]["rows"][0]
+    assert group["id"] == "192.0.2.51" and group["port"] == 22
+    assert [f["fixed_version"] for f in group["ruled_out"]["fixed"]] == [
+        "1:9.9p9-1ubuntu0.4", "1:9.9p9-1ubuntu0.5"]
+    one = vulns_context([], [], stage=None, hide_low_nofix=True, ruled_out=[RULED_OUT_ROW])
+    assert one["appendix_ruled"]["rows"][0]["ruled_out"]["fixed"] == [
+        {"release": "jammy", "fixed_version": "1:9.9p9-1ubuntu0.5", "cves": ["CVE-0000-0204"]}]
 
 
 # --- the step's own document: the same vulns rows, one more key -----------------------------------
@@ -157,7 +201,10 @@ def test_the_step_writes_the_rows_the_model_returns(tmp_path):
     store = VulnStore.open_readonly(kb)
     try:
         findings, ruled_out = analyse_vulns_all(services, store)
-        assert analyse_vulns(services, store) == findings          # every earlier caller: unchanged
+        # every earlier caller still gets exactly the findings this fixture always produced, read
+        # off the fixture's own expected list and not off the other half of the same call
+        assert [(f.device, f.port, f.cve, f.confidence, f.status)
+                for f in analyse_vulns(services, store)] == EXPECTED
     finally:
         store.close()
     vulns.run_vulns(run, devices, kb)

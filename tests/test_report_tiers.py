@@ -150,8 +150,15 @@ def test_hosts_carry_their_services_rows_and_groups_exactly():
     assert ssh["port"] == 22 and ssh["product"] == SSH
     assert [r["cve"] for r in ssh["rows"]] == ["CVE-2026-2004"]
     assert ssh["possible"] is None
-    assert ssh["ruled_out"] == {"count": 1, "fixed_version": FIXED, "release": RELEASE,
+    # one entry per (release, fixed_version) with the ids that fix decided, and no one version for
+    # the group as a whole: the OVAL row that fixed one CVE did not fix the next (review #2)
+    assert ssh["ruled_out"] == {"count": 1, "fixed": [{"release": RELEASE, "fixed_version": FIXED,
+                                                        "cves": ["CVE-2026-2005"]}],
                                 "cves": ["CVE-2026-2005"]}
+    # the appendix's own uncapped walk holds this group, once, with what decided it
+    assert v["appendix_ruled"] == {"rows": [{"id": FILE, "name": "FILE02", "port": 22,
+                                             "product": SSH, "ruled_out": ssh["ruled_out"]}],
+                                   "more": 0}
 
 
 def test_rows_inside_a_service_order_kev_then_tier_then_cvss():
@@ -267,7 +274,7 @@ OLD_KEYS = {"status", "note", "total", "shown", "hidden_nofix", "unverified", "k
 def test_every_key_the_context_returned_before_is_still_returned():
     v = _main()
     assert OLD_KEYS <= set(v)
-    assert {"tiers", "checked", "ruled_out_recorded", "hosts"} <= set(v)
+    assert {"tiers", "checked", "ruled_out_recorded", "hosts", "appendix_ruled"} <= set(v)
     assert (v["devices"], v["kev"], v["banner"], v["unverified"], v["hidden_nofix"]) == \
         (2, 1, 1, 1, 0)
 

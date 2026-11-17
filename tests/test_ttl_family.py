@@ -158,6 +158,7 @@ def test_discover_pings_each_live_host_once_and_labels_each_reply(tmp_path):
                                          zip(up, (64, 255, 128))})
     result = discover.run(make_ctx(tmp_path, guard, tools=PING_TOOLS))
     assert result.state == "done" and result.counts["live"] == 3
+    assert result.counts["ping"] == "used"              # the hint went out and came back
     # one call per live address, in address order, each log named after the address it answers
     assert [t for t, _ in guard.calls] == ["nmap", "ping", "ping", "ping"]
     assert guard.logs == ["discover.log", "ping/192.0.2.2.log", "ping/192.0.2.3.log",
@@ -196,9 +197,53 @@ def test_discover_without_the_ping_binary_asks_for_nothing_says_nothing(tmp_path
     guard = sweep_and_ping(tmp_path, ["192.0.2.2"], {"192.0.2.2": ping_reply("192.0.2.2", 128)})
     result = discover.run(make_ctx(tmp_path, guard, tools=tool_infos("nmap")))
     assert result.state == "done" and [t for t, _ in guard.calls] == ["nmap"]
+    assert result.counts["ping"] == "missing"           # the count says which of the four it was
     row, = read(tmp_path, "hosts.json")
     # absent or null both read as "this run has no opinion on the family"
     assert row.get("os_family_guess") is None
+
+
+# --- what the stage records about the probe itself, beside `arp_scan` ---------------------------
+
+def test_discover_records_that_the_hint_was_used_when_any_reply_came(tmp_path):
+    """One answer out of two hosts is the hint being used: the other host's silence is that host's
+    own answer, and is no reason to say the probe went nowhere."""
+    guard = sweep_and_ping(tmp_path, ["192.0.2.2", "192.0.2.3"],
+                           {"192.0.2.2": ping_reply("192.0.2.2", 64)})
+    result = discover.run(make_ctx(tmp_path, guard, tools=PING_TOOLS))
+    assert result.state == "done" and result.counts["ping"] == "used"
+    assert [r["os_family_guess"] for r in read(tmp_path, "hosts.json")] == ["unix-like", None]
+
+
+def test_discover_records_no_reply_when_every_host_was_silent(tmp_path):
+    """Every ping asked, nothing answered: the run page can then say the subnet did not answer,
+    which is not the same fact as a box with no ping in it."""
+    guard = sweep_and_ping(tmp_path, ["192.0.2.2", "192.0.2.3"], {})
+    result = discover.run(make_ctx(tmp_path, guard, tools=PING_TOOLS))
+    assert result.state == "done" and result.counts["live"] == 2
+    assert result.counts["ping"] == "no reply"
+    assert [r["ttl"] for r in read(tmp_path, "hosts.json")] == [None, None]
+
+
+def test_discover_records_no_live_hosts_when_the_sweep_found_nobody(tmp_path):
+    """Nobody answered the sweep, so nothing was asked and nothing was refused: a third answer,
+    beside the binary and the silence."""
+    guard = sweep_and_ping(tmp_path, [], {})
+    result = discover.run(make_ctx(tmp_path, guard, tools=PING_TOOLS))
+    assert result.state == "done" and result.counts["live"] == 0
+    assert result.counts["ping"] == "no live hosts"
+    assert [t for t, _ in guard.calls] == ["nmap"]          # nothing was pinged
+
+
+def test_discover_records_a_rejected_ping_as_rejected(tmp_path):
+    """A BusyBox `ping` whose banner names no iputils is found and rejected: `missing` would say the
+    box has no ping at all, and the dashboard lists only a tool with no path (review #5)."""
+    guard = sweep_and_ping(tmp_path, ["192.0.2.2"], {"192.0.2.2": ping_reply("192.0.2.2", 64)})
+    result = discover.run(make_ctx(tmp_path, guard,
+                                   tools=tool_infos("nmap", rejected=("ping",))))
+    assert result.state == "done" and result.counts["live"] == 1
+    assert result.counts["ping"] == "rejected"
+    assert [t for t, _ in guard.calls] == ["nmap"]           # a rejected binary is asked for nothing
 
 
 # --- the inventory carries the guess, and an older run folder still reads ----------------------

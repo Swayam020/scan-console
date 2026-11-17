@@ -180,6 +180,13 @@
     <p class="quiet">Every CVE this run's lookup decided about this device. A
       <em>ruled out</em> row is the decision a distro fix came to, not a finding.</p>
   </div>
+  {% if cves.unreadable %}
+  {# The third answer, and not the empty one below: this run wrote the results and they cannot be
+     read, which is not the same as this device having nothing decided about it. The run page says
+     the same thing about the same file (`app/templates/run.html`). #}
+  <p class="notice notice-warn" id="vuln-unreadable">{{ cves.note }} — so this page can say nothing
+    about what the lookup decided here, in either direction.</p>
+  {% else %}
   <p class="chips" id="cve-filter">
     {% for chip in cves.chips %}<a class="chip" href="{{ chip.href }}">{{ chip.words }}
       {{ chip.count }}</a>
@@ -200,6 +207,7 @@
   {% else %}
   <p class="empty">No CVE of this run matches this device{% if cves.tier != "all" %} under that
     filter — the chips above show what the other verdicts hold.{% endif %}.</p>
+  {% endif %}
   {% endif %}
 </section>
 {% endif %}

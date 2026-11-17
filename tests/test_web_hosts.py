@@ -107,6 +107,11 @@ LEGACY = {"id": "198.51.100.7", "ips": ["198.51.100.7"], "macs": [], "vendor": "
 HOSTILE_VENDOR = 'Canon <script>alert(1)</script>" onmouseover="alert(2)'
 HOSTILE = [dict(DEVICE_B, id="192.0.2.40", macs=["aa:00:00:00:00:0d"],
                 names={"netbios": None, "rdp": None, "tls": []}, vendor=HOSTILE_VENDOR)]
+# A device no rule labelled, whose one ping answered with a router's TTL: the hosts table shows the
+# family the TTL hints at, labelled the guess it is (`scanengine/roles.py`: `role_or_guess`).
+GUESSED = dict(DEVICE_C, id="192.0.2.60", ips=["192.0.2.60"], macs=[], role=None,
+               vendor="", fragile=False, os_family_guess="network-device",
+               ports=[{"port": 22, "proto": "tcp", "service": "ssh", "product": "OpenSSH 8.9"}])
 
 
 def no_launch(argv, log_path, env):
@@ -337,6 +342,23 @@ def test_a_device_page_shows_identity_agent_ports_web_hits_and_evidence(client):
     assert "http-title-site-login" in body
     assert "192.0.2.11 merged with 192.0.2.10: same MAC aa:00:00:00:00:0a" in body
     assert f'href="{HOSTS_URL}"' in body                           # back to the table
+
+
+def test_the_ttl_guess_the_table_shows_is_the_guess_the_device_page_shows(tmp_path):
+    """One device, no rule-given role, a ping whose TTL hints at a family: the table's cell and that
+    device's own page say the same labelled guess, so clicking a row does not walk the reader off the
+    hint the row just gave them. What the page shows is presentation only — the role filter still
+    counts this device as the unknown its rules left it, and the select offers that word alone."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=[GUESSED, DEVICE_B])
+    body = made.get(HOSTS_URL).text
+    assert "Network device (TTL guess)" in row_html(body, "192.0.2.60")
+    page = made.get(f"{HOSTS_URL}/192.0.2.60").text
+    assert "Network device (TTL guess)" in page, "the device page says `unknown` instead"
+    assert 'value="unknown"' in select_html(body, "role")     # the bucket this device stays in …
+    assert "guess" not in select_html(body, "role"), "a guess was offered as a role to filter on"
+    assert "192.0.2.60" in row_html(made.get(HOSTS_URL, params={"role": "unknown"}).text,
+                                    "192.0.2.60")
 
 
 def test_a_device_page_lists_the_findings_that_name_the_device(client):
