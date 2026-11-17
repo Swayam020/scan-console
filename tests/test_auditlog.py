@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from helpers import make_scope
+from helpers import ECHO, make_scope
 from scanengine import auditlog
 from scanengine.auditlog import ROTATED_GLOB, append, audit_files, rotate
 from scanengine.grammar import Ctx, Grammar, target_ip
@@ -239,7 +239,7 @@ def ctx(tmp_path):
 
 
 def make_guard(ctx, tmp_path, **extra):
-    return Guard(ctx, tmp_path / AUDIT, {"echoer": "/usr/bin/echo"},
+    return Guard(ctx, tmp_path / AUDIT, {"echoer": ECHO},
                  {"echoer": Grammar(positional=target_ip)}, **extra)
 
 

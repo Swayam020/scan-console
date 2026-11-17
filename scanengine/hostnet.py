@@ -1,0 +1,104 @@
+"""The `ip -4` questions this engine asks of its own host, answered on a host that has no `ip`.
+
+Linux runs the argv it was given, unchanged. macOS ships no iproute2, so `run` answers the same
+argv from `route`, `ifconfig` and `arp` and prints the answer in `ip`'s own line format: the three
+readers of that format (`run.parse_route_src`, `parsers.parse_ip_addr`, `parsers.parse_ip_neigh`)
+stay the only readers, and no caller has to know which host it is on. An argv this module does not
+know answers nothing, which every caller already reads as "this host did not say"."""
+import ipaddress
+import re
+import subprocess
+import sys
+
+IFACE_RE = re.compile(r"^(\S+?): flags=")
+# `inet 192.0.2.83 netmask 0xffffff00 broadcast …`, or point-to-point: `inet A --> B netmask 0x…`
+INET_RE = re.compile(r"^\s+inet (\d+\.\d+\.\d+\.\d+) (?:--> \S+ )?netmask 0x([0-9a-fA-F]{1,8})")
+# `? (192.0.2.1) at 0:0:5e:0:53:a on en0 ifscope [ethernet]`; `(incomplete)` is not an address
+ARP_RE = re.compile(r"^\S+ \((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on (\S+)(.*)$")
+ROUTE_IFACE_RE = re.compile(r"^\s*interface: (\S+)", re.M)
+BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
+
+
+def run(argv, **kw):
+    """`subprocess.run`, except that on macOS an `ip …` argv is answered by this module."""
+    if sys.platform != "darwin" or not argv or argv[0] != "ip":
+        return subprocess.run(argv, **kw)
+    return subprocess.CompletedProcess(argv, 0, stdout=_darwin_ip(list(argv[1:])), stderr="")
+
+
+def _darwin_ip(args: list[str]) -> str:
+    words = [a for a in args if not a.startswith("-")]
+    if words[:2] == ["route", "get"] and len(words) == 3:
+        iface = ROUTE_IFACE_RE.search(_out(["route", "-n", "get", words[2]]))
+        return route_src_line(words[2], iface.group(1), _out(["ifconfig"])) if iface else ""
+    if words[:1] == ["addr"]:
+        return ifconfig_to_ip_addr(_out(["ifconfig"]))
+    if words[:1] == ["neigh"]:
+        return arp_to_ip_neigh(_out(["arp", "-an"]))
+    return ""
+
+
+def _out(argv: list[str]) -> str:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True).stdout
+    except OSError:
+        return ""
+
+
+def ifconfig_to_ip_addr(text: str) -> str:
+    """`ifconfig` -> the lines `ip -4 -o addr show` prints: `N: iface    inet ADDR/PREFIX`."""
+    lines, iface, index = [], None, 0
+    for line in text.splitlines():
+        header = IFACE_RE.match(line)
+        if header:
+            iface, index = header.group(1), index + 1
+            continue
+        inet = INET_RE.match(line)
+        if inet and iface:
+            prefix = bin(int(inet.group(2), 16)).count("1")
+            lines.append(f"{index}: {iface}    inet {inet.group(1)}/{prefix}")
+    return "".join(f"{line}\n" for line in lines)
+
+
+def arp_to_ip_neigh(text: str) -> str:
+    """`arp -an` -> the lines `ip -4 neigh` prints: `ADDR dev IFACE lladdr MAC STATE`.
+
+    macOS prints an octet without its leading zero (`0:0:5e`), so each is padded to the form
+    every other tool here prints. Its table has no neighbour state: an entry that resolved is
+    written STALE — in the table, not confirmed this second — which is the weakest state
+    `parsers.NEIGH_LIVE` counts. The broadcast address and `permanent` entries (this host's own
+    addresses, multicast) are not neighbours, and Linux lists none of them."""
+    lines = []
+    for line in text.splitlines():
+        entry = ARP_RE.match(line)
+        if not entry:
+            continue
+        addr, mac, iface, rest = entry.groups()
+        mac = ":".join(octet.zfill(2) for octet in mac.lower().split(":"))
+        if mac == BROADCAST_MAC or "permanent" in rest.split():
+            continue
+        lines.append(f"{addr} dev {iface} lladdr {mac} STALE")
+    return "".join(f"{line}\n" for line in lines)
+
+
+def route_src_line(target: str, iface: str, ifconfig_text: str) -> str:
+    """The `TARGET dev IFACE src ADDR` line `ip -4 route get` prints, from the interface macOS
+    `route -n get` named: that interface's address on the target's own subnet when it has one (an
+    interface may carry aliases), else its first address; nothing when it has none."""
+    first = None
+    for line in ifconfig_to_ip_addr(ifconfig_text).splitlines():
+        fields = line.split()
+        if fields[1] != iface:
+            continue
+        mine = ipaddress.IPv4Interface(fields[3])
+        if _in_network(target, mine.network):
+            return f"{target} dev {iface} src {mine.ip}\n"
+        first = first or mine
+    return f"{target} dev {iface} src {first.ip}\n" if first else ""
+
+
+def _in_network(target: str, network: ipaddress.IPv4Network) -> bool:
+    try:
+        return ipaddress.IPv4Address(target) in network
+    except ValueError:
+        return False

@@ -30,9 +30,12 @@ def lock_of(d):
     return d / LOCK_FILE
 
 
+FD_DIR = "/proc/self/fd" if os.path.isdir("/proc/self/fd") else "/dev/fd"     # macOS has no /proc
+
+
 def fd_count():
-    """How many fds this process holds, including the one listdir opens on /proc/self/fd."""
-    return len(set(os.listdir("/proc/self/fd")))
+    """How many fds this process holds, including the one listdir opens on FD_DIR."""
+    return len(set(os.listdir(FD_DIR)))
 
 
 # --- what the lock is -------------------------------------------------------------------------------

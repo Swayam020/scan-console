@@ -3,11 +3,11 @@ so the console (M2) can poll it while the pipeline runs."""
 import json
 import os
 import re
-import subprocess
 from dataclasses import asdict, dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import datetime
 from pathlib import Path
+from scanengine import hostnet      # no blank line above: every line below keeps its number
 
 STAGE_STATES = ("queued", "running", "done", "skipped", "failed", "stopped")
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
@@ -106,12 +106,12 @@ def parse_route_src(text: str) -> str | None:
     return match.group(1) if match else None
 
 
-def scanner_ip_for(target: str, run=subprocess.run) -> str | None:
+def scanner_ip_for(target: str, run=hostnet.run) -> str | None:
     out = run(["ip", "-4", "route", "get", target], capture_output=True, text=True).stdout
     return parse_route_src(out)
 
 
-def local_ips(run=subprocess.run) -> set[str]:
+def local_ips(run=hostnet.run) -> set[str]:
     out = run(["ip", "-4", "-o", "addr"], capture_output=True, text=True).stdout
     ips = set()
     for line in out.splitlines():

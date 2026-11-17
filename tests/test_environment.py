@@ -57,7 +57,7 @@ VIRT_ARGV = ["systemd-detect-virt"]                        # the first thing the
 DMI_PRODUCT_PATH = "/sys/class/dmi/id/product_name"        # what the hypervisor left in its DMI
 DMI_VENDOR_PATH = "/sys/class/dmi/id/sys_vendor"           # and the other file it may have said
 DMI_PRODUCT = "Virtual Machine"
-IP_ARGV = ["ip", "-4", "-o", "addr", "show"]               # discover.py:19-20 reads this same argv
+IP_ARGV = ["ip", "-4", "-o", "addr", "show"]               # discover.py:20-21 reads this same argv
 IP_OUT = ("2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n"
           "3: eth1    inet 198.51.100.10/24 brd 198.51.100.255 scope global eth1\n")
 RESOLV_PATH = "/etc/resolv.conf"

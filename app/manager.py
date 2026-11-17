@@ -568,3 +568,12 @@ class ScanManager:
         for stage in state.stages.values():
             if stage.state == "running":
                 stage.state, stage.reason = "stopped", reason
+
+
+# macOS has no procfs, so the two /proc reads above answer nothing there: no recorded group ever
+# resolved to one of the run's tools, and a forced stop killed nothing and left nmap, naabu and
+# nuclei firing. On that host the same two questions are asked of the kernel (app/darwinproc.py).
+# Bound here, at the end, so every line above stays where the notes that cite it say it is.
+if sys.platform == "darwin":
+    from app.darwinproc import proc_argv as _proc_argv  # noqa: E402,F811
+    from app.darwinproc import proc_exe as _proc_exe  # noqa: E402,F811
