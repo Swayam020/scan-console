@@ -25,6 +25,7 @@ entry per pair, each with the ids that version decided), never one version for t
 `appendix_ruled` is the same groups walked over every host the lookup decided anything about,
 uncapped, so the appendix can say what the capped host table left out.
 """
+from scanengine.scope import ip_key
 from scanengine.text import plural
 from scanengine.vulnkb.model import NOFIX, RULED_OUT, UNVERIFIED
 from scanengine.vulnkb.nvd import NVD_NOTICE_TOU
@@ -37,6 +38,15 @@ NOFIX_HIDE_BELOW = 7.0
 SEVERITY_BANDS = ("critical", "high", "medium", "low", "unknown")
 NOTICES = (NVD_NOTICE_TOU, "EPSS data: FIRST.org",
            "Known-exploited flags: CISA Known Exploited Vulnerabilities catalog.")
+
+
+def addr_key(ip) -> tuple:
+    """An address sorts by number (192.0.2.9 before 192.0.2.10), as Appendix A does; an id that is
+    not an IPv4 address sorts after every address, by its text, instead of failing the report."""
+    try:
+        return (0, ip_key(str(ip)))
+    except ValueError:
+        return (1, str(ip))
 
 
 def label(row: dict) -> str:
@@ -316,7 +326,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                         "counts": {t: sum(1 for r in rs if tier(r) == t) for t in TIERS},
                         "services": services})
         out.sort(key=lambda h: (-h["kev"], -h["counts"]["confirmed"], -h["counts"]["likely"],
-                                -h["counts"]["possible"], str(h["id"])))
+                                -h["counts"]["possible"], addr_key(h["id"])))
         return out
 
     def appendix_ruled(hosts):

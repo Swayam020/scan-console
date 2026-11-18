@@ -562,7 +562,7 @@ def _cves_sort_key(row: dict) -> tuple:
     """ip, then port, then the tier order, then CVSS descending — an unknown CVSS last within its
     tier — then the CVE id, so two equal rows still land in one order every time."""
     cvss, port = row.get("cvss"), row.get("port")
-    return (str(row.get("device") or ""), port or 0,
+    return (report_vulns.addr_key(row.get("device") or ""), port or 0,
             report_vulns.TIERS.index(report_vulns.tier(row)),
             0 if _is_num(cvss) else 1, -(float(cvss) if _is_num(cvss) else 0.0),
             str(row.get("cve") or ""))

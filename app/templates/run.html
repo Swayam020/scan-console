@@ -229,7 +229,9 @@
                                  ("likely", "Likely"), ("possible", "Possible"),
                                  ("ruled_out", "Ruled out")] %}
           <div class="stat" data-tier="{{ name }}"><span class="k">{{ words }}</span>
-            <span class="v">{% if name == "checked" %}{{ vulns.checked }}{% elif name == "ruled_out" and not vulns.ruled_out_recorded %}not recorded (older run){% else %}{{ vulns.tiers[name].count }}{% endif %}</span></div>
+            <span class="v">{% if name == "checked" %}{{ vulns.checked }}{% elif name == "ruled_out" and not vulns.ruled_out_recorded %}–{% else %}{{ vulns.tiers[name].count }}{% endif %}</span>
+            {%- if name == "ruled_out" and not vulns.ruled_out_recorded %}
+            <span class="s">not recorded (older run)</span>{% endif %}</div>
           {% endfor %}
         </div>
         {% if cves_csv %}

@@ -184,6 +184,19 @@ def test_a_status_with_a_comma_in_it_is_quoted_and_a_ruled_out_row_keeps_its_fix
         ("CVE-2026-2007", RELEASE, FIXED), ("CVE-2026-2008", RELEASE, FIXED)]
 
 
+def test_the_csv_orders_addresses_by_number_not_by_string(tmp_path, capsys):
+    """192.0.2.9 before 192.0.2.10, as every other address list in the product sorts them."""
+    nine, ten = "192.0.2.9", "192.0.2.10"
+    devices = [_device(ten, "TEN", [(22, "ssh", SSH)]), _device(nine, "NINE", [(22, "ssh", SSH)])]
+    doc = {**VULNS_DOC, "vulns": [_row(ten, 22, "CVE-2026-2101", 5.0, confidence="distro"),
+                                  _row(nine, 22, "CVE-2026-2102", 5.0, confidence="distro")],
+           "ruled_out": []}
+    run_dir = plant(tmp_path, _files(devices, doc))
+    capsys.readouterr()
+    assert cli.main(["export-cves", str(run_dir)]) == 0
+    assert [r[0] for r in _rows(capsys.readouterr().out)[1:]] == [nine, ten]
+
+
 def test_export_cves_writes_the_same_rows_into_the_file_it_names(tmp_path, capsys):
     run_dir = plant(tmp_path, _files())
     dest = tmp_path / "checked-cves.csv"

@@ -204,6 +204,11 @@ def test_hosts_sort_by_kev_then_confirmed_then_likely_then_possible_then_id():
     tie = _v([_row(ip, 22, f"CVE-2026-040{n}", 5.0, confidence="distro")
               for n, ip in enumerate(("192.0.2.11", "192.0.2.10"))], hosts[:2])
     assert [h["id"] for h in tie["hosts"]["rows"]] == ["192.0.2.10", "192.0.2.11"]
+    # by address, not by string: .9 before .10
+    nine = [trc.device(ip, ports=[trc.port(22, product=SSH)]) for ip in ("192.0.2.10", "192.0.2.9")]
+    tie = _v([_row(ip, 22, f"CVE-2026-050{n}", 5.0, confidence="distro")
+              for n, ip in enumerate(("192.0.2.10", "192.0.2.9"))], nine)
+    assert [h["id"] for h in tie["hosts"]["rows"]] == ["192.0.2.9", "192.0.2.10"]
 
 
 def test_the_hosts_table_is_capped_like_the_other_tables():

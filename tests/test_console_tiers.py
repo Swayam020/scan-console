@@ -261,7 +261,10 @@ def test_an_older_vulns_json_reads_the_ruled_out_tile_as_not_recorded(tmp_path, 
     """No `ruled_out` key is a run that recorded nothing, not a run that ruled nothing out: the
     tile says so, and the other four still count this run's own 6 CVEs."""
     body = _get(tmp_path, monkeypatch, RUN_URL, doc={"vulns": ROWS}).text
-    assert "not recorded" in tiles(body)["ruled_out"]["figure"]
+    # the figure slot is a number's place: a dash there, the sentence on the tile's sub-line
+    assert tiles(body)["ruled_out"]["figure"] == "–"
+    region = body[body.index('data-tier="ruled_out"'):].split("</div>")[0]
+    assert re.search(r'<span class="s">\s*not recorded \(older run\)\s*</span>', region)
     assert {t: tiles(body)[t]["figure"] for t in ("checked", "confirmed", "likely", "possible")} \
         == {"checked": "6", "confirmed": "3", "likely": "2", "possible": "1"}
 
