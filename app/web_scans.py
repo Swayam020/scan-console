@@ -1,10 +1,10 @@
-"""The new-scan page: pick a site, an engagement, a range and stages, and start the run.
+"""The new-scan page: pick a site, an engagement, a range, hostnames and stages, start the run.
 
 The page checks what the CLI checks — the site loads, the engagement is in window and covers the
-range and profile, the range sits inside the site scope and leaves targets, and this host can run
-the stages the form selected — using the engine's own functions, so a refusal here says what the
-CLI would have said, before a run folder or a child process exists. The engine re-checks everything
-anyway (spec §7 "M2 decisions").
+range, every typed hostname and the profile, the range sits inside the site scope and leaves
+targets, and this host can run the stages the form selected — using the engine's own functions, so
+a refusal here says what the CLI would have said, before a run folder or a child process exists.
+The engine re-checks everything anyway (spec §7 "M2 decisions").
 
 STAGE_ORDER and profiles.yml: the app must not import the engine's pipeline — it pulls in
 `scanengine.guard`, and the app only ever launches the CLI — so the stage names are mirrored
@@ -27,6 +27,7 @@ from scanengine.engagement import Engagement, EngagementError
 from scanengine.engagement import check as engagement_check, load_engagement
 from scanengine.engagement import load_profiles
 from scanengine.engagement import ProfileError
+from scanengine.hostscope import split_hosts
 from scanengine.run import local_ips
 from scanengine.site import Site, SiteError, load_site
 
@@ -69,9 +70,11 @@ def _sites(c: Console) -> tuple[list[Site], list[dict]]:
 
 
 def _engagements(site: Site, now: datetime) -> list[dict]:
-    """One entry per engagement file, newest id first. The check runs over the engagement's own
-    first range and profile, so what marks it not selectable is its window or a changed scope —
-    never the half-filled form. `problems` are the engine's own lines, shown as written."""
+    """One entry per engagement file, newest id first. The check asks only whether the approval
+    itself stands — its window, its first profile, the scope hash — given no range and no host to
+    judge, so an approval of hostnames and no range is not answered by reading `ranges[0]`. What
+    marks one not selectable is its window, its profiles or a changed scope, never the half-filled
+    form. `problems` are the engine's own lines, shown as written."""
     out = []
     d = site.engagements_dir()
     files = sorted(d.glob("*.yml"), reverse=True) if d.is_dir() else []
@@ -80,12 +83,26 @@ def _engagements(site: Site, now: datetime) -> list[dict]:
             eng = load_engagement(site, f.stem)
         except EngagementError as exc:
             out.append({"id": f.stem, "selectable": False, "profiles": [], "ranges": [],
-                        "problems": [str(exc)]})
+                        "hosts": [], "problems": [str(exc)]})
             continue
-        problems = engagement_check(eng, site, eng.ranges[0], eng.profiles[0], now=now)
+        problems = engagement_check(eng, site, None, eng.profiles[0], now=now)
         out.append({"id": eng.id, "selectable": not problems, "profiles": list(eng.profiles),
-                    "ranges": list(eng.ranges), "problems": problems})
+                    "ranges": list(eng.ranges), "hosts": list(eng.hosts), "problems": problems})
     return out
+
+
+def _target_problems(eng: Engagement, site: Site, range_text: str, profile: str,
+                     now: datetime, names: list[str]) -> list[str]:
+    """Every reason this approval does not cover what the form posted to scan: the range once,
+    then one host check per hostname — the same checks `scan run` runs, and it says a line the
+    first time only, so a refusal here reads like the CLI's own. An empty range is no range to
+    check: an approval of names alone carries none, and a names-only run has no addresses."""
+    target = range_text or None
+    problems = engagement_check(eng, site, target, profile, now=now)
+    for name in names:
+        problems += [p for p in engagement_check(eng, site, target, profile, now=now, host=name)
+                     if p not in problems]                    # the shared lines are said once
+    return problems
 
 
 def _preview(site: Site, range_text: str) -> dict:
@@ -225,7 +242,9 @@ def new_scan(request: Request, site: str = ""):
     return _render(request, 200, site_name=site, site=chosen, engagements=engagements,
                    profiles=ready["profiles"] if ready is not None else [],
                    values={"engagement": ready["id"] if ready is not None else "",
-                           "range": ready["ranges"][0] if ready is not None else "",
+                           # a names-only approval has no range to offer, only its hostnames
+                           "range": ready["ranges"][0] if ready and ready["ranges"] else "",
+                           "hosts": ",".join(ready["hosts"]) if ready is not None else "",
                            "profile": profile, "stages": stages,
                            "baseline": True, "analyst": True, "full_web": False,
                            "allow_gaps": False},
@@ -235,6 +254,7 @@ def new_scan(request: Request, site: str = ""):
 @router.post("/scans")
 def create_scan(request: Request, token: str = Form(default=""), site: str = Form(default=""),
                 engagement: str = Form(default=""), range: str = Form(default=""),
+                hosts: str = Form(default=""),
                 profile: str = Form(default=""), stages: list[str] = Form(default_factory=list),
                 baseline: str | None = Form(default=None),
                 analyst: str | None = Form(default=None),
@@ -261,8 +281,12 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
             eng = load_engagement(chosen, engagement)
         except EngagementError as exc:
             errors.append(str(exc))
+    names, refused = split_hosts(hosts)              # the check the CLI's --target runs itself
+    errors.extend(refused)
+    if not range and not names:                             # a run has to have a target
+        errors.append("give a range or at least one hostname")
     if eng is not None:
-        errors.extend(engagement_check(eng, chosen, range, profile, now=now))
+        errors.extend(_target_problems(eng, chosen, range, profile, now, names))
         profiles = list(eng.profiles)
     else:
         profiles = []
@@ -275,7 +299,7 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
         errors.append(f"unknown stage {s!r}; choose from {', '.join(STAGE_ORDER)}")
     if not chosen_stages:
         errors.append("choose at least one stage: " + ", ".join(STAGE_ORDER))
-    if chosen is not None:
+    if chosen is not None and range:                 # no range typed: the names are the targets
         try:
             targets = chosen.scope().hosts(range, exclude=local_ips())
         except ValueError as exc:
@@ -295,8 +319,9 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
         return _render(request, status_code, site_name=site, site=chosen,
                        engagements=_engagements(chosen, now) if chosen is not None else [],
                        profiles=profiles,
-                       values={"engagement": engagement, "range": range, "profile": profile,
-                               "stages": chosen_stages, "baseline": baseline is not None,
+                       values={"engagement": engagement, "range": range, "hosts": hosts,
+                               "profile": profile, "stages": chosen_stages,
+                               "baseline": baseline is not None,
                                "analyst": analyst is not None, "full_web": full_web is not None,
                                "allow_gaps": allow_gaps is not None},
                        errors=errors, gaps=gaps, running=running, submitted=True)
@@ -310,6 +335,7 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
         site_name, run_id = c.manager.start(ScanRequest(
             site=site, engagement=engagement, range=range, profile=profile,
             stages=chosen_stages, baseline=baseline is not None,
+            hosts=tuple(names),                      # the names as posted, one --target each
             # an unticked box posts nothing, so absent means off — but only where a box was shown
             analyst=analyst is not None or chosen is None or chosen.analyst is None,
             full_web=full_web is not None, allow_gaps=allow_gaps is not None))

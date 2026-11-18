@@ -10,6 +10,7 @@ from helpers import make_scope
 from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity
+from scanengine.scope import NameMap
 
 
 @pytest.fixture
@@ -124,6 +125,22 @@ def test_no_audit_extra_adds_no_keys(ctx, tmp_path):
                    {"echoer": Grammar(positional=target_ip)})
     g.vet("echoer", ["192.0.2.5"])
     assert set(audit_lines(tmp_path)[-1]) == {"ts", "run", "result", "tool", "args", "targets"}
+
+
+def test_an_allowed_name_call_audits_the_name(tmp_path):
+    """A call that names a host the run resolved, pinned to the address it resolved to, is audited
+    with that name next to the target: the line says which host was probed and where it went."""
+    run = tmp_path / "run"
+    run.mkdir()
+    ctx = Ctx(make_scope(["192.0.2.0/24"]), run, tmp_path / "tpl",
+              names=NameMap((("app.example.com", ("192.0.2.3",)),)))
+    Guard(ctx, tmp_path / "audit.jsonl", {"httpx": "/bin/true"}).vet(
+        "httpx", ["-u", "http://192.0.2.3:443", "-H", "Host: app.example.com", "-sni",
+                  "app.example.com", "-json", "-o", "httpx.jsonl"])
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "ALLOWED"
+    assert rec["names"] == ["app.example.com"]
+    assert rec["targets"] == ["http://192.0.2.3:443"]
 
 
 def test_stop_kills_tool_and_its_children(ctx, tmp_path):

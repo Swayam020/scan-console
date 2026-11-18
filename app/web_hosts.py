@@ -246,10 +246,13 @@ def _smb(device: dict) -> dict | None:
 
 
 def _http(device: dict) -> list[dict]:
+    # `name` is the name a name-target's call answered for, pinned to this address (Task 6); a
+    # service reached on the bare address has none, and shows none.
     return [{"port": h.get("port", "?"), "url": _text(h, "url"),
              "status": h.get("status") if type(h.get("status")) is int else None,
              "title": _text(h, "title"), "webserver": _text(h, "webserver"),
-             "tech": _str_list(h, "tech")} for h in _dicts(device, "http")]
+             "tech": _str_list(h, "tech"), "name": _text(h, "name")}
+            for h in _dicts(device, "http")]
 
 
 def _tls_issues(device: dict) -> list[dict]:
@@ -320,6 +323,15 @@ def _web_carried(device: dict) -> dict:
             and isinstance(tag.get("carried_from"), str)}
 
 
+def _cdn_lines(device: dict) -> list[str]:
+    """What a CDN's edge says about itself: one line per name that edge answered for, the same words
+    the report's inventory row uses. An unlabelled device, and every inventory written before the
+    edge table, has nothing to say."""
+    if not _text(device, "cdn"):
+        return []
+    return [f"CDN edge for {n}" for n in _str_list(device, "cdn_names")]
+
+
 def _detail(device: dict) -> dict:
     """One device as its own page shows it: everything the inventory holds about it, in the order
     the page tells it, with the fields an older inventory never wrote shown as nothing. The role is
@@ -331,6 +343,7 @@ def _detail(device: dict) -> dict:
         "id": device["id"], "ips": ips or [device["id"]], "macs": _macs(device),
         "names": _names(device), "vendor": _text(device, "vendor"),
         "role": _role_or_guess(device),
+        "cdn": _text(device, "cdn"), "cdn_edges": _cdn_lines(device),
         "fragile": bool(device.get("fragile")), "smb_signing": _text(device, "smb_signing"),
         "agent": _agent_state(device), "agent_label": AGENT_LABELS[_agent_state(device)],
         "agent_info": _agent_info(device),
@@ -422,7 +435,9 @@ def host_page(request: Request, site: str, run_id: str, device_id: str, tier: st
     site that has a SIEM, its ports, the CVEs this run checked against it with the verdict each
     one earned (`?tier=` keeps one verdict's rows; anything else, nothing included, is the whole
     list), the web templates that hit it, the findings that name it, the evidence behind its
-    identity, and its history in the runs of this site it can be compared with."""
+    identity, and its history in the runs of this site it can be compared with. A service the run
+    reached by a name says which, and a device its own answers labelled a CDN's edge says what it
+    is an edge for."""
     c = console(request)
     if parse_ipv4(device_id) is None:
         raise HTTPException(status_code=404,

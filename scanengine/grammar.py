@@ -3,7 +3,10 @@
 A call is accepted only if every token is explained by the tool's grammar. Targets must be
 literal in-scope IPv4 (scope.allow minus scope.deny); output paths must resolve inside the run
 folder; rate and concurrency flags are forced by the grammar or the guard and can never be
-supplied by a caller. Adding a flag means adding it here, with a test.
+supplied by a caller. A call may name one of this run's host names instead — as a Host header, an
+SNI name or testssl's own URI — but only pinned to one of the addresses the run resolved that name
+to (see `_vet_name_call`); a bare hostname a tool would resolve itself is never accepted.
+Adding a flag means adding it here, with a test.
 """
 import os
 import re
@@ -13,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from scanengine.scope import Scope
+from scanengine.scope import NameMap, Scope, parse_ipv4
 
 
 class Refused(Exception):
@@ -25,6 +28,7 @@ class Ctx:
     scope: Scope
     run_dir: Path
     templates_dir: Path
+    names: NameMap = NameMap()      # what this run's name targets resolved to; empty = no names
 
 
 Validator = Callable[[str, Ctx], str]
@@ -51,7 +55,10 @@ def _port_ok(port: str) -> bool:
     return ASCII_PORT.fullmatch(port) is not None and 1 <= int(port) <= 65535
 
 
-def target_url(value: str, ctx: Ctx) -> str:
+def _url_target(value: str, ctx: Ctx, name_ok: bool = False) -> str:
+    """An http(s) URL target: no userinfo, no path or query, a port in range, and the host part a
+    plain literal. `name_ok` (testssl's own URI, which carries its own pin) also accepts one of
+    this run's names in the host position."""
     try:
         parts = urlsplit(value)
     except ValueError:
@@ -69,8 +76,15 @@ def target_url(value: str, ctx: Ctx) -> str:
     host = parts.hostname or ""
     if parts.netloc != (host if port is None else f"{host}:{port}"):
         raise Refused(f"target {value!r} host part is not a plain IPv4")
-    target_ip(host, ctx)
+    if name_ok and parse_ipv4(host) is None:
+        _name_is_a_run_target(value, host, ctx)
+    else:
+        target_ip(host, ctx)
     return value
+
+
+def target_url(value: str, ctx: Ctx) -> str:
+    return _url_target(value, ctx)
 
 
 def target_hostport(value: str, ctx: Ctx) -> str:
@@ -79,6 +93,76 @@ def target_hostport(value: str, ctx: Ctx) -> str:
         raise Refused(f"target {value!r} has an invalid port")
     target_ip(host, ctx)
     return value
+
+
+# an already normalised A-label hostname (Task 1 normalises what a run is given; the grammar never
+# normalises, it only refuses one that is not already normalised). An IPv4 matches it too, so a
+# validator checks for an address first.
+# Every label 1-63 characters, no hyphen at either edge (RFC 1123), so `a.example.com` is a name.
+LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+NAME_SPEC = re.compile(LABEL + r"(?:\." + LABEL + r")+")
+# exactly one Host header, one space or none, no port, no second header, no CR or LF
+HOST_HEADER = re.compile(r"[Hh]ost: ?(" + NAME_SPEC.pattern + ")")
+
+
+def _name_is_a_run_target(value: str, host: str, ctx: Ctx) -> None:
+    if not NAME_SPEC.fullmatch(host) or not ctx.names.known(host):
+        raise Refused(f"hostname target {value!r} is not a run target: a bare hostname would "
+                      "be resolved by the tool itself")
+
+
+def host_header(value: str, ctx: Ctx) -> str:
+    """The whole value is one Host header naming a host: whether that name is one of this run's
+    targets, and pinned, is the name rule in `Grammar._vet_name_call`."""
+    if HOST_HEADER.fullmatch(value) is None:
+        raise Refused(f"host header {value!r} must be exactly 'Host: <hostname>', no port, "
+                      "no other header")
+    return value
+
+
+def sni_name(value: str, ctx: Ctx) -> str:
+    if NAME_SPEC.fullmatch(value) is None:
+        raise Refused(f"SNI name {value!r} is not a plain lowercase hostname")
+    return value
+
+
+def ip_pin(value: str, ctx: Ctx) -> str:
+    """testssl's `--ip`: an in-scope literal IPv4 — the address the call's name is pinned to."""
+    return target_ip(value, ctx)
+
+
+def target_pinned_hostport(value: str, ctx: Ctx) -> str:
+    """testssl's target: an in-scope `ip:port` as always, or one of this run's names as
+    `NAME:port` or `scheme://NAME:port`; the name's pin is the call's own `--ip`."""
+    if "://" in value:
+        return _url_target(value, ctx, name_ok=True)
+    host, sep, port = value.partition(":")
+    if sep and not _port_ok(port):
+        raise Refused(f"target {value!r} has an invalid port")
+    if parse_ipv4(host) is None:
+        _name_is_a_run_target(value, host, ctx)
+        return value
+    return target_hostport(value, ctx)                # ip:port, exactly as before names existed
+
+
+def _named_host(value: str) -> str | None:
+    """The hostname a token names, or None: a `Host: NAME` header, a plain NAME, `NAME:port` or
+    `scheme://NAME[:port]`. An address, an output path and a flag's keyword name no host."""
+    match = HOST_HEADER.fullmatch(value)
+    token = value.partition("://")[2] if "://" in value else value
+    host = match.group(1) if match else token.split(":")[0]
+    if parse_ipv4(host) is not None or NAME_SPEC.fullmatch(host) is None:
+        return None
+    return host
+
+
+def call_names(args: list[str], ctx: Ctx) -> tuple[str, ...]:
+    """The names a vetted call carries, for the audit line. Only a name this run's map knows
+    counts, so an output path that reads like a host (`httpx.jsonl`) is not one; the name rule in
+    `Grammar._vet_name_call` has already refused every other name the call carried."""
+    found = (n for n in (_named_host(token) for token in args)
+             if n is not None and ctx.names.known(n))
+    return tuple(dict.fromkeys(found))
 
 
 def out_path(value: str, ctx: Ctx) -> str:
@@ -152,6 +236,61 @@ class Grammar:
     # stops parsing options at its target (testssl.sh: "URI comes last")
     forced_before: tuple[str, ...] = ()
     single_target_last: bool = False             # exactly one positional target, the final token
+    # valued flags whose value names a host for this call (`-H`, `-sni`), and the flag carrying the
+    # IP that name is pinned to (`--ip`), or None meaning the call's own target IPs are the pin.
+    # Both default, so a grammar that never names a host vets exactly as it did.
+    name_flags: frozenset[str] = frozenset()
+    name_pinned: str | None = None
+    # (flag, value) pairs the guard puts first, like forced_before, but the caller can replace one
+    # by giving that flag: testssl's --ip, `one` for a range call and the address for a name call.
+    # `defaults` would put them after the target, which testssl never reads (URI comes last).
+    defaults_before: tuple[tuple[str, str], ...] = ()
+
+    def _vet_name_call(self, rest: list[str], ctx: Ctx, targets: list[str]) -> None:
+        """A call naming a host names one host, one this run resolved, and pinned: the address it
+        was pinned to is one of that name's addresses and is not fragile — in that order, so a
+        call naming a stranger alongside a target is refused for the stranger. Nothing here
+        resolves: the run resolved the name at its start (scanengine.resolve), and a name the tool
+        would resolve itself is a request to an address this run never scoped."""
+        named, pins, i = [], [], 0
+        while i < len(rest):
+            token = rest[i]
+            if token in self.valued and i + 1 < len(rest):
+                value = rest[i + 1]
+                if token in self.name_flags:
+                    named.append(_named_host(value) or value)
+                if token == self.name_pinned:
+                    pins.append(value)
+                i += 2
+            elif self.positional is not None and not token.startswith("-"):
+                name = _named_host(token)
+                if name is not None:
+                    named.append(name)
+                i += 1
+            else:
+                i += 1
+        if not named:
+            return                                   # a range call: no name, nothing to pin
+        # a name the run never resolved is refused by name, before the one-name rule: a call can
+        # name one unknown host alongside one known one, and the unknown one is what the caller
+        # got wrong; every message below says which host it refused.
+        for n in dict.fromkeys(named):
+            if not ctx.names.addresses(n):
+                raise Refused(f"host {n} is not a target of this run")
+        if len(set(named)) > 1:                      # which is why the web stage calls per name
+            raise Refused(f"a call names one host, not {sorted(set(named))}")
+        name = named[0]
+        addrs = ctx.names.addresses(name)            # non-empty: every name above is one
+        if self.name_pinned is None:
+            pins = [urlsplit(t).hostname or "" for t in targets if "://" in t]
+        if not pins:
+            raise Refused(f"{name} is not pinned to an IPv4")
+        for pin in pins:
+            if pin not in addrs:
+                raise Refused(f"host {name} is pinned to {pin}, which {name} does not "
+                              "resolve to")
+            if ctx.scope.is_fragile(pin):
+                raise Refused(f"{pin} is fragile: no probes through {name}")
 
     def vet(self, args: list[str], ctx: Ctx) -> tuple[list[str], list[str]]:
         args = list(args)
@@ -189,10 +328,15 @@ class Grammar:
             raise Refused("no target")
         if self.single_target_last and (len(targets) != 1 or rest[-1] != targets[0]):
             raise Refused("exactly one target, and it must come last")
+        if self.name_flags or self.name_pinned is not None:
+            self._vet_name_call(rest, ctx, targets)
         for flag, value in self.defaults:
             if flag not in seen:
                 out += [flag, value]
-        return out + list(self.forced), targets
+        head = len(self.lead) + len(self.forced_before)
+        pre = [tok for flag, value in self.defaults_before if flag not in seen
+               for tok in (flag, value)]
+        return [*out[:head], *pre, *out[head:]] + list(self.forced), targets
 
 
 NUCLEI_EXCLUDED_TAGS = "intrusive,dos,fuzz,fuzzing,default-login,rce,sqli,oast,headless"
@@ -215,10 +359,13 @@ GRAMMARS: dict[str, Grammar] = {
         forced=("-T3",)),
     "nuclei": Grammar(
         bare=frozenset({"-as", "-stats", "-sj", "-silent", "-nc"}),
-        valued={"-u": target_url, "-t": template, "-jle": out_path, "-si": int_between(5, 60)},
+        valued={"-u": target_url, "-t": template, "-jle": out_path, "-si": int_between(5, 60),
+                "-H": host_header, "-sni": sni_name},
         # one -u per candidate URL and one -t per template: the web stage's whole pass is one call
-        repeatable=frozenset({"-u", "-t"}),
+        # (-H and -sni are per -u, so per call too: the stage makes one call per name)
+        repeatable=frozenset({"-u", "-t", "-H", "-sni"}),
         target_flags=frozenset({"-u"}),
+        name_flags=frozenset({"-H", "-sni"}),
         required_any=frozenset({"-t", "-as"}),
         # -rl/-c are not in the grammar: the guard injects the run's capped limits.
         # Callers can never pass them. -per-host-rate-limit is also refused: in nuclei
@@ -252,23 +399,28 @@ GRAMMARS.update({
         # -hash sha256 (incremental web, 13 Nov): httpx hashes the body it already received and
         # writes hash.body_sha256; it sends no extra request. sha256 only: no other algorithm,
         # no comma list.
-        valued={"-u": target_url, "-o": out_path, "-hash": one_of("sha256")},
-        repeatable=frozenset({"-u"}),                    # one -u per candidate URL, one call
+        valued={"-u": target_url, "-o": out_path, "-hash": one_of("sha256"),
+                "-H": host_header, "-sni": sni_name},
+        repeatable=frozenset({"-u", "-H", "-sni"}),      # one -u per URL, one -H/-sni per -u
         # -rl/-t are not here either: like nuclei's, the guard injects them from the run's
         # intensity, capped by HTTPX_RPS_MAX / HTTPX_THREADS_MAX. A caller can pass neither.
-        target_flags=frozenset({"-u"})),
+        target_flags=frozenset({"-u"}),
+        name_flags=frozenset({"-H", "-sni"})),
     # NetExec: unauthenticated SMB fingerprint only. No -u/-p/-H, no modules, no actions.
     # Threads: nxc's own default is 256 concurrent hosts; at most 32, 16 unless the caller says.
     "nxc": Grammar(lead=("smb",), valued={"-t": int_between(1, 32)}, positional=target_ip,
                    defaults=(("-t", "16"),)),
-    # testssl.sh: one ip:port per call (one host at a time), protocol and vulnerability checks
-    # only. Its own options must precede the target, so the guard's go first.
+    # testssl.sh: one ip:port (or one of this run's names, pinned) per call, protocol and
+    # vulnerability checks only. Its own options must precede the target, so the guard's go first,
+    # --ip included: a range call gets the guard's `--ip one` (resolve nothing), a name call gives
+    # its own pin and replaces it.
     "testssl": Grammar(
         bare=frozenset({"--quiet", "--protocols", "--vulnerable"}),
-        valued={"--jsonfile": out_path, "--starttls": one_of(*TESTSSL_STARTTLS)},
-        positional=target_hostport,
-        forced_before=("--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout", "10",
-                       "--ip", "one"),
+        valued={"--jsonfile": out_path, "--starttls": one_of(*TESTSSL_STARTTLS), "--ip": ip_pin},
+        positional=target_pinned_hostport,
+        forced_before=("--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout", "10"),
+        defaults_before=(("--ip", "one"),),      # one pin per call: --ip is not repeatable
+        name_pinned="--ip",
         single_target_last=True),
     "ssh-audit": Grammar(
         bare=frozenset({"-j"}),
@@ -421,14 +573,16 @@ def _testssl_targets_file(value: str, ctx: Ctx) -> str:
 
 
 # The per-line grammar: the per-target testssl grammar (untouched) plus --logfile, which the reviewer
-# asked for so each target keeps its own tls/<ip>_<port>.log; no forced globals (they are on the
-# parent's command line once, and testssl hands them to every child).
+# asked for so each target keeps its own tls/<ip>_<port>.log; no forced globals and no --ip pin
+# default (they are on the parent's command line once, and testssl hands them to every child).
 TESTSSL_LINE = replace(GRAMMARS["testssl"],
                        valued={**GRAMMARS["testssl"].valued, "--logfile": out_path},
-                       forced_before=())
+                       forced_before=(), defaults_before=())
 
 GRAMMARS["testssl-mass"] = MassTestsslGrammar(
     bare=frozenset({"--quiet"}),
     valued={"--file": _testssl_targets_file, "--mode": one_of("parallel")},
     target_flags=frozenset({"--file"}),
-    forced_before=GRAMMARS["testssl"].forced_before)
+    # the pin testssl no longer carries in forced_before: a mass file has no names in it (a
+    # NAME:PORT line is refused), so the call still says --ip one and resolves nothing
+    forced_before=(*GRAMMARS["testssl"].forced_before, "--ip", "one"))

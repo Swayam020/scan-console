@@ -2,10 +2,12 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scanengine.rules import _check_when, assign_roles, evaluate, load, load_layers, matches
 
 CONFIG_RULES = Path(__file__).resolve().parents[1] / "config" / "rules.yml"
+CONFIG_PORTS = Path(__file__).resolve().parents[1] / "config" / "ports.yml"
 EXAMPLE_SITE_RULES = Path(__file__).resolve().parents[1] / "sites" / "example" / "rules.yml"
 
 
@@ -397,3 +399,36 @@ def test_ssh_fail_condition_and_rule():
     assert rule["severity"] == "low" and [d["id"] for d in rule["devices"]] == ["192.0.2.5"]
     # banner-based CVEs are recorded, never a finding of their own (spec §8a confidence)
     assert not any("CVE" in f["title"] or "cve" in f["rule"] for f in found)
+
+
+# --- a CDN edge is labelled as an edge (Task 9) ----------------------------------------------
+
+CDN_EDGE_PORTS = (2052, 2053, 8880)          # three of config/ports.yml's `cdn` preset
+
+
+def edge_device(id="192.0.2.20", ports=CDN_EDGE_PORTS):
+    """A device the run labelled as a CDN's edge: its own record says so (inventory.build), and the
+    ports it answers on are that CDN's proxy ports rather than an origin's."""
+    return dict(device(id, ports=ports), cdn="cloudflare", cdn_names=["app.example.com"])
+
+
+def test_a_cdn_edge_port_raises_nothing_by_itself():
+    """No rule ships for an edge and none fires on its proxy ports alone: the report's line is the
+    whole of the finding, not a severity a CDN's own port list would earn."""
+    devs = [edge_device()]
+    rs = load(CONFIG_RULES)
+    assign_roles(devs, rs.roles)
+    findings = evaluate(devs, rs.rules)
+    assert [f["rule"] for f in findings if f["severity"] != "info"] == []
+    assert [f["rule"] for f in findings
+            if any(str(p) in json.dumps(f) for p in CDN_EDGE_PORTS)] == []
+
+
+def test_no_shipped_rule_keys_on_the_cdn_preset_ports():
+    """The ports a site adds because a name sits behind a CDN (config/ports.yml's one preset) are
+    no rule's and no role's trigger: a site that scans them is not penalised for scanning them."""
+    rs = load(CONFIG_RULES)
+    keyed = {p for when in (*(r.when for r in rs.rules), *(r.when for r in rs.roles))
+             for key in ("ports_all", "ports_any") for p in when.get(key) or []}
+    preset = yaml.safe_load(CONFIG_PORTS.read_text(encoding="utf-8"))["presets"]["cdn"]
+    assert keyed & set(preset) == set()

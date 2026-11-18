@@ -70,8 +70,9 @@ UNREADABLE = _Unreadable()
 @dataclass(frozen=True)
 class RunData:
     """One run folder read once. `state` is run.json as it stands, keys and all; the rest are the
-    artefacts, empty or None when this run did not write them. `unreadable` names the artefacts this
-    run DID write that this loader could not parse, in the order above: a page says so rather than
+    artefacts, empty or None when this run did not write them — the two name-target lists included,
+    read out of run.json and handed over as it holds them. `unreadable` names the artefacts this run
+    DID write that this loader could not parse, in the order above: a page says so rather than
     showing their counts as zeroes. `exceptions` is what the SITE has accepted beside this run
     (`scanengine/exceptions.py:39-46`), read from its own folder, and `exception_problems` what
     that file complained about — a site file is a different fact from a missing artefact of this
@@ -88,6 +89,13 @@ class RunData:
     unreadable: list[str] = field(default_factory=list)
     exceptions: list = field(default_factory=list)
     exception_problems: list = field(default_factory=list)
+    # A name run's two run.json keys, as run.json holds them (scanengine.resolve writes them): one
+    # record per target name — the name, the addresses it resolved to, when, the `scope.hosts` entry
+    # that admitted it, and the addresses this run refused, each with a reason — and one per name
+    # that got no scan at all. `None` is nothing to show: a range-only run, and every run written
+    # before name targets existed, holds neither key.
+    targets: list | None = None
+    targets_refused: list | None = None
 
 
 def unreadable_note(rd: RunData) -> str | None:
@@ -142,8 +150,10 @@ def load_run(runs_root: Path, site: str, run_id: str,
              sites_root: Path | None = None) -> RunData | None:
     """Everything an M3 page needs about one run, or None for a run there is nothing to show: a
     name that cannot be one, no folder, no readable run.json. Artefacts that are not there, or not
-    readable, come back as nothing rather than as a guess. `sites_root` is where the SITE's own
-    `exceptions.yml` lives (M7); left out, there is no site to ask and the run loads as itself."""
+    readable, come back as nothing rather than as a guess, and a run's two name-target keys come
+    straight out of run.json as it holds them — a run that named no name target has neither.
+    `sites_root` is where the SITE's own `exceptions.yml` lives (M7); left out, there is no site to
+    ask and the run loads as itself."""
     run_dir = run_dir_for(runs_root, site, run_id)
     if run_dir is None or not run_dir.is_dir():
         return None
@@ -158,6 +168,7 @@ def load_run(runs_root: Path, site: str, run_id: str,
     wazuh = _read_json(run_dir / WAZUH_FILE)
     read = {INVENTORY_FILE: devices, FINDINGS_FILE: block, DIFF_FILE: diff, WAZUH_FILE: wazuh}
     items, problems = _site_exceptions(sites_root, site) if sites_root is not None else ([], [])
+    targets, targets_refused = state.get("targets"), state.get("targets_refused")
     return RunData(
         site=site, run_id=run_id, dir=run_dir, state=state,
         devices=devices if isinstance(devices, list) else [],
@@ -165,6 +176,10 @@ def load_run(runs_root: Path, site: str, run_id: str,
         rule_errors=[e for e in errors if isinstance(e, str)] if isinstance(errors, list) else [],
         diff=diff if isinstance(diff, dict) else None,
         wazuh=wazuh if isinstance(wazuh, dict) else None,
+        # a run that named no name target wrote neither key, which is nothing to show, not a run
+        # whose every name was refused: a list is the only thing that reads as a list here
+        targets=targets if isinstance(targets, list) else None,
+        targets_refused=targets_refused if isinstance(targets_refused, list) else None,
         unreadable=[name for name in ARTIFACTS if read[name] is UNREADABLE],
         exceptions=items, exception_problems=problems)
 
@@ -272,7 +287,11 @@ def comparable_runs(runs_root: Path, site: str, run_id: str) -> list[str]:
     network and not a different scan — newest first, the run itself left out. An imported harness
     run is also offered on the same range (the compare page warns). A folder that is not a run, or
     a run.json we cannot read, is not a candidate; a run that is not there has nothing to compare
-    to, which is an empty list rather than an error."""
+    to, which is an empty list rather than an error.
+
+    The range is compared as the LABEL run.json holds it, never parsed as a network, so a run aimed
+    at a name offers only runs pointed at the same labels — an address a name resolved to is that
+    run's own, and a run of the range it happens to sit in is a different target."""
     run_dir = run_dir_for(runs_root, site, run_id)
     ours = _read_state(run_dir) if run_dir is not None else None
     if ours is None:

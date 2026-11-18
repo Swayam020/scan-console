@@ -19,6 +19,13 @@ there now, so it is never assigned. The device has no agent (`absent`) and the r
 under `previous_agents` instead: "this address was last used by that agent". A stale agent whose
 address answered is `address_reused` in `fleet`, not `seen_online`, so a camera that took a dark
 agent's old DHCP lease stops reading as a host with an agent installed but not reporting.
+
+A CDN's edge: when one of a device's web services answers with the evidence `config/cdn.yml`
+names, the device carries `cdn` (that label) and `cdn_names` (the names the edge answered for), so
+the report can say the answer is an edge and that its ports describe the edge and not the origin;
+its web row carries the name it was answered under next to the label. Nothing labelled, or no
+table: `cdn` is None, `cdn_names` is empty, no web row claims an edge, and the device reads as it
+did before the table existed.
 """
 import json
 import re
@@ -26,6 +33,7 @@ from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
 
+from scanengine import cdn
 from scanengine.oui import vendor
 from scanengine.parsers import parse_httpx, parse_nuclei
 from scanengine.scope import Scope, ip_key
@@ -224,7 +232,7 @@ def _merged_ports(versions_entry: dict, seen: list[dict]) -> list[dict]:
     return detailed + [p for p in seen if (p["port"], p["proto"]) not in known]
 
 
-def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
+def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, dict]:
     ports = _load(run_dir, "ports.json", {})
     versions = _load(run_dir, "versions.json", {})
     smb = _load(run_dir, "smb.json", {})
@@ -242,9 +250,14 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
         else:
             fresh[f["ip"]].add(f["template"])
     http = defaultdict(list)
+    edges = cdn.edges(run_dir, cdn_table)      # which answered URLs are a CDN's edge
     for row in parse_httpx(run_dir / "httpx.json"):
-        http[row["ip"]].append({k: row[k] for k in ("port", "url", "status", "title", "webserver",
-                                                    "tech")})
+        served = {k: row[k] for k in ("port", "url", "status", "title", "webserver", "tech")}
+        if row.get("name"):                    # a name call: which name this service answered for
+            served["name"] = row["name"]
+        if row["url"] in edges:                # and, when the table can say, that it is an edge
+            served["cdn"] = edges[row["url"]]
+        http[row["ip"]].append(served)
     records = {}
     for h in _load(run_dir, "hosts.json", []):
         ip = h["ip"]
@@ -252,6 +265,9 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
         vports = _merged_ports(v, ports.get(ip, []))
         hostscripts = v.get("hostscripts", {})
         nxc = smb.get(ip)
+        rows = http.get(ip, [])
+        labels = [s["cdn"] for s in rows if "cdn" in s]     # labels its own web services were given
+        names = sorted({s["name"] for s in rows if "cdn" in s and s.get("name")})
         records[ip] = {"mac": h.get("mac", ""), "vendor": vendor(h.get("mac", ""), oui_table),
                        # the ping reply's family hint (stages/discover.py); a run without ping, or
                        # without a reply, or one saved before the key existed, says nothing
@@ -268,7 +284,8 @@ def _records(run_dir: Path, oui_table: dict) -> dict[str, dict]:
                                  for p in vports],
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
                        "agents": agents.get(ip, []),
-                       "web": web.get(ip, set()), "http": http.get(ip, []),
+                       "web": web.get(ip, set()), "http": rows,
+                       "cdn": labels[0] if labels else None, "cdn_names": names,
                        "web_fresh": fresh.get(ip, set()), "web_carried": carried.get(ip, {}),
                        "tls_issues": tls_issues.get(ip, []), "ssh": ssh.get(ip, [])}
     return records
@@ -334,8 +351,11 @@ def _carried(recs: list[dict]) -> dict:
     return dict(sorted(out.items()))
 
 
-def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
-    records = _records(run_dir, oui_table)
+def build(run_dir: Path, oui_table: dict, scope: Scope,
+          cdn_table: cdn.Table | None = None) -> list[dict]:
+    """One record per device. `cdn_table` is the run's CDN edge table (scanengine.cdn); None is an
+    empty one, so a caller that has no table to read labels nothing and adds no edge to a device."""
+    records = _records(run_dir, oui_table, cdn_table if cdn_table is not None else cdn.Table())
     wazuh_checked = _agents(run_dir) is not None   # without a register neither state can be claimed
     reference = _run_reference(run_dir)            # the clock staleness is measured to (FM1)
     devices = []
@@ -368,6 +388,10 @@ def build(run_dir: Path, oui_table: dict, scope: Scope) -> list[dict]:
             # re-checked in this one: {template: {carried_from, checked_in}}
             "web_carried": _carried(recs),
             "http": sorted((h for r in recs for h in r["http"]), key=lambda h: (h["port"], h["url"])),
+            # a CDN's edge, said by the response of one of this device's own web services (cdn.py):
+            # the label, and the names that edge answered for
+            "cdn": _first(r["cdn"] for r in recs),
+            "cdn_names": sorted({n for r in recs for n in r["cdn_names"]}),
             "tls_issues": [i for r in recs for i in r["tls_issues"]],
             "ssh": [a for r in recs for a in r["ssh"]],
             "fragile": any(scope.is_fragile(ip) for ip in ips),

@@ -39,7 +39,9 @@ MAX_AGE = timedelta(days=7)
 
 
 def service_url(row: dict) -> str:
-    return f"{row['scheme']}://{row['ip']}:{row['port']}"
+    """A service's key: its name URL when the row carries a name (a probe made as that name is
+    that service; the bare IP address of a CDN is a different answer), else the IP URL."""
+    return f"{row['scheme']}://{row.get('name') or row['ip']}:{row['port']}"
 
 
 # Response headers that change on every request or on every cache hop without the service
@@ -304,12 +306,14 @@ def _age(checked_at: str, now: datetime) -> timedelta | None:
 
 def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: Baseline | None,
                now: datetime, full: bool = False, max_age: timedelta = MAX_AGE,
-               current_macs: dict[str, str] | None = None) -> Plan:
+               current_macs: dict[str, str] | None = None,
+               url_ips: dict[str, str] | None = None) -> Plan:
     """Split this run's confirmed urls (order kept) into the ones nuclei scans and the ones it
     skips. A url is carried only when every test passes; any doubt scans it. The device must be
     the same one: the MAC for the url's IP in this run (current_macs, host_macs of this run) and in
     the baseline must both be known and equal, else a swapped device with a byte-identical root
-    page would inherit the old device's findings."""
+    page would inherit the old device's findings. `url_ips` maps a url whose host is a name to the
+    address that name was pinned to, so the MAC test runs on the device, not on the hostname."""
     plan = Plan([], [])
     macs_now = current_macs or {}
     for url in urls:
@@ -332,7 +336,7 @@ def plan_carry(urls: list[str], fingerprints: dict[str, str | None], baseline: B
             elif age > max_age:
                 why = "last full check over 7 days ago"
             else:
-                ip = urlsplit(url).hostname or ""
+                ip = (url_ips or {}).get(url) or urlsplit(url).hostname or ""
                 now_mac, base_mac = macs_now.get(ip), baseline.macs.get(ip)
                 if not now_mac or not base_mac:
                     why = "device identity unknown (no MAC)"

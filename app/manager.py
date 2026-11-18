@@ -72,6 +72,7 @@ class ScanRequest:
     analyst: bool = True        # False passes --no-analyst: no model call, no notes in the report
     full_web: bool = False      # True passes --full-web: nuclei on every web service, none carried
     allow_gaps: bool = False    # True passes --allow-gaps: a doctor gap is recorded, not fatal
+    hosts: tuple[str, ...] = ()   # names beside the range, one --target each, as posted
 
 
 class Launcher(Protocol):
@@ -256,7 +257,9 @@ class ScanManager:
 
         The id comes from our own clock, so the page can watch a folder that does not exist yet;
         a second run in the same second gets -2, -3 … (the engine accepts the same shape). The
-        child is told where the runs live, so it writes the tree this console reads."""
+        child is told where the runs live, so it writes the tree this console reads. A range the
+        form left empty is no range — an empty `--range` would be a CIDR of "" to the CLI — and
+        every hostname is its own `--target`, which the engine resolves itself."""
         with self._lock:
             current = self._active_locked()
             if current is not None:
@@ -267,9 +270,13 @@ class ScanManager:
                 n += 1
                 run_id = f"{base}-{n}"
             argv = [self.python, "-m", "scanengine.cli", "run",
-                    "--site", req.site, "--engagement", req.engagement,
-                    "--range", req.range, "--profile", req.profile,
-                    "--stages", ",".join(req.stages), "--run-id", run_id]
+                    "--site", req.site, "--engagement", req.engagement]
+            if req.range:
+                argv += ["--range", req.range]
+            argv += ["--profile", req.profile, "--stages", ",".join(req.stages),
+                     "--run-id", run_id]
+            for name in req.hosts:                     # one flag per name, never one joined value
+                argv += ["--target", name]
             if not req.baseline:
                 argv.append("--no-baseline")
             if not req.analyst:

@@ -2,11 +2,14 @@
 FakeGuard only: no tool runs, documentation addresses only."""
 import json
 
-from helpers import FakeGuard, make_ctx, vet_calls
+from helpers import FakeGuard, make_ctx, make_scope, vet_calls
 from scanengine.stages import web
 from scanengine.tools import ToolInfo
 from scanengine import webcarry
-from test_webcarry import MACS, NUCLEI, SCOPE, TPL_TEXT, hx, make_run, nl, write_hosts, write_jsonl
+from scanengine.nuclei_pass_a import PASS_A_EXPOSURE_DIRS
+from scanengine.scope import NameMap
+from test_webcarry import (MACS, NUCLEI, SCOPE, TPL_TEXT, hx, make_run, nl,
+                           write_hosts, write_jsonl)
 
 RUN = "20261113_120000"
 BASE = "20261113_100000"
@@ -51,6 +54,11 @@ def ctx_for(run_dir, guard, full=False, profile_name="standard", tpl_text=TPL_TE
     tpl = run_dir.parent.parent / "tpl"            # the site's template tree: only its checksum file
     tpl.mkdir(exist_ok=True)
     (tpl / "templates-checksum.txt").write_text(tpl_text)
+    for d in PASS_A_EXPOSURE_DIRS:
+        # the five category dirs Pass A names do exist here, so the tree holds something for every
+        # -t path the stage hands nuclei: it drops allowlisted paths the tree does not hold, and a
+        # Pass A call stripped of every -t is not something the grammar would let through
+        (tpl / d).mkdir(parents=True, exist_ok=True)
     ctx = make_ctx(run_dir, guard, profile={"nuclei": True}, tools=tools(), templates_dir=tpl)
     ctx.started, ctx.target_range = "2026-11-13T12:00:00+05:30", "192.0.2.0/29"
     ctx.profile_name, ctx.full_web = profile_name, full
@@ -218,3 +226,19 @@ def test_item9_all_carried_every_pass_b_count_says_not_run(tmp_path):
                 "pass_b_services_without_tags", "pass_a_total_requests",
                 "pass_a_requests_per_service"):
         assert c[key] == web.ALL_CARRIED, key
+
+
+def test_a_name_url_on_two_addresses_names_no_device_for_the_carry_plan():
+    """Two addresses behind one name is no single device to vouch for: the name url stays out of the
+    carry plan's address map, and an unmapped name url is scanned, never carried
+    (tests/test_webcarry.py, `url_ips` unmapped). One address keeps its mapping."""
+    from scanengine.stages.web import _NameProbe, _name_url_ips
+    uname = "https://app.example.com:443"
+    two = {"app.example.com": [_NameProbe("192.0.2.3", "https://192.0.2.3:443", uname),
+                               _NameProbe("198.51.100.9", "https://198.51.100.9:443", uname)]}
+    assert _name_url_ips(two) == {}
+    one = {"app.example.com": [_NameProbe("192.0.2.3", "https://192.0.2.3:443", uname)]}
+    assert _name_url_ips(one) == {uname: "192.0.2.3"}
+    # the same address heard twice is still one device
+    again = {"app.example.com": one["app.example.com"] * 2}
+    assert _name_url_ips(again) == {uname: "192.0.2.3"}

@@ -1,9 +1,9 @@
 """sites/<site>/engagements/<id>.yml: the client's written approval, checked before every run.
 
-An engagement records who approved which ranges, under which profiles, for how long, and the
-hash of the site's three scope files at approval time (spec §8b). The file carries a `checksum:`
-over that whole approval, so an edit to anything in it — the window, a range, a profile, the
-intensity cap, the approver — is a refusal, not a widening. Both hashes are checksums, not
+An engagement records who approved which ranges and hostnames, under which profiles, for how long,
+and the hash of the site's scope files at approval time (spec §8b). The file carries a `checksum:`
+over that whole approval, so an edit to anything in it — the window, a range, a host, a profile,
+the intensity cap, the approver — is a refusal, not a widening. Both hashes are checksums, not
 signatures: any edit to a scope file, or to this file, makes the engagement stale until a new one
 is written. Every refusal is an EngagementError naming the file and the field.
 """
@@ -17,6 +17,7 @@ from pathlib import Path
 
 import yaml
 
+from scanengine.hostscope import matches_any, normalise
 from scanengine.intensity import Intensity, parse_intensity
 from scanengine.scope import Scope
 from scanengine.site import Site, SiteError, scope_sha256
@@ -45,6 +46,7 @@ class Engagement:
     profiles: tuple[str, ...]
     scope_sha256: str
     intensity: Intensity | None = None   # optional cap; min() with the site, then the ceiling
+    hosts: tuple[str, ...] = ()          # normalised names, narrowed by scope.hosts
 
 
 def _require(doc: dict, key: str, where: str):
@@ -94,8 +96,10 @@ def _window(value, where: str) -> tuple[datetime, datetime]:
     return start, end
 
 
-def _cidrs(value, where: str) -> tuple[str, ...]:
-    if not isinstance(value, (list, tuple)) or not value:
+def _cidrs(value, where: str, *, required: bool = True) -> tuple[str, ...]:
+    """The `ranges:` list, normalised. `required=False` is for an engagement carrying hosts
+    instead: an empty list of addresses is then the answer, not a refusal."""
+    if not isinstance(value, (list, tuple)) or (required and not value):
         raise EngagementError(f"{where}: ranges: must be a non-empty list of IPv4 CIDRs")
     nets = []
     for item in value:
@@ -109,6 +113,38 @@ def _cidrs(value, where: str) -> tuple[str, ...]:
             raise EngagementError(f"{where}: ranges: {item!r}: IPv4 only")
         nets.append(str(net))        # normalised: netmask form and host-bit spellings collapse
     return tuple(nets)
+
+
+def _hosts(value, where: str, patterns) -> tuple[str, ...]:
+    """The `hosts:` list, normalised: a non-empty list of names, each matching one of `patterns`
+    (a site's scope.hosts entries) — `None` where no site folder is in hand, which checks the shape
+    and leaves the scope question to `_hosts_approved`. Sorted, each name once: the order a name was
+    typed in cannot change the approval, any more than a range's spelling can."""
+    if not isinstance(value, (list, tuple)) or not value:
+        raise EngagementError(f"{where}: hosts: must be a non-empty list of hostnames")
+    names = []
+    for item in value:
+        if not isinstance(item, str):
+            raise EngagementError(f"{where}: hosts: {item!r} is not a hostname string")
+        try:
+            name = normalise(item)
+        except ValueError as exc:
+            raise EngagementError(f"{where}: hosts: {item!r}: {exc}") from exc
+        if patterns is not None and not matches_any(name, patterns):
+            raise EngagementError(
+                f"{where}: hosts: {item!r} is not inside this site's scope.hosts")
+        if name not in names:
+            names.append(name)
+    return tuple(sorted(names))
+
+
+def _host_name(host) -> str:
+    """The name a host argument stands for, in the form eng.hosts and scope.hosts store it. A name
+    the DNS codec refuses is kept as it came, so the refusal still quotes what was asked for."""
+    try:
+        return normalise(str(host))
+    except ValueError:
+        return str(host)
 
 
 def _profiles(value, where: str) -> tuple[str, ...]:
@@ -155,7 +191,16 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
     email = _text(approver["email"], "approver.email", where)
     approved_on = _approved_on(_require(doc, "approved_on", where), where)
     start, end = _window(_require(doc, "window", where), where)
-    ranges = _cidrs(_require(doc, "ranges", where), where)
+    # the site's scope.hosts is not in hand here (a document can be validated without a site
+    # folder), so this checks the names' shape; _hosts_approved makes them the site's own
+    hosts = _hosts(doc["hosts"], where, None) if doc.get("hosts") else ()
+    # a hand-written hosts-only approval may leave `ranges:` out entirely: what is refused is the
+    # document that names nothing to scan at all — the check two lines below — not the bare key
+    given = doc.get("ranges")
+    if not hosts and not given:
+        raise EngagementError(                 # an approval of nothing at all approves nothing
+            f"{where}: at least one of ranges or hosts must name something to scan")
+    ranges = _cidrs(given or [], where, required=not hosts)
     profiles = _profiles(_require(doc, "profiles", where), where)
     sha = _sha(_require(doc, "scope_sha256", where), where)
     try:
@@ -164,7 +209,8 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
         raise EngagementError(str(exc)) from exc
     return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
                       approver_email=email, approved_on=approved_on, start=start, end=end,
-                      ranges=ranges, profiles=profiles, scope_sha256=sha, intensity=intensity)
+                      ranges=ranges, profiles=profiles, scope_sha256=sha, intensity=intensity,
+                      hosts=hosts)
 
 
 def _engagement_path(site: Site, eid: str) -> Path:
@@ -205,6 +251,12 @@ def _in_scope(scope: Scope, ranges, site: Site, where: str) -> None:
                 f"{where}: ranges: {text} is not inside site {site.name}'s scope.allow")
 
 
+def _hosts_approved(hosts, site: Site, where: str) -> None:
+    """What `_in_scope` does for ranges, done for names: every approved name must be one the site's
+    scope.hosts allows, and a site with no scope.hosts allows none, so it can approve no names."""
+    _hosts(list(hosts), where, site.host_patterns())
+
+
 def _intensity_doc(intensity: Intensity) -> dict:
     """The intensity block as written and hashed. tls_parallel and port_rate only when set, so an
     approval written before either existed keeps the same checksum."""
@@ -217,10 +269,10 @@ def _intensity_doc(intensity: Intensity) -> dict:
 
 
 def engagement_checksum(eng: Engagement) -> str:
-    """Checksum of the whole approval: who approved, when, what window, which ranges, profiles,
-    intensity cap and the scope hash it was given.
+    """Checksum of the whole approval: who approved, when, what window, which ranges and hosts,
+    profiles, intensity cap and the scope hash it was given.
 
-    `scope_sha256` inside it still binds the three scope files; this hash also covers the approver,
+    `scope_sha256` inside it still binds the site's scope files; this hash also covers the approver,
     the approval date and the intensity cap, so none of them can be edited after the fact without
     `load_engagement` refusing the file. It is a checksum, not a signature: it catches an edit of a
     file somebody could as easily re-hash — it does not prove who approved, and someone with write
@@ -235,6 +287,10 @@ def engagement_checksum(eng: Engagement) -> str:
                "profiles": list(eng.profiles), "window": {"start": eng.start.isoformat(),
                                                           "end": eng.end.isoformat()},
                "scope_sha256": eng.scope_sha256, "intensity": intensity}
+    if eng.hosts:
+        # hosts only when set, the tls_parallel trick above: an approval carrying no names hashes
+        # byte-identically to the one written before hostnames could be approved at all
+        payload["hosts"] = list(eng.hosts)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -247,9 +303,11 @@ def checksum(doc: dict, eid: str, site_name: str) -> str:
 def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                    approver_email: str, ranges: list[str], profiles: list[str],
                    start: datetime, end: datetime, approved_on: date,
-                   intensity: Intensity | None = None) -> Path:
+                   intensity: Intensity | None = None,
+                   hosts: tuple[str, ...] | list[str] = ()) -> Path:
     """Write engagements/<eid>.yml for an approved window, with a `checksum:` over the whole
-    approval; refuses to overwrite an existing one."""
+    approval; refuses to overwrite an existing one. Approval is of ranges, of hostnames, or of
+    both — one of the two has to name something to scan."""
     f = _engagement_path(site, eid)
     where = str(f)
     try:
@@ -264,9 +322,12 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                        "window": {"start": start, "end": end},
                        "ranges": list(ranges), "profiles": list(profiles),
                        "scope_sha256": current,
+                       **({"hosts": list(hosts)} if hosts else {}),
                        **({"intensity": _intensity_doc(intensity)}
                           if intensity is not None else {})})
     _in_scope(site.scope(), eng.ranges, site, where)
+    if eng.hosts:
+        _hosts_approved(eng.hosts, site, where)
     if f.exists():
         raise EngagementError(f"{f}: engagement already exists; write a new id rather than "
                               "overwrite an approval")
@@ -275,8 +336,11 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                         "email": eng.approver_email},
            "approved_on": eng.approved_on,
            "window": {"start": eng.start.isoformat(), "end": eng.end.isoformat()},
-           "ranges": list(eng.ranges), "profiles": list(eng.profiles),
-           "scope_sha256": eng.scope_sha256}
+           "ranges": list(eng.ranges)}
+    if eng.hosts:
+        doc["hosts"] = list(eng.hosts)          # sorted, between ranges: and profiles:
+    doc["profiles"] = list(eng.profiles)
+    doc["scope_sha256"] = eng.scope_sha256
     if eng.intensity is not None:
         doc["intensity"] = _intensity_doc(eng.intensity)
     doc["checksum"] = engagement_checksum(eng)     # what load_engagement recomputes on every read
@@ -286,14 +350,20 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
     return f
 
 
-def check(eng: Engagement, site: Site, target_range: str, profile: str,
-          now: datetime, current_sha256: str | None = None) -> list[str]:
+def check(eng: Engagement, site: Site, target_range: str | None, profile: str,
+          now: datetime, current_sha256: str | None = None,
+          host: str | None = None) -> list[str]:
     """Every reason this run may not go ahead now; empty means OK. Problems are lines, not raises.
 
     `current_sha256`: the site's scope files as they hash now, when the caller has already read them
     — a run hashes them once and then checks, records and audits exactly that one value, so a scope
     edit between the gate and the run folder cannot record a hash that was never compared to the
     approval. Read from disk here when the caller has not (an `engagement check`, a page).
+
+    `host`: this run names a host rather than an address, so the range test is replaced by two host
+    tests: the name must be one this engagement carries, and still one the site's `scope.hosts`
+    allows as that file reads now. `target_range` None skips the range test altogether — judge the
+    approval itself, which is what a caller whose engagement may approve names only has to do.
     """
     if not isinstance(now, datetime) or now.tzinfo is None or now.tzinfo.utcoffset(now) is None:
         raise EngagementError("check: now must be an offset-aware datetime")
@@ -301,11 +371,18 @@ def check(eng: Engagement, site: Site, target_range: str, profile: str,
     if not eng.start <= now <= eng.end:
         problems.append(f"engagement window is {eng.start.isoformat()}..{eng.end.isoformat()}; "
                         f"now is {now.isoformat()}")
-    target = _net(target_range)
-    covered = target is not None and any(target.subnet_of(r)
-                                         for r in map(_net, eng.ranges) if r is not None)
-    if not covered:
-        problems.append(f"range {target_range} is not covered by engagement {eng.id}")
+    if host is not None:
+        name = _host_name(host)
+        if name not in eng.hosts:
+            problems.append(f"host {name} is not covered by engagement {eng.id}")
+        if not matches_any(name, site.host_patterns()):
+            problems.append(f"host {name} is no longer in site {site.name}'s scope.hosts")
+    elif target_range is not None:
+        target = _net(target_range)
+        covered = target is not None and any(target.subnet_of(r)
+                                             for r in map(_net, eng.ranges) if r is not None)
+        if not covered:
+            problems.append(f"range {target_range} is not covered by engagement {eng.id}")
     if profile not in eng.profiles:
         problems.append(f"profile {profile!r} is not in engagement {eng.id} "
                         f"(covers {', '.join(eng.profiles)})")

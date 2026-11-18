@@ -465,12 +465,15 @@ def _engagement_check(site: Site, eid: str, now: datetime) -> Check:
         eng = engagement.load_engagement(site, eid)
     except (ValueError, OSError) as exc:                # the page's own pair, and its own treatment
         return Check(cid, False, str(exc), NEW_ENGAGEMENT_FIX.format(site=site.name), True)
-    problems = engagement.check(eng, site, eng.ranges[0], eng.profiles[0], now=now)
+    # an approval of names and no range has no first range: None judges it without the range test,
+    # as the scope page does
+    first = eng.ranges[0] if eng.ranges else None
+    problems = engagement.check(eng, site, first, eng.profiles[0], now=now)
     if problems:
         return Check(cid, False, "; ".join(problems),
                      NEW_ENGAGEMENT_FIX.format(site=site.name), True)
-    return Check(cid, True, f"approved to {eng.end.isoformat()} over {', '.join(eng.ranges)}",
-                 "", False)
+    return Check(cid, True, f"approved to {eng.end.isoformat()} over "
+                 f"{', '.join([*eng.ranges, *eng.hosts])}", "", False)
 
 
 def _engagement_checks(site: Site, now: datetime) -> list[Check]:

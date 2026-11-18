@@ -56,8 +56,10 @@ def assert_safe(tool, final, targets, ctx):
     for flag in RATE_FLAGS & set(forced):
         assert final.count(flag) == 1, (tool, final)   # only the forced copy
     if tool == "testssl":
-        # the guard's options first, then the caller's, and the one target last (URI comes last)
-        assert final[:8] == list(GRAMMARS["testssl"].forced_before), final
+        # the guard's options first (its forced ones plus the --ip pin, in that order), then the
+        # caller's, and the one target last (URI comes last)
+        assert final[:8] == ["--warnings", "batch", "--connect-timeout", "10",
+                             "--openssl-timeout", "10", "--ip", "one"], final
         assert final.count("--ip") == 1 and final.count("--connect-timeout") == 1, final
         assert len(targets) == 1 and final[-1] == targets[0], final
     if tool == "nuclei":

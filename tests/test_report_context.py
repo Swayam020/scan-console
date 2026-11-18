@@ -922,3 +922,29 @@ def test_a_run_that_recorded_no_site_reads_no_exceptions_and_raises_nothing(tmp_
     assert unsited["accepted_count"] == 0
     assert unsited["exception_problems"] == []
     assert build_context(run_dir, site, NOW)["accepted_count"] == 1
+# --- a CDN edge is labelled as an edge (Task 9) --------------------------------------------------
+# inventory.build puts a web service's CDN label and the name it was answered under on the device
+# record; the report then says what that makes the device, among its other identity lines, and what
+# its ports describe. No rule fires on an edge's ports, so this line is the whole of it.
+EDGE = dict(AGENTED, cdn="cloudflare", cdn_names=["app.example.com"],
+            ports=[port(2052, service="http"), port(2053, service="https"),
+                   port(8880, service="http-alt")])
+EDGE_INVENTORY = [EDGE, CAMERA, WORKSTATION]
+EDGE_NOTE = "These ports describe the CDN's edge, not the origin."
+
+
+def test_the_report_says_what_an_edge_is(tmp_path, site):
+    """One line per labelled name, where the device's name, vendor and role are."""
+    ctx = build_ctx(tmp_path, site, over={"inventory.json": EDGE_INVENTORY})
+    rows = {r["id"]: r for r in ctx["appendix_inventory"]}
+    assert rows["192.0.2.5"]["cdn"] == ["CDN edge for app.example.com"]
+    assert "cdn" not in rows["192.0.2.7"]              # not an edge: no such line to read
+
+
+def test_an_edge_device_annotates_its_ports(tmp_path, site):
+    """The ports themselves are still listed as they answered; the sentence says what they are."""
+    ctx = build_ctx(tmp_path, site, over={"inventory.json": EDGE_INVENTORY})
+    rows = {r["id"]: r for r in ctx["appendix_inventory"]}
+    assert rows["192.0.2.5"]["ports"] == "2052/tcp, 2053/tcp, 8880/tcp"
+    assert rows["192.0.2.5"]["ports_note"] == EDGE_NOTE
+    assert "ports_note" not in rows["192.0.2.7"]       # only an edge's ports need saying so

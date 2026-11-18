@@ -31,7 +31,7 @@ class StageState:
 @dataclass
 class RunState:
     id: str
-    range: str
+    range: str                 # the run's target label (scanengine.resolve): a CIDR, hosts, or both
     profile: str
     started: str
     scanner_ip: str | None
@@ -61,6 +61,14 @@ class RunState:
     # existed — `load` defaults an absent key, so a reader never has to tell "no gaps" from "older
     # engine" (spec §8d step 2, decision E1)
     pre_run_gaps: list = field(default_factory=list)
+    # what the run's name targets resolved to (scanengine.resolve): [{name, addresses, resolved_at,
+    # refused}], and the names it could use at all ({name, reason}) — a run that went ahead on one
+    # good name still says out loud that the other got nothing. Both None for a range-only run.
+    targets: list[dict] | None = None
+    targets_refused: list[dict] | None = None
+    # the site's `ports: extra:` as the run started, a preset name already looked up: the run page
+    # can show the final list even when the ports stage never ran. None for a site with no block.
+    ports_extra: list[int] | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"

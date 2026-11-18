@@ -56,13 +56,13 @@ def test_narrowed_leaves_the_site_scope_it_came_from_untouched():
     scope = make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"], fragile=["192.0.2.9/32"])
     s = scope.narrowed(["192.0.2.16/28"])
     assert s.limit == (ipaddress.IPv4Network("192.0.2.16/28"),)
-    assert scope.limit == () and scope.allows("192.0.2.9")      # the original is unchanged
+    assert scope.limit is None and scope.allows("192.0.2.9")    # the original is unchanged
     assert (s.allow, s.deny, s.fragile) == (scope.allow, scope.deny, scope.fragile)
     assert s.is_fragile("192.0.2.9")                  # a limit narrows allows, never is_fragile
 
 
 def test_an_unlimited_scope_limits_nothing():
-    assert make_scope(["192.0.2.0/24"]).limit == () and make_scope(["192.0.2.0/24"]).allows(
+    assert make_scope(["192.0.2.0/24"]).limit is None and make_scope(["192.0.2.0/24"]).allows(
         "192.0.2.9")
 
 

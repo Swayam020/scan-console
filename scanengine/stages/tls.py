@@ -31,6 +31,21 @@ Lines are written round robin by host (each host's 1st port, then each host's 2n
 record max_tls_ports_per_host, and a host with more TLS ports than there are hosts is named in
 the reason (accepted residual risk; lower tls_parallel for the site).
 One target, or tls_parallel 1, uses the sequential path above unchanged.
+
+A target whose address is in scope only through one of the run's names (scanengine.resolve) is
+tested as the NAME, with testssl's own pin before it (`--ip <address> <name>:<port>`) so the tool
+connects to the address this run vetted and names the TLS after the name the run asked about. Its
+files are named for the name and the address it was pinned to (`tls/<name>_<ip>_<port>`): an edge
+serving two approved names is two targets, and one name pinned to two addresses is two too. A
+name never joins the mass call — the file carries one --ip for the whole call, not one per line,
+and four children against one CDN host is what timed out on 14 Nov — so a name target always runs
+one testssl at a time. tls.json stays keyed by address, and a name's rows say so.
+
+A mass target the batch ran out of time on is retried ONCE on the sequential path, into
+`<stem>.retry.json`: an answer there counts as checked and the mass error name is never recorded;
+a second no-answer keeps it. counts gain `retried` and `recovered`, only when non-zero, and
+`failed` is the post-retry number. A target that timed out on the sequential path is not retried:
+it already had a testssl to itself.
 """
 import hashlib
 import json
@@ -149,24 +164,33 @@ def usable_testssl_json(path: Path) -> bool:
                for row in data)
 
 
-def targets(ctx: StageContext) -> list[tuple[str, int, str]] | None:
-    """Sorted (ip, port, service) triples; None when neither versions.json nor httpx.json
-    exists, which means TLS ports are unknown (not that there are none)."""
+def _tls_names(ctx: StageContext, ip: str) -> tuple[str | None, ...]:
+    """The names to test this address's TLS ports under: one per name when the address is in scope
+    only because a name resolved to it — the certificate and the protocol set are the name's, so an
+    edge serving two approved names is two targets — and `(None,)`, today's bare-address target,
+    for an address the site owns outright, which a name the run also resolved does not follow."""
+    return ctx.scope.name_addresses.names_for(ip) if ctx.scope.via_name_only(ip) else (None,)
+
+
+def targets(ctx: StageContext) -> list[tuple[str, int, str, str | None]] | None:
+    """Sorted (ip, port, service, name) quadruples, `name` None for a target that is the address
+    itself; None when neither versions.json nor httpx.json exists, which means TLS ports are
+    unknown (not that there are none)."""
     vpath, hpath = ctx.run_dir / "versions.json", ctx.run_dir / "httpx.json"
     if not vpath.exists() and not hpath.exists():
         return None
-    found: dict[tuple[str, int], str] = {}
+    found: dict[tuple[str, int, str, str | None], None] = {}      # a dict as an ordered, dedup set
     if vpath.exists():
         for ip, v in json.loads(vpath.read_text()).items():
             for p in v.get("ports", []):
                 if _is_tls(p):
-                    found[(ip, p["port"])] = p.get("service") or ""
+                    for nm in _tls_names(ctx, ip):
+                        found.setdefault((ip, p["port"], p.get("service") or "", nm))
     for r in parse_httpx(hpath):
         if r["scheme"] == "https":
-            found.setdefault((r["ip"], r["port"]), "https")
-    return sorted(((ip, port, svc) for (ip, port), svc in found.items()
-                   if not ctx.scope.is_fragile(ip)),
-                  key=lambda t: (ip_key(t[0]), t[1]))
+            found.setdefault((r["ip"], r["port"], "https", r.get("name")))
+    return sorted((t for t in found if not ctx.scope.is_fragile(t[0])),
+                  key=lambda t: (ip_key(t[0]), t[1], t[3] or ""))
 
 
 def _bump(errors: dict[str, int], name: str) -> None:
@@ -202,34 +226,51 @@ def _has_scanproblem(path: Path) -> bool:
         isinstance(row, dict) and row.get("id") == "scanProblem" for row in data)
 
 
+def answered_testssl_json(path: Path) -> bool:
+    """A testssl JSON that is an answer: it has a real row and no `Scan interrupted` footer. The
+    retry asks it of its own file, where the mass pass's timeout row is not there to catch the
+    footer a child killed at MAX_WAIT_TEST writes."""
+    return usable_testssl_json(path) and not interrupted_testssl_json(path)
+
+
 def mass_timeout(n: int, parallel: int) -> int:
     """The one call's budget: rounds of MAX_WAIT_TEST plus a minute (parallel 1 = sequential)."""
     return math.ceil(n / parallel) * TESTSSL_MASS_MAX_WAIT + 60
 
 
+def _stem(ip: str, port: int, name: str | None) -> str:
+    """A target's own result-file stem: tls/<name>_<ip>_<port> for a name target — an edge serving
+    two approved names holds two results, and one name pinned to two addresses holds two too, each
+    answer speaking only for the address it connected to — and today's tls/<ip>_<port> for every
+    other target. Every caller (planning, the call, the retry, the result read) goes through here."""
+    return f"tls/{name}_{ip}_{port}" if name else f"tls/{ip}_{port}"
+
+
 def _plan(ctx: StageContext, todo, mass: bool):
     """(to_start, failed, skipped, errors, skip_reasons): skip unknown STARTTLS, never overwrite."""
-    start: list[tuple[str, int, str | None]] = []
+    start: list[tuple[str, int, str | None, str | None]] = []
     failed = skipped = 0
     errors: dict[str, int] = {}
     skip_reasons: list[str] = []
-    for ip, port, service in todo:
+    for ip, port, service, name in todo:
         if classify_tls(service, port) == "skip":
             skipped += 1
             skip_reasons.append(f"{ip}:{port} unknown STARTTLS service {service}")
             continue
-        name = f"tls/{ip}_{port}"
-        log = ctx.run_dir / f"{name}.log"
-        if (ctx.run_dir / f"{name}.json").exists() or (
+        stem = _stem(ip, port, name)
+        log = ctx.run_dir / f"{stem}.log"
+        if (ctx.run_dir / f"{stem}.json").exists() or (
                 mass and log.exists() and log.stat().st_size > 0):
             failed += 1                             # testssl would exit 253; never overwrite
             _bump(errors, "ERR_FCREATE")
             continue
-        start.append((ip, port, starttls_protocol(service, port)))
+        start.append((ip, port, starttls_protocol(service, port), name))
     return start, failed, skipped, errors, skip_reasons
 
 
-def round_robin_by_host(start: list[tuple[str, int, str | None]]) -> list[tuple[str, int, str | None]]:
+def round_robin_by_host(
+        start: list[tuple[str, int, str | None, str | None]]
+) -> list[tuple[str, int, str | None, str | None]]:
     """Each host's 1st port, then each host's 2nd port, ... (host order kept): testssl starts
     children in file order, so the first MAX_PARALLEL of them spread over devices."""
     by_host: dict[str, list] = {}
@@ -285,11 +326,16 @@ def _run(ctx: StageContext) -> StageResult:
         return StageResult("skipped", reason="no versions or httpx output to find TLS ports in")
     (ctx.run_dir / "tls").mkdir(exist_ok=True)
     parallel = ctx.guard.mass_parallel()    # what the guard injects as MAX_PARALLEL (one value)
-    start, *_ = _plan(ctx, todo, mass=True)
+    # only a target that is the address itself may join the batch: the mass file carries one --ip
+    # for the whole call, not one per line, and four children against one CDN host is what timed
+    # out on 14 Nov. A name keeps to one testssl at a time, whatever the rest of the run does.
+    plain = [t for t in todo if t[3] is None]
+    named = [t for t in todo if t[3] is not None]
+    start, *_ = _plan(ctx, plain, mass=True)
     if parallel > 1 and len(start) >= 2:
         why = _mass_unwritable(ctx, start)
         if why is None:
-            return _run_mass(ctx, todo, parallel)
+            return _run_mass(ctx, plain, parallel, named)
         result = _run_sequential(ctx, todo)       # slower, but the TLS stage still runs
         result.counts["parallel_fallback"] = why
         return _with_note(result, why)
@@ -303,30 +349,50 @@ MASS_UNWRITABLE = ("run path cannot be written as a testssl targets line (a spac
 def _mass_unwritable(ctx: StageContext, start) -> str | None:
     """Why the mass file cannot be written here, or None. Its lines carry the absolute run path,
     which the testssl-mass grammar only accepts in [A-Za-z0-9._:/-]; the sequential path passes
-    relative paths, so it still works under such a folder."""
+    relative paths, so it still works under such a folder. Only the plain plan is ever given here,
+    so a name never reaches a line of that file."""
     gctx = Ctx(ctx.scope, ctx.run_dir, ctx.templates_dir or ctx.run_dir)
     tls_dir = str(mass_targets_path(gctx).parent)
     if not tls_dir.isascii() or not TESTSSL_LINE_TOKEN.fullmatch(tls_dir):
         return MASS_UNWRITABLE               # a space would also split the path into two tokens
-    for ip, port, proto in start:
+    for ip, port, proto, _name in start:
         line = mass_line(f"{ip}:{port}", proto, gctx)
         if not line.isascii() or any(not TESTSSL_LINE_TOKEN.fullmatch(t) for t in line.split(" ")):
             return MASS_UNWRITABLE
     return None
 
 
-def _run_sequential(ctx: StageContext, todo) -> StageResult:
-    issues: dict[str, list[dict]] = {}
-    checked = 0
-    start, failed, skipped, errors, skip_reasons = _plan(ctx, todo, mass=False)
-    for ip, port, proto in start:
-        name = f"tls/{ip}_{port}"
-        args = ["--quiet", "--jsonfile", f"{name}.json", *CHECKS]
-        if proto:
-            args = ["--quiet", "--jsonfile", f"{name}.json", "--starttls", proto, *CHECKS]
-        args.append(f"{ip}:{port}")
+def _single_argv(stem: str, ip: str, port: int, proto: str | None,
+                 name: str | None) -> list[str]:
+    """One target's own testssl call. Every option comes before the target, which testssl reads
+    last, and the target is the final token. A name call carries testssl's own --ip pin, so the
+    connection goes to the address this run vetted and the TLS is named after the name the run
+    asked about; a plain call gets the guard's forced `--ip one` and resolves nothing at all."""
+    mid = ["--starttls", proto] if proto else []
+    pin = ["--ip", ip] if name else []
+    return ["--quiet", "--jsonfile", f"{stem}.json", *mid, *CHECKS, *pin, f"{name or ip}:{port}"]
+
+
+def _add_rows(issues: dict, ip: str, port: int, name: str | None, json_path: Path) -> None:
+    """A checked target's rows, under the address it was pinned to (inventory, the rules and the
+    device pages key on the address), each saying which port was tested and, for a name target,
+    which name served it."""
+    mark = {"port": port} if name is None else {"port": port, "name": name}
+    rows = [r | mark for r in parse_testssl(json_path)]
+    if rows:
+        issues.setdefault(ip, []).extend(rows)
+
+
+def _sequential(ctx: StageContext, start, issues: dict, errors: dict) -> tuple[int, int]:
+    """One testssl at a time over `start`, rows and error names into the caller's: (checked,
+    failed). A target that runs out of time here already had a call to itself, so it is not
+    retried."""
+    checked = failed = 0
+    for ip, port, proto, name in start:
+        stem = _stem(ip, port, name)
         try:
-            rc = ctx.guard.call("testssl", args, f"{name}.log", timeout=TARGET_TIMEOUT)
+            rc = ctx.guard.call("testssl", _single_argv(stem, ip, port, proto, name),
+                                f"{stem}.log", timeout=TARGET_TIMEOUT)
         except subprocess.TimeoutExpired:
             failed += 1
             continue
@@ -335,15 +401,40 @@ def _run_sequential(ctx: StageContext, todo) -> StageResult:
             if isinstance(rc, int):
                 _bump(errors, testssl_err_name(rc))
             continue
-        json_path = ctx.run_dir / f"{name}.json"
+        json_path = ctx.run_dir / f"{stem}.json"
         if not usable_testssl_json(json_path):
             failed += 1
             continue
         checked += 1
-        rows = [r | {"port": port} for r in parse_testssl(json_path)]
-        if rows:
-            issues.setdefault(ip, []).extend(rows)
-    return _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons)
+        _add_rows(issues, ip, port, name, json_path)
+    return checked, failed
+
+
+def _run_sequential(ctx: StageContext, todo) -> StageResult:
+    issues: dict[str, list[dict]] = {}
+    start, failed, skipped, errors, skip_reasons = _plan(ctx, todo, mass=False)
+    checked, failed_now = _sequential(ctx, start, issues, errors)
+    return _finish(ctx, todo, issues, checked, failed + failed_now, skipped, errors, skip_reasons)
+
+
+def _retry(ctx: StageContext, target, issues: dict) -> bool:
+    """A target the batch ran out of time on, given the one testssl it never had: its own call, its
+    own timeout, and `<stem>.retry.json`, because the mass pass left <stem>.json and <stem>.log
+    behind and testssl refuses to overwrite either. True when that second call answered."""
+    ip, port, proto, name = target
+    stem = f"{_stem(ip, port, name)}.retry"
+    try:
+        rc = ctx.guard.call("testssl", _single_argv(stem, ip, port, proto, name), f"{stem}.log",
+                            timeout=TARGET_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return False
+    if not isinstance(rc, int) or rc >= 240:
+        return False
+    json_path = ctx.run_dir / f"{stem}.json"
+    if not answered_testssl_json(json_path):
+        return False
+    _add_rows(issues, ip, port, name, json_path)
+    return True
 
 
 def _write_targets_file(path: Path, text: str) -> None:
@@ -362,7 +453,13 @@ def _sha256(path: Path) -> str | None:
         return None
 
 
-def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
+def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
+    """The one testssl-mass call over `todo`, this run's own addresses. `named` are its name
+    targets: never a line of that file (one --ip for the whole call, not one per line, and four
+    children against one CDN host is what timed out on 14 Nov), so they run here one testssl at a
+    time. A target the batch ran out of time on is retried once, sequentially, before the counts.
+    A mass call this stage could not make at all (no tls/ dir, an existing targets.txt, the sha256
+    tripwire) fails the whole stage, name targets included: nothing from it is reported."""
     issues: dict[str, list[dict]] = {}
     checked = 0
     start, failed, skipped, errors, skip_reasons = _plan(ctx, todo, mass=True)
@@ -375,7 +472,7 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
                            counts=extra)
     start = round_robin_by_host(start)
     per_host: dict[str, int] = {}
-    for ip, _, _ in start:
+    for ip, _, _proto, _name in start:
         per_host[ip] = per_host.get(ip, 0) + 1
     most = max(per_host.values())
     extra["max_tls_ports_per_host"] = most
@@ -383,7 +480,8 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
     note = (f"{', '.join(f'{ip} has {per_host[ip]} TLS ports' for ip in crowded)}, more than the "
             f"{len(per_host)} hosts in the batch: several of its testssl checks can run at once; "
             "lower intensity.tls_parallel for this site to limit that") if crowded else None
-    text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n" for ip, port, proto in start)
+    text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n"
+                   for ip, port, proto, _name in start)
     try:
         _write_targets_file(path, text)
     except FileExistsError:
@@ -412,24 +510,49 @@ def _run_mass(ctx: StageContext, todo, parallel: int) -> StageResult:
                   "skipped": skipped, "targets_file_sha256_observed": observed} | extra
         return StageResult("failed", reason="tls/targets.txt changed during the testssl call "
                            "(sha256 tripwire); results not trusted", counts=counts)
-    for ip, port, _ in start:
-        json_path = ctx.run_dir / f"tls/{ip}_{port}.json"
+    # The run's name targets, one testssl at a time: their results are the run's own, whatever the
+    # batch did, so they are counted here and never retried below.
+    n_start, n_failed, n_skipped, n_errors, n_skip_reasons = _plan(ctx, named, mass=False)
+    n_checked, n_failed_now = _sequential(ctx, n_start, issues, errors)
+    checked += n_checked
+    failed += n_failed + n_failed_now
+    skipped += n_skipped
+    skip_reasons += n_skip_reasons
+    for key, n in n_errors.items():
+        errors[key] = errors.get(key, 0) + n
+    todo = [*todo, *named]
+    # Every target of the batch is judged on its own JSON. One the batch ran out of time on says
+    # nothing about the host, only about the batch it was in, so it waits for the one call below
+    # and its error name is only recorded when that call gives no answer either.
+    timed_out: list[tuple[tuple, str]] = []
+    for ip, port, proto, name in start:
+        json_path = ctx.run_dir / f"{_stem(ip, port, name)}.json"
         if budget_out and (interrupted_testssl_json(json_path)
                            or not usable_testssl_json(json_path)):
-            failed += 1             # the group TERM also runs a child's trap: can't tell apart
-            _bump(errors, MASS_BUDGET)
+            # the group TERM also runs a child's trap: the two cannot be told apart here
+            timed_out.append(((ip, port, proto, name), MASS_BUDGET))
             continue
         if interrupted_testssl_json(json_path):
-            failed += 1                             # testssl killed it at MAX_WAIT_TEST
-            _bump(errors, MASS_TIMEOUT)
+            timed_out.append(((ip, port, proto, name), MASS_TIMEOUT))   # MAX_WAIT_TEST killed it
             continue
         if not usable_testssl_json(json_path):
             failed += 1
             _bump(errors, MASS_SCANPROBLEM if _has_scanproblem(json_path) else MASS_UNKNOWN)
             continue
         checked += 1
-        rows = [r | {"port": port} for r in parse_testssl(json_path)]
-        if rows:
-            issues.setdefault(ip, []).extend(rows)
+        _add_rows(issues, ip, port, name, json_path)
+    retried = recovered = 0
+    for target, err_name in timed_out:
+        retried += 1                                  # ONCE, and one testssl at a time
+        if _retry(ctx, target, issues):
+            checked += 1
+            recovered += 1
+        else:
+            failed += 1
+            _bump(errors, err_name)
+    if retried:
+        extra["retried"] = retried
+    if recovered:
+        extra["recovered"] = recovered
     return _finish(ctx, todo, issues, checked, failed, skipped, errors, skip_reasons, extra,
                    note=note)

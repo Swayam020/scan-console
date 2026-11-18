@@ -7,7 +7,9 @@ is `running`, app.js patches the stage rows, the clock and the tail from the sta
 then reloads, so the finished page — summary, downloads, no Stop button — is always what the
 server would have written, not what a script left behind. A run this console launched a second ago
 has no run.json yet: it renders and polls as `starting`, which the poller treats as still running,
-so the page a POST redirects to is never missing.
+so the page a POST redirects to is never missing. A run aimed at hostnames lists them, what each
+resolved to and what the run refused to probe; a run with no `targets` key in its run.json — every
+range-only run, and every run written before names — shows none of that block at all.
 
 Artefacts are served from a fixed allow-list: a run folder also holds `audit.jsonl` and the
 tools' raw output, and this page has no business handing those out.
@@ -132,12 +134,12 @@ def _summary(status: dict) -> str:
     return views.counts_line(analyse.get("counts"))
 
 
-def _unreadable(c: Console, site: str, run_id: str) -> str | None:
+def _unreadable(rd: rundata.RunData | None) -> str | None:
     """What the run's own artefacts say about themselves (audit item 6): "unreadable: findings.json"
     when this run wrote a file this console cannot parse, so the page says the counts it shows are
     not this run's counts instead of printing zeroes and looking like an empty scan. Read through
-    app/rundata.py, the one reader of a run's files, so the two pages cannot disagree."""
-    rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
+    app/rundata.py, the one reader of a run's files, so the two pages cannot disagree — and taken
+    from the caller's one read of the folder, which is also where the run's targets come from."""
     return rundata.unreadable_note(rd) if rd is not None else None
 
 
@@ -185,6 +187,69 @@ def _vulns(c: Console, site: str, run_id: str, status: dict) -> dict | None:
         # None is the run whose vulns.json holds no `ruled_out` key: "not recorded", which is not
         # "none ruled out"
         vulns.load_ruled_out(run_dir))
+
+
+def _text(item: dict, key: str) -> str:
+    """A run-file record's string field, or "": a target may hold a null, a list, nothing at all."""
+    value = item.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _words(item: dict, key: str) -> list[str]:
+    """A run-file record's list-of-strings field, junk and all: only the strings survive, and they
+    keep run.json's order, which for a target's addresses IS this run's scan order."""
+    values = item.get(key)
+    return [v for v in values if isinstance(v, str)] if isinstance(values, list) else []
+
+
+def _records(item: dict, key: str) -> list[dict]:
+    """A run-file record's list-of-records field: only the records survive."""
+    values = item.get(key)
+    return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
+
+
+def _stamps(iso: str) -> tuple[str, str]:
+    """A run-file timestamp as the page prints it and as its hover title spells it; one we cannot
+    read prints the text run.json held rather than raising a 500 on the page."""
+    try:
+        return views.when(iso), views.exact(iso)
+    except (TypeError, ValueError):
+        return iso, iso
+
+
+def _target_rows(rd: rundata.RunData | None) -> list[dict]:
+    """The names this run was pointed at, as its page shows them: each name, the addresses it
+    resolved to in the order this run scans them, when they were resolved, the `scope.hosts` entry
+    that admitted it, and the addresses this run would not probe, each with the resolver's own
+    reason. Empty for a run with no name targets — every range-only run, and every run written
+    before names — which is what leaves the page as it was; junk in run.json reads as nothing, as
+    every other run file does here."""
+    rows = []
+    for target in (rd.targets if rd is not None else None) or []:
+        if not isinstance(target, dict) or not _text(target, "name"):
+            continue
+        when, exact = _stamps(_text(target, "resolved_at"))
+        rows.append({"name": _text(target, "name"),
+                     "addresses": _words(target, "addresses"),
+                     "resolved": when, "resolved_exact": exact,
+                     "matched": _text(target, "matched"),
+                     "refused": [{"address": _text(r, "address"), "reason": _text(r, "reason")}
+                                 for r in _records(target, "refused")]})
+    return rows
+
+
+def _refused_rows(rd: rundata.RunData | None) -> list[dict]:
+    """The name targets this run refused outright, each with the reason it got no scan and the one
+    line the page's alert says for it: a run that went ahead on the names that did resolve is still
+    `done`, and these are the hole in what it looked at."""
+    rows = []
+    for refused in (rd.targets_refused if rd is not None else None) or []:
+        if not isinstance(refused, dict) or not _text(refused, "name"):
+            continue
+        name, reason = _text(refused, "name"), _text(refused, "reason")
+        rows.append({"name": name, "reason": reason,
+                     "label": f"{name} ({reason})" if reason else name})
+    return rows
 
 
 def _rows(c: Console, site: str | None) -> list[dict]:
@@ -300,7 +365,7 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
             "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
             "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
             "summary": "", "artefacts": [], "failed": [], "unreadable": None, "vulns": None,
-            "cves_csv": False,
+            "cves_csv": False, "targets": [], "targets_refused": [],
         })
     status = _status(c, site, run_id)
     running = status["state"] == "running"
@@ -308,6 +373,10 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
     # the POST's answer (409 when it is not the run this console launched).
     artefacts = [] if running else [n for n in RUN_FILES
                                     if (_run_dir(c, site, run_id) / n).is_file()]
+    # run.json plus the artefacts, read once: what the run's files cannot say (audit item 6) and
+    # what its name targets resolved to both come out of this one read. run.json holds the targets
+    # from the moment the run starts, so a live run shows them too.
+    rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
     tail = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager is not None else ""
     return c.render(request, "run.html", {
         "site": site, "run_id": run_id, "run": status, "state": status["state"],
@@ -317,9 +386,12 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         # the scan stages that failed, which a `partial` run has to name (audit item 1), and the
         # artefacts this run wrote that this console cannot read (audit item 6)
         "failed": views.failed_stages(status.get("stages")),
-        "unreadable": None if running else _unreadable(c, site, run_id),
+        "unreadable": None if running else _unreadable(rd),
         # the devices this run's rules gave no role to, counted the way every other page counts them
         "unknowns": None if running else _unknowns(c, site, run_id),
+        # the names this run was pointed at, and the ones it refused: empty for a range-only run,
+        # so its page is the page it was
+        "targets": _target_rows(rd), "targets_refused": _refused_rows(rd),
         "report": None if running else _report_info(_run_dir(c, site, run_id)),
         "analyst": None if running else _analyst_info(c, site, _run_dir(c, site, run_id)),
         # the CVE tier tiles, counted once by the report's own context reader

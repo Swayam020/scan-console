@@ -54,6 +54,21 @@ class StageContext:
     scope_sha256: str | None = None
     # the vulnerability KB the vulns step reads (scanengine.vulns.kb_path() when None)
     vulnkb: Path | None = None
+    # the run's target label (scanengine.resolve.run_target_label): what the run names its target,
+    # which is the CIDR for a range run and `hosts:<names>` for a name run. A baseline is matched on
+    # it, because that is what run.json records as its `range`; "" = a context built without one.
+    run_label: str = ""
+    # the run's name targets as they resolved at run start (scanengine.resolve.Target): discover
+    # sweeps these addresses beside the range's, and an address no probe answered is still a host
+    targets: tuple = ()
+    # the site's `ports: extra:` (Site.ports_extra()): ports beyond the profile's, scanned as a
+    # second call of a stage's own; () = the site asked for nothing beyond its profile's ports
+    ports_extra: tuple[int, ...] = ()
+
+    @property
+    def label(self) -> str:
+        """What this run calls its target, and so what its web carry baseline is looked up by."""
+        return self.run_label or self.target_range
 
 
 @dataclass

@@ -16,7 +16,8 @@ Engagements are read with the engine's own loader and checker, one row per file,
 will not load costs its own row and not the table: the row says invalid and quotes the engine's
 reason, the same words `scan engagement check` prints. Validity is judged the way the CLI judges
 a run's — window, ranges, profiles, scope hash, at this instant — with the engagement's own first
-range and first profile standing in for the run that would use it, so the two checks a reader here
+range and first profile standing in for the run that would use it (an approval of names and no
+range has no first range, and is judged without the range test), so the two checks a reader here
 cares about, the window and the hash, are read exactly as they are on the command line.
 
 The audit tail is the last fifty readable records of `runs/<site>/audit.jsonl` and every rotation of
@@ -39,7 +40,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app.console import Console, console
 from scanengine import auditlog, engagement, tools
-from scanengine.site import NAME_RE, SCOPE_FILES, SiteError, load_site, scope_sha256
+from scanengine.site import NAME_RE, SiteError, hash_files, load_site, scope_sha256
 
 router = APIRouter()
 
@@ -89,8 +90,10 @@ def _engagement_rows(site, now: datetime) -> list[dict]:
             continue
         # The engagement's own first range and first profile stand in for the run that would use
         # it: those two checks then say nothing this table could mean, and window and scope hash
-        # — the two a reader here came for — are read as the CLI reads them.
-        problems = engagement.check(eng, site, eng.ranges[0], eng.profiles[0], now=now)
+        # — the two a reader here came for — are read as the CLI reads them. An approval of names
+        # and no range at all has no first range: None judges it without the range test.
+        first = eng.ranges[0] if eng.ranges else None
+        problems = engagement.check(eng, site, first, eng.profiles[0], now=now)
         rows.append({"id": eng.id, "valid": not problems, "reasons": problems,
                      "approver_name": eng.approver_name, "approver_role": eng.approver_role,
                      "approver_email": eng.approver_email,
@@ -160,8 +163,11 @@ def scope_page(request: Request, site: str):
                            "siem_type": site_obj.siem_type, "siem_host": site_obj.siem_host or "",
                            "credential": str(site_obj.credential_file)
                                        if site_obj.credential_file is not None else ""}
+        # One block per file the site has: the three required ones, plus `scope.hosts` when there
+        # is one. This is the list the hash below is computed over, so the page can neither show a
+        # file the hash ignores nor hide one it covers.
         context["files"] = [{"name": name, "text": _file_text(site_obj.dir / name)}
-                            for name in SCOPE_FILES]
+                            for name in hash_files(site_obj.dir)]
         try:
             context["sha"] = scope_sha256(site_obj.dir)
         except SiteError:                           # gone between the load and the hash

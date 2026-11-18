@@ -859,6 +859,23 @@ def test_an_approval_edited_after_it_was_signed_is_a_failing_check_not_a_traceba
     assert [c.id for c in blocking(checks)] == [f"engagement:{EID}"]
 
 
+def test_an_approval_of_names_and_no_range_is_read_not_crashed_on(tmp_path):
+    """An approval may name hostnames and no range at all (`scanengine/engagement.py`: hosts-only).
+    It has no first range to stand in for a run, so it is judged without the range test, the way
+    the scope page judges it (`app/web_scope.py`), and its line names what it approves."""
+    lab = make_site(tmp_path / "sites", "names", with_engagement=False)
+    (lab.dir / "scope.hosts").write_text("*.example.com\n", encoding="utf-8")
+    lab = load_site("names", root=tmp_path / "sites")
+    engagement.new_engagement(lab, EID, APPROVER[0], APPROVER[1], APPROVER[2], [],
+                              list(ENG_PROFILES), WINDOW[0], WINDOW[1], APPROVED_ON,
+                              hosts=("app.example.com",))
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        **provisioned(tmp_path))
+    [got] = [c for c in checks if c.id == f"engagement:{EID}"]
+    assert got.ok is True, got.detail
+    assert "app.example.com" in got.detail
+
+
 def test_an_approval_the_scope_moved_under_is_refused_in_the_pages_own_words(tmp_path):
     """An in-window approval, and one of the three scope files rewritten after it was signed. The
     words are `engagement.check`'s (`scanengine/engagement.py:316-318`) — the same pair of calls the

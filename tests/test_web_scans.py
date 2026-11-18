@@ -10,11 +10,15 @@ probing question a run asks (`app/web_scans.py`: `_probed_inventory`, once per p
 otherwise pass or fail on what this checkout's machine happens to have installed and answer back.
 The KB is planted the same way (`stale_kb`): `SCAN_VULNKB` points at a store of the test's own, so
 no test here dates this host's knowledge or lacks it by accident.
+
+The site also carries scope.hosts, so an approval can name hostnames beside its range: every name
+these tests type sits under the `*.example.com` entry.
 """
 import re
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from pathlib import Path
 
 import yaml
@@ -22,6 +26,8 @@ from fastapi.testclient import TestClient
 
 from app import web_scans
 from app.main import create_app
+from app.manager import ScanRequest
+from scanengine import hostscope
 from scanengine import tools
 from scanengine.doctor import INSTALL          # the doctor's own fix line, the words the page must show
 from scanengine.engagement import new_engagement
@@ -36,9 +42,12 @@ BROKEN = "broken"                              # a site folder that will not loa
 EID = "2026-11-lab"                            # engagement whose window holds now
 EID_EXPIRED = "2025-10-lab"                    # engagement whose window has passed
 EID_WIDE = "2026-12-lab"                       # engagement over the whole /24, newest id first
+EID_NAMES = "2026-11-lab-names"                # the same range, approving two hostnames as well
+EID_HOSTS_ONLY = "2026-11-lab-namesonly"       # hostnames and no range at all: ranges: []
 RANGE = "192.0.2.0/29"                         # inside the engagement and the site scope
 WIDE_RANGE = "192.0.2.0/24"                    # the whole allowed /24, for the target preview
 OUT_RANGE = "198.51.100.0/29"                  # in site scope but not in the engagement
+HOST = "app.example.com"                       # a name the site allows and EID approves
 STAGES = ["discover", "ports"]
 # The page's two headings about this host: the standing invitation on a form nothing was refused on
 # yet, and the refusal a POST gives. One line, one heading, never the gap shown both ways at once.
@@ -47,7 +56,8 @@ REFUSAL_HEADING = "This scan cannot start:"
 IST = timezone(timedelta(hours=5, minutes=30))
 NOW = datetime.now(IST)                        # windows are built around the real clock
 SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n198.51.100.0/24\n",
-               "scope.deny": "192.0.2.250/32\n", "scope.fragile": "192.0.2.50/32\n"}
+               "scope.deny": "192.0.2.250/32\n", "scope.fragile": "192.0.2.50/32\n",
+               "scope.hosts": "*.example.com\n"}
 
 
 def make_site(sites_root: Path, name: str = SITE, baseline_file: Path | None = None) -> Path:
@@ -67,11 +77,13 @@ def make_site(sites_root: Path, name: str = SITE, baseline_file: Path | None = N
 
 def write_engagement(sites_root: Path, eid: str, *, start: datetime, end: datetime,
                      ranges: tuple[str, ...] = (RANGE,),
-                     profiles: tuple[str, ...] = ("quick", "standard")) -> Path:
-    """Approve an engagement over the site's current scope (new_engagement hashes it itself)."""
+                     profiles: tuple[str, ...] = ("quick", "standard"),
+                     hosts: tuple[str, ...] = ()) -> Path:
+    """Approve an engagement over the site's current scope (new_engagement hashes it itself).
+    `hosts` are the names it approves; `ranges=()` is an approval of names alone."""
     return new_engagement(load_site(SITE, sites_root), eid, "A Approver", "CISO",
                           "a@example.com", list(ranges), list(profiles), start, end,
-                          start.date())
+                          start.date(), hosts=list(hosts))
 
 
 def host_infos(missing: tuple[str, ...] = ()) -> dict:
@@ -153,7 +165,7 @@ def build(tmp_path, monkeypatch, *, baseline_site=False, missing=()):
     (sites_root / BROKEN).mkdir()
     (sites_root / BROKEN / "scope.allow").write_text("203.0.113.0/24\n")   # no site.yml: broken
     write_engagement(sites_root, EID, start=NOW - timedelta(hours=1),
-                     end=NOW + timedelta(hours=1))
+                     end=NOW + timedelta(hours=1), hosts=(HOST,))
     write_engagement(sites_root, EID_EXPIRED, start=NOW - timedelta(hours=3),
                      end=NOW - timedelta(hours=1))
     if baseline_site:
@@ -182,6 +194,33 @@ def flag(argv: list[str], name: str) -> str:
     return argv[argv.index(name) + 1]
 
 
+def values_of(argv: list[str], name: str) -> list[str]:
+    """Every value passed to a repeatable flag, in the order it was passed."""
+    return [argv[i + 1] for i, a in enumerate(argv) if a == name]
+
+
+def field_value(html_text: str, name: str) -> str | None:
+    """The `value="…"` of the named text input, whatever order the tag writes its attributes in."""
+    for tag in re.findall(r"<input\b[^>]*>", html_text):
+        if f'name="{name}"' in tag:
+            match = re.search(r'\bvalue="([^"]*)"', tag)
+            return unescape(match.group(1)) if match else None
+    return None
+
+
+def record_requests(app, monkeypatch) -> list:
+    """Every ScanRequest the page hands the manager; the real `start` still runs it."""
+    seen: list = []
+    real = app.state.manager.start
+
+    def spy(req):
+        seen.append(req)
+        return real(req)
+
+    monkeypatch.setattr(app.state.manager, "start", spy)
+    return seen
+
+
 def test_get_offers_loadable_sites_and_the_engagements_still_in_window(tmp_path, monkeypatch):
     _app, _launcher, client = build(tmp_path, monkeypatch)
     resp = client.get("/scans/new")
@@ -198,6 +237,26 @@ def test_get_offers_loadable_sites_and_the_engagements_still_in_window(tmp_path,
     assert EID_EXPIRED in resp.text                          # …but is listed…
     assert "engagement window is" in resp.text               # …greyed, with the reason
     assert RANGE in resp.text                                # the range field, prefilled
+
+
+def test_the_form_offers_the_engagements_hosts(tmp_path, monkeypatch):
+    """An approval can name hostnames beside its ranges, so the form has a field for them and it
+    opens holding the selected engagement's own names, kept exactly as the range is kept."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert 'name="hosts"' in body                              # the field is there to type into
+    assert field_value(body, "hosts") == HOST                   # the engagement's own names
+
+
+def test_a_hosts_only_engagement_is_selectable(tmp_path, monkeypatch):
+    """An approval over names and no range has an empty `ranges`: deciding whether it is usable by
+    reading ranges[0] was an IndexError and a 500, not a selectable line."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    write_engagement(tmp_path / "sites", EID_HOSTS_ONLY, ranges=(), hosts=(HOST,),
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
+    body = client.get(f"/scans/new?site={SITE}").text
+    assert EID_HOSTS_ONLY in option_values(body)                # selectable, range or no range
+    assert f"{EID_HOSTS_ONLY} is not selectable" not in body    # nothing is held against it
 
 
 def test_get_shows_the_baseline_box_only_for_a_site_that_has_one(tmp_path, monkeypatch):
@@ -254,6 +313,74 @@ def test_post_of_a_range_outside_the_engagement_is_refused(tmp_path, monkeypatch
     assert resp.status_code == 400
     assert "is not covered by engagement" in resp.text
     assert OUT_RANGE in resp.text                            # the refused range, kept in the form
+    assert launcher.argvs == []
+
+
+def test_posting_a_name_starts_a_run_with_two_target_flags(tmp_path, monkeypatch):
+    """Names typed beside a range reach the engine as one --target per name, in the order they were
+    typed, with the range still its own flag — the manager is handed what the form posted."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    seen = record_requests(app, monkeypatch)
+    write_engagement(tmp_path / "sites", EID_NAMES, hosts=("a.example.com", "b.example.com"),
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
+    resp = post(client, app, engagement=EID_NAMES, hosts="a.example.com, b.example.com")
+    assert resp.status_code == 303
+    assert len(seen) == 1
+    req = seen[0]
+    assert isinstance(req, ScanRequest)
+    assert req.hosts == ("a.example.com", "b.example.com")
+    assert req.range == RANGE
+    assert values_of(launcher.argvs[0], "--target") == ["a.example.com", "b.example.com"]
+    assert flag(launcher.argvs[0], "--range") == RANGE
+
+
+def test_posting_only_names_starts_a_run_with_no_range(tmp_path, monkeypatch):
+    """A range left empty posts empty, so the engine gets no --range at all: an empty flag value
+    would be a CIDR of "" to the CLI, not the absence of one."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    seen = record_requests(app, monkeypatch)
+    write_engagement(tmp_path / "sites", EID_HOSTS_ONLY, ranges=(), hosts=(HOST,),
+                     start=NOW - timedelta(hours=1), end=NOW + timedelta(hours=1))
+    resp = post(client, app, engagement=EID_HOSTS_ONLY, range="", hosts=HOST)
+    assert resp.status_code == 303
+    assert seen[0].range == ""
+    assert seen[0].hosts == (HOST,)
+    argv = launcher.argvs[0]
+    assert "--range" not in argv
+    assert values_of(argv, "--target") == [HOST]
+
+
+def test_a_name_the_engagement_does_not_cover_is_a_form_error_and_starts_nothing(
+        tmp_path, monkeypatch):
+    """A name the site's scope.hosts allows but this approval does not carry is refused by the
+    engine's own check, on the page, with the typed names still in the field."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, hosts="www.example.com")           # allowed, but not approved
+    assert resp.status_code == 400
+    assert "host www.example.com is not covered by engagement" in resp.text
+    assert field_value(resp.text, "hosts") == "www.example.com"  # kept, as the range is
+    assert launcher.argvs == []
+
+
+def test_neither_range_nor_hosts_is_a_form_error(tmp_path, monkeypatch):
+    """A run has to have a target: an address range, a name, or both."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, range="", hosts=None)
+    assert resp.status_code == 400
+    assert "give a range or at least one hostname" in resp.text
+    assert launcher.argvs == []
+
+
+def test_a_url_in_the_hosts_field_is_a_form_error_naming_the_field(tmp_path, monkeypatch):
+    """The hosts field is checked by hostscope.split_hosts, the same function the CLI's --target
+    calls, so the browser is refused in the engine's own words, entry by entry."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    typed = "https://app.example.com/"
+    resp = post(client, app, hosts=typed)
+    assert resp.status_code == 400
+    names, problems = hostscope.split_hosts(typed)
+    assert names == [] and len(problems) == 1                    # the one entry, refused
+    assert problems[0] in unescape(resp.text)                    # the engine's line, verbatim
     assert launcher.argvs == []
 
 

@@ -20,9 +20,17 @@ from scanengine.nuclei_pass_a import (
 
 FIXTURE_TREE = FIXTURES / "nuclei-pass-a"
 
+# The disclosure a CDN-fronted application is judged on, pinned as a promise: the lists below
+# say "we selected these", they do not copy the source's own strings. The x-powered-by path is
+# what fix wave F6 dropped: no such file in an installed nuclei-templates v10.5.2 (measured
+# 17 Nov), so it never ran and only made nuclei skip a -t path in silence.
+MISSING_HEADER_TEMPLATE = "http/misconfiguration/http-missing-security-headers.yaml"
+TECH_DISCLOSURE_TEMPLATE = "http/technologies/x-powered-by.yaml"
+
 # The fixture is a miniature of A-recommended: 6 category-leak templates (plus one etag-excluded),
-# 1 allowlisted API-docs template, 2 allowlisted generic misconfig, and several product/tech/ssl
-# files that must not be selected.
+# 1 allowlisted API-docs template, 3 allowlisted generic misconfig paths (the header check above,
+# the open-proxy check and webdav), and several product/tech/ssl files that must not be selected —
+# one of them the F6-dropped path below, which the fixture tree still holds.
 FIXTURE_SELECTED = [
     "http/exposures/apis/swagger-api.yaml",
     "http/exposures/backups/keep-backup.yaml",
@@ -31,6 +39,7 @@ FIXTURE_SELECTED = [
     "http/exposures/files/nested/keep-file-nested.yaml",
     "http/exposures/logs/keep-log.yaml",
     "http/exposures/tokens/keep-token.yaml",
+    MISSING_HEADER_TEMPLATE,
     "http/misconfiguration/proxy/open-proxy-external.yaml",
     "http/misconfiguration/webdav-enabled.yaml",
 ]
@@ -54,10 +63,28 @@ def test_pass_a_rule_is_versioned_a_recommended():
     assert "http/misconfiguration/laravel-debug.yaml" not in PASS_A_GENERIC_MISCONFIG
 
 
+def test_the_selected_templates_include_the_security_header_check():
+    """A name run cannot lose the header findings in silence: the missing-security-header check is
+    allowlisted, is one of the -t values Pass A hands nuclei, and the fixture tree selects it."""
+    assert MISSING_HEADER_TEMPLATE in PASS_A_GENERIC_MISCONFIG
+    assert MISSING_HEADER_TEMPLATE in pass_a_template_paths()
+    assert MISSING_HEADER_TEMPLATE in list_pass_a(FIXTURE_TREE)
+
+
+def test_the_tech_disclosure_path_is_no_longer_allowlisted():
+    """F6: the x-powered-by path was removed after measuring an installed nuclei-templates v10.5.2
+    (no such file there; nuclei skipped the -t silently, so the effective selection never changed).
+    A tree that does hold the file must not select it either — the rule, not the tree, says no."""
+    assert TECH_DISCLOSURE_TEMPLATE not in PASS_A_GENERIC_MISCONFIG
+    assert TECH_DISCLOSURE_TEMPLATE not in pass_a_template_paths()
+    assert (FIXTURE_TREE / TECH_DISCLOSURE_TEMPLATE).exists()      # the file is there…
+    assert TECH_DISCLOSURE_TEMPLATE not in list_pass_a(FIXTURE_TREE)   # …and still not selected
+
+
 def test_list_pass_a_pins_count_and_paths_on_the_fixture_tree():
     selected = list_pass_a(FIXTURE_TREE)
     assert selected == FIXTURE_SELECTED
-    assert len(selected) == 9
+    assert len(selected) == 10
 
 
 def test_list_pass_a_drops_excluded_tags_and_product_or_tech_paths():

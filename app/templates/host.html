@@ -34,6 +34,12 @@
     <dt>Addresses</dt><dd>{{ device.ips|join(", ") }}</dd>
     <dt>Hardware addresses</dt><dd>{{ device.macs|join(", ") or "–" }}</dd>
     <dt>Names</dt><dd>{{ device.names|join(", ") or "–" }}</dd>
+    {% if device.cdn %}
+    {# Labelled an edge by the answer one of this device's own web services gave (scanengine/cdn.py,
+       config/cdn.yml): what its ports describe is the edge, not the origin behind it. #}
+    <dt>CDN</dt><dd>{% if device.cdn_edges %}{{ device.cdn_edges|join(" · ") }}
+      {% else %}labelled <code>{{ device.cdn }}</code>{% endif %}</dd>
+    {% endif %}
     <dt>Vendor</dt><dd>{{ device.vendor or "–" }}</dd>
     <dt>Role</dt><dd>{{ device.role }}</dd>
     <dt>SMB signing</dt><dd>{{ device.smb_signing or "–" }}</dd>
@@ -111,13 +117,17 @@
 
   {% if device.http %}
   <h2>Web services</h2>
-  {# httpx's answers: title, server and technology are the host's own words, shown as text #}
+  {# httpx's answers: title, server and technology are the host's own words, shown as text. A
+     service reached BY NAME says so beside its URL — the call carried that name and was pinned to
+     this address for it — and the same service on the bare address is a service of its own. #}
   <table class="grid">
     <thead><tr><th>URL</th><th class="num-col">Status</th><th>Title</th><th>Server</th>
       <th>Technology</th></tr></thead>
     <tbody>
       {% for h in device.http %}
-      <tr><td><code>{{ h.url }}</code></td><td class="num num-col">{{ h.status or "–" }}</td>
+      <tr><td><code>{{ h.url }}</code>{% if h.name %}
+        <span class="quiet">answered for <code>{{ h.name }}</code></span>{% endif %}</td>
+        <td class="num num-col">{{ h.status or "–" }}</td>
         <td>{{ h.title or "–" }}</td><td>{{ h.webserver or "–" }}</td>
         <td>{{ h.tech|join(", ") or "–" }}</td></tr>
       {% endfor %}

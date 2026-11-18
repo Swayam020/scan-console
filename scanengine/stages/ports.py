@@ -9,7 +9,9 @@ Without naabu (missing, or rejected by the identity check): the M1 nmap scan, un
 extra_ports (AI1): an AI tool's default port is nowhere near nmap's top 1000 (Ollama 11434,
 Gradio/Langflow 7860, ComfyUI 8188, MCP Inspector 6274, Qdrant 6333), so a profile can name ports
 to look for on top of the top-N list: ONE more guarded call for exactly those ports, into the same
-two files (naabu-extra.json / ports-extra.xml) and the same merge. A second call that fails costs
+two files (naabu-extra.json / ports-extra.xml) and the same merge. A site's `ports: extra:`
+(run.json `ports_extra`) joins that same call: the one extra call scans the union of the two lists,
+so a site and a profile can never write the same files twice. A second call that fails costs
 those ports and nothing else — the counts say `extra_ports: failed: <tool> exited N` and the stage
 is still done with everything the first call found. `full` asks for none: it already covers them.
 """
@@ -39,7 +41,10 @@ def run(ctx: StageContext) -> StageResult:
         (ctx.run_dir / "ports.json").write_text("{}")
         return StageResult("done", counts={"hosts": 0, "with_open": 0, "open_ports": 0})
     top = str(ctx.profile.get("top_ports", 100))
-    extra = [int(p) for p in (ctx.profile.get("extra_ports") or [])]
+    # the profile's extra ports (AI1), then the site's `ports: extra:` it does not already name: one
+    # list, in that order, for the one extra call
+    extra = list(dict.fromkeys([*(int(p) for p in (ctx.profile.get("extra_ports") or [])),
+                                *(int(p) for p in (ctx.ports_extra or ()))]))
     naabu = usable(ctx, "naabu")
     if naabu is not None:
         return _naabu_then_nmap(ctx, ips, top, naabu.privileged, extra)
@@ -87,6 +92,8 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     extra_count = None if top == "full" or not extra \
         else _naabu_extra(ctx, ips, extra, privileged, found, wanted)
     if found:
+        # nmap confirms the union of the two files, so a port only the extra pass found is confirmed
+        # on the host that has it like any other
         union = sorted({p for ps in found.values() for p in ps})
         # -sT whatever the caps allow: the grammar has no -sS at all (dropped 14 Nov as unused),
         # and a connect scan of known-open ports costs nothing extra

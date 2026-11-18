@@ -44,6 +44,17 @@ def request(baseline: bool = True, stages: list[str] | None = None) -> ScanReque
                        stages=stages or list(STAGES), baseline=baseline)
 
 
+def names_request(*hosts: str) -> ScanRequest:
+    """What a New-scan page posts when it names hostnames beside the range."""
+    return ScanRequest(site=SITE, engagement=EID, range=RANGE, profile="quick",
+                       stages=list(STAGES), baseline=True, hosts=hosts)
+
+
+def flag(argv: list[str], name: str) -> str:
+    assert name in argv, f"{name} missing from the engine command line: {argv}"
+    return argv[argv.index(name) + 1]
+
+
 def dead_pid() -> int:
     """A pid that was alive and is reaped, so os.kill(pid, 0) raises ProcessLookupError."""
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -283,6 +294,29 @@ def test_start_builds_the_engine_command_line_and_picks_a_free_run_id(harness, r
     req.full_web = True
     full.manager.start(req)
     assert full.argvs[0][-1] == "--full-web" and "--full-web" not in h.argvs[0]
+
+
+def test_the_manager_passes_each_target_separately(harness, runs_root):
+    """One --target per hostname, in the order the form gave them: the engine resolves each name
+    itself, so joining them into one argument would hand `--target` a name with a comma in it.
+    The fake engine takes today's flags only, so this child exits at once: the argv is the point."""
+    h = harness(engine=False)
+    h.manager.start(names_request("a.example.com", "b.example.com"))
+    argv = h.argvs[0]
+    assert argv[argv.index("--target"):argv.index("--target") + 4] == [
+        "--target", "a.example.com", "--target", "b.example.com"]
+    assert flag(argv, "--range") == RANGE        # the posted range still goes
+
+
+def test_a_range_only_request_still_builds_todays_argv(harness, runs_root):
+    """Hostnames are an addition: a request that names none builds the command line exactly as it
+    was before a run could be aimed at a name."""
+    h = harness(engine=False)
+    h.manager.start(request())
+    assert h.argvs[0] == [sys.executable, "-m", "scanengine.cli", "run",
+                          "--site", SITE, "--engagement", EID, "--range", RANGE,
+                          "--profile", "quick", "--stages", "discover,ports",
+                          "--run-id", RUN_ID]
 
 
 def test_the_launcher_is_told_where_the_runs_live(harness, runs_root):

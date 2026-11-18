@@ -1,0 +1,6 @@
+# Response evidence that this is a CDN's edge, not the application behind it.
+cdns:
+  - name: cloudflare
+    server: [cloudflare]
+    headers: [cf-ray]
+    cookies: [__cf_bm, cf_clearance]

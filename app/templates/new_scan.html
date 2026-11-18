@@ -79,12 +79,18 @@
   </section>
 
   <section class="panel step">
-    <h2><span class="step-no">3</span>Range and profile</h2>
+    <h2><span class="step-no">3</span>Range, hostnames and profile</h2>
     <div class="inputs">
       <div class="input">
         <label for="range">Range (IPv4 CIDR)</label>
         <input id="range" name="range" value="{{ values.range }}" autocomplete="off">
         <p class="help">Must sit inside the engagement's approved ranges.</p>
+      </div>
+      <div class="input">
+        <label for="hosts">Hostnames</label>
+        <input id="hosts" name="hosts" value="{{ values.hosts }}" autocomplete="off">
+        <p class="help">Comma-separated, each one inside the engagement's approved hostnames. A
+          name is resolved when the run starts.</p>
       </div>
       <div class="input">
         <label for="profile">Profile</label>

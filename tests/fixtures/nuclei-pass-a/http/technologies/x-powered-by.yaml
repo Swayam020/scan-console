@@ -1,0 +1,6 @@
+id: x-powered-by
+info:
+  name: x-powered-by
+  author: fixture
+  severity: info
+  tags: tech,misconfig,headers

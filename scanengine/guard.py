@@ -35,7 +35,8 @@ from datetime import datetime
 from pathlib import Path
 
 from scanengine.auditlog import append
-from scanengine.grammar import GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused
+from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
+                                call_names)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
                                   port_rate_of, tls_parallel_of)
 
@@ -79,6 +80,7 @@ class Guard:
             if not path:
                 raise Refused(f"tool {tool!r} is not installed")
             final, targets = grammar.vet(list(args), self.ctx)
+            names = call_names(args, self.ctx)
             if tool == "nuclei":
                 final = self._nuclei_limits(final)
             elif tool == "httpx":
@@ -88,7 +90,10 @@ class Guard:
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
-        self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets})
+        # a call that names a host says which one, next to the address it was pinned to; a range
+        # call's line keeps the keys it has always had
+        extra = {"names": list(names)} if names else {}
+        self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets, **extra})
         return [path, *final]
 
     def _capped(self) -> Intensity:

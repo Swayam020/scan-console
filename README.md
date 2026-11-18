@@ -12,13 +12,26 @@ uv run scan site new NAME --display-name D --timezone T --nuclei-templates P --s
 uv run scan doctor --site S --detect   # what this host and this site cannot do, before a run costs it
 
 # one organisation: site.yml + scope files under sites/<site>/ (SCAN_SITES_DIR moves them)
+# an approval can name hostnames beside its ranges: --hosts takes the same comma-separated names
+# the console's Hostnames field holds, each one of which the site's scope.hosts has to allow (the
+# example site as committed has none, so write that file or drop --hosts), and `--hosts` with no
+# `--ranges` approves a run of those names alone
 uv run scan engagement new --site example --id 2026-11-lab \
   --approver-name "Ada Ray" --approver-role CISO --approver-email ada@example.com \
-  --ranges 192.0.2.0/24 --profiles quick,standard \
+  --ranges 192.0.2.0/24 --hosts app.example.com --profiles quick,standard \
   --from 2026-11-12T09:00:00+05:30 --to 2026-12-31T19:00:00+05:30   # writes the file, prints its path
 uv run scan engagement check --site example --id 2026-11-lab --range 192.0.2.0/25 --profile quick
 uv run scan run --site example --engagement 2026-11-lab --range 192.0.2.1/32 \
+  --profile quick --no-baseline                       # a run aims at addresses, at names, or both
+# a --target name is resolved once, at run start, and what it resolves to is in scope for that run,
+# for that name: the bound is the name, which scope.hosts and the engagement's hosts: both approve
+# (a public address only; a private one must be in scope.allow; loopback, link-local, multicast,
+# the scanner's own address and scope.deny are refused and recorded in run.json:targets)
+uv run scan run --site example --engagement 2026-11-lab --target app.example.com \
   --profile quick --no-baseline
+# --target repeats and can sit beside --range; the console's New-scan form has a Hostnames field
+# beside the Range field, opens it holding the selected engagement's own names, and posts one
+# --target per name — a run needs a range, a name, or both, here and on the command line alike
 uv run scan rebuild RUN_DIR [--site S]        # re-run inventory/rules/diff on existing raw files
 uv run scan import-harness DIR --site S --range CIDR --scanner-ip IP --started ISO [--oui CSV]
 uv run scan stats [--site S] [--since YYYY-MM-DD]   # what each rule did, as counts and nothing else
@@ -105,19 +118,46 @@ rebuild whose step is skipped renames an earlier `vulns.json` to `vulns.stale.js
 
 A **site** (`sites/<site>/`, git-ignored except `sites/example/`; `SCAN_SITES_DIR` moves them) is
 one organisation: timezone, SIEM, scope, nuclei templates, report strings, extra rules. No run
-starts without a written **engagement** approving range + profile + window, hash-bound to the
-scope files. That file also carries a `checksum:` over the whole approval — the window, the ranges,
-the profiles, the approver, the intensity cap and the scope hash: loading one whose `checksum:` is
+starts without a written **engagement** approving ranges, hostnames or both + profile + window,
+hash-bound to the scope files (the three required files, plus `scope.hosts` when the site has
+one). That file also carries a `checksum:` over the whole approval — the window, the ranges, the
+profiles, the approver, the intensity cap and the scope hash: loading one whose `checksum:` is
 missing or wrong refuses it ("engagement <id> was edited after approval (or predates checksums);
 write a new engagement"), so an edit after approval is a refusal and a file written before
 checksums existed has to be rewritten. Both hashes are **checksums, not signatures**: they catch an
 edit, they do not prove who approved, and anyone who can write the file can write a new line.
 Refusals are one stderr line, exit 2, before any run folder; runs sit per site in
 `runs/<site>/<run id>/`, with the site, the engagement, its checksum and the approved scope hash in
-`run.json` and in every `audit.jsonl` line.
+`run.json` and in every `audit.jsonl` line. A run aimed at hostnames records its name targets there
+too — `targets` holds each name, the addresses it resolved to, when, the `scope.hosts` entry that
+admitted it and the addresses it would not probe, and `targets_refused` the names that got no scan,
+each with its reason — and its run page prints both; a run with nothing to show, a range-only one or
+one written before names, prints neither list.
 
-Every tool call goes through `scanengine/guard.py`.
+Every tool call goes through `scanengine/guard.py`: a call may name a host by name only when
+that name is one of the run's targets and the call pins it to an address the run resolved that
+name to, so a bare hostname the tool would resolve itself is refused.
 `runs/` holds sensitive network data and is never committed.
+
+**Extra ports.** A site's `ports:` in `site.yml` asks for TCP ports its profile does not scan — a
+`--target` name often needs them, because the name resolves to a CDN edge that serves on the proxy
+ports and not on 80/443. `ports: {extra: cdn}` names a list `config/ports.yml` holds (`cdn`:
+2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096, 8880), and `ports: {extra: [8880, 2052]}` is the
+site's own list. Those ports get a **second** call of the ports stage's own — naabu with `-p` and
+its own `naabu-extra.json`, whose open ports nmap confirms together with the first call's, or,
+with no naabu, a second nmap scan writing `ports-extra.xml` — so a site with no `ports:` block
+scans exactly the ports it scans today. `run.json` records the list as `ports_extra` at run start,
+and the ports counts carry `extra_ports`. An unknown key inside `ports:`, a preset name
+`config/ports.yml` does not list, a port that is not a plain integer 1-65535, or an empty list is
+a site load error.
+
+**A CDN edge is labelled.** When a `--target` name is answered by a CDN's edge and not by the
+application behind it, the response says so and the report says so too: the device record carries
+the label (`cdn`) and the names that edge answered for (`cdn_names`), and the report's inventory
+row names the device `CDN edge for NAME` under its other names, with its ports marked as
+describing the edge and not the origin. The label comes from the response — a `Server` substring, a
+header only that CDN sends, a cookie name it sets, all against `config/cdn.yml` — never from a port
+list, so an edge's proxy ports raise no finding of their own. Details: `scanengine/cdn.py`.
 
 **Look.** A site's `theme:` in `site.yml` picks the look of the console and of that site's reports:
 `navy` (the default when the key is absent), `midgrey-teal`, or `neutral` for the plain look —
@@ -226,5 +266,8 @@ run it came from; a service last fully checked more than 7 days ago is always re
 baseline must also share the nuclei version and template set (`templates-checksum.txt`) and the
 approved scope. A service is carried only when its device has the same MAC in both runs, so on
 routed subnets (no ARP, no MAC) incremental web never carries: every service there is rescanned.
+A service a run probed as one of its host names is keyed by its NAME URL, so a repeat run of the
+same names lines up; the MAC test for such a service runs on the address that name was pinned to,
+and a name on an address with no MAC is always rescanned.
 The report says how many services were carried. `scan run --full-web` (the console's "Full web check" box)
 scans every service. Details: `scanengine/webcarry.py`.

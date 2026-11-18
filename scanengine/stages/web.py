@@ -21,12 +21,23 @@ Candidates come from versions.json when the versions stage ran (service names an
 http from https), else from ports.json by port number, so the quick profile (no versions stage)
 still gets httpx. Without httpx, nuclei runs on the candidates as in M1. Fragile hosts get no
 web probe of any kind.
+
+A run that named hosts (its scope carries the addresses those names resolved to) probes each of
+them as the NAME, pinned to the address it resolved to: one httpx call and one pair of nuclei calls
+per name, each carrying its own `-H "Host: NAME" -sni NAME`, because the guard lets one call name
+one host. Such an address gets no bare-address probe at all — a request naming no host reaches the
+CDN's default page, not this service — while an address the site owns outright keeps today's
+bare-address probe beside its name's. Every call writes its own file, and `_merge_httpx` plus
+`_rename_lines` give the run back its one httpx.json and nuclei.jsonl, with a name service under
+its name url and the vetted address as its ip.
 """
 import subprocess
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import json
 
@@ -50,6 +61,7 @@ WEB_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8443, 8888, 11434, 7860, 8188, 627
 TLS_FIRST_PORTS = {443, 8443}          # by number alone: try https, then plain http
 HTTPX_FLAGS = ("-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code", "-tls-grab",
                "-web-server", "-irh", "-hash", "sha256")
+HTTPX_JSON, HTTPX_LOG = "httpx.json", "httpx.log"
 PASS_A_JSONL, PASS_B_JSONL = "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl"
 PASS_A_LOG, PASS_B_LOG = "web-pass-a.log", "web-pass-b.log"
 MERGED_JSONL = "nuclei.jsonl"
@@ -58,33 +70,170 @@ MERGED_JSONL = "nuclei.jsonl"
 # the pipeline forever. The guard kills the whole group past the ceiling.
 HTTPX_TIMEOUT = 30 * 60
 NUCLEI_TIMEOUT = 120 * 60
+# a pass is now several calls (one per name), so the merged file and the Pass B tag count are read
+# over every call's own file, in sorted order
+PASS_A_GLOB, PASS_B_GLOB = "nuclei-pass-a*.jsonl", "nuclei-pass-b*.jsonl"
+PASS_B_LOG_GLOB = "web-pass-b*.log"
+
+
+def _candidates(versions: dict | None, ports: dict) -> list[tuple[str, str]]:
+    """The candidate URLs with the address each was built from, in web_urls/port_urls order:
+    a name's address has to be findable again in the table to know which of its ports to probe."""
+    out: list[tuple[str, str]] = []
+    if versions is not None:
+        for ip in sorted(versions, key=ip_key):
+            for p in versions[ip]["ports"]:
+                svc, scripts = p["service"], p["scripts"]
+                if p["port"] == 5357 or not ("http" in svc or "http-title" in scripts or p["port"] in WEB_PORTS):
+                    continue
+                tls = "ssl-cert" in scripts or "https" in svc or svc.startswith("ssl")
+                out.append((ip, f"{'https' if tls else 'http'}://{ip}:{p['port']}"))
+    else:
+        for ip in sorted(ports, key=ip_key):
+            for p in ports[ip]:
+                if p["port"] in WEB_PORTS:
+                    schemes = ("https", "http") if p["port"] in TLS_FIRST_PORTS else ("http",)
+                    out += [(ip, f"{s}://{ip}:{p['port']}") for s in schemes]
+    return out
 
 
 def web_urls(versions: dict) -> list[str]:
-    urls = []
-    for ip in sorted(versions, key=ip_key):
-        for p in versions[ip]["ports"]:
-            svc, scripts = p["service"], p["scripts"]
-            if p["port"] == 5357 or not ("http" in svc or "http-title" in scripts or p["port"] in WEB_PORTS):
-                continue
-            tls = "ssl-cert" in scripts or "https" in svc or svc.startswith("ssl")
-            urls.append(f"{'https' if tls else 'http'}://{ip}:{p['port']}")
-    return urls
+    return [url for _ip, url in _candidates(versions, None)]
 
 
 def port_urls(ports: dict) -> list[str]:
     """Candidates by port number only (no service names without the versions stage)."""
-    urls = []
-    for ip in sorted(ports, key=ip_key):
-        for p in ports[ip]:
-            if p["port"] in WEB_PORTS:
-                schemes = ("https", "http") if p["port"] in TLS_FIRST_PORTS else ("http",)
-                urls += [f"{s}://{ip}:{p['port']}" for s in schemes]
-    return urls
+    return [url for _ip, url in _candidates(None, ports)]
 
 
 def candidate_urls(versions: dict | None, ports: dict) -> list[str]:
     return web_urls(versions) if versions is not None else port_urls(ports)
+
+
+@dataclass(frozen=True)
+class _NameProbe:
+    """One name service: the address it is pinned to, the URL the tools are asked for (that
+    address, so the guard can pin the call), and the name URL the run's files and reports know
+    this service by."""
+    ip: str
+    ip_url: str
+    name_url: str
+
+
+def _name_url_ips(confirmed: dict[str, list[_NameProbe]]) -> dict[str, str]:
+    """{name url: the one address behind it} for the carry plan's MAC test. A name url whose probes
+    answered on more than one address has no single device to vouch for — either edge could have
+    answered, and a vouch for one of them chosen arbitrarily would be no vouch — so it stays out of
+    the map: the plan finds no MAC for a hostname and scans it, because any doubt scans it."""
+    ips: dict[str, set[str]] = {}
+    for probes in confirmed.values():
+        for p in probes:
+            ips.setdefault(p.name_url, set()).add(p.ip)
+    return {url: next(iter(found)) for url, found in ips.items() if len(found) == 1}
+
+
+@dataclass
+class _Job:
+    """One nuclei pair: a plain call (name None) or one name's call, its own out files and logs.
+    ask holds the -u URLs (the name call asks its pinned addresses, not the name: the guard
+    resolves nothing); pin is the -H/-sni pair, empty for the plain call."""
+    name: str | None
+    ask: list[str]
+    pin: list[str]
+    out_a: str
+    out_b: str
+    log_a: str
+    log_b: str
+    probes: list[_NameProbe] = field(default_factory=list)
+
+
+def _obj_port(obj: dict, parts) -> int | None:
+    try:
+        n = int(obj.get("port"))
+        return n if 0 < n < 65536 else parts.port
+    except (TypeError, ValueError):
+        return parts.port
+
+
+def _match_probe(obj: dict, nm: str, probes: list[_NameProbe]) -> _NameProbe | None:
+    """Which of a name call's inputs a row httpx wrote came from: the row's URL names the pinned
+    address (httpx echoes what it was handed) or, when httpx wrote the Host header's name there,
+    the row's scheme and port pick it out."""
+    url = obj.get("url") if isinstance(obj.get("url"), str) else ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    host = parts.hostname or ""
+    port = _obj_port(obj, parts)
+    scheme = obj.get("scheme") if obj.get("scheme") in ("http", "https") else parts.scheme
+    for p in probes:
+        np = urlsplit(p.name_url)
+        if host in (p.ip, nm) and np.port == port and np.scheme == scheme:
+            return p
+    return None
+
+
+def _merge_httpx(run_dir: Path, name_calls: list[tuple[str, Path, list[_NameProbe]]]) -> int:
+    """One httpx.json again, from every call's own file: the plain rows as httpx wrote them, then
+    each name call's rows carrying `"name": NAME` and its name URL in `url` — and its host set to
+    the address that call pinned, because httpx_pairs takes the ip from `host` first and drops a
+    row with no IPv4, so a host left as the name would lose the service in silence. The raw fields
+    the fingerprint is built from (header, hash, tls, status_code) are untouched. Returns how many
+    lines of any call's file were no object at all."""
+    plain_objs, bad = jsonl(run_dir / HTTPX_JSON)
+    parts = [json.dumps(o) + "\n" for o in plain_objs]
+    for nm, path, probes in name_calls:
+        objs, file_bad = jsonl(path)
+        bad += file_bad
+        for obj in objs:
+            probe = _match_probe(obj, nm, probes)
+            if probe is not None:
+                obj["name"] = nm
+                obj["url"] = probe.name_url
+                obj["host"] = probe.ip
+            parts.append(json.dumps(obj) + "\n")
+    (run_dir / HTTPX_JSON).write_text("".join(parts))
+    return bad
+
+
+def _name_answered(path: Path, probes: list[_NameProbe]) -> list[_NameProbe]:
+    """This name's own call answered this probe: the call's own file has a row with that scheme
+    and port, so two names on one address do not answer for each other."""
+    objs, _bad = jsonl(path)
+    got = set()
+    for obj in objs:
+        if obj.get("failed") is True:
+            continue
+        url = obj.get("url") if isinstance(obj.get("url"), str) else ""
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue
+        scheme = obj.get("scheme") if obj.get("scheme") in ("http", "https") else parts.scheme
+        got.add((scheme, _obj_port(obj, parts)))
+    return [p for p in probes if (s := urlsplit(p.name_url)) and (s.scheme, s.port) in got]
+
+
+def _rename_lines(path: Path, probes: list[_NameProbe]) -> None:
+    """A name call's nuclei lines were written against the pinned IP URL; the merged file meets
+    them under the name: matched-at, host and url swap their scheme://IP:port prefix for the
+    scheme://NAME:port it really served. `ip` stays the address, so webcarry.finding_address and
+    line_service_url keep working and now answer with the name URL. Anything deeper in the line
+    (extracted-results, reference) is the template's own text and is copied as-is."""
+    if not path.exists():
+        return
+    objs, _bad = jsonl(path)
+    for obj in objs:
+        for key in ("matched-at", "host", "url"):
+            value = obj.get(key)
+            if not isinstance(value, str):
+                continue
+            for p in probes:
+                if value == p.ip_url or value.startswith(p.ip_url + "/"):
+                    obj[key] = p.name_url + value[len(p.ip_url):]
+                    break
+    path.write_text("".join(json.dumps(o) + "\n" for o in objs))
 
 
 def _read(ctx: StageContext, name: str) -> dict | None:
@@ -92,14 +241,13 @@ def _read(ctx: StageContext, name: str) -> dict | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
-def _watch_stats(log_path: Path, counts: dict, n_services: int,
-                 report: Callable[[dict], None], stop: threading.Event):
+def _watch_stats(log_path: Path, on_stats: Callable[[int], None], stop: threading.Event):
     while not stop.wait(0.05):
         if not log_path.exists():
             continue
         got = first_nuclei_stats(log_path.read_text(errors="replace"), complete_lines_only=True)
         if got is not None:
-            _record_pass_a_stats(counts, got[1], n_services, report)
+            on_stats(got[1])
             return
 
 
@@ -116,9 +264,9 @@ def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
     carried, never twice — and a line the reader cannot use is counted, not silently lost (audit
     item 5: nine findings off twelve lines used to report `findings: 9` and nothing else)."""
     parts, fresh = [], set()
-    for name in (PASS_A_JSONL, PASS_B_JSONL):
-        path = run_dir / name
-        if path.exists():
+    # a pass is now several calls (one per name): every call's own file, in sorted order
+    for pattern in (PASS_A_GLOB, PASS_B_GLOB):
+        for path in sorted(run_dir.glob(pattern)):
             text = path.read_text()
             parts.append(text if not text or text.endswith("\n") else text + "\n")
             fresh |= {(o.get("template-id"), o.get("matched-at")) for o in jsonl(path)[0]}
@@ -151,11 +299,13 @@ def _nuclei_version(ctx: StageContext) -> str | None:
     return info.version if info is not None else None
 
 
-def _plan_carry(ctx: StageContext, urls: list[str], templates: dict):
-    """(plan, baseline or None, why there is none, this run's fingerprints)."""
+def _plan_carry(ctx: StageContext, urls: list[str], templates: dict,
+                url_ips: dict[str, str] | None = None):
+    """(plan, baseline or None, why there is none, this run's fingerprints). `url_ips` maps the
+    name urls to the address each was pinned to, so the MAC test sees the device."""
     fps = webcarry.current_fingerprints(ctx.run_dir / "httpx.json")
     baseline, why = (None, None) if ctx.full_web else webcarry.load_baseline(
-        ctx.run_dir, ctx.target_range, ctx.profile_name, _nuclei_version(ctx), templates,
+        ctx.run_dir, ctx.label, ctx.profile_name, _nuclei_version(ctx), templates,
         scope_sha256=ctx.scope_sha256)
     try:
         now = datetime.fromisoformat(ctx.started)
@@ -163,15 +313,15 @@ def _plan_carry(ctx: StageContext, urls: list[str], templates: dict):
         baseline, why = None, "run start time unreadable"
         now = datetime.now().astimezone()
     return (webcarry.plan_carry(urls, fps, baseline, now, full=ctx.full_web,
-                                current_macs=webcarry.host_macs(ctx.run_dir)),
+                                current_macs=webcarry.host_macs(ctx.run_dir),
+                                url_ips=url_ips),
             baseline, why, fps)
 
 
 def _pass_b_skips(run_dir: Path) -> int:
-    path = run_dir / PASS_B_LOG
-    if not path.exists():
-        return 0
-    return parse_services_without_tags(path.read_text(errors="replace"))
+    """Tag-less services over every Pass B call's own log (one per name, plus the plain one)."""
+    return sum(parse_services_without_tags(path.read_text(errors="replace"))
+               for path in sorted(run_dir.glob(PASS_B_LOG_GLOB)))
 
 
 def run(ctx: StageContext) -> StageResult:
@@ -184,35 +334,84 @@ def run(ctx: StageContext) -> StageResult:
     keep = lambda table: {ip: v for ip, v in (table or {}).items()  # noqa: E731
                           if not ctx.scope.is_fragile(ip)}
     versions = _read(ctx, "versions.json")
-    urls = candidate_urls(keep(versions) if versions is not None else None,
-                          keep(_read(ctx, "ports.json")))
-    counts: dict = {"urls": len(urls)}
-    if httpx and urls:
-        args = [a for url in urls for a in ("-u", url)] + [*HTTPX_FLAGS, "-o", "httpx.json"]
-        try:
-            rc = ctx.guard.call("httpx", args, "httpx.log", timeout=HTTPX_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
-        if rc != 0:
-            return StageResult("failed", reason=f"httpx exited {rc}")
-        asked = set(urls)
+    cands = _candidates(keep(versions) if versions is not None else None,
+                        keep(_read(ctx, "ports.json")))
+    # an address the site owns outright keeps today's bare-address URL; an address that is in
+    # scope only through a name gets that name's URL and no bare-address probe at all (it would
+    # reach the CDN's default page); an address that is both gets both, seen from each side
+    plain_urls = [url for ip, url in cands if ctx.scope.in_site(ip)
+                  or not ctx.scope.name_addresses.names_for(ip)]
+    name_groups: dict[str, list[_NameProbe]] = {}
+    for ip, url in cands:
+        parts = urlsplit(url)
+        for nm in ctx.scope.name_addresses.names_for(ip):
+            name_groups.setdefault(nm, []).append(
+                _NameProbe(ip, url, f"{parts.scheme}://{nm}:{parts.port}"))
+    names_order = [nm for nm, _addrs in ctx.scope.name_addresses.pairs if nm in name_groups]
+    name_run = bool(ctx.scope.name_addresses.pairs)
+    counts: dict = {"urls": len(plain_urls) + sum(len(g) for g in name_groups.values())}
+    confirmed: dict[str, list[_NameProbe]] = {}     # name -> probes httpx answered (or, with no
+    if httpx and (plain_urls or names_order):       # httpx, all of this name's candidates)
+        name_files: list[tuple[str, Path, list[_NameProbe]]] = []
+        if plain_urls:
+            args = [a for url in plain_urls for a in ("-u", url)] + \
+                [*HTTPX_FLAGS, "-o", "httpx.json"]
+            try:
+                rc = ctx.guard.call("httpx", args, "httpx.log", timeout=HTTPX_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
+            if rc != 0:
+                return StageResult("failed", reason=f"httpx exited {rc}")
+        for nm in names_order:      # one call per name: the guard lets a call name one host
+            probes = name_groups[nm]
+            args = [a for p in probes for a in ("-u", p.ip_url)]
+            args += ["-H", f"Host: {nm}", "-sni", nm, *HTTPX_FLAGS, "-o", f"httpx-{nm}.json"]
+            try:
+                rc = ctx.guard.call("httpx", args, f"httpx-{nm}.log", timeout=HTTPX_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                return StageResult("failed", reason=timeout_reason(HTTPX_TIMEOUT), counts=counts)
+            if rc != 0:
+                return StageResult("failed", reason=f"httpx exited {rc}")
+            name_files.append((nm, ctx.run_dir / f"httpx-{nm}.json", probes))
+        unparsed = (_merge_httpx(ctx.run_dir, name_files) if name_files
+                    else jsonl(ctx.run_dir / "httpx.json")[1])
         rows, dropped = httpx_pairs(ctx.run_dir / "httpx.json")
-        answered = {f"{r['scheme']}://{r['ip']}:{r['port']}" for r, _raw in rows}
-        urls = [u for u in urls if u in answered & asked]   # nuclei only where httpx got a reply
-        counts |= {"confirmed": len(urls), "unparsed": jsonl(ctx.run_dir / "httpx.json")[1]}
-        if dropped:          # a line httpx wrote that is no web service to the rest of the run
-            counts["httpx_rows_dropped"] = dropped   # only when non-zero, like agents_lines_dropped
+        answered = {f"{r['scheme']}://{r['ip']}:{r['port']}"
+                    for r, _raw in rows if not r.get("name")}
+        plain_urls = [u for u in plain_urls if u in answered]  # nuclei only where httpx got a reply
+        for nm, path, probes in name_files:   # a name's call answers for its own URLs only
+            got = _name_answered(path, probes)
+            if got:
+                confirmed[nm] = got
+        name_services = sum(len(v) for v in confirmed.values())
+        counts |= {"confirmed": len(plain_urls) + name_services, "unparsed": unparsed}
+        if dropped:      # a line httpx wrote that is no web service to the rest of the run
+            counts["httpx_rows_dropped"] = dropped  # only when non-zero, like agents_lines_dropped
+        if name_run:
+            counts["name_targets"] = len(name_groups)
+            counts["name_services"] = name_services
     elif httpx:
         counts |= {"confirmed": 0, "unparsed": 0}
+        if name_run:
+            counts |= {"name_targets": 0, "name_services": 0}
+    elif name_run:
+        # no httpx to confirm with: the candidates are as service-y as this run knows
+        confirmed = {nm: name_groups[nm] for nm in names_order}
+        counts["name_targets"] = len(name_groups)
+        counts["name_services"] = sum(len(v) for v in confirmed.values())
     if not nuclei:
         return StageResult("done", counts=counts)
+    # a name service is the NAME url to every later reader; url_ips tells the carry plan which
+    # device stands behind each of them
+    urls = plain_urls + [p.name_url for nm in names_order for p in confirmed.get(nm, ())]
+    url_ips = _name_url_ips(confirmed)
     if not urls:
         return StageResult("done", counts=counts | {"findings": 0})
 
     selected = list_pass_a(ctx.templates_dir)
     templates = webcarry.templates_identity(ctx.templates_dir, len(selected))
     # incremental: only with httpx (no fingerprints without it)
-    carry = _plan_carry(ctx, urls, templates) if httpx else None
+    carry = _plan_carry(ctx, urls, templates, url_ips) if httpx else None
     if carry is not None:
         plan, baseline, why, fps = carry
         lines = webcarry.carry_findings(baseline, plan, webcarry.host_ports(ctx.run_dir)) \
@@ -253,45 +452,123 @@ def run(ctx: StageContext) -> StageResult:
         _publish_findings(counts, ctx.run_dir)
         return StageResult("done", counts=counts)
 
-    url_args = [a for url in urls for a in ("-u", url)]
-    args_a = list(url_args)
+    # -t only for paths the site's tree really holds: nuclei loads the paths it has and says
+    # nothing about the ones it does not (measured 17 Nov with the x-powered-by path), so the
+    # stage checks the tree, drops what is missing where the run can count it, and a tree with
+    # nothing to check against (no dir at all) hands every path over as before
+    template_args: list[str] = []
+    pass_a_missing = 0
+    check_tree = ctx.templates_dir is not None and Path(ctx.templates_dir).is_dir()
     for path in pass_a_template_paths():
-        args_a += ["-t", path]
-    args_a += ["-jle", PASS_A_JSONL, "-stats", "-si", "30", "-nc"]
+        if check_tree and not (Path(ctx.templates_dir) / path).exists():
+            pass_a_missing += 1
+            continue
+        template_args += ["-t", path]
+    counts["pass_a_missing"] = pass_a_missing
+    scanned = set(urls)
+    jobs: list[_Job] = []
+    plain_ask = [u for u in plain_urls if u in scanned]
+    if plain_ask:
+        jobs.append(_Job(None, plain_ask, [], PASS_A_JSONL, PASS_B_JSONL, PASS_A_LOG, PASS_B_LOG))
+    for nm in names_order:
+        probes = [p for p in confirmed.get(nm, ()) if p.name_url in scanned]
+        if probes:
+            jobs.append(_Job(nm, [p.ip_url for p in probes], ["-H", f"Host: {nm}", "-sni", nm],
+                             f"nuclei-pass-a-{nm}.jsonl", f"nuclei-pass-b-{nm}.jsonl",
+                             f"web-pass-a-{nm}.log", f"web-pass-b-{nm}.log", probes))
+
+    # one estimate for the stage, not one per call: the plain call keeps the watcher, a name
+    # call's total is read from its own log once it returns, and n_services is the total over
+    # every call
+    stats = {"plain": None, "names": 0}
+
+    def publish_stats() -> None:
+        if stats["plain"] is None and not stats["names"]:
+            return
+        _record_pass_a_stats(counts, (stats["plain"] or 0) + stats["names"],
+                             len(urls), ctx.report_counts)
+
+    def note_plain(total: int) -> None:
+        if stats["plain"] is None:     # the watcher and the read below can both get here: one total
+            stats["plain"] = total
+            publish_stats()
 
     stop = threading.Event()
+    plain_job = jobs[0] if jobs and jobs[0].name is None else None
     watcher = threading.Thread(target=_watch_stats,
-                               args=(ctx.run_dir / PASS_A_LOG, counts, len(urls),
-                                     ctx.report_counts, stop),
-                               daemon=True, name="nuclei-pass-a-stats")
-    watcher.start()
+                               args=(ctx.run_dir / PASS_A_LOG, note_plain, stop),
+                               daemon=True, name="nuclei-pass-a-stats") if plain_job else None
+    if watcher is not None:
+        watcher.start()
+
+    def pass_a_args(job: _Job) -> list[str]:
+        args = [a for url in job.ask for a in ("-u", url)]
+        return (args + job.pin + template_args
+                + ["-jle", job.out_a, "-stats", "-si", "30", "-nc"])
+
+    # a failing call is that job's verdict, not a stop order for the rest of the run: every job
+    # runs whatever the earlier ones did, a failed name's partial lines are still renamed to it
+    # (they are that name's answer too), and the refusals are collected to say at the end who
+    # actually failed. The bare-address call answers for every address, so it is labelled
+    # `addresses`; a name call is labelled with its name.
+    # A call the guard killed at NUCLEI_TIMEOUT is different: the stage stops there, the way a
+    # one-call pass A did, and keeps what the pass got through (its partial lines renamed too).
+    failures: list[tuple[str, int]] = []
     pass_a_timed_out = False
     try:
-        rc_a = ctx.guard.call("nuclei", args_a, PASS_A_LOG, timeout=NUCLEI_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        pass_a_timed_out = True
+        for job in jobs:
+            try:
+                rc = ctx.guard.call("nuclei", pass_a_args(job),
+                                    PASS_A_LOG if job.name is None else job.log_a,
+                                    timeout=NUCLEI_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                pass_a_timed_out, rc = True, None
+            if job.name is not None:
+                _rename_lines(ctx.run_dir / job.out_a, job.probes)
+                if (ctx.run_dir / job.log_a).exists():
+                    got = first_nuclei_stats((ctx.run_dir / job.log_a).read_text(errors="replace"))
+                    if got is not None:
+                        stats["names"] += got[1]
+                        publish_stats()
+            if pass_a_timed_out:
+                break
+            if rc != 0:
+                failures.append((job.name if job.name is not None else "addresses", rc))
     finally:
         stop.set()
-        watcher.join(timeout=1)
-    if "pass_a_total_requests" not in counts and (ctx.run_dir / PASS_A_LOG).exists():
+        if watcher is not None:
+            watcher.join(timeout=1)
+    # the watcher only reports while the call is still running, so a fast plain call can finish with
+    # its total only in its own log: read it there, whatever the name calls already published
+    if (plain_job is not None and stats["plain"] is None
+            and (ctx.run_dir / PASS_A_LOG).exists()):
         got = first_nuclei_stats((ctx.run_dir / PASS_A_LOG).read_text(errors="replace"))
         if got is not None:
-            _record_pass_a_stats(counts, got[1], len(urls), ctx.report_counts)
+            note_plain(got[1])
     if pass_a_timed_out:
         # what pass A got through before the guard killed the group is still worth merging
         _publish_findings(counts, ctx.run_dir)
         return StageResult("failed", reason=timeout_reason(NUCLEI_TIMEOUT), counts=counts)
-    if rc_a != 0:
+    if failures:
         _publish_findings(counts, ctx.run_dir)
-        return StageResult("failed", reason=f"nuclei pass A exited {rc_a}", counts=counts)
+        return StageResult("failed", reason="nuclei pass A failed: " + ", ".join(
+            f"{label} exited {rc}" for label, rc in failures), counts=counts)
 
-    args_b = [*url_args, "-as", "-jle", PASS_B_JSONL, "-nc"]
-    try:
-        rc_b = ctx.guard.call("nuclei", args_b, PASS_B_LOG, timeout=NUCLEI_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        counts["pass_b_timed_out"] = True
-        _publish_findings(counts, ctx.run_dir)
-        return StageResult("failed", reason=timeout_reason(NUCLEI_TIMEOUT), counts=counts)
+    rc_b = 0
+    for job in jobs:
+        args_b = ([a for url in job.ask for a in ("-u", url)] + job.pin
+                  + ["-as", "-jle", job.out_b, "-nc"])
+        try:
+            rc = ctx.guard.call("nuclei", args_b, job.log_b, timeout=NUCLEI_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            if job.name is not None:
+                _rename_lines(ctx.run_dir / job.out_b, job.probes)
+            counts["pass_b_timed_out"] = True
+            _publish_findings(counts, ctx.run_dir)
+            return StageResult("failed", reason=timeout_reason(NUCLEI_TIMEOUT), counts=counts)
+        if job.name is not None:
+            _rename_lines(ctx.run_dir / job.out_b, job.probes)
+        rc_b = rc or rc_b
     counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
     _publish_findings(counts, ctx.run_dir)
     ctx.report_counts(dict(counts))

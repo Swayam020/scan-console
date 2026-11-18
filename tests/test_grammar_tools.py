@@ -1,7 +1,11 @@
+import os
+from dataclasses import replace
+
 import pytest
 
 from helpers import make_scope
-from scanengine.grammar import GRAMMARS, Ctx, Refused
+from scanengine.grammar import GRAMMARS, Ctx, Refused, mass_line, mass_targets_path
+from scanengine.scope import NameMap
 
 
 @pytest.fixture
@@ -160,3 +164,46 @@ def test_q1_httpx_irh_is_a_bare_flag(ctx):
                 ["-u", "http://192.0.2.5", "-irr"]):                      # nor the raw req/resp
         with pytest.raises(Refused):
             g.vet(bad, ctx)
+
+
+# --- testssl mass mode: --ip one stays forced, and a name line is still refused -----------------
+
+def write_mass_targets(ctx, text):
+    tls = ctx.run_dir / "tls"
+    tls.mkdir(exist_ok=True)
+    path = mass_targets_path(ctx)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, text.encode())
+    os.close(fd)
+    return path
+
+
+def mass_args(path):
+    return ["--quiet", "--file", str(path), "--mode", "parallel"]
+
+
+def test_the_mass_call_still_forces_ip_one(ctx):
+    # the pin leaves testssl's forced_before with the name targets, so the mass grammar has to
+    # carry it itself: a mass call still tells testssl not to resolve anything. The mass argv is
+    # the one the tls stage wrote before names existed — the stage's own --quiet comes first
+    # (scanengine/stages/tls.py:396), so the guard's forced globals are the run's first 8 tokens
+    # and the caller's --quiet follows them (tests/test_grammar_mass.py:54 checks the same argv
+    # from the other end) — so what is pinned here is the pin, not every token before --file.
+    path = write_mass_targets(ctx, mass_line("192.0.2.5:443", None, ctx) + "\n")
+    final, _ = GRAMMARS["testssl-mass"].vet(mass_args(path), ctx)
+    assert final[:8] == ["--warnings", "batch", "--connect-timeout", "10", "--openssl-timeout",
+                         "10", "--ip", "one"]
+    assert final.count("--ip") == 1 and final.index("--ip") < final.index("--file")
+
+
+def test_a_name_line_in_the_mass_targets_file_is_refused(ctx):
+    # names never enter a mass call. The guard context carries the run's name map in production
+    # (scanengine/grammar.py Ctx.names), so this says what the mass path really hits: the name is
+    # known — a stranger would be refused as "not a target of this run" — but a mass line carries
+    # no per-line --ip, so the refusal is the missing pin
+    names = NameMap((("app.example.com", ("192.0.2.3",)),))
+    ctx = replace(ctx, scope=ctx.scope.with_names(names), names=names)
+    path = write_mass_targets(ctx, mass_line("app.example.com:443", None, ctx) + "\n")
+    with pytest.raises(Refused) as got:
+        GRAMMARS["testssl-mass"].vet(mass_args(path), ctx)
+    assert "app.example.com" in str(got.value) and "not pinned" in str(got.value)

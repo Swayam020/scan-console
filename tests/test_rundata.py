@@ -25,6 +25,8 @@ M7 (Task 17) adds one more count to the KPIs, `unknown_role`: how many devices t
 to, however the inventory words that. It is a KPI, so it is counted here and read by both pages that
 show it — the report's devices tile and the dashboard's line under the coverage bar — out of one read
 of these files.
+A name run's `run.json` also carries `targets` and `targets_refused` (scanengine.resolve): the
+loader hands both over as they stand, and reads them as `None` for every run that has no such key.
 """
 import hashlib
 import json
@@ -117,10 +119,12 @@ def runs_root(tmp_path: Path) -> Path:
 
 def plant(runs_root: Path, run_id: str, *, site: str = SITE, rng: str = RANGE,
           profile: str = PROFILE, state: str = "done", artefacts: dict | None = None,
-          run_json: str | None = None) -> Path:
+          run_json: str | None = None, targets: list | None = None,
+          targets_refused: list | None = None) -> Path:
     """One run folder as the engine leaves it: run.json, plus every artefact the test names.
     An artefact value is dumped to JSON unless it is already text, so a test can plant junk;
-    leaving one out is an old run that never wrote it. `run_json` replaces run.json's body."""
+    leaving one out is an old run that never wrote it. `run_json` replaces run.json's body, and
+    `targets`/`targets_refused` plant the two name-target keys a name run writes."""
     run_dir = runs_root / site / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     RunState(id=run_id, range=rng, profile=profile, started=STARTED, scanner_ip="192.0.2.6",
@@ -128,7 +132,7 @@ def plant(runs_root: Path, run_id: str, *, site: str = SITE, rng: str = RANGE,
              stages={"analyse": StageState(state="done", counts={"devices": 2, "findings": 3,
                                                                   "rule_errors": 1})},
              state=state, finished=None if state == "running" else FINISHED,
-             site=site).save(run_dir)
+             site=site, targets=targets, targets_refused=targets_refused).save(run_dir)
     if run_json is not None:
         (run_dir / "run.json").write_text(run_json, encoding="utf-8")
     for name, value in (artefacts or {}).items():
@@ -522,3 +526,42 @@ def test_reading_the_site_s_exceptions_touches_no_file_of_the_run(runs_root, sit
     rd = load_run(runs_root, SITE, RUN_ID, sites_root=sites_root)
     assert kpis(rd)["accepted"] == 2                # both device findings, the fleet one still in
     assert digest() == before
+# --- the name targets a run records (Task 11) ----------------------------------------------------
+
+# run.json:targets and :targets_refused exactly as scanengine.resolve writes them: two names with
+# something to scan, one of them missing an address the site's scope.deny took, the other admitted
+# by a wildcard, and one name that got nothing at all.
+RESOLVED = "2026-11-16T09:00:00+05:30"          # the run's own resolution time, at run start
+TARGET_APP = {"name": "app.example.com", "addresses": ["192.0.2.3"], "resolved_at": RESOLVED,
+              "refused": [], "matched": "app.example.com"}
+TARGET_SHOP = {"name": "shop.example.com", "addresses": ["198.51.100.77"],
+               "resolved_at": RESOLVED,
+               "refused": [{"address": "192.0.2.250", "reason": "scope.deny"},
+                           {"address": "2001:db8::1", "reason": "IPv6 not scanned"}],
+               "matched": "*.example.com"}
+TARGETS = [TARGET_APP, TARGET_SHOP]
+REFUSED_NAMES = [{"name": "gone.example.com", "reason": "no IPv4 A record"}]
+
+
+def test_load_run_reads_the_targets_and_the_refusals(runs_root):
+    """The pages get run.json's own words about the run's name targets — what each name resolved to,
+    which addresses the run refused and why, the `scope.hosts` entry that admitted the name, and the
+    names that got no scan — read straight out of run.json, the way every other run key is read."""
+    plant(runs_root, RUN_ID, artefacts=FULL, targets=TARGETS, targets_refused=REFUSED_NAMES)
+    rd = load_run(runs_root, SITE, RUN_ID)
+    assert rd.targets == TARGETS                             # the list, in run.json's own order
+    assert rd.targets_refused == REFUSED_NAMES
+    assert rd.state["targets"] == TARGETS                    # run.json as it stands, keys and all
+    assert rd.targets[0]["addresses"] == ["192.0.2.3"]       # what the name is worth to this run
+    assert rd.targets[1]["refused"] == [
+        {"address": "192.0.2.250", "reason": "scope.deny"},  # taken before the run started
+        {"address": "2001:db8::1", "reason": "IPv6 not scanned"}]      # recorded, never probed
+    assert rd.targets[1]["matched"] == "*.example.com"       # why an unseen subdomain was accepted
+
+
+def test_a_run_file_without_targets_reads_as_none(runs_root):
+    """A range-only run, and every run written before names existed, has no `targets` key: that is
+    nothing to show, which is `None` and not an empty list of targets."""
+    plant(runs_root, RUN_ID, artefacts=FULL)
+    rd = load_run(runs_root, SITE, RUN_ID)
+    assert rd.targets is None and rd.targets_refused is None

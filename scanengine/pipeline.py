@@ -9,7 +9,7 @@ neither."""
 import threading
 from datetime import date, datetime
 
-from scanengine import analyst, exceptions as site_exceptions, inventory, report, vulns
+from scanengine import analyst, cdn, exceptions as site_exceptions, inventory, report, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -119,8 +119,9 @@ def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:
     stage.state, stage.started = "running", now_iso()
     state.save(ctx.run_dir)
     try:
-        res = vulns.run_vulns(ctx.run_dir, inventory.build(ctx.run_dir, oui_table, ctx.scope),
-                              ctx.vulnkb)
+        devices = inventory.build(ctx.run_dir, oui_table, ctx.scope,
+                                  cdn.load(ctx.config_dir / "cdn.yml"))
+        res = vulns.run_vulns(ctx.run_dir, devices, ctx.vulnkb)
         stage.state, stage.reason, stage.counts = res.state, res.reason, res.counts
     except Exception as exc:
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"

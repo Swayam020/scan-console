@@ -149,3 +149,17 @@ def test_server_refuses_a_non_loopback_host_without_starting_uvicorn(monkeypatch
     with pytest.raises(SystemExit) as exc:
         server.main(["--host", "0.0.0.0"])
     assert exc.value.code == 2
+
+
+def test_the_scope_page_shows_scope_hosts_only_when_it_exists(tmp_path, monkeypatch):
+    """The 4th scope file is optional, so its read-only block is too: no file, no block; the
+    file's own text when the site has one."""
+    _app, client = build_client(tmp_path, monkeypatch)
+    resp = client.get(f"/sites/{SITE}/scope")
+    assert resp.status_code == 200
+    assert "scope.hosts" not in resp.text           # the fixture site has three files only
+    (tmp_path / "sites" / SITE / "scope.hosts").write_text("app.example.com\n", encoding="utf-8")
+    resp = client.get(f"/sites/{SITE}/scope")
+    assert resp.status_code == 200
+    assert "scope.hosts" in resp.text               # the block names the file...
+    assert "app.example.com" in resp.text           # ...and shows its text

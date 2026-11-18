@@ -6,7 +6,7 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 from scanengine.run import RunState, StageState
-from scanengine.scope import Scope
+from scanengine.scope import NameMap, Scope
 from scanengine.stages import StageContext
 from scanengine.tools import ToolInfo
 
@@ -16,6 +16,11 @@ FIXTURES = Path(__file__).parent / "fixtures"
 def make_scope(allow, deny=(), fragile=()) -> Scope:
     nets = lambda xs: tuple(ipaddress.IPv4Network(x) for x in xs)  # noqa: E731
     return Scope(nets(allow), nets(deny), nets(fragile))
+
+
+def as_name_map(names) -> NameMap:
+    """A `names=` helper argument: the run's NameMap, or the pairs to build one from; () = none."""
+    return names if isinstance(names, NameMap) else NameMap(tuple(names))
 
 
 def xscript(id, output, elems=""):
@@ -83,7 +88,12 @@ def tool_infos(*found: str, privileged=(), rejected=()) -> dict[str, ToolInfo]:
 
 def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None, site_rules=None,
              tools=None, addrs="", intensity=None, report_counts=None, templates_dir=None,
-             tls_parallel_source=None):
+             tls_parallel_source=None, names=(), target_range="192.0.2.0/29", targets=(),
+             ports_extra=()):
+    """`names=` puts the run's name targets on the context's scope (the way cli.py does), so a
+    stage's guard would let a probe naming them through; `target_range=""` is a name-only run.
+    `targets=` are that run's resolved scanengine.resolve.Target objects and `ports_extra=` the
+    ports its site asked for beyond the profile's, both as cli.py hands them to the stages."""
     kw = {}
     if tls_parallel_source is not None:
         kw["tls_parallel_source"] = tls_parallel_source
@@ -96,8 +106,12 @@ def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None,
         kw["report_counts"] = report_counts
     if templates_dir is not None:
         kw["templates_dir"] = templates_dir
-    return StageContext(run_dir=run_dir, target_range="192.0.2.0/29",
-                        scope=scope or make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"]),
+    scope = scope or make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"])
+    names = as_name_map(names)
+    if names.pairs:
+        scope = scope.with_names(names)
+    return StageContext(run_dir=run_dir, target_range=target_range, scope=scope,
+                        targets=targets, ports_extra=ports_extra,
                         guard=guard or FakeGuard(run_dir), profile=profile or {},
                         local_ips={"192.0.2.6"}, read_neigh=lambda: neigh,
                         started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6",
@@ -105,12 +119,17 @@ def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None,
                         tools=tools or {}, read_addrs=lambda: addrs, **kw)
 
 
-def vet_calls(guard: "FakeGuard", scope=None, run_dir: Path | None = None) -> None:
+def vet_calls(guard: "FakeGuard", scope=None, run_dir: Path | None = None,
+              names=()) -> None:
     """Every call a stage made must pass the real allow-only grammar: a fake guard proves the
-    argv, this proves the guard would have let it run."""
+    argv, this proves the guard would have let it run. `names=` is the run's name→address map, so
+    a call that names a host and pins it vets the way the real guard's context would let it."""
     from scanengine.grammar import GRAMMARS, Ctx
-    ctx = Ctx(scope or make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"]),
-              run_dir or guard.run_dir, (run_dir or guard.run_dir) / "tpl")
+    names = as_name_map(names)
+    scope = scope or make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"])
+    if names.pairs:      # as cli.py builds the real one: the map is on the scope too, which is
+        scope = scope.with_names(names)    # what puts a name's address in scope for this run
+    ctx = Ctx(scope, run_dir or guard.run_dir, (run_dir or guard.run_dir) / "tpl", names=names)
     for tool, args in guard.calls:
         GRAMMARS[tool].vet(args, ctx)
 

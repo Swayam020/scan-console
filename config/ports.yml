@@ -1,0 +1,7 @@
+# Port presets a site's `ports: extra:` may name, so the list lives in config and not in code. A
+# preset is a list of plain TCP ports 1-65535; a site that wants a different list writes it in its
+# own site.yml, and one that names a preset this file does not list is a site load error naming the
+# presets it does have.
+presets:
+  # the eight extra HTTP/HTTPS proxy ports a common CDN publishes, plus its 8880
+  cdn: [2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096, 8880]

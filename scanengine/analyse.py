@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from scanengine import coverage as cov
-from scanengine import inventory, rulestats, rules, vulns
+from scanengine import cdn, inventory, rulestats, rules, vulns
 from scanengine.diff import diff, previous_run
 from scanengine.scope import Scope
 
@@ -52,7 +52,10 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
     exceptions: the site's loaded exception items (`scanengine/exceptions`), counted into
     rule-stats.json and nothing else — an exception annotates, never rewrites a finding; None = the
     site has none. today: the date those items are counted as of; None = today."""
-    devices = inventory.build(run_dir, oui_table, scope)
+    # the table is kept, not inlined: its `errors` say which cdn.yml entries were refused, and a
+    # refusal the reader never sees reads as a clean table
+    cdn_table = cdn.load(config_dir / "cdn.yml")
+    devices = inventory.build(run_dir, oui_table, scope, cdn_table)
     vulns.attach(devices, vulns.load_vulns(run_dir))   # the vulns step's rows, for vuln_* rules
     ruleset = rules.load_layers(config_dir / "rules.yml", site_rules)
     rules.assign_roles(devices, ruleset.roles)
@@ -60,7 +63,7 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
                            coverage or cov.CoverageConfig(), scope_sha256)
     (run_dir / "inventory.json").write_text(json.dumps(devices, indent=1))
     (run_dir / "findings.json").write_text(json.dumps(
-        {"findings": findings, "rule_errors": ruleset.errors,
+        {"findings": findings, "rule_errors": ruleset.errors, "cdn_errors": cdn_table.errors,
          "warnings": [] if oui_table else [NO_VENDOR_TABLE]}, indent=1))
     # the run's per-rule counts, written beside the findings and the inventory they were counted from
     # (spec §8d :483-485): counts only, so this is the artefact an export can carry out of the folder.
@@ -73,4 +76,5 @@ def analyse(run_dir: Path, config_dir: Path, scope: Scope, oui_table: dict,
         result |= diff(json.loads((prev / "inventory.json").read_text()), devices)
     (run_dir / "diff.json").write_text(json.dumps(result, indent=1))
     return {"devices": len(devices), "addresses": sum(len(d["ips"]) for d in devices),
-            "findings": len(findings), "rule_errors": len(ruleset.errors)}
+            "findings": len(findings), "rule_errors": len(ruleset.errors),
+            "cdn_errors": len(cdn_table.errors)}

@@ -1,6 +1,7 @@
 import json
 
 from helpers import make_scope
+from scanengine import cdn
 from scanengine.inventory import build, smb_signing
 
 
@@ -199,3 +200,81 @@ def test_ssh_json_becomes_the_device_ssh_list(tmp_path):
     (tmp_path / "ssh.json").write_text(json.dumps({"192.0.2.5": [entry]}))
     a, b = build(tmp_path, {}, SCOPE)
     assert a["ssh"] == [entry] and b["ssh"] == []
+
+
+# --- a CDN edge is labelled as an edge (Task 9) -------------------------------------------------
+
+CDN_YML = """# Response evidence that this is a CDN's edge, not the application behind it.
+cdns:
+  - name: cloudflare
+    server: [cloudflare]
+    headers: [cf-ray]
+    cookies: [__cf_bm, cf_clearance]
+"""
+
+
+def cdn_table(run_dir):
+    """A cdn.yml of the test's own, loaded the way analyse, cli and pipeline each load their own
+    config dir's copy of it; the fourth `build` argument is what carries it to the records."""
+    (run_dir / "cdn.yml").write_text(CDN_YML, encoding="utf-8")
+    return cdn.load(run_dir / "cdn.yml")
+
+
+def http_row(url, ip, headers, name=None):
+    """One httpx.json line for one answered URL, with the raw `header` object a CDN label is read
+    from; `name` is what a row merged in from a name's own call carries."""
+    row = {"port": "443", "url": url, "scheme": "https", "host": ip, "status_code": 200,
+           "header": {k: [v] for k, v in headers.items()}}
+    return row | ({"name": name} if name else {})
+
+
+def write_httpx(run_dir, *rows):
+    (run_dir / "httpx.json").write_text("".join(json.dumps(r) + "\n" for r in rows),
+                                        encoding="utf-8")
+
+
+def test_a_labelled_web_service_makes_the_device_an_edge(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"}], {})
+    write_httpx(tmp_path, http_row("https://app.example.com:443", "192.0.2.2",
+                                   {"server": "cloudflare", "cf-ray": "0e0f0a0b0c0d-LHR"},
+                                   name="app.example.com"))
+    dev, = build(tmp_path, {}, SCOPE, cdn_table(tmp_path))
+    assert dev["cdn"] == "cloudflare"
+    assert dev["cdn_names"] == ["app.example.com"]
+    # the device page prints the pair off the web row itself, next to the url it was answered on
+    row, = dev["http"]
+    assert row["name"] == "app.example.com" and row["cdn"] == "cloudflare"
+
+
+def test_a_device_without_a_labelled_service_has_no_cdn_key_value(tmp_path):
+    write_run(tmp_path, [{"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"}], {})
+    write_httpx(tmp_path, http_row("https://app.example.com:443", "192.0.2.2",
+                                   {"server": "nginx/1.25.3"}, name="app.example.com"))
+    dev, = build(tmp_path, {}, SCOPE, cdn_table(tmp_path))
+    assert dev["cdn"] is None and dev["cdn_names"] == []
+    assert "cdn" not in dev["http"][0]          # an unlabelled web row claims no edge
+
+
+def test_cdn_names_lists_only_the_labelled_name(tmp_path):
+    """Two names answered on the one address; only one of them is served by an edge."""
+    write_run(tmp_path, [{"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"}], {})
+    write_httpx(tmp_path,
+                http_row("https://app.example.com:443", "192.0.2.2",
+                         {"server": "cloudflare"}, name="app.example.com"),
+                http_row("https://api.example.com:443", "192.0.2.2",
+                         {"server": "nginx/1.25.3"}, name="api.example.com"))
+    dev, = build(tmp_path, {}, SCOPE, cdn_table(tmp_path))
+    assert dev["cdn"] == "cloudflare"
+    assert dev["cdn_names"] == ["app.example.com"]
+
+
+def test_a_build_with_no_cdn_table_sees_no_edge(tmp_path):
+    """`cdn_table=None` is an empty table, so a caller that was not updated records exactly what it
+    recorded before this table existed — same rows, no label."""
+    write_run(tmp_path, [{"ip": "192.0.2.2", "mac": "", "seen_by": "tcp"}], {})
+    write_httpx(tmp_path, http_row("https://app.example.com:443", "192.0.2.2",
+                                   {"server": "cloudflare", "cf-ray": "0e0f0a0b0c0d-LHR"},
+                                   name="app.example.com"))
+    dev, = build(tmp_path, {}, SCOPE)
+    assert dev["cdn"] is None and dev["cdn_names"] == []
+    assert "cdn" not in dev["http"][0]

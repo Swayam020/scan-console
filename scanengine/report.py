@@ -48,6 +48,9 @@ NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal mes
 OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
 SUMMARY_SEVERITIES = ("critical", "high")       # severities the summary names one finding at a time
 POST_STAGES = ("analyst", "report")            # pipeline.POST_STAGES: not scan stages (see _method)
+# Appendix A's line about a device an edge answers for, and what its ports therefore describe
+# (inventory.build puts the label and the names on the record; no rule fires on an edge's ports).
+EDGE_NOTE = "These ports describe the CDN's edge, not the origin."
 
 
 def failed_scan_stages(run: RunState) -> list[str]:
@@ -414,9 +417,20 @@ def _notes(raw) -> dict | None:
     return out
 
 
+def _cdn_lines(device: dict) -> dict:
+    """What an edge adds to an inventory row: one identity line per name the edge answered for, and
+    the sentence that says what such a device's ports describe. Nothing labelled — or an inventory
+    written before the edge table — adds nothing at all, so the row is the row it was."""
+    named = device.get("cdn_names")
+    lines = [f"CDN edge for {n}" for n in named if isinstance(n, str) and n.strip()] \
+        if isinstance(named, list) else []
+    return {"cdn": lines, "ports_note": EDGE_NOTE} if lines else {}
+
+
 def _appendices(devices: list[dict]) -> tuple[list, list, list]:
-    """A: every device, its names, its agent state and its open ports. B: every port that gave a
-    product — a port that answered with nothing is not evidence of anything. C: web results."""
+    """A: every device, its names, its agent state and its open ports, an edge saying what it is.
+    B: every port that gave a product — a port that answered with nothing is not evidence of
+    anything. C: web results."""
     inventory = [{"id": d["id"], "other_ips": [ip for ip in d["ips"] if ip != d["id"]],
                   "name": _device_name(d), "vendor": d.get("vendor") or "",
                   # a run that decided no role shows the ping TTL's family hint, labelled a guess
@@ -427,6 +441,7 @@ def _appendices(devices: list[dict]) -> tuple[list, list, list]:
                             else f"{d['wazuh']['name']} ({agent_status(d)})"),
                   "agent_status": agent_status(d) if d.get("wazuh_checked") else "not checked",
                   "ports": ", ".join(f"{p['port']}/{p['proto']}" for p in d["ports"])}
+                 | _cdn_lines(d)
                  for d in devices]
     versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],
                  "service": p.get("service") or "", "product": p["product"]}

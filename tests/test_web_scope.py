@@ -171,12 +171,12 @@ def plant(runs_root, run_id, *, devices=(), findings=(), wazuh=None, site=SITE, 
 
 
 def engage(sites_root, eid, *, site=SITE, window=WIDE, ranges=("192.0.2.0/25",),
-           profiles=("quick", "standard")):
+           profiles=("quick", "standard"), hosts=()):
     """Write engagements/<eid>.yml with the engine's own writer, so it carries the scope hash the
     site has right now."""
     site_obj = load_site(site, sites_root)
     return new_engagement(site_obj, eid, APPROVER[0], APPROVER[1], APPROVER[2], list(ranges),
-                          list(profiles), window[0], window[1], APPROVED)
+                          list(profiles), window[0], window[1], APPROVED, hosts=list(hosts))
 
 
 def ts(n: int) -> str:
@@ -397,6 +397,19 @@ def test_an_engagement_file_that_will_not_load_is_a_row_with_the_reason(tmp_path
                      EID_BROKEN)
     assert data_attr(row, "data-valid") == "no"
     assert "approver" in visible(row)                      # the engine names the missing key
+
+
+def test_a_hosts_only_engagement_shows_on_the_scope_page(tmp_path):
+    """An approval of names and no range at all: the row used to be judged through `eng.ranges[0]`,
+    which is an IndexError on a hosts-only engagement and took the whole page down with it."""
+    _runs, sites_root, _cred, made = build(tmp_path)
+    (sites_root / SITE / "scope.hosts").write_text("app.example.com\n", encoding="utf-8")
+    engage(sites_root, EID_OK, ranges=[], hosts=("app.example.com",))
+    body = scope_body(made)
+    row = row_marked(element_html(body, id="engagements"), "data-engagement", EID_OK)
+    assert data_attr(row, "data-valid") == "yes"        # a name-only approval is still an approval
+    assert datetime.fromisoformat(data_attr(row, "data-window-start")) == WIDE[0]
+    assert "app.example.com" in visible(element_html(body, id="scope-files"))
 
 
 # --- tools ---------------------------------------------------------------------------------------

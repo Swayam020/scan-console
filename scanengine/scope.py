@@ -4,7 +4,13 @@ Same format as the harness: one CIDR per line, '#' comments. Deny beats allow.
 
 `limit` is not read from a file: it is the engagement's approved ranges, applied to a copy of the
 site scope before a run starts (spec §8b). An address is allowed only when it is inside allow,
-outside deny and, when a limit exists, inside one of the approved ranges.
+outside deny and, when a limit exists, inside one of the approved ranges: `limit=None` is "no range
+limit" (a site scope, or an import) and `limit=()` is "no site address at all", which is what an
+engagement approving names and no range approves.
+
+`name_addresses` is the other non-file part: the addresses this run's name targets resolved to
+(scanengine.resolve). One is in scope for that run, for that name, wherever it lives — outside allow
+too, since the bound a name draws is the name, not the address. `deny` still wins.
 """
 import ipaddress
 import re
@@ -45,11 +51,42 @@ def load_cidrs(path: Path) -> list[Net]:
 
 
 @dataclass(frozen=True)
+class NameMap:
+    """What the run's name targets resolved to: each name with its addresses, in the order the run
+    asked for them. Built once, at run start (scanengine.resolve), and rebuilt from run.json:targets
+    by `scan rebuild` rather than resolved a second time."""
+    pairs: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    @classmethod
+    def from_json(cls, targets) -> "NameMap":
+        """run.json:targets back into a map: one malformed record is that entry missing from the
+        rebuild's view, not a rebuild that refuses to judge the rest of the run."""
+        pairs = []
+        for record in targets or []:
+            if (isinstance(record, dict) and isinstance(record.get("name"), str)
+                    and isinstance(record.get("addresses"), (list, tuple))):
+                pairs.append((record["name"], tuple(str(a) for a in record["addresses"])))
+        return cls(tuple(pairs))
+
+    def addresses(self, name: str) -> tuple[str, ...]:
+        """The addresses this run resolved this name to; () for a name the run did not target."""
+        return next((addrs for n, addrs in self.pairs if n == name), ())
+
+    def names_for(self, ip: str) -> tuple[str, ...]:
+        """Which of the run's names this address answers to — the hostnames to probe it under."""
+        return tuple(n for n, addrs in self.pairs if ip in addrs)
+
+    def known(self, name: str) -> bool:
+        return any(n == name for n, _ in self.pairs)
+
+
+@dataclass(frozen=True)
 class Scope:
     allow: tuple[Net, ...]
     deny: tuple[Net, ...]
     fragile: tuple[Net, ...]
-    limit: tuple[Net, ...] = ()        # engagement ranges; () = the whole site scope is approved
+    limit: tuple[Net, ...] | None = None    # engagement ranges; None = the whole site, () = nothing
+    name_addresses: NameMap = NameMap()     # what this run's name targets resolved to
 
     @classmethod
     def load(cls, config_dir: Path) -> "Scope":
@@ -57,17 +94,40 @@ class Scope:
                    tuple(load_cidrs(config_dir / "scope.deny")),
                    tuple(load_cidrs(config_dir / "scope.fragile")))
 
-    def allows(self, ip: str) -> bool:
+    def _denied(self, addr) -> bool:
+        return any(addr in d for d in self.deny)
+
+    def in_site(self, ip: str) -> bool:
+        """The site's own answer, name targets aside: inside allow, outside deny and, when the
+        engagement limited the run, inside one of the ranges it approved."""
         addr = parse_ipv4(ip)
-        if addr is None or any(addr in d for d in self.deny):
+        if addr is None or self._denied(addr):
             return False
-        if self.limit and not any(addr in r for r in self.limit):
+        if self.limit is not None and not any(addr in r for r in self.limit):
             return False
         return any(addr in a for a in self.allow)
 
+    def allows(self, ip: str) -> bool:
+        """What this run may probe: what the site allows, plus whatever one of its names resolved
+        to — deny is the bound on both paths."""
+        addr = parse_ipv4(ip)
+        if addr is None or self._denied(addr):
+            return False
+        return self.in_site(ip) or bool(self.name_addresses.names_for(ip))
+
+    def via_name_only(self, ip: str) -> bool:
+        """In scope for this run only because a name resolved to it: how a stage tells an address
+        the site's files and the approval say nothing about from one it owns outright."""
+        return self.allows(ip) and not self.in_site(ip)
+
     def narrowed(self, ranges: Iterable[str]) -> "Scope":
-        """This scope, only over an engagement's ranges: it can shrink what a run may touch."""
+        """This scope, only over an engagement's ranges: it can shrink what a run may touch, to
+        nothing at all when the approval names hosts rather than ranges."""
         return replace(self, limit=tuple(ipaddress.IPv4Network(r) for r in ranges))
+
+    def with_names(self, names: NameMap) -> "Scope":
+        """This scope, plus the addresses the run's name targets resolved to: a copy, as narrowed."""
+        return replace(self, name_addresses=names)
 
     def is_fragile(self, ip: str) -> bool:
         addr = parse_ipv4(ip)

@@ -1,8 +1,13 @@
 """scan: command line for the engine.
 
-  scan run --site S --engagement ID --range CIDR --profile quick|standard|full
+  scan run --site S --engagement ID --profile quick|standard|full
+           (--range CIDR | --target NAME | both)
            [--stages a,b] [--no-baseline] [--no-analyst] [--full-web] [--allow-gaps]
            [--run-id ID]
+                                      `--target` names a host to scan (repeatable; one flag may
+                                      list several, comma-separated). Each is resolved once, here,
+                                      before any run folder, and what it resolves to is in scope for
+                                      that run, for that name (scanengine.resolve).
                                       after the scan, `analyse`, then `analyst` (only for a site
                                       with an analyst block; --no-analyst skips it) and `report`.
                                       A repeat run skips nuclei on web services unchanged since
@@ -23,9 +28,10 @@
                                       a rules.yml stub and an empty engagements/, then the next
                                       commands in the order that works (spec §8d step 1)
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
-                      --ranges A,B --profiles quick,standard --from ISO --to ISO
-                      [--approved-on YYYY-MM-DD]
-  scan engagement check --site S --id ID --range CIDR --profile P
+                      --profiles quick,standard --from ISO --to ISO
+                      [--ranges A,B] [--hosts H1,H2] [--approved-on YYYY-MM-DD]
+                      an approval covers ranges, hostnames, or both: at least one of the two
+  scan engagement check --site S --id ID --profile P (--range CIDR | --host NAME)
   scan doctor --site S [--detect] [--probe] [--json] [--confirm KIND [--operator NAME]]
              [--profile quick|standard|full]
                                       what this host cannot do and what this site's folder lacks,
@@ -108,9 +114,9 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import (analyst, baseline, doctor, engagement, environment, evalcorpus, inventory,
-                        onboarding, oui, purge, purge_delete, report, report_vulns, rulestats,
-                        siem, tools, vulns)
+from scanengine import (analyst, baseline, cdn, doctor, engagement, environment, evalcorpus,
+                        hostscope, inventory, onboarding, oui, purge, purge_delete, report,
+                        report_vulns, resolve, rulestats, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
@@ -120,13 +126,19 @@ from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
+from scanengine.scope import NameMap
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
 from scanengine.sitelock import LockHeld, acquire
 from scanengine.stages import StageContext, discover, ports, versions
 
+# a name target's resolver, and the resolution itself: module attributes so a test can swap in an
+# answer for a name without touching DNS (no test in this repo asks the DNS anything)
+resolver = resolve.a_records
+resolve_targets = resolve.resolve_targets
+
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = ROOT / "config"           # product defaults: rules.yml and profiles.yml only
+CONFIG = ROOT / "config"           # product defaults: rules.yml, profiles.yml, cdn.yml
 RUNS = ROOT / "runs"               # the default runs root: an unset SCAN_RUNS_DIR keeps it
 HARNESS_FILES = ("discover.xml", "ports.xml", "versions.xml", "nuclei.jsonl", "wazuh_agents.txt")
 # `scan purge` (M7b Task 11): the three classes a site's policy can age out, the one age unit
@@ -266,14 +278,21 @@ def cmd_run(args) -> int:
     if args.run_id is not None and not RUN_ID_RE.match(args.run_id):
         return _refused(f"run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2 for a second run in the same second")
+    names, problems = hostscope.split_hosts(",".join(args.target_names or []))
+    if problems:
+        return _refused("--target: " + "; ".join(problems))
+    if args.range is None and not names:
+        return _refused("a run needs a target: pass --range CIDR, --target NAME, or both")
     scope = site.scope()
     mine = local_ips()
-    try:
-        targets = scope.hosts(args.range, exclude=mine)
-    except ValueError as exc:
-        return _refused(str(exc))
-    if not targets:
-        return _refused("no in-scope addresses in that range")
+    targets = []
+    if args.range is not None:
+        try:
+            targets = scope.hosts(args.range, exclude=mine)
+        except ValueError as exc:
+            return _refused(str(exc))
+        if not targets:
+            return _refused("no in-scope addresses in that range")
     # the engagement gate (spec §8b): the approval, the window, the range, the profile and the
     # scope hash. Every problem is printed; nothing below runs until there are none.
     eng = engagement.load_engagement(site, args.engagement)
@@ -289,13 +308,33 @@ def cmd_run(args) -> int:
         scope_hash = None
     problems = engagement.check(eng, site, args.range, args.profile, now=now,
                                 current_sha256=scope_hash)
+    for name in names:
+        # a name is gated the way a range is: this approval must carry it, and the site's own
+        # scope.hosts must still allow it as that file reads now. The other problems repeat per
+        # name, so they are collected once.
+        problems += [p for p in engagement.check(eng, site, args.range, args.profile, now=now,
+                                                 current_sha256=scope_hash, host=name)
+                     if p not in problems]
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
         return 2
     # the approval narrows the scope from here on: the guard and the stages see the engagement's
-    # ranges only, so a host inside scope.allow but never approved can no longer be scanned.
+    # ranges only, so a host inside scope.allow but never approved can no longer be scanned. An
+    # approval of names and no range leaves NO site address in scope.
     scope = scope.narrowed(eng.ranges)
+    # the one time this run asks what its names resolve to, before the run folder exists: what came
+    # back is the run's, and run.json records it, so nothing later has to resolve anything again.
+    named = None
+    if names:
+        named = resolve_targets(names, scope, resolve=resolver, patterns=site.host_patterns(),
+                                exclude=mine)
+        for refusal in named.refused_names:
+            print(f"scan: target {refusal['name']} refused: {refusal['reason']}", file=sys.stderr)
+        if not named.ok:
+            return 2
+        scope = scope.with_names(named.name_map())
+    label = resolve.run_target_label(args.range, names)
     window = baseline.path(site.baseline_file)
     if site.baseline_file is not None and not args.no_baseline and \
             (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
@@ -344,8 +383,18 @@ def cmd_run(args) -> int:
                 return _refused(f"run {args.run_id} already exists under {site_runs}")
             run_dir.mkdir(parents=True)                 # a racing same-id start raises and exits 2
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
-        state = RunState(id=run_dir.name, range=args.range, profile=args.profile, started=now_iso(),
-                         scanner_ip=scanner_ip_for(targets[0]), privileged=infos["nmap"].privileged,
+        audit_extra = {"site": site.name, "engagement": eng.id,
+                       "engagement_checksum": approval_hash, "scope_sha256": scope_hash}
+        if named is not None:
+            # which name answered to which address, on every audit line; not `targets`, the key the
+            # guard's own ALLOWED record uses for the call's targets (guard merges record over extra)
+            audit_extra["name_targets"] = {t.name: list(t.addresses) for t in named.items}
+        # which address to ask the routing table about, so run.json says which interface this run leaves
+        # by: the range's first in-scope address, or a name run's first resolved one (no range to ask)
+        probe = targets[0] if targets else named.addresses()[0]
+        state = RunState(id=run_dir.name, range=label, profile=args.profile, started=now_iso(),
+                         scanner_ip=scanner_ip_for(probe),
+                         privileged=infos["nmap"].privileged,
                          stages={s: StageState() for s in STAGE_ORDER if s in selected}
                          | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
                          site=site.name, engagement=eng.id, scope_sha256=scope_hash,
@@ -358,18 +407,27 @@ def cmd_run(args) -> int:
                          tools={i.name: {"path": i.path, "version": i.version,
                                          "privileged": i.privileged}
                                         | ({"rejected": i.rejected} if i.rejected else {})
-                                for i in infos.values() if i.path})
+                                for i in infos.values() if i.path},
+                         targets=named.as_json() if named is not None else None,
+                         # ... and the names it got nothing for, printed above and recorded here: a run
+                         # that went ahead on one good name still says the other one got nothing
+                         targets_refused=([dict(r) for r in named.refused_names]
+                                          if named is not None else None),
+                         # the ports this site asked for beyond its profile's, looked up at run start:
+                         # the run page shows them even when the ports stage never ran
+                         ports_extra=list(site.ports_extra()) or None)
         state.save(run_dir)
         resolved, notes = resolve_intensity(site.intensity, eng.intensity)
         for note in notes:
             print(f"scan: warning: {note}", file=sys.stderr)
-        guard = Guard(Ctx(scope, run_dir, site.nuclei_templates), site_runs / "audit.jsonl",
+        # the guard sees the run's name→address map, the one `scope` already carries: a call naming a
+        # host is allowed only pinned to one of the addresses this run resolved that name to
+        guard = Guard(Ctx(scope, run_dir, site.nuclei_templates, scope.name_addresses),
+                      site_runs / "audit.jsonl",
                       tools.paths(infos),
-                      audit_extra={"site": site.name, "engagement": eng.id,
-                                   "engagement_checksum": approval_hash,
-                                   "scope_sha256": scope_hash},
+                      audit_extra=audit_extra,
                       intensity=resolved, not_after=eng.end)
-        ctx = StageContext(run_dir=run_dir, target_range=args.range, scope=scope, guard=guard,
+        ctx = StageContext(run_dir=run_dir, target_range=args.range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,
                            started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
@@ -379,13 +437,17 @@ def cmd_run(args) -> int:
                            tls_parallel_source=tls_parallel_source(site.intensity, eng.intensity),
                            templates_dir=site.nuclei_templates,
                            profile_name=args.profile, full_web=args.full_web,
-                           scope_sha256=state.scope_sha256)
+                           scope_sha256=state.scope_sha256, run_label=label,
+                           # what the names resolved to, so the sweep sweeps them, and the ports this
+                           # site asked for on top of the profile's
+                           targets=tuple(named.items) if named is not None else (),
+                           ports_extra=site.ports_extra())
         if not args.no_baseline:
             notes = [baseline.SMB_ANON_NOTE] if "smb" in selected else None
-            baseline.append_start(state.id, state.scanner_ip, args.range, args.profile,
+            baseline.append_start(state.id, state.scanner_ip, label, args.profile,
                                   _site_clock(state.started, site),
-                                  tz_label=site.tz_label(now), site=site.name,
-                                  path=site.baseline_file, notes=notes)
+                                  tz_label=site.tz_label(now), site=site.name, path=site.baseline_file,
+                                  notes=notes)
         install_stop_handler(guard)
         state = run_pipeline(state, ctx, _oui_table())
         if not args.no_baseline:
@@ -416,12 +478,17 @@ def cmd_rebuild(args) -> int:
             # one would be; an unreadable versions.xml leaves the versions.json that is there
             try:
                 versions.derive(run_dir)
-            except Exception as exc:                      # noqa: BLE001 - half-written tool output
+            except Exception as exc:                          # noqa: BLE001 - half-written tool output
                 print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
                       file=sys.stderr)
         # [SECURITY REVIEW] judged as the live run was: the site scope narrowed by the ranges the run
-        # recorded (cmd_run narrows by the engagement's); a run that recorded none gets the site scope
-        scope = site.scope().narrowed(state.ranges) if state.ranges else site.scope()
+        # recorded (cmd_run narrows by the engagement's, and an approval of names only narrows it to
+        # nothing); a run that recorded none at all — an import, an old run.json — gets the site scope.
+        # A run that resolved name targets gets those addresses back from run.json, not from the DNS:
+        # scope.deny is this site's as it reads NOW, so an address denied since the run stays out.
+        scope = site.scope().narrowed(state.ranges) if state.ranges is not None else site.scope()
+        if state.targets:
+            scope = scope.with_names(NameMap.from_json(state.targets))
         _vulns_step(run_dir, scope, table)
         done = _analyse(run_dir, site, scope, table, state.range, state.profile)
         if done:
@@ -456,7 +523,8 @@ def _analyse(run_dir: Path, site: Site, scope, table: dict, target_range: str,
 def _vulns_step(run_dir: Path, scope, oui_table: dict) -> None:
     """rebuild / import: the pipeline's vulns step, recorded in run.json just before analyse."""
     started = now_iso()
-    res = vulns.run_vulns(run_dir, inventory.build(run_dir, oui_table, scope))
+    res = vulns.run_vulns(run_dir, inventory.build(run_dir, oui_table, scope,
+                                                   cdn.load(CONFIG / "cdn.yml")))
     state = RunState.load(run_dir)
     stage = StageState(state=res.state, reason=res.reason, started=started, finished=now_iso(),
                        counts=res.counts)
@@ -736,11 +804,19 @@ def cmd_engagement_new(args) -> int:
     site = load_site(args.site)
     approved_on = date.fromisoformat(args.approved_on) if args.approved_on \
         else datetime.now().astimezone().date()
+    # an approval has to name something to scan, an address range or a hostname; refused here, in
+    # one line, rather than as two empty lists the engine would (rightly) refuse further down
+    hosts, problems = hostscope.split_hosts(args.hosts or "")
+    if problems:
+        return _refused("engagement new: " + "; ".join(problems))
+    if not (args.ranges or "").strip() and not hosts:
+        return _refused("engagement new: at least one of --ranges or --hosts is required")
     # --from/--to reach engagement.new_engagement as written: it parses them and refuses a time
     # without a UTC offset rather than guessing the site's.
+    ranges = args.ranges.split(",") if args.ranges else []
     f = engagement.new_engagement(site, args.id, args.approver_name, args.approver_role,
-                                  args.approver_email, args.ranges.split(","),
-                                  args.profiles.split(","), args.start, args.end, approved_on)
+                                  args.approver_email, ranges, args.profiles.split(","),
+                                  args.start, args.end, approved_on, hosts=hosts)
     print(f)
     return 0
 
@@ -748,8 +824,10 @@ def cmd_engagement_new(args) -> int:
 def cmd_engagement_check(args) -> int:
     site = load_site(args.site)
     eng = engagement.load_engagement(site, args.id)
+    if args.range is None and args.host is None:
+        return _refused("engagement check: at least one of --range or --host is required")
     problems = engagement.check(eng, site, args.range, args.profile,
-                                now=datetime.now().astimezone())
+                                now=datetime.now().astimezone(), host=args.host)
     for problem in problems:
         print(problem, file=sys.stderr)
     if not problems:
@@ -1192,7 +1270,11 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run")
     r.add_argument("--site", required=True)
     r.add_argument("--engagement", required=True)
-    r.add_argument("--range", required=True)
+    # a run aims at addresses, at names, or at both, so neither of these two is required and
+    # cmd_run refuses a run that names neither
+    r.add_argument("--range")                          # the CIDR to scan
+    r.add_argument("--target", action="append", dest="target_names", default=[],
+                   metavar="NAME", help="a hostname to scan; repeatable, or several in one flag")
     r.add_argument("--profile", choices=("quick", "standard", "full"), default="quick")
     r.add_argument("--stages")
     r.add_argument("--no-baseline", action="store_true")
@@ -1224,7 +1306,10 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--approver-name", required=True)
     n.add_argument("--approver-role", required=True)
     n.add_argument("--approver-email", required=True)
-    n.add_argument("--ranges", required=True)          # CIDRs this engagement covers, comma-separated
+    # an approval has to name something to scan: a range, a hostname, or both, so neither of these
+    # two is required and cmd_engagement_new refuses an approval that carries neither
+    n.add_argument("--ranges")                         # CIDRs it covers, comma-separated
+    n.add_argument("--hosts")                          # hostnames it covers, comma-separated
     n.add_argument("--profiles", required=True)        # profiles it covers, comma-separated
     n.add_argument("--from", dest="start", required=True)
     n.add_argument("--to", dest="end", required=True)
@@ -1233,7 +1318,8 @@ def main(argv: list[str] | None = None) -> int:
     c = esub.add_parser("check")
     c.add_argument("--site", required=True)
     c.add_argument("--id", required=True)
-    c.add_argument("--range", required=True)
+    c.add_argument("--range")                     # the address to check; one of this, --host
+    c.add_argument("--host")                      # ... or the hostname, checked instead of a range
     c.add_argument("--profile", choices=("quick", "standard", "full"), required=True)
     c.set_defaults(func=cmd_engagement_check)
     # the host and the site folder, read before a run costs it twenty minutes (spec §8d steps 2 and

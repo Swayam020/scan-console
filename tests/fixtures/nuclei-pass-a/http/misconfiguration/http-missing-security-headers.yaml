@@ -1,0 +1,6 @@
+id: http-missing-security-headers
+info:
+  name: http-missing-security-headers
+  author: fixture
+  severity: info
+  tags: misconfig,headers,generic

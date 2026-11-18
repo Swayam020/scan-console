@@ -3,6 +3,7 @@ engagement commands, `scan doctor` and `scan stats`'s per-rule counts.
 
 Synthetic data only (documentation ranges); no real network, no real tools.
 """
+import hashlib
 import ipaddress
 import json
 import os
@@ -16,9 +17,10 @@ import pytest
 import yaml
 
 from helpers import nmap_xml, plant_run, tool_infos, xhost, xport, xscript
-from scanengine import cli, doctor, environment, oui, tools
-from scanengine.engagement import new_engagement
+from scanengine import cli, doctor, environment, oui, tools, webcarry
+from scanengine.engagement import load_engagement, new_engagement
 from scanengine.environment import ENV_FILE, Probes
+from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.rulestats import STATS_FILE
 from scanengine.run import RUN_ID_RE, RunState, StageState
 from scanengine.site import load_site, scope_sha256
@@ -71,9 +73,17 @@ def plant_env(site_dir: Path, *, age_hours: int = 0, unconfirmed=()) -> environm
     return d
 
 
+HOST_SCOPES = {**SCOPE_FILES, "scope.hosts": "*.example.com\n"}   # a site that also approves names
+HOST = "a.example.com"                    # a name scope.hosts allows, and an approval can carry
+NAME = "app.example.com"                  # a name target an approval covers
+GONE = "gone.example.com"                 # ... and one no A record answers for
+NAME_IP = "192.0.2.3"                     # the only answer the injected resolver ever gives
+
+
 def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
               baseline_file: Path | None = None, timezone: str = "Asia/Kolkata",
-              siem: dict | None = None, with_env: bool = True, unconfirmed=()) -> Path:
+              siem: dict | None = None, with_env: bool = True, unconfirmed=(),
+              ports: dict | None = None) -> Path:
     """Write a minimal site folder (spec §8b) under root and return it.
 
     `scan doctor` reads a whole site folder, so the folder is one a clean host has nothing to name:
@@ -81,7 +91,7 @@ def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
     a `--detect` test needs — an `env.json` detected now with every kind confirmed but the ones
     `unconfirmed` names. The approval is **not** planted, because half of this file is about a site
     with none, or with a broken one; those tests write it with `approve`. `timezone` and `siem` are
-    for the tests reading a refusal or a probe."""
+    for the tests reading a refusal or a probe. `ports` is the site's optional `ports:` block."""
     d = Path(root) / name
     d.mkdir(parents=True)
     tree = d / "templates"                       # the tree site.yml points nuclei at
@@ -93,6 +103,8 @@ def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
            "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
     if baseline_file is not None:
         cfg["baseline_file"] = str(baseline_file)
+    if ports is not None:
+        cfg["ports"] = ports
     (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     for fname, text in (SCOPE_FILES if scopes is None else scopes).items():
         (d / fname).write_text(text, encoding="utf-8")
@@ -126,16 +138,34 @@ def site(tmp_path, monkeypatch):
     return use_site(tmp_path, monkeypatch)
 
 
-def approve(site, ranges=(COVERS,), profiles=("quick",), start=None, end=None) -> Path:
+def approve(site, ranges=(COVERS,), profiles=("quick",), start=None, end=None, hosts=()) -> Path:
     """Write an engagement whose window holds the real clock, as the gate reads it."""
     return new_engagement(site, EID, APPROVER[0], APPROVER[1], APPROVER[2], list(ranges),
                           list(profiles), start or NOW - timedelta(days=1),
-                          end or NOW + timedelta(days=1), NOW.date())
+                          end or NOW + timedelta(days=1), NOW.date(), hosts=list(hosts))
 
 
 def run_args(*more):
     return ["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
             "--profile", "quick", "--no-baseline", *more]
+
+
+def target_args(names, *more):
+    """`scan run` at name targets rather than a range: one --target each, the order they were said."""
+    args = ["run", "--site", SITE, "--engagement", EID, "--profile", "quick", "--no-baseline"]
+    for name in names:
+        args += ["--target", name]
+    return [*args, *more]
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    """A site whose scope.hosts approves names, a hosts-only approval covering NAME and GONE, and
+    a resolver that answers for NAME alone: nothing in a name run asks DNS anything."""
+    site = use_site(tmp_path, monkeypatch, scopes=HOST_SCOPES)
+    approve(site, ranges=[], hosts=(NAME, GONE))
+    monkeypatch.setattr(cli, "resolver", lambda name: [NAME_IP] if name == NAME else [])
+    return site
 
 
 def stub_pipeline(monkeypatch, during=None) -> dict:
@@ -522,6 +552,47 @@ def test_engagement_check_reports_every_problem(site, capsys):
     assert "OK" not in problems
     assert f"range {OUTSIDE} is not covered" in problems
     assert "profile 'full' is not in engagement" in problems
+
+
+def test_engagement_new_writes_hosts_from_the_cli(tmp_path, monkeypatch, capsys):
+    """--hosts, and no --ranges at all: a name is approved from the command line the way a range
+    is, and the file the tool writes reads back through the engine's own loader."""
+    site = use_site(tmp_path, monkeypatch, scopes=HOST_SCOPES)
+    assert cli.main(["engagement", "new", "--site", SITE, "--id", EID,
+                     "--approver-name", APPROVER[0], "--approver-role", APPROVER[1],
+                     "--approver-email", APPROVER[2], "--hosts", "a.example.com,b.example.com",
+                     "--profiles", "quick,standard", "--from", FROM_ISO, "--to", TO_ISO]) == 0
+    written = capsys.readouterr().out.strip()
+    f = site.dir / "engagements" / f"{EID}.yml"
+    assert written == str(f) and f.is_file()
+    assert load_engagement(site, EID).hosts == (HOST, "b.example.com")     # sorted, normalised
+
+
+def test_engagement_new_with_neither_ranges_nor_hosts_is_refused(tmp_path, monkeypatch, capsys):
+    site = use_site(tmp_path, monkeypatch, scopes=HOST_SCOPES)
+    assert cli.main(["engagement", "new", "--site", SITE, "--id", EID,
+                     "--approver-name", APPROVER[0], "--approver-role", APPROVER[1],
+                     "--approver-email", APPROVER[2], "--profiles", "quick",
+                     "--from", FROM_ISO, "--to", TO_ISO]) == 2
+    err = capsys.readouterr().err
+    assert "at least one of" in err and "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1                # one line, like every other refusal
+    assert not (site.engagements_dir() / f"{EID}.yml").exists()
+
+
+def test_engagement_check_accepts_a_host(tmp_path, monkeypatch, capsys):
+    site = use_site(tmp_path, monkeypatch, scopes=HOST_SCOPES)
+    approve(site, ranges=[], hosts=(HOST,))
+    capsys.readouterr()
+    assert cli.main(["engagement", "check", "--site", SITE, "--id", EID,
+                     "--host", HOST, "--profile", "quick"]) == 0
+    assert capsys.readouterr().out.strip() == "OK"
+    # nope.example.com is a name scope.hosts allows; this approval is what does not cover it
+    assert cli.main(["engagement", "check", "--site", SITE, "--id", EID,
+                     "--host", "nope.example.com", "--profile", "quick"]) == 2
+    got = capsys.readouterr()
+    assert f"host nope.example.com is not covered by engagement {EID}" in got.err
+    assert "OK" not in got.out
 
 
 # --- import-harness and rebuild ------------------------------------------------
@@ -1612,3 +1683,265 @@ def test_one_run_probes_this_host_once_for_the_gate_and_the_descriptor(tmp_path,
     assert asked == [True]                              # probed once, for the gate, and reused
     assert environment.load(site.dir).facts["tools"].value == {
         name: info.version for name, info in DOCTOR_INFOS.items()}   # the same answers, recorded
+# --- a site's extra ports, recorded at run start ------------------------------------------------
+
+def test_run_records_the_final_extra_ports(tmp_path, monkeypatch):
+    """run.json carries the site's extra ports from run start, so the run page can show the final
+    list even when the ports stage did not run — and a site with no `ports:` block records none."""
+    site = use_site(tmp_path, monkeypatch, ports={"extra": "cdn"})
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["ports_extra"] == [2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096, 8880]
+    assert seen["ctx"].ports_extra == tuple(saved["ports_extra"])    # the stages see the same list
+    assert RunState.load(seen["ctx"].run_dir).ports_extra == saved["ports_extra"]
+
+    make_site(tmp_path / "sites", name="plain")        # a site as every site written today
+    approve(load_site("plain", root=tmp_path / "sites"))
+    other = stub_pipeline(monkeypatch)
+    assert cli.main(["run", "--site", "plain", "--engagement", EID, "--range", RANGE,
+                     "--profile", "quick", "--no-baseline"]) == 0
+    assert json.loads((other["ctx"].run_dir / "run.json").read_text())["ports_extra"] is None
+
+
+# --- name targets: `scan run --target NAME` ---------------------------------------------------
+# A name is resolved once, in cmd_run, before the run folder exists; what it resolves to is in
+# scope for that run, for that name, and run.json records the answer. `cli.resolver` is the seam
+# the `app` fixture replaces, so none of these tests ask DNS anything.
+
+NUCLEI = "3.11.1"                     # the nuclei version the carry baseline compares
+TPL = {"pass_a_templates_selected": 0,
+       "templates_sha256": hashlib.sha256(b"a template set\n").hexdigest()}
+
+
+def plant_finished_web(ctx, state) -> None:
+    """The fake pipeline's run, as a finished nuclei run: the run.json web counts and the files a
+    later run reads its web carry baseline out of."""
+    state.stages["web"] = StageState(state="done",
+                                     counts={"findings": 0, "pass_a_rule": PASS_A_RULE} | TPL)
+    state.state, state.finished = "done", "2026-11-12T15:00:00+05:30"
+    state.save(ctx.run_dir)
+    (ctx.run_dir / "inventory.json").write_text("[]", encoding="utf-8")
+    (ctx.run_dir / "nuclei.jsonl").write_text("", encoding="utf-8")
+    (ctx.run_dir / webcarry.SERVICES_JSON).write_text("{}", encoding="utf-8")
+
+
+def rebuild_scopes(monkeypatch) -> list:
+    """The scopes `scan rebuild` judges by, captured where the two analysis steps get them: this
+    run folder holds no raw tool output to re-derive an inventory from."""
+    seen = []
+    monkeypatch.setattr(cli, "_vulns_step", lambda run_dir, scope, table: seen.append(scope))
+    monkeypatch.setattr(cli, "_analyse", lambda run_dir, site, scope, table, target_range,
+                        profile: seen.append(scope) or True)
+    return seen
+
+
+def test_run_resolves_each_name_and_records_its_targets(app, monkeypatch):
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(target_args([NAME])) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    [target] = saved["targets"]
+    assert target["name"] == NAME and target["addresses"] == [NAME_IP]
+    assert target["refused"] == []
+    assert datetime.fromisoformat(target["resolved_at"])         # one ISO time, at run start
+    assert seen["ctx"].scope.via_name_only(NAME_IP)              # in scope only because it was named
+
+
+def test_the_audit_line_carries_the_target_map(app, tmp_path, monkeypatch):
+    """Every audit record says which name resolved to which address — under `name_targets`, because
+    the guard's own ALLOWED record already has a `targets` list of the call's."""
+    def one_call(ctx):                        # one allowed nmap call writes one audit record
+        ctx.guard.vet("nmap", ["-Pn", "-p", "22", NAME_IP])
+
+    stub_pipeline(monkeypatch, one_call)
+    assert cli.main(target_args([NAME])) == 0
+    lines = audit_lines(tmp_path)
+    assert lines
+    for line in lines:
+        assert line["name_targets"] == {NAME: [NAME_IP]}
+    assert [l["targets"] for l in lines if l["result"] == "ALLOWED"] == [[NAME_IP]]
+
+
+def test_a_range_only_run_audits_no_name_targets(site, tmp_path, monkeypatch):
+    """A run that named no name keeps exactly today's audit keys."""
+    approve(site)
+
+    def one_call(ctx):
+        ctx.guard.vet("nmap", ["-Pn", "-p", "22", "192.0.2.2"])
+
+    stub_pipeline(monkeypatch, one_call)
+    assert cli.main(run_args()) == 0
+    lines = audit_lines(tmp_path)
+    assert lines and all("name_targets" not in line for line in lines)
+
+
+def test_a_name_run_finds_its_web_carry_baseline(tmp_path, monkeypatch, capsys):
+    """run.json:range is the run's target LABEL, so the carry lookup has to use that same label
+    (ctx.label): by ctx.target_range a name run never finds a run to carry from."""
+    site = use_site(tmp_path, monkeypatch, scopes=HOST_SCOPES)
+    approve(site, ranges=[], hosts=(NAME,))
+    monkeypatch.setattr(cli, "resolver", lambda name: [NAME_IP])
+    monkeypatch.setattr(cli.tools, "inventory", lambda search=None, probe=False: dict(
+        INFOS, nuclei=tools.ToolInfo("nuclei", "/usr/bin/nuclei", False, NUCLEI)))
+    seen = []
+
+    def fake(state, ctx, oui_table, registry=None):
+        seen.append(ctx)
+        plant_finished_web(ctx, state)
+        return state
+
+    monkeypatch.setattr(cli, "run_pipeline", fake)
+    assert cli.main(target_args([NAME], "--run-id", "20261112_145000")) == 0
+    assert cli.main(target_args([NAME], "--run-id", "20261112_145001")) == 0
+    first, second = seen
+    assert second.label == f"hosts:{NAME}"
+    base, why = webcarry.load_baseline(second.run_dir, second.label, "quick", NUCLEI, TPL,
+                                       scope_sha256=second.scope_sha256)
+    assert why is None, why
+    assert base.run_dir == first.run_dir
+
+
+def test_a_name_with_no_a_record_is_refused_before_any_run_folder(app, tmp_path, capsys):
+    assert cli.main(target_args([GONE])) == 2
+    err = capsys.readouterr().err
+    assert GONE in err and "no IPv4 A record" in err and "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1               # one line, like every other refusal
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_name_that_only_resolves_to_denied_addresses_is_refused_with_exit_2(app, tmp_path,
+                                                                             monkeypatch, capsys):
+    monkeypatch.setattr(cli, "resolver", lambda name: ["192.0.2.250"])
+    assert cli.main(target_args([NAME])) == 2
+    err = capsys.readouterr().err
+    assert "192.0.2.250" in err and "scope.deny" in err and "Traceback" not in err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_name_that_resolves_to_this_scanner_or_a_metadata_address_is_refused(app, tmp_path,
+                                                                              monkeypatch, capsys):
+    monkeypatch.setattr(cli, "local_ips", lambda: {NAME_IP})
+    monkeypatch.setattr(cli, "resolver", lambda name: [NAME_IP, "169.254.169.254"])
+    assert cli.main(target_args([NAME])) == 2
+    err = capsys.readouterr().err
+    assert NAME in err and "Traceback" not in err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_name_the_engagement_does_not_cover_is_refused_before_any_run_folder(app, tmp_path,
+                                                                              capsys):
+    """scope.hosts allows this name; this approval does not carry it, so it is no target."""
+    assert cli.main(target_args(["nope.example.com"])) == 2
+    err = capsys.readouterr().err
+    assert "nope.example.com" in err and "Traceback" not in err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_target_that_is_not_a_name_is_refused_before_any_run_folder(app, tmp_path, capsys):
+    """--target goes through hostscope.split_hosts, so an address among the names is refused as
+    that entry's problem, in the one line the other refusals get."""
+    assert cli.main(target_args(["192.0.2.5"])) == 2
+    err = capsys.readouterr().err
+    assert "192.0.2.5" in err and "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_wildcard_in_the_target_field_is_refused_before_any_run_folder(app, tmp_path, capsys):
+    """F7: `*.example.com` approves subdomains in scope.hosts but as a --target it names no host
+    to resolve, so the sentence reaches the user as that entry's problem, in the one line the
+    other refusals get, and no run starts."""
+    assert cli.main(target_args(["*.example.com"])) == 2
+    err = capsys.readouterr().err
+    assert "a *. entry approves subdomains in scope.hosts; name the host itself to scan it" in err
+    assert "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_run_with_neither_range_nor_target_is_refused(app, tmp_path, capsys):
+    """--range is no longer required, so a run saying nothing at all has to be refused as clearly."""
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--profile", "quick",
+                     "--no-baseline"]) == 2
+    err = capsys.readouterr().err
+    assert "--range" in err and "--target" in err and "Traceback" not in err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_name_only_run_labels_its_range_as_hosts(app, monkeypatch):
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(target_args([NAME])) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["range"] == f"hosts:{NAME}"
+    assert RunState.load(seen["ctx"].run_dir).range == f"hosts:{NAME}"      # the label round-trips
+
+
+def test_a_range_and_a_name_run_labels_both_and_keeps_the_stage_context_range(tmp_path, monkeypatch):
+    site = use_site(tmp_path, monkeypatch, scopes=HOST_SCOPES)   # an approval covering both kinds
+    approve(site, ranges=(COVERS,), hosts=(NAME,))
+    monkeypatch.setattr(cli, "resolver", lambda name: [NAME_IP])
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(target_args([NAME], "--range", RANGE)) == 0
+    ctx = seen["ctx"]
+    label = f"{RANGE} + hosts:{NAME}"
+    assert json.loads((ctx.run_dir / "run.json").read_text())["range"] == label
+    assert ctx.label == label                     # what a later run's web carry baseline is matched
+    assert ctx.target_range == RANGE              # and the range a stage scans, unchanged
+
+
+def test_a_range_only_run_records_no_targets(site, monkeypatch):
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["range"] == RANGE                                   # exactly the CIDR, as today
+    assert saved["targets"] is None and saved["targets_refused"] is None
+    assert RunState.load(seen["ctx"].run_dir).targets is None
+
+
+def test_a_run_that_kept_one_name_still_records_the_other_as_refused(app, monkeypatch):
+    """One good name is enough to run, but the run says out loud that the other got nothing."""
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(target_args([NAME, GONE])) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert [t["name"] for t in saved["targets"]] == [NAME]
+    assert saved["targets_refused"] == [{"name": GONE, "reason": "no IPv4 A record"}]
+
+
+def test_a_comma_separated_target_list_runs_both_names(app, monkeypatch):
+    """`--target a,b` is the two names two --target flags are, in the order they were said."""
+    monkeypatch.setattr(cli, "resolver",
+                        lambda name: [NAME_IP] if name == NAME else ["192.0.2.20"])
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(target_args([f"{NAME},{GONE}"])) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert [t["name"] for t in saved["targets"]] == [NAME, GONE]
+
+
+def test_a_rebuild_of_a_name_run_keeps_its_address_in_scope(app, monkeypatch, capsys):
+    """A rebuild judges what the run judged: the map comes from run.json:targets, so those
+    addresses are still in scope — and a rebuild resolves nothing a second time."""
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(target_args([NAME])) == 0
+    run_dir = seen["ctx"].run_dir
+
+    def no_dns(name):
+        raise AssertionError("a rebuild reads run.json:targets; it does not resolve")
+
+    monkeypatch.setattr(cli, "resolver", no_dns)
+    scopes = rebuild_scopes(monkeypatch)
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(run_dir), "--site", SITE]) == 0
+    assert scopes and all(scope.allows(NAME_IP) for scope in scopes)
+    assert scopes[0].via_name_only(NAME_IP)
+
+
+def test_a_rebuild_after_the_address_was_denied_does_not_allow_it(app, monkeypatch, capsys):
+    """scope.deny is the CURRENT site's: an address denied since the run is not in scope on rebuild."""
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(target_args([NAME])) == 0
+    (app.dir / "scope.deny").write_text("192.0.2.250/32\n192.0.2.3/32\n", encoding="utf-8")
+    scopes = rebuild_scopes(monkeypatch)
+    capsys.readouterr()
+    assert cli.main(["rebuild", str(seen["ctx"].run_dir), "--site", SITE]) == 0
+    assert scopes and all(not scope.allows(NAME_IP) for scope in scopes)

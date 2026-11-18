@@ -267,6 +267,66 @@ def test_scanned_service_records_this_run(tmp_path):
               "checked_at": NOW.isoformat(), "carried_from": None}}
 
 
+# --- a name service: keyed by its name url, carried on its address's MAC (domain targets Task 6) -
+
+NAME = "app.example.com"                    # RFC 2606, as everywhere here
+NAME_IP, CDN_IP = "192.0.2.3", "198.51.100.9"       # RFC 5737; CDN_IP has no MAC in either run
+UNAME = f"https://{NAME}:443"
+
+
+def _name_row():
+    """One merged httpx row of a name's own probe: the name url, the pinned address in `host`."""
+    return hx(scheme="https", port=443, host=NAME_IP, url=UNAME, name=NAME)
+
+
+def _name_base(tmp_path):
+    """A baseline whose one service is that name url, last fully checked two hours before NOW."""
+    row = _name_row()
+    services = {UNAME: {"fingerprint": webcarry.fingerprint(row), "checked_in": "20261113_100000",
+                        "checked_at": "2026-11-13T10:00:00+05:30", "carried_from": None}}
+    make_run(tmp_path, "20261113_100000", httpx=[row], services=services)
+    return webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                  scope_sha256=SCOPE)[0]
+
+
+def test_service_url_uses_the_name_when_the_row_has_one():
+    """A probe made as a name is that service: the bare address of a CDN is a different answer, so
+    the name url is the key — and a row that names nobody keeps today's key."""
+    row = {"scheme": "https", "ip": NAME_IP, "port": 443}
+    assert webcarry.service_url(row) == f"https://{NAME_IP}:443"
+    assert webcarry.service_url(dict(row, name=None)) == f"https://{NAME_IP}:443"
+    assert webcarry.service_url(dict(row, name=NAME)) == UNAME
+
+
+def test_current_fingerprints_key_a_name_service_by_its_name_url(tmp_path):
+    """So a repeat run of the same names lines up: the fingerprint map is keyed the way the service
+    is keyed, one entry for the one name service the run confirmed."""
+    row = _name_row()
+    write_jsonl(tmp_path / "httpx.json", [row])
+    fps = webcarry.current_fingerprints(tmp_path / "httpx.json")
+    assert list(fps) == [UNAME] and fps[UNAME] == webcarry.fingerprint(row)
+
+
+def test_a_name_service_on_an_address_with_a_mac_carries(tmp_path):
+    """url_ips names the device behind the name: 192.0.2.3 has the same MAC in both runs, so this
+    name's unchanged page is carried like any other unchanged service."""
+    base = _name_base(tmp_path)
+    fps = {UNAME: webcarry.fingerprint(_name_row())}
+    plan = webcarry.plan_carry([UNAME], fps, base, NOW, current_macs=MACS,
+                               url_ips={UNAME: NAME_IP})
+    assert plan.carried == [UNAME] and plan.reasons == {}
+
+
+def test_a_name_service_on_an_address_without_a_mac_is_scanned(tmp_path):
+    """No MAC for the address behind the name — a CDN the run can only reach through a router — is
+    today's doubt and today's reason, however unchanged the page looks."""
+    base = _name_base(tmp_path)
+    fps = {UNAME: webcarry.fingerprint(_name_row())}
+    for kw in ({"url_ips": {UNAME: CDN_IP}}, {}):     # mapped to a MAC-less address, or unmapped
+        plan = webcarry.plan_carry([UNAME], fps, base, NOW, current_macs=MACS, **kw)
+        assert plan.scan == [UNAME] and plan.reasons == {UNAME: "device identity unknown (no MAC)"}
+
+
 # --- which findings come forward --------------------------------------------------------------
 
 HOST = {"192.0.2.2": {"ports": [22, 80], "products": {}}}

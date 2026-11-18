@@ -1,6 +1,7 @@
 {% extends "base.html" %}
-{# One site as the engine sees it: the site.yml summary, the three scope files as they read right
-   now, the hash every engagement is bound to, the approvals and whether each covers a run started
+{# One site as the engine sees it: the site.yml summary, the scope files as they read right now
+   (one block per file the site has, so the optional scope.hosts block only when it exists), the
+   hash every engagement is bound to, the approvals and whether each covers a run started
    this instant, the tool status of this machine, and the tail of the guard's log. Every block is
    read per request and nothing posts: this page cannot change a site. id="site-summary" is the
    summary and id="site-error" the panel a site that will not load gets in its place; each scope

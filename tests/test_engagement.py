@@ -1,6 +1,6 @@
 """Engagements: sites/<site>/engagements/<id>.yml, the pre-run check and new_engagement.
 
-Synthetic data only (documentation ranges); no real network.
+Synthetic data only (documentation ranges, RFC 2606 names); no real network, nothing resolves.
 """
 import dataclasses
 import re
@@ -29,6 +29,8 @@ SHA = re.compile(r"^[0-9a-f]{64}$")
 # covering a denied host writes its own scope files
 SCOPE_FILES = {"scope.allow": "192.0.2.0/24\n", "scope.deny": "192.0.2.250/32\n",
                "scope.fragile": "192.0.2.50/32\n"}
+# the same site with the optional 4th scope file, so an engagement of it can approve names too
+HOST_SCOPES = {**SCOPE_FILES, "scope.hosts": "*.example.com\n"}
 
 
 def make_site(root: Path, name: str = "lab", scopes: dict | None = None) -> Path:
@@ -47,6 +49,13 @@ def make_site(root: Path, name: str = "lab", scopes: dict | None = None) -> Path
 @pytest.fixture
 def site(tmp_path):
     make_site(tmp_path)
+    return load_site("lab", root=tmp_path)
+
+
+@pytest.fixture
+def host_site(tmp_path):
+    """A site that also carries scope.hosts: an engagement of it can approve hostnames."""
+    make_site(tmp_path, scopes=HOST_SCOPES)
     return load_site("lab", root=tmp_path)
 
 
@@ -109,9 +118,10 @@ def edited(doc: dict, edits) -> dict:
 
 def new(site, ranges=("192.0.2.0/25",), profiles=("quick", "standard"),
         start=START, end=END, eid=EID, approved_on=APPROVED, approver=APPROVER,
-        intensity=None) -> Path:
+        intensity=None, hosts=()) -> Path:
     return new_engagement(site, eid, approver[0], approver[1], approver[2], list(ranges),
-                          list(profiles), start, end, approved_on, intensity=intensity)
+                          list(profiles), start, end, approved_on, intensity=intensity,
+                          hosts=list(hosts))
 
 
 # --- the error type ----------------------------------------------------------
@@ -739,3 +749,126 @@ def test_load_rejects_a_bad_port_rate(site):
                                                            "port_rate": 0})]))
     with pytest.raises(EngagementError, match="positive integer"):
         load_engagement(site, EID)
+# --- hostnames: an engagement approves names as well as ranges -----------------------------------
+#
+# `host_site` is the same site with one more scope file: scope.hosts holding `*.example.com`. The
+# names below are RFC 2606; nothing resolves, so a name is only ever a string these tests compare.
+
+def test_hosts_are_approved_and_read_back(host_site):
+    path = new(host_site, hosts=["b.example.com", "A.EXAMPLE.com"])
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert doc["hosts"] == ["a.example.com", "b.example.com"]        # sorted, each one normalised
+    assert list(doc).index("hosts") == list(doc).index("ranges") + 1  # written between ranges/profiles
+    assert load_engagement(host_site, EID).hosts == ("a.example.com", "b.example.com")
+
+
+def test_a_host_outside_scope_hosts_is_refused(host_site):
+    """An approval cannot name a host the site's own scope.hosts does not allow: a name is narrowed
+    by scope.hosts exactly as a range is narrowed by scope.allow."""
+    with pytest.raises(EngagementError) as exc:
+        new(host_site, hosts=["other.example.net"])
+    msg = str(exc.value)
+    assert "other.example.net" in msg and "scope.hosts" in msg, msg
+
+
+def test_a_wildcard_entry_approves_a_subdomain_but_not_the_apex(host_site):
+    """Matching is hostscope's, wildcard and all: `*.example.com` approves a subdomain at any
+    depth and never the apex it is written over."""
+    assert new(host_site, hosts=["app.example.com"]).is_file()
+    with pytest.raises(EngagementError) as exc:
+        new(host_site, eid="2026-11-apex", hosts=["example.com"])
+    msg = str(exc.value)
+    assert "example.com" in msg and "scope.hosts" in msg, msg
+
+
+def test_an_engagement_with_hosts_and_no_ranges_loads(host_site):
+    """`ranges: []` is what a name-only approval looks like: no address is approved, and the run
+    takes its addresses from the names it resolves at start."""
+    path = new(host_site, ranges=[], hosts=["a.example.com"])
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["ranges"] == []
+    assert load_engagement(host_site, EID).ranges == ()
+
+
+def test_an_engagement_with_neither_ranges_nor_hosts_is_refused(host_site):
+    """An approval of nothing at all approves nothing: one of the two has to carry a target."""
+    with pytest.raises(EngagementError, match=r"at least one of ranges or hosts"):
+        new(host_site, ranges=[])
+
+
+def test_a_hosts_only_document_may_omit_the_ranges_key(host_site):
+    """F9: a hand-written hosts-only approval has no `ranges:` line to write, and that is a
+    complete approval — what is refused is a document that names nothing to scan, not the
+    missing key."""
+    doc = edited(base_doc(host_site), [("ranges", DEL)])
+    doc["hosts"] = ["a.example.com"]
+    write_doc(host_site, doc)                             # signed after the edit
+    eng = load_engagement(host_site, EID)
+    assert eng.ranges == () and eng.hosts == ("a.example.com",)
+
+
+def test_a_document_without_either_key_is_refused_by_the_same_sentence(host_site):
+    """The no-`ranges`-key shape still has to name something: without hosts it earns today's
+    refusal, not a missing-key complaint."""
+    write_doc(host_site, edited(base_doc(host_site), [("ranges", DEL)]))
+    with pytest.raises(EngagementError, match=r"at least one of ranges or hosts"):
+        load_engagement(host_site, EID)
+
+
+def test_hosts_are_covered_by_the_checksum(host_site):
+    """A name added to a written approval is a widening, and a widening is a refusal; the added
+    name is itself inside the site's `*.example.com`, so only the hash can be what refuses it."""
+    f = new(host_site, hosts=["a.example.com"])
+    doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+    doc["hosts"] = sorted(doc["hosts"] + ["x.example.com"])
+    write_doc(host_site, doc, sign=False)
+    with pytest.raises(EngagementError, match=r"was edited after approval"):
+        load_engagement(host_site, EID)
+
+
+def test_an_engagement_without_hosts_hashes_exactly_as_before(site):
+    """An approval carrying no hostnames hashes byte-identically to the one written before hosts
+    existed, so every engagement already on disk keeps loading."""
+    write_doc(site, base_doc(site))
+    eng = load_engagement(site, EID)
+    import hashlib
+    import json as _json
+    payload = {"id": eng.id, "site": eng.site,
+               "approver": {"name": eng.approver_name, "role": eng.approver_role,
+                            "email": eng.approver_email},
+               "approved_on": eng.approved_on.isoformat(),
+               "ranges": list(eng.ranges),
+               "profiles": list(eng.profiles), "window": {"start": eng.start.isoformat(),
+                                                          "end": eng.end.isoformat()},
+               "scope_sha256": eng.scope_sha256, "intensity": None}
+    without_hosts = hashlib.sha256(_json.dumps(payload, sort_keys=True,
+                                               separators=(",", ":")).encode()).hexdigest()
+    assert eng.hosts == ()
+    assert engagement_checksum(eng) == without_hosts
+
+
+def test_check_a_host_the_engagement_covers_is_ok(host_site):
+    new(host_site, ranges=[], hosts=["app.example.com"])
+    eng = load_engagement(host_site, EID)
+    # no range to check against: the window, the profile and the scope hash still all have to hold
+    assert check(eng, host_site, None, "quick", now=NOW, host="APP.example.com") == []
+
+
+def test_check_a_host_the_engagement_does_not_cover_names_the_engagement(host_site):
+    new(host_site, ranges=[], hosts=["app.example.com"])
+    eng = load_engagement(host_site, EID)
+    # x.example.com is in the site's scope.hosts: it is this approval that does not carry it
+    assert check(eng, host_site, None, "quick", now=NOW, host="x.example.com") == [
+        f"host x.example.com is not covered by engagement {EID}"]
+
+
+def test_check_reports_a_host_removed_from_scope_hosts(host_site):
+    """scope.hosts is re-read on every check, so a name cut from it after the approval stops being a
+    target even while the engagement still carries it. The caller's hash is the approved one: this
+    refusal is the name, not the stale file."""
+    new(host_site, ranges=[], hosts=["app.example.com"])
+    eng = load_engagement(host_site, EID)
+    approved = scope_sha256(host_site.dir)
+    (host_site.dir / "scope.hosts").write_text("www.example.com\n", encoding="utf-8")
+    assert check(eng, host_site, None, "quick", now=NOW, host="app.example.com",
+                 current_sha256=approved) == [
+        f"host app.example.com is no longer in site {host_site.name}'s scope.hosts"]

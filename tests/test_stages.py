@@ -540,7 +540,15 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     args_a, args_b = guard.calls[0][1], guard.calls[1][1]
     assert args_a[:2] == ["-u", "http://192.0.2.2:80"]
     t_vals = [args_a[i + 1] for i, a in enumerate(args_a) if a == "-t"]
-    assert t_vals == pass_a_template_paths()
+    # only what the tree really holds rides the call: this miniature holds five category dirs
+    # and four allowlisted files, so the other 50 allowlisted paths are dropped and counted
+    assert t_vals == [
+        "http/exposures/files", "http/exposures/configs", "http/exposures/tokens",
+        "http/exposures/logs", "http/exposures/backups",
+        "http/exposures/apis/swagger-api.yaml",
+        "http/misconfiguration/http-missing-security-headers.yaml",
+        "http/misconfiguration/proxy/open-proxy-external.yaml",
+        "http/misconfiguration/webdav-enabled.yaml"]
     assert t_vals[:5] == list(PASS_A_EXPOSURE_DIRS)
     assert "http/technologies" not in t_vals and "http/exposed-panels" not in t_vals
     assert "ssl" not in t_vals and "http/exposures" not in t_vals
@@ -556,7 +564,8 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert result.counts["urls"] == 1
     assert result.counts["findings"] == 2
     assert result.counts["pass_a_rule"] == "A-recommended/v2"
-    assert result.counts["pass_a_templates_selected"] == 9
+    assert result.counts["pass_a_templates_selected"] == 10
+    assert result.counts["pass_a_missing"] == 50        # 59 allowlisted, 9 held by this tree
     assert result.counts["pass_a_total_requests"] == 230
     assert result.counts["pass_a_requests_per_service"] == 230
     assert result.counts["pass_b_total_requests"] == "not available"
@@ -565,6 +574,54 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert "eta_s" not in result.counts
     # inventory still reads the merged file
     assert (tmp_path / "nuclei.jsonl").read_text() == line_a + line_b
+
+
+def build_tpl_tree(tmp_path, drop=None):
+    """A templates tree holding every allowlisted path — a category dir as a directory with one
+    yaml inside, a file as the file — minus `drop`, if given."""
+    from scanengine.nuclei_pass_a import PASS_A_EXPOSURE_DIRS
+    tree = tmp_path / "tpl"
+    for path in pass_a_template_paths():
+        if path == drop:
+            continue
+        full = tree / path
+        if path in PASS_A_EXPOSURE_DIRS:
+            full.mkdir(parents=True, exist_ok=True)
+            (full / "keep.yaml").write_text("")
+        else:
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_text("")
+    return tree
+
+
+def test_pass_a_hands_nuclei_only_templates_the_tree_holds(tmp_path):
+    """A -t path the installed tree does not carry is skipped by nuclei in silence (measured 17 Nov
+    on v10.5.2 with the x-powered-by path): the stage checks the tree first, so a path it cannot
+    promise never rides the call, and the run record counts the ones it had to drop."""
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    tree = build_tpl_tree(tmp_path, drop="http/misconfiguration/webdav-enabled.yaml")
+    guard = FakeGuard(tmp_path)
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
+                              tools=tool_infos("nuclei"), templates_dir=tree))
+    args_a = guard.calls[0][1]
+    t_vals = [args_a[i + 1] for i, a in enumerate(args_a) if a == "-t"]
+    assert "http/misconfiguration/webdav-enabled.yaml" not in t_vals
+    assert len(t_vals) == len(pass_a_template_paths()) - 1
+    assert result.counts["pass_a_missing"] == 1
+
+
+def test_a_complete_template_tree_drops_nothing(tmp_path):
+    """The other half of the rule: with a tree that holds every allowlisted path, the call carries
+    all of them and the drop count is zero — the check costs the good case nothing."""
+    ports_json(tmp_path, {"192.0.2.2": [80]})
+    tree = build_tpl_tree(tmp_path)
+    guard = FakeGuard(tmp_path)
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
+                              tools=tool_infos("nuclei"), templates_dir=tree))
+    args_a = guard.calls[0][1]
+    t_vals = [args_a[i + 1] for i, a in enumerate(args_a) if a == "-t"]
+    assert t_vals == list(pass_a_template_paths())
+    assert result.counts["pass_a_missing"] == 0
 
 
 def test_web_publishes_requests_per_service_not_minutes(tmp_path):
@@ -599,7 +656,8 @@ def test_web_publishes_requests_per_service_not_minutes(tmp_path):
 
 def test_web_a_failed_pass_a_says_pass_b_never_ran(tmp_path):
     """Item 11: a pass A that exits 1 leaves pass B unrun, and its counts used to sit at the preset
-    0 — the same word as "pass B ran and no service lacked tags"."""
+    0 — the same word as "pass B ran and no service lacked tags". The reason names the job by its
+    label: the bare-address call answers for every address, so it is `addresses`."""
     ports_json(tmp_path, {"192.0.2.2": [80]})
     row = json.dumps({"url": "http://192.0.2.2:80", "host": "192.0.2.2", "port": "80",
                       "scheme": "http"})
@@ -613,7 +671,8 @@ def test_web_a_failed_pass_a_says_pass_b_never_ran(tmp_path):
 
     result = web.run(make_ctx(tmp_path, FakeGuard(tmp_path, handler=handler),
                               profile={"nuclei": True}, tools=tool_infos("nuclei", "httpx")))
-    assert result.state == "failed" and "nuclei pass A exited 1" in result.reason
+    assert result.state == "failed"
+    assert result.reason == "nuclei pass A failed: addresses exited 1"
     assert result.counts["pass_b_services_without_tags"] == web.NOT_RUN
 
 
@@ -916,6 +975,107 @@ def naabu_extra_handler(tmp_path, top_found, extra_found, extra_rc=0, xml=None):
                 return extra_rc
             (tmp_path / "naabu.json").write_text("".join(naabu_line(*f) for f in top_found))
             return 0
+        (tmp_path / "ports.xml").write_text(xml or nmap_xml())
+        return 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+# --- name targets: the sweep is the resolved addresses, and a site can ask for more ports ------
+from scanengine.resolve import Target                                         # noqa: E402
+
+RESOLVED_AT = "2026-11-16T10:00:00+05:30"    # a Target's own resolved_at: run start, resolved once
+
+
+def named(name, *addrs) -> Target:
+    """One of this run's name targets, as the run-start resolver hands it over (Task 3)."""
+    return Target(name, addrs, (), RESOLVED_AT)
+
+
+def name_ctx(run_dir, guard, targets, **over):
+    """A context for a run that named a host: its resolved addresses on the context, and the same
+    name→address map on its scope, the way cli.py builds both."""
+    return make_ctx(run_dir, guard, targets=targets,
+                    names=tuple((t.name, t.addresses) for t in targets), **over)
+
+
+def test_a_name_run_sweeps_its_resolved_addresses(tmp_path):
+    """A name run has no range to expand: the addresses it resolved ARE the sweep list. An empty
+    ctx.target_range makes no range call at all — scope.hosts("") would raise, not return []."""
+    guard = sweep_then_arp(tmp_path, up=("192.0.2.3",))
+    result = discover.run(name_ctx(tmp_path, guard, (named("app.example.com", "192.0.2.3"),),
+                                   target_range=""))
+    assert result.state == "done"
+    assert guard.calls == [("nmap", ["-sn", "-n", "192.0.2.3", "-oX", "discover.xml"])]
+    assert result.counts["targets"] == 1
+    vet_calls(guard)
+
+
+def test_a_name_and_range_run_sweeps_both_once_each(tmp_path):
+    """The range's hosts plus every resolved address, deduped and address-sorted: the edge that is
+    also inside the range is swept once, not twice."""
+    guard = sweep_then_arp(tmp_path, up=("192.0.2.3", "192.0.2.20"))
+    result = discover.run(name_ctx(tmp_path, guard,
+                                   (named("app.example.com", "192.0.2.3", "192.0.2.20"),),
+                                   target_range="192.0.2.0/29"))
+    swept = guard.calls[0][1][2:-2]
+    assert swept == ["192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.20"]
+    assert len(swept) == len(set(swept))
+    assert result.counts["targets"] == 5
+    vet_calls(guard)
+
+
+def test_a_name_run_does_not_arp_scan(tmp_path):
+    """A name run has no range to sit on, so ARP is off-link and arp-scan is never called — even
+    with the scanner on the very subnet the resolved address lives on."""
+    guard = sweep_then_arp(tmp_path, up=("192.0.2.3",))
+    result = discover.run(name_ctx(tmp_path, guard, (named("app.example.com", "192.0.2.3"),),
+                                   target_range="", addrs=ON_LINK,
+                                   tools=tool_infos("nmap", "arp-scan", privileged=("arp-scan",))))
+    assert [t for t, _ in guard.calls] == ["nmap"]
+    assert result.state == "done" and result.counts["arp_scan"] == "off-link"
+
+
+def test_a_name_the_sweep_never_saw_is_still_a_live_host(tmp_path):
+    """A CDN edge that drops ICMP is still a target this run resolved and vetted, so it joins
+    hosts.json as seen_by "name" instead of vanishing from the run's own list of live hosts."""
+    guard = sweep_then_arp(tmp_path)                    # the sweep ran and nobody answered
+    result = discover.run(name_ctx(tmp_path, guard, (named("app.example.com", "192.0.2.3"),),
+                                   target_range=""))
+    assert read(tmp_path, "hosts.json") == [{"ip": "192.0.2.3", "mac": "", "seen_by": "name"}]
+    assert result.state == "done" and result.reason is None
+    assert result.counts["via_names"] == 1 and result.counts["live"] == 1
+
+
+def test_a_name_run_that_finds_nobody_says_so(tmp_path):
+    """Item 4's reason line is a fact about the sweep, so a run naming a host gets it too: this
+    name's address is one the run's own scope denies, so it is neither swept nor a live host, and
+    the range the run also aimed at answered nobody."""
+    guard = sweep_then_arp(tmp_path)
+    result = discover.run(name_ctx(tmp_path, guard, (named("app.example.com", "192.0.2.1"),),
+                                   target_range="192.0.2.0/29"))
+    assert result.state == "done"
+    assert "192.0.2.1" not in guard.calls[0][1]
+    assert read(tmp_path, "hosts.json") == []
+    assert result.reason == f"0 hosts found ({result.counts['arp_scan']})"
+    assert result.reason == "0 hosts found (missing)"
+
+
+# --- a site's extra ports, scanned as a second call (Task 5) ------------------------------------
+EXTRA = (2052, 8880)
+NAABU_TOP = ["-host", "192.0.2.2,192.0.2.3,192.0.2.4", "-top-ports", "1000", "-s", "c",
+             "-json", "-silent", "-nc", "-o", "naabu.json"]
+
+
+def naabu_plays(tmp_path, found, extra=(), xml=None, naabu_rc=0):
+    """Plays both naabu calls — each writes the file its own `-o` names, the extra pass its own
+    findings — and then the one nmap confirmation."""
+    def handler(tool, args, log):
+        if tool == "naabu":
+            out = args[args.index("-o") + 1]
+            rows = extra if out == "naabu-extra.json" else found
+            if rows is not None:
+                (tmp_path / out).write_text("".join(naabu_line(*f) for f in rows))
+            return naabu_rc
         (tmp_path / "ports.xml").write_text(xml or nmap_xml())
         return 0
     return FakeGuard(tmp_path, handler=handler)
@@ -1311,3 +1471,671 @@ def test_ports_a_hung_nmap_extra_call_sets_its_xml_aside(tmp_path):
     assert result.counts["extra_ports"] == "failed: timed out after 45 min"
     assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22]
     assert (tmp_path / "ports-extra.failed.xml").exists() and not (tmp_path / "ports-extra.xml").exists()
+def test_extra_ports_get_a_second_naabu_call_with_p(tmp_path):
+    """The extra ports are a SECOND call, never a merged `-top-ports` + `-p`: a naabu call carrying
+    both is unverified against this checkout, so today's first call and its argv are untouched."""
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    guard = naabu_plays(tmp_path, [("192.0.2.2", 22)], extra=[("192.0.2.2", 2052)],
+                        xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
+                       tools=tool_infos("nmap", "naabu"), ports_extra=EXTRA))
+    assert guard.calls[:2] == [
+        ("naabu", NAABU_TOP),
+        ("naabu", ["-host", "192.0.2.2,192.0.2.3,192.0.2.4", "-p", "2052,8880", "-s", "c",
+                   "-json", "-silent", "-nc", "-o", "naabu-extra.json"])]
+    assert guard.logs[0] == "naabu.log"
+    vet_calls(guard)
+
+
+def test_extra_ports_are_merged_into_the_nmap_confirm_list(tmp_path):
+    """nmap confirms the union of the two naabu files, so a port only the extra pass found is
+    confirmed on the host that has it like any other."""
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(2052, "http")),
+                   xhost("192.0.2.3", ports=xport(8880, "http-alt")))
+    guard = naabu_plays(tmp_path, [("192.0.2.2", 22)], extra=[("192.0.2.2", 2052),
+                                                             ("192.0.2.3", 8880)], xml=xml)
+    # top 1000, not `full`: a `full` profile scans every port already and makes no extra call
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu"), ports_extra=EXTRA))
+    nmap_args = guard.calls[-1][1]
+    assert nmap_args[nmap_args.index("-p") + 1] == "22,2052,8880"
+    assert [a for a in nmap_args if a.startswith("192.")] == ["192.0.2.2", "192.0.2.3"]
+    assert result.state == "done"
+    vet_calls(guard)
+
+
+def test_the_nmap_only_path_scans_extra_ports_in_a_second_xml(tmp_path):
+    """No naabu: the M1 scan stands and the extra ports get their own nmap call and their own XML,
+    which derive merges into ports.json with the first one's."""
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+
+    def handler(tool, args, log):
+        out = args[args.index("-oX") + 1]
+        body = (xport(22, "ssh") if out == "ports.xml"
+                else xport(2052, "http") + xport(8880, "http-alt"))
+        (tmp_path / out).write_text(nmap_xml(xhost("192.0.2.2", ports=body)))
+        return 0
+
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap"), ports_extra=EXTRA))
+    assert guard.calls == [
+        ("nmap", m1_ports_argv("1000")),
+        ("nmap", ["-sT", "-Pn", "-n", "-p", "2052,8880", "--max-retries", "1",
+                  "--stats-every", "30s", "192.0.2.2", "-oX", "ports-extra.xml"])]
+    vet_calls(guard)
+    assert sorted(p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]) == [22, 2052, 8880]
+    assert result.counts["extra_ports"] == 2          # open ports the extra call found
+
+
+def test_no_extra_ports_makes_exactly_todays_calls(tmp_path):
+    """A site with no `ports:` block changes nothing this stage calls or records: the argv list is
+    the one today's test pins, byte for byte, and the counts carry no extra_ports key."""
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(445, "microsoft-ds")),
+                   xhost("192.0.2.3", ports=xport(443, "https")))
+    guard = naabu_then_nmap(tmp_path, [("192.0.2.2", 445), ("192.0.2.2", 22),
+                                       ("192.0.2.3", 443)], xml=xml)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
+                                tools=tool_infos("nmap", "naabu")))
+    assert guard.calls == [
+        ("naabu", NAABU_TOP),
+        ("nmap", ["-sT", "-Pn", "-n", "-p", "22,443,445", "--max-retries", "1",
+                  "--stats-every", "30s", "192.0.2.2", "192.0.2.3", "-oX", "ports.xml"])]
+    assert result.counts == {"hosts": 3, "with_open": 2, "open_ports": 3,
+                             "scanner": "naabu+nmap", "unparsed": 0}
+
+
+def test_the_ports_counts_say_what_the_extra_call_found(tmp_path):
+    """A site's extra ports ride the profile's one extra call, so the count is that call's: the open
+    ports it found (or `failed: …`). Which ports the site asked for is run.json's `ports_extra`."""
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
+    guard = naabu_plays(tmp_path, [("192.0.2.2", 22)], extra=[("192.0.2.2", 2052)],
+                        xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")
+                                                 + xport(2052, "http"))))
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
+                                tools=tool_infos("nmap", "naabu"), ports_extra=EXTRA))
+    assert result.state == "done"
+    assert result.counts["extra_ports"] == 1
+
+
+# --- web: a name is probed as the name, pinned to the address it resolved to (Task 6) ----------
+from scanengine.nuclei_pass_a import pass_a_template_paths              # noqa: E402
+from scanengine.parsers import httpx_pairs, parse_httpx                  # noqa: E402
+
+NAME = "app.example.com"                  # RFC 2606; its addresses are RFC 5737 ones
+ADMIN = "admin.example.com"
+NAME_PIN = ("-H", f"Host: {NAME}", "-sni", NAME)
+HTTPX_JSON = HTTPX_FLAGS[:-2]             # today's httpx flags, without the -o the stage appends
+NO_TAGS = "[INF] Skipping automatic scan since no tags were found\n"
+# The disclosure a CDN-fronted application is judged on, by path (test_nuclei_pass_a pins it too);
+# the name's own answer carries that header, so the check rides its Pass A call. TECH_DISCLOSURE
+# is the path fix wave F6 dropped: no such file in an installed nuclei-templates v10.5.2 (measured
+# 17 Nov), and a -t path nuclei does not have used to be skipped in silence.
+MISSING_HEADER = "http/misconfiguration/http-missing-security-headers.yaml"
+TECH_DISCLOSURE = "http/technologies/x-powered-by.yaml"
+
+
+def stats_line(total):
+    return (f"[0:00:05] | Templates: 0/9 | Hosts: 0/1 | RPS: 50 | Errors: 0 | "
+            f"Requests: 10/{total} (4%)\n")
+
+
+# The site's own /24, narrowed to the two ranges an engagement approved next to the run's hosts:
+# .7 and .4 belong to the site outright and .50 is fragile, while a name's other address
+# (192.0.2.3, 198.51.100.9) is in scope for this run through that name and nothing else.
+NAME_SCOPE = make_scope(["192.0.2.0/24"], fragile=["192.0.2.50/32"]).narrowed(
+    ["192.0.2.4/32", "192.0.2.7/32"])
+
+
+def name_web_ctx(run_dir, guard, pairs, **over):
+    """A web context for a run that named hosts: `pairs` is its name→address map, put on the
+    context's scope the way cli.py does it."""
+    over.setdefault("profile", {"nuclei": True})
+    over.setdefault("tools", tool_infos("nuclei", "httpx"))
+    return make_ctx(run_dir, guard, scope=NAME_SCOPE, names=pairs, **over)
+
+
+def hx_row(url, ip, port=443, scheme="https"):
+    """One httpx -json row as the tool writes it for the IP URL it was handed: nothing here names
+    anybody, because the merge is what turns such a row into a name's row."""
+    row = {"url": url, "host": ip, "port": str(port), "scheme": scheme, "status_code": 200,
+           "title": "Login", "webserver": "nginx", "tech": ["Nginx"],
+           "hash": {"body_sha256": "a" * 64}, "header": {"content_type": "text/html"}}
+    if scheme == "https":
+        row["tls"] = {"fingerprint_hash": {"sha256": "c" * 64}}
+    return row
+
+
+def web_plays(tmp_path, outs, logs=(), rc=0):
+    """Plays httpx and nuclei for a run with name groups: each call writes the file its own -o
+    (httpx) or -jle (nuclei) names, so one name's answer never stands in for another's. `outs`
+    maps an output file to the objects that call writes ([] = it ran and wrote none), `logs` a log
+    name to the text that tool wrote there."""
+    logs = dict(logs)
+
+    def handler(tool, args, log):
+        out = args[args.index("-o" if tool == "httpx" else "-jle") + 1]
+        (tmp_path / out).write_text("".join(json.dumps(o) + "\n" for o in outs.get(out, [])))
+        if log in logs:
+            (tmp_path / log).write_text(logs[log])
+        return rc
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_a_name_only_address_is_probed_as_the_name_not_the_ip(tmp_path):
+    """An address in scope only through a name gets no bare-IP probe at all: an IP request reaches
+    the CDN's default page, so the one URL worth asking for is the name's, Host header and SNI
+    pinned to that address — and there is no second call with the bare URL and no -H."""
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)]})
+    guard = web_plays(tmp_path,
+                      {f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")]})
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+    assert [a for t, a in guard.calls if t == "httpx"] == [
+        ["-u", "https://192.0.2.3:443", *NAME_PIN, *HTTPX_JSON, "-o", f"httpx-{NAME}.json"]]
+    assert result.counts["name_targets"] == 1
+    vet_calls(guard, scope=NAME_SCOPE, names=((NAME, ("192.0.2.3",)),))
+
+
+def test_an_in_scope_address_still_gets_its_bare_ip_probe(tmp_path):
+    """A site address the run owns outright, with no name pointing at it: today's one plain call,
+    argv byte for byte, no Host header and no SNI name anywhere in it."""
+    versions_json(tmp_path, {"192.0.2.7": [(443, "https", True)]})
+    guard = web_plays(tmp_path, {"httpx.json": [hx_row("https://192.0.2.7:443", "192.0.2.7")]})
+    web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+    assert [a for t, a in guard.calls if t == "httpx"] == [["-u", "https://192.0.2.7:443",
+                                                           *HTTPX_FLAGS]]
+    assert guard.logs[0] == "httpx.log"
+
+
+def test_an_address_that_is_both_in_scope_and_a_name_gets_both_calls(tmp_path):
+    """192.0.2.4 is the site's AND one of the name's addresses: today's IP probe stays and the
+    name's probe is added beside it, so the service is seen both ways."""
+    versions_json(tmp_path, {"192.0.2.4": [(443, "https", True)]})
+    row = hx_row("https://192.0.2.4:443", "192.0.2.4")
+    guard = web_plays(tmp_path, {"httpx.json": [row], f"httpx-{NAME}.json": [row]})
+    web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.4",)),)))
+    calls = {a[a.index("-o") + 1]: a for t, a in guard.calls if t == "httpx"}
+    assert set(calls) == {"httpx.json", f"httpx-{NAME}.json"}   # sorted() would put the "-" first
+    assert calls["httpx.json"] == ["-u", "https://192.0.2.4:443", *HTTPX_FLAGS]
+    assert calls[f"httpx-{NAME}.json"] == ["-u", "https://192.0.2.4:443", *NAME_PIN, *HTTPX_JSON,
+                                           "-o", f"httpx-{NAME}.json"]
+
+
+def test_a_fragile_name_address_gets_no_web_probe(tmp_path):
+    """Fragile beats a name the way it beats a range: the address is dropped before any candidate
+    is built, so the group is empty and no tool is asked for anything."""
+    versions_json(tmp_path, {"192.0.2.50": [(443, "https", True)]})
+    guard = web_plays(tmp_path, {})
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.50",)),)))
+    assert guard.calls == [] and guard.logs == []
+    assert result.state == "done" and result.counts["urls"] == 0
+
+
+def test_httpx_json_rows_carry_the_name_and_the_name_url(tmp_path):
+    """After the merge the one file every later stage reads shows a name service under the name
+    url, with the address it was pinned to as its ip — a device is still a device — and the fields
+    the fingerprint is built from exactly as httpx wrote them."""
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)]})
+    guard = web_plays(tmp_path,
+                      {f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")]})
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+    assert parse_httpx(tmp_path / "httpx.json") == [
+        {"ip": "192.0.2.3", "port": 443, "scheme": "https", "url": f"https://{NAME}:443",
+         "name": NAME, "status": 200, "title": "Login", "webserver": "nginx", "tech": ["Nginx"]}]
+    raw = httpx_pairs(tmp_path / "httpx.json")[0][0][1]
+    assert raw["hash"]["body_sha256"] == "a" * 64 and raw["header"]["content_type"] == "text/html"
+    assert result.counts["name_services"] == 1
+
+
+def test_a_merged_name_row_keeps_its_ip_even_if_httpx_wrote_the_name_as_host(tmp_path):
+    """parsers.httpx_pairs takes the ip from `host` first and drops a row with no IPv4, so once the
+    merged url names the host, a `host` holding the name would lose that service in silence: the
+    merge puts the call's pinned address there."""
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)]})
+    guard = web_plays(tmp_path, {f"httpx-{NAME}.json": [hx_row(f"https://{NAME}:443", NAME)]})
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+    assert [(r["ip"], r["url"], r["name"]) for r in parse_httpx(tmp_path / "httpx.json")] == [
+        ("192.0.2.3", f"https://{NAME}:443", NAME)]
+    assert result.counts.get("httpx_rows_dropped", 0) == 0
+
+
+def test_two_names_on_one_address_answer_for_themselves_only(tmp_path):
+    """The answered filter is one call's own business: app.example.com answered on the very address
+    admin.example.com was silent on, so only app's group is a candidate for nuclei."""
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)]})
+    row = hx_row("https://192.0.2.3:443", "192.0.2.3")
+    guard = web_plays(tmp_path, {f"httpx-{NAME}.json": [row], f"httpx-{ADMIN}.json": []})
+    names = ((NAME, ("192.0.2.3",)), (ADMIN, ("192.0.2.3",)))
+    result = web.run(name_web_ctx(tmp_path, guard, names))
+    assert [t for t, _ in guard.calls] == ["httpx", "httpx", "nuclei", "nuclei"]
+    for _tool, args in guard.calls[2:]:
+        assert args[:2] == ["-u", "https://192.0.2.3:443"]
+        assert f"Host: {NAME}" in args and f"Host: {ADMIN}" not in args
+    assert {a[a.index("-jle") + 1] for _t, a in guard.calls[2:]} == {
+        f"nuclei-pass-a-{NAME}.jsonl", f"nuclei-pass-b-{NAME}.jsonl"}
+    assert result.counts["name_services"] == 1
+    vet_calls(guard, scope=NAME_SCOPE, names=names)
+
+
+def test_each_name_gets_its_own_nuclei_pass_a_and_pass_b_call(tmp_path):
+    """One Pass A and one Pass B call per name, because the guard lets a call name one host: each
+    carries its own URLs, its Host header and SNI name, its own -jle file and its own log, and the
+    plain group's today's two calls stand beside them."""
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)]})
+    outs = {"httpx.json": [hx_row("https://192.0.2.7:443", "192.0.2.7")],
+            f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")]}
+    guard = web_plays(tmp_path, outs)
+    names = ((NAME, ("192.0.2.3",)),)
+    result = web.run(name_web_ctx(tmp_path, guard, names))
+    assert [t for t, _ in guard.calls] == ["httpx", "httpx", "nuclei", "nuclei", "nuclei", "nuclei"]
+    passes = {a[a.index("-jle") + 1]: a for t, a in guard.calls if t == "nuclei"}
+    assert sorted(passes) == [f"nuclei-pass-a-{NAME}.jsonl", "nuclei-pass-a.jsonl",
+                              f"nuclei-pass-b-{NAME}.jsonl", "nuclei-pass-b.jsonl"]
+    plain_a, name_a = passes["nuclei-pass-a.jsonl"], passes[f"nuclei-pass-a-{NAME}.jsonl"]
+    assert plain_a[:2] == ["-u", "https://192.0.2.7:443"] and "-H" not in plain_a
+    assert name_a[:2] == ["-u", "https://192.0.2.3:443"]
+    assert name_a[name_a.index("-H") + 1] == f"Host: {NAME}"
+    assert name_a[name_a.index("-sni") + 1] == NAME
+    assert name_a[name_a.index("-jle") + 1] == f"nuclei-pass-a-{NAME}.jsonl"
+    assert "-stats" in name_a and name_a[name_a.index("-si") + 1] == "30"
+    assert [t for t in name_a if t == "-t"] == ["-t"] * len(pass_a_template_paths())
+    plain_b, name_b = passes["nuclei-pass-b.jsonl"], passes[f"nuclei-pass-b-{NAME}.jsonl"]
+    assert plain_b[:2] == ["-u", "https://192.0.2.7:443"] and "-as" in plain_b
+    assert "-H" not in plain_b
+    assert name_b[:2] == ["-u", "https://192.0.2.3:443"] and f"Host: {NAME}" in name_b
+    assert name_b[name_b.index("-sni") + 1] == NAME and "-as" in name_b
+    assert {"web-pass-a.log", "web-pass-b.log", f"web-pass-a-{NAME}.log",
+            f"web-pass-b-{NAME}.log"} <= set(guard.logs)
+    assert result.state == "done"
+    vet_calls(guard, scope=NAME_SCOPE, names=names)
+
+
+def test_a_name_call_hands_the_header_template_and_no_dropped_path(tmp_path):
+    """The point of naming a service is the headers it answers with, so the name's own Pass A call
+    carries the missing-header check in its -t set — a name run reports the same disclosures a run
+    of the site's own addresses would — and no path the rule dropped as unshipped (F6): a name run
+    that quietly lost a check would lose its whole point."""
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)]})
+    outs = {f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")]}
+    guard = web_plays(tmp_path, outs)
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+    passes = {a[a.index("-jle") + 1]: a for t, a in guard.calls if t == "nuclei"}
+    name_a = passes[f"nuclei-pass-a-{NAME}.jsonl"]
+    assert f"Host: {NAME}" in name_a                      # the name call, not the plain group's
+    t_vals = [name_a[i + 1] for i, a in enumerate(name_a) if a == "-t"]
+    assert MISSING_HEADER in t_vals
+    assert TECH_DISCLOSURE not in t_vals
+    assert t_vals == list(pass_a_template_paths())        # the same set the plain call gets
+    assert result.state == "done"
+
+
+def test_the_merged_findings_carry_the_name_url(tmp_path):
+    """nuclei wrote its line against the IP URL the call was pinned to; the merged file gives it
+    back under the name it really served, with `ip` still the address, so the reports and the
+    carry both see a name service and still know which device served it."""
+    line = {"template-id": "env-disclosure", "info": {"severity": "info", "name": "a"},
+            "host": "https://192.0.2.3:443", "ip": "192.0.2.3", "port": "443",
+            "matched-at": "https://192.0.2.3:443/login", "extracted-results": ["x"]}
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)]})
+    outs = {f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")],
+            f"nuclei-pass-a-{NAME}.jsonl": [line]}
+    guard = web_plays(tmp_path, outs)
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+    merged = json.loads((tmp_path / "nuclei.jsonl").read_text().splitlines()[0])
+    assert merged["matched-at"] == f"https://{NAME}:443/login"
+    assert merged["host"] == f"https://{NAME}:443"
+    assert merged["ip"] == "192.0.2.3" and merged["port"] == "443"
+    assert merged["extracted-results"] == ["x"]       # inside the template's own text: as written
+    assert result.counts["findings"] == 1
+
+
+def test_the_pass_a_requests_are_summed_over_the_calls(tmp_path):
+    """One estimate for the stage, not one per call: a name call's total is read from its own log
+    once it returns and adds to the plain call's, over the services of both, and Pass B's tag-less
+    services are counted over every pass B log."""
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)]})
+    outs = {"httpx.json": [hx_row("https://192.0.2.7:443", "192.0.2.7")],
+            f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")]}
+    guard = web_plays(tmp_path, outs, logs={
+        "web-pass-a.log": stats_line(230), f"web-pass-a-{NAME}.log": stats_line(100),
+        "web-pass-b.log": NO_TAGS, f"web-pass-b-{NAME}.log": NO_TAGS})
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+    assert result.counts["pass_a_total_requests"] == 330
+    assert result.counts["pass_a_requests_per_service"] == 165       # 330 over 2 services
+    assert result.counts["pass_b_services_without_tags"] == 2
+
+
+def test_a_name_that_failed_pass_a_does_not_skip_the_names_after_it(tmp_path):
+    """A Pass A that exits 1 is that one name's verdict, not a stop order for the rest of the
+    run: every name's call is still made, a failed name's partial lines are still renamed to it,
+    the later names' stats still count, and the failure says which name failed."""
+    THIRD = "www.example.com"
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)],
+                             "198.51.100.9": [(443, "https", True)],
+                             "198.51.100.10": [(443, "https", True)]})
+    partial = {"template-id": "env-disclosure", "info": {"severity": "info", "name": "a"},
+               "host": "https://198.51.100.9:443", "ip": "198.51.100.9", "port": "443",
+               "matched-at": "https://198.51.100.9:443/partial"}
+    outs = {f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")],
+            f"httpx-{ADMIN}.json": [hx_row("https://198.51.100.9:443", "198.51.100.9")],
+            f"httpx-{THIRD}.json": [hx_row("https://198.51.100.10:443", "198.51.100.10")],
+            f"nuclei-pass-a-{ADMIN}.jsonl": [partial]}
+
+    def handler(tool, args, log):
+        rc = 1 if tool == "nuclei" and f"Host: {ADMIN}" in args else 0
+        out = args[args.index("-o" if tool == "httpx" else "-jle") + 1]
+        (tmp_path / out).write_text("".join(json.dumps(o) + "\n" for o in outs.get(out, [])))
+        if log == f"web-pass-a-{THIRD}.log":            # only the third name wrote its estimate
+            (tmp_path / log).write_text(stats_line(200))
+        return rc
+    guard = FakeGuard(tmp_path, handler=handler)
+    names = ((NAME, ("192.0.2.3",)), (ADMIN, ("198.51.100.9",)), (THIRD, ("198.51.100.10",)))
+    result = web.run(name_web_ctx(tmp_path, guard, names))
+    assert [t for t, _ in guard.calls] == ["httpx", "httpx", "httpx", "nuclei", "nuclei", "nuclei"]
+    assert {a[a.index("-jle") + 1] for t, a in guard.calls if t == "nuclei"} == {   # no pass B
+        f"nuclei-pass-a-{NAME}.jsonl", f"nuclei-pass-a-{ADMIN}.jsonl",
+        f"nuclei-pass-a-{THIRD}.jsonl"}
+    assert result.state == "failed"
+    assert result.reason == f"nuclei pass A failed: {ADMIN} exited 1"
+    assert result.counts["pass_a_total_requests"] == 200        # the third name's own log counted
+    merged = json.loads((tmp_path / "nuclei.jsonl").read_text().splitlines()[0])
+    assert merged["matched-at"] == f"https://{ADMIN}:443/partial"   # partial answer, still renamed
+
+
+def test_a_failed_plain_pass_a_still_runs_the_name_calls_and_labels_it_addresses(tmp_path):
+    """The bare-address call answers for every address, so its failure is reported under the
+    label `addresses` — but it is one call's verdict only: the name calls after it are still made."""
+    versions_json(tmp_path, {"192.0.2.7": [(443, "https", True)],
+                             "192.0.2.3": [(443, "https", True)]})
+    outs = {"httpx.json": [hx_row("https://192.0.2.7:443", "192.0.2.7")],
+            f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")]}
+
+    def handler(tool, args, log):
+        rc = 2 if tool == "nuclei" and "-H" not in args else 0
+        out = args[args.index("-o" if tool == "httpx" else "-jle") + 1]
+        (tmp_path / out).write_text("".join(json.dumps(o) + "\n" for o in outs.get(out, [])))
+        return rc
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+    assert [a[a.index("-jle") + 1] for t, a in guard.calls if t == "nuclei"] == [
+        "nuclei-pass-a.jsonl", f"nuclei-pass-a-{NAME}.jsonl"]   # the name ran after the failure
+    assert result.state == "failed"
+    assert result.reason == "nuclei pass A failed: addresses exited 2"
+
+
+def test_the_counts_name_the_name_targets_and_services(tmp_path):
+    """The run page says, beside the urls it asked about and the ones httpx confirmed, how many of
+    this run's name targets it probed and how many name services came back."""
+    versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)],
+                             "198.51.100.9": [(443, "https", True)]})
+    names = ((NAME, ("192.0.2.3",)), (ADMIN, ("198.51.100.9",)))
+    outs = {f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")],
+            f"httpx-{ADMIN}.json": [hx_row("https://198.51.100.9:443", "198.51.100.9")]}
+    guard = web_plays(tmp_path, outs)
+    result = web.run(name_web_ctx(tmp_path, guard, names))
+    assert result.state == "done"
+    assert result.counts["name_targets"] == 2 and result.counts["name_services"] == 2
+    vet_calls(guard, scope=NAME_SCOPE, names=names)
+
+
+# --- tls: a name is tested as the name pinned to its address, and a mass timeout is retried ------
+from scanengine.grammar import GRAMMARS, Ctx                                     # noqa: E402
+from scanengine.scope import NameMap                                             # noqa: E402
+
+CDN = "app.example.com"                 # RFC 2606; the edge it resolved to is outside the site
+CDN_IP = "192.0.2.3"                    # RFC 5737: in scope for this run through CDN, nothing else
+CDN_A, CDN_B = "a.example.com", "b.example.com"
+# The site's own /24, narrowed to the ranges an engagement approved next to the run's hosts: .4,
+# .7 and .8 are the site's outright, while the edge a name resolved to is in scope through that name
+# alone — which is what makes it a name target rather than today's ip:port one.
+TLS_SCOPE = make_scope(["192.0.2.0/24"], fragile=["192.0.2.50/32"]).narrowed(
+    ["192.0.2.4/32", "192.0.2.7/32", "192.0.2.8/32"])
+# what a mass child killed at MAX_WAIT_TEST leaves behind: its problem, and a footer saying so
+TIMEOUT_JSON = json.dumps([
+    {"id": "scanProblem", "severity": "FATAL", "finding": "Connection timed out"},
+    {"id": "scanTime", "severity": "WARN", "finding": "Scan interrupted"}])
+
+
+def name_gctx(run_dir, pairs=()):
+    """The grammar context for a tls run that named hosts, as cli.py builds one: the map is on the
+    scope as well, which is what puts a name's address in scope for the call pinned to it."""
+    names = NameMap(tuple(pairs))
+    return Ctx(TLS_SCOPE.with_names(names), run_dir, run_dir / "tpl", names=names)
+
+
+def name_tls_ctx(run_dir, guard, pairs, **over):
+    """A tls context for a run that named hosts: `pairs` is its name→address map, put on the
+    context's scope the way cli.py does it."""
+    return make_ctx(run_dir, guard, scope=TLS_SCOPE, names=pairs,
+                    tools=tool_infos("testssl"), **over)
+
+
+def mass_and_named(tmp_path, bodies=None, timeout_all=False, retry=None, retry_rcs=None):
+    """Plays the stage's one testssl-mass call over the file it wrote AND every single-target call
+    that follows it (a name target's own call, a timed-out target's retry): each writes the file its
+    own --jsonfile names, so one target's answer never stands in for another's. `bodies` maps a mass
+    line's target to the JSON that call left there ("TIMEOUT" = a child killed at MAX_WAIT_TEST,
+    None = no JSON at all), `retry` and `retry_rcs` the second call's answer and exit code."""
+    seen = {}
+
+    def handler(tool, args, log):
+        if tool == "testssl-mass":
+            GRAMMARS["testssl-mass"].vet(args, seen["gctx"])       # re-reads and re-validates
+            path = Path(args[args.index("--file") + 1])
+            lines = path.read_text().splitlines()
+            seen["targets"] = [line.split(" ")[-1] for line in lines]
+            for line in lines:
+                toks = line.split(" ")
+                body = TESTSSL_JSON if bodies is None else bodies.get(toks[-1], TESTSSL_JSON)
+                Path(toks[toks.index("--logfile") + 1]).write_text(f"testssl {toks[-1]}\n")
+                if body is not None:
+                    Path(toks[toks.index("--jsonfile") + 1]).write_text(
+                        TIMEOUT_JSON if body == "TIMEOUT" else body)
+            if timeout_all:
+                raise subprocess.TimeoutExpired(["testssl"], 1)
+            return 0
+        target = args[-1]
+        body = TESTSSL_JSON if retry is None else retry.get(target, TESTSSL_JSON)
+        if body is not None:
+            out = Path(args[args.index("--jsonfile") + 1])
+            (out if out.is_absolute() else tmp_path / out).write_text(
+                TIMEOUT_JSON if body == "TIMEOUT" else body)
+        return (retry_rcs or {}).get(target, 0)
+    return FakeGuard(tmp_path, handler=handler), seen
+
+
+def run_named_mass(tmp_path, guard, seen, pairs=(), **over):
+    """Runs the tls stage as a run that named hosts would, with the mass file's vetting context."""
+    seen["gctx"] = name_gctx(tmp_path, pairs)
+    return tls.run(name_tls_ctx(tmp_path, guard, pairs, **over))
+
+
+def test_a_name_tls_target_is_scanned_by_name_pinned_to_the_ip(tmp_path):
+    """A CDN edge in scope only through an approved name is tested AS that name — it is the service
+    the run asked about — with testssl's own --ip pinning the connection to the address the name
+    resolved to, so the tool resolves nothing and cannot be answered by another host."""
+    versions_json(tmp_path, {CDN_IP: [(443, "https", True)]})
+    guard = play_testssl(tmp_path)
+    names = ((CDN, (CDN_IP,)),)
+    result = tls.run(name_tls_ctx(tmp_path, guard, names, intensity=SEQUENTIAL))
+    assert guard.calls == [("testssl", ["--quiet", "--jsonfile", f"tls/{CDN}_{CDN_IP}_443.json",
+                                        "--protocols", "--vulnerable", "--ip", CDN_IP,
+                                        f"{CDN}:443"])]
+    assert guard.logs == [f"tls/{CDN}_{CDN_IP}_443.log"] and guard.timeouts == [tls.TARGET_TIMEOUT]
+    vet_calls(guard, scope=TLS_SCOPE, names=names)
+    # the file stem names the service and the edge it was pinned to: two names on one edge, or one
+    # name on two edges, are two results and never one file
+    assert sorted(p.name for p in (tmp_path / "tls").iterdir()) == [f"{CDN}_{CDN_IP}_443.json"]
+    assert result.state == "done" and result.counts == {
+        "targets": 1, "checked": 1, "failed": 0, "skipped": 0, "issues": 6,
+        "parallel_source": "default"}
+    assert sorted(read(tmp_path, "tls.json")) == [CDN_IP]       # a device is still a device
+
+
+def test_a_range_tls_target_still_gets_ip_one_and_no_name_file(tmp_path):
+    """An address the site owns outright is today's target and nothing else: a name the run also
+    resolved does not follow it there. The argv is today's byte for byte, ending in the ip:port, and
+    the guard's forced `--ip one` (resolve nothing) stands, since only a name call replaces it."""
+    versions_json(tmp_path, {"192.0.2.7": [(443, "https", True)]})
+    guard = play_testssl(tmp_path)
+    names = ((CDN, (CDN_IP,)),)
+    tls.run(name_tls_ctx(tmp_path, guard, names, intensity=SEQUENTIAL))
+    assert guard.calls == [("testssl", ["--quiet", "--jsonfile", "tls/192.0.2.7_443.json",
+                                        "--protocols", "--vulnerable", "192.0.2.7:443"])]
+    assert sorted(p.name for p in (tmp_path / "tls").iterdir()) == ["192.0.2.7_443.json"]
+    final, _one = GRAMMARS["testssl"].vet(guard.calls[0][1], name_gctx(tmp_path, names))
+    assert final[final.index("--ip") + 1] == "one"
+
+
+def test_a_name_target_never_joins_the_mass_call(tmp_path):
+    """The mass file carries one --ip for the whole call, not one per line, and four children
+    against one CDN host is what timed out on 14 Nov: a name target is never a line in that file,
+    it gets its own one-target testssl call while the site's own addresses batch as today."""
+    versions_json(tmp_path, {"192.0.2.4": [(443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)],
+                             CDN_IP: [(443, "https", True)]})
+    guard, seen = mass_and_named(tmp_path)
+    names = ((CDN, (CDN_IP,)),)
+    result = run_named_mass(tmp_path, guard, seen, names)
+    assert sorted(t for t, _ in guard.calls) == ["testssl", "testssl-mass"]
+    assert seen["targets"] == ["192.0.2.4:443", "192.0.2.7:443"]        # the two plain ones only
+    assert CDN not in (tmp_path / "tls" / "targets.txt").read_text()
+    assert [a for t, a in guard.calls if t == "testssl"] == [
+        ["--quiet", "--jsonfile", f"tls/{CDN}_{CDN_IP}_443.json", "--protocols", "--vulnerable",
+         "--ip", CDN_IP, f"{CDN}:443"]]
+    assert result.state == "done"
+    assert {k: result.counts[k] for k in ("targets", "checked", "failed", "mode", "parallel")} == {
+        "targets": 3, "checked": 3, "failed": 0, "mode": "parallel", "parallel": 4}
+    vet_calls(guard, scope=TLS_SCOPE, names=names)
+
+
+def test_two_names_on_one_address_are_two_tls_targets(tmp_path):
+    """An edge serving two approved names is checked twice, once per name: the certificate and the
+    protocol set are per name, so one answer cannot speak for the other's, and each result is its
+    own file."""
+    versions_json(tmp_path, {CDN_IP: [(443, "https", True)]})
+    guard = play_testssl(tmp_path)
+    names = ((CDN_A, (CDN_IP,)), (CDN_B, (CDN_IP,)))
+    result = tls.run(name_tls_ctx(tmp_path, guard, names, intensity=SEQUENTIAL))
+    assert sorted(a[-1] for _t, a in guard.calls) == [f"{CDN_A}:443", f"{CDN_B}:443"]
+    assert sorted(p.name for p in (tmp_path / "tls").iterdir()) == [
+        f"{CDN_A}_{CDN_IP}_443.json", f"{CDN_B}_{CDN_IP}_443.json"]
+    assert result.state == "done"
+    assert result.counts["targets"] == 2 and result.counts["checked"] == 2
+    assert result.counts["failed"] == 0 and result.counts["issues"] == 12     # 6 rows, per name
+    vet_calls(guard, scope=TLS_SCOPE, names=names)
+
+
+def test_one_name_on_two_addresses_is_two_tls_results(tmp_path):
+    """A name that resolved to two approved addresses is two targets, one per edge: each answer
+    speaks only for the address it connected to, and the file stem carries the address too — a
+    tls/<name>_<port> stem would drop the second answer into the first target's file."""
+    A9, A10 = "198.51.100.9", "198.51.100.10"          # RFC 5737, both in the name map
+    versions_json(tmp_path, {A9: [(443, "https", True)], A10: [(443, "https", True)]})
+    guard = play_testssl(tmp_path)
+    names = ((CDN, (A9, A10)),)
+    result = tls.run(name_tls_ctx(tmp_path, guard, names, intensity=SEQUENTIAL))
+    by_pin = {a[a.index("--ip") + 1]: a for _t, a in guard.calls}
+    assert len(guard.calls) == 2 and set(by_pin) == {A9, A10}   # two calls, one per address
+    assert by_pin[A9][2] == f"tls/{CDN}_{A9}_443.json"
+    assert by_pin[A10][2] == f"tls/{CDN}_{A10}_443.json"
+    assert {p.name for p in (tmp_path / "tls").iterdir()} == {
+        f"{CDN}_{A9}_443.json", f"{CDN}_{A10}_443.json"}
+    assert result.state == "done"
+    assert result.counts["targets"] == 2 and result.counts["checked"] == 2
+    assert result.counts["failed"] == 0 and result.counts["issues"] == 12     # 6 rows per answer
+    saved = read(tmp_path, "tls.json")
+    assert len(saved) == 2 and set(saved) == {A9, A10}    # both read into the results
+    assert all(r["name"] == CDN for rows in saved.values() for r in rows)
+    vet_calls(guard, scope=TLS_SCOPE, names=names)
+
+
+def test_the_tls_rows_keep_the_ip_and_carry_the_name(tmp_path):
+    """Inventory, the rules and the device pages key on the address, so a name's rows sit under the
+    address it was pinned to like any other's; the row says which name served it, and a plain
+    target's rows carry no name key at all."""
+    versions_json(tmp_path, {CDN_IP: [(443, "https", True)], "192.0.2.7": [(443, "https", True)]})
+    guard = play_testssl(tmp_path)
+    tls.run(name_tls_ctx(tmp_path, guard, ((CDN, (CDN_IP,)),), intensity=SEQUENTIAL))
+    saved = read(tmp_path, "tls.json")
+    assert sorted(saved) == [CDN_IP, "192.0.2.7"]
+    assert {r["name"] for r in saved[CDN_IP]} == {CDN}
+    assert all(r["port"] == 443 for r in saved[CDN_IP])
+    assert all("name" not in r for r in saved["192.0.2.7"])
+
+
+def test_a_mass_timeout_is_retried_once_sequentially(tmp_path):
+    """A mass child killed at MAX_WAIT_TEST says nothing about the host, only about the batch it was
+    in: the target gets a testssl to itself and its own file (testssl never overwrites the one the
+    mass pass left), and an answer there counts as checked."""
+    versions_json(tmp_path, {"192.0.2.4": [(443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)]})
+    guard, seen = mass_and_named(tmp_path, bodies={"192.0.2.7:443": "TIMEOUT"})
+    result = run_named_mass(tmp_path, guard, seen)
+    assert seen["targets"] == ["192.0.2.4:443", "192.0.2.7:443"]
+    assert [a for t, a in guard.calls if t == "testssl"] == [
+        ["--quiet", "--jsonfile", "tls/192.0.2.7_443.retry.json", "--protocols", "--vulnerable",
+         "192.0.2.7:443"]]
+    assert guard.logs[-1] == "tls/192.0.2.7_443.retry.log"      # its log is new too: not ERR_FCREATE
+    assert guard.timeouts[-1] == tls.TARGET_TIMEOUT
+    c = result.counts
+    assert (c["targets"], c["checked"], c["failed"], c["retried"], c["recovered"]) == (
+        2, 2, 0, 1, 1)
+    assert c.get("errors", {}) == {}                            # answered: nothing left to report
+    assert "192.0.2.7" in read(tmp_path, "tls.json")             # the retry's own rows
+    assert (tmp_path / "tls" / "192.0.2.7_443.json").exists()    # the mass answer, untouched
+
+
+def test_a_retry_that_times_out_again_stays_failed_and_says_so(tmp_path):
+    """One retry, not a second chance at a slow host: when the answer is still no answer the target
+    keeps the error name the mass pass gave it, and `failed` is the post-retry number."""
+    versions_json(tmp_path, {"192.0.2.4": [(443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)]})
+    guard, seen = mass_and_named(tmp_path, bodies={"192.0.2.7:443": "TIMEOUT"},
+                                 retry={"192.0.2.7:443": "TIMEOUT"})
+    result = run_named_mass(tmp_path, guard, seen)
+    assert len([t for t, _ in guard.calls if t == "testssl"]) == 1               # ONCE
+    c = result.counts
+    assert c["retried"] == 1 and "recovered" not in c                            # only when non-zero
+    assert c["checked"] == 1 and c["failed"] == 1
+    assert c["errors"] == {tls.MASS_TIMEOUT: 1}
+    assert result.state == "done" and "192.0.2.7" not in read(tmp_path, "tls.json")
+
+
+def test_the_retry_runs_one_testssl_at_a_time(tmp_path):
+    """The retry exists to take the load off the host the batch put under, so it is one testssl per
+    timed-out target: two such targets are two calls of one target each, never one call with two."""
+    versions_json(tmp_path, {"192.0.2.4": [(443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)],
+                             "192.0.2.8": [(443, "https", True)]})
+    guard, seen = mass_and_named(tmp_path, bodies={"192.0.2.4:443": "TIMEOUT",
+                                                   "192.0.2.7:443": "TIMEOUT"})
+    result = run_named_mass(tmp_path, guard, seen)
+    retried = [a for t, a in guard.calls if t == "testssl"]
+    assert len(retried) == 2
+    for args in retried:
+        assert sum(1 for a in args if a.endswith(":443")) == 1                   # never two targets
+    assert sorted(a[-1] for a in retried) == ["192.0.2.4:443", "192.0.2.7:443"]
+    assert {a[a.index("--jsonfile") + 1] for a in retried} == {
+        "tls/192.0.2.4_443.retry.json", "tls/192.0.2.7_443.retry.json"}
+    assert result.counts["retried"] == 2 and result.counts["recovered"] == 2
+    assert result.counts["checked"] == 3 and result.counts["failed"] == 0
+
+
+def test_a_sequential_timeout_is_not_retried(tmp_path):
+    """On the sequential path a target already had a testssl to itself and still ran out of time; a
+    second one would do the same, so the timeout stands as that target's answer."""
+    versions_json(tmp_path, {"192.0.2.4": [(443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)]})
+    guard = play_testssl(tmp_path, timeout_on=("192.0.2.7:443",))
+    result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"),
+                              intensity=SEQUENTIAL))
+    assert [a[-1] for _t, a in guard.calls] == ["192.0.2.4:443", "192.0.2.7:443"]
+    assert result.state == "done"
+    assert result.counts["checked"] == 1 and result.counts["failed"] == 1
+    assert "retried" not in result.counts and "recovered" not in result.counts
+    assert not (tmp_path / "tls" / "192.0.2.7_443.retry.json").exists()

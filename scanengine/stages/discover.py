@@ -34,7 +34,7 @@ def read_addrs() -> str:
 
 
 def run(ctx: StageContext) -> StageResult:
-    targets = ctx.scope.hosts(ctx.target_range, exclude=ctx.local_ips)
+    targets = _sweep_list(ctx)
     if not targets:
         return StageResult("failed", reason="no in-scope addresses in the range")
     try:
@@ -45,7 +45,8 @@ def run(ctx: StageContext) -> StageResult:
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}")
     status, arp_scan = _arp_scan(ctx, targets)
-    result = derive(ctx.run_dir, targets, ctx.read_neigh(), arp_scan)
+    result = derive(ctx.run_dir, targets, ctx.read_neigh(), arp_scan,
+                    always_live=_name_addresses(ctx))
     ping = _ping_families(ctx)
     result.counts["arp_scan"] = status
     result.counts["ping"] = ping
@@ -56,14 +57,35 @@ def run(ctx: StageContext) -> StageResult:
     return result
 
 
+def _name_addresses(ctx: StageContext) -> tuple[str, ...]:
+    """What this run's name targets resolved to and its scope still allows, address-sorted: a name
+    that resolved to a denied address was dropped at run start (scanengine.resolve) and scope.allows
+    is the same test again here, so a denied address is never swept."""
+    return tuple(sorted({a for t in ctx.targets for a in t.addresses if ctx.scope.allows(a)},
+                        key=ip_key))
+
+
+def _sweep_list(ctx: StageContext) -> list[str]:
+    """The addresses to sweep: the range's in-scope hosts, plus every address a name resolved to,
+    each once and address-sorted — an edge inside the range too is swept once, not twice. No range
+    (a name-only run) is nothing to expand, not an empty range: scope.hosts("") raises."""
+    hosts = (set(ctx.scope.hosts(ctx.target_range, exclude=ctx.local_ips))
+             if ctx.target_range else set())
+    return sorted(hosts | set(_name_addresses(ctx)), key=ip_key)
+
+
 def _on_link_iface(ctx: StageContext) -> str | None:
     """The scanner's interface when the whole range sits on that interface's subnet, else None
     (including when the scanner address is on no listed interface: never guess one)."""
+    try:
+        target = ipaddress.IPv4Network(ctx.target_range, strict=False)
+    except ValueError:
+        return None        # a name run has no range to sit on: ARP is off-link, so no arp-scan call
     entry = parse_ip_addr(ctx.read_addrs()).get(ctx.scanner_ip or "")
     if entry is None:
         return None
     iface, net = entry
-    return iface if ipaddress.IPv4Network(ctx.target_range, strict=False).subnet_of(net) else None
+    return iface if target.subnet_of(net) else None
 
 
 def _arp_scan(ctx: StageContext, targets: list[str]) -> tuple[str, dict[str, str]]:
@@ -91,19 +113,27 @@ def _arp_scan(ctx: StageContext, targets: list[str]) -> tuple[str, dict[str, str
 
 
 def derive(run_dir: Path, targets: list[str], neigh_text: str,
-           arp_scan: dict[str, str] | None = None) -> StageResult:
+           arp_scan: dict[str, str] | None = None,
+           always_live: tuple[str, ...] = ()) -> StageResult:
     up = {ip for ip, h in parse_nmap(run_dir / "discover.xml").items() if h["state"] == "up"}
     wanted = set(targets)
     # a fresh arp-scan reply beats the kernel's cached entry for the same address
     arp = parse_ip_neigh(neigh_text, wanted) | {ip: mac for ip, mac in (arp_scan or {}).items()
                                                  if ip in wanted}
     hosts = []
-    for ip in sorted(up | set(arp), key=ip_key):
+    # an address this run resolved a name to is a target it vetted even when it answers no probe: a
+    # CDN edge that drops ICMP and TCP joins the list as seen_by "name" instead of vanishing from it
+    for ip in sorted(up | set(arp) | set(always_live), key=ip_key):
         seen = "+".join(name for name, ok in (("tcp", ip in up), ("arp", ip in arp)) if ok)
-        hosts.append({"ip": ip, "mac": arp.get(ip, ""), "seen_by": seen})
+        hosts.append({"ip": ip, "mac": arp.get(ip, ""), "seen_by": seen or "name"})
     (run_dir / "hosts.json").write_text(json.dumps(hosts, indent=1))
-    return StageResult("done", counts={"targets": len(targets), "live": len(hosts),
-                                       "tcp": len(up), "arp_only": len(set(arp) - up)})
+    counts = {"targets": len(targets), "live": len(hosts),
+              "tcp": len(up), "arp_only": len(set(arp) - up)}
+    if always_live:
+        # how many of this run's name addresses are on the list because we said so, not because a
+        # probe answered: the one number that tells a reader part of it is the resolver's word
+        counts["via_names"] = sum(1 for h in hosts if h["seen_by"] == "name")
+    return StageResult("done", counts=counts)
 
 
 # --- the reply's TTL, kept as the family guess it is --------------------------------------------
@@ -151,7 +181,8 @@ def _ping_families(ctx: StageContext) -> str:
 
     The return value is the probe's own outcome, recorded beside `arp_scan` as `counts["ping"]`:
     `missing` (no binary at all), `rejected` (a binary the identity check turned down, a BusyBox
-    banner for one), `no live hosts` (nothing was asked), `no reply` (every host was silent, or
+    banner for one), `no live hosts` (nothing was asked), `names only` (every live address is in
+    scope only through a name, and those are never asked), `no reply` (every host was silent, or
     every ping was refused: the subnet did not answer), `used`. Which of these it was is the
     difference between "this box has no ping", "this ping is not ping" and "this range drops ICMP",
     and a run page that recorded nothing cannot tell a reader any of them."""
@@ -165,11 +196,19 @@ def _ping_families(ctx: StageContext) -> str:
     if not rows:
         return "no live hosts"
     (ctx.run_dir / "ping").mkdir(exist_ok=True)
-    answered = 0
+    answered = asked = 0
     for row in rows:
+        if ctx.scope.via_name_only(row["ip"]):
+            # in scope only because a name resolved to it (a CDN's edge, most often): a third
+            # party's TTL says nothing about this network, so it is not asked
+            row["ttl"], row["os_family_guess"] = None, None
+            continue
+        asked += 1
         ttl = _reply_ttl(ctx, row["ip"])
         row["ttl"] = ttl
         row["os_family_guess"] = ttl_family(ttl)
         answered += ttl is not None
     path.write_text(json.dumps(rows, indent=1))
+    if not asked:
+        return "names only"                         # every live address was a name's, none asked
     return "used" if answered else "no reply"

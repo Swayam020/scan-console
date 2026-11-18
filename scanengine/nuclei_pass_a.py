@@ -7,7 +7,11 @@ The live ~/nuclei-templates tree is not the source of truth: tests pin the count
 fixture tree. The web stage logs the live count each run so drift against a template
 update is visible. Rule id A-recommended/v2 (16 Nov) adds the AI exposure checks below to
 the set the reviewer approved on 2026-11-13 as A-recommended/v1 (723 templates on
-nuclei-templates v10.5.2 after -etags).
+nuclei-templates v10.5.2 after -etags). The domain-targets branch once added the x-powered-by
+tech disclosure too; no such file exists in an installed tree, so it never ran, and it was taken
+out again before that branch merged (18 Nov) — the set that runs is v2's, so the id stays v2.
+Any rule change makes `webcarry.load_baseline` refuse an existing baseline once, which is the
+point of the bump.
 """
 from __future__ import annotations
 
@@ -43,7 +47,11 @@ PASS_A_API_DOCS = (
     "http/exposures/apis/wadl-api.yaml",
 )
 
-# Generic-named misconfig at the category root, plus the one generic proxy template.
+# Generic-named misconfig at the category root, plus the one generic proxy template and the
+# header disclosure a CDN-fronted application is judged on: the missing-security-headers check, so
+# it rides a name target's Pass A call like a plain one. F6 removed the x-powered-by tech path
+# from this list: no such file exists in an installed nuclei-templates v10.5.2 (measured 17 Nov),
+# so it never ran — nuclei skipped a -t path it does not have in silence when other paths loaded.
 PASS_A_GENERIC_MISCONFIG = (
     "http/misconfiguration/application-yaml.yaml",
     "http/misconfiguration/browserconfig-xml.yaml",

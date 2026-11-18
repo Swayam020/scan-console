@@ -303,3 +303,38 @@ def test_discover_a_ping_the_guard_refuses_or_cannot_start_fails_no_stage(tmp_pa
     assert result.state == "done" and result.counts["live"] == 1
     row, = read(tmp_path, "hosts.json")
     assert row["ttl"] is None and row["os_family_guess"] is None
+
+
+def test_discover_does_not_ping_an_address_only_a_name_put_in_scope(tmp_path):
+    """A name run's resolved address that the site does not own (a CDN edge, most of the time) is
+    on the live list on the resolver's word: a TTL from a third party's edge says nothing about the
+    client's network and would label that edge a guessed family, so it is never pinged. The site's
+    own hosts still are."""
+    from scanengine.resolve import Target
+    edge = "198.51.100.9"                               # RFC 5737, outside the site's 192.0.2.0/24
+    guard = sweep_and_ping(tmp_path, ["192.0.2.2"],
+                           {"192.0.2.2": ping_reply("192.0.2.2", 64), edge: ping_reply(edge, 57)})
+    ctx = make_ctx(tmp_path, guard, tools=PING_TOOLS,
+                   targets=(Target("app.example.com", (edge,), (), "2026-11-16T10:00:00+05:30"),),
+                   names=(("app.example.com", (edge,)),))
+    result = discover.run(ctx)
+    assert result.state == "done"
+    assert [a[-1] for t, a in guard.calls if t == "ping"] == ["192.0.2.2"]
+    rows = {r["ip"]: r for r in read(tmp_path, "hosts.json")}
+    assert rows[edge]["seen_by"] == "name"
+    assert rows[edge].get("ttl") is None and rows[edge].get("os_family_guess") is None
+    assert rows["192.0.2.2"]["os_family_guess"] == "unix-like"
+
+
+def test_discover_says_a_names_only_run_asked_nobody_rather_than_no_reply(tmp_path):
+    """Every live address came from a name the site does not own: nothing was pinged, which is not
+    "the range drops ICMP" — the count says which it was."""
+    from scanengine.resolve import Target
+    edge = "198.51.100.9"
+    guard = sweep_and_ping(tmp_path, [], {})
+    ctx = make_ctx(tmp_path, guard, tools=PING_TOOLS, target_range="",
+                   targets=(Target("app.example.com", (edge,), (), "2026-11-16T10:00:00+05:30"),),
+                   names=(("app.example.com", (edge,)),))
+    result = discover.run(ctx)
+    assert [t for t, _ in guard.calls if t == "ping"] == []
+    assert result.counts["ping"] == "names only"

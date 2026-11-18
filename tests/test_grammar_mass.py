@@ -51,7 +51,7 @@ def test_line_helper_matches_the_grammar_builder(ctx):
 def test_accepts_the_stage_written_file(ctx):
     path = write(ctx, line(ctx) + "\n" + line(ctx, "192.0.2.6:389", "ldap") + "\n")
     final, targets = MASS.vet(args(path), ctx)
-    assert final[:8] == list(GRAMMARS["testssl"].forced_before)
+    assert final[:8] == list(MASS.forced_before)
     assert final[8:] == args(path)
     assert targets == ["192.0.2.5:443", "192.0.2.6:389"]   # audit lists the line targets
 

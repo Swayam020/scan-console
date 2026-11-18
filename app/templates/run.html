@@ -41,6 +41,60 @@
   </div>
 </div>
 
+{% if targets or targets_refused %}
+{# What a run aimed at hostnames was really pointed at: one row per name target — the name, the
+   addresses it resolved to in the order this run scans them, when they were resolved, the
+   `scope.hosts` entry that admitted it (so a subdomain nobody typed reads as admitted, not as a
+   surprise), and the addresses this run would not probe, each with the reason the resolver
+   recorded; then one row per name that got no scan at all. A range-only run, and every run written
+   before name targets, has no `targets` key and shows none of this. #}
+<section class="panel" id="targets">
+  <div class="panel-head"><h2>Targets</h2>
+    <p class="quiet">the names this run was pointed at, and what they resolved to.</p></div>
+  {% if targets_refused %}
+  {# A name that got no scan is a gap in coverage, said where the page says a skipped stage; the run
+     went ahead on the names that did resolve, so its state is what it would always have been. #}
+  {% set no_scan = targets_refused|length|plural("target name") %}
+  {% set refused_words = targets_refused|map(attribute="label")|join(", ") %}
+  <p class="notice notice-warn" id="targets-refused">{{ no_scan }} got no scan:
+    {{ refused_words }}.</p>
+  {% endif %}
+  {% if targets %}
+  <table class="grid targets-table">
+    <thead><tr><th>Target</th><th>Addresses scanned</th><th>Resolved</th><th>Accepted by</th>
+      <th>Addresses not probed</th></tr></thead>
+    <tbody>
+      {% for t in targets %}
+      <tr data-target="{{ t.name }}">
+        <td><code>{{ t.name }}</code></td>
+        <td class="mono">{{ t.addresses|join(", ") or "none" }}</td>
+        <td title="{{ t.resolved_exact }}">{{ t.resolved or "–" }}</td>
+        <td>{% if t.matched %}matched <code>{{ t.matched }}</code>{% else %}–{% endif %}</td>
+        <td>{% if t.refused %}{% for r in t.refused %}<span class="mono">{{ r.address }}</span>
+            {{ r.reason or "no reason recorded" }}{% if not loop.last %} · {% endif %}{% endfor %}
+          {% else %}–{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if targets_refused %}
+  <table class="grid targets-refused-table">
+    <thead><tr><th>Target</th><th>Why it got no scan</th></tr></thead>
+    <tbody>
+      {% for r in targets_refused %}
+      <tr data-target-refused="{{ r.name }}"><td><code>{{ r.name }}</code></td>
+        <td>{{ r.reason or "no reason recorded" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="quiet">Every name target this run asked for resolved to an address it was allowed to
+    probe.</p>
+  {% endif %}
+</section>
+{% endif %}
+
 {% if state == "partial" and failed %}
 {# A partial run finished and wrote everything, but a scan stage failed: part of this network was
    never looked at, and the amber light alone does not say which part. #}

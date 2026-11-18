@@ -223,6 +223,57 @@ def test_httpx_pairs_counts_a_port_of_two_numbers_as_a_dropped_row(tmp_path):
     assert httpx_pairs(tmp_path / "httpx.json") == ([], 1)
 
 
+# --- a merged name row: the ip stays, the name is added (domain targets Task 6) -----------------
+
+def test_a_row_with_a_name_keeps_the_ip_and_gains_the_name(tmp_path):
+    """One row of a name's own httpx call, as the web stage's merge writes it back: the name URL is
+    the service and the name says whose it is, while the vetted address stays the ip (a device is
+    still a device, and the reports and the carry still know which one served this)."""
+    (tmp_path / "httpx.json").write_text(json.dumps(
+        {"url": "https://app.example.com:443", "host": "198.51.100.9", "port": "443",
+         "scheme": "https", "name": "app.example.com", "status_code": 200}) + "\n")
+    assert parse_httpx(tmp_path / "httpx.json") == [
+        {"ip": "198.51.100.9", "port": 443, "scheme": "https",
+         "url": "https://app.example.com:443", "status": 200, "title": "", "webserver": "",
+         "tech": [], "name": "app.example.com"}]
+
+
+def test_a_name_that_is_not_a_plain_hostname_is_ignored(tmp_path):
+    """The name goes into a URL a later consumer rebuilds, so anything that is not an already
+    normalised multi-label hostname is no name at all — and no reason to lose the service."""
+    for bad in ("App.Example.com", "app.example.com/path", 7):
+        (tmp_path / "httpx.json").write_text(json.dumps(
+            {"url": "https://app.example.com:443", "host": "198.51.100.9", "port": "443",
+             "scheme": "https", "name": bad}) + "\n")
+        rows, dropped = httpx_pairs(tmp_path / "httpx.json")
+        assert dropped == 0 and len(rows) == 1        # the row is kept, only the name is refused
+        assert rows[0][0]["name"] is None and rows[0][0]["ip"] == "198.51.100.9"
+
+
+def test_a_one_letter_first_label_is_a_name_and_an_edge_hyphen_is_not(tmp_path):
+    """The parser's idea of a name is the grammar's: every label 1-63 characters, no hyphen at
+    either edge. `a.example.com` is a run target the grammar pins, so its row keeps the name; a
+    label with an edge hyphen is no name, and the row is kept without one."""
+    for name, kept in (("a.example.com", "a.example.com"), ("app.x.example.com", "app.x.example.com"),
+                       ("app.-x.example.com", None), ("app.example-.com", None)):
+        (tmp_path / "httpx.json").write_text(json.dumps(
+            {"url": "https://198.51.100.9:443", "host": "198.51.100.9", "port": "443",
+             "scheme": "https", "name": name}) + "\n")
+        rows, dropped = httpx_pairs(tmp_path / "httpx.json")
+        assert dropped == 0 and rows[0][0]["name"] == kept, name
+
+
+def test_a_row_without_a_name_is_unchanged(tmp_path):
+    """A row httpx wrote for a bare-address probe: the keys it has had since before names existed,
+    and no `name` key at all — a consumer must not have to ask which of the two it met."""
+    (tmp_path / "httpx.json").write_text(json.dumps(
+        {"url": "http://198.51.100.9:80", "host": "198.51.100.9", "port": "80",
+         "scheme": "http"}) + "\n")
+    assert parse_httpx(tmp_path / "httpx.json") == [
+        {"ip": "198.51.100.9", "port": 80, "scheme": "http", "url": "http://198.51.100.9:80",
+         "status": None, "title": "", "webserver": "", "tech": []}]
+
+
 # --- testssl.sh (M5 Task 6) ------------------------------------------------------------------
 from scanengine.parsers import parse_testssl                         # noqa: E402
 

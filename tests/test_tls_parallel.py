@@ -14,7 +14,8 @@ from scanengine.grammar import GRAMMARS, Ctx, mass_targets_path
 from scanengine.guard import Guard
 from scanengine.intensity import Intensity
 from scanengine.stages import tls
-from test_stages import SCANPROBLEM_ONLY, TESTSSL_JSON, play_testssl, versions_json
+from test_stages import (CDN, CDN_IP, SCANPROBLEM_ONLY, TESTSSL_JSON, name_tls_ctx, play_testssl,
+                         versions_json)
 
 SEQUENTIAL = Intensity(50, 10, 1)
 INTERRUPTED = json.dumps([
@@ -29,10 +30,15 @@ def gctx(ctx):
 def play_mass(tmp_path, bodies=None, timeout_all=False, tamper=False, refuse_check=True, rc=0):
     """Plays testssl-mass: vets the call with the real grammar (which reads and re-validates the
     file), then writes each line's --jsonfile/--logfile. bodies: target -> JSON text, None = no
-    file, "INTERRUPTED" = what a child killed at MAX_WAIT_TEST leaves."""
+    file, "INTERRUPTED" = what a child killed at MAX_WAIT_TEST leaves. A single-target `testssl`
+    call is a timed-out target's one retry (task 7): it is recorded and left unanswered, so the
+    mass error name stands — the retry's own answers are test_stages' mass-timeout tests."""
     seen = {}
 
     def handler(tool, args, log):
+        if tool == "testssl":
+            seen.setdefault("retries", []).append(list(args))
+            return rc
         assert tool == "testssl-mass", tool
         ctx = seen["ctx"]
         final, targets = GRAMMARS["testssl-mass"].vet(args, ctx)      # raises on a bad file
@@ -150,13 +156,17 @@ def test_same_results_as_sequential_on_the_fixture_set(tmp_path):
 
 def test_a_child_killed_at_max_wait_test_is_failed_not_missing(tmp_path):
     # testssl kills a child after MAX_WAIT_TEST; the child's TERM trap still writes the JSON
-    # footer (`scanTime: Scan interrupted`), so the file parses with rows: it must count failed
+    # footer (`scanTime: Scan interrupted`), so the file parses with rows: it must count failed,
+    # and the target gets its one retry (task 7), which this player leaves unanswered.
     three_targets(tmp_path)
     guard, seen = play_mass(tmp_path, bodies={"192.0.2.6:8443": "INTERRUPTED"})
     result = run_mass(tmp_path, guard, seen)
     assert tls.usable_testssl_json(tmp_path / "tls" / "192.0.2.6_8443.json")   # the trap
     assert result.counts["checked"] == 2 and result.counts["failed"] == 1
     assert result.counts["errors"] == {"mass-mode: timeout": 1}
+    assert result.counts["retried"] == 1 and "recovered" not in result.counts
+    assert seen["retries"] == [["--quiet", "--jsonfile", "tls/192.0.2.6_8443.retry.json",
+                                "--protocols", "--vulnerable", "192.0.2.6:8443"]]
     assert "192.0.2.6" not in json.loads((tmp_path / "tls.json").read_text())
     assert result.state == "done"
 
@@ -168,6 +178,7 @@ def test_a_timed_out_batch_counts_every_target_without_usable_json_failed(tmp_pa
     result = run_mass(tmp_path, guard, seen)
     assert result.counts["checked"] == 1 and result.counts["failed"] == 2
     assert result.counts["errors"] == {tls.MASS_BUDGET: 2}          # item 5
+    assert result.counts["retried"] == 2 and len(seen["retries"]) == 2   # one sequential try each
 
 
 def test_all_failed_in_mass_mode_is_failed(tmp_path):
@@ -266,7 +277,10 @@ file=""; mode=""
 while [ $# -gt 0 ]; do
   case "$1" in --file) file="$2"; shift;; --mode) mode="$2"; shift;; esac; shift
 done
-[ "$mode" = parallel ] && [ -n "$file" ] || exit 254
+# a call with no --file is a single-target retry of a target the batch ran out of time on (task
+# 7): played with no answer here, so that target stays failed with the name the mass pass gave it.
+[ -n "$file" ] || exit 0
+[ "$mode" = parallel ] || exit 254
 echo "MAX_PARALLEL=$MAX_PARALLEL MAX_WAIT_TEST=$MAX_WAIT_TEST"
 peak="$(dirname "$file")/.peak"; top=0
 child() {
@@ -320,10 +334,13 @@ def test_end_to_end_with_a_fake_testssl_through_the_real_guard(tmp_path, monkeyp
     assert 1 <= int((run / "tls" / ".peak").read_text()) <= 3      # never above MAX_PARALLEL
     assert result.counts["checked"] == 6 and result.counts["failed"] == 1
     assert result.counts["errors"] == {"mass-mode: timeout": 1}
+    assert result.counts["retried"] == 1 and "recovered" not in result.counts
     for ip in ips:
         assert (run / "tls" / f"{ip}_443.log").read_text() == f"child {ip}:443\n"
     audit = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()]
-    assert [r["result"] for r in audit] == ["ALLOWED"] and audit[0]["tool"] == "testssl-mass"
+    # the mass call, and the one sequential retry of the host that timed out
+    assert [r["result"] for r in audit] == ["ALLOWED"] * 2
+    assert audit[0]["tool"] == "testssl-mass" and audit[1]["tool"] == "testssl"
     assert audit[0]["targets"] == [f"{ip}:443" for ip in ips] + ["192.0.2.20:9999"]
 
 
@@ -497,6 +514,20 @@ def test_q2_sequential_counts_carry_parallel_source(tmp_path):
     result = tls.run(make_ctx(tmp_path, guard, tools=tool_infos("testssl"),
                               tls_parallel_source="site"))
     assert "mode" not in result.counts and result.counts["parallel_source"] == "site"
+
+
+def test_named_targets_do_not_change_the_parallel_count(tmp_path):
+    """A run whose every TLS target is a name makes no mass call at all, and that changes nothing
+    about the number the stage reports or about where it says it came from: the name path is a
+    one-target-at-a-time path, not a second kind of parallelism."""
+    versions_json(tmp_path, {CDN_IP: [(443, "https", True)]})
+    guard = play_testssl(tmp_path)
+    result = tls.run(name_tls_ctx(tmp_path, guard, ((CDN, (CDN_IP,)),),
+                                  tls_parallel_source="site"))
+    assert [t for t, _ in guard.calls] == ["testssl"]            # no testssl-mass call
+    assert "mode" not in result.counts and "parallel" not in result.counts
+    assert result.state == "done" and result.counts["checked"] == 1
+    assert result.counts["parallel_source"] == "site"
 
 
 def test_q2_context_default_is_default():

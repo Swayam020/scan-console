@@ -1,4 +1,5 @@
 """Site loading: sites/<site>/site.yml + scope files, and the committed example site."""
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import yaml
 
 from scanengine import exceptions
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity
-from scanengine.site import SiteError, load_site, scope_sha256, sites_dir
+from scanengine.site import HOSTS_FILE, SiteError, load_site, scope_sha256, sites_dir
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -239,6 +240,43 @@ def test_scope_sha256_distinguishes_swapped_files(tmp_path):
     assert scope_sha256(a) != scope_sha256(b)
 
 
+def _legacy_hash(site_dir: Path) -> str:
+    """The §8b formula as a 6-line copy written here on purpose: a site with no scope.hosts must
+    hash byte-identically to today, so this file checks that against the formula, not itself."""
+    h = hashlib.sha256()
+    for fname in ("scope.allow", "scope.deny", "scope.fragile"):
+        h.update(fname.encode("utf-8"))
+        h.update(b"\n")
+        h.update((site_dir / fname).read_bytes())
+    return h.hexdigest()
+
+
+def test_a_site_without_scope_hosts_hashes_exactly_as_before(tmp_path):
+    d = make_site(tmp_path, "lab")
+    assert scope_sha256(d) == _legacy_hash(d)
+    # pinned literal: the committed example site's hash under today's code, so an engagement
+    # already approved against it stays valid (Controller steps: paste the 64 hex digits)
+    assert scope_sha256(REPO / "sites" / "example") == "befeb92a2962aa9bcb3b7fd367bd1ba94dd840b423feef148a0a4627293f86b2"
+
+
+def test_scope_hosts_joins_the_hash_only_when_it_exists(tmp_path):
+    d = make_site(tmp_path, "lab")
+    first = scope_sha256(d)
+    hosts = d / HOSTS_FILE
+    hosts.write_text("# one comment line\n", encoding="utf-8")
+    with_hosts = scope_sha256(d)
+    assert with_hosts != first
+    hosts.write_text("# one comment line\n", encoding="utf-8")    # same bytes, same hash
+    assert scope_sha256(d) == with_hosts
+
+
+def test_a_bad_scope_hosts_line_is_a_site_load_error(tmp_path):
+    make_site(tmp_path, "lab",
+              scopes=dict(SCOPE_FILES, **{HOSTS_FILE: "not a host\n"}))
+    with pytest.raises(SiteError, match=r"scope\.hosts:1:"):
+        load_site("lab", root=tmp_path)
+
+
 # --- timezone and sites dir --------------------------------------------------
 
 def test_tz_label_uses_site_timezone(tmp_path):
@@ -278,6 +316,77 @@ def test_a_bad_analyst_block_is_a_site_error(tmp_path, block):
     make_site(tmp_path, config=site_config(analyst=block))
     with pytest.raises(SiteError, match="analyst"):
         load_site("lab", root=tmp_path)
+
+
+# --- extra ports (the optional `ports:` block) --------------------------------------------------
+
+# the eight extra HTTP/HTTPS proxy ports a common CDN publishes, plus 8880: config/ports.yml's one
+# preset, pinned here so a site naming `cdn` cannot quietly be given a different list
+CDN_PORTS = (2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096, 8880)
+
+
+def load_extra(root, extra) -> tuple:
+    """A site whose `ports:` block asks for `extra`, loaded, returning the ports it came to."""
+    make_site(root, "lab", config=site_config("lab", ports={"extra": extra}))
+    return load_site("lab", root=root).ports_extra()
+
+
+def refuse_ports(root, block) -> str:
+    """A site whose `ports:` block is `block`: the one-line refusal loading it must raise."""
+    make_site(root, "lab", config=site_config("lab", ports=block))
+    with pytest.raises(SiteError) as got:
+        load_site("lab", root=root)
+    return str(got.value)
+
+
+def test_a_site_without_a_ports_block_has_no_extra_ports(tmp_path):
+    """Every site written today scans exactly the ports it scans now."""
+    make_site(tmp_path, "lab")
+    assert load_site("lab", root=tmp_path).ports_extra() == ()
+
+
+def test_the_cdn_preset_is_the_nine_proxy_ports(tmp_path):
+    """The list a site may name lives in config/ports.yml, not in code; that file is the only
+    place presets come from — there is no site-local port file beside site.yml."""
+    assert load_extra(tmp_path, "cdn") == CDN_PORTS
+
+
+def test_a_plain_extra_list_is_sorted_and_deduped(tmp_path):
+    assert load_extra(tmp_path, [8880, 2052, 8880]) == (2052, 8880)
+
+
+def test_an_unknown_preset_is_a_site_error_naming_the_known_ones(tmp_path):
+    got = refuse_ports(tmp_path, {"extra": "proxy"})
+    assert "ports.extra" in got and "cdn" in got       # the message says what the config does have
+    assert len(got.splitlines()) == 1                  # one line, like every other site refusal
+    assert "ports.extra" in refuse_ports(tmp_path / "b", {"extra": 80})   # not a list, not a name
+
+
+def test_a_zero_port_is_a_site_error(tmp_path):
+    assert "ports.extra" in refuse_ports(tmp_path, {"extra": [80, 0]})
+
+
+def test_a_port_above_65535_is_a_site_error(tmp_path):
+    assert "ports.extra" in refuse_ports(tmp_path, {"extra": [65536]})
+
+
+@pytest.mark.parametrize("extra", [["80"], [True]])    # a numeric string and a bool are not ports
+def test_a_non_integer_entry_is_a_site_error(tmp_path, extra):
+    assert "ports.extra" in refuse_ports(tmp_path, {"extra": extra})
+
+
+def test_an_empty_extra_list_is_a_site_error(tmp_path):
+    assert "ports.extra" in refuse_ports(tmp_path, {"extra": []})
+
+
+def test_an_unknown_key_in_ports_is_a_site_error(tmp_path):
+    """`ports:` is read by hand like `vulns:`: a key the product does not know is a typo, and the
+    run would otherwise have scanned the ordinary ports and said nothing about the one asked for."""
+    assert "ports" in refuse_ports(tmp_path, {"extra": "cdn", "top": 100})
+
+
+def test_a_mapping_for_extra_is_a_site_error(tmp_path):
+    assert "ports.extra" in refuse_ports(tmp_path, {"extra": {"preset": "cdn"}})
 
 
 # --- intensity ---------------------------------------------------------------

@@ -6,6 +6,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from scanengine.grammar import NAME_SPEC
+
 RUN_ID_TEXT = re.compile(r"\d{8}_\d{6}(-\d+)?")   # run.RUN_ID_RE's shape, for carried tags
 NEIGH_LIVE = {"REACHABLE", "STALE", "DELAY", "PROBE"}
 MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
@@ -205,9 +207,18 @@ def _text(value) -> str:
     return value[:SCANNED_TEXT_MAX] if isinstance(value, str) else ""
 
 
+# a name a merged web row may carry (the web stage's _merge_httpx writes `name` for a probe made
+# as that name): a plain lowercase multi-label hostname, nothing that could smuggle a path, a
+# port or an uppercase surprise into a URL a later consumer rebuilds from the row. The grammar's
+# own pattern, not a copy: a name the guard pins (`a.example.com`) must keep its name here too
+NAMEISH = NAME_SPEC
+NAME_MAX = 253
+
+
 def parse_httpx(path: Path) -> list[dict]:
     """httpx -json: one row per answered URL, {ip, port: int, scheme, url, status, title,
-    webserver, tech}. `failed: true` rows and rows without a usable address or port are dropped;
+    webserver, tech}, plus `name` (the hostname, or None) on a row the web stage merged in from a
+    name's own httpx call. `failed: true` rows and rows without a usable address or port are dropped;
     title/webserver/tech, absent when the server sends none, are "" / []. Every string is the
     scanned host's own text, so it is length-bounded and only ever rendered escaped. A reader that
     also has to say how much of the file it could NOT use asks `httpx_pairs`, which is this with the
@@ -241,10 +252,15 @@ def httpx_pairs(path: Path) -> tuple[list[tuple[dict, dict]], int]:
             continue
         status = obj.get("status_code")
         tech = obj.get("tech") if isinstance(obj.get("tech"), list) else []
-        rows.append(({"ip": ip, "port": port, "scheme": scheme, "url": _text(url),
-                     "status": status if type(status) is int else None,
-                     "title": _text(obj.get("title")), "webserver": _text(obj.get("webserver")),
-                     "tech": [_text(t) for t in tech if isinstance(t, str)]}, obj))
+        row = {"ip": ip, "port": port, "scheme": scheme, "url": _text(url),
+               "status": status if type(status) is int else None,
+               "title": _text(obj.get("title")), "webserver": _text(obj.get("webserver")),
+               "tech": [_text(t) for t in tech if isinstance(t, str)]}
+        if "name" in obj:      # a merged name row keeps the vetted IP as its ip (a device is
+            raw_name = obj["name"]    # still a device) and gains the name it served under
+            row["name"] = raw_name if isinstance(raw_name, str) \
+                and len(raw_name) <= NAME_MAX and NAMEISH.fullmatch(raw_name) else None
+        rows.append((row, obj))
     return rows, dropped + bad_lines
 
 

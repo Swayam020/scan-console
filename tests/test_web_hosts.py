@@ -688,3 +688,49 @@ def test_the_unknowns_page_lists_the_devices_the_role_filter_keeps(client):
     assert "192.0.2.30" in unknowns
     for device in ("192.0.2.10", "192.0.2.20"):
         assert device not in unknowns, device
+# --- a device reached through a name, and a device that is a CDN's edge (Task 11) ----------------
+
+# Two web services on one address: the one the run reached BY NAME (Task 6 — the merged httpx row
+# carries the name it answered for, and keeps the vetted IP as the device's address), and the
+# service on the bare address, which is a service of its own and has no name.
+NAME_HTTP = [{"port": 443, "url": "https://app.example.com:443", "status": 200, "title": "App",
+              "webserver": "nginx", "tech": [], "name": "app.example.com"},
+             {"port": 443, "url": "https://192.0.2.60:443", "status": 400, "title": "",
+              "webserver": "nginx", "tech": []}]
+# `ips` has to be restated beside `id`: DEVICE_B's copy brings its own address along, and an
+# address that is another planted device's id would open THAT device's page (`_find` opens a
+# merged address, app/web_hosts.py) — so /hosts/192.0.2.20 below would be this device and the
+# "nothing labelled it" claim would be tested against the wrong page.
+NAME_DEVICE = dict(DEVICE_B, id="192.0.2.60", ips=["192.0.2.60"], macs=[],
+                   names={"netbios": None, "rdp": None, "tls": []}, http=NAME_HTTP)
+# The same device, one of whose own answers said it is a CDN's edge (Task 9): the label, and the
+# names that edge answered for.
+EDGE_DEVICE = dict(NAME_DEVICE, cdn="cloudflare", cdn_names=["app.example.com"])
+
+
+def web_row(body: str, url: str) -> str:
+    """One Web services row: the `<tr>` that prints that URL."""
+    for row in re.findall(r"<tr\b.*?</tr>", body, re.S):
+        if url in row:
+            return row
+    raise AssertionError(f"no web-service row on the device page names {url}")
+
+
+def test_a_device_reached_through_a_name_shows_the_name(tmp_path):
+    """httpx answered this service for a NAME, pinned to this address: the device's page lists the
+    name beside the URL, and invents none for the service it reached on the bare address."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=[NAME_DEVICE])
+    body = made.get(f"{HOSTS_URL}/192.0.2.60").text
+    named = web_row(body, "https://app.example.com:443")
+    assert named.count("app.example.com") > 1               # named beside the URL, not instead of it
+    assert "app.example.com" not in web_row(body, "https://192.0.2.60:443")
+
+
+def test_an_edge_device_says_it_is_an_edge(tmp_path):
+    """A device the response evidence labelled a CDN's edge says so, of each name that edge answered
+    for — and a device nothing labelled says nothing of the kind."""
+    runs_root, made = build(tmp_path)
+    plant(runs_root, RUN_ID, devices=[EDGE_DEVICE, DEVICE_B])
+    assert "CDN edge for app.example.com" in made.get(f"{HOSTS_URL}/192.0.2.60").text
+    assert "CDN edge" not in made.get(f"{HOSTS_URL}/192.0.2.20").text

@@ -74,17 +74,20 @@ def make_site(sites_root: Path, name: str = SITE) -> Path:
 def plant_run(runs_root: Path, run_id: str, *, site: str = SITE, state: str = "done",
               stages: dict | None = None, files: dict | None = None,
               engine_log: str | None = None, pid: int | None = None,
-              gaps: list | None = None) -> Path:
+              gaps: list | None = None, rng: str = RANGE, targets: list | None = None,
+              targets_refused: list | None = None) -> Path:
     """Write runs_root/<site>/<run_id>/ the way the engine would: run.json plus whatever the
     test asks for. `files` are extra artefacts in the folder, `engine_log` sits beside it, `gaps`
-    are what the pre-run doctor left in run.json (None: a host it found nothing to say about)."""
+    are what the pre-run doctor left in run.json (None: a host it found nothing to say about),
+    `rng` replaces the target LABEL, and `targets`/`targets_refused` plant a name run's two keys."""
     run_dir = runs_root / site / run_id
     run_dir.mkdir(parents=True)
-    RunState(id=run_id, range=RANGE, profile="quick", started=STARTED, scanner_ip="192.0.2.6",
+    RunState(id=run_id, range=rng, profile="quick", started=STARTED, scanner_ip="192.0.2.6",
              privileged=False, stages=DONE_STAGES if stages is None else stages,
              state=state, finished=None if state == "running" else FINISHED,
              site=site, engagement=EID, scope_sha256=None,
-             pre_run_gaps=list(gaps or [])).save(run_dir)
+             pre_run_gaps=list(gaps or []), targets=targets,
+             targets_refused=targets_refused).save(run_dir)
     for name, content in (files or {}).items():
         (run_dir / name).write_text(content, encoding="utf-8")
     if engine_log is not None:
@@ -624,3 +627,100 @@ def test_the_run_page_prints_a_stage_row_with_those_counts(tmp_path, monkeypatch
     assert "targets 2" in row and "httpx dropped 1" in row        # a count that is not zero stands
     for noise in ("rule_errors", "unparsed"):
         assert noise not in row, noise
+
+
+# --- Task 11: the targets block — what a name run pointed at, and what it refused ----------------
+
+# run.json:targets as scanengine.resolve writes it, and the label a name run's run.json:range
+# carries (run_target_label): the page's own range line still prints it, so a test can only read a
+# target's addresses, its time and its refusals out of the block this task adds.
+NAME_LABEL = "hosts:app.example.com"          # run.json:range for a run aimed at one name
+RESOLVED_AT = "2026-11-16T09:00:00+05:30"      # the run's own resolution time, at run start
+TARGET = {"name": "app.example.com", "addresses": ["192.0.2.3", "198.51.100.77"],
+          "resolved_at": RESOLVED_AT,
+          "refused": [{"address": "192.0.2.250", "reason": "scope.deny"},
+                      {"address": "2001:db8::1", "reason": "IPv6 not scanned"}],
+          "matched": "*.example.com"}
+REFUSED_NAME = {"name": "gone.example.com", "reason": "no IPv4 A record"}
+
+
+def near(body: str, first: str, second: str, within: int = 240) -> bool:
+    """Whether `second` prints within `within` characters of some occurrence of `first`. A target's
+    address, its time and the reason it was refused have to read together beside the name they
+    belong to, and a test that only asked for each string somewhere on the page would pass however
+    far apart they sat — or, for `first`, in whichever order the page puts the pair."""
+    assert first in body, f"{first} is not on the page at all"
+    start = 0
+    while (at := body.find(first, start)) >= 0:
+        if second in body[max(0, at - within): at + len(first) + within]:
+            return True
+        start = at + 1
+    return False
+
+
+def a_name_run(tmp_path, monkeypatch, *, targets: list, refused: list | None = None) -> str:
+    """The page of a finished run aimed at one name, planted with those targets."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, rng=NAME_LABEL, targets=targets,
+              targets_refused=refused)
+    return client.get(f"/runs/{SITE}/{DONE_ID}").text
+
+
+def test_the_run_page_lists_a_target_with_its_addresses(tmp_path, monkeypatch):
+    """What a name run was really aimed at: one line per target — the name, the addresses it
+    resolved to in the order this run scans them, and when they were resolved."""
+    body = a_name_run(tmp_path, monkeypatch, targets=[TARGET])
+    assert "Targets" in body                                      # the block, after the range line
+    assert NAME_LABEL in body                                     # the label line, as it was
+    assert "app.example.com" in body                              # the name it was pointed at
+    assert "192.0.2.3" in body and "198.51.100.77" in body         # both of its addresses,
+    assert body.index("192.0.2.3") < body.index("198.51.100.77")  # in this run's scan order
+    assert near(body, "app.example.com", "192.0.2.3")              # as its own target's line
+    assert "09:00" in body                    # the resolved time, however the page words the stamp
+
+
+def test_the_run_page_shows_a_refused_address_and_why(tmp_path, monkeypatch):
+    """A resolved address the run would not probe is said, with the reason the resolver recorded —
+    a denied one is out before the run starts, and IPv6 is never probed at all."""
+    body = a_name_run(tmp_path, monkeypatch, targets=[TARGET])
+    assert near(body, "192.0.2.250", "scope.deny")                 # beside that address, not just
+    assert near(body, "2001:db8::1", "IPv6 not scanned")           # somewhere on the page
+
+
+def test_the_run_page_shows_a_refused_name(tmp_path, monkeypatch):
+    """The run went ahead on the name that did resolve, so it is `done` — and a name that got no
+    scan at all is a gap in coverage the page says so, in its alert list, like a skipped stage."""
+    body = a_name_run(tmp_path, monkeypatch, targets=[TARGET], refused=[REFUSED_NAME])
+    assert "gone.example.com" in body                              # the name, and whose it is
+    assert near(body, "gone.example.com", "no IPv4 A record")      # with the reason beside it
+    assert "1 target name got no scan" in body                     # the alert-list entry
+    assert "Partial run" not in body                               # not a failed stage: the run
+    assert 'data-run-state="done"' in section_tag(body)            # finished as it always did
+
+
+def test_a_wildcard_match_is_shown(tmp_path, monkeypatch):
+    """`*.example.com` is the entry that admitted this name, so a subdomain nobody typed is
+    explained rather than merely listed: the page prints the entry the target matched."""
+    body = a_name_run(tmp_path, monkeypatch, targets=[TARGET])
+    assert "app.example.com" in body
+    assert near(body, "*.example.com", "matched", within=120)      # "matched `*.example.com`"
+
+
+def test_an_older_run_page_is_unchanged(tmp_path, monkeypatch):
+    """No `targets` key — every run written before names, and every range-only run: the page is
+    today's page, in exactly the parts the other run-page tests read, with no Targets block holding
+    nothing to say."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=FILES)
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    tag = section_tag(body)
+    for text in (f'data-site="{SITE}"', f'data-run-id="{DONE_ID}"', 'data-run-state="done"',
+                 RANGE, "quick", EID, "192.0.2.6", "light-ok", "stage-bar",
+                 "3 devices", "2 findings",
+                 f'href="/runs/{SITE}/{DONE_ID}/files/inventory.json"',
+                 f'href="/runs/{SITE}/{DONE_ID}/files/findings.json"'):
+        assert text in body, text
+    assert re.search(r"live\s+3", body)                            # stage counts as key/value pairs
+    assert "/stop" not in body                                     # a finished run cannot be stopped
+    assert "<dt>Range</dt>" in body                                # the label line, as today
+    assert "Targets" not in body                                   # and no block to fill in

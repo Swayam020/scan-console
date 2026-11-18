@@ -16,12 +16,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from scanengine.coverage import CoverageConfig, parse_coverage
+from scanengine.hostscope import HOSTS_FILE, HostPattern, load_host_patterns
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity, parse_intensity
 from scanengine.scope import Scope
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
-SCOPE_FILES = ("scope.allow", "scope.deny", "scope.fragile")
+SCOPE_FILES = ("scope.allow", "scope.deny", "scope.fragile")   # required; scope.hosts is optional
+# the product's named port lists: a site's `ports: extra: cdn` asks for a list config holds rather
+# than one hard-coded here, and a site that wants a different list writes it in its own site.yml
+PORTS_FILE = REPO_ROOT / "config" / "ports.yml"
 SIEM_TYPES = ("wazuh", "none")
 # The looks the product ships: app/static/themes/<name>.css for the console,
 # scanengine/templates/themes/<name>.css for the report. A site picks one, and `navy` is the one it
@@ -226,11 +230,24 @@ class Site:
     vulns_hide_low_nofix: bool = True
     # site.yml `coverage:` (the fleet-coverage finding); the product defaults when absent
     coverage: CoverageConfig = CoverageConfig()
+    # site.yml `ports: extra:`, preset names looked up, sorted and deduped; () for a site with no
+    # `ports:` block, which scans exactly the ports it scans today
+    extra_ports: tuple[int, ...] = ()
     # site.yml `retention:` (how long this site's run files are kept); the product policy when absent
     retention: Retention = DEFAULT_RETENTION
 
     def scope(self) -> Scope:
         return Scope.load(self.dir)
+
+    def host_patterns(self) -> tuple[HostPattern, ...]:
+        """scope.hosts as entries; () when the site has no such file, which is a site that scans
+        addresses only."""
+        return load_host_patterns(self.dir / HOSTS_FILE)
+
+    def ports_extra(self) -> tuple[int, ...]:
+        """The ports this site asks for on top of its profile's, scanned as a second tool call of
+        its own; () when the site has no `ports:` block."""
+        return self.extra_ports
 
     def rules_file(self) -> Path | None:
         f = self.dir / "rules.yml"
@@ -329,6 +346,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
     hide_low_nofix = _vulns(cfg.get("vulns"), f)
+    extra_ports = _ports(cfg.get("ports"), f)
     try:
         # read by hand like report.*, with its own unknown-key check (site.yml has none overall)
         coverage = parse_coverage(cfg.get("coverage"), str(f))
@@ -344,6 +362,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
             raise SiteError(f"{d / fname}: not found")
     try:
         Scope.load(d)
+        load_host_patterns(d / HOSTS_FILE)        # optional file; a bad entry still names file:line
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
 
@@ -354,7 +373,8 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 theme=theme, report_marking=report_text["marking"],
                 report_cover_kicker=report_text["cover_kicker"],
                 report_cover_note=report_text["cover_note"],
-                vulns_hide_low_nofix=hide_low_nofix, coverage=coverage, retention=retention)
+                vulns_hide_low_nofix=hide_low_nofix, coverage=coverage, retention=retention,
+                extra_ports=extra_ports)
 
 
 VULNS_KEYS = ("hide_low_nofix",)
@@ -374,6 +394,57 @@ def _vulns(block, f) -> bool:
     if type(value) is not bool:
         raise SiteError(f"{f}: vulns.hide_low_nofix must be true or false")
     return value
+
+
+PORTS_KEYS = ("extra",)
+
+
+def _port_list(value, f, where: str) -> tuple[int, ...]:
+    """A list of ports, sorted and deduped. A bool and a numeric string are not ports; neither is 0
+    or anything above 65535. An empty list asks for no extra scan at all, which is a typo."""
+    if not value:
+        raise SiteError(f"{f}: {where} is empty")
+    for port in value:
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise SiteError(f"{f}: {where} must be TCP ports 1-65535, got {port!r}")
+    return tuple(sorted(set(value)))
+
+
+def _port_presets(f) -> dict[str, tuple[int, ...]]:
+    """config/ports.yml's `presets:`: the named lists a site may ask for. No readable file, or no
+    `presets:` key, is no preset at all, which the refusal below says by listing nothing."""
+    try:
+        data = yaml.safe_load(PORTS_FILE.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    presets = data.get("presets") if isinstance(data, dict) else None
+    return {str(name): _port_list(ports, f, f"{PORTS_FILE} preset {name}")
+            for name, ports in (presets or {}).items()}
+
+
+def _ports(block, f) -> tuple[int, ...]:
+    """site.yml `ports:` read by hand with its own unknown-key check, like `vulns:`; null or absent
+    is no extra ports, so every site written today scans exactly the ports it scans now. `extra` is
+    a list of ports or one of config/ports.yml's preset names."""
+    if block is None:
+        return ()
+    if not isinstance(block, dict):
+        raise SiteError(f"{f}: ports must be a mapping")
+    unknown = sorted(str(k) for k in block if k not in PORTS_KEYS)
+    if unknown:
+        raise SiteError(f"{f}: ports: unknown key(s) {', '.join(unknown)} "
+                        f"(known: {', '.join(PORTS_KEYS)})")
+    extra = block.get("extra")
+    if isinstance(extra, str):
+        presets = _port_presets(f)
+        if extra not in presets:
+            raise SiteError(f"{f}: ports.extra preset {extra!r} is not one of the named lists in "
+                            f"{PORTS_FILE} (known: {', '.join(sorted(presets)) or 'none'})")
+        return presets[extra]
+    if not isinstance(extra, list):
+        raise SiteError(f"{f}: ports.extra must be a list of ports or one of the named lists in "
+                        f"{PORTS_FILE} ({', '.join(sorted(_port_presets(f))) or 'none'})")
+    return _port_list(extra, f, "ports.extra")
 
 
 def _theme(block, d: Path, f) -> Theme | None:
@@ -416,10 +487,19 @@ def _analyst(block, f) -> AnalystConfig:
                          api_key_file=_expanded(key) if key else None)
 
 
+def hash_files(site_dir: Path) -> tuple[str, ...]:
+    """The files scope_sha256 covers: the three required ones, plus `scope.hosts` when the site has
+    one. A site with no such file is exactly the list (and so the hash) it had before hostnames
+    existed, so no engagement already written against it goes stale."""
+    d = Path(site_dir)
+    return SCOPE_FILES + ((HOSTS_FILE,) if (d / HOSTS_FILE).is_file() else ())
+
+
 def scope_sha256(site_dir: Path) -> str:
-    """Checksum of the three scope files for engagement binding: name, newline, bytes, in order."""
+    """Checksum of this site's scope files for engagement binding: name, newline, bytes, in
+    hash_files order (spec §8b)."""
     h = hashlib.sha256()
-    for fname in SCOPE_FILES:
+    for fname in hash_files(site_dir):
         p = Path(site_dir) / fname
         if not p.is_file():
             raise SiteError(f"{p}: not found")

@@ -52,9 +52,12 @@ def test_new_fields_round_trip(tmp_path):
 
 
 def test_the_new_fields_are_the_last_fields_of_the_dataclass():
-    names = [f.name for f in dataclasses.fields(RunState)]
-    assert names[-8:] == ["site", "engagement", "scope_sha256", "tools", "full_web", "ranges",
-                          "engagement_checksum", "pre_run_gaps"]
+    # each new field is APPENDED, so a run.json written by an older version still loads:
+    # `pre_run_gaps` (the doctor's gate), then the two `targets*` fields scanengine.resolve records
+    # and `ports_extra` (the site's optional `ports:` block), the most recent
+    assert [f.name for f in dataclasses.fields(RunState)][-11:] == [
+        "site", "engagement", "scope_sha256", "tools", "full_web", "ranges",
+        "engagement_checksum", "pre_run_gaps", "targets", "targets_refused", "ports_extra"]
 
 
 def test_the_approval_checksum_round_trips(tmp_path):
