@@ -23,6 +23,8 @@ TEXT_FIELDS = {"summary": ("text",), "chains": ("title", "text"),
 MAX_TEXT = 1200
 MAX_SUMMARY = 5
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+# A fact id written inline ("(G:1)", "P:445/tcp"): an id the item cites is a label, not a number.
+CITE = re.compile(r"\b[A-Z]:[^\s,;()\[\]]+")
 # Links, images, URLs, e-mail and tags: an injected instruction could hide run data in a URL a
 # markdown viewer fetches (Ruling M4b-2). Advice never needs one, so any item carrying one goes.
 LINKISH = re.compile(r"\]\(|!\[|<[a-zA-Z/!]|[a-zA-Z][a-zA-Z0-9+.-]*:(?://|[^\s]*@)|javascript:|"
@@ -87,7 +89,8 @@ def _common(item, section: str, index: dict, run_ips: set[str]) -> tuple[dict | 
             return None, f"{key} is not text"
         if LINKISH.search(value):
             return None, f"{key} carries a link or markup"
-        for number in re.findall(r"\d+", IPV4.sub(" ", value)):
+        bare = CITE.sub(lambda m: " " if m.group().rstrip(".:") in out["cites"] else m.group(), value)
+        for number in re.findall(r"\d+", IPV4.sub(" ", bare)):
             if number not in numbers:
                 return None, f"{key} states the number {number}, which the cited facts do not hold"
         for ip in IPV4.findall(value):

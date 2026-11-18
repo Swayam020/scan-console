@@ -180,3 +180,21 @@ def test_ranks_are_renumbered_and_a_dropped_rank_is_labelled_as_dropped(pack, si
         {"finding": F_WEB, "rank": 3, "why": "w", "first_step": "s", "cites": [F_WEB]}])
     assert [(p["finding"], p["rank"]) for p in r["priorities"]] == [(F_SMB, 1), (F_WEB, 2), (F_AGENT, None)]
     assert "dropped by validation" in r["priorities"][-1]["note"]
+
+
+def test_an_inline_citation_is_not_read_as_a_number(pack, site):
+    """A model that writes its citation inline ("(G:1)") is not claiming the number 1 (17 Nov:
+    3 of the 8B's 7 drops); the id must be one the item cites."""
+    r = check(pack, site, gaps=[{"text": "Web was never scanned (G:1).", "cites": ["G:1"]}])
+    assert [g["text"] for g in r["gaps"]] == ["Web was never scanned (G:1)."]
+    assert r["dropped"] == []
+
+
+@pytest.mark.parametrize("text, cites, why", [
+    ("Web was skipped on 5 hosts (G:1).", ["G:1"], "number 5"),
+    ("Web was never scanned (G:3).", ["G:1"], "number 3"),
+    ("Admin is exposed (D:192.0.2.9).", [F_SMB], "not in the cited facts"),
+])
+def test_an_inline_citation_hides_no_wrong_number_or_address(pack, site, text, cites, why):
+    r = check(pack, site, summary=[{"text": text, "cites": cites}])
+    assert r["summary"] == [] and any(why in x for x in reasons(r, "summary"))
