@@ -166,7 +166,7 @@ annotated is unknown:</p>
 <div class="tier"><span class="v">{{ vulns.tiers.confirmed.count }}</span><span class="l">Confirmed</span>{{ strip(vulns.tiers.confirmed.by_severity, vulns.tiers.confirmed.count) }}</div>
 <div class="tier"><span class="v">{{ vulns.tiers.likely.count }}</span><span class="l">Likely</span>{{ strip(vulns.tiers.likely.by_severity, vulns.tiers.likely.count) }}</div>
 <div class="tier"><span class="v">{{ vulns.tiers.possible.count }}</span><span class="l">Possible</span>{{ strip(vulns.tiers.possible.by_severity, vulns.tiers.possible.count) }}</div>
-<div class="tier"><span class="v">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}not recorded (older run){% endif %}</span><span class="l">Ruled out</span>{{ strip(vulns.tiers.ruled_out.by_severity, vulns.tiers.ruled_out.count) }}</div>
+<div class="tier"><span class="v">{% if vulns.ruled_out_recorded %}{{ vulns.tiers.ruled_out.count }}{% else %}–{% endif %}</span><span class="l">Ruled out{% if not vulns.ruled_out_recorded %}: not recorded (older run){% endif %}</span>{{ strip(vulns.tiers.ruled_out.by_severity, vulns.tiers.ruled_out.count) }}</div>
 </div>
 <p class="quiet">Possible: the advertised upstream version is affected and the distribution has most likely patched it; a credentialed check confirms. Ruled out: other scanners report these; the distribution's own security data shows this build is fixed.</p>
 {% endif %}

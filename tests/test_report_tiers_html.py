@@ -463,6 +463,9 @@ def test_a_run_that_wrote_no_ruled_out_key_reads_as_not_recorded(unrecorded_page
     assert NOT_RECORDED in plain(t), plain(t)
     assert re.search(r">\s*0\s*<", t) is None, "a nought was printed for a count nobody took"
     assert len(tiles(body)) == 5, "the row keeps its five tiles"
+    # the 20 pt figure slot is a number's place: a dash there, the sentence in the label's smaller type
+    assert re.search(r'<span class="v">\s*–\s*</span>', t), t
+    assert re.search(r'<span class="l">[^<]*' + re.escape(NOT_RECORDED), t), t
 
 
 # --- how the new page has to print --------------------------------------------------------------

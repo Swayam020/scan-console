@@ -539,7 +539,7 @@ def cmd_analyst(args) -> int:
 # `/cves.csv` download (`app/web_runs.py`), so the two cannot give one run two answers.
 CVES_CSV_COLUMNS = ("ip", "hostname", "port", "product", "cve", "cvss", "severity", "kev",
                     "epss", "tier", "status", "release", "fixed_version")
-FORMULA_STARTS = ("=", "+", "-", "@")        # a value a spreadsheet would run, not show
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")   # a value a spreadsheet would run (OWASP)
 
 
 def _is_num(value) -> bool:

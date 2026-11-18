@@ -27,6 +27,7 @@ Values are quoted by the `csv` module, and a value a spreadsheet would run — o
 Synthetic data only: RFC 5737 addresses, invented products and CVE ids, no scanner and no socket.
 """
 import csv
+import io
 import json
 import re
 from pathlib import Path
@@ -205,7 +206,8 @@ def test_export_cves_writes_the_same_rows_into_the_file_it_names(tmp_path, capsy
     assert _rows(dest.read_text(encoding="utf-8")) == [HEADER, *EXPECTED]
 
 
-@pytest.mark.parametrize("prefix", ["=", "+", "-", "@"])
+# OWASP's CSV-injection list: the four formula signs, and a leading tab or carriage return
+@pytest.mark.parametrize("prefix", ["=", "+", "-", "@", "\t", "\r"])
 def test_a_value_a_spreadsheet_would_run_is_written_behind_an_apostrophe(tmp_path, capsys,
                                                                         prefix):
     """A service banner of `=cmd` is text, not a formula: the guard sits on the value, so the cell
@@ -219,7 +221,8 @@ def test_a_value_a_spreadsheet_would_run_is_written_behind_an_apostrophe(tmp_pat
     assert cli.main(["export-cves", str(run_dir)]) == 0
     out = capsys.readouterr().out
     assert f"'{product}" in out                      # the guard is in the bytes, not a quote
-    assert _rows(out)[1][HEADER.index("product")] == f"'{product}"
+    rows = list(csv.reader(io.StringIO(out, newline="")))   # a \r inside a quoted cell stays in it
+    assert rows[1][HEADER.index("product")] == f"'{product}"
 
 
 def test_a_run_that_wrote_no_vulns_json_is_one_line_and_exit_2(tmp_path, capsys):
