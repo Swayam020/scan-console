@@ -816,3 +816,148 @@ def test_guard_ceiling_binds_the_nuclei_rl(ctx, tmp_path):
     argv = rate_guard(ctx, tmp_path, "nuclei", loud).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
     # min(device ceiling 150, ceiling 1600 // 16 slots) = 100; unclamped: min(9999, 9999 // 16) = 624
     assert argv[-4:-2] == ["-rl", "100"]
+
+
+# --- NMAP-1 / ruling R17: a call the stage declares lone holds every slot of its family ---------
+SWEEP = ["-sn", "-n", *(f"192.0.2.{i}" for i in range(256)), "-oX", "discover.xml"]
+
+
+def test_lone_sweep_gets_full_rate_under_scale(ctx, tmp_path):
+    g = rate_guard(ctx, tmp_path, "nmap", SCALE)
+    assert g.call("nmap", SWEEP, "discover.log", exclusive=True) == 0
+    rec = audit_lines(tmp_path)[-1]
+    # min(port_rate 1000, port_device_rate 20 x 256 hosts), not Task 4's share 1000 // 16 = 62
+    assert rec["args"][-4:] == ["--max-rate", "1000", "--max-hostgroup", "64"]
+    assert (rec["slot"], rec["concurrent"]) == (0, 1)
+    assert g.call("nmap", SWEEP, "discover2.log") == 0          # not declared lone: the share
+    assert audit_lines(tmp_path)[-1]["args"][-4:-2] == ["--max-rate", "62"]
+
+
+def test_exclusive_flag_in_audit(ctx, tmp_path):
+    g = rate_guard(ctx, tmp_path, "nmap", SCALE)
+    g.call("nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5"], "a.log", exclusive=True)
+    lone = audit_lines(tmp_path)[-1]
+    assert lone["result"] == "ALLOWED" and lone["exclusive"] is True
+    assert list(lone)[-3:] == ["slot", "concurrent", "exclusive"]
+    g.call("nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5"], "b.log")
+    assert "exclusive" not in audit_lines(tmp_path)[-1]         # a shared call's line as before
+
+
+def test_exclusive_released_on_exception(ctx, tmp_path):
+    """While the lone call runs no other call of its family gets a slot, and the guard's finally
+    gives every slot back when the call ends in an exception (here its timeout)."""
+    g = sleeper_guard(ctx, tmp_path, tool="nmap", intensity=SCALE)
+    outcome = {}
+
+    def run():
+        try:
+            g.call("nmap", ["-s", "30", "192.0.2.5"], "lone.log", timeout=1.0, exclusive=True)
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    deadline = time.time() + 5
+    while not g._procs and time.time() < deadline:
+        time.sleep(0.02)
+    assert g._procs and g.budget.running("nmap") == 1
+    with pytest.raises(_guard.Budget.Expired):                  # 15 slots "free", none to give
+        g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.1)
+    t.join(10)
+    assert isinstance(outcome["error"], _subprocess.TimeoutExpired)
+    assert g.budget.running("nmap") == 0
+    g.budget.release(g.budget.acquire("nmap", frozenset({"192.0.2.6"}), time.monotonic() + 0.5,
+                                      exclusive=True))         # every slot was given back
+
+
+def test_sV_call_unchanged(ctx, tmp_path):
+    g = rate_guard(ctx, tmp_path, "nmap", SCALE)
+    g.call("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.5", "-oX", "v.xml"], "v.log")
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["args"][-4:] == ["--max-rate", "20", "--max-hostgroup", "64"]   # nmap_max_rate
+    assert "exclusive" not in rec
+    with pytest.raises(Refused, match="one device per version call"):
+        g.call("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.5", "192.0.2.6"], "v2.log")
+
+
+def test_confirm_group_call_unchanged(ctx, tmp_path):
+    from scanengine.stages.ports import _confirm_argv
+    g = rate_guard(ctx, tmp_path, "nmap", SCALE)
+    g.call("nmap", _confirm_argv([22, 80], ["192.0.2.5", "192.0.2.6"], "ports/0.xml"), "p0.log")
+    assert audit_lines(tmp_path)[-1]["args"][-4:-2] == ["--max-rate", "40"]    # 20 x 2 hosts
+    g.call("nmap", _confirm_argv([443], TEN, "ports/1.xml"), "p1.log")
+    assert audit_lines(tmp_path)[-1]["args"][-4:-2] == ["--max-rate", "62"]    # 1000 // 16
+    assert all("exclusive" not in r for r in audit_lines(tmp_path))
+
+
+def test_today_argv_unchanged_for_every_nmap_call(ctx, tmp_path):
+    """Under `today` (one nmap slot) a lone call is the one slot it always had: the same argv,
+    300 pps, whether or not the stage declares it."""
+    from scanengine.stages.ports import _confirm_argv
+    shapes = [SWEEP,
+              ["-sT", "-Pn", "-n", "--top-ports", "100", "--max-retries", "1", "--stats-every",
+               "30s", *TEN, "-oX", "ports.xml"],
+              ["-sT", "-Pn", "-n", "-p", "8080", "--max-retries", "1", "--stats-every", "30s",
+               *TEN, "-oX", "ports-extra.xml"],
+              _confirm_argv([22, 80], TEN, "ports.xml"),
+              ["-sV", "-Pn", "-n", "-p", "22", *TEN, "-oX", "versions.xml"]]
+    g = rate_guard(ctx, tmp_path, "nmap", TODAY)
+    for n, args in enumerate(shapes):
+        g.call("nmap", args, f"s{n}.log")
+        g.call("nmap", args, f"x{n}.log", exclusive=True)
+        shared, lone = audit_lines(tmp_path)[-2:]
+        assert shared["args"] == lone["args"] == g.vet("nmap", args)[1:]
+        assert shared["args"][-4:] == ["--max-rate", "300", "--max-hostgroup", "64"]
+        assert (lone["slot"], lone["concurrent"]) == (0, 1)
+        assert (shared["slot"], shared["concurrent"]) == (0, 1)
+
+
+def test_stage_call_sites_pass_exclusive(tmp_path):
+    """The lone nmap calls (the discovery sweep, the no-naabu port scan, its extra-ports call)
+    declare themselves; the confirm groups and the -sV calls never do (scale, so they split)."""
+    from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
+    from scanengine.scope import parse_ipv4
+    from scanengine.stages import discover, ports, versions
+
+    def fake(run_dir):
+        def handler(tool, args, log):
+            if tool == "naabu":
+                (run_dir / args[args.index("-o") + 1]).write_text(
+                    "".join(json.dumps({"ip": ip, "port": p, "protocol": "tcp"}) + "\n"
+                            for ip, p in (("192.0.2.2", 22), ("192.0.2.3", 80))))
+            elif tool == "nmap":
+                ips = [a for a in args if parse_ipv4(a) is not None]
+                (run_dir / args[args.index("-oX") + 1]).parent.mkdir(exist_ok=True)
+                (run_dir / args[args.index("-oX") + 1]).write_text(
+                    nmap_xml(*(xhost(ip, ports=xport(22, "ssh")) for ip in ips)))
+            return 0
+        return FakeGuard(run_dir, handler=handler)
+
+    hosts = json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
+                        for ip in ("192.0.2.2", "192.0.2.3")])
+    seen = []
+    for name, tools in (("sweep", None), ("nmap-only", ("nmap",)), ("naabu", ("nmap", "naabu"))):
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        g = fake(run_dir)
+        if tools is None:
+            discover.run(make_ctx(run_dir, g, intensity=SCALE))
+        else:
+            (run_dir / "hosts.json").write_text(hosts)
+            ports.run(make_ctx(run_dir, g, profile={"top_ports": 100, "extra_ports": [8080]},
+                               intensity=SCALE, tools=tool_infos(*tools)))
+            versions.run(make_ctx(run_dir, g, intensity=SCALE))
+        seen += [(args, lone) for (tool, args), lone in zip(g.calls, g.exclusive) if tool == "nmap"]
+
+    def kind(args):
+        if "-sn" in args:
+            return "sweep"
+        if "--top-ports" in args:
+            return "top-ports"
+        if "-sV" in args:
+            return "-sV"
+        return "extra" if "ports-extra.xml" in args else "confirm"
+
+    assert sorted((kind(a), lone) for a, lone in seen) == sorted(
+        [("sweep", True), ("top-ports", True), ("extra", True), ("confirm", False),
+         ("confirm", False)] + [("-sV", False)] * 4)

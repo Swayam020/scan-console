@@ -40,7 +40,7 @@ def run(ctx: StageContext) -> StageResult:
         return StageResult("failed", reason="no in-scope addresses in the range")
     try:
         rc = ctx.guard.call("nmap", ["-sn", "-n", *targets, "-oX", "discover.xml"],
-                            "discover.log", timeout=SWEEP_TIMEOUT)
+                            "discover.log", timeout=SWEEP_TIMEOUT, exclusive=True)   # runs alone
     except subprocess.TimeoutExpired:
         return StageResult("failed", reason=timeout_reason(SWEEP_TIMEOUT))
     if rc != 0:

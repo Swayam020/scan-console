@@ -379,3 +379,27 @@ def test_scale_rates():
 def test_rates_are_at_least_one():
     low = Intensity(5, 10, 8, 3, 50, 16, 20, 16, preset="scale")
     assert nuclei_rl(low) == 1 and nmap_max_rate(low, 1) == 1 and naabu_rate(low, 0) >= 1
+
+
+# --- NMAP-1: a lone nmap call (it holds every nmap slot) gets the whole port_rate ---------------
+from scanengine.intensity import nmap_lone_rate    # noqa: E402
+
+
+def test_nmap_lone_rate_under_today_is_todays_value():
+    for hosts in (1, 15, 75, 256):
+        assert nmap_lone_rate(TODAY, hosts) == 300 == nmap_max_rate(TODAY, hosts)
+
+
+def test_nmap_lone_rate_under_scale():
+    assert nmap_lone_rate(SCALE, 256) == 1000          # min(1000, 20 * 256), not 1000 // 16
+    assert nmap_lone_rate(SCALE, 10) == 200            # min(1000, 20 * 10)
+    assert nmap_lone_rate(SCALE, 1) == 20
+    assert nmap_lone_rate(SCALE, 0) == 20              # no host counts as one
+
+
+def test_nmap_lone_rate_is_clamped_and_lowered():
+    loud = Intensity(port_rate=9999, port_device_rate=300, preset="scale")
+    assert nmap_lone_rate(loud, 256) == CEILINGS["port_rate"]     # 2000, never 9999
+    low = resolve_intensity(parse_intensity({"port_rate": 100}, "s", required=True))[0]
+    assert nmap_lone_rate(low, 256) == 100             # a lower site value wins
+    assert nmap_lone_rate(Intensity(5, 10, 8, 3, 50, 16, 20, 16, preset="scale"), 256) == 3

@@ -238,3 +238,11 @@ def nmap_max_rate(intensity: Intensity, hosts: int) -> int:
     capped, _ = clamp_to_ceiling(intensity)
     return max(1, min(capped.port_rate // slots_of(capped, "nmap"),
                       capped.port_device_rate * max(1, hosts)))
+
+
+def nmap_lone_rate(intensity: Intensity, hosts: int) -> int:
+    """The --max-rate of one nmap call that runs alone (NMAP-1): it holds every nmap slot, so it
+    may take the whole scan-wide port_rate, still no more than the per-device rate times the
+    hosts. Under `today` (one nmap slot) it equals nmap_max_rate."""
+    capped, _ = clamp_to_ceiling(intensity)
+    return max(1, min(capped.port_rate, capped.port_device_rate * max(1, hosts)))

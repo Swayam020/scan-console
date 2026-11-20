@@ -85,6 +85,7 @@ class FakeGuard:
         self.calls: list[tuple[str, list[str]]] = []
         self.logs: list[str] = []
         self.timeouts: list[float | None] = []
+        self.exclusive: list[bool] = []        # each call's `exclusive=` (NMAP-1, ruling R17)
         self.stopped = False
         self.intensity = None        # like Guard.intensity; None = the product default
         self.vet = vet
@@ -117,8 +118,9 @@ class FakeGuard:
         from scanengine.intensity import DEFAULT_INTENSITY, tls_parallel_of
         return tls_parallel_of(self.intensity or DEFAULT_INTENSITY)
 
-    def call(self, tool, args, log_name, timeout=None):
+    def call(self, tool, args, log_name, timeout=None, *, exclusive=False):
         self.calls.append((tool, list(args)))
+        self.exclusive.append(exclusive)
         if self.vet:
             self._vet(tool, list(args))
         self.logs.append(log_name)
