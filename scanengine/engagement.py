@@ -459,6 +459,35 @@ def load_profiles(path) -> dict:
     return {name: validate_profile(str(name), entry) for name, entry in doc.items()}
 
 
+def stage_problems(profiles: dict, profile: str, stages) -> list[str]:
+    """Every stage a run asked for that its profile does not run, one refusal line each; empty
+    means the selection is inside the profile (SAFE1, architect review 20 Nov).
+
+    An engagement approves profiles by name, and `check` above compares only that name: the
+    approval never sees `--stages`. So the profile's own `stages:` list in config/profiles.yml is
+    what a profile name means, and a run may narrow it — `standard` with `--stages ports,web` is a
+    smaller standard run — but never widen it: a `quick` approval running `versions`, `smb`, `tls`
+    or anything else `quick` does not list is a run nobody approved. The CLI and the console both
+    call this one function, so a stage the form refuses is the stage `scan run` would refuse, in
+    the same words.
+
+    Unknown stage names are the caller's own refusal (each caller already says "unknown stage" with
+    the full list to choose from), so a caller passes only the known ones and a typo is not refused
+    twice; one that does reach here is refused like any other stage outside the profile. A profile
+    whose entry names no `stages:` list allows nothing: a run that names its stages under it is
+    refused rather than read as unbounded. The line names the file, the profile and the field, as
+    every profiles.yml refusal does. The checksum is untouched: the binding is the profile name the
+    approval already hashes, read against the product's own profile file."""
+    entry = profiles.get(profile) if isinstance(profiles, dict) else None
+    allowed = entry.get("stages") if isinstance(entry, dict) else None
+    allowed = [str(s) for s in allowed] if isinstance(allowed, (list, tuple)) else []
+    shown = ", ".join(allowed) if allowed else "none"
+    return [f"stage {s!r} is not in profile {profile!r} "
+            f"(profiles.yml: {profile}: stages: {shown}); "
+            f"an approval for {profile!r} covers only those stages"
+            for s in dict.fromkeys(stages) if s not in allowed]
+
+
 def extra_ports(profile) -> list[int]:
     """The AI-service ports (AI1) one loaded profile names, [] when it names none."""
     ports = profile.get("extra_ports") if isinstance(profile, dict) else None

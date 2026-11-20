@@ -220,6 +220,41 @@ def test_run_refuses_an_unknown_stage_before_the_engagement(site, tmp_path, caps
     assert not (tmp_path / "runs").exists()
 
 
+def test_run_refuses_a_stage_its_profile_does_not_run(site, tmp_path, monkeypatch, capsys):
+    """SAFE1: a `quick` approval is an approval for quick's stages. `--stages versions` under
+    `--profile quick` is a stage nobody approved, refused before the gate, the run folder and the
+    first packet, in a line that names the stage, the profile and the profiles.yml field."""
+    approve(site)                                          # quick is approved: only the stage is wrong
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args("--stages", "discover,versions")) == 2
+    err = capsys.readouterr().err
+    assert "'versions'" in err and "'quick'" in err and "profiles.yml: quick: stages" in err
+    refusals = [line for line in err.splitlines() if line.startswith("stage '")]
+    assert len(refusals) == 1 and refusals[0].startswith("stage 'versions'")   # discover is quick's own
+    assert seen == {} and not (tmp_path / "runs").exists()
+
+
+def test_run_help_says_stages_must_be_a_subset_of_the_profiles(capsys):
+    """SAFE1 follow-up: `scan run --help` and the module docstring say what the gate enforces, so an
+    operator reads the rule before the refusal teaches it."""
+    with pytest.raises(SystemExit):
+        cli.main(["run", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "subset of --profile's stages" in out
+    assert "subset of --profile's stages" in " ".join(cli.__doc__.split())
+
+
+def test_run_allows_a_subset_of_its_profiles_stages(site, monkeypatch):
+    """SAFE1: narrowing is allowed — `standard` with `--stages ports,web` runs exactly those."""
+    approve(site, profiles=("quick", "standard"))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,
+                     "--profile", "standard", "--stages", "ports,web", "--no-baseline"]) == 0
+    names = list(json.loads((seen["ctx"].run_dir / "run.json").read_text())["stages"])
+    assert "ports" in names and "web" in names
+    assert not {"versions", "smb", "tls", "ssh"} & set(names)
+
+
 def test_run_refuses_a_range_outside_the_site_scope(site, tmp_path, capsys):
     assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", "198.51.100.0/24",
                      "--profile", "quick", "--no-baseline"]) == 2

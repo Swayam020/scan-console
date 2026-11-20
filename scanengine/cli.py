@@ -6,6 +6,9 @@
            [--run-id ID]
                                       a `--range` is a network address: `--range 192.0.2.5/28` is
                                       refused, never read as 192.0.2.0/28 (ONE-LIST #12)
+                                      `--stages` must be a subset of --profile's stages
+                                      (config/profiles.yml): a run may narrow its profile, never
+                                      add a stage the approved profile does not run (SAFE1)
                                       `--target` names a host to scan (repeatable; one flag may
                                       list several, comma-separated). Each is resolved once, here,
                                       before any run folder, and what it resolves to is in scope for
@@ -287,6 +290,15 @@ def cmd_run(args) -> int:
     unknown = sorted(set(selected) - set(STAGE_ORDER))
     if unknown:
         return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(STAGE_ORDER)}")
+    # SAFE1: the approval names a profile, so the profile's own stages are all it approves. A run
+    # may narrow them (`--stages ports,web` under standard), never add one: a quick approval is not
+    # an approval for `versions`. One line per stage, before the gate and the run folder; the same
+    # function refuses the console's form, so both say it in the same words.
+    outside = engagement.stage_problems(profiles, args.profile, selected)
+    for problem in outside:
+        print(problem, file=sys.stderr)
+    if outside:
+        return 2
     if args.run_id is not None and not RUN_ID_RE.match(args.run_id):
         return _refused(f"run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2 for a second run in the same second")
@@ -1389,7 +1401,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--target", action="append", dest="target_names", default=[],
                    metavar="NAME", help="a hostname to scan; repeatable, or several in one flag")
     r.add_argument("--profile", choices=("quick", "standard", "full"), default="quick")
-    r.add_argument("--stages")
+    r.add_argument("--stages", metavar="a,b",
+                   help="comma-separated stages to run; must be a subset of --profile's stages "
+                        "(config/profiles.yml), default all of them")
     r.add_argument("--no-baseline", action="store_true")
     r.add_argument("--no-analyst", action="store_true")   # no model call: the report has no notes
     r.add_argument("--full-web", action="store_true")     # nuclei on every web service, none carried
