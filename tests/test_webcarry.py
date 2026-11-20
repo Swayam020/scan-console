@@ -188,6 +188,37 @@ def test_no_profile_name_is_no_baseline(tmp_path):
     assert webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", None, NUCLEI, TPL, scope_sha256=SCOPE)[0] is None
 
 
+def _tech_run(tmp_path, rule, sha):
+    make_run(tmp_path, "20261113_100000", httpx=[hx()],
+             web_counts={"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": rule,
+                         "pass_b_map_sha256": sha} | TPL)
+    return current(tmp_path)
+
+
+def test_another_pass_b_tag_map_is_no_baseline(tmp_path):
+    cur = _tech_run(tmp_path, "B-tech/v1", "old-map")
+    base, why = webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE, pass_b_rule="B-tech/v1",
+                                       pass_b_map_sha256="new-map")
+    assert base is None and "another Pass B tag map" in why
+    base, why = webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE, pass_b_rule="B-tech/v1",
+                                       pass_b_map_sha256="old-map")
+    assert base is not None
+
+
+def test_a_fallback_pass_b_baseline_only_serves_a_fallback_run(tmp_path):
+    from scanengine.nuclei_pass_b import PASS_B_FALLBACK_RULE
+    cur = _tech_run(tmp_path, PASS_B_FALLBACK_RULE, None)
+    ask = dict(scope_sha256=SCOPE)
+    assert webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL, **ask,
+                                  pass_b_rule=PASS_B_FALLBACK_RULE)[0] is not None
+    for rule in ("B-tech/v1", PASS_B_AS_RULE):
+        base, why = webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL, **ask,
+                                           pass_b_rule=rule)
+        assert base is None and "Pass B rule" in why
+
+
 # --- plan -------------------------------------------------------------------------------------
 
 def _base(tmp_path, checked_at="2026-11-13T10:00:00+05:30", rows=None, **kw):

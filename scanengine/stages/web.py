@@ -62,7 +62,9 @@ from scanengine.nuclei_pass_a import (
 )
 from scanengine.nuclei_pass_b import (
     PASS_B_AS_RULE,
+    PASS_B_FALLBACK_RULE,
     PASS_B_RULE,
+    PASS_B_TAGS_FILE,
     PassB,
     load_tag_map,
     select_pass_b,
@@ -392,16 +394,15 @@ def _nuclei_version(ctx: StageContext) -> str | None:
 
 
 def _plan_carry(ctx: StageContext, urls: list[str], templates: dict,
-                url_ips: dict[str, str] | None = None, per_device: bool = False,
-                tag_map: dict | None = None):
+                url_ips: dict[str, str] | None = None, pass_b_rule: str = PASS_B_AS_RULE,
+                pass_b_map_sha256: str | None = None):
     """(plan, baseline or None, why there is none, this run's fingerprints). `url_ips` maps the
     name urls to the address each was pinned to, so the MAC test sees the device."""
     fps = webcarry.current_fingerprints(ctx.run_dir / "httpx.json")
     baseline, why = (None, None) if ctx.full_web else webcarry.load_baseline(
         ctx.run_dir, ctx.label, ctx.profile_name, _nuclei_version(ctx), templates,
         scope_sha256=ctx.scope_sha256,
-        pass_b_rule=PASS_B_RULE if per_device else PASS_B_AS_RULE,
-        pass_b_map_sha256=tag_map_sha256(tag_map or {}) if per_device else None)
+        pass_b_rule=pass_b_rule, pass_b_map_sha256=pass_b_map_sha256)
     try:
         now = datetime.fromisoformat(ctx.started)
     except (TypeError, ValueError):
@@ -450,7 +451,17 @@ def run(ctx: StageContext) -> StageResult:
     # B1 (Pass B from httpx's tech, no -as) is the scale preset's: under today (one nuclei slot) the
     # web stage keeps main's -as exactly (ruling R2); the same condition splits the calls per device
     per_device = slots_of(ctx.intensity, "nuclei") > 1
-    tag_map = load_tag_map() if per_device else {}
+    tag_map: dict[str, list[str]] = {}
+    fallback: str | None = None      # R18: why Pass B is main's -as under scale, when it must be
+    if per_device:
+        tag_map, map_error = load_tag_map(PASS_B_TAGS_FILE)
+        tree_ok = ctx.templates_dir is not None and Path(ctx.templates_dir).is_dir()
+        fallback = ("httpx unusable" if not httpx else "no templates dir" if not tree_ok
+                    else f"tag map unreadable: {map_error}" if map_error else None)
+    # (the rule, tag-map digest) this run's Pass B is recorded and carried under
+    pb_rule = (PASS_B_AS_RULE if not per_device else
+               PASS_B_FALLBACK_RULE if fallback else PASS_B_RULE)
+    pb_sha = tag_map_sha256(tag_map) if pb_rule == PASS_B_RULE else None
     counts: dict = {"urls": len(plain_urls) + sum(len(g) for g in name_groups.values())}
     confirmed: dict[str, list[_NameProbe]] = {}     # name -> probes httpx answered (or, with no
     if httpx and (plain_urls or names_order):       # httpx, all of this name's candidates)
@@ -515,7 +526,7 @@ def run(ctx: StageContext) -> StageResult:
     selected = list_pass_a(ctx.templates_dir)
     templates = webcarry.templates_identity(ctx.templates_dir, len(selected))
     # incremental: only with httpx (no fingerprints without it)
-    carry = _plan_carry(ctx, urls, templates, url_ips, per_device, tag_map) if httpx else None
+    carry = _plan_carry(ctx, urls, templates, url_ips, pb_rule, pb_sha) if httpx else None
     if carry is not None:
         plan, baseline, why, fps = carry
         lines = webcarry.carry_findings(baseline, plan, webcarry.host_ports(ctx.run_dir)) \
@@ -543,13 +554,15 @@ def run(ctx: StageContext) -> StageResult:
         "pass_a_rule": PASS_A_RULE,
         "pass_a_templates_selected": len(selected),
         "templates_sha256": templates["templates_sha256"],
-        "pass_b_rule": PASS_B_RULE if per_device else PASS_B_AS_RULE,
-        "pass_b_map_sha256": tag_map_sha256(tag_map) if per_device else None,
+        "pass_b_rule": pb_rule,
+        "pass_b_map_sha256": pb_sha,
         "pass_b_templates_selected": "not available",
         "pass_b_total_requests": "not available",
         # until pass B has run these are its own words, not a count of nothing
         "pass_b_services_without_tags": NOT_RUN,
     }
+    if fallback:
+        counts["pass_b_fallback"] = fallback
     ctx.report_counts(dict(counts))
     if not urls:                                   # every service unchanged: no nuclei call at all
         counts |= {"pass_a_total_requests": ALL_CARRIED, "pass_a_requests_per_service": ALL_CARRIED,
@@ -583,7 +596,7 @@ def run(ctx: StageContext) -> StageResult:
     # Under today every call keeps main's -as.
     pass_b: dict[int, PassB] = {}
     without_tags = 0
-    if per_device:
+    if per_device and not fallback:
         index: dict[str, list[str]] | None = None
         dropped_tags: dict[str, int] = {}
         for job in jobs:
@@ -640,8 +653,8 @@ def run(ctx: StageContext) -> StageResult:
 
     def pass_b_args(job: _Job) -> list[str]:
         return ([a for url in job.ask for a in ("-u", url)] + job.pin
-                + ([a for path in pass_b[id(job)].paths for a in ("-t", path)] if per_device
-                   else ["-as"])
+                + ([a for path in pass_b[id(job)].paths for a in ("-t", path)]
+                   if per_device and not fallback else ["-as"])
                 + ["-jle", job.out_b, "-nc"])
 
     def call(args: list[str], log: str) -> int | None:
@@ -686,7 +699,7 @@ def run(ctx: StageContext) -> StageResult:
         for job in unit:
             if abort.is_set():
                 return
-            if per_device and id(job) not in pass_b:
+            if per_device and not fallback and id(job) not in pass_b:
                 continue
             ran_b.set()
             rc = call(pass_b_args(job), job.log_b)
@@ -734,7 +747,7 @@ def run(ctx: StageContext) -> StageResult:
     # a Pass A that failed or a kill leaves Pass B's words as they are (not run), never a count of nothing
     b_done = ran_b.is_set() and not timeouts_b
     if per_device:
-        b_done = not (failures_a or timeouts_a or timeouts_b)
+        b_done = not (failures_a or timeouts_a or timeouts_b or failures_b)
     if b_done:
         counts["pass_b_services_without_tags"] = (without_tags if per_device
                                                   else _pass_b_skips(ctx.run_dir))

@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
-from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_RULE
+from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
 from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
 from scanengine.run import RunState
 
@@ -259,7 +259,7 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     # Pass B is `-as` under today and httpx's tech list under scale (and that list depends on
     # config/pass-b-tags.yml): coverage differs, so a baseline of the other kind is no baseline
     rule_b = (web.counts or {}).get("pass_b_rule")
-    if rule_b not in (PASS_B_AS_RULE, PASS_B_RULE) or rule_b != pass_b_rule:
+    if rule_b not in (PASS_B_AS_RULE, PASS_B_RULE, PASS_B_FALLBACK_RULE) or rule_b != pass_b_rule:
         return None, f"run {prev.name} used another Pass B rule"
     if (web.counts or {}).get("pass_b_map_sha256") != pass_b_map_sha256:
         return None, f"run {prev.name} used another Pass B tag map"

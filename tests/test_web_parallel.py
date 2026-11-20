@@ -31,7 +31,6 @@ TABLE = {"192.0.2.3": [(443, "https", True)],
          "192.0.2.7": [(8080, "http", False)],
          "192.0.2.50": [(80, "http", False)]}
 TPL_ARGS = [a for path in pass_a_template_paths() for a in ("-t", path)]
-PB_ARGS = ["-t", NGINX_TEMPLATE]       # Pass B for httpx's "Nginx" (every URL the Play answers)
 
 
 def urls_of(args):
@@ -266,7 +265,7 @@ def scale_counts():
     from scanengine.nuclei_pass_b import PASS_B_RULE, load_tag_map, tag_map_sha256
     from test_webcarry import TPL
     return {"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": PASS_B_RULE,
-            "pass_b_map_sha256": tag_map_sha256(load_tag_map())} | TPL
+            "pass_b_map_sha256": tag_map_sha256(load_tag_map()[0])} | TPL
 
 
 def test_a_today_run_does_not_carry_from_a_scale_baseline(tmp_path):
