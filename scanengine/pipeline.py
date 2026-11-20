@@ -7,6 +7,7 @@ model) and `report` (report.html + report.pdf). Neither can fail the run: the fi
 with its reason, never a failed scan. A run.json that does not list them (an older caller) runs
 neither."""
 import threading
+from dataclasses import asdict
 from datetime import date, datetime
 
 from scanengine import analyst, cdn, exceptions as site_exceptions, inventory, report, vulns
@@ -14,6 +15,7 @@ from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped
+from scanengine.intensity import clamp_to_ceiling
 from scanengine.run import RunState, now_iso
 from scanengine.site import SiteError, scope_sha256
 from scanengine.stages import StageContext
@@ -52,6 +54,7 @@ def _attempt(stage, func) -> None:
 def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                  registry: dict | None = None) -> RunState:
     registry = registry or default_registry()
+    state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
     for name in STAGE_ORDER:
         stage = state.stages.get(name)
         if stage is None:

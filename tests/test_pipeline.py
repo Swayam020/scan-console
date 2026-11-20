@@ -232,3 +232,20 @@ def test_pipeline_writes_counts_while_a_stage_is_running(tmp_path):
     assert seen == {"total_requests": 106880, "eta_s": 2137.6}
     assert state.stages["web"].state == "done"
     assert state.stages["web"].counts["total_requests"] == 106880
+
+
+def test_run_records_resolved_intensity(tmp_path):
+    """run.json says how fast the run really was: every Intensity field, preset included, as the
+    guard's last cap leaves it (an over-ceiling value is recorded clamped, an open key filled)."""
+    import dataclasses
+    from scanengine.intensity import Intensity, clamp_to_ceiling
+    run = setup(tmp_path)
+    asked = Intensity(preset="scale", preset_explicit=True, web_rps=99999)
+    ctx = make_ctx(run, intensity=asked)
+    state = run_pipeline(new_state(["discover"]), ctx, {}, {"discover": ok()})
+    expected = dataclasses.asdict(clamp_to_ceiling(asked)[0])
+    assert set(state.intensity) == {f.name for f in dataclasses.fields(Intensity)}
+    assert "preset" in state.intensity
+    assert state.intensity == expected and state.intensity["web_rps"] == 1600
+    assert json.loads((run / "run.json").read_text())["intensity"] == expected
+    assert RunState.load(run).intensity == expected
