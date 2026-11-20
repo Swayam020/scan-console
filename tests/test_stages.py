@@ -2153,3 +2153,95 @@ def test_a_sequential_timeout_is_not_retried(tmp_path):
     assert result.counts["checked"] == 1 and result.counts["failed"] == 1
     assert "retried" not in result.counts and "recovered" not in result.counts
     assert not (tmp_path / "tls" / "192.0.2.7_443.retry.json").exists()
+
+
+# --- ports: confirm by port-list group, naabu rate by host count (scan-speed Task 7) ----------
+import re                                                           # noqa: E402
+
+from scanengine.grammar import GRAMMARS, Ctx                         # noqa: E402
+from scanengine.guard import Guard                                   # noqa: E402
+from scanengine.intensity import SCALE, TODAY                        # noqa: E402
+
+GROUPED = [("192.0.2.2", 22), ("192.0.2.2", 80), ("192.0.2.3", 80), ("192.0.2.3", 22),
+           ("192.0.2.4", 443)]
+
+
+def confirm_all(tmp_path, found):
+    """naabu finds `found`; each nmap call answers with an XML of exactly the hosts and ports it was
+    asked about (so a probe of an unfound port would show up in ports.json)."""
+    def handler(tool, args, log):
+        if tool == "naabu":
+            (tmp_path / "naabu.json").write_text("".join(naabu_line(*f) for f in found))
+            return 0
+        ps = [int(p) for p in args[args.index("-p") + 1].split(",")]
+        ips = [a for a in args[args.index("--stats-every") + 2:] if a != "-oX" and a[0].isdigit()]
+        out = tmp_path / args[args.index("-oX") + 1]
+        out.write_text(nmap_xml(*(xhost(ip, ports="".join(xport(p, "x") for p in ps)) for ip in ips)))
+        return 0
+    return FakeGuard(tmp_path, handler=handler)
+
+
+def test_today_argv_equals_main(tmp_path):
+    # one nmap slot: main's single call over the union of the ports and every host that has one
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    guard = confirm_all(tmp_path, GROUPED)
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100}, intensity=TODAY,
+                       tools=tool_infos("nmap", "naabu")))
+    assert guard.calls[1:] == [
+        ("nmap", ["-sT", "-Pn", "-n", "-p", "22,80,443", "--max-retries", "1", "--stats-every",
+                  "30s", "192.0.2.2", "192.0.2.3", "192.0.2.4", "-oX", "ports.xml"])]
+    assert guard.logs[1:] == ["ports.log"] and not (tmp_path / "ports").exists()
+
+
+def test_confirm_groups_by_port_list(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    guard = confirm_all(tmp_path, GROUPED)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100}, intensity=SCALE,
+                                tools=tool_infos("nmap", "naabu")))
+    nmaps = sorted(a for t, a in guard.calls if t == "nmap")
+    assert len(nmaps) == 2
+    assert sorted((a[a.index("-p") + 1], a[a.index("-oX") - 1], a[a.index("-oX") + 1])
+                  for a in nmaps) == [("22,80", "192.0.2.3", "ports/0.xml"),
+                                      ("443", "192.0.2.4", "ports/1.xml")]
+    assert sorted(guard.logs) == ["naabu.log", "ports/0.log", "ports/1.log"]
+    vet_calls(guard)
+    assert result.state == "done" and result.counts["open_ports"] == 5
+    # the per-group files are what derive reads back (a re-derive of a finished run)
+    assert ports.derive(tmp_path).counts == {"hosts": 3, "with_open": 3, "open_ports": 5}
+
+
+def test_no_host_probed_on_port_naabu_did_not_find(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    guard = confirm_all(tmp_path, GROUPED)
+    ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100}, intensity=SCALE,
+                       tools=tool_infos("nmap", "naabu")))
+    saved = {ip: [p["port"] for p in ps] for ip, ps in read(tmp_path, "ports.json").items()}
+    assert saved == {"192.0.2.2": [22, 80], "192.0.2.3": [22, 80], "192.0.2.4": [443]}
+
+
+def test_confirm_failure_is_failed_under_scale(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    ok = confirm_all(tmp_path, GROUPED)
+    guard = FakeGuard(tmp_path, handler=lambda t, a, l: ok.handler(t, a, l) if t == "naabu" else 1)
+    result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100}, intensity=SCALE,
+                                tools=tool_infos("nmap", "naabu")))
+    assert result.state == "failed" and result.reason == "nmap exited 1"
+
+
+def test_naabu_rate_by_host_count(tmp_path):
+    """The stage names no rate; the real guard injects it from the call's own host count."""
+    def naabu_rate_for(n):
+        run = tmp_path / str(n)
+        run.mkdir()
+        hosts = [f"192.0.2.{i}" for i in range(10, 10 + n)]
+        (run / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
+                                                    for ip in hosts]))
+        guard = FakeGuard(run, handler=lambda t, a, l: 0)
+        scope = make_ctx(run, guard).scope
+        ports.run(make_ctx(run, guard, profile={"top_ports": 100}, intensity=SCALE,
+                           tools=tool_infos("nmap", "naabu")))
+        real = Guard(Ctx(scope, run, tmp_path / "tpl"), tmp_path / f"audit{n}.jsonl",
+                     {"naabu": "/bin/true"}, GRAMMARS, intensity=SCALE)
+        argv = real.vet(*guard.calls[0])
+        return argv[argv.index("-rate") + 1]
+    assert naabu_rate_for(75) == "1000" and naabu_rate_for(1) == "20"

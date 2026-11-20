@@ -17,8 +17,10 @@ is still done with everything the first call found. `full` asks for none: it alr
 """
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from scanengine.intensity import slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, timeout_reason, usable
@@ -92,21 +94,9 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     extra_count = None if top == "full" or not extra \
         else _naabu_extra(ctx, ips, extra, privileged, found, wanted)
     if found:
-        # nmap confirms the union of the two files, so a port only the extra pass found is confirmed
-        # on the host that has it like any other
-        union = sorted({p for ps in found.values() for p in ps})
-        # -sT whatever the caps allow: the grammar has no -sS at all (dropped 14 Nov as unused),
-        # and a connect scan of known-open ports costs nothing extra
-        try:
-            rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, union)),
-                                         "--max-retries", "1", "--stats-every", "30s",
-                                         *sorted(found, key=ip_key), "-oX", "ports.xml"],
-                                "ports.log", timeout=NMAP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT))
-        if rc != 0:
-            return StageResult("failed", reason=f"nmap exited {rc}")
-        confirmed = {ip: h["ports"] for ip, h in parse_nmap(ctx.run_dir / "ports.xml").items()}
+        failed, confirmed = _confirm(ctx, found)
+        if failed is not None:
+            return failed
     else:
         confirmed = {}
     # every live host stays listed, an empty list when nothing is open, as M1's -Pn scan did
@@ -115,6 +105,54 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     if extra_count is not None:
         result.counts["extra_ports"] = extra_count
     return result
+
+
+def _confirm_argv(ports: list[int], hosts: list[str], out: str) -> list[str]:
+    """The nmap call that confirms known-open `ports` on `hosts` (the one place the confirmation's
+    nmap flags are spelled, so a backend without nmap replaces this and _confirm_calls only).
+    -sT whatever the caps allow: the grammar has no -sS at all (dropped 14 Nov as unused), and a
+    connect scan of known-open ports costs nothing extra."""
+    return ["-sT", "-Pn", "-n", "-p", ",".join(map(str, ports)), "--max-retries", "1",
+            "--stats-every", "30s", *sorted(hosts, key=ip_key), "-oX", out]
+
+
+def _confirm_calls(ctx: StageContext, found: dict[str, list[int]]) -> list[tuple[list[str], str, str]]:
+    """(argv, log name, xml name) per confirmation call. With one nmap slot (`today`) it is main's
+    single call over the union of the open ports and every host that has one; with more, one call
+    per group of hosts sharing the same port list, so no host is probed on a port naabu did not
+    find open on it (ports/<n>.xml, groups in port-list order)."""
+    if slots_of(ctx.intensity, "nmap") <= 1:
+        union = sorted({p for ps in found.values() for p in ps})
+        return [(_confirm_argv(union, list(found), "ports.xml"), "ports.log", "ports.xml")]
+    (ctx.run_dir / "ports").mkdir(exist_ok=True)
+    groups: dict[tuple[int, ...], list[str]] = {}
+    for ip, ps in found.items():
+        groups.setdefault(tuple(sorted(ps)), []).append(ip)
+    return [(_confirm_argv(list(key), groups[key], f"ports/{n}.xml"), f"ports/{n}.log",
+             f"ports/{n}.xml") for n, key in enumerate(sorted(groups))]
+
+
+def _confirm(ctx: StageContext, found: dict[str, list[int]]):
+    """Run the confirmation calls (concurrently, as many as the nmap slots; the guard's budget
+    keeps one call per address at a time); (a failed StageResult or None, ip -> confirmed ports)."""
+    calls = _confirm_calls(ctx, found)
+    pool = ThreadPoolExecutor(max_workers=max(1, min(slots_of(ctx.intensity, "nmap"), len(calls))))
+    try:
+        futures = [pool.submit(ctx.guard.call, "nmap", argv, log, timeout=NMAP_TIMEOUT)
+                   for argv, log, _ in calls]
+        for future in futures:
+            try:
+                rc = future.result()
+            except subprocess.TimeoutExpired:
+                return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT)), {}
+            if rc != 0:
+                return StageResult("failed", reason=f"nmap exited {rc}"), {}
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    confirmed: dict[str, list[dict]] = {}
+    for _, _, xml in calls:
+        confirmed |= {ip: h["ports"] for ip, h in parse_nmap(ctx.run_dir / xml).items()}
+    return None, confirmed
 
 
 def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged: bool,
@@ -156,9 +194,11 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
 
 
 def derive(run_dir: Path) -> StageResult:
-    """ports.json from ports.xml, and from ports-extra.xml too when the profile named extra ports
+    """ports.json from ports.xml (and the per-group ports/<n>.xml), and from ports-extra.xml too when the profile named extra ports
     (AI1): per address the two listings are merged, de-duplicated by port number, lowest first."""
-    parsed = parse_nmap(run_dir / "ports.xml")
+    parsed = parse_nmap(run_dir / "ports.xml") if (run_dir / "ports.xml").exists() else {}
+    for part in sorted((run_dir / "ports").glob("*.xml"), key=lambda f: int(f.stem)):
+        parsed |= parse_nmap(part)             # one call per port-list group: disjoint addresses
     extra = parse_nmap(run_dir / EXTRA_XML) if (run_dir / EXTRA_XML).exists() else {}
     for ip, host in extra.items():
         first = parsed.get(ip)
