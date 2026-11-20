@@ -93,6 +93,7 @@ class Guard:
         self.stopped = False
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
+        self._audit_lock = threading.Lock()          # independent of _lock: _audit runs under it
 
     def vet(self, tool: str, args: list[str]) -> list[str]:
         try:
@@ -306,9 +307,10 @@ class Guard:
     def _audit(self, record: dict) -> None:
         """The record is this guard's, the write is auditlog's, so a site's log has one writer and a
         purge can rotate it in front of a line this guard is about to add."""
-        append(self.audit_path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                 "run": self.ctx.run_dir.name,
-                                 **self.audit_extra, **record})
+        with self._audit_lock:
+            append(self.audit_path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                     "run": self.ctx.run_dir.name,
+                                     **self.audit_extra, **record})
 
 
 def _kill_group(proc: subprocess.Popen, grace: float = 5.0) -> None:

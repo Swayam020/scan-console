@@ -271,3 +271,25 @@ def test_the_line_guard_writes_is_the_line_append_writes(ctx, tmp_path):
     direct = tmp_path / "direct" / AUDIT                       # a parent append() has to create
     auditlog.append(direct, json.loads(written))
     assert direct.read_text() == written
+
+
+def test_concurrent_appends_all_parse(tmp_path):
+    """Many guard calls in flight append at once (scan speed): every line stays whole."""
+    import threading
+    from pathlib import Path
+    from scanengine import auditlog
+    path = Path(tmp_path) / "audit.jsonl"
+    big = ["x" * 100] * 200                      # about 20 KB of args per record
+
+    def work(t):
+        for i in range(50):
+            auditlog.append(path, {"t": t, "i": i, "args": big})
+
+    threads = [threading.Thread(target=work, args=(t,)) for t in range(32)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    lines = path.read_text().splitlines()
+    assert len(lines) == 32 * 50
+    assert len({(r["t"], r["i"]) for r in map(json.loads, lines)}) == 1600

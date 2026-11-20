@@ -19,6 +19,7 @@ scan, and never from a dry run.
 """
 import hashlib
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from scanengine.run import private_mkdir
 AUDIT = "audit.jsonl"
 ROTATED_GLOB = "audit-*.jsonl"   # every name rotated_name gives; never matches AUDIT
 ROTATED_MAX = 100                # first free of 1..100 for one second, then refuse
+_APPEND_LOCK = threading.Lock()  # many guard calls in flight (scan speed): one line at a time
 CHUNK = 1024 * 1024              # a big log is hashed as a stream, never read all at once
 
 
@@ -39,8 +41,9 @@ def append(path: Path, record: dict) -> None:
     """One audit line, created parents included (owner-only, like every folder the engine makes for
     a site's data: SAFE3); append mode, so nothing already written moves."""
     private_mkdir(path.parent, exist_ok=True)
-    with open(path, "a") as f:
-        f.write(json.dumps(record) + "\n")
+    line = json.dumps(record) + "\n"
+    with _APPEND_LOCK, open(path, "a") as f:
+        f.write(line)                     # one write per record, so a line is never interleaved
 
 
 def rotated_name(ts: datetime, n: int) -> str:
