@@ -3,7 +3,10 @@
 web_rps / web_concurrency: nuclei's -rl/-c, and httpx's -rl/-t (never above httpx's own caps of
 HTTPX_RPS_MAX / HTTPX_THREADS_MAX). tls_parallel: how many testssl.sh children the tls stage's one
 mass-mode call may run at once (testssl's MAX_PARALLEL). port_rate: naabu's -rate, packets per
-second. The guard is the last word: callers can never pass -rl/-c/-t/-rate or MAX_PARALLEL, and
+second, and nmap's --max-rate too (SAFE2): one rate source for both port scanners, so a fragile
+network quiets nmap's sweep, connect scan and -sV the way it quiets naabu. nmap also gets a
+--max-hostgroup of NMAP_HOSTGROUP_MAX, a product bound no site or approval moves. The guard is the
+last word: callers can never pass -rl/-c/-t/-rate, --max-rate/--max-hostgroup or MAX_PARALLEL, and
 values above a product or a tool ceiling are clamped here and in the guard, never forwarded as-is.
 
 tls_parallel and port_rate are optional everywhere: None on a site means the product default (4
@@ -26,6 +29,13 @@ PORT_RATE_CEILING = 300        # a site or an engagement can only slow naabu dow
 # a louder site does not make httpx louder, but a fragile network does make it quieter.
 HTTPX_RPS_MAX = 50
 HTTPX_THREADS_MAX = 10
+# nmap's --max-hostgroup (SAFE2): how many hosts one nmap call scans in parallel. 64 is the group
+# nmap itself picks for a connect scan of 16 ports or more (nmap.cc determineScanGroupSize:
+# max(1024 / tcp ports, 64)), so the bound changes nothing for a --top-ports scan or a -sV of many
+# ports; it bites on a call with few ports (the naabu-then-nmap confirmation of a handful), where
+# nmap would otherwise grow the group towards 1024 hosts at once. A fixed product bound, not a
+# run setting: --max-rate is what a site or an approval turns down.
+NMAP_HOSTGROUP_MAX = 64
 
 
 @dataclass(frozen=True)
@@ -164,3 +174,11 @@ def httpx_limits(intensity: Intensity) -> tuple[int, int]:
     before the caps existed, and a quiet one makes it quieter."""
     capped, _ = clamp_to_ceiling(intensity)                 # the run was already told about these
     return min(capped.web_rps, HTTPX_RPS_MAX), min(capped.web_concurrency, HTTPX_THREADS_MAX)
+
+
+def nmap_limits(intensity: Intensity) -> tuple[int, int]:
+    """The (--max-rate, --max-hostgroup) to inject for nmap (SAFE2): the rate is naabu's own
+    port_rate_of — the same set value (default 300 pps) under the same ceiling, so the two port
+    scanners can never disagree about how loud the run may be — and the host group is the fixed
+    NMAP_HOSTGROUP_MAX. Before this nmap ran at whatever -T3 adapted to, with no cap at all."""
+    return port_rate_of(intensity), NMAP_HOSTGROUP_MAX

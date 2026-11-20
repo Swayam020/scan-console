@@ -342,6 +342,71 @@ def test_guard_refuses_a_caller_naabu_rate(ctx, tmp_path):
 
 
 
+# --- SAFE2: nmap takes the run's port_rate as naabu does, and a bounded host group --------------
+@pytest.mark.parametrize("intensity,rate", [
+    (None, "300"),                     # the same 300 pps naabu has always been forced with
+    (_I(50, 10, None, 100), "100"),    # a site or an approval can only lower it
+    (_I(50, 10, None, 400), "300")])   # and never above the ceiling
+def test_guard_injects_nmap_rate_and_hostgroup_from_the_run_caps(ctx, tmp_path, intensity, rate):
+    argv = rate_guard(ctx, tmp_path, "nmap", intensity).vet(
+        "nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5", "-oX", "ports.xml"])
+    want = ["--max-rate", rate, "--max-hostgroup", "64"]
+    # the binary, the vetted call, the grammar's -T3 (kept), then the guard's two limits
+    assert argv[1:] == ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5",
+                        "-oX", str((ctx.run_dir / "ports.xml").resolve()), "-T3", *want]
+    assert argv.count("--max-rate") == 1 and argv.count("--max-hostgroup") == 1
+    assert audit_lines(tmp_path)[-1]["args"][-4:] == want      # the audited line carries them
+
+
+@pytest.mark.parametrize("extra", [
+    ["--max-rate", "300"], ["--max-rate", "9999"], ["--max-rate=1"],
+    ["--max-hostgroup", "64"], ["--max-hostgroup", "4096"], ["--min-hostgroup", "256"]])
+def test_guard_refuses_a_caller_nmap_rate_or_hostgroup(ctx, tmp_path, extra):
+    """Refused whatever the value, as naabu's -rate is: one at or under the cap is refused too, so
+    the audit log shows only the guard's own copy and never two that nmap would pick between."""
+    g = rate_guard(ctx, tmp_path, "nmap")
+    with pytest.raises(Refused):
+        g.vet("nmap", ["-sT", "-n", *extra, "192.0.2.5"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+@pytest.mark.parametrize("flag", ["--max-rate", "--max-hostgroup"])
+def test_guard_refuses_to_stack_a_second_nmap_limit_if_a_grammar_ever_allowed_one(ctx, tmp_path,
+                                                                                  flag):
+    """The belt: a grammar change that put either flag back must not mean two copies on the line."""
+    loose = {"nmap": Grammar(bare=frozenset({"-sT"}), valued={flag: int_between(1, 100000)},
+                             positional=target_ip, forced=("-T3",))}
+    g = make_guard(ctx, tmp_path, {"nmap": "/bin/true"}, loose)
+    with pytest.raises(Refused, match=f"nmap's {flag} is injected by the guard"):
+        g.vet("nmap", ["-sT", flag, "50", "192.0.2.5"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+def test_every_stage_nmap_call_comes_out_of_the_real_guard_with_the_run_limits(ctx, tmp_path):
+    """The three stages that call nmap (discover, ports without naabu, versions), as a FakeGuard
+    records them: none of them passes a rate or a host group, and each, vetted by a real Guard,
+    leaves with exactly the run's --max-rate and the bounded --max-hostgroup after -T3."""
+    from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
+    from scanengine.stages import discover, ports, versions
+    stage_dir = tmp_path / "stage"
+    stage_dir.mkdir()
+    (stage_dir / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.2", "mac": "",
+                                                       "seen_by": "tcp"}]))
+    (stage_dir / "ports.json").write_text(json.dumps({"192.0.2.2": [{"port": 22}]}))
+    xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")))
+    fake = FakeGuard(stage_dir, {"discover.xml": xml, "ports.xml": xml, "versions.xml": xml})
+    discover.run(make_ctx(stage_dir, fake))
+    ports.run(make_ctx(stage_dir, fake, profile={"top_ports": 100}, tools=tool_infos("nmap")))
+    versions.run(make_ctx(stage_dir, fake))
+    calls = [args for tool, args in fake.calls if tool == "nmap"]
+    assert len(calls) == 3
+    g = rate_guard(ctx, tmp_path, "nmap", _I(50, 10, None, 120))
+    for args in calls:
+        assert not any(t.startswith(("--max-rate", "--max-hostgroup")) for t in args), args
+        argv = g.vet("nmap", args)
+        assert argv[-5:] == ["-T3", "--max-rate", "120", "--max-hostgroup", "64"], argv
+
+
 # --- testssl-mass: MAX_PARALLEL / MAX_WAIT_TEST from the run's intensity (plan E) ---------------
 from scanengine.grammar import mass_line, mass_targets_path    # noqa: E402
 from scanengine.intensity import Intensity as _Intensity       # noqa: E402
