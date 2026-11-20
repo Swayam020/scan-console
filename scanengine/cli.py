@@ -468,12 +468,14 @@ def cmd_run(args) -> int:
                       site_runs / "audit.jsonl",
                       tools.paths(infos),
                       audit_extra=audit_extra,
-                      intensity=resolved, not_after=eng.end)
+                      intensity=resolved, not_after=eng.end,
+                      # the one ssh destination this run may reach: the site's SIEM (GUARD-W)
+                      siem_host=site.siem_host)
         ctx = StageContext(run_dir=run_dir, target_range=args.range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,
                            started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
-                           siem=siem.for_site(site) if "wazuh" in selected else None,
+                           siem=siem.for_site(site, guard=guard) if "wazuh" in selected else None,
                            site_rules=site.rules_file(), tools=infos,
                            site=site, analyst=not args.no_analyst, intensity=resolved,
                            tls_parallel_source=tls_parallel_source(site.intensity, eng.intensity),

@@ -4,6 +4,12 @@ Uses the triage skill's SSH_ASKPASS method. The askpass helper reads the passwor
 place; the password never enters argv, the repo, the run folder or a log. Scripts are sent on
 stdin to `sudo python3 -` and only read (global.db is opened mode=ro). The host and the
 credential file come from the site (see scanengine.siem), so nothing here names one deployment.
+
+The ssh argv is not built here (GUARD-W). SshRunner hands `[host, *args]` to the vetter it was
+given — a scan run's `Guard.vet_siem`, which vets it with the allow-only ssh grammar and writes the
+audit line, or `guard.siem_ssh_argv` for the doctor, which has no run — and runs exactly the argv
+that comes back. A refusal is a WazuhError naming the field, so the stage fails with the guard's
+reason and ssh never starts.
 """
 import os
 import shlex
@@ -11,6 +17,8 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+from scanengine.grammar import Refused
 
 AGENTS_PY = """\
 import sqlite3
@@ -121,27 +129,35 @@ def parse_agents(text: str) -> Register:
 
 
 class SshRunner:
-    def __init__(self, host: str, pass_file: Path, timeout: int = 120):
-        self.host, self.pass_file, self.timeout = host, pass_file, timeout
+    """One read-only script per call, on the manager over ssh. `vet` is required: there is no way
+    to build a runner whose ssh call skips the guard's grammar."""
+
+    def __init__(self, host: str, pass_file: Path, vet, timeout: int = 120):
+        self.host, self.pass_file, self.vet, self.timeout = host, pass_file, vet, timeout
 
     def __call__(self, script: str, args: list[str]) -> str:
         if not self.pass_file.exists():
             raise WazuhError(f"credential file {self.pass_file} is missing")
+        # vetted (and, in a run, audited) before any askpass helper exists: a refused call leaves
+        # nothing behind and never starts ssh
+        try:
+            argv = self.vet([self.host, *args])
+        except Refused as exc:
+            raise WazuhError(f"guard refused the ssh call: {exc}") from None
         with tempfile.TemporaryDirectory(prefix="scan-askpass-") as tmp:
             askpass = Path(tmp) / "askpass.sh"
             askpass.write_text(f'#!/bin/sh\ncat {shlex.quote(str(self.pass_file))}\n')
             askpass.chmod(0o700)
             env = {**os.environ, "SSH_ASKPASS": str(askpass), "SSH_ASKPASS_REQUIRE": "force",
                    "DISPLAY": os.environ.get("DISPLAY", ":0")}
-            remote = "sudo python3 - " + " ".join(shlex.quote(a) for a in args)
-            # `--` ends ssh's options, so the host is only ever the destination (OpenSSH getopt;
-            # checked with `ssh -G -- -oProxyCommand=id x`: refused as a hostname, never an option). M1
+            # the argv is the grammar's (scanengine/grammar.py, vet_siem_ssh): the options forced,
+            # `--` before the host so it is only ever the destination (OpenSSH getopt; checked with
+            # `ssh -G -- -oProxyCommand=id x`: refused as a hostname, never an option. M1), and the
+            # remote command `sudo python3 -` plus the shell-quoted args
             try:
                 proc = subprocess.run(
-                    ["ssh", "-q", "-o", "StrictHostKeyChecking=accept-new",
-                     "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
-                     "-o", "NumberOfPasswordPrompts=1", "--", self.host, remote],
-                    input=script, capture_output=True, text=True, env=env, timeout=self.timeout)
+                    argv, input=script, capture_output=True, text=True, env=env,
+                    timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 raise WazuhError(f"ssh to {self.host} timed out after {self.timeout} s") from None
         if proc.returncode != 0:
