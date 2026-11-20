@@ -126,6 +126,17 @@ NEW_ENGAGEMENT_FIX = "scan engagement new --site {site} … (after editing scope
 # nothing at all. The fix names the folder, since it is usually one of the three files, not one.
 NO_ALLOW = "scope.allow allows no address: a run over this site would scan nothing"
 SCOPE_FIX = "write the ranges this site may scan into {path}"
+# A deny list of nothing is the other scope problem the loader cannot refuse on, and it stops
+# nothing on its own: the site has a scope, it just excludes nothing from it, so every address in
+# `scope.allow` is fair game — the printer, the camera, the host someone was asked not to wake. The
+# two ways out are one line each, so the fix names both (`scanengine/site.py`: `_no_deny_list`).
+NO_DENY = ("scope.deny has no entries: nothing is excluded from scope.allow "
+           "(declare it with no_deny_list in site.yml)")
+NO_DENY_FIX = ("write the addresses never scanned into {deny}, "
+               "or declare it with no_deny_list in {yml}")
+# The ok line of a site that declared it: the counts the reader came for, with the declaration in
+# the place the deny count would have been.
+DECLARED_DENY = "no deny list (declared: {reason})"
 # The three verdicts, and the indent that starts a fix line under the id of the check it fixes.
 MARKS = {"ok": "[ok ]", "warn": "[WARN]", "miss": "[MISS]"}
 FIX_INDENT = " " * (len(MARKS["miss"]) + 1)        # mark plus its space, so the fix is under the id
@@ -493,15 +504,22 @@ def _engagement_checks(site: Site, now: datetime) -> list[Check]:
 
 def _scope_check(site: Site) -> Check:
     """The three scope files, as the site loader requires them: each there, each parsing, and
-    `scope.allow` allowing at least one address. Blocking, with the loader's own message as the
-    detail each time — `site.py:339-341`'s for a file that has gone, `scope.load_cidrs`'s for a line
-    it cannot read (`scanengine/scope.py:37-43`), naming the file, the line number and
-    `ipaddress`'s reason — because an operator who has run `scan engagement new` on this site sees
-    those words there, and a second version of a parse error reads as two problems.
+    `scope.allow` allowing at least one address. Each of those three fails the check outright, with
+    the loader's own message as the detail — `site.py:339-341`'s for a file that has gone,
+    `scope.load_cidrs`'s for a line it cannot read (`scanengine/scope.py:37-43`), naming the file,
+    the line number and `ipaddress`'s reason — because an operator who has run
+    `scan engagement new` on this site sees those words there, and a second version of a parse error
+    reads as two problems.
 
-    An allow list of only comments is the one the loader cannot refuse on: it parses to no nets, so
+    An allow list of only comments is one the loader cannot refuse on: it parses to no nets, so
     `Scope.allows` answers False for every address (`scanengine/scope.py:60-66`) and a run over the
-    site would scan nothing, which is a gap worth refusing on in its own right."""
+    site would scan nothing, which is a gap worth refusing on in its own right.
+
+    An empty deny list is the same shape of fact and the opposite weight: the site can scan what it
+    allows, it just has taken nothing out of it, so it is a `[WARN]` that a run records and starts
+    despite (ONE-LIST #13). A site that means it writes `no_deny_list: "<reason>"` in its own
+    site.yml (`scanengine/site.py`: `_no_deny_list`), and the reason takes the deny count's place in
+    the ok line, where a reader is already looking at the size of the scope."""
     fix = SCOPE_FIX.format(path=site.dir)
     for fname in SCOPE_FILES:
         path = site.dir / fname
@@ -513,8 +531,24 @@ def _scope_check(site: Site) -> Check:
         return Check("scope", False, str(exc), fix, True)
     if not scope.allow:
         return Check("scope", False, NO_ALLOW, fix, True)
-    return Check("scope", True, f"{site.dir}: {len(scope.allow)} allow, {len(scope.deny)} deny, "
+    if not scope.deny:
+        if not site.no_deny_list:
+            return Check("scope", False, NO_DENY, NO_DENY_FIX.format(
+                deny=site.dir / "scope.deny", yml=site.dir / "site.yml"), False)
+        denied = DECLARED_DENY.format(reason=site.no_deny_list)   # in the deny count's place
+    else:
+        denied = f"{len(scope.deny)} deny"
+    return Check("scope", True, f"{site.dir}: {len(scope.allow)} allow, {denied}, "
                                 f"{len(scope.fragile)} fragile", "", False)
+
+
+def empty_deny_line(checks) -> str | None:
+    """The one gap `scan run` says out loud at its start (ONE-LIST #13): a site that excludes
+    nothing. Every other non-blocking check is left to `scan doctor`'s list and to that run's
+    `pre_run_gaps`, because this one is not about this host but about what the run will not skip —
+    so it is said once, in front of the operator, off the same check the doctor reports. None when
+    the site denies something or has declared that it denies nothing."""
+    return next((c.detail for c in checks if c.id == "scope" and c.detail == NO_DENY), None)
 
 
 def _exception_checks(exceptions) -> list[Check]:

@@ -218,6 +218,91 @@ def test_bad_scope_line_inside_a_site_is_a_site_error(tmp_path):
         load_site("lab", root=tmp_path)
 
 
+# --- an empty deny list (ONE-LIST #13) ----------------------------------------------------------
+#
+# `scope.deny` is a required file and its entries are not: a site may exclude nothing. The refusal
+# stays for the file that is not there at all — that is a site someone forgot to edit — and the
+# emptiness becomes a doctor warning and a line at run start unless the site declares it on purpose
+# with `no_deny_list: "<reason>"`.
+
+
+def test_a_deny_file_of_only_blanks_and_comments_loads(tmp_path):
+    """No entries is a scope that excludes nothing, not a file that will not parse: the site loads,
+    the allow list is still there, and `no_deny_list` is absent because nothing was declared."""
+    make_site(tmp_path, "lab",
+              scopes=dict(SCOPE_FILES, **{"scope.deny": "# nothing is excluded here\n   \n"}))
+    site = load_site("lab", root=tmp_path)
+    assert site.scope().deny == () and len(site.scope().allow) == 1
+    assert site.no_deny_list is None
+
+
+def test_a_site_with_no_deny_file_at_all_is_still_refused(tmp_path):
+    """ONE-LIST #13 keeps the refusal this already gives: an absent file names the file, so an empty
+    one is the only way to load a site that denies nothing."""
+    make_site(tmp_path, "lab",
+              scopes={k: v for k, v in SCOPE_FILES.items() if k != "scope.deny"})
+    with pytest.raises(SiteError, match=r"scope\.deny: not found"):
+        load_site("lab", root=tmp_path)
+
+
+def test_no_deny_list_declares_a_deny_file_with_no_entries(tmp_path):
+    make_site(tmp_path, "lab",
+              config=site_config("lab", no_deny_list="the whole /24 is ours to scan"),
+              scopes=dict(SCOPE_FILES, **{"scope.deny": "# nothing is excluded here\n"}))
+    assert load_site("lab", root=tmp_path).no_deny_list == "the whole /24 is ours to scan"
+
+
+def test_no_deny_list_beside_a_deny_file_with_entries_is_a_load_error(tmp_path):
+    """A site that says it excludes nothing and then names two addresses is not saying anything
+    true, so the load refuses and counts what the file really holds."""
+    make_site(tmp_path, "lab",
+              config=site_config("lab", no_deny_list="every address is fair game"),
+              scopes=dict(SCOPE_FILES, **{"scope.deny": "192.0.2.1/32\n192.0.2.9/32\n"}))
+    with pytest.raises(SiteError, match=r"no_deny_list is set but scope\.deny has 2 entries"):
+        load_site("lab", root=tmp_path)
+
+
+def test_no_deny_list_beside_one_address_is_refused_by_count_not_by_kind(tmp_path):
+    """One entry is still an entry: the refusal counts them, so the number it quotes is 1."""
+    make_site(tmp_path, "lab", config=site_config("lab", no_deny_list="nothing is off limits"),
+              scopes=dict(SCOPE_FILES, **{"scope.deny": "192.0.2.1/32\n"}))
+    with pytest.raises(SiteError, match=r"no_deny_list is set but scope\.deny has 1 entries"):
+        load_site("lab", root=tmp_path)
+
+
+@pytest.mark.parametrize("value", ["", "   ", 0, 1, True, ["the whole /24"],
+                                   {"because": "it is ours"}])
+def test_no_deny_list_must_be_a_non_empty_string(tmp_path, value):
+    """A reason is a sentence a reader is owed, so every type but a non-empty string is a load error
+    naming the file, like every other optional key this loader reads by hand."""
+    make_site(tmp_path, "lab", config=site_config("lab", no_deny_list=value),
+              scopes=dict(SCOPE_FILES, **{"scope.deny": ""}))
+    with pytest.raises(SiteError, match=r"site\.yml: no_deny_list"):
+        load_site("lab", root=tmp_path)
+
+
+def test_a_written_null_no_deny_list_declares_nothing(tmp_path):
+    """`no_deny_list:` with nothing after it is YAML null, and a written null is the key not being
+    said, not a reason of zero words: the site loads, and its empty deny file is still the state the
+    doctor warns about."""
+    cfg = site_config("lab")
+    cfg["no_deny_list"] = None                          # written null, not an absent key
+    make_site(tmp_path, "lab", config=cfg, scopes=dict(SCOPE_FILES, **{"scope.deny": ""}))
+    site = load_site("lab", root=tmp_path)
+    assert site.no_deny_list is None and site.scope().deny == ()
+
+
+def test_the_committed_example_declares_nothing_and_denies_something(monkeypatch):
+    """The example site is what an operator copies: it denies its gateway, so it has no business
+    carrying `no_deny_list`, and the key is documented beside it as a comment only."""
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    site = load_site("example")
+    assert site.no_deny_list is None and len(site.scope().deny) == 1
+    text = (REPO / "sites" / "example" / "site.yml").read_text(encoding="utf-8")
+    assert "\nno_deny_list:" not in text                  # commented, like every optional key
+    assert "no_deny_list:" in text                        # ... and documented
+
+
 # --- scope hash --------------------------------------------------------------
 
 def test_scope_sha256_stable_and_scope_sensitive(tmp_path):

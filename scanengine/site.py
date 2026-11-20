@@ -3,6 +3,10 @@
 A site folder is gitignored (client ranges never enter the product repo) except sites/example/;
 SCAN_SITES_DIR overrides where sites live. site.yml holds no secrets: the SIEM credential file
 must resolve outside the repo. Every refusal is a SiteError naming the offending file.
+
+A site that excludes nothing says so with a `no_deny_list: "<reason>"` key: `scope.deny` stays a
+required file, so an empty one is a choice the doctor warns about until the key answers for it
+(ONE-LIST #13), and the key beside a deny file with entries in it is a refusal, not a comment.
 """
 import base64
 import ipaddress
@@ -234,6 +238,10 @@ class Site:
     # site.yml `ports: extra:`, preset names looked up, sorted and deduped; () for a site with no
     # `ports:` block, which scans exactly the ports it scans today
     extra_ports: tuple[int, ...] = ()
+    # site.yml `no_deny_list: "<reason>"`: this site excludes nothing, on purpose, and said so. None
+    # is a site that said nothing, which is a doctor warning and one line at run start when its
+    # scope.deny also holds no entry (ONE-LIST #13); the reason is what those two then quote.
+    no_deny_list: str | None = None
     # site.yml `retention:` (how long this site's run files are kept); the product policy when absent
     retention: Retention = DEFAULT_RETENTION
 
@@ -376,6 +384,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
         raise SiteError(str(exc)) from exc
     hide_low_nofix = _vulns(cfg.get("vulns"), f)
     extra_ports = _ports(cfg.get("ports"), f)
+    no_deny_list = _no_deny_list(cfg.get("no_deny_list"), f)
     try:
         # read by hand like report.*, with its own unknown-key check (site.yml has none overall)
         coverage = parse_coverage(cfg.get("coverage"), str(f))
@@ -390,10 +399,14 @@ def load_site(name: str, root: Path | None = None) -> Site:
         if not (d / fname).is_file():
             raise SiteError(f"{d / fname}: not found")
     try:
-        Scope.load(d)
+        loaded = Scope.load(d)
         load_host_patterns(d / HOSTS_FILE)        # optional file; a bad entry still names file:line
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
+    # the key is only true of a site that really excludes nothing: a deny file with entries in it is
+    # the one fact that contradicts it, so the load refuses rather than carry a reason for nothing
+    if no_deny_list is not None and loaded.deny:
+        raise SiteError(f"{f}: no_deny_list is set but scope.deny has {len(loaded.deny)} entries")
 
     return Site(name=name, display_name=display_name, timezone=timezone, siem_type=siem_type,
                 siem_host=siem_host, credential_file=credential_file, baseline_file=baseline_file,
@@ -403,10 +416,27 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 report_cover_kicker=report_text["cover_kicker"],
                 report_cover_note=report_text["cover_note"],
                 vulns_hide_low_nofix=hide_low_nofix, coverage=coverage, retention=retention,
-                extra_ports=extra_ports)
+                extra_ports=extra_ports, no_deny_list=no_deny_list)
 
 
 VULNS_KEYS = ("hide_low_nofix",)
+
+
+def _no_deny_list(value, f) -> str | None:
+    """site.yml's optional `no_deny_list: "<reason>"` (ONE-LIST #13): a site that excludes nothing,
+    saying so, with the reason a reader of `scan doctor` or of a run's start line is owed. Absent or
+    null is no declaration, which is the state a deny file of no entries is warned about; a wrong
+    type or a blank reason is a load error naming the file, like every other optional key. The
+    reason is stored stripped, because it is quoted as it stands by the doctor's own `scope` check.
+
+    The declaration is only ever true of a site whose `scope.deny` holds nothing: the file is still
+    required (`SCOPE_FILES`), so a site cannot drop the file to agree with its key, and the count of
+    a file that has entries is refused by the caller once the scope parses."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise SiteError(f"{f}: no_deny_list must be a non-empty string, got {value!r}")
+    return value.strip()
 
 
 def _vulns(block, f) -> bool:

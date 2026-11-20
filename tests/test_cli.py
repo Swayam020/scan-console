@@ -83,7 +83,7 @@ NAME_IP = "192.0.2.3"                     # the only answer the injected resolve
 def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
               baseline_file: Path | None = None, timezone: str = "Asia/Kolkata",
               siem: dict | None = None, with_env: bool = True, unconfirmed=(),
-              ports: dict | None = None) -> Path:
+              ports: dict | None = None, no_deny_list: str | None = None) -> Path:
     """Write a minimal site folder (spec §8b) under root and return it.
 
     `scan doctor` reads a whole site folder, so the folder is one a clean host has nothing to name:
@@ -91,7 +91,8 @@ def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
     a `--detect` test needs — an `env.json` detected now with every kind confirmed but the ones
     `unconfirmed` names. The approval is **not** planted, because half of this file is about a site
     with none, or with a broken one; those tests write it with `approve`. `timezone` and `siem` are
-    for the tests reading a refusal or a probe. `ports` is the site's optional `ports:` block."""
+    for the tests reading a refusal or a probe. `ports` is the site's optional `ports:` block,
+    `no_deny_list` its optional `no_deny_list:` (ONE-LIST #13: a site that excludes nothing)."""
     d = Path(root) / name
     d.mkdir(parents=True)
     tree = d / "templates"                       # the tree site.yml points nuclei at
@@ -105,6 +106,8 @@ def make_site(root: Path, name: str = SITE, scopes: dict | None = None,
         cfg["baseline_file"] = str(baseline_file)
     if ports is not None:
         cfg["ports"] = ports
+    if no_deny_list is not None:
+        cfg["no_deny_list"] = no_deny_list
     (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     for fname, text in (SCOPE_FILES if scopes is None else scopes).items():
         (d / fname).write_text(text, encoding="utf-8")
@@ -1075,6 +1078,41 @@ def test_doctor_prints_a_site_exception_problem_and_still_allows_the_run(tmp_pat
     assert "scan run is allowed for this site" in out
 
 
+def test_doctor_warns_about_a_deny_list_of_no_entries_and_still_allows_the_run(tmp_path, monkeypatch,
+                                                                              capsys):
+    """ONE-LIST #13 as the operator sees it: a `scope.deny` with nothing in it is one `[WARN]` and a
+    fix naming both ways out of it — write an address, or declare the site has no deny list. rc 0 and
+    a run still allowed, because a site that excludes nothing still has a scope to scan."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS,
+                    scopes=dict(SCOPE_FILES, **{"scope.deny": "# nothing is excluded\n"}))
+    approve(site)
+    capsys.readouterr()
+    assert cli.main(doctor_args()) == 0
+    out = capsys.readouterr().out
+    got = said(out, "scope")
+    assert len(got) == 1 and got[0].startswith("[WARN]")
+    assert doctor.NO_DENY in got[0]
+    assert "fix: write the addresses never scanned into" in out and "no_deny_list" in out
+    assert "scan run is allowed for this site" in out
+
+
+def test_doctor_is_ok_about_a_site_that_declares_it_has_no_deny_list(tmp_path, monkeypatch,
+                                                                     capsys):
+    """The same site with `no_deny_list: "<reason>"` written down: the check is an ok, the reason is
+    the sentence, and the warning is gone rather than reworded — a declaration answers it."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS,
+                    scopes=dict(SCOPE_FILES, **{"scope.deny": ""}),
+                    no_deny_list="a flat lab network, nothing to exclude")
+    approve(site)
+    capsys.readouterr()
+    assert cli.main(doctor_args()) == 0
+    out = capsys.readouterr().out
+    got = said(out, "scope")
+    assert len(got) == 1 and got[0].startswith("[ok ]")
+    assert "no deny list (declared: a flat lab network, nothing to exclude)" in got[0]
+    assert doctor.NO_DENY not in out
+
+
 def test_doctor_exits_1_when_a_stage_the_profile_selects_has_no_tool(tmp_path, monkeypatch,
                                                                     capsys):
     """`quick` runs the discover stage, whose only route is nmap, so this host cannot run it: exit 1,
@@ -1340,6 +1378,40 @@ def test_a_run_records_a_site_exception_problem_as_an_annotation(tmp_path, monke
     gaps = recorded_gaps(seen)
     assert "exceptions.yml: exceptions[0] (smbv1-enabled): missing reason" in gaps
     assert all("started despite" not in g for g in gaps)
+
+
+def test_a_run_says_once_at_its_start_when_the_site_denies_nothing(tmp_path, monkeypatch, capsys):
+    """ONE-LIST #13: a site whose `scope.deny` holds no entry excludes nothing, and the operator
+    should hear that before the run costs it twenty minutes, not read it out of the report afterwards.
+    One line, `scan: warning: ` like the intensity note beside it, carrying the doctor's own sentence
+    — one fact, the doctor's list, the run's start line and run.json's `pre_run_gaps` all reading the
+    same words, never a second version of them."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS,
+                    scopes=dict(SCOPE_FILES, **{"scope.deny": "# nothing is excluded\n"}))
+    approve(site)
+    fresh_kb(monkeypatch)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    err = capsys.readouterr().err
+    assert [ln for ln in err.splitlines() if doctor.NO_DENY in ln] == [f"scan: warning: "
+                                                                       f"{doctor.NO_DENY}"]
+    assert recorded_gaps(seen) == [doctor.NO_DENY]          # the run's own record says the same
+
+
+def test_a_run_that_declared_it_has_no_deny_list_starts_silent_and_records_nothing(tmp_path,
+                                                                                 monkeypatch,
+                                                                                 capsys):
+    """`no_deny_list: "<reason>"` answers the warning, so a run over that site says nothing about it
+    and records nothing: the declaration is the site's answer, given before the run started."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS,
+                    scopes=dict(SCOPE_FILES, **{"scope.deny": ""}),
+                    no_deny_list="a flat lab network, nothing to exclude")
+    approve(site)
+    fresh_kb(monkeypatch)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    assert doctor.NO_DENY not in capsys.readouterr().err
+    assert recorded_gaps(seen) == []
 
 
 def test_a_run_records_a_descriptor_too_old_to_trust_and_starts_anyway(tmp_path, monkeypatch):
