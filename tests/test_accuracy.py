@@ -139,3 +139,98 @@ def test_scan_validate_writes_accuracy_json_and_exits_by_the_result(tmp_path, tr
 def test_scan_validate_refuses_a_run_without_an_inventory(tmp_path, truth_file):
     (tmp_path / "run").mkdir()
     assert cli.main(["validate", str(tmp_path / "run"), "--truth", str(truth_file)]) == 2
+
+
+# --- review fixes (independent review of b9bb881, 20 Nov) -------------------------------------------
+
+from scanengine import purge                                   # noqa: E402
+from scanengine.sitelock import acquire                        # noqa: E402
+
+
+@pytest.mark.parametrize("inventory", ['{"devices": []}', '[{"id": "192.0.2.21", "ips": ["192.0.2.21"], "ports": [{"proto": "tcp"}]}]',
+                                       '[{"id": "192.0.2.21", "ips": null, "ports": []}]', '["192.0.2.21"]', "not json"])
+def test_a_malformed_inventory_is_refused_with_exit_2_not_scored(tmp_path, truth_file, inventory):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "inventory.json").write_text(inventory)
+    assert cli.main(["validate", str(run), "--truth", str(truth_file)]) == 2
+    assert not (run / "accuracy.json").exists()
+
+
+def test_a_malformed_truth_file_through_the_cli_is_exit_2_naming_the_key(tmp_path, capsys):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "inventory.json").write_text(json.dumps(GOOD))
+    bad = tmp_path / "truth.yml"
+    bad.write_text("version: 1\nhosts:\n  192.0.2.21: {colour: red}\n")
+    assert cli.main(["validate", str(run), "--truth", str(bad)]) == 2
+    assert "colour" in capsys.readouterr().err
+
+
+def test_a_host_without_a_tcp_section_scores_no_ports(tmp_path):
+    f = tmp_path / "t.yml"
+    f.write_text("version: 1\nhosts:\n  192.0.2.21: {smb_signing: required}\n")
+    result = accuracy.score([device("192.0.2.21", [port(22, "ssh"), port(445)], smb_signing="required")],
+                            accuracy.load_truth(f))
+    assert result["clean"] is True and not [r for r in result["rows"] if r["layer"] == "tcp"]
+
+
+def test_a_missed_host_counts_its_must_ports_as_misses(truth_file):
+    result = accuracy.score([], accuracy.load_truth(truth_file))
+    assert result["layers"]["tcp"]["miss"] == 5 and result["layers"]["tcp"]["miss_rate"] == 1.0
+
+
+def test_a_rate_with_nothing_to_measure_is_none_never_zero(tmp_path):
+    f = tmp_path / "t.yml"
+    f.write_text("version: 1\nhosts:\n  192.0.2.21: {smb_signing: required}\n")
+    result = accuracy.score([device("192.0.2.21", smb_signing="required")], accuracy.load_truth(f))
+    assert result["layers"]["tcp"]["miss_rate"] is None and result["layers"]["tcp"]["fp_rate"] is None
+
+
+@pytest.mark.parametrize("text, words", [
+    ("version: 1\nhosts:\n  192.0.2.21: {}\n  192.0.2.21: {}\n", "192.0.2.21"),
+    ("version: 1\nhosts:\n  192.0.2.21: {tcp: {must: {22: ssh, 22: http}}}\n", "22"),
+    ("version: 1\nhosts:\n  192.0.2.21: {tcp: false}\n", "tcp"),
+    ("version: 1\nhosts:\n  192.0.2.21: {tcp: {may: 0}}\n", "may"),
+    ("version: true\nhosts:\n  192.0.2.21: {}\n", "version"),
+    ("version: 1\nhost: {}\nhosts:\n  192.0.2.21: {}\n", "host"),
+    ("version: 1\nhosts: {}\n", "no hosts"),
+])
+def test_a_truth_file_that_would_score_wrong_is_refused(tmp_path, text, words):
+    f = tmp_path / "t.yml"
+    f.write_text(text)
+    with pytest.raises(accuracy.TruthError) as exc:
+        accuracy.load_truth(f)
+    assert words in str(exc.value)
+
+
+def test_a_device_without_ips_is_found_once_and_never_also_untracked(truth_file):
+    result = accuracy.score([{"id": "192.0.2.21", "ports": GOOD[0]["ports"], "smb_signing": "required",
+                              "smb": {"smbv1": False}}], accuracy.load_truth(truth_file))
+    assert result["layers"]["hosts"] == {"found": 1, "miss": 0, "untracked": 0}
+
+
+def test_accuracy_json_is_derived_run_data_for_purge():
+    assert purge.classify("20261120_150000/accuracy.json") == "derived"
+
+
+def test_scan_validate_takes_the_site_lock(tmp_path, truth_file):
+    run = tmp_path / "20261120_150000"
+    run.mkdir()
+    (run / "inventory.json").write_text(json.dumps(GOOD))
+    lock = acquire(tmp_path, shared=False)                     # a purge holding the site
+    try:
+        assert cli.main(["validate", str(run), "--truth", str(truth_file)]) == 2
+    finally:
+        lock.release()
+    assert cli.main(["validate", str(run), "--truth", str(truth_file)]) == 0
+
+
+def test_the_recorded_truth_hash_is_of_the_bytes_that_were_scored(tmp_path, truth_file):
+    import hashlib
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "inventory.json").write_text(json.dumps(GOOD))
+    assert cli.main(["validate", str(run), "--truth", str(truth_file)]) == 0
+    doc = json.loads((run / "accuracy.json").read_text())
+    assert doc["truth_sha256"] == hashlib.sha256(truth_file.read_bytes()).hexdigest()
