@@ -14,7 +14,7 @@ from scanengine.wazuh import (AGENTS_PY, ALERTS_PY, SshRunner, WazuhError, parse
 AGENTS = ("0|wazuh-server|127.0.0.1|127.0.0.1|active|253402300799|Amazon Linux\n"
           "6|pc-a|192.0.2.5|any|active|1794475000|Microsoft Windows 11 Pro\n"
           "7|pc-b|192.0.2.9|any|disconnected|1794400000|Microsoft Windows 11 Pro\n")
-HOST = "siem-user@198.51.100.9"          # documentation range; no real host is contacted
+HOST = "siem-reader@198.51.100.9"          # documentation range; no real host is contacted
 
 
 def test_parse_agents():
