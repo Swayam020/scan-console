@@ -550,3 +550,21 @@ def test_q2_cli_hands_the_resolved_source_to_the_stage_context():
         assert "tls_parallel_source" in kw
         src = ast.unparse(kw["tls_parallel_source"])
         assert "tls_parallel_source(site.intensity, eng.intensity)" in src or src == "parallel_source"
+
+
+def test_one_port_named_http_by_nmap_and_https_by_httpx_is_one_target(tmp_path):
+    """20 Nov office run: nmap called three :443 ports `http` (with an ssl-cert script, so TLS) and
+    httpx called them `https`. The two service names made two targets of one ip:port, the mass file
+    held the same line twice, and the guard refused it ("a target appears twice"): tls failed and
+    the run was partial. One ip:port (and name) is one target, whatever each source calls it."""
+    versions_json(tmp_path, {"192.0.2.5": [(443, "http", True)],
+                             "192.0.2.6": [(8443, "https", True)]})
+    (tmp_path / "httpx.json").write_text(
+        json.dumps({"url": "https://192.0.2.5:443", "host": "192.0.2.5", "port": "443",
+                    "scheme": "https", "status_code": 200}) + "\n")
+    ctx = make_ctx(tmp_path, tools=tool_infos("testssl"))
+    assert [(t[0], t[1]) for t in tls.targets(ctx)] == [("192.0.2.5", 443), ("192.0.2.6", 8443)]
+    guard, seen = play_mass(tmp_path)
+    result = run_mass(tmp_path, guard, seen)
+    assert seen["targets"] == [["192.0.2.5:443", "192.0.2.6:8443"]]
+    assert result.state == "done"

@@ -179,17 +179,22 @@ def targets(ctx: StageContext) -> list[tuple[str, int, str, str | None]] | None:
     vpath, hpath = ctx.run_dir / "versions.json", ctx.run_dir / "httpx.json"
     if not vpath.exists() and not hpath.exists():
         return None
-    found: dict[tuple[str, int, str, str | None], None] = {}      # a dict as an ordered, dedup set
+    # one target per (ip, port, name), whatever each source calls the service: nmap may say `http`
+    # (with an ssl-cert script) where httpx says `https` for the same port, and two entries for one
+    # ip:port write one testssl line twice, which the guard refuses (20 Nov office run). The first
+    # source's service wins: versions.json's nmap name, which is what decides a STARTTLS protocol.
+    found: dict[tuple[str, int, str | None], str] = {}
     if vpath.exists():
         for ip, v in json.loads(vpath.read_text()).items():
             for p in v.get("ports", []):
                 if _is_tls(p):
                     for nm in _tls_names(ctx, ip):
-                        found.setdefault((ip, p["port"], p.get("service") or "", nm))
+                        found.setdefault((ip, p["port"], nm), p.get("service") or "")
     for r in parse_httpx(hpath):
         if r["scheme"] == "https":
-            found.setdefault((r["ip"], r["port"], "https", r.get("name")))
-    return sorted((t for t in found if not ctx.scope.is_fragile(t[0])),
+            found.setdefault((r["ip"], r["port"], r.get("name")), "https")
+    return sorted(((ip, port, svc, nm) for (ip, port, nm), svc in found.items()
+                   if not ctx.scope.is_fragile(ip)),
                   key=lambda t: (ip_key(t[0]), t[1], t[3] or ""))
 
 
