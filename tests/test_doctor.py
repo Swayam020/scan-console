@@ -105,11 +105,18 @@ EXPIRED = (datetime(2026, 10, 1, tzinfo=timezone.utc),
            datetime(2026, 10, 31, tzinfo=timezone.utc))
 RANGES = ("192.0.2.0/25",)                  # inside the fixture's `scope.allow` of 192.0.2.0/24
 ENG_PROFILES = ("quick", "standard")        # `check` is asked about the first of these
-# The two site-level details the plan gives word for word. The engagement's other lines are never
+# The site-level details the plan gives word for word. The engagement's other lines are never
 # copied here: they are the loader's and the checker's own (`scanengine/engagement.py:190-192`,
 # `:300`, `:313-318`), quoted out of the exception and out of the problem list below.
 NO_ENV = "no environment descriptor: run scan doctor --detect"
 NO_ENGAGEMENT = "no engagement: scan run will refuse"
+# ONE-LIST #13. A `scope.deny` that exists and holds no entry is a site that excludes nothing: worth
+# one line before a run, worth nothing a refusal. The sentence is the one `scan run` prints at its
+# start too, so it is pinned word for word here and nowhere else in these tests.
+DENIED = "192.0.2.250/32\n"                    # the fixture's one excluded address
+NO_DENY = ("scope.deny has no entries: nothing is excluded from scope.allow "
+           "(declare it with no_deny_list in site.yml)")
+NO_ALLOW = "scope.allow allows no address: a run over this site would scan nothing"
 
 
 def plant_env(site_dir: Path, *, age_hours: int = 0, unconfirmed=()) -> environment.Descriptor:
@@ -154,7 +161,8 @@ def break_checksum(path: Path) -> Path:
 def make_site(root: Path, name: str = SITE, *, templates: Path | None = None,
               with_template: bool = True, siem: dict | None = None,
               analyst: dict | None = None, with_env: bool = True,
-              with_engagement: bool = True) -> Site:
+              with_engagement: bool = True, deny: str | None = None,
+              no_deny_list: str | None = None) -> Site:
     """A real site folder, read back through the loader: a later check's fix line names the site,
     and the knowledge checks read the templates tree it points at. That tree is planted here, under
     `templates` — a folder of the site holding one template by default — because a check that reads
@@ -166,7 +174,12 @@ def make_site(root: Path, name: str = SITE, *, templates: Path | None = None,
     is a state of its own. A site is otherwise **complete**: a descriptor detected now with every
     kind confirmed, and one in-window approval over the scope as written, so a check of Task 7
     reads a clean site unless this call says otherwise — `with_env=False` leaves it with no
-    `env.json`, `with_engagement=False` with no `engagements/` folder at all."""
+    `env.json`, `with_engagement=False` with no `engagements/` folder at all.
+
+    `deny` is this site's `scope.deny` as written: the default holds one address, because a site that
+    excludes nothing is a gap the doctor names (ONE-LIST #13) and a fixture has to be clean to be a
+    baseline. A test about the deny list passes its own text (and `no_deny_list` for the declared
+    case), before the approval is written, so the approval still hashes the files it covers."""
     d = root / name
     d.mkdir(parents=True)
     tree = Path(templates) if templates is not None else d / "templates"
@@ -179,8 +192,11 @@ def make_site(root: Path, name: str = SITE, *, templates: Path | None = None,
            "report": {"org": "Lab Org", "footer": "Lab Org · SOC"}}
     if analyst is not None:
         cfg["analyst"] = analyst
+    if no_deny_list is not None:
+        cfg["no_deny_list"] = no_deny_list
     (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
-    for fname, text in {"scope.allow": "192.0.2.0/24\n", "scope.deny": "",
+    for fname, text in {"scope.allow": "192.0.2.0/24\n",
+                        "scope.deny": DENIED if deny is None else deny,
                         "scope.fragile": ""}.items():
         (d / fname).write_text(text, encoding="utf-8")
     loaded = load_site(name, root=root)
@@ -974,6 +990,69 @@ def test_a_scope_file_that_will_not_parse_carries_the_loaders_message(tmp_path):
     assert (got.ok, got.blocking) == (False, True)
     assert "scope.deny:1:" in got.detail            # the loader's line, path and number and all
     assert got.id in [c.id for c in blocking(checks)]
+
+
+# --- a deny list with nothing in it (ONE-LIST #13) ----------------------------------------------
+
+
+def test_a_deny_list_of_only_comments_warns_and_stops_nothing(tmp_path):
+    """A `scope.deny` someone emptied is not a file that will not parse and not a site with no
+    scope: `scope.allow` still answers for every address it holds, so the run starts and scans
+    everything the site allows — including the printer, the camera and the host this run would have
+    been blamed for waking. `[WARN]`, one fix naming both ways out, recorded as the run's own
+    annotation, and no refusal."""
+    lab = make_site(tmp_path / "sites", "nody", deny="# nothing is excluded\n   \n")
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        **provisioned(tmp_path))
+    got = one(checks, "scope")
+    assert (got.ok, got.blocking) == (False, False)      # a warning, never a refusal
+    assert got.detail == NO_DENY
+    assert got.fix == (f"write the addresses never scanned into {lab.dir / 'scope.deny'}, "
+                       f"or declare it with no_deny_list in {lab.dir / 'site.yml'}")
+    assert blocking(checks) == []                        # a run is never refused for an empty deny
+    assert gap_lines(checks) == [NO_DENY]               # ... and the run that starts says so
+    lines = render(checks, lab).splitlines()
+    assert [ln for ln in lines if ln.startswith("[WARN] scope ")] == [f"[WARN] scope {NO_DENY}"]
+
+
+def test_a_declared_no_deny_list_is_ok_and_says_the_reason(tmp_path):
+    """The same site, with `no_deny_list: "<reason>"` in its own site.yml: the operator has said
+    this site excludes nothing on purpose, so the check is an ok and the reason is the sentence —
+    in the counts line the ok already gives, where a reader sees how big the scope is."""
+    lab = make_site(tmp_path / "sites", "declared", deny="",
+                    no_deny_list="a flat lab network, nothing to exclude")
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        **provisioned(tmp_path))
+    got = one(checks, "scope")
+    assert (got.ok, got.blocking) == (True, False)
+    assert "no deny list (declared: a flat lab network, nothing to exclude)" in got.detail
+    assert "1 allow" in got.detail and "0 fragile" in got.detail
+    assert failing(checks) == [] and gap_lines(checks) == []
+
+
+def test_a_deny_list_with_entries_is_ok_and_counts_them(site, tmp_path):
+    """The other two states are the ones every other test in this file reads as its baseline: one
+    address excluded is an ok that counts it, and the empty-deny sentence appears nowhere."""
+    checks = check_site(site, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        exceptions=[], **provisioned(tmp_path))
+    got = one(checks, "scope")
+    assert (got.ok, got.blocking) == (True, False)
+    assert "1 allow, 1 deny, 0 fragile" in got.detail
+    assert NO_DENY not in render(checks, site)
+
+
+def test_an_allow_list_of_nothing_is_still_the_refusal_a_deny_list_of_nothing_is_not(tmp_path):
+    """A site with nothing to scan and nothing excluded has one problem, not two: `scope.allow` of
+    only comments means a run scans nothing at all, which stops it, and that is what is said. The
+    deny warning is what a site with a real scope and no exclusions earns."""
+    lab = make_site(tmp_path / "sites", "both", deny="")
+    (lab.dir / "scope.allow").write_text("# nothing decided yet\n", encoding="utf-8")
+    checks = check_site(lab, now=NOW, selected=STANDARD, tools_infos=inventory(),
+                        **provisioned(tmp_path))
+    got = one(checks, "scope")
+    assert (got.ok, got.blocking) == (False, True)
+    assert got.detail == NO_ALLOW                         # the blocking sentence, not the warning
+    assert NO_DENY not in "\n".join(f"{c.detail} {c.fix}" for c in checks)
 
 
 def test_one_malformed_exception_is_one_non_blocking_check_and_nothing_else(site, tmp_path):

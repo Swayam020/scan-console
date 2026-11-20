@@ -100,3 +100,68 @@ def test_parse_ipv4_rejects_unicode_digits():
 def test_hosts_refuses_range_with_host_bits():
     with pytest.raises(ValueError):
         make_scope(["192.0.2.0/24"]).hosts("192.0.2.133/26")
+
+
+# --- a range is a network, or the line is refused (ONE-LIST #12) ----------------
+#
+# `IPv4Network(line, strict=False)` used to read `198.51.100.7/24` as `198.51.100.0/24`: 254
+# addresses the file never named, scanned and reported as if they had been. Every reader of a range
+# is strict now and says both spellings that were meant.
+
+
+def test_a_bare_address_and_a_slash_32_still_load(tmp_path):
+    """One host, written two ways: a bare address is its own /32 and a /32 is already a network
+    address, so neither is a widening waiting to happen."""
+    f = tmp_path / "scope.allow"
+    f.write_text("192.0.2.7\n198.51.100.9/32\n")
+    assert load_cidrs(f) == [ipaddress.IPv4Network("192.0.2.7/32"),
+                             ipaddress.IPv4Network("198.51.100.9/32")]
+
+
+def test_a_network_address_still_loads(tmp_path):
+    f = tmp_path / "scope.allow"
+    f.write_text("192.0.2.0/24   # the office\n198.51.100.128/25\n")
+    assert load_cidrs(f) == [ipaddress.IPv4Network("192.0.2.0/24"),
+                             ipaddress.IPv4Network("198.51.100.128/25")]
+
+
+@pytest.mark.parametrize("kind", ["allow", "deny", "fragile"])
+def test_a_cidr_with_host_bits_is_refused_not_widened(tmp_path, kind):
+    """File, line, the text as written, and the network it would have silently meant — in all three
+    scope files, which `Scope.load` reads through this one function."""
+    f = tmp_path / f"scope.{kind}"
+    f.write_text("# header\n192.0.2.0/24\n198.51.100.7/24\n")
+    with pytest.raises(ValueError) as got:
+        load_cidrs(f)
+    msg = str(got.value)
+    assert f"scope.{kind}:3: 198.51.100.7/24 has host bits set" in msg, msg
+    assert "write 198.51.100.0/24 (the network) or 198.51.100.7/32 (one host)" in msg, msg
+
+
+@pytest.mark.parametrize("text,lineno,net,host", [
+    ("203.0.113.200/28", 1, "203.0.113.192/28", "203.0.113.200/32"),
+    ("203.0.113.7/255.0.0.0", 2, "203.0.0.0/8", "203.0.113.7/32"),
+])
+def test_the_refusal_names_the_block_the_address_sits_in(tmp_path, text, lineno, net, host):
+    """The suggestion is the block the address is in, not the last octet zeroed — and a mask written
+    as a mask is read the same way, with the text as typed kept in the message."""
+    f = tmp_path / "scope.fragile"
+    f.write_text(("" if lineno == 1 else "192.0.2.0/24\n") + f"{text}\n")
+    with pytest.raises(ValueError) as got:
+        load_cidrs(f)
+    msg = str(got.value)
+    assert f"scope.fragile:{lineno}: {text} has host bits set" in msg, msg
+    assert f"write {net} (the network) or {host} (one host)" in msg, msg
+
+
+def test_a_host_bit_line_refuses_the_whole_site_scope(tmp_path):
+    """The site scope is not built from two of three files: one line with host bits in any of them
+    is a scope that does not load at all, so the doctor, the gate and the run all answer with the
+    same one sentence (`Scope.load` lets `load_cidrs` raise)."""
+    (tmp_path / "scope.allow").write_text("192.0.2.0/24\n")
+    (tmp_path / "scope.deny").write_text("192.0.2.250/32\n")
+    (tmp_path / "scope.fragile").write_text("192.0.2.50/32\n")
+    assert Scope.load(tmp_path).allows("192.0.2.9")
+    (tmp_path / "scope.deny").write_text("192.0.2.250/28\n")
+    with pytest.raises(ValueError, match=r"scope\.deny:1: 192\.0\.2\.250/28 has host bits set"):
+        Scope.load(tmp_path)

@@ -33,6 +33,8 @@ from scanengine.vulns import UNREADABLE, VULNS_JSON
 
 TIERS = ("confirmed", "likely", "possible", "ruled_out")
 TABLE_CAP = 25
+# the CVEs-by-host view's rows per host (ONE-LIST #11): the highest first, the rest counted and pointed at the CSV export
+HOST_ROW_CAP = 10
 APPENDIX_CAP = 200
 NOFIX_HIDE_BELOW = 7.0
 SEVERITY_BANDS = ("critical", "high", "medium", "low", "unknown")
@@ -271,6 +273,19 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                  "cvss_label": cvss_label(r.get("cvss")), "kev": bool(r.get("kev")),
                  "epss": r.get("epss"), "tier": tier(r)} for r in sorted(rs, key=order)]
 
+    def cap_rows(services) -> int:
+        """Keep a host's HOST_ROW_CAP most important table rows across its services, in
+        `service_rows`' own order (a KEV first, then the tier, then the CVSS, then the id), and say
+        how many went. The ones cut stay in the CVE CSV export and in the tables above. The groups
+        are one line each and are never cut."""
+        def order(r):
+            return (not r["kev"], TIERS.index(r["tier"]), -_score(r["cvss"]), str(r["cve"]))
+        every = sorted((r for s in services for r in s["rows"]), key=order)
+        keep = {id(r) for r in every[:HOST_ROW_CAP]}
+        for s in services:
+            s["rows"] = [r for r in s["rows"] if id(r) in keep]
+        return max(0, len(every) - HOST_ROW_CAP)
+
     def possible_group(rs):
         """A service's unverified rows, Appendix H's shape in small: a count, the highest CVSS and
         the ids, so a service carrying 168 of them is still one line."""
@@ -304,8 +319,17 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         Appendix I walks all of it, because the hosts it exists for are the ones this sort puts
         last."""
         per_host: dict[str, list[dict]] = {}
+        every_row: dict[str, list[dict]] = {}       # the host's whole checked set: its counts and KEV badge
+        quiet: dict[str, int] = {}
         for r in checked:
-            per_host.setdefault(r.get("device"), []).append(r)
+            every_row.setdefault(r.get("device"), []).append(r)
+            # the same noise rule as the tables (ONE-LIST #11): a row Appendix G hides is counted on its
+            # host's block and listed there, never printed in the host's tables
+            if hidden(r, hide_low_nofix):
+                quiet[r.get("device")] = quiet.get(r.get("device"), 0) + 1
+                per_host.setdefault(r.get("device"), [])
+            else:
+                per_host.setdefault(r.get("device"), []).append(r)
         out = []
         for dev, rs in per_host.items():
             per_port: dict[str, list[dict]] = {}
@@ -321,10 +345,14 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
                                  "ruled_out": ruled_group(ruled) if ruled else None})
             # a KEV the distro ruled out gives this host no badge: that row is the negative the
             # distro decided, and no KEV count here is a claim that the host is exposed
-            kev = sum(1 for r in rs if r.get("kev") and tier(r) != "ruled_out")
+            more = cap_rows(services)
+            # counts and the KEV badge read the host's whole checked set, as the tier tiles do: a row the
+            # noise rule keeps out of the tables still counts, and a KEV never vanishes from the header
+            alls = every_row[dev]
+            kev = sum(1 for r in alls if r.get("kev") and tier(r) != "ruled_out")
             out.append({"id": dev, "name": name(dev), "kev": kev,
-                        "counts": {t: sum(1 for r in rs if tier(r) == t) for t in TIERS},
-                        "services": services})
+                        "counts": {t: sum(1 for r in alls if tier(r) == t) for t in TIERS},
+                        "services": services, "more": more, "hidden_low_nofix": quiet.get(dev, 0)})
         out.sort(key=lambda h: (-h["kev"], -h["counts"]["confirmed"], -h["counts"]["likely"],
                                 -h["counts"]["possible"], addr_key(h["id"])))
         return out

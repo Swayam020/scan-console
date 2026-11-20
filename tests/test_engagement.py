@@ -394,6 +394,17 @@ def test_new_engagement_refuses_a_range_outside_scope_allow(site):
     assert "198.51.100.0/24" in msg and "scope.allow" in msg, msg
 
 
+def test_new_engagement_refuses_a_range_with_host_bits(site):
+    """ONE-LIST #12, the approval's side: the ranges a client signed are read strictly, so
+    `192.0.2.5/24` is a refusal rather than an approval quietly widened to the whole /24 — and
+    nothing is written, so no checksum covers a range nobody signed (`engagement._cidrs`)."""
+    with pytest.raises(EngagementError) as exc:
+        new(site, ranges=["192.0.2.5/24"])
+    msg = str(exc.value)
+    assert "192.0.2.5/24" in msg and "host bits set" in msg, msg
+    assert not (site.dir / "engagements" / f"{EID}.yml").exists()
+
+
 def test_new_engagement_refuses_a_partly_outside_range_list(site):
     with pytest.raises(EngagementError) as exc:
         new(site, ranges=["192.0.2.0/25", "198.51.100.7/32"])

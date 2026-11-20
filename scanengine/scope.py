@@ -1,6 +1,8 @@
 """Scope files: which addresses may be scanned, never scanned, or only listed (fragile).
 
-Same format as the harness: one CIDR per line, '#' comments. Deny beats allow.
+Same format as the harness: one CIDR per line, '#' comments. Deny beats allow. Each line is a
+network address or it is a refusal naming the file, the line and the two spellings that were meant
+(`host_bits_refusal`): a line never quietly becomes a bigger block than the one someone typed.
 
 `limit` is not read from a file: it is the engagement's approved ranges, applied to a copy of the
 site scope before a run starts (spec §8b). An address is allowed only when it is inside allow,
@@ -36,17 +38,44 @@ def ip_key(ip: str) -> tuple[int, ...]:
     return tuple(int(part) for part in ip.split("."))
 
 
+def host_bits_refusal(text: str, where: str) -> str | None:
+    """`where: TEXT has host bits set; write NET (the network) or HOST (one host)`, or None.
+
+    None means `text` is a network address — a bare address included, which is a /32 and so its own
+    network address — or is not an IPv4 CIDR at all, which is the caller's own parse error to
+    report, and why this returns a line instead of raising.
+
+    An address that is not where its own prefix starts is the classic typo for a network: read
+    loosely, `198.51.100.7/24` is `198.51.100.0/24`, 254 addresses the file never named, so every
+    reader of a range refuses it and names both spellings that were meant. One wording for every
+    place a range is read: a scope file line (`load_cidrs`), a `--range` (`scanengine/cli.py`), and
+    a stage's own defence (`scanengine/stages/discover.py`)."""
+    try:
+        widened = ipaddress.IPv4Network(text, strict=False)
+        written = ipaddress.IPv4Address(str(text).split("/")[0])
+    except (TypeError, ValueError):
+        return None                       # not a CIDR: the caller's own parse says why
+    if written == widened.network_address:
+        return None                       # a network address, or one host written as one host
+    return (f"{where}: {text} has host bits set; write {widened} (the network) "
+            f"or {written}/{widened.max_prefixlen} (one host)")
+
+
 def load_cidrs(path: Path) -> list[Net]:
     if not path.exists():
         return []
     nets = []
     for lineno, line in enumerate(path.read_text().splitlines(), start=1):
-        line = line.split("#", 1)[0].strip()
-        if line:
-            try:
-                nets.append(ipaddress.IPv4Network(line, strict=False))
-            except ValueError as exc:
-                raise ValueError(f"{path}:{lineno}: {exc}") from exc
+        text = line.split("#", 1)[0].strip()
+        if not text:
+            continue
+        refusal = host_bits_refusal(text, f"{path}:{lineno}")
+        if refusal:
+            raise ValueError(refusal)     # never widened: 254 addresses nobody wrote (ONE-LIST #12)
+        try:
+            nets.append(ipaddress.IPv4Network(text, strict=True))
+        except ValueError as exc:
+            raise ValueError(f"{path}:{lineno}: {exc}") from exc
     return nets
 
 

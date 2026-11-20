@@ -4,6 +4,8 @@
            (--range CIDR | --target NAME | both)
            [--stages a,b] [--no-baseline] [--no-analyst] [--full-web] [--allow-gaps]
            [--run-id ID]
+                                      a `--range` is a network address: `--range 192.0.2.5/28` is
+                                      refused, never read as 192.0.2.0/28 (ONE-LIST #12)
                                       `--target` names a host to scan (repeatable; one flag may
                                       list several, comma-separated). Each is resolved once, here,
                                       before any run folder, and what it resolves to is in scope for
@@ -126,7 +128,7 @@ from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
-from scanengine.scope import NameMap
+from scanengine.scope import NameMap, host_bits_refusal
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
 from scanengine.sitelock import LockHeld, acquire
@@ -283,6 +285,13 @@ def cmd_run(args) -> int:
         return _refused("--target: " + "; ".join(problems))
     if args.range is None and not names:
         return _refused("a run needs a target: pass --range CIDR, --target NAME, or both")
+    if args.range is not None:
+        # a range is a network: `192.0.2.5/28` is 192.0.2.0/28 to a loose reader, a block of 16
+        # addresses the operator did not name. Refused here, in the scope loader's own words, before
+        # the gate, the run folder and the first packet (ONE-LIST #12)
+        refusal = host_bits_refusal(args.range, "--range")
+        if refusal:
+            return _refused(refusal)
     scope = site.scope()
     mine = local_ips()
     targets = []
@@ -367,6 +376,12 @@ def cmd_run(args) -> int:
     # nothing: one list off these checks, `gap_lines`'s own marked shape, so a blocking detail is
     # recorded once, as `started despite: <its reason>`, and never also plain beside itself
     gaps = doctor.gap_lines(checks, overridden=True)
+    # one gap among these is worth saying out loud before the first packet rather than after the
+    # last: a site whose `scope.deny` holds nothing excludes nothing, and this run will wake whatever
+    # is in the range it was pointed at (ONE-LIST #13). Off the doctor's own check, whose sentence
+    # `gaps` carries as well, so this line, the run's page and `scan doctor` say one set of words;
+    # printed below, once the run folder exists and the run is really starting.
+    deny_gap = doctor.empty_deny_line(checks)
     site_runs = runs_dir() / site.name              # one client's runs never sit beside another's
     # the site's shared lock, taken before the run folder exists: a purge moving this site's bytes
     # away is refused like the gate above refuses an unapproved run, so a refusal leaves no
@@ -420,6 +435,10 @@ def cmd_run(args) -> int:
         resolved, notes = resolve_intensity(site.intensity, eng.intensity)
         for note in notes:
             print(f"scan: warning: {note}", file=sys.stderr)
+        # the run exists from here, so this one is said to a run that is really starting: the site
+        # excludes nothing (`scanengine/doctor.py`: NO_DENY), said once, like the note above it
+        if deny_gap:
+            print(f"scan: warning: {deny_gap}", file=sys.stderr)
         # the guard sees the run's name→address map, the one `scope` already carries: a call naming a
         # host is allowed only pinned to one of the addresses this run resolved that name to
         guard = Guard(Ctx(scope, run_dir, site.nuclei_templates, scope.name_addresses),

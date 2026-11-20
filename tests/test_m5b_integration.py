@@ -478,10 +478,9 @@ def test_the_page_labels_banner_rows_and_carries_the_notices(tmp_path, no_networ
     assert NVD_NOTICE_TOU in sec and "EPSS data: FIRST.org" in sec
     assert "banner (not confirmed)" in sec and "distro, no fix released" in sec
     assert sec.count("confirmed") == sec.count("not confirmed")      # never shown as confirmed
-    tables = _cve_tables(html)
-    # hidden from these tables, counted and listed in Appendix G (the per-host view below the tables
-    # is the tiers' own listing of every checked CVE, and carries it too)
-    assert "CVE-0000-0101" in tables and "CVE-0000-0202" not in tables
+    # hidden from the whole section, the per-host view included (ONE-LIST #11: the view follows the
+    # same noise rule as the tables), counted and listed in Appendix G
+    assert "CVE-0000-0101" in sec and "CVE-0000-0202" not in sec
     appendix = html[html.index("Appendix G"):]
     assert "CVE-0000-0202" in appendix
 
