@@ -112,9 +112,19 @@
     <div class="choice">
       {% for st in stage_options %}
       <label class="check"><input type="checkbox" name="stages" value="{{ st.name }}"
-        {% if st.checked %}checked{% endif %}>{{ st.name }}</label>
+        {% if st.checked %}checked{% endif %}{% if not st.allowed %} disabled{% endif %}>{{ st.name }}{% if not st.allowed %} (not in {{ values.profile }}){% endif %}</label>
       {% endfor %}
     </div>
+    {% if values.profile %}
+    {# SAFE1: the stages are shown for the profile this page was rendered for. Without a script the
+       boxes cannot follow the profile list above, so another profile is a link away, and the POST
+       refuses any stage outside the profile it carries whatever the boxes showed. #}
+    <p class="help">Stages for profile <strong>{{ values.profile }}</strong>:
+      a run may only narrow its profile's stages.{% if other_profiles %} Show the stages of
+      {% for p in other_profiles %}<a href="/scans/new?site={{ site.name | urlencode }}&amp;profile={{ p | urlencode }}">{{ p }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+      (a page load: what you typed here is not kept); choosing another profile above without it keeps
+      these boxes, and the start refuses a stage that profile does not run.{% endif %}</p>
+    {% endif %}
     {% if show_baseline %}
     <label class="check"><input type="checkbox" name="baseline" value="on"
       {% if values.baseline %}checked{% endif %}> Log the window to the triage baseline</label>

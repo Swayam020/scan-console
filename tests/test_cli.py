@@ -229,8 +229,19 @@ def test_run_refuses_a_stage_its_profile_does_not_run(site, tmp_path, monkeypatc
     assert cli.main(run_args("--stages", "discover,versions")) == 2
     err = capsys.readouterr().err
     assert "'versions'" in err and "'quick'" in err and "profiles.yml: quick: stages" in err
-    assert "discover" not in err.split("stages:")[0]       # the stage quick does run is not refused
+    refusals = [line for line in err.splitlines() if line.startswith("stage '")]
+    assert len(refusals) == 1 and refusals[0].startswith("stage 'versions'")   # discover is quick's own
     assert seen == {} and not (tmp_path / "runs").exists()
+
+
+def test_run_help_says_stages_must_be_a_subset_of_the_profiles(capsys):
+    """SAFE1 follow-up: `scan run --help` and the module docstring say what the gate enforces, so an
+    operator reads the rule before the refusal teaches it."""
+    with pytest.raises(SystemExit):
+        cli.main(["run", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "subset of --profile's stages" in out
+    assert "subset of --profile's stages" in " ".join(cli.__doc__.split())
 
 
 def test_run_allows_a_subset_of_its_profiles_stages(site, monkeypatch):

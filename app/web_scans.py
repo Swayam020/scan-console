@@ -59,6 +59,19 @@ def _profile_stages(profile: str) -> list[str]:
     return [s for s in stages if s in STAGE_ORDER]
 
 
+def _stage_options(profile: str, checked: list[str]) -> list[dict]:
+    """One checkbox per stage for the profile this page is rendered for (SAFE1 follow-up): a stage
+    that profile does not run is `allowed: False`, which the template shows disabled and unticked,
+    decided by the engine's own `stage_problems`, so the page greys out exactly what a POST and
+    `scan run` would refuse. An unknown profile (no engagement yet, or a broken profiles.yml)
+    disables nothing here: that profile is its own error line, and the POST refuses it anyway."""
+    known = _profiles()
+    def allowed(stage: str) -> bool:
+        return profile not in known or not stage_problems(known, profile, [stage])
+    return [{"name": s, "allowed": allowed(s), "checked": s in checked and allowed(s)}
+            for s in STAGE_ORDER]
+
+
 def _sites(c: Console) -> tuple[list[Site], list[dict]]:
     """Loadable sites for the selector, and the folders that will not load with the reason why."""
     loadable, broken = [], []
@@ -207,7 +220,10 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
     return c.render(request, "new_scan.html", {
         "sites": loadable, "broken": broken, "site_name": site_name, "site": site,
         "engagements": engagements, "profiles": profiles,
-        "stage_options": [{"name": s, "checked": s in values["stages"]} for s in STAGE_ORDER],
+        "stage_options": _stage_options(values["profile"], values["stages"]),
+        # the other profiles this page can be re-rendered for (`GET /scans/new?site=…&profile=…`): the
+        # form has no script, so a new profile's stages are a page load away, not a live update
+        "other_profiles": [p for p in profiles if p != values["profile"]],
         "preview": _preview(site, values["range"])
                    if site is not None and values["range"] else None,
         "values": values,
@@ -219,9 +235,11 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
 
 
 @router.get("/scans/new")
-def new_scan(request: Request, site: str = ""):
+def new_scan(request: Request, site: str = "", profile: str = ""):
     """The form as it first opens: everything about the chosen site is read live, and a site
-    query naming a site that will not load is an error line, not a crash."""
+    query naming a site that will not load is an error line, not a crash. `profile` picks which of
+    the first ready engagement's profiles the stages are shown for (the page's own links); one that
+    engagement does not approve is not offered, and the form opens on its first profile."""
     c = console(request)
     now = datetime.now().astimezone()
     errors: list[str] = []
@@ -233,7 +251,8 @@ def new_scan(request: Request, site: str = ""):
             errors.append(str(exc))
     engagements = _engagements(chosen, now) if chosen is not None else []
     ready = next((e for e in engagements if e["selectable"]), None)
-    profile = ready["profiles"][0] if ready is not None else ""
+    approved = ready["profiles"] if ready is not None else []
+    profile = profile if profile in approved else (approved[0] if approved else "")
     stages = _profile_stages(profile)
     # what a run of the form as it opens would be refused for, said on the page that would start it —
     # as what to fix (`gaps`, under its own heading), not as a refusal: nothing has been refused yet

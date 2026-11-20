@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from scanengine.engagement import (Engagement, EngagementError, check, engagement_checksum,
-                                   load_engagement, new_engagement)
+                                   load_engagement, new_engagement, stage_problems)
 from scanengine.engagement import checksum as doc_checksum
 from scanengine.intensity import Intensity
 from scanengine.site import load_site, scope_sha256
@@ -894,7 +894,6 @@ def _shipped():
 
 
 def test_a_stage_outside_quick_is_refused_naming_the_stage_the_profile_and_the_field():
-    from scanengine.engagement import stage_problems
     problems = stage_problems(_shipped(), "quick", ["discover", "versions"])
     assert len(problems) == 1                                  # discover is quick's own
     assert "'versions'" in problems[0] and "'quick'" in problems[0]
@@ -902,13 +901,11 @@ def test_a_stage_outside_quick_is_refused_naming_the_stage_the_profile_and_the_f
 
 
 def test_every_stage_outside_the_profile_gets_its_own_line_once():
-    from scanengine.engagement import stage_problems
     problems = stage_problems(_shipped(), "quick", ["versions", "tls", "versions", "smb"])
     assert [re.search(r"stage '(\w+)'", p).group(1) for p in problems] == ["versions", "tls", "smb"]
 
 
 def test_a_subset_of_the_profile_is_allowed():
-    from scanengine.engagement import stage_problems
     assert stage_problems(_shipped(), "standard", ["ports", "web"]) == []
     assert stage_problems(_shipped(), "quick", ["discover", "ports", "web", "wazuh"]) == []
     assert stage_problems(_shipped(), "full", ["tls"]) == []
@@ -916,7 +913,6 @@ def test_a_subset_of_the_profile_is_allowed():
 
 def test_a_profile_without_a_stages_list_allows_no_stage(tmp_path):
     """A hand-edited entry with no `stages:` is not an unbounded profile: every stage is refused."""
-    from scanengine.engagement import stage_problems
     profiles = load_profiles(write_profiles(tmp_path, "quick: {top_ports: 100}\n"))
     problems = stage_problems(profiles, "quick", ["discover"])
     assert problems and "profiles.yml: quick: stages: none" in problems[0]

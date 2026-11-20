@@ -412,6 +412,71 @@ def test_post_with_a_subset_of_the_profiles_stages_starts_the_run(tmp_path, monk
     assert flag(launcher.argvs[0], "--stages") == "ports,web"
 
 
+NARROW_HELP = "a run may only narrow its profile's stages"
+
+
+def stage_boxes(html: str) -> dict[str, str]:
+    """Each stage checkbox on the page, by stage name, mapped to the rest of its <input> tag."""
+    return {m.group(2): m.group(1) + m.group(3) for m in re.finditer(
+        r'<input type="checkbox" name="stages"([^>]*?)value="([^"]*)"([^>]*)>', html)}
+
+
+def disabled(boxes: dict[str, str]) -> set[str]:
+    return {name for name, attrs in boxes.items() if re.search(r"\bdisabled\b", attrs)}
+
+
+def test_get_disables_the_stages_outside_the_selected_profile(tmp_path, monkeypatch):
+    """SAFE1 follow-up: the form opens on the engagement's first profile (quick) and every stage quick
+    does not run is shown disabled, with the rule said beside them; quick's own stages stay ticked."""
+    app, _, client = build(tmp_path, monkeypatch)
+    resp = client.get("/scans/new", params={"site": SITE})
+    assert resp.status_code == 200
+    boxes = stage_boxes(resp.text)
+    assert set(boxes) == set(web_scans.STAGE_ORDER)
+    quick = web_scans._profile_stages("quick")
+    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(quick)
+    assert all("checked" in boxes[s] for s in quick)
+    assert NARROW_HELP in unescape(resp.text)
+
+
+def test_get_with_a_profile_shows_that_profiles_stages(tmp_path, monkeypatch):
+    """`?profile=standard` (the link the page offers for each other approved profile) renders the form
+    for standard: standard selected, every standard stage enabled and ticked."""
+    app, _, client = build(tmp_path, monkeypatch)
+    first = client.get("/scans/new", params={"site": SITE}).text
+    assert f'href="/scans/new?site={SITE}&amp;profile=standard"' in first
+    resp = client.get("/scans/new", params={"site": SITE, "profile": "standard"})
+    assert resp.status_code == 200
+    assert re.search(r'<option value="standard"\s+selected>', resp.text)
+    boxes = stage_boxes(resp.text)
+    standard = web_scans._profile_stages("standard")
+    assert disabled(boxes) == set(web_scans.STAGE_ORDER) - set(standard)
+    assert all("checked" in boxes[s] for s in standard)
+
+
+def test_get_with_a_profile_the_engagement_does_not_approve_opens_on_its_first(tmp_path, monkeypatch):
+    """A hand-typed `?profile=full` that the engagement does not approve is not offered: the form
+    opens on the engagement's first profile, as it does with no profile at all."""
+    app, _, client = build(tmp_path, monkeypatch)
+    resp = client.get("/scans/new", params={"site": SITE, "profile": "full"})
+    assert resp.status_code == 200
+    assert "full" not in option_values(resp.text)
+    assert disabled(stage_boxes(resp.text)) == (set(web_scans.STAGE_ORDER)
+                                                - set(web_scans._profile_stages("quick")))
+
+
+def test_a_refused_post_shows_the_stage_outside_its_profile_disabled(tmp_path, monkeypatch):
+    """The re-render of a refused quick+versions POST marks versions as not allowed, next to the
+    engine's refusal line, so the page and the refusal say the same thing."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, stages=["discover", "versions"])
+    assert resp.status_code == 400
+    boxes = stage_boxes(resp.text)
+    assert "versions" in disabled(boxes) and "discover" not in disabled(boxes)
+    assert NARROW_HELP in unescape(resp.text)
+    assert launcher.argvs == []
+
+
 def test_a_valid_post_starts_the_run_and_redirects_to_its_page(tmp_path, monkeypatch):
     app, launcher, client = build(tmp_path, monkeypatch)
     resp = post(client, app)
