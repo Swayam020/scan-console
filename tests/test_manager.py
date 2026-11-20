@@ -668,6 +668,19 @@ def test_history_is_newest_first_and_skips_junk(runs_root):
     assert manager.history(site="nosite") == []
 
 
+def test_a_run_from_a_newer_major_engine_is_listed_as_unreadable_not_misread(runs_root):
+    """SCH1-min in the console: a run.json of a newer major (a field agent's run copied in) is a
+    run this console cannot read, so it lists as unreadable, never as a run it guessed at."""
+    run = plant_run(runs_root, "20261112_145000", state="done")
+    raw = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps({**raw, "schema_version": "2.0"}))
+    manager = ScanManager(runs_root)
+    assert [row_fields(r)["state"] for r in manager.history()] == ["unreadable"]
+    raw["schema_version"] = "1.4"                          # a newer minor still reads
+    (run / "run.json").write_text(json.dumps(raw))
+    assert [row_fields(r)["state"] for r in manager.history()] == ["done"]
+
+
 def test_an_engine_that_refuses_to_start_leaves_its_stderr_in_last_error(harness, runs_root):
     h = harness(env={"FAKE_REFUSE": "1"})
     assert h.manager.start(request()) == (SITE, RUN_ID)

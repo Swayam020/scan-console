@@ -175,3 +175,82 @@ def test_local_ips_parses_ip_addr_and_leaves_out_loopback():
            "3: wlo1    inet 192.0.2.83/24 brd 192.0.2.255 scope global wlo1\n")
     fake = lambda cmd, **kw: SimpleNamespace(stdout=out)  # noqa: E731
     assert local_ips(run=fake) == {"192.0.2.83"}     # loopback is governed by scope.allow alone
+
+
+# --- SCH1-min: run.json carries a schema_version ------------------------------------------------
+# A file with no schema_version is v1 and loads exactly as before; a newer minor (keys this engine
+# does not know yet) loads; a newer MAJOR is refused with one line naming the file, its version
+# and the one this engine reads, never misread.
+
+def _state(**over) -> RunState:
+    return RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
+                    started="2026-11-12T14:50:00+05:30", scanner_ip=None, privileged=False,
+                    stages={"discover": StageState(state="done")}, **over)
+
+
+def _write_version(run_dir, version, **extra):
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["schema_version"] = version
+    raw.update(extra)
+    (run_dir / "run.json").write_text(json.dumps(raw))
+
+
+def test_save_writes_the_schema_version_this_engine_reads(tmp_path):
+    from scanengine.run import RUN_SCHEMA
+    _state().save(tmp_path)
+    raw = json.loads((tmp_path / "run.json").read_text())
+    assert raw["schema_version"] == RUN_SCHEMA == "1.0"
+    assert list(raw)[0] == "schema_version"               # first, so a reader sees it before anything
+    assert RunState.load(tmp_path) == _state()
+
+
+def test_a_run_json_without_schema_version_is_v1_and_loads_as_today(tmp_path):
+    _state(site="example").save(tmp_path)
+    raw = json.loads((tmp_path / "run.json").read_text())
+    del raw["schema_version"]                             # every run.json written before SCH1
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    assert RunState.load(tmp_path) == _state(site="example")
+
+
+def test_a_newer_minor_loads_and_its_new_keys_are_ignored(tmp_path):
+    _state().save(tmp_path)
+    _write_version(tmp_path, "1.7", future_field={"a": 1})
+    assert RunState.load(tmp_path) == _state()
+
+
+def test_a_newer_major_is_refused_naming_the_file_and_both_versions(tmp_path):
+    import pytest
+    from scanengine.run import SchemaError
+    _state().save(tmp_path)
+    _write_version(tmp_path, "2.0", stages=["a v2 shape this engine cannot read"])
+    with pytest.raises(SchemaError) as exc:
+        RunState.load(tmp_path)
+    msg = str(exc.value)
+    assert str(tmp_path / "run.json") in msg and "2.0" in msg and "1.0" in msg, msg
+    assert "\n" not in msg
+    assert issubclass(SchemaError, ValueError)            # every caller's `except ValueError` holds
+
+
+def test_a_malformed_schema_version_is_refused_not_guessed(tmp_path):
+    import pytest
+    from scanengine.run import SchemaError
+    _state().save(tmp_path)
+    for bad in ("two", "1", "1.0.0", "", 2, 1.5, None, True, " 1.0"):
+        _write_version(tmp_path, bad)
+        with pytest.raises(SchemaError, match="schema_version") as exc:
+            RunState.load(tmp_path)
+        assert str(tmp_path / "run.json") in str(exc.value)
+
+
+def test_an_older_or_equal_version_loads(tmp_path):
+    _state().save(tmp_path)
+    for ok in ("1.0", "0.9"):
+        _write_version(tmp_path, ok)
+        assert RunState.load(tmp_path) == _state()
+
+
+def test_a_run_json_that_is_not_an_object_is_still_a_load_error(tmp_path):
+    import pytest
+    (tmp_path / "run.json").write_text("[]")
+    with pytest.raises((TypeError, ValueError, KeyError)):    # what every caller already catches
+        RunState.load(tmp_path)

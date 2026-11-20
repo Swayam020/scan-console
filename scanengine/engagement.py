@@ -47,6 +47,10 @@ class Engagement:
     scope_sha256: str
     intensity: Intensity | None = None   # optional cap; min() with the site, then the ceiling
     hosts: tuple[str, ...] = ()          # normalised names, narrowed by scope.hosts
+    # D-12 (plan v2:1156): the client's sector and the compliance frameworks the report will map to
+    # (CMP1, Phase 4). Free text, optional, approved and hashed with the rest; nothing gates on them.
+    sector: str | None = None
+    frameworks: tuple[str, ...] = ()     # sorted, each once
 
 
 def _require(doc: dict, key: str, where: str):
@@ -147,6 +151,16 @@ def _host_name(host) -> str:
         return str(host)
 
 
+def _frameworks(value, where: str) -> tuple[str, ...]:
+    """The `frameworks:` list (D-12): non-empty strings, sorted, each once, so the order they were
+    typed in cannot change the approval's checksum."""
+    if not isinstance(value, (list, tuple)) or not value:
+        raise EngagementError(f"{where}: frameworks: must be a non-empty list of framework names")
+    for item in value:
+        _text(item, "frameworks", where)
+    return tuple(sorted(set(value)))
+
+
 def _profiles(value, where: str) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)) or not value:
         raise EngagementError(
@@ -207,10 +221,13 @@ def _engagement(where: str, eid: str, site_name: str, doc) -> Engagement:
         intensity = parse_intensity(doc.get("intensity"), where, required=False)
     except ValueError as exc:
         raise EngagementError(str(exc)) from exc
+    # D-12: absent is None / (); present must say something, so a blank line is not a silent no
+    sector = _text(doc["sector"], "sector", where) if "sector" in doc else None
+    frameworks = _frameworks(doc["frameworks"], where) if "frameworks" in doc else ()
     return Engagement(id=eid, site=site_name, approver_name=name, approver_role=role,
                       approver_email=email, approved_on=approved_on, start=start, end=end,
                       ranges=ranges, profiles=profiles, scope_sha256=sha, intensity=intensity,
-                      hosts=hosts)
+                      hosts=hosts, sector=sector, frameworks=frameworks)
 
 
 def _engagement_path(site: Site, eid: str) -> Path:
@@ -291,6 +308,10 @@ def engagement_checksum(eng: Engagement) -> str:
         # hosts only when set, the tls_parallel trick above: an approval carrying no names hashes
         # byte-identically to the one written before hostnames could be approved at all
         payload["hosts"] = list(eng.hosts)
+    if eng.sector is not None:             # D-12, the same trick: absent keeps the old hash
+        payload["sector"] = eng.sector
+    if eng.frameworks:
+        payload["frameworks"] = list(eng.frameworks)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -304,7 +325,8 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                    approver_email: str, ranges: list[str], profiles: list[str],
                    start: datetime, end: datetime, approved_on: date,
                    intensity: Intensity | None = None,
-                   hosts: tuple[str, ...] | list[str] = ()) -> Path:
+                   hosts: tuple[str, ...] | list[str] = (), sector: str | None = None,
+                   frameworks: tuple[str, ...] | list[str] = ()) -> Path:
     """Write engagements/<eid>.yml for an approved window, with a `checksum:` over the whole
     approval; refuses to overwrite an existing one. Approval is of ranges, of hostnames, or of
     both — one of the two has to name something to scan."""
@@ -323,6 +345,8 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
                        "ranges": list(ranges), "profiles": list(profiles),
                        "scope_sha256": current,
                        **({"hosts": list(hosts)} if hosts else {}),
+                       **({"sector": sector} if sector is not None else {}),
+                       **({"frameworks": list(frameworks)} if frameworks else {}),
                        **({"intensity": _intensity_doc(intensity)}
                           if intensity is not None else {})})
     _in_scope(site.scope(), eng.ranges, site, where)
@@ -343,6 +367,10 @@ def new_engagement(site: Site, eid: str, approver_name: str, approver_role: str,
     doc["scope_sha256"] = eng.scope_sha256
     if eng.intensity is not None:
         doc["intensity"] = _intensity_doc(eng.intensity)
+    if eng.sector is not None:
+        doc["sector"] = eng.sector
+    if eng.frameworks:
+        doc["frameworks"] = list(eng.frameworks)
     doc["checksum"] = engagement_checksum(eng)     # what load_engagement recomputes on every read
     f.parent.mkdir(parents=True, exist_ok=True)        # nothing is written until every check passes
     f.write_text("# Written approval to scan (spec §8b). Holds no secrets.\n"

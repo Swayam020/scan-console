@@ -586,6 +586,17 @@ def test_engagement_new_writes_hosts_from_the_cli(tmp_path, monkeypatch, capsys)
     assert load_engagement(site, EID).hosts == (HOST, "b.example.com")     # sorted, normalised
 
 
+def test_engagement_new_writes_sector_and_frameworks_from_the_cli(site, capsys):
+    """D-12: the compliance fields reach the approval from the command line the operator uses."""
+    assert cli.main(["engagement", "new", "--site", SITE, "--id", EID,
+                     "--approver-name", APPROVER[0], "--approver-role", APPROVER[1],
+                     "--approver-email", APPROVER[2], "--ranges", COVERS, "--profiles", "quick",
+                     "--from", FROM_ISO, "--to", TO_ISO, "--sector", "Banking",
+                     "--frameworks", "SEBI CSCRF,CERT-In"]) == 0
+    eng = load_engagement(site, EID)
+    assert eng.sector == "Banking" and eng.frameworks == ("CERT-In", "SEBI CSCRF")
+
+
 def test_engagement_new_with_neither_ranges_nor_hosts_is_refused(tmp_path, monkeypatch, capsys):
     site = use_site(tmp_path, monkeypatch, scopes=HOST_SCOPES)
     assert cli.main(["engagement", "new", "--site", SITE, "--id", EID,
@@ -781,6 +792,17 @@ def test_rebuild_reports_a_missing_run_json_as_a_message(tmp_path, capsys):
     assert cli.main(["rebuild", str(tmp_path)]) == 2    # no run.json: FileNotFoundError, not a traceback
     err = capsys.readouterr().err
     assert err.startswith("scan:") and "Traceback" not in err
+
+
+@pytest.mark.parametrize("command", ["rebuild", "report", "analyst"])
+def test_a_run_from_a_newer_major_engine_is_refused_in_one_line(tmp_path, capsys, command):
+    """SCH1-min: a run.json whose schema_version this engine cannot read (a newer major) stops the
+    command with one line naming the file, its version and the one supported; nothing is misread."""
+    run = plant_run(tmp_path / "runs" / SITE, "20261112_145000", extra={"schema_version": "2.0"})
+    assert cli.main([command, str(run)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("scan:") and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert str(run / "run.json") in err and "2.0" in err and "1.0" in err, err
 
 
 def test_summary_without_analysis_says_so(tmp_path):

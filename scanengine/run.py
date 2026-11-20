@@ -16,6 +16,30 @@ RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
 # `scan import-harness` recorded whole). The engine owns the tuple because a keep rule inside it
 # cannot import the app; app.rundata aliases it, so every page's import still resolves (M7b).
 COMPLETE = ("done", "partial", "imported")
+# run.json's schema, "MAJOR.MINOR" (SCH1-min). A file without the key was written before it existed
+# and is 1.0. A newer minor only adds keys, which `load` ignores; a newer major may change what a key
+# means, so `load` refuses it rather than misread a run. Bump the minor for an added key, the major
+# only for a change an older engine would misread.
+RUN_SCHEMA = "1.0"
+SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
+
+
+class SchemaError(ValueError):
+    """A run file this engine cannot read safely: a newer major, or a schema_version that is not
+    MAJOR.MINOR. A ValueError, so every caller's existing `except ValueError` refuses it too."""
+
+
+def check_schema(raw: dict, path: Path, supported: str = RUN_SCHEMA) -> None:
+    """Refuse `raw` (read from `path`) if its schema_version is malformed or of a newer major than
+    `supported`; a missing key is 1.0, and an older or equal major, or a newer minor, reads."""
+    version = raw.get("schema_version", "1.0")
+    match = SCHEMA_RE.fullmatch(version) if isinstance(version, str) else None
+    if match is None:
+        raise SchemaError(f"{path}: schema_version {version!r} is not MAJOR.MINOR "
+                          f"(this engine reads {supported})")
+    if int(match.group(1)) > int(SCHEMA_RE.fullmatch(supported).group(1)):
+        raise SchemaError(f"{path}: schema_version {version} is newer than this engine reads "
+                          f"({supported}); read it with the engine that wrote it, or upgrade")
 
 
 @dataclass
@@ -75,14 +99,19 @@ class RunState:
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
-        tmp.write_text(json.dumps(asdict(self), indent=1))
+        # the version first, so a reader meets it before anything it governs
+        tmp.write_text(json.dumps({"schema_version": RUN_SCHEMA, **asdict(self)}, indent=1))
         os.replace(tmp, run_dir / "run.json")
 
     @classmethod
     def load(cls, run_dir: Path) -> "RunState":
-        raw = json.loads((run_dir / "run.json").read_text())
+        path = run_dir / "run.json"
+        raw = json.loads(path.read_text())
+        if isinstance(raw, dict):            # not an object: the TypeError below, as before
+            check_schema(raw, path)          # before any key is read: a newer major may reshape them
         raw["stages"] = {name: StageState(**s) for name, s in raw["stages"].items()}
-        known = {f.name for f in dataclass_fields(cls)}   # a key from a newer version is ignored
+        known = {f.name for f in dataclass_fields(cls)}   # a newer minor's key is ignored, as is
+        # schema_version itself: the object is always this engine's shape, and `save` writes RUN_SCHEMA
         return cls(**{k: v for k, v in raw.items() if k in known})
 
 
