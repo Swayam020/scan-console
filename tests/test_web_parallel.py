@@ -382,3 +382,43 @@ def test_today_argv_unchanged(tmp_path):
     assert [pass_a_t(a) for a, _l in play.nuclei if "-stats" in a] == [pass_a_template_paths()]
     assert result.counts["pass_a_rule"] == "A-recommended/v2"
     assert result.counts["pass_a_map_sha256"] is None
+
+
+# B3 -------------------------------------------------------------------------------------------
+
+def test_same_fingerprint_same_ipport_scanned_once():
+    a, b, c = "http://192.0.2.4:80", "https://192.0.2.4:80", "http://192.0.2.7:80"
+    to_scan, shared = web.dedupe_by_fingerprint([a, b, c], {a: "f1", b: "f1", c: "f1"})
+    assert to_scan == [a, c]                      # first in urls order is scanned; .7 is another device
+    assert shared == {a: [b]}
+
+
+def test_different_port_never_deduped():
+    a, b = "http://192.0.2.4:80", "http://192.0.2.4:8080"
+    assert web.dedupe_by_fingerprint([a, b], {a: "f1", b: "f1"}) == ([a, b], {})
+
+
+def test_none_fingerprint_never_deduped():
+    a, b = "http://192.0.2.4:80", "https://192.0.2.4:80"
+    assert web.dedupe_by_fingerprint([a, b], {a: None, b: None}) == ([a, b], {})
+    assert web.dedupe_by_fingerprint([a, b], {}) == ([a, b], {})
+
+
+def test_findings_copied_with_shared_from(tmp_path):
+    """The name URL and the plain URL on 192.0.2.4:443 serve the same page: one call scans the
+    plain URL, the name gets no call; its findings are copies under the name URL, tagged, and its
+    service record says it was fully checked in this run (so the next run can carry it)."""
+    table = {"192.0.2.4": [(443, "https", True)]}
+    play = Play(tmp_path, same_page=True)
+    _g, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.4",)),), table=table)
+    assert all(not any(NAME in a_ for a_ in a) for a, _l in play.nuclei)
+    assert {tuple(urls_of(a)) for a, _l in play.nuclei} == {("https://192.0.2.4:443",)}
+    merged = [json.loads(line) for line in (tmp_path / "nuclei.jsonl").read_text().splitlines()]
+    shared = sorted((o["template-id"], o["matched-at"], o["ip"], o["shared_from"])
+                    for o in merged if "shared_from" in o)
+    assert shared == [(t, f"https://{NAME}:443/x", "192.0.2.4", "https://192.0.2.4:443")
+                      for t in ("a-check", "b-check")]
+    assert len(merged) == 4 and result.counts["findings"] == 4
+    assert result.counts["shared"] == 1
+    rec = json.loads((tmp_path / "web-services.json").read_text())[f"https://{NAME}:443"]
+    assert rec["checked_in"] == tmp_path.name and rec["carried_from"] is None

@@ -84,6 +84,7 @@ HTTPX_FLAGS = ("-json", "-silent", "-nc", "-title", "-tech-detect", "-status-cod
                "-web-server", "-irh", "-hash", "sha256")
 HTTPX_JSON, HTTPX_LOG = "httpx.json", "httpx.log"
 PASS_A_JSONL, PASS_B_JSONL = "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl"
+SHARED_JSONL = "nuclei-shared.jsonl"   # B3: a scanned page's lines, copied to the URLs sharing it
 PASS_A_LOG, PASS_B_LOG = "web-pass-a.log", "web-pass-b.log"
 MERGED_JSONL = "nuclei.jsonl"
 # what each tool may take before this stage gives up on it (audit 8): httpx answers every candidate
@@ -329,6 +330,58 @@ def _rename_lines(path: Path, probes: list[_NameProbe]) -> None:
     path.write_text("".join(json.dumps(o) + "\n" for o in objs))
 
 
+def dedupe_by_fingerprint(urls: list[str], fingerprints: dict[str, str | None],
+                          url_ips: dict[str, str] | None = None
+                          ) -> tuple[list[str], dict[str, list[str]]]:
+    """B3: (the URLs to scan, scanned URL -> the URLs that share its page). Only URLs on the same
+    device and port with an equal, known fingerprint share; a None (or missing) fingerprint never
+    does, and the scanned URL is the first of them in `urls` order. `url_ips` gives the address a
+    name URL is pinned to (webcarry's MAC test uses the same map); a URL with no entry is keyed
+    by its own host, so it shares with nothing but itself. Nothing is ever added to `urls`."""
+    first: dict[tuple, str] = {}
+    to_scan: list[str] = []
+    shared: dict[str, list[str]] = {}
+    for url in urls:
+        fp = fingerprints.get(url)
+        parts = urlsplit(url)
+        key = (fp, (url_ips or {}).get(url) or parts.hostname, parts.port)
+        if fp is None or key not in first:
+            to_scan.append(url)
+            if fp is not None:
+                first[key] = url
+        else:
+            shared.setdefault(first[key], []).append(url)
+    return to_scan, shared
+
+
+def _rehome(value, scanned: str, sharing: str):
+    """`value` (a nuclei line's matched-at, host or url) with the scanned service's scheme and
+    address swapped for the sharing URL's, the path kept; any other value as it was."""
+    if not isinstance(value, str) or "://" not in value:
+        return value
+    try:
+        old, want, new = urlsplit(value), urlsplit(scanned), urlsplit(sharing)
+        same = (old.scheme, old.hostname, old.port or webcarry._DEFAULT_PORT.get(old.scheme)) == (
+            want.scheme, want.hostname, want.port)
+    except ValueError:
+        return value
+    return old._replace(scheme=new.scheme, netloc=new.netloc).geturl() if same else value
+
+
+def _copy_shared(run_dir: Path, shared: dict[str, list[str]]) -> None:
+    """B3: every line a pass wrote on a scanned URL, once more for each URL sharing its page,
+    matched on the sharing URL and tagged `shared_from` (the scanned URL). `ip` stays the device's."""
+    out = []
+    for pattern in (PASS_A_GLOB, DEVICE_A_GLOB, PASS_B_GLOB, DEVICE_B_GLOB):
+        for path in sorted(run_dir.glob(pattern)):
+            for obj in jsonl(path)[0]:
+                url = webcarry.line_service_url(obj)
+                for sharing in shared.get(url, ()):
+                    out.append({k: _rehome(v, url, sharing) if k in ("matched-at", "host", "url")
+                                else v for k, v in obj.items()} | {"shared_from": url})
+    (run_dir / SHARED_JSONL).write_text("".join(json.dumps(o) + "\n" for o in out))
+
+
 def _read(ctx: StageContext, name: str) -> dict | None:
     path = ctx.run_dir / name
     return json.loads(path.read_text()) if path.exists() else None
@@ -364,6 +417,10 @@ def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
             text = path.read_text()
             parts.append(text if not text or text.endswith("\n") else text + "\n")
             fresh |= {(o.get("template-id"), o.get("matched-at")) for o in jsonl(path)[0]}
+    shared = run_dir / SHARED_JSONL      # B3 copies are this run's own findings: fresh as well
+    if shared.exists():
+        parts.append(shared.read_text())
+        fresh |= {(o.get("template-id"), o.get("matched-at")) for o in jsonl(shared)[0]}
     for obj in jsonl(run_dir / webcarry.CARRIED_JSONL)[0]:
         if (obj.get("template-id"), obj.get("matched-at")) not in fresh:
             parts.append(json.dumps(obj) + "\n")
@@ -534,6 +591,7 @@ def run(ctx: StageContext) -> StageResult:
     # incremental: only with httpx (no fingerprints without it)
     carry = _plan_carry(ctx, urls, templates, url_ips, pb_rule, pb_sha, pa_rule, pa_sha) \
         if httpx else None
+    shared: dict[str, list[str]] = {}
     if carry is not None:
         plan, baseline, why, fps = carry
         lines = webcarry.carry_findings(baseline, plan, webcarry.host_ports(ctx.run_dir)) \
@@ -556,6 +614,10 @@ def run(ctx: StageContext) -> StageResult:
         elif not plan.carried and why:
             counts["carry_note"] = why
         urls = plan.scan
+        if per_device:       # B3: one scan per identical page; the others get copies of its findings
+            urls, shared = dedupe_by_fingerprint(urls, fps, url_ips)
+            if shared:
+                counts["shared"] = sum(len(v) for v in shared.values())
 
     counts |= {
         "pass_a_rule": pa_rule,
@@ -772,6 +834,8 @@ def run(ctx: StageContext) -> StageResult:
         counts["pass_b_services_without_tags"] = (without_tags if per_device and not fallback
                                                   else _pass_b_skips(ctx.run_dir))
     # what the passes got through before a failure or a kill is still worth merging
+    if shared:
+        _copy_shared(ctx.run_dir, shared)
     _publish_findings(counts, ctx.run_dir)
     if b_done:
         ctx.report_counts(dict(counts))
