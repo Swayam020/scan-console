@@ -470,6 +470,18 @@ def test_hosts_pages_of_a_run_folder_we_cannot_read_are_404(tmp_path):
     assert made.get(f"{HOSTS_URL}/192.0.2.10").status_code == 404
 
 
+def test_hosts_pages_of_a_run_of_a_newer_schema_major_are_404(tmp_path):
+    """SCH1: a run.json a newer engine wrote (schema 2.0) is not this console's to render; its
+    pages are a 404 like any run.json the console cannot read, never a page of misread keys."""
+    runs_root, made = build(tmp_path)
+    run_dir = plant(runs_root, RUN_ID, devices=DEVICES, findings=FINDINGS)
+    raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    (run_dir / "run.json").write_text(json.dumps({**raw, "schema_version": "2.0"}),
+                                      encoding="utf-8")
+    assert made.get(HOSTS_URL).status_code == 404
+    assert made.get(f"{HOSTS_URL}/192.0.2.10").status_code == 404
+
+
 # The stage list of a run that finished but scanned part of the network only: the run page says
 # which stage failed (item 1), and so do the pages that used to call every non-`done` run "still
 # being written". `analyse` itself finished, so the devices listed are all there are.

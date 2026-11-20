@@ -129,9 +129,17 @@ def _read_json(path: Path):
 
 
 def _read_state(run_dir: Path) -> dict | None:
-    """A folder's run.json as a dict, or None if the folder is not a readable run."""
+    """A folder's run.json as a dict, or None if the folder is not a readable run. A run.json of
+    a newer schema major, or with a malformed schema_version, is not readable either (SCH1): its
+    keys may not mean what this console takes them to, so it is no run, the same as a corrupt one."""
     state = _read_json(run_dir / "run.json")
-    return state if isinstance(state, dict) else None
+    if not isinstance(state, dict):
+        return None
+    try:
+        run.check_schema(state, run_dir / "run.json")
+    except run.SchemaError:
+        return None
+    return state
 
 
 def _site_exceptions(sites_root: Path, site: str) -> tuple[list, list[str]]:

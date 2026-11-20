@@ -359,6 +359,37 @@ def test_comparable_runs_ignore_junk_and_a_run_json_we_cannot_read(runs_root):
     assert comparable_runs(runs_root, SITE, RUN_ID) == ["20261110_100000"]
 
 
+def with_schema(run_dir: Path, version) -> Path:
+    """Rewrite a planted run.json with this schema_version, as another engine would have saved it."""
+    raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    (run_dir / "run.json").write_text(json.dumps({**raw, "schema_version": version}),
+                                      encoding="utf-8")
+    return run_dir
+
+
+@pytest.mark.parametrize("version", ["2.0", "1", 2, "x.y"])
+def test_a_run_of_a_newer_major_or_a_malformed_schema_is_no_run(runs_root, version):
+    """SCH1: the console reads run.json through the engine's schema check, so a run a newer major
+    wrote (or one whose version is not MAJOR.MINOR) is not loaded as if its keys meant today's."""
+    with_schema(plant(runs_root, RUN_ID, artefacts=FULL), version)
+    assert load_run(runs_root, SITE, RUN_ID) is None
+    assert comparable_runs(runs_root, SITE, RUN_ID) == []
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.7", "0.9"])
+def test_a_run_of_this_major_or_an_older_one_still_loads(runs_root, version):
+    """A newer minor adds keys this console ignores; an older or equal major reads as before."""
+    with_schema(plant(runs_root, RUN_ID, artefacts=FULL), version)
+    assert load_run(runs_root, SITE, RUN_ID) is not None
+
+
+def test_comparable_runs_leave_out_a_run_of_a_newer_major(runs_root):
+    plant(runs_root, "20261110_100000", artefacts=INV)
+    with_schema(plant(runs_root, "20261109_100000", artefacts=INV), "2.0")
+    plant(runs_root, RUN_ID, artefacts=INV)
+    assert comparable_runs(runs_root, SITE, RUN_ID) == ["20261110_100000"]
+
+
 def test_comparable_runs_of_a_run_that_is_not_there_is_empty(runs_root):
     plant(runs_root, RUN_ID, artefacts=FULL)
     assert comparable_runs(runs_root, SITE, "20261112_160000") == []   # valid id, no folder
