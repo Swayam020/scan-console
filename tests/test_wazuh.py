@@ -2,13 +2,14 @@ import json
 import subprocess
 import sys
 from functools import partial
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from helpers import make_ctx, make_scope
 from scanengine import wazuh
 from scanengine.grammar import SIEM_SSH_OPTIONS, Ctx, Refused
-from scanengine.guard import SIEM_SSH, Guard, siem_ssh_argv
+from scanengine.guard import SIEM_SSH, WINDOW_ENDED, Guard, Stopped, WindowEnded, siem_ssh_argv
 from scanengine.siem import WazuhSiem
 from scanengine.stages import wazuh as wazuh_stage
 from scanengine.wazuh import (AGENTS_PY, ALERTS_PY, SshRunner, WazuhError, parse_agents,
@@ -287,3 +288,29 @@ def test_an_alert_counts_only_where_the_scanner_address_stands_alone(tmp_path):
                           input=ALERTS_PY, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     assert sorted(a["rule"] for a in json.loads(proc.stdout)) == ["9003", "9004"]
+
+
+# c7 review, 20 Nov: the SIEM ssh call obeys a Stop and the engagement window exactly as
+# `Guard.call` does, so no Wazuh session starts after the operator stopped the run or the window
+# closed. Stopped/WindowEnded are not Refused, so they pass through SshRunner to the pipeline.
+def test_no_ssh_call_starts_after_a_stop(tmp_path, monkeypatch):
+    (tmp_path / "ssh-pass").write_text("s3cret")
+    monkeypatch.setattr(wazuh.subprocess, "run", no_network)
+    guard = siem_guard(tmp_path)
+    guard.stopped = True
+    with pytest.raises(Stopped):
+        SshRunner(HOST, tmp_path / "ssh-pass", guard.vet_siem)(AGENTS_PY, [])
+    line, = audit_lines(tmp_path)
+    assert line["result"] == "REFUSED" and line["tool"] == "siem-ssh"
+    assert line["reason"] == "run was stopped"
+
+
+def test_no_ssh_call_starts_after_the_window_ends(tmp_path, monkeypatch):
+    (tmp_path / "ssh-pass").write_text("s3cret")
+    monkeypatch.setattr(wazuh.subprocess, "run", no_network)
+    guard = siem_guard(tmp_path)
+    guard.not_after = datetime.now(timezone.utc) - timedelta(seconds=1)
+    with pytest.raises(WindowEnded):
+        SshRunner(HOST, tmp_path / "ssh-pass", guard.vet_siem)(AGENTS_PY, [])
+    line, = audit_lines(tmp_path)
+    assert line["result"] == "REFUSED" and line["reason"] == WINDOW_ENDED

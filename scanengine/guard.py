@@ -122,7 +122,19 @@ class Guard:
         whole argv to run, or Refused (audited, with the reason) for a destination that is not this
         site's siem.host, any ssh option the caller tried to give, or a script argument the grammar
         does not take. The audit line holds the argv and the destination, never the password: the
-        askpass helper reads that from its file at ssh's request (scanengine/wazuh.py)."""
+        askpass helper reads that from its file at ssh's request (scanengine/wazuh.py). Like `call`,
+        it refuses after a Stop (Stopped) or once the approved window has ended (WindowEnded)."""
+        with self._lock:
+            stopped = self.stopped
+        if stopped:
+            self._audit({"result": "REFUSED", "tool": SIEM_SSH, "args": list(args),
+                         "reason": "run was stopped"})
+            raise Stopped("run was stopped")
+        left = self.window_left()
+        if left is not None and left <= 0:
+            self._audit({"result": "REFUSED", "tool": SIEM_SSH, "args": list(args),
+                         "reason": WINDOW_ENDED})
+            raise WindowEnded(WINDOW_ENDED)
         try:
             final, targets = vet_siem_ssh(list(args), self.siem_host)
         except Refused as exc:
