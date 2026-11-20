@@ -112,9 +112,33 @@ STATS_REQUESTS = re.compile(r"Requests:\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
 SKIP_NO_TAGS = re.compile(r"Skipping automatic scan since no tags were found", re.IGNORECASE)
 
 
-def pass_a_template_paths() -> list[str]:
-    """The -t values Pass A hands nuclei: category dirs plus the explicit allowlists."""
-    return [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+def pass_a_template_paths(tech: list[str] | None = None,
+                          templates_dir: Path | None = None, *,
+                          tag_map: dict[str, list[str]] | None = None) -> list[str]:
+    """The -t values Pass A hands nuclei.
+
+    tech None (the `today` preset, or no httpx result): the full set, category dirs plus the
+    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v3): the
+    selection is split at runtime by each template's tags: a template is "product" when its tags
+    include a product tag of config/pass-b-tags.yml, every other one is "generic". Generic always
+    runs; a product template runs only when httpx named that product on the service. The result is
+    then per-template paths. With no readable tree, or no readable tag map, to split, the full set
+    stands (fail-safe). The caller passes tag_map (as select_pass_b does); None loads it once here."""
+    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+    if tech is None or templates_dir is None or not Path(templates_dir).is_dir():
+        return full
+    from scanengine.nuclei_pass_b import load_tag_map     # pass B imports this module
+    if tag_map is None:
+        loaded = load_tag_map()
+        tag_map = loaded[0] if isinstance(loaded, tuple) else loaded   # R18 returns (map, error)
+    if not tag_map:
+        return full                                   # unreadable or empty map: no split
+    product_tags = {tag for tags in tag_map.values() for tag in tags}
+    wanted = {tag for name in tech
+              for tag in tag_map.get(name.split(":", 1)[0].strip().lower(), ())}
+    root = Path(templates_dir)
+    return [rel for rel in list_pass_a(root)
+            if not (product := _tags(root / rel) & product_tags) or product & wanted]
 
 
 def list_pass_a(templates_dir: Path | None) -> list[str]:
