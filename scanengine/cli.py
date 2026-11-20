@@ -49,6 +49,9 @@
                                       rule-stats.json, in the site run.json records (--site only for
                                       an M1 run, or the same)
   scan report RUN_DIR [--site S]      write report.html and report.pdf into the run folder
+  scan validate RUN_DIR --truth FILE score the run's inventory.json against a ground-truth file (ACC1):
+                                      per-layer misses and false positives, written as accuracy.json
+                                      in the run folder; exit 0 clean, 1 not clean, 2 refused
   scan export-cves RUN_DIR [--out FILE]
                                       every CVE the lookup decided, with its verdict, as CSV: one
                                       row each — the `ruled_out` ones and the ones the report's
@@ -102,6 +105,7 @@ nothing deleted, the plan kept for the next dry run).
 import argparse
 import csv
 import io
+import hashlib
 import json
 import os
 import re
@@ -116,7 +120,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import (analyst, baseline, cdn, doctor, engagement, environment, evalcorpus,
+from scanengine import (accuracy, analyst, baseline, cdn, doctor, engagement, environment, evalcorpus,
                         hostscope, inventory, onboarding, oui, purge, purge_delete, report,
                         report_vulns, resolve, rulestats, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
@@ -594,6 +598,43 @@ def cmd_report(args) -> int:
         return 0
     finally:
         lock.release()
+
+
+def cmd_validate(args) -> int:
+    """ACC1: score a run against a ground-truth file. Reads only the run's inventory.json and the truth file; writes
+    accuracy.json beside them, under the site's shared lock like every other writer of run data. Exit 0 = clean,
+    1 = a miss, false positive, wrong or unchecked fact, 2 = refused (a bad truth file or inventory, a held lock, I/O)."""
+    run_dir = Path(args.run_dir)
+    inv = run_dir / "inventory.json"
+    if not inv.is_file():
+        return _refused(f"{run_dir}: no inventory.json (run `scan rebuild` first, or this is not a run folder)")
+    truth_path = Path(args.truth)
+    try:
+        raw = truth_path.read_bytes()                  # read once: what is hashed is what is scored
+        truth = accuracy.parse_truth(raw, truth_path)
+        devices = json.loads(inv.read_text(encoding="utf-8"))
+        accuracy.check_inventory(devices)
+    except accuracy.TruthError as exc:
+        return _refused(str(exc))
+    except OSError as exc:
+        return _refused(f"scan validate: {exc}")
+    except ValueError as exc:
+        return _refused(f"{inv}: unreadable: {exc}")
+    result = accuracy.score(devices, truth)
+    doc = {"run": run_dir.name, "truth": str(truth_path), "truth_sha256": hashlib.sha256(raw).hexdigest(), **result}
+    lock, error = _site_lock(run_dir.parent)
+    if error:
+        return _refused(error)
+    try:
+        tmp = run_dir / "accuracy.json.tmp"
+        tmp.write_text(json.dumps(doc, indent=1), encoding="utf-8")
+        os.replace(tmp, run_dir / "accuracy.json")
+    except OSError as exc:
+        return _refused(f"{run_dir}: accuracy.json not written: {exc}")
+    finally:
+        lock.release()
+    print("\n".join(accuracy.summary_lines(result)))
+    return 0 if result["clean"] else 1
 
 
 def cmd_analyst(args) -> int:
@@ -1363,6 +1404,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("run_dir")
     r.add_argument("--site")                            # only for an M1 run that recorded none
     r.set_defaults(func=cmd_report)
+    v = sub.add_parser("validate")                      # ACC1: score a run against a ground-truth file
+    v.add_argument("run_dir")
+    v.add_argument("--truth", required=True)
+    v.set_defaults(func=cmd_validate)
     a = sub.add_parser("analyst")
     a.add_argument("run_dir")
     a.add_argument("--site")

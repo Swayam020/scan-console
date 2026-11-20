@@ -1,0 +1,12 @@
+# Ground truth for `scan validate RUN_DIR --truth sites/example/truth.yml` (ACC1). Read each host's facts from the host itself
+# (its own listening sockets, firewall rules and SMB settings), never from a scanner. See scanengine/accuracy.py for the rules.
+version: 1
+hosts:
+  192.0.2.21:
+    tcp:
+      must: {22: ssh, 445: microsoft-ds, 3389: ms-wbt-server}   # listening and reachable from the scanner
+      may: [135]                                                # reachable through a rule we can't pin down
+      expected_miss: [5040]                                     # listening, firewalled from the scanner
+      never: [2869]                                             # a firewall rule allows it, nothing listens
+    smb_signing: required
+    smbv1: false
