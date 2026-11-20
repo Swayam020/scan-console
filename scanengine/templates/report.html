@@ -223,8 +223,10 @@ annotated is unknown:</p>
 <div class="cve-host">
 <h4>{{ h.name }}{% if h.name != h.id %} ({{ h.id }}){% endif %}{% if h.kev %} <span class="badge b-info">KEV</span>{% endif %} — Confirmed {{ h.counts.confirmed }}, Likely {{ h.counts.likely }}, Possible {{ h.counts.possible }}{% if vulns.ruled_out_recorded %}, Ruled out {{ h.counts.ruled_out }}{% endif %}</h4>
 {% for s in h.services %}
+{# the port line heads every service that prints anything, so a group line always sits under its own
+   port, also when the per-host cap left the service no table rows (ONE-LIST #11) #}
+{% if s.rows or s.possible or s.ruled_out %}<p class="svc">Port {{ s.port }} — {{ s.product }}</p>{% endif %}
 {% if s.rows %}
-<p class="svc">Port {{ s.port }} — {{ s.product }}</p>
 <table class="grid">
 <thead><tr><th>CVE</th><th>CVSS</th><th title="Known exploited">Kev</th><th>EPSS</th><th>Tier</th></tr></thead>
 <tbody>
@@ -244,7 +246,7 @@ annotated is unknown:</p>
 {% endif %}
 {% endfor %}
 {% if h.more %}<p class="quiet">{{ h.more }} more for this host in the CSV export (scan export-cves)</p>{% endif %}
-{% if h.hidden_low_nofix %}<p class="quiet">{{ h.hidden_low_nofix }} low-severity {{ "CVE" if h.hidden_low_nofix == 1 else "CVEs" }} with no fix released: see Appendix G</p>{% endif %}
+{% if h.hidden_low_nofix %}<p class="quiet">{{ h.hidden_low_nofix }} no-fix {{ "CVE" if h.hidden_low_nofix == 1 else "CVEs" }} below CVSS 7: see Appendix G</p>{% endif %}
 </div>
 {% endfor %}
 {% if vulns.hosts.more %}<p class="quiet">… and {{ vulns.hosts.more }} more hosts.</p>{% endif %}

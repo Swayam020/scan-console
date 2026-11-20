@@ -319,8 +319,10 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         Appendix I walks all of it, because the hosts it exists for are the ones this sort puts
         last."""
         per_host: dict[str, list[dict]] = {}
+        every_row: dict[str, list[dict]] = {}       # the host's whole checked set: its counts and KEV badge
         quiet: dict[str, int] = {}
         for r in checked:
+            every_row.setdefault(r.get("device"), []).append(r)
             # the same noise rule as the tables (ONE-LIST #11): a row Appendix G hides is counted on its
             # host's block and listed there, never printed in the host's tables
             if hidden(r, hide_low_nofix):
@@ -344,9 +346,12 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # a KEV the distro ruled out gives this host no badge: that row is the negative the
             # distro decided, and no KEV count here is a claim that the host is exposed
             more = cap_rows(services)
-            kev = sum(1 for r in rs if r.get("kev") and tier(r) != "ruled_out")
+            # counts and the KEV badge read the host's whole checked set, as the tier tiles do: a row the
+            # noise rule keeps out of the tables still counts, and a KEV never vanishes from the header
+            alls = every_row[dev]
+            kev = sum(1 for r in alls if r.get("kev") and tier(r) != "ruled_out")
             out.append({"id": dev, "name": name(dev), "kev": kev,
-                        "counts": {t: sum(1 for r in rs if tier(r) == t) for t in TIERS},
+                        "counts": {t: sum(1 for r in alls if tier(r) == t) for t in TIERS},
                         "services": services, "more": more, "hidden_low_nofix": quiet.get(dev, 0)})
         out.sort(key=lambda h: (-h["kev"], -h["counts"]["confirmed"], -h["counts"]["likely"],
                                 -h["counts"]["possible"], addr_key(h["id"])))
