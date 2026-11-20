@@ -23,6 +23,8 @@ import yaml
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
 PASS_A_RULE = "A-recommended/v2"
+# The split below (B2) is the rule A-recommended/v3: Task 12 records that id under `scale`, together
+# with the per-preset rule. This value stays v2 here, which is what `today` runs.
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
 PASS_A_EXPOSURE_DIRS = (
@@ -106,6 +108,10 @@ PASS_A_AI = (
     "http/technologies/litellm-swagger-detect.yaml",
 )
 
+# Vendor/OS tags are not product tags for pass A (they stay in pass-b-tags.yml for Pass B): they would
+# hide generic exposure templates on any service whose tech httpx did not name.
+PASS_A_NOT_PRODUCT_TAGS = frozenset({"apache", "microsoft", "windows"})
+
 _EXCLUDED_TAGS = {t.strip().lower() for t in NUCLEI_EXCLUDED_TAGS.split(",") if t.strip()}
 _YAML_SUFFIXES = {".yaml", ".yml"}
 STATS_REQUESTS = re.compile(r"Requests:\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
@@ -119,8 +125,9 @@ def pass_a_template_paths(tech: list[str] | None = None,
 
     tech None (the `today` preset, or no httpx result): the full set, category dirs plus the
     explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v3): the
-    selection is split at runtime by each template's tags: a template is "product" when its tags
-    include a product tag of config/pass-b-tags.yml, every other one is "generic". Generic always
+    selection is split at runtime by each template's tags: an exposure-dir template is "product" when its
+    tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows); every other one,
+    and every explicit allowlist template whatever its tags (R20), is "generic". Generic always
     runs; a product template runs only when httpx named that product on the service. The result is
     then per-template paths. With no readable tree, or no readable tag map, to split, the full set
     stands (fail-safe). The caller passes tag_map (as select_pass_b does); None loads it once here."""
@@ -133,12 +140,15 @@ def pass_a_template_paths(tech: list[str] | None = None,
         tag_map = loaded[0] if isinstance(loaded, tuple) else loaded   # R18 returns (map, error)
     if not tag_map:
         return full                                   # unreadable or empty map: no split
-    product_tags = {tag for tags in tag_map.values() for tag in tags}
+    product_tags = {tag for tags in tag_map.values() for tag in tags} - PASS_A_NOT_PRODUCT_TAGS
+    allowlisted = {*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI}   # R20: always generic
     wanted = {tag for name in tech
               for tag in tag_map.get(name.split(":", 1)[0].strip().lower(), ())}
     root = Path(templates_dir)
-    return [rel for rel in list_pass_a(root)
-            if not (product := _tags(root / rel) & product_tags) or product & wanted]
+    kept = [rel for rel in list_pass_a(root)
+            if rel in allowlisted or not (product := _tags(root / rel) & product_tags)
+            or product & wanted]
+    return kept or full                               # never a call with no -t
 
 
 def list_pass_a(templates_dir: Path | None) -> list[str]:

@@ -196,13 +196,13 @@ def test_requests_per_service_is_total_over_services():
 # --- B2: generic / per-product split, made at runtime from each template's tags (R16) ---------------
 
 def split_tree(tmp_path):
-    """Generic exposure templates plus two product ones (apache, nginx) the rule selects, and an
+    """Generic exposure templates plus two product ones (lighttpd, nginx) the rule selects, and an
     unnamed-product one (tags name no product in config/pass-b-tags.yml), which stays generic."""
     for rel, tags in (
         ("http/exposures/files/keep-file.yaml", "exposure,generic"),
         ("http/exposures/configs/keep-config.yaml", "exposure,generic"),
         ("http/exposures/configs/obscure-product-config.yaml", "exposure,someobscureproduct"),
-        ("http/exposures/logs/apache-error-log.yaml", "exposure,apache"),
+        ("http/exposures/logs/lighttpd-error-log.yaml", "exposure,lighttpd"),
         ("http/exposures/logs/nginx-access-log.yaml", "exposure,logs,nginx"),
         ("http/exposures/tokens/php-token.yaml", "exposure,php"),
     ):
@@ -213,7 +213,7 @@ def split_tree(tmp_path):
 GENERIC = ["http/exposures/configs/keep-config.yaml",
            "http/exposures/configs/obscure-product-config.yaml",
            "http/exposures/files/keep-file.yaml"]
-APACHE = "http/exposures/logs/apache-error-log.yaml"
+APACHE = "http/exposures/logs/lighttpd-error-log.yaml"
 NGINX = "http/exposures/logs/nginx-access-log.yaml"
 PHP = "http/exposures/tokens/php-token.yaml"
 
@@ -241,15 +241,15 @@ def test_generic_always_included(tmp_path):
 
 def test_product_templates_only_with_matching_tech(tmp_path):
     tree = split_tree(tmp_path)
-    assert pass_a_template_paths(["Apache HTTP Server:2.4.52"], tree) == sorted([*GENERIC, APACHE])
+    assert pass_a_template_paths(["lighttpd:1.4.71"], tree) == sorted([*GENERIC, APACHE])
     assert pass_a_template_paths(["nginx", "PHP:8.1"], tree) == sorted([*GENERIC, NGINX, PHP])
-    assert NGINX not in pass_a_template_paths(["Apache HTTP Server"], tree)
+    assert NGINX not in pass_a_template_paths(["lighttpd"], tree)
 
 
 def test_split_covers_the_selection_exactly(tmp_path):
     """generic + every product's templates == list_pass_a, disjoint."""
     tree = split_tree(tmp_path)
-    every = ["Apache HTTP Server", "Nginx", "PHP"]
+    every = ["lighttpd", "Nginx", "PHP"]
     assert pass_a_template_paths(every, tree) == list_pass_a(tree)
     product = set(pass_a_template_paths(every, tree)) - set(pass_a_template_paths([], tree))
     assert product == {APACHE, NGINX, PHP}
@@ -282,3 +282,30 @@ def test_unreadable_map_file_returns_full_list(tmp_path, monkeypatch):
     monkeypatch.setattr(pb, "PASS_B_TAGS_FILE", tmp_path / "missing.yml")
     monkeypatch.setattr(pb.load_tag_map, "__defaults__", (tmp_path / "missing.yml",))
     assert pass_a_template_paths(["nginx"], tmp_path) == pass_a_template_paths()
+
+
+# --- R20: allowlists stay generic, vendor/OS tags are not product tags, empty split = full list -----
+
+def test_allowlisted_templates_stay_generic_whatever_their_tags(tmp_path):
+    for rel in (*PASS_A_GENERIC_MISCONFIG[:1], *PASS_A_API_DOCS[:1], *PASS_A_AI[:1]):
+        tree_with(tmp_path, rel, "misconfig,nginx,php")
+    tree_with(tmp_path, "http/exposures/files/keep-file.yaml", "exposure,generic")
+    allow = sorted([PASS_A_GENERIC_MISCONFIG[0], PASS_A_API_DOCS[0], PASS_A_AI[0]])
+    expected = sorted([*allow, "http/exposures/files/keep-file.yaml"])
+    assert pass_a_template_paths(None, tmp_path) == pass_a_template_paths()
+    assert pass_a_template_paths([], tmp_path) == expected
+    assert pass_a_template_paths(["Apache HTTP Server"], tmp_path) == expected
+
+
+def test_vendor_and_os_tags_are_not_product_tags_for_pass_a(tmp_path):
+    for name, tags in (("a", "exposure,apache"), ("b", "exposure,microsoft"),
+                       ("c", "exposure,windows"), ("d", "exposure,nginx")):
+        tree_with(tmp_path, f"http/exposures/logs/{name}.yaml", tags)
+    assert pass_a_template_paths([], tmp_path) == [
+        "http/exposures/logs/a.yaml", "http/exposures/logs/b.yaml", "http/exposures/logs/c.yaml"]
+
+
+def test_an_empty_split_returns_the_full_list_never_no_t(tmp_path):
+    tree_with(tmp_path, "http/exposures/logs/nginx-access-log.yaml", "exposure,nginx")
+    assert pass_a_template_paths([], tmp_path) == pass_a_template_paths()
+    assert pass_a_template_paths([], tmp_path, tag_map={"nginx": ["nginx"]}) == pass_a_template_paths()
