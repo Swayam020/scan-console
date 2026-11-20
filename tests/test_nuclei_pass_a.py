@@ -191,3 +191,79 @@ def test_requests_per_service_is_total_over_services():
     assert requests_per_service(16600, 1) == 16600
     assert requests_per_service(16600, 2) == 8300
     assert requests_per_service(100, 3) == 100 / 3
+
+
+# --- B2: generic / per-product split, made at runtime from each template's tags (R16) ---------------
+
+def split_tree(tmp_path):
+    """Generic exposure templates plus two product ones (apache, nginx) the rule selects, and an
+    unnamed-product one (tags name no product in config/pass-b-tags.yml), which stays generic."""
+    for rel, tags in (
+        ("http/exposures/files/keep-file.yaml", "exposure,generic"),
+        ("http/exposures/configs/keep-config.yaml", "exposure,generic"),
+        ("http/exposures/configs/obscure-product-config.yaml", "exposure,someobscureproduct"),
+        ("http/exposures/logs/apache-error-log.yaml", "exposure,apache"),
+        ("http/exposures/logs/nginx-access-log.yaml", "exposure,logs,nginx"),
+        ("http/exposures/tokens/php-token.yaml", "exposure,php"),
+    ):
+        tree_with(tmp_path, rel, tags)
+    return tmp_path
+
+
+GENERIC = ["http/exposures/configs/keep-config.yaml",
+           "http/exposures/configs/obscure-product-config.yaml",
+           "http/exposures/files/keep-file.yaml"]
+APACHE = "http/exposures/logs/apache-error-log.yaml"
+NGINX = "http/exposures/logs/nginx-access-log.yaml"
+PHP = "http/exposures/tokens/php-token.yaml"
+
+
+def test_none_tech_returns_full_list():
+    """Today's list, exactly: dirs then the allowlists, in the order main hands them to nuclei."""
+    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+    assert pass_a_template_paths() == full
+    assert pass_a_template_paths(None) == full
+    assert pass_a_template_paths(None, FIXTURE_TREE) == full
+
+
+def test_golden_argv_under_today_is_mains_list():
+    argv = [a for path in pass_a_template_paths(None) for a in ("-t", path)]
+    assert argv[0::2] == ["-t"] * 59
+    assert argv[1:10:2] == list(PASS_A_EXPOSURE_DIRS)
+    assert argv[1::2][5:] == [*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+
+
+def test_generic_always_included(tmp_path):
+    tree = split_tree(tmp_path)
+    assert pass_a_template_paths([], tree) == GENERIC
+    assert pass_a_template_paths(["Nginx"], tree)[:3] == GENERIC
+
+
+def test_product_templates_only_with_matching_tech(tmp_path):
+    tree = split_tree(tmp_path)
+    assert pass_a_template_paths(["Apache HTTP Server:2.4.52"], tree) == sorted([*GENERIC, APACHE])
+    assert pass_a_template_paths(["nginx", "PHP:8.1"], tree) == sorted([*GENERIC, NGINX, PHP])
+    assert NGINX not in pass_a_template_paths(["Apache HTTP Server"], tree)
+
+
+def test_split_covers_the_selection_exactly(tmp_path):
+    """generic + every product's templates == list_pass_a, disjoint."""
+    tree = split_tree(tmp_path)
+    every = ["Apache HTTP Server", "Nginx", "PHP"]
+    assert pass_a_template_paths(every, tree) == list_pass_a(tree)
+    product = set(pass_a_template_paths(every, tree)) - set(pass_a_template_paths([], tree))
+    assert product == {APACHE, NGINX, PHP}
+    assert not product & set(GENERIC)
+
+
+def test_a_tech_with_no_tree_to_split_gets_the_full_list():
+    assert pass_a_template_paths(["Nginx"], None) == pass_a_template_paths()
+    assert pass_a_template_paths(["Nginx"], Path("/nonexistent-tree")) == pass_a_template_paths()
+
+
+def test_templates_per_service_before_and_after(tmp_path):
+    tree = split_tree(tmp_path)
+    before = len(list_pass_a(tree))
+    after_plain = len(pass_a_template_paths([], tree))
+    after_nginx = len(pass_a_template_paths(["Nginx"], tree))
+    assert (before, after_plain, after_nginx) == (6, 3, 4)

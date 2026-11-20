@@ -4,7 +4,11 @@
 # header fact, not a product, maps to no tag ([]). A tag with more templates than PASS_B_TAG_MAX
 # (300) is dropped from the run and logged (pass_b_dropped_tags), so one generic tag cannot turn
 # Pass B into the whole tree. Names are the generic httpx products seen in the 20 Nov run.
-# per-tag template counts: PENDING (counted on the laptop's template tree; research desk R4)
+# Per-tag template counts, nuclei-templates v10.5.2 (laptop, research desk R4; loaded by default):
+# apache 291, php 66, nginx 34, python 22, iis 19, windows 83 (63 code, 16 http, 1 network), jquery 5,
+# angular 5, lighttpd 5, aspnet 3, bootstrap 1. No tag is over 300. Dropped: uvicorn, requirejs,
+# crypto-js, httpapi (0 templates) and ubuntu (14, all code templates, which never run without -code).
+# Pass A's generic/per-product split (B2) reads this same file: a tag listed here marks a product.
 tags:
   HSTS: []
   IIS: [iis]
@@ -14,12 +18,8 @@ tags:
   Apache HTTP Server: [apache]
   AngularJS: [angular]
   Python: [python]
-  Uvicorn: [uvicorn]
-  Ubuntu: []
   PHP: [php]
-  crypto-js: []
   lighttpd: [lighttpd]
   Microsoft HTTPAPI: [microsoft]
   Bootstrap: [bootstrap]
-  RequireJS: [requirejs]
   Nginx: [nginx]
