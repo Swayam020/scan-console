@@ -9,16 +9,18 @@ neither."""
 import threading
 from dataclasses import asdict
 from datetime import date, datetime
+from pathlib import Path
 
 from scanengine import analyst, cdn, exceptions as site_exceptions, inventory, report, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped
-from scanengine.intensity import clamp_to_ceiling
+from scanengine.estimate import estimate
+from scanengine.intensity import clamp_to_ceiling, slots_of
 from scanengine.run import PROBLEM_STATES, RunState, now_iso
 from scanengine.site import SiteError, scope_sha256
-from scanengine.stages import StageContext
+from scanengine.stages import StageContext, usable
 
 STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
 # web needs ports only: it takes candidates from versions.json when that stage ran, else from
@@ -51,6 +53,46 @@ def _attempt(stage, func) -> None:
         stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"
 
 
+def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
+    """What `estimate` needs, from the upstream stages' recorded counts (discover `live`, ports
+    `with_open`) and the run's own inputs; {} when an upstream count is not there, which is no
+    estimate (scanengine.estimate)."""
+    def up(stage: str, key: str):
+        s = state.stages.get(stage)
+        return (s.counts or {}).get(key) if s is not None and s.state == "done" else None
+
+    if name == "discover":
+        from scanengine.stages import discover
+        try:
+            return {"targets": len(discover._sweep_list(ctx))}
+        except Exception:                   # a context that cannot list its sweep has no estimate
+            return {}
+    if name == "ports":
+        live = up("discover", "live")
+        return {} if live is None else {"hosts": live, "naabu": usable(ctx, "naabu") is not None,
+                                        "ports": ctx.profile.get("top_ports", 100)}
+    with_open = up("ports", "with_open")
+    if with_open is None:
+        return {}
+    out = {"with_open": with_open}
+    if name == "web":
+        # B2's split runs only with more than one nuclei slot and a usable httpx and templates dir
+        # (web.py: R18 falls back to -as otherwise); a tag map that cannot be read is not known here
+        tree = ctx.templates_dir is not None and Path(ctx.templates_dir).is_dir()
+        out["web_split"] = (slots_of(ctx.intensity, "nuclei") > 1
+                            and usable(ctx, "httpx") is not None and tree)
+    return out
+
+
+def _seconds(stage) -> int | None:
+    """finished - started in whole seconds, None when either stamp is missing or unreadable."""
+    try:
+        return max(0, int((datetime.fromisoformat(stage.finished)
+                           - datetime.fromisoformat(stage.started)).total_seconds()))
+    except (TypeError, ValueError):
+        return None
+
+
 def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                  registry: dict | None = None) -> RunState:
     registry = registry or default_registry()
@@ -69,15 +111,26 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             state.save(ctx.run_dir)
             continue
         stage.state, stage.started = "running", now_iso()
+        # Z0: the estimate goes in at start, from the upstream counts, and is merged back into every
+        # replacement of stage.counts below (a stage's own report, its result, a stop or a failure)
+        try:
+            est = estimate(name, _counts_in(name, state, ctx), ctx.intensity)
+        except Exception:                   # an estimate must never stop a scan stage
+            est = None
+        extra = {} if est is None else {"estimate_s": est}
+        stage.counts = dict(extra)
         state.save(ctx.run_dir)
 
-        def report_counts(counts, _stage=stage, _state=state, _dir=ctx.run_dir):
-            _stage.counts = dict(counts)
+        def report_counts(counts, _stage=stage, _state=state, _dir=ctx.run_dir, _extra=extra):
+            _stage.counts = dict(counts) | _extra
             _state.save(_dir)
 
         ctx.report_counts = report_counts
         _attempt(stage, lambda: registry[name](ctx))
         stage.finished = now_iso()
+        stage.counts = dict(stage.counts) | extra
+        if (actual := _seconds(stage)) is not None:
+            stage.counts["actual_s"] = actual
         state.save(ctx.run_dir)
 
     if "vulns" in state.stages:

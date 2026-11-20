@@ -370,6 +370,17 @@ rather than left out.</p>
 {% for st in method.stages %}<tr><td>{{ st.name }}</td><td>{{ st.state }}</td><td>{{ counts_cell(st.counts) }}</td><td>{{ st.reason or "—" }}</td></tr>
 {% endfor %}</tbody>
 </table>
+{% if method.stage_times %}
+<h4>Stage times</h4>
+<p>Each stage's estimate (from the counts it started with and the run's speed settings) against the
+time it took; a stage that took more than twice its estimate is flagged.</p>
+<table class="grid">
+<thead><tr><th>Stage</th><th>Estimate</th><th>Actual</th><th>Flag</th></tr></thead>
+<tbody>
+{% for t in method.stage_times %}<tr><td>{{ t.name }}</td><td>{{ t.estimate }}</td><td>{{ t.actual }}</td><td>{% if t.flag %}over twice the estimate{% else %}—{% endif %}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
 {% endif %}
 {% set skipped = method.stages | selectattr("state", "ne", "done") | list %}
 <p>{% if not method.stages %}This run recorded no stages (profile {{ meta.profile }}, e.g. imported from an earlier scan), so this report cannot say which stages ran or were skipped.{% elif skipped %}Not run to the end: {% for st in skipped %}{{ st.name }}{% if st.reason %} — {{ st.reason }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}No stage was skipped: every stage ran to the end.{% endif %}</p>

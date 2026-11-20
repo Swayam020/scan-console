@@ -74,9 +74,21 @@ if (run) {
   // a key spoken as words, and a zero of the loss kinds left out — a stage that lost nothing has
   // nothing to say, and "unparsed 0" on every row is the noise that made this a rule.
   const QUIET_COUNTS = ["unparsed", "errors", "dropped", "rule_errors"];
+  // estimate_s / actual_s are the stage's own times (Z0): "estimate 2 min · took 3 min", the same
+  // words as app/views.py counts_text.
+  const TIME_COUNTS = {estimate_s: "estimate", actual_s: "took"};
+  const durationText = (seconds) => {
+    seconds = Math.floor(seconds);
+    if (seconds < 60) return `${seconds} s`;
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return `${minutes} min`;
+    return minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes / 60} h`;
+  };
   const countsText = (counts) => Object.entries(counts || {})
     .filter(([key, value]) => value || !QUIET_COUNTS.some((end) => key.endsWith(end)))
-    .map(([key, value]) => `${key.replace(/_/g, " ")} ${value}`).join(" · ");
+    .map(([key, value]) => (key in TIME_COUNTS && typeof value === "number")
+      ? `${TIME_COUNTS[key]} ${durationText(value)}` : `${key.replace(/_/g, " ")} ${value}`)
+    .join(" · ");
   const patch = (row, stage) => {
     row.querySelector(".state").textContent = STAGE_LABELS[stage.state] || stage.state;
     row.querySelector(".light").className = `light light-${LIGHTS[stage.state] || "idle"}`;
