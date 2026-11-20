@@ -418,7 +418,7 @@ def test_a_site_that_never_expires_its_trash_keeps_a_400_day_old_folder(tmp_path
     due = dated(site_dir, DAY_400, files=("ports.xml", "inventory.json"))
     assert purge_delete.expire_trash(site_dir, trash_days=None, now=NOW, site=SITE) == []
     assert due.is_dir()                                          # the folder, and every byte in it
-    assert [p.name for p in (due / OLD).iterdir()] == ["inventory.json", "ports.xml"]
+    assert sorted(p.name for p in (due / OLD).iterdir()) == ["inventory.json", "ports.xml"]
     assert written(site_dir) == []                               # nothing went, so nothing was audited
 
 
