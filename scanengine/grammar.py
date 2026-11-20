@@ -356,6 +356,10 @@ GRAMMARS: dict[str, Grammar] = {
                 "--script": one_of("default"), "--stats-every": one_of("10s", "30s"),
                 "--max-retries": int_between(0, 2)},
         positional=target_ip,
+        # -T3 is the grammar's; --max-rate and --max-hostgroup are not here (SAFE2): the guard
+        # injects the run's port_rate (naabu's own) and the bounded NMAP_HOSTGROUP_MAX after it.
+        # Callers can't pass either (an unknown flag, in any spelling), nor --min-rate,
+        # --min-hostgroup or --max-parallelism, and the guard refuses a call carrying a copy.
         forced=("-T3",)),
     "nuclei": Grammar(
         bare=frozenset({"-as", "-stats", "-sj", "-silent", "-nc"}),

@@ -54,6 +54,26 @@ def test_nmap_refusals(args, ctx):
         vet("nmap", args, ctx)
 
 
+@pytest.mark.parametrize("args", [
+    ["--max-rate", "300", "192.0.2.5"],
+    ["--max-rate", "100000", "192.0.2.5"],
+    ["--max-rate=300", "192.0.2.5"],
+    ["-max-rate", "300", "192.0.2.5"],          # nmap reads long options with one dash too
+    ["--max-hostgroup", "64", "192.0.2.5"],
+    ["--max-hostgroup=4096", "192.0.2.5"],
+    ["--min-hostgroup", "256", "192.0.2.5"],
+    ["--max-parallelism", "1000", "192.0.2.5"],
+])
+def test_nmap_rate_and_hostgroup_are_the_guards_to_give(args, ctx):
+    """SAFE2: --max-rate and --max-hostgroup are injected by the guard from the run's port_rate
+    (tests/test_guard.py), so the grammar has neither and a caller can pass no copy, in any
+    spelling; the grammar's own output stays -T3 and nothing louder."""
+    with pytest.raises(Refused):
+        vet("nmap", args, ctx)
+    final, _ = vet("nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5"], ctx)
+    assert final == ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5", "-T3"]
+
+
 def test_nmap_script_default_allowed(ctx):
     final, _ = vet("nmap", ["-sV", "--script", "default", "-p", "22,80,443", "192.0.2.5"], ctx)
     assert final[:2] == ["-sV", "--script"]

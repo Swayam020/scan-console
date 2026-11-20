@@ -16,9 +16,11 @@ testssl's per-child timeout. Its children stay in its process group, so Stop rea
 
 The guard is also the only source of any tool's rate, so a site or an approval can quiet every loud
 tool down and not just two of them (audit 5): nuclei gets -rl/-c, httpx -rl/-t (never above httpx's
-own 50 req/s and 10 threads) and naabu -rate packets/s, each from the run's resolved intensity and
-each capped by its ceiling. No caller can pass those flags; the grammar has them, and the guard
-refuses a call whose argv still carries a copy.
+own 50 req/s and 10 threads), naabu -rate packets/s and nmap --max-rate (the same port_rate as
+naabu, SAFE2) plus a bounded --max-hostgroup, each from the run's resolved intensity and each capped
+by its ceiling. No caller can pass those flags; the grammar has none of them, and the guard refuses
+a call whose argv still carries a copy. nmap keeps the grammar's forced -T3; the guard's two limits
+follow it.
 
 The guard also holds the engagement's approved end (`not_after`): no tool starts once it has passed,
 and a call's timeout is capped at the seconds left in the window, so a run cannot keep sending
@@ -38,7 +40,7 @@ from scanengine.auditlog import append
 from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
                                 call_names)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
-                                  port_rate_of, tls_parallel_of)
+                                  nmap_limits, port_rate_of, tls_parallel_of)
 
 WINDOW_ENDED = "engagement window ended"
 
@@ -87,6 +89,8 @@ class Guard:
                 final = self._httpx_limits(final)
             elif tool == "naabu":
                 final = self._naabu_rate(final)
+            elif tool == "nmap":
+                final = self._nmap_limits(final)
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
@@ -128,6 +132,21 @@ class Guard:
         if "-rate" in final:
             raise Refused("naabu's -rate is injected by the guard and cannot appear in the call")
         return [*final, "-rate", str(rate)]
+
+    def _nmap_limits(self, final: list[str]) -> list[str]:
+        """nmap's --max-rate (packets/s) and --max-hostgroup (SAFE2): the rate is the run's
+        port_rate, naabu's own, never above the product ceiling; the host group is the fixed
+        NMAP_HOSTGROUP_MAX. The grammar's -T3 stays as it was and these two come after it, so a
+        fragile network now slows nmap's ping sweep and connect scan as it already slowed naabu
+        (nmap's rate options bound discovery and port-scan probes; -sV and NSE keep their own
+        timing, so they are not claimed here)."""
+        rate, hostgroup = nmap_limits(self.intensity)
+        # belt: refuse to stack a second copy if a grammar change ever put either back, in either
+        # spelling nmap reads (`--max-rate 300` or `--max-rate=300`); the grammar refuses both today
+        for flag in ("--max-rate", "--max-hostgroup"):
+            if any(tok == flag or tok.startswith(flag + "=") for tok in final):
+                raise Refused(f"nmap's {flag} is injected by the guard and cannot appear in the call")
+        return [*final, "--max-rate", str(rate), "--max-hostgroup", str(hostgroup)]
 
     def mass_parallel(self) -> int:
         """The MAX_PARALLEL this guard injects for testssl-mass: the one value the tls stage also

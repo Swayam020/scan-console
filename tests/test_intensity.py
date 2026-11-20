@@ -210,3 +210,23 @@ def test_httpx_limits_are_the_run_caps_never_above_httpx_own(intensity, want):
 def test_an_unset_port_rate_adds_no_note():
     """port_rate 300 is what every run has done since M5, so saying so on every run is noise."""
     assert [n for n in resolve_intensity(DEFAULT_INTENSITY)[1] if "port_rate" in n] == []
+
+
+# --- SAFE2: nmap takes the run's port_rate too, and a bounded host group --------------------------
+from scanengine.intensity import NMAP_HOSTGROUP_MAX, nmap_limits    # noqa: E402
+
+
+def test_nmap_hostgroup_bound_is_nmaps_own_group_for_a_top_ports_scan():
+    """64 is the group nmap itself picks for a connect scan of 16 ports or more, so the bound only
+    bites on a call with few ports, where nmap would otherwise grow the group towards 1024 hosts."""
+    assert NMAP_HOSTGROUP_MAX == 64
+
+
+@pytest.mark.parametrize("intensity,want", [
+    (DEFAULT_INTENSITY, (300, 64)),                  # the same 300 pps naabu has always had
+    (Intensity(50, 10, None, 100), (100, 64)),       # a site or an approval can only lower it
+    (Intensity(50, 10, None, 9999), (300, 64)),      # and never above the product ceiling
+    (Intensity(50, 10, None, 1), (1, 64))])
+def test_nmap_limits_are_naabus_port_rate_and_the_hostgroup_bound(intensity, want):
+    assert nmap_limits(intensity) == want
+    assert nmap_limits(intensity)[0] == port_rate_of(intensity)    # one rate source, not two
