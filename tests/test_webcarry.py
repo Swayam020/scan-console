@@ -683,3 +683,36 @@ def test_q1_httpx_joins_several_set_cookies_with_a_comma():
     two = webcarry.fingerprint(hxh(set_cookie="SESS=1; Path=/; Secure; HttpOnly; Max-Age=60, "
                                               "TRACK=2; Path=/"))
     assert one != two                       # a new cookie behind a comma is a change
+
+
+def test_v2_baseline_not_carried_into_v3_run_nor_the_reverse(tmp_path):
+    """Pass A's rule (and its tag-map digest) must equal this run's, not the module constant."""
+    from scanengine.nuclei_pass_b import PASS_B_AS_RULE as B
+    v2 = {"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": B} | TPL
+    v3 = v2 | {"pass_a_rule": webcarry.PASS_A_SPLIT_RULE, "pass_a_map_sha256": "m1"}
+    for counts, rule, sha, why in (
+            (v2, webcarry.PASS_A_SPLIT_RULE, "m1", "another Pass A rule"),
+            (v3, PASS_A_RULE, None, "another Pass A rule"),
+            (v3, webcarry.PASS_A_SPLIT_RULE, "m2", "another Pass A tag map")):
+        root = tmp_path / why.replace(" ", "-") / rule.replace("/", "-")
+        make_run(root, "20261113_100000", httpx=[hx()], web_counts=counts)
+        got, reason = webcarry.load_baseline(
+            root / "20261113_110000", "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE,
+            pass_a_rule=rule, pass_a_map_sha256=sha)
+        assert got is None and why in reason, (rule, sha, reason)
+
+
+def test_v3_baseline_carries_into_a_v3_run_by_tree_count(tmp_path):
+    """Under v3 pass_a_templates_selected is the union of the run's per-job picks (it moves with
+    the tech seen); the template-set test uses the tree's own count, kept beside it."""
+    from scanengine.nuclei_pass_b import PASS_B_AS_RULE as B
+    counts = {"findings": 0, "pass_a_rule": webcarry.PASS_A_SPLIT_RULE, "pass_b_rule": B,
+              "pass_a_map_sha256": "m1", "pass_a_tree_selected": 0, "templates_sha256": TPL["templates_sha256"],
+              "pass_a_templates_selected": 7}
+    root = tmp_path / "site"
+    make_run(root, "20261113_100000", httpx=[hx()], web_counts=counts)
+    (root / "20261113_100000" / "nuclei.jsonl").write_text("")
+    got, reason = webcarry.load_baseline(
+        root / "20261113_110000", "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE,
+        pass_a_rule=webcarry.PASS_A_SPLIT_RULE, pass_a_map_sha256="m1")
+    assert got is not None, reason

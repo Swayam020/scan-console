@@ -395,14 +395,16 @@ def _nuclei_version(ctx: StageContext) -> str | None:
 
 def _plan_carry(ctx: StageContext, urls: list[str], templates: dict,
                 url_ips: dict[str, str] | None = None, pass_b_rule: str = PASS_B_AS_RULE,
-                pass_b_map_sha256: str | None = None):
+                pass_b_map_sha256: str | None = None, pass_a_rule: str = PASS_A_RULE,
+                pass_a_map_sha256: str | None = None):
     """(plan, baseline or None, why there is none, this run's fingerprints). `url_ips` maps the
     name urls to the address each was pinned to, so the MAC test sees the device."""
     fps = webcarry.current_fingerprints(ctx.run_dir / "httpx.json")
     baseline, why = (None, None) if ctx.full_web else webcarry.load_baseline(
         ctx.run_dir, ctx.label, ctx.profile_name, _nuclei_version(ctx), templates,
         scope_sha256=ctx.scope_sha256,
-        pass_b_rule=pass_b_rule, pass_b_map_sha256=pass_b_map_sha256)
+        pass_b_rule=pass_b_rule, pass_b_map_sha256=pass_b_map_sha256,
+        pass_a_rule=pass_a_rule, pass_a_map_sha256=pass_a_map_sha256)
     try:
         now = datetime.fromisoformat(ctx.started)
     except (TypeError, ValueError):
@@ -462,6 +464,10 @@ def run(ctx: StageContext) -> StageResult:
     pb_rule = (PASS_B_AS_RULE if not per_device else
                PASS_B_FALLBACK_RULE if fallback else PASS_B_RULE)
     pb_sha = tag_map_sha256(tag_map) if pb_rule == PASS_B_RULE else None
+    # Pass A likewise (R21): main's list under today and the fallback (v2), split by tech under scale
+    split_a = per_device and not fallback
+    pa_rule = webcarry.PASS_A_SPLIT_RULE if split_a else PASS_A_RULE
+    pa_sha = tag_map_sha256(tag_map) if split_a else None
     counts: dict = {"urls": len(plain_urls) + sum(len(g) for g in name_groups.values())}
     confirmed: dict[str, list[_NameProbe]] = {}     # name -> probes httpx answered (or, with no
     if httpx and (plain_urls or names_order):       # httpx, all of this name's candidates)
@@ -526,7 +532,8 @@ def run(ctx: StageContext) -> StageResult:
     selected = list_pass_a(ctx.templates_dir)
     templates = webcarry.templates_identity(ctx.templates_dir, len(selected))
     # incremental: only with httpx (no fingerprints without it)
-    carry = _plan_carry(ctx, urls, templates, url_ips, pb_rule, pb_sha) if httpx else None
+    carry = _plan_carry(ctx, urls, templates, url_ips, pb_rule, pb_sha, pa_rule, pa_sha) \
+        if httpx else None
     if carry is not None:
         plan, baseline, why, fps = carry
         lines = webcarry.carry_findings(baseline, plan, webcarry.host_ports(ctx.run_dir)) \
@@ -551,7 +558,8 @@ def run(ctx: StageContext) -> StageResult:
         urls = plan.scan
 
     counts |= {
-        "pass_a_rule": PASS_A_RULE,
+        "pass_a_rule": pa_rule,
+        "pass_a_map_sha256": pa_sha,
         "pass_a_templates_selected": len(selected),
         "templates_sha256": templates["templates_sha256"],
         "pass_b_rule": pb_rule,
@@ -575,21 +583,32 @@ def run(ctx: StageContext) -> StageResult:
     # nothing about the ones it does not (measured 17 Nov with the x-powered-by path), so the
     # stage checks the tree, drops what is missing where the run can count it, and a tree with
     # nothing to check against (no dir at all) hands every path over as before
-    template_args: list[str] = []
-    pass_a_missing = 0
     check_tree = ctx.templates_dir is not None and Path(ctx.templates_dir).is_dir()
-    for path in pass_a_template_paths():
-        if check_tree and not (Path(ctx.templates_dir) / path).exists():
-            pass_a_missing += 1
-            continue
-        template_args += ["-t", path]
-    counts["pass_a_missing"] = pass_a_missing
     scanned = set(urls)
     units = (_device_jobs if per_device else _today_jobs)(plain_urls, names_order, confirmed,
                                                           scanned)
     jobs = [job for unit in units for job in unit]
     if per_device:
         private_mkdir(ctx.run_dir / DEVICE_DIR, exist_ok=True)
+
+    # Pass A's paths: one global list (today, and the scale fallback: main's full set), or under
+    # the split (A-recommended/v3) one list per call from the tech httpx saw on its URLs
+    full_paths = pass_a_template_paths()
+    if split_a:     # a call is never left with no -t: an empty selection is main's full set
+        paths_of = {id(job): pass_a_template_paths(
+            sorted(set().union(*(tech_of.get(u, set()) for u in job.ask))), ctx.templates_dir,
+            tag_map=tag_map) or full_paths for job in jobs}
+    else:
+        paths_of = {id(job): full_paths for job in jobs}
+    union = sorted({p for paths in paths_of.values() for p in paths})
+    present = [p for p in union if not check_tree or (Path(ctx.templates_dir) / p).exists()]
+    counts["pass_a_missing"] = len(union) - len(present)      # each missing path once per stage
+    if split_a:
+        counts["pass_a_tree_selected"] = counts["pass_a_templates_selected"]
+        counts["pass_a_templates_selected"] = len(union)
+    have = set(present)
+    args_of = {key: [a for p in paths if p in have for a in ("-t", p)]
+               for key, paths in paths_of.items()}
 
     # Pass B under scale (B-tech/v1): per call, the templates for the tech httpx saw on that call's
     # URLs; a call whose tech maps to no template gets no Pass B call at all (there is no -as).
@@ -648,7 +667,7 @@ def run(ctx: StageContext) -> StageResult:
 
     def pass_a_args(job: _Job) -> list[str]:
         args = [a for url in job.ask for a in ("-u", url)]
-        return (args + job.pin + template_args
+        return (args + job.pin + args_of[id(job)]
                 + ["-jle", job.out_a, "-stats", "-si", "30", "-nc"])
 
     def pass_b_args(job: _Job) -> list[str]:
