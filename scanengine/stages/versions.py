@@ -2,9 +2,13 @@
 Fragile hosts (scope.fragile) are never probed."""
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from scanengine.guard import Stopped
+from scanengine.intensity import slots_of
 from scanengine.parsers import parse_nmap
+from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, timeout_reason
 
@@ -12,6 +16,15 @@ from scanengine.stages import StageContext, StageResult, timeout_reason
 # 90 min is generous next to the plan's own numbers, and past it the run says so instead of sitting
 # `running` over a hung nmap
 VERSIONS_TIMEOUT = 90 * 60
+# one host's own call carries only that host's ports, so it gets far less than the old all-hosts call
+PER_HOST_TIMEOUT = 15 * 60
+
+
+def sv_argv(hosts: list[str], ports: list[int], out: str) -> list[str]:
+    """The one place the nmap -sV command line is built (ruling R14: an nmap-free version backend
+    replaces this function and `derive`'s reader, nothing else)."""
+    return ["-sT", "-Pn", "-n", "-sV", "--script", "default", "--stats-every", "30s",
+            "-p", ",".join(map(str, ports)), *hosts, "-oX", out]
 
 
 def run(ctx: StageContext) -> StageResult:
@@ -22,23 +35,81 @@ def run(ctx: StageContext) -> StageResult:
     if not targets:
         (ctx.run_dir / "versions.json").write_text("{}")
         return StageResult("done", counts={"probed": 0, "fragile_skipped": skipped})
+    slots = slots_of(ctx.intensity, "nmap")
+    if slots <= 1:
+        result = _run_one_call(ctx, targets)
+    else:
+        result = _run_per_host(ctx, targets, slots)
+    result.counts["fragile_skipped"] = skipped
+    return result
+
+
+def _run_one_call(ctx: StageContext, targets: dict[str, list[int]]) -> StageResult:
+    """One slot: exactly the single call every run made before the per-host split."""
     union = sorted({p for ps in targets.values() for p in ps})
     try:
-        rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-sV", "--script", "default",
-                                     "--stats-every", "30s", "-p", ",".join(map(str, union)),
-                                     *sorted(targets, key=ip_key), "-oX", "versions.xml"],
+        rc = ctx.guard.call("nmap", sv_argv(sorted(targets, key=ip_key), union, "versions.xml"),
                             "versions.log", timeout=VERSIONS_TIMEOUT)
     except subprocess.TimeoutExpired:
         return StageResult("failed", reason=timeout_reason(VERSIONS_TIMEOUT))
     if rc != 0:
         return StageResult("failed", reason=f"nmap exited {rc}")
+    return derive(ctx.run_dir)
+
+
+def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) -> StageResult:
+    """One -sV call per host, with that host's own ports. The guard holds the family's slots and
+    splits the rate; the pool only submits. A host that fails or times out is that host's failure:
+    the others' results stand and the stage names the failed ones."""
+    out = ctx.run_dir / "versions"
+    private_mkdir(out, exist_ok=True)
+    for stale in out.glob("*.xml"):          # a re-run over an old folder must not merge old hosts
+        stale.unlink()
+
+    def one(ip: str) -> str | None:
+        try:
+            rc = ctx.guard.call("nmap", sv_argv([ip], sorted(targets[ip]), f"versions/{ip}.xml"),
+                                f"versions/{ip}.log", timeout=PER_HOST_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return timeout_reason(PER_HOST_TIMEOUT)
+        except Stopped:
+            raise
+        except Exception as exc:             # noqa: BLE001 - a refusal on one host is that host's failure
+            return f"{type(exc).__name__}: {exc}"
+        return None if rc == 0 else f"nmap exited {rc}"
+
+    order = sorted(targets, key=ip_key)
+    with ThreadPoolExecutor(max_workers=slots) as pool:
+        futures = [pool.submit(one, ip) for ip in order]
+        try:
+            reasons = [f.result() for f in futures]
+        except Stopped:
+            for f in futures:
+                f.cancel()
+            raise
+    failed = [{"ip": ip, "reason": r} for ip, r in zip(order, reasons) if r]
+    for f in failed:                         # half-written XML of a failed host is not a result
+        (out / f"{f['ip']}.xml").unlink(missing_ok=True)
     result = derive(ctx.run_dir)
-    result.counts["fragile_skipped"] = skipped
-    return result
+    result.counts.update(failed_hosts=len(failed), failed=failed)
+    if not failed:
+        return result
+    names = ", ".join(f"{f['ip']} ({f['reason']})" for f in failed)
+    if len(failed) == len(order):
+        return StageResult("failed", result.counts, f"nmap -sV failed on every host: {names}")
+    return StageResult("partial", result.counts,
+                       f"nmap -sV failed on {len(failed)} of {len(order)} hosts: {names}")
 
 
 def derive(run_dir: Path) -> StageResult:
-    parsed = parse_nmap(run_dir / "versions.xml")
-    versions = {ip: {"ports": h["ports"], "hostscripts": h["hostscripts"]} for ip, h in parsed.items()}
+    """versions.json from the per-host `versions/*.xml`, or, when that folder is absent, from the
+    single `versions.xml` older runs (and one-slot runs) wrote."""
+    folder = run_dir / "versions"
+    files = sorted(folder.glob("*.xml")) if folder.is_dir() else [run_dir / "versions.xml"]
+    parsed = {}
+    for path in files:
+        parsed.update(parse_nmap(path))
+    versions = {ip: {"ports": h["ports"], "hostscripts": h["hostscripts"]}
+                for ip, h in sorted(parsed.items(), key=lambda kv: ip_key(kv[0]))}
     (run_dir / "versions.json").write_text(json.dumps(versions, indent=1))
     return StageResult("done", counts={"probed": len(versions)})
