@@ -143,7 +143,7 @@ FIX_INDENT = " " * (len(MARKS["miss"]) + 1)        # mark plus its space, so the
 # What each stage cannot run without, read off the stage itself. Each set is that stage's route: the
 # stage runs when any one of the tools in it is there, so a tool a stage can do without is not a gap
 # worth refusing a run for.
-#   discover  the nmap sweep; arp-scan only adds to it (stages/discover.py:27, 52-58)
+#   discover  the nmap sweep; arp-scan only adds to it (stages/discover.py:28, 53-59)
 #   ports     naabu when it is there, one nmap connect scan when it is not (stages/ports.py:23-38)
 #   versions  nmap -sV, the only route it has (stages/versions.py:20)
 #   smb       nxc, or the stage skips with the reason (stages/smb.py:22-23)

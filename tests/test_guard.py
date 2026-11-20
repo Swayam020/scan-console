@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from helpers import make_scope
+from helpers import ECHO, make_scope
 from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity
@@ -60,7 +60,7 @@ def test_missing_binary_refused(ctx, tmp_path):
 
 
 def test_call_runs_tool_and_logs_output(ctx, tmp_path):
-    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+    g = make_guard(ctx, tmp_path, {"echoer": ECHO},
                    {"echoer": Grammar(positional=target_ip)})
     assert g.call("echoer", ["192.0.2.5"], "echo.log") == 0
     assert "192.0.2.5" in (ctx.run_dir / "echo.log").read_text()
@@ -106,7 +106,7 @@ def test_a_stopped_run_keeps_the_pgid_lines_it_already_wrote(ctx, tmp_path):
 
 
 def test_audit_extra_keys_are_on_every_record(ctx, tmp_path):
-    g = Guard(ctx, tmp_path / "audit.jsonl", {"echoer": "/usr/bin/echo"},
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"echoer": ECHO},
               {"echoer": Grammar(positional=target_ip)},
               audit_extra={"site": "example", "engagement": "2026-11-office-lan"})
     g.vet("echoer", ["192.0.2.5"])
@@ -121,7 +121,7 @@ def test_audit_extra_keys_are_on_every_record(ctx, tmp_path):
 
 
 def test_no_audit_extra_adds_no_keys(ctx, tmp_path):
-    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+    g = make_guard(ctx, tmp_path, {"echoer": ECHO},
                    {"echoer": Grammar(positional=target_ip)})
     g.vet("echoer", ["192.0.2.5"])
     assert set(audit_lines(tmp_path)[-1]) == {"ts", "run", "result", "tool", "args", "targets"}
@@ -179,7 +179,7 @@ def test_stop_kills_tool_and_its_children(ctx, tmp_path):
 
 
 def test_call_after_stop_is_refused(ctx, tmp_path):
-    g = make_guard(ctx, tmp_path, {"echoer": "/usr/bin/echo"},
+    g = make_guard(ctx, tmp_path, {"echoer": ECHO},
                    {"echoer": Grammar(positional=target_ip)})
     g.stop()
     with pytest.raises(Stopped):

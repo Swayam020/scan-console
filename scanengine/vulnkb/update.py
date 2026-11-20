@@ -27,7 +27,7 @@ from scanengine.vulnkb.http import (
     load_nvd_api_key,
 )
 from scanengine.vulnkb.kev import fetch_kev
-from scanengine.vulnkb.memory import MemoryTracker
+from scanengine.vulnkb.memory import MAXRSS_UNIT, MemoryTracker
 from scanengine.vulnkb.nvd import (
     NVD_NOTICE_START_HERE,
     NVD_NOTICE_TOU,
@@ -350,9 +350,9 @@ def update_kb(
         if own_work:
             shutil.rmtree(work, ignore_errors=True)
     tracker.snapshot()
-    # ru_maxrss (KiB on Linux) is the process high-water mark, so a peak between
+    # ru_maxrss (KiB on Linux, bytes on macOS) is the process high-water mark, so a peak between
     # snapshots (e.g. inside the OVAL import) is not missed.
-    hwm = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
+    hwm = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * MAXRSS_UNIT
     peak = max([tracker.peak_rss_bytes(), hwm, *peaks])
     return UpdateKbResult(
         ok=not failed,

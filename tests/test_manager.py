@@ -66,11 +66,16 @@ def alive(pid: int) -> bool:
     """Is that pid — or, for a tool started in its own session, that group — still running?
 
     A killed process the parent has not reaped yet is a zombie that still answers signal 0, so the
-    state in /proc decides; the tests all wait for a real death, not a half-death."""
+    state in /proc decides — or `ps`, on a host with no /proc (macOS); the tests all wait for a real
+    death, not a half-death."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    if not Path("/proc").is_dir():
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                               capture_output=True, text=True).stdout.strip()
+        return bool(state) and not state.startswith("Z")     # no row: gone between the two calls
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
     except OSError:                                     # gone between the two calls

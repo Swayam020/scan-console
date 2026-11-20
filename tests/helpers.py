@@ -2,6 +2,7 @@
 (what a purge or a run listing reads). No real network."""
 import ipaddress
 import json
+import shutil
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
@@ -9,6 +10,9 @@ from scanengine.run import RunState, StageState
 from scanengine.scope import NameMap, Scope
 from scanengine.stages import StageContext
 from scanengine.tools import ToolInfo
+
+# a real binary a Guard can run as a stand-in tool: /usr/bin/echo on Linux, /bin/echo on macOS
+ECHO = shutil.which("echo") or "/usr/bin/echo"
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

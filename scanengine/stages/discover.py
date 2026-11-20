@@ -12,6 +12,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from scanengine import hostnet
 from scanengine.grammar import Refused
 from scanengine.parsers import parse_arp_scan, parse_ip_addr, parse_ip_neigh, parse_nmap
 from scanengine.scope import ip_key
@@ -26,11 +27,11 @@ PING_TIMEOUT = 10
 
 
 def read_neigh() -> str:
-    return subprocess.run(["ip", "-4", "neigh"], capture_output=True, text=True).stdout
+    return hostnet.run(["ip", "-4", "neigh"], capture_output=True, text=True).stdout
 
 
 def read_addrs() -> str:
-    return subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True).stdout
+    return hostnet.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True).stdout
 
 
 def run(ctx: StageContext) -> StageResult:
