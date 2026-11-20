@@ -360,7 +360,7 @@ def _stage_times(run: RunState) -> list[dict]:
     for name, s in run.stages.items():
         counts = s.counts if isinstance(s.counts, dict) else {}
         est, act = counts.get("estimate_s"), counts.get("actual_s")
-        if name in POST_STAGES or not isinstance(est, int) or not isinstance(act, int):
+        if name in POST_STAGES or s.state == "skipped" or not isinstance(est, int) or not isinstance(act, int):
             continue
         rows.append({"name": name, "estimate_s": est, "actual_s": act,
                      "estimate": duration_text(est), "actual": duration_text(act),

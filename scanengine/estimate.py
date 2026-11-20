@@ -6,7 +6,7 @@ never flagged. The pipeline records it as `estimate_s` beside the stage's `actua
 appendix flags a stage whose actual is over twice its estimate (`over_twice`).
 
 Every rate is read from the functions the guard injects its flags from (scanengine.intensity:
-naabu_rate, nmap_lone_rate, nuclei_rl, slots_of, tls_parallel_of), never a re-typed number, so a
+httpx_limits, naabu_rate, nmap_lone_rate, nuclei_rl, slots_of, tls_parallel_of), never a re-typed number, so a
 change to a preset, a site cap or a ceiling moves the estimate with it. The per-unit costs below are
 measured or tabled in docs/superpowers/specs/2026-11-20-scan-speed-design.md ("spec") and are
 counted only where the product wires them today (ledger: Task 13 counts only what is wired).
@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 
-from scanengine.intensity import (Intensity, NMAP_HOSTGROUP_MAX, naabu_rate, nmap_lone_rate,
+from scanengine.intensity import (Intensity, NMAP_HOSTGROUP_MAX, httpx_limits, naabu_rate, nmap_lone_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 
 # discover: spec 3 "discover (nmap -sn + ping) 39 s" for a /24 (254 targets). 39 s x 300 pps
@@ -37,7 +37,7 @@ CONFIRM_S_PER_LIVE_HOST = 0.25
 FULL_PORTS = 65535                      # naabu's "full"
 NMAP_TOP_MAX = 1000                     # ports.NMAP_TOP_MAX: without naabu nmap scans the top 1,000 only
 # versions: spec 6.7 "ceil(hosts/slots) x 60": one nmap -sV call per device takes about a minute (spec
-# 6.4, 27 min at 16 slots for 430 targets).
+# 6.7, 27 min at 16 slots for 430 targets).
 VERSIONS_S_PER_CALL = 60
 # today's one call (spec 3: "versions 6 min 2 s", 32 hosts, one call over the union of ports).
 VERSIONS_ONE_CALL_S_PER_HOST = (6 * 60 + 2) / 32
@@ -52,6 +52,9 @@ WEB_REQUESTS_PER_SERVICE_SPLIT = 3700
 # ... and today / the R18 fallback (nuclei -as for pass B), spec 3: pass A about 2,726 requests per
 # service, pass B 24 min 26 s at 50 req/s = 73,300 requests over 19 services = about 3,858.
 WEB_REQUESTS_PER_SERVICE_AS = 2726 + round((24 * 60 + 26) * 50 / 19)
+# web with `nuclei: false` (the quick profile): httpx only. About 3 requests per candidate URL (probe,
+# title and tech follow-up) at httpx's own rate min(web_rps, 50). [J] a judgement, not a measurement.
+HTTPX_REQUESTS_PER_URL = 3
 # tls: spec 4 "about 1 min each"; spec 6.7 "36 min at 8" for 290 targets = one round of
 # `tls_parallel` targets per minute. A round is that many targets at once.
 TLS_S_PER_ROUND = 60
@@ -108,12 +111,14 @@ def _versions(c: dict, i: Intensity) -> int | None:
 def _web(c: dict, i: Intensity) -> int | None:
     if (services := _share(c, "services", WEB_SERVICES_PER_OPEN_HOST)) is None:
         return None
+    if not c.get("nuclei", True):                 # quick: httpx only, no nuclei calls
+        return math.ceil(services * HTTPX_REQUESTS_PER_URL / httpx_limits(i)[0])
     slots = slots_of(i, "nuclei")
     split = bool(c.get("web_split", slots > 1)) and slots > 1
     requests = WEB_REQUESTS_PER_SERVICE_SPLIT if split else WEB_REQUESTS_PER_SERVICE_AS
-    # one nuclei call per device at nuclei_rl req/s, `slots` calls at once (today: one -as run)
-    waves = math.ceil(services / slots) if split else services
-    return math.ceil(waves * requests / nuclei_rl(i))
+    # `slots` nuclei calls at once (web.py runs the R18 fallback that way too; today has one slot),
+    # each at nuclei_rl req/s
+    return math.ceil(math.ceil(services / slots) * requests / nuclei_rl(i))
 
 
 def _tls(c: dict, i: Intensity) -> int | None:
@@ -144,7 +149,7 @@ def duration_text(seconds) -> str:
     seconds = int(seconds)
     if seconds < 60:
         return f"{seconds} s"
-    minutes = round(seconds / 60)
+    minutes = (seconds + 30) // 60          # half up, not banker's rounding: 150 s is 3 min
     if minutes < 60:
         return f"{minutes} min"
     hours, minutes = divmod(minutes, 60)

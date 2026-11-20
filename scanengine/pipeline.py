@@ -6,6 +6,7 @@ model) and `report` (report.html + report.pdf). Neither can fail the run: the fi
 `analyse` are the record, and a model that is down or a machine without Chrome is a failed stage
 with its reason, never a failed scan. A run.json that does not list them (an older caller) runs
 neither."""
+import json
 import threading
 from dataclasses import asdict
 from datetime import date, datetime
@@ -74,14 +75,48 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
     with_open = up("ports", "with_open")
     if with_open is None:
         return {}
-    out = {"with_open": with_open}
+    out = {"with_open": with_open, "basis": "share"}     # the spec 4 shares, unless exact below
+    exact = _exact_inputs(name, ctx)
+    if exact is not None:
+        out |= {**exact, "basis": "exact"}
     if name == "web":
+        out["nuclei"] = bool(ctx.profile.get("nuclei", False))   # quick: httpx only
         # B2's split runs only with more than one nuclei slot and a usable httpx and templates dir
         # (web.py: R18 falls back to -as otherwise); a tag map that cannot be read is not known here
         tree = ctx.templates_dir is not None and Path(ctx.templates_dir).is_dir()
         out["web_split"] = (slots_of(ctx.intensity, "nuclei") > 1
                             and usable(ctx, "httpx") is not None and tree)
     return out
+
+
+def _read_json(ctx: StageContext, name: str):
+    path = ctx.run_dir / name
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
+    """The stage's own input count as it will select it, read-only from the run files and the
+    stages' own helpers (versions.py:33-35, web.candidate_urls, tls.targets); None when a file is
+    missing or unreadable, which falls back to the spec 4 shares."""
+    try:
+        ports = _read_json(ctx, "ports.json")
+        if name == "versions" and ports is not None:
+            return {"hosts": sum(1 for ip, ps in ports.items()
+                                 if ps and not ctx.scope.is_fragile(ip))}
+        if name == "web" and ports is not None:
+            from scanengine.stages import web
+            keep = lambda t: {ip: v for ip, v in t.items()   # noqa: E731
+                              if not ctx.scope.is_fragile(ip)}
+            versions = _read_json(ctx, "versions.json")
+            urls = web.candidate_urls(keep(versions) if versions is not None else None, keep(ports))
+            return {"services": len(urls)}
+        if name == "tls":
+            from scanengine.stages import tls
+            todo = tls.targets(ctx)
+            return None if todo is None else {"targets": len(todo)}
+    except Exception:
+        return None
+    return None
 
 
 def _seconds(stage) -> int | None:
@@ -113,11 +148,16 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         stage.state, stage.started = "running", now_iso()
         # Z0: the estimate goes in at start, from the upstream counts, and is merged back into every
         # replacement of stage.counts below (a stage's own report, its result, a stop or a failure)
+        basis = None
         try:
-            est = estimate(name, _counts_in(name, state, ctx), ctx.intensity)
+            cin = _counts_in(name, state, ctx)
+            basis = cin.get("basis")
+            est = estimate(name, cin, ctx.intensity)
         except Exception:                   # an estimate must never stop a scan stage
             est = None
         extra = {} if est is None else {"estimate_s": est}
+        if est is not None and basis:
+            extra["estimate_basis"] = basis
         stage.counts = dict(extra)
         state.save(ctx.run_dir)
 
@@ -128,7 +168,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         ctx.report_counts = report_counts
         _attempt(stage, lambda: registry[name](ctx))
         stage.finished = now_iso()
-        stage.counts = dict(stage.counts) | extra
+        stage.counts = dict(stage.counts or {}) | extra
         if (actual := _seconds(stage)) is not None:
             stage.counts["actual_s"] = actual
         state.save(ctx.run_dir)

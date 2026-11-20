@@ -249,4 +249,113 @@ def test_report_page_has_stage_times_table(tmp_path):
     rows = re.findall(r"<tr><td>(\w+)</td><td>([^<]*)</td><td>([^<]*)</td><td>([^<]*)</td></tr>",
                       html.split("Stage times", 1)[1].split("</table>", 1)[0])
     assert rows == [("discover", "1 min", "2 min", "over twice the estimate"),
-                    ("ports", "2 min", "2 min", "—")]
+                    ("ports", "2 min", "3 min", "—")]
+
+
+# --- review round 1 (opus, R25) ------------------------------------------------------------------
+
+def test_quick_profile_web_is_httpx_only():                       # M1
+    quick = {**OFFICE["web"], "nuclei": False}
+    assert 0 < estimate("web", quick, SCALE) < 60
+    assert estimate("web", quick, SCALE) < estimate("web", OFFICE["web"], SCALE)
+
+
+def test_r18_fallback_runs_slots_devices_at_once():               # S1
+    import math
+    from scanengine.estimate import WEB_REQUESTS_PER_SERVICE_AS
+    c = {"services": 40, "web_split": False}
+    assert estimate("web", c, SCALE) == math.ceil(math.ceil(40 / 16) * WEB_REQUESTS_PER_SERVICE_AS / 50)
+    assert estimate("web", c, TODAY) == math.ceil(40 * WEB_REQUESTS_PER_SERVICE_AS / 50)  # unchanged
+
+
+def test_counts_none_from_a_stage_is_survived(tmp_path):          # S5
+    run = setup(tmp_path)
+    state = run_pipeline(new_state(["discover"]), make_ctx(run, intensity=SCALE), {},
+                         {"discover": lambda c: StageResult("done", counts=None)})
+    assert "actual_s" in state.stages["discover"].counts
+
+
+def test_estimate_error_leaves_the_stage_done(tmp_path, monkeypatch):   # S4
+    def boom(*a, **k):
+        raise RuntimeError("model bug")
+    monkeypatch.setattr(pipeline, "estimate", boom)
+    run = setup(tmp_path)
+    state = run_pipeline(new_state(["discover"]), make_ctx(run, intensity=SCALE), {},
+                         {"discover": lambda c: StageResult("done", counts={"live": 3})})
+    st = state.stages["discover"]
+    assert st.state == "done" and "actual_s" in st.counts and "estimate_s" not in st.counts
+    monkeypatch.setattr(pipeline, "_counts_in", boom)
+    state = run_pipeline(new_state(["discover"]), make_ctx(run, intensity=SCALE), {},
+                         {"discover": lambda c: StageResult("done", counts={"live": 3})})
+    assert state.stages["discover"].state == "done"
+
+
+def test_half_minutes_round_up():                                 # S3
+    from app import views
+    assert views.counts_text({"estimate_s": 150}) == "estimate 3 min"
+    assert views.counts_text({"estimate_s": 90}) == "estimate 2 min"
+    assert views.counts_text({"estimate_s": 89}) == "estimate 1 min"
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
+    assert "Math.floor((seconds + 30) / 60)" in js
+
+
+def _planted(tmp_path, ports, versions=None):
+    run = setup(tmp_path)
+    (run / "ports.json").write_text(json.dumps(ports))
+    if versions is not None:
+        (run / "versions.json").write_text(json.dumps(versions))
+    return run
+
+
+def _stage_counts(run, name, upstream, profile=None):
+    def discover(ctx):
+        return StageResult("done", counts={"targets": 6, "live": 6})
+
+    def ports(ctx):
+        return StageResult("done", counts={"hosts": 6, "with_open": upstream})
+    reg = {"discover": discover, "ports": ports, name: lambda c: StageResult("done", counts={})}
+    stages = ["discover", "ports"] + ([name] if name not in ("discover", "ports") else [])
+    state = run_pipeline(new_state(stages), make_ctx(run, intensity=SCALE, profile=profile or {}),
+                         {}, reg)
+    return state.stages[name].counts
+
+
+def test_exact_counts_at_stage_start(tmp_path):                   # R25 deviation 4
+    port = lambda n: {"port": n, "proto": "tcp", "service": "http", "product": ""}   # noqa: E731
+    run = _planted(tmp_path, {"192.0.2.1": [port(80)], "192.0.2.2": [port(80), port(8080)],
+                              "192.0.2.3": []})
+    versions = _stage_counts(run, "versions", 3)
+    assert versions["estimate_basis"] == "exact"
+    assert versions["estimate_s"] == 60                          # 2 hosts, ceil(2/16) x 60
+    web = _stage_counts(_planted(_mk(tmp_path, "b"), {"192.0.2.1": [port(80)],
+                                                  "192.0.2.2": [port(80), port(8080)]}),
+                        "web", 2, {"nuclei": True})
+    assert web["estimate_basis"] == "exact"
+
+
+def test_share_fallback_is_recorded(tmp_path):
+    run = setup(tmp_path)                                         # no ports.json at all
+    counts = _stage_counts(run, "versions", 54)
+    assert counts["estimate_basis"] == "share" and counts["estimate_s"] > 0
+    tls_counts = _stage_counts(setup(_mk(tmp_path, "t")), "tls", 54)  # no versions.json or httpx.json
+    assert tls_counts["estimate_basis"] == "share"
+
+
+def test_report_counts_cell_and_skipped_stage(tmp_path):          # m2, m3
+    from scanengine.report import build_context, render_html
+    from scanengine.site import load_site
+    from test_report_context import NOW, SITE, make_site, plant
+    make_site(tmp_path)
+    stages = {"discover": StageState("done", counts={"hosts": 4, "estimate_s": 60, "actual_s": 70}),
+              "ports": StageState("skipped", counts={"estimate_s": 100, "actual_s": 1}),
+              "analyse": StageState("done")}
+    html = render_html(build_context(plant(tmp_path, stages=stages),
+                                     load_site(SITE, root=tmp_path), NOW))
+    assert "hosts=4" in html and "estimate_s=" not in html and "actual_s=" not in html
+    table = html.split("Stage times", 1)[1].split("</table>", 1)[0]
+    assert "discover" in table and "ports" not in table
+
+
+def _mk(tmp_path, name):
+    (tmp_path / name).mkdir()
+    return tmp_path / name

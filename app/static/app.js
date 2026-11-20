@@ -80,7 +80,7 @@ if (run) {
   const durationText = (seconds) => {
     seconds = Math.floor(seconds);
     if (seconds < 60) return `${seconds} s`;
-    const minutes = Math.round(seconds / 60);
+    const minutes = Math.floor((seconds + 30) / 60);
     if (minutes < 60) return `${minutes} min`;
     return minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes / 60} h`;
   };
