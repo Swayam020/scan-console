@@ -128,3 +128,42 @@ def test_password_stays_out_of_argv_and_env(tmp_path, monkeypatch):
     assert SshRunner(HOST, tmp_path / "ssh-pass")("x", []) == ""
     assert "s3cret" not in seen["argv"]
     assert all("s3cret" not in str(v) for v in seen["env"].values())
+
+
+@pytest.mark.parametrize("host", [HOST, "-oProxyCommand=id"])
+def test_the_ssh_argv_ends_its_options_before_the_host(tmp_path, monkeypatch, host):
+    """`--` sits right before the destination, so even a host that reached here option-shaped
+    (site.py refuses one; this is the second wall) is a destination to ssh, never an option."""
+    (tmp_path / "ssh-pass").write_text("s3cret")
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(wazuh.subprocess, "run", fake_run)
+    SshRunner(host, tmp_path / "ssh-pass")("x", ["a"])
+    argv = seen["argv"]
+    at = argv.index(host)
+    assert argv[at - 1] == "--" and argv.count("--") == 1
+    assert argv[at + 1:] == ["sudo python3 - a"]
+
+
+def alert_about(address, rule):
+    """One in-window alert whose only mention of an address is `address`, in its full_log."""
+    return json.dumps({"timestamp": "2026-11-12T14:55:00.000+0530",
+                       "agent": {"id": "001", "name": "pc-a", "ip": "192.0.2.9"},
+                       "rule": {"id": rule, "level": 5, "description": "sshd: Failed password"},
+                       "full_log": f"Failed password for invalid user from {address} port 52984 ssh2"})
+
+
+def test_an_alert_counts_only_where_the_scanner_address_stands_alone(tmp_path):
+    """10.0.0.15 and 110.0.0.1 hold 10.0.0.1 as a substring and are other hosts; only 10.0.0.1
+    itself, followed by a non-digit, is the scanner (M2)."""
+    path = tmp_path / "alerts.json"
+    path.write_text("".join(alert_about(a, r) + "\n" for a, r in (
+        ("10.0.0.15", "9001"), ("110.0.0.1", "9002"), ("10.0.0.1", "9003"), ("10.0.0.1:22", "9004"))))
+    proc = subprocess.run([sys.executable, "-", "2026-11-12T09:20:00", "10.0.0.1", str(path)],
+                          input=ALERTS_PY, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(a["rule"] for a in json.loads(proc.stdout)) == ["9003", "9004"]

@@ -23,6 +23,8 @@ ALERTS_PY = """\
 import collections, json, re, sys
 from datetime import datetime, timezone
 since, scanner = sys.argv[1], sys.argv[2]
+# the scanner as a whole address: 10.0.0.1 must not count 10.0.0.15 or 110.0.0.1 (M2)
+mentions = re.compile(r"(?<![0-9.])" + re.escape(scanner) + r"(?![0-9])")
 path = sys.argv[3] if len(sys.argv) > 3 else "/var/ossec/logs/alerts/alerts.json"
 
 def utc_stamp(ts):
@@ -39,7 +41,7 @@ def utc_stamp(ts):
 counts = collections.Counter()
 with open(path, errors="replace") as f:
     for line in f:
-        if scanner not in line:
+        if mentions.search(line) is None:
             continue
         try:
             a = json.loads(line)
@@ -132,11 +134,13 @@ class SshRunner:
             env = {**os.environ, "SSH_ASKPASS": str(askpass), "SSH_ASKPASS_REQUIRE": "force",
                    "DISPLAY": os.environ.get("DISPLAY", ":0")}
             remote = "sudo python3 - " + " ".join(shlex.quote(a) for a in args)
+            # `--` ends ssh's options, so the host is only ever the destination (OpenSSH getopt;
+            # checked with `ssh -G -- -oProxyCommand=id x`: refused as a hostname, never an option). M1
             try:
                 proc = subprocess.run(
                     ["ssh", "-q", "-o", "StrictHostKeyChecking=accept-new",
                      "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
-                     "-o", "NumberOfPasswordPrompts=1", self.host, remote],
+                     "-o", "NumberOfPasswordPrompts=1", "--", self.host, remote],
                     input=script, capture_output=True, text=True, env=env, timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 raise WazuhError(f"ssh to {self.host} timed out after {self.timeout} s") from None
