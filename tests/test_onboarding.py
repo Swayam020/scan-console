@@ -220,11 +220,12 @@ def test_a_template_missing_a_file_costs_no_site_folder_and_says_the_same_twice(
     assert str(again.value) == str(exc.value)             # the same refusal, not "already exists"
 
 
-def test_the_cli_refuses_a_broken_template_twice_and_leaves_no_site_folder(root, tmp_path,
+def test_the_cli_refuses_a_broken_template_twice_and_leaves_no_site_folder(cli_root, tmp_path,
                                                                           monkeypatch, capsys):
     """The same through the command: exit 2, one `scan: ` line naming the template file, and the sites
     root still empty — so the operator who fixes the checkout and runs the same command again hears the
-    same thing, not that the name is taken by a folder no one can see."""
+    same thing, not that the name is taken by a folder no one can see. The sites root is cli_root, under
+    tmp_path: this repo's own (ignored) sites/lab must not decide the answer (M3)."""
     tpl = tmp_path / "template"
     tpl.mkdir()
     shutil.copyfile(EXAMPLE / SCOPE_FILES[0], tpl / SCOPE_FILES[0])
@@ -233,7 +234,7 @@ def test_the_cli_refuses_a_broken_template_twice_and_leaves_no_site_folder(root,
         assert cli.main(site_new_args()) == 2
         err = capsys.readouterr().err.strip().splitlines()
         assert len(err) == 1 and err[0].startswith("scan: ") and SCOPE_FILES[1] in err[0]
-        assert list(root.iterdir()) == []
+        assert list(cli_root.iterdir()) == []
 
 
 def test_onboarding_error_is_a_value_error():
