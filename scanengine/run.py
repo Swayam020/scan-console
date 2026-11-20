@@ -10,7 +10,11 @@ from datetime import datetime
 from pathlib import Path
 from scanengine import hostnet      # no blank line above: every line below keeps its number
 
-STAGE_STATES = ("queued", "running", "done", "skipped", "failed", "stopped")
+STAGE_STATES = ("queued", "running", "done", "skipped", "partial", "failed", "stopped")
+# A stage that failed outright, or on part of its targets (`partial`): either way part of the
+# network was never looked at, so the run is partial, the diff takes no automatic baseline from it
+# and the caller's exit code is a failure.
+PROBLEM_STATES = ("failed", "partial")
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
 # The run states whose artefacts are all there, so a reader may treat the run as finished: `done`,
 # `partial` (it finished, naming the scan stage that failed) and `imported` (a harness run

@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from scanengine.inventory import agent_active
-from scanengine.run import RUN_ID_RE, RunState
+from scanengine.run import PROBLEM_STATES, RUN_ID_RE, RunState
 
 IMPORTED = "imported"
 
@@ -72,7 +72,7 @@ def _comparable(state: RunState) -> bool:
     because it ran no stage of its own. A `partial` run does not: the compare page can name the
     stages that did not run, an automatic baseline gets no such line."""
     return (state.state in ("done", IMPORTED)
-            and not any(s.state == "failed" for s in state.stages.values()))
+            and not any(s.state in PROBLEM_STATES for s in state.stages.values()))
 
 
 def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:

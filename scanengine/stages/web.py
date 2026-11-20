@@ -88,13 +88,16 @@ def _candidates(versions: dict | None, ports: dict) -> list[tuple[str, str]]:
                     continue
                 tls = "ssl-cert" in scripts or "https" in svc or svc.startswith("ssl")
                 out.append((ip, f"{'https' if tls else 'http'}://{ip}:{p['port']}"))
-    else:
-        for ip in sorted(ports, key=ip_key):
-            for p in ports[ip]:
-                if p["port"] in WEB_PORTS:
-                    schemes = ("https", "http") if p["port"] in TLS_FIRST_PORTS else ("http",)
-                    out += [(ip, f"{s}://{ip}:{p['port']}") for s in schemes]
-    return out
+    # a host with open ports but no versions entry (its -sV call failed or timed out) keeps the
+    # port-number candidates a run without versions.json gets: no host loses its web probe silently
+    for ip in sorted(ports or {}, key=ip_key):
+        if versions is not None and ip in versions:
+            continue
+        for p in ports[ip]:
+            if p["port"] in WEB_PORTS:
+                schemes = ("https", "http") if p["port"] in TLS_FIRST_PORTS else ("http",)
+                out += [(ip, f"{s}://{ip}:{p['port']}") for s in schemes]
+    return sorted(out, key=lambda t: ip_key(t[0])) if versions is not None and ports else out
 
 
 def web_urls(versions: dict) -> list[str]:

@@ -59,7 +59,7 @@ def failed_scan_stages(run: RunState) -> list[str]:
     imports this module: the rule is pipeline's (`pipeline.failed_scan_stages`), including the two
     advisory post stages, which are a failed stage and never a failed scan."""
     return [name for name, stage in run.stages.items()
-            if stage.state == "failed" and name not in POST_STAGES]
+            if stage.state in ("failed", "partial") and name not in POST_STAGES]
 
 
 class ReportError(Exception):

@@ -18,7 +18,7 @@ RUN_LABELS = {"starting": "Starting", "running": "Running", "done": "Done", "par
 # A stage goes queued -> running -> done, or ends skipped, failed or stopped part-way
 # through (scanengine.run.STAGE_STATES).
 STAGE_LABELS = {"queued": "Queued", "running": "Running", "done": "Done", "skipped": "Skipped",
-                "failed": "Failed", "stopped": "Stopped"}
+                "partial": "Partial", "failed": "Failed", "stopped": "Stopped"}
 # One light per state word: the two vocabularies share their names, so one map serves both.
 # Grey covers what is neither progress nor a result worth colouring: queued, skipped, stopped by
 # hand, interrupted by a restart. Green covers anything still working, including a run that has
@@ -41,7 +41,7 @@ def failed_stages(stages: dict | None) -> list[str]:
         return []
     return [name for name, stage in stages.items()
             if name not in POST_STAGES and isinstance(stage, dict)
-            and stage.get("state") == "failed"]
+            and stage.get("state") in ("failed", "partial")]
 
 
 def run_notice(state: dict | None) -> dict:

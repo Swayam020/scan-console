@@ -190,6 +190,19 @@ def targets(ctx: StageContext) -> list[tuple[str, int, str, str | None]] | None:
                 if _is_tls(p):
                     for nm in _tls_names(ctx, ip):
                         found.setdefault((ip, p["port"], nm), p.get("service") or "")
+    # a host with open ports but no versions entry (its -sV call failed) is tested by port number
+    ppath = ctx.run_dir / "ports.json"
+    if vpath.exists() and ppath.exists():
+        have = json.loads(vpath.read_text())
+        for ip, plist in json.loads(ppath.read_text()).items():
+            if ip in have:
+                continue
+            for p in plist:
+                # port number alone: 443 and 8443 are found through httpx.json, which the web
+                # stage now builds for this host too
+                if p["port"] in IMPLICIT_TLS_PORTS:
+                    for nm in _tls_names(ctx, ip):
+                        found.setdefault((ip, p["port"], nm), p.get("service") or "")
     for r in parse_httpx(hpath):
         if r["scheme"] == "https":
             found.setdefault((r["ip"], r["port"], r.get("name")), "https")
