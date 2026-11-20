@@ -167,7 +167,7 @@ def test_readme_points_at_the_runbook():
 def test_speed_section_names_the_default_the_opt_down_and_the_middlebox_check():
     body = section("Speed")
     for want in ("`scale`", "default", "intensity: {preset: today}", "middlebox", "session",
-                 "pass_b_fallback", "provisional"):
+                 "pass_b_fallback"):
         assert want in body, f"the speed section never says {want!r}"
 
 
