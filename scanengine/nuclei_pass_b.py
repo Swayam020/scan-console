@@ -8,6 +8,8 @@ apply in the guard; templates with an excluded tag are left out here too, as in 
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,6 +18,7 @@ import yaml
 from scanengine.nuclei_pass_a import _EXCLUDED_TAGS, _YAML_SUFFIXES, _tags
 
 PASS_B_RULE = "B-tech/v1"
+PASS_B_AS_RULE = "as/v1"      # today preset: nuclei's automatic scan, as main runs it
 PASS_B_TAG_MAX = 300
 PASS_B_TAGS_FILE = Path(__file__).resolve().parents[1] / "config" / "pass-b-tags.yml"
 
@@ -77,3 +80,9 @@ def select_pass_b(tech: list[str], templates_dir: Path | None, tag_max: int = PA
         else:
             chosen.update(found)
     return PassB(sorted(chosen), dropped)
+
+
+def tag_map_sha256(tag_map: dict[str, list[str]]) -> str:
+    """A digest of the loaded map: an edit to config/pass-b-tags.yml changes what Pass B runs, so a
+    baseline carried across it must not count as covered (webcarry compares this)."""
+    return hashlib.sha256(json.dumps(tag_map, sort_keys=True).encode()).hexdigest()

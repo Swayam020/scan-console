@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from scanengine import webcarry
+from scanengine.nuclei_pass_b import PASS_B_AS_RULE
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.run import RunState, StageState
 
@@ -54,7 +55,8 @@ def make_run(root, run_id, *, httpx=(), nuclei=(), profile="standard", rng="192.
              scope=SCOPE):
     d = root / run_id
     d.mkdir(parents=True)
-    counts = {"findings": len(nuclei), "pass_a_rule": PASS_A_RULE} | TPL if web_counts is None \
+    counts = {"findings": len(nuclei), "pass_a_rule": PASS_A_RULE,
+              "pass_b_rule": PASS_B_AS_RULE} | TPL if web_counts is None \
         else web_counts
     RunState(id=run_id, range=rng, profile=profile,
              started=started or f"{run_id[:4]}-{run_id[4:6]}-{run_id[6:8]}T"
@@ -157,6 +159,9 @@ def test_baseline_from_httpx_json_when_it_predates_web_services(tmp_path):
     ({"web_state": "skipped", "web_counts": {}}, "did not run nuclei"),
     ({"web_counts": {"urls": 1, "confirmed": 1}}, "did not run nuclei"),   # httpx only
     ({"web_counts": {"findings": 0, "pass_a_rule": "A-recommended/v0"}}, "Pass A rule"),
+    ({"web_counts": {"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": "B-tech/v1",
+                     "pass_b_map_sha256": "x"} | TPL}, "Pass B rule"),
+    ({"web_counts": {"findings": 0, "pass_a_rule": PASS_A_RULE} | TPL}, "Pass B rule"),
     ({"nuclei_version": "3.12.0"}, "nuclei version"),
     ({"nuclei_version": None}, "nuclei version not recorded"),
 ])
@@ -497,7 +502,8 @@ def test_item4_a_template_update_means_no_baseline(tmp_path, now, reason):
 
 def test_item4_a_baseline_without_a_recorded_template_set_is_not_used(tmp_path):
     make_run(tmp_path, "20261113_100000", httpx=[hx()],
-             web_counts={"findings": 0, "pass_a_rule": PASS_A_RULE})   # a run from before this fix
+             web_counts={"findings": 0, "pass_a_rule": PASS_A_RULE,
+                         "pass_b_rule": PASS_B_AS_RULE})   # a run from before this fix
     base, why = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI,
                                        templates=TPL, scope_sha256=SCOPE)
     assert base is None and "template set not recorded" in why

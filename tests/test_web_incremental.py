@@ -2,10 +2,11 @@
 FakeGuard only: no tool runs, documentation addresses only."""
 import json
 
-from helpers import FakeGuard, make_ctx, make_scope, pass_tree, vet_calls
+from helpers import FakeGuard, make_ctx, make_scope, vet_calls
 from scanengine.stages import web
 from scanengine.tools import ToolInfo
 from scanengine import webcarry
+from scanengine.nuclei_pass_a import PASS_A_EXPOSURE_DIRS
 from scanengine.scope import NameMap
 from test_webcarry import (MACS, NUCLEI, SCOPE, TPL_TEXT, hx, make_run, nl,
                            write_hosts, write_jsonl)
@@ -21,11 +22,11 @@ def tools():
             for n in ("nuclei", "httpx")}
 
 
-def setup(tmp_path, base_rows=None, base_lines=None, base=True):
+def setup(tmp_path, base_rows=None, base_lines=None, base=True, web_counts=None):
     root = tmp_path / "site"
     if base:
         make_run(root, BASE, httpx=base_rows if base_rows is not None
-                 else [hx(), hx(ip="192.0.2.3")], nuclei=base_lines or [], ports=PORTS)
+                 else [hx(), hx(ip="192.0.2.3")], nuclei=base_lines or [], ports=PORTS, web_counts=web_counts)
     run_dir = root / RUN
     run_dir.mkdir(parents=True)
     (run_dir / "ports.json").write_text(json.dumps(PORTS))
@@ -43,7 +44,7 @@ def player(run_dir, rows, fresh=None):
             return 0
         urls = [args[i + 1] for i, a in enumerate(args) if a == "-u"]
         out = args[args.index("-jle") + 1]
-        write_jsonl(run_dir / out, [o for u in urls for o in fresh.get((u, "-stats" not in args), [])])
+        write_jsonl(run_dir / out, [o for u in urls for o in fresh.get((u, "-as" in args), [])])
         (run_dir / log).write_text("")
         return 0
     return FakeGuard(run_dir, handler=handler)
@@ -53,10 +54,11 @@ def ctx_for(run_dir, guard, full=False, profile_name="standard", tpl_text=TPL_TE
     tpl = run_dir.parent.parent / "tpl"            # the site's template tree: only its checksum file
     tpl.mkdir(exist_ok=True)
     (tpl / "templates-checksum.txt").write_text(tpl_text)
-    # every -t path Pass A names exists in the tree (the stage drops allowlisted paths the tree does
-    # not hold, and a Pass A call stripped of every -t is not something the grammar would let
-    # through), and an nginx template gives Pass B something to run for httpx's "Nginx"
-    pass_tree(tpl, files=False)
+    for d in PASS_A_EXPOSURE_DIRS:
+        # the five category dirs Pass A names do exist here, so the tree holds something for every
+        # -t path the stage hands nuclei: it drops allowlisted paths the tree does not hold, and a
+        # Pass A call stripped of every -t is not something the grammar would let through
+        (tpl / d).mkdir(parents=True, exist_ok=True)
     ctx = make_ctx(run_dir, guard, profile={"nuclei": True}, tools=tools(), templates_dir=tpl)
     ctx.started, ctx.target_range = "2026-11-13T12:00:00+05:30", "192.0.2.0/29"
     ctx.profile_name, ctx.full_web = profile_name, full
@@ -164,9 +166,7 @@ def test_without_httpx_there_is_no_carry_at_all(tmp_path):
     ctx = ctx_for(run_dir, guard)
     ctx.tools = {"nuclei": tools()["nuclei"]}
     result = web.run(ctx)
-    # no httpx, no tech list: Pass A only (Pass B is chosen from httpx's tech, there is no -as)
-    assert [t for t, _ in guard.calls] == ["nuclei"]
-    assert result.counts["pass_b_templates_selected"] == 0
+    assert [t for t, _ in guard.calls] == ["nuclei", "nuclei"]
     assert "carried" not in result.counts
     assert not (run_dir / webcarry.SERVICES_JSON).exists()
 

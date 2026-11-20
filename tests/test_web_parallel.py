@@ -135,8 +135,8 @@ def test_today_argv_equals_main(tmp_path):
          "web-pass-a.log"),
         (named + pin + TPL_ARGS + ["-jle", f"nuclei-pass-a-{NAME}.jsonl", "-stats", "-si", "30",
                                    "-nc"], f"web-pass-a-{NAME}.log"),
-        (plain + PB_ARGS + ["-jle", "nuclei-pass-b.jsonl", "-nc"], "web-pass-b.log"),
-        (named + pin + PB_ARGS + ["-jle", f"nuclei-pass-b-{NAME}.jsonl", "-nc"],
+        (plain + ["-as", "-jle", "nuclei-pass-b.jsonl", "-nc"], "web-pass-b.log"),
+        (named + pin + ["-as", "-jle", f"nuclei-pass-b-{NAME}.jsonl", "-nc"],
          f"web-pass-b-{NAME}.log")]
     assert [t for t, _a in guard.calls if t == "nuclei"] == ["nuclei"] * 4
     assert guard.timeouts[-4:] == [web.NUCLEI_TIMEOUT] * 4
@@ -260,14 +260,38 @@ def test_pool_size_follows_slots(tmp_path):
     assert result.state == "done"
 
 
+def scale_counts():
+    """The web counts a scale run records (its Pass B rule and tag-map digest)."""
+    from scanengine.nuclei_pass_a import PASS_A_RULE
+    from scanengine.nuclei_pass_b import PASS_B_RULE, load_tag_map, tag_map_sha256
+    from test_webcarry import TPL
+    return {"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": PASS_B_RULE,
+            "pass_b_map_sha256": tag_map_sha256(load_tag_map())} | TPL
+
+
+def test_a_today_run_does_not_carry_from_a_scale_baseline(tmp_path):
+    """Scale's Pass B ran only httpx's tech templates: today's -as coverage must run afresh."""
+    run_dir = setup(tmp_path, base_lines=[nl("a")], web_counts=scale_counts())
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    ctx = ctx_for(run_dir, guard)               # today
+    result = web.run(ctx)
+    assert result.counts["carried"] == 0
+    assert "Pass B rule" in result.counts["carry_note"]
+    assert len(nuclei_urls(guard)) == 2
+
+
 def test_carried_device_gets_no_call(tmp_path):
     """Incremental carry under scale: the unchanged device (.2) gets no nuclei call at all and its
     findings are carried; the changed one (.3) gets its own two calls."""
-    run_dir = setup(tmp_path, base_lines=[nl("a"), nl("old-b", ip="192.0.2.3")])
+    run_dir = setup(tmp_path, base_lines=[nl("a"), nl("old-b", ip="192.0.2.3")],
+                    web_counts=scale_counts())
     guard = player(run_dir, [hx(), hx(ip="192.0.2.3", title="changed")],
                    {("http://192.0.2.3:80", False): [nl("new-b", ip="192.0.2.3")]})
     ctx = ctx_for(run_dir, guard)
     ctx.intensity = guard.intensity = SCALE
+    nginx = ctx.templates_dir / NGINX_TEMPLATE      # Pass B's input for httpx's "Nginx"
+    nginx.parent.mkdir(parents=True, exist_ok=True)
+    nginx.write_text("id: n\ninfo:\n  name: x\n  severity: info\n  tags: nginx\n")
     result = web.run(ctx)
     assert nuclei_urls(guard) == [["http://192.0.2.3:80"], ["http://192.0.2.3:80"]]
     assert [a[a.index("-jle") + 1] for t, a in guard.calls if t == "nuclei"] == [

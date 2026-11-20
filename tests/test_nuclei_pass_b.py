@@ -84,7 +84,7 @@ from scanengine.stages import web                                          # noq
 IP_A, IP_B = "192.0.2.4", "192.0.2.7"
 
 
-def run_web(tmp_path, tech_by_ip, intensity=TODAY, tree=None):
+def run_web(tmp_path, tech_by_ip, intensity=SCALE, tree=None):
     (tmp_path / "ports.json").write_text(json.dumps({ip: [{"port": 80}] for ip in tech_by_ip}))
 
     def handler(tool, args, log):
@@ -110,7 +110,7 @@ def test_stage_runs_pass_b_with_the_selected_templates_and_no_as(tmp_path):
     (args,) = b_calls(guard)
     assert "-as" not in args
     assert args == ["-u", f"http://{IP_A}:80", "-t", NGINX_TEMPLATE,
-                    "-jle", "nuclei-pass-b.jsonl", "-nc"]
+                    "-jle", f"nuclei/{IP_A}-b.jsonl", "-nc"]
     c = result.counts
     assert c["pass_b_rule"] == "B-tech/v1" and c["pass_b_templates_selected"] == 1
     assert c["pass_b_dropped_tags"] == {} and c["pass_b_services_without_tags"] == 0
@@ -142,3 +142,18 @@ def test_generic_tag_over_max_is_dropped_in_the_stage_and_logged(tmp_path):
     assert b_calls(guard) == []
     assert result.counts["pass_b_dropped_tags"] == {"nginx": PASS_B_TAG_MAX + 1}
     assert result.counts["pass_b_templates_selected"] == 0
+
+
+def test_today_keeps_mains_as_and_never_reads_the_tech_list(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: []}, intensity=TODAY)
+    (args,) = b_calls(guard)
+    assert "-as" in args and "-t" not in args
+    assert result.counts["pass_b_rule"] == "as/v1"
+    assert result.counts["pass_b_templates_selected"] == "not available"
+    assert "pass_b_dropped_tags" not in result.counts
+
+
+def test_scale_records_the_rule_and_the_tag_map_digest(tmp_path):
+    from scanengine.nuclei_pass_b import load_tag_map, tag_map_sha256
+    _guard, result = run_web(tmp_path, {IP_A: ["Nginx"]})
+    assert result.counts["pass_b_map_sha256"] == tag_map_sha256(load_tag_map())

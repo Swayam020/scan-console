@@ -22,6 +22,7 @@ from scanengine import cli, doctor, engagement, environment, oui, tools, webcarr
 from scanengine.engagement import load_engagement, new_engagement
 from scanengine.environment import ENV_FILE, Probes
 from scanengine.nuclei_pass_a import PASS_A_RULE
+from scanengine.nuclei_pass_b import PASS_B_AS_RULE
 from scanengine.rulestats import STATS_FILE
 from scanengine.run import RUN_ID_RE, RunState, StageState
 from scanengine.site import load_site, scope_sha256
@@ -1896,7 +1897,8 @@ def plant_finished_web(ctx, state) -> None:
     """The fake pipeline's run, as a finished nuclei run: the run.json web counts and the files a
     later run reads its web carry baseline out of."""
     state.stages["web"] = StageState(state="done",
-                                     counts={"findings": 0, "pass_a_rule": PASS_A_RULE} | TPL)
+                                     counts={"findings": 0, "pass_a_rule": PASS_A_RULE,
+                                             "pass_b_rule": PASS_B_AS_RULE} | TPL)
     state.state, state.finished = "done", "2026-11-12T15:00:00+05:30"
     state.save(ctx.run_dir)
     (ctx.run_dir / "inventory.json").write_text("[]", encoding="utf-8")
