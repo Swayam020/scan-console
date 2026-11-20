@@ -27,6 +27,13 @@ and a call's timeout is capped at the seconds left in the window, so a run canno
 packets past the time the client approved. A tool killed for that reason stops the run exactly as a
 user's Stop does, with "engagement window ended" as the reason the stage and the audit give.
 
+The guard holds every call to its tool family's concurrency budget (scanengine/budget.py): a call
+waits for a slot, and for no running call of its family to name one of its IPs, before its tool
+starts. Stop and the window end bound that wait too, and both are checked again once the slot is
+granted, with the seconds left recomputed, so a call that queued never starts after a Stop or past
+`not_after` and its timeout runs from the moment it starts. Its ALLOWED line says which slot it
+had and how many calls of its family were running then.
+
 The one external process that does not start through `call` is the SIEM's ssh session
 (scanengine/wazuh.py): it needs the script on stdin, the SSH_ASKPASS environment and its stdout
 back, which `call` (stdin closed, output to a log) does not carry. It still never starts around the
@@ -44,16 +51,20 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from scanengine.auditlog import append
+from scanengine.budget import FAMILY, Budget, Slot
 from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
                                 call_names, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
-                                  nmap_limits, port_rate_of, tls_parallel_of)
+                                  nmap_limits, port_rate_of, slots_of, tls_parallel_of)
+from scanengine.scope import parse_ipv4
 
 WINDOW_ENDED = "engagement window ended"
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
+SLOTTED = ("nuclei", "nmap", "testssl", "naabu")   # the families slots_of sizes; others get 1 slot
 
 
 def siem_ssh_argv(args: list[str], siem_host: str | None) -> list[str]:
@@ -91,36 +102,51 @@ class Guard:
         self.not_after = not_after                   # the engagement's window end, or None
         self.siem_host = siem_host                   # the site's siem.host; None = no ssh call
         self.stopped = False
+        self.budget = Budget({f: slots_of(self.intensity, f) for f in SLOTTED})
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
-        self._audit_lock = threading.Lock()          # independent of _lock: _audit runs under it
+        # audit I/O is serialised by _audit_lock (then auditlog's own lock) and never runs under
+        # _lock or the budget's lock
+        self._audit_lock = threading.Lock()
 
     def vet(self, tool: str, args: list[str]) -> list[str]:
         try:
-            grammar = self.grammars.get(tool)
-            if grammar is None:
-                raise Refused(f"tool {tool!r} is not on the allow-list")
-            path = self.tool_paths.get(tool)
-            if not path:
-                raise Refused(f"tool {tool!r} is not installed")
-            final, targets = grammar.vet(list(args), self.ctx)
-            names = call_names(args, self.ctx)
-            if tool == "nuclei":
-                final = self._nuclei_limits(final)
-            elif tool == "httpx":
-                final = self._httpx_limits(final)
-            elif tool == "naabu":
-                final = self._naabu_rate(final)
-            elif tool == "nmap":
-                final = self._nmap_limits(final)
+            final, targets, names = self._vet_args(tool, args)
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
+        self._audit_allowed(tool, final, targets, names)
+        return [self.tool_paths[tool], *final]
+
+    def _vet_args(self, tool: str, args: list[str]) -> tuple[list[str], list[str], tuple[str, ...]]:
+        """The call vetted, its limits injected, nothing audited: (final args, targets, names).
+        Raises Refused."""
+        grammar = self.grammars.get(tool)
+        if grammar is None:
+            raise Refused(f"tool {tool!r} is not on the allow-list")
+        if not self.tool_paths.get(tool):
+            raise Refused(f"tool {tool!r} is not installed")
+        final, targets = grammar.vet(list(args), self.ctx)
+        names = call_names(args, self.ctx)
+        if tool == "nuclei":
+            final = self._nuclei_limits(final)
+        elif tool == "httpx":
+            final = self._httpx_limits(final)
+        elif tool == "naabu":
+            final = self._naabu_rate(final)
+        elif tool == "nmap":
+            final = self._nmap_limits(final)
+        return final, targets, names
+
+    def _audit_allowed(self, tool: str, final: list[str], targets: list[str],
+                       names: tuple[str, ...], slot: Slot | None = None) -> None:
         # a call that names a host says which one, next to the address it was pinned to; a range
-        # call's line keeps the keys it has always had
+        # call's line keeps the keys it has always had. A call that ran says which slot it had.
         extra = {"names": list(names)} if names else {}
-        self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets, **extra})
-        return [path, *final]
+        if slot is not None:
+            extra |= {"slot": slot.index, "concurrent": slot.concurrent}
+        self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets,
+                     **extra})
 
     def vet_siem(self, args: list[str]) -> list[str]:
         """The SIEM ssh call, `[destination, *script_args]`, vetted and audited like `vet`: the
@@ -244,7 +270,9 @@ class Guard:
             raise Refused(f"log {log_name!r} must be a file inside the run folder")
         return resolved
 
-    def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:
+    def _still_running(self, tool: str, args: list[str]) -> float | None:
+        """Refuse (audited) once the run was stopped or the window has closed; else the seconds of
+        window left (None: no window)."""
         with self._lock:
             stopped = self.stopped
         if stopped:
@@ -256,7 +284,39 @@ class Guard:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
                          "reason": WINDOW_ENDED})
             raise WindowEnded(WINDOW_ENDED)
-        argv = self.vet(tool, args)
+        return left
+
+    def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:
+        """Run one vetted tool call to its end and return its exit code. In order: refuse after a
+        Stop or past the window; vet; wait for the family's slot and the call's IPs (no longer than
+        the window); check Stop and the window again and recompute the seconds left; write the
+        ALLOWED line with the slot; start the tool. The slot is released however the call ends."""
+        left = self._still_running(tool, args)
+        try:
+            final, targets, names = self._vet_args(tool, args)
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
+            raise
+        deadline = None if left is None else time.monotonic() + left
+        try:
+            slot = self.budget.acquire(FAMILY.get(tool, tool), _call_ips(final, targets), deadline)
+        except Budget.Expired:
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                         "reason": WINDOW_ENDED})
+            raise WindowEnded(WINDOW_ENDED) from None
+        except Budget.Cancelled:
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
+                         "reason": "run was stopped"})
+            raise Stopped("run was stopped") from None
+        try:
+            left = self._still_running(tool, args)       # the wait may have outlived either
+            self._audit_allowed(tool, final, targets, names, slot)
+            return self._run(tool, args, [self.tool_paths[tool], *final], log_name, timeout, left)
+        finally:
+            self.budget.release(slot)
+
+    def _run(self, tool: str, args: list[str], argv: list[str], log_name: str,
+             timeout: float | None, left: float | None) -> int:
         try:
             log = self.log_path(log_name)
         except Refused as exc:
@@ -301,6 +361,7 @@ class Guard:
         with self._lock:
             self.stopped = True
             procs = list(self._procs)
+        self.budget.cancel_all()                     # no queued call starts after this
         for proc in procs:
             _kill_group(proc)
 
@@ -311,6 +372,20 @@ class Guard:
             append(self.audit_path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                                      "run": self.ctx.run_dir.name,
                                      **self.audit_extra, **record})
+
+
+def _call_ips(final: list[str], targets: list[str]) -> frozenset[str]:
+    """The addresses a vetted call sends to, for the budget's per-IP ledger: each target's host (a
+    URL's, an ip:port's, each of a comma list's). A testssl name target counts as the address its
+    `--ip` pins it to; any other target that is no address counts as itself."""
+    pin = final[final.index("--ip") + 1] if "--ip" in final else None
+    ips = set()
+    for target in targets:
+        hosts = [urlsplit(target).hostname or ""] if "://" in target else \
+            [part.partition(":")[0] for part in target.split(",")]
+        for host in hosts:
+            ips.add(pin if parse_ipv4(host) is None and pin not in (None, "one") else host)
+    return frozenset(ips)
 
 
 def _kill_group(proc: subprocess.Popen, grace: float = 5.0) -> None:

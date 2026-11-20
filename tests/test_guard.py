@@ -66,7 +66,7 @@ def test_call_runs_tool_and_logs_output(ctx, tmp_path):
     assert "192.0.2.5" in (ctx.run_dir / "echo.log").read_text()
     assert audit_lines(tmp_path)[-1] | {"ts": None} == {
         "ts": None, "run": "run", "result": "ALLOWED", "tool": "echoer",
-        "args": ["192.0.2.5"], "targets": ["192.0.2.5"]}
+        "args": ["192.0.2.5"], "targets": ["192.0.2.5"], "slot": 0, "concurrent": 1}
 
 
 # --- tool-pgids: what Stop kills when the engine itself will not die (spec §7) ----
@@ -504,3 +504,198 @@ def test_item6_the_guard_reports_the_max_parallel_it_applies(ctx, tmp_path, inte
     """Spark item 6: ONE value. The stage sizes its budget from what the guard injects."""
     g = Guard(ctx, tmp_path / "audit.jsonl", {"testssl-mass": "/bin/true"}, intensity=intensity)
     assert g.mass_parallel() == want == int(g.env("testssl-mass")["MAX_PARALLEL"])
+
+
+# --- the concurrency budget inside call (scan-speed spec 6.1, Task 3) ---------------------------
+import subprocess as _subprocess    # noqa: E402
+from dataclasses import replace    # noqa: E402
+from datetime import datetime, timedelta, timezone    # noqa: E402
+
+from scanengine import guard as _guard    # noqa: E402
+from scanengine.guard import WINDOW_ENDED, WindowEnded    # noqa: E402
+
+SLEEPER_GRAMMAR = Grammar(valued={"-s": int_between(0, 60)}, positional=target_ip)
+
+
+def sleeper_guard(ctx, tmp_path, tool="sleeper", intensity=TODAY, not_after=None):
+    """A guard whose one tool is `<tool> -s SECONDS IP`: a shell that sleeps in a child, so a
+    group kill is what ends it. Under `today` every family has one slot."""
+    script = tmp_path / "sleeper.sh"
+    script.write_text('#!/bin/sh\nsleep "$2" &\nwait\n')
+    script.chmod(0o755)
+    return Guard(ctx, tmp_path / "audit.jsonl", {tool: str(script)}, {tool: SLEEPER_GRAMMAR},
+                 intensity=intensity, not_after=not_after)
+
+
+def count_popens(monkeypatch):
+    """Every Popen the guard makes, with the moment it was made."""
+    started = []
+    real = _subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(time.monotonic())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_guard.subprocess, "Popen", popen)
+    return started
+
+
+def queued_call(g, args, timeout=None):
+    """Run g.call in a thread and return once it is waiting in the budget: (thread, outcome)."""
+    entered, outcome = threading.Event(), {}
+    real = g.budget.acquire
+
+    def acquire(*a, **kw):
+        entered.set()
+        return real(*a, **kw)
+
+    g.budget.acquire = acquire
+
+    def run():
+        try:
+            outcome["rc"] = g.call("sleeper", args, "q.log", timeout=timeout)
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    assert entered.wait(5)
+    time.sleep(0.1)                     # now blocked inside acquire: the one slot is held
+    return t, outcome
+
+
+def test_queued_call_refused_after_window_end(ctx, tmp_path, monkeypatch):
+    g = sleeper_guard(ctx, tmp_path, not_after=datetime.now(timezone.utc) + timedelta(seconds=1))
+    started = count_popens(monkeypatch)
+    held = g.budget.acquire("sleeper", frozenset({"192.0.2.5"}), None)   # a running call's slot
+    t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"])
+    t.join(5)
+    assert not t.is_alive() and isinstance(outcome["error"], WindowEnded)
+    assert started == []                                  # never started
+    assert audit_lines(tmp_path)[-1] | {"ts": None} == {
+        "ts": None, "run": "run", "result": "REFUSED", "tool": "sleeper",
+        "args": ["-s", "30", "192.0.2.6"], "reason": WINDOW_ENDED}
+    g.budget.release(held)
+
+
+def test_window_is_checked_again_once_the_slot_is_granted(ctx, tmp_path, monkeypatch):
+    """The window closed while the call waited, but its slot came free before the budget's
+    deadline did: the re-check after acquire refuses it, so it never starts on a stale timeout."""
+    g = sleeper_guard(ctx, tmp_path, not_after=datetime.now(timezone.utc) + timedelta(hours=1))
+    started = count_popens(monkeypatch)
+    lefts = iter([3600.0, -1.0])                          # before the wait, after it
+    monkeypatch.setattr(g, "window_left", lambda: next(lefts))
+    with pytest.raises(WindowEnded):
+        g.call("sleeper", ["-s", "30", "192.0.2.6"], "w.log")
+    assert started == [] and g.budget.running("sleeper") == 0
+    assert audit_lines(tmp_path)[-1]["reason"] == WINDOW_ENDED
+    assert [r["result"] for r in audit_lines(tmp_path)] == ["REFUSED"]
+
+
+def test_queued_call_refused_after_stop(ctx, tmp_path, monkeypatch):
+    g = sleeper_guard(ctx, tmp_path)
+    started = count_popens(monkeypatch)
+    held = g.budget.acquire("sleeper", frozenset({"192.0.2.5"}), None)
+    t, outcome = queued_call(g, ["-s", "30", "192.0.2.6"])
+    g.stop()
+    t.join(2)
+    assert not t.is_alive() and isinstance(outcome["error"], Stopped)
+    assert started == []
+    assert audit_lines(tmp_path)[-1] | {"ts": None} == {
+        "ts": None, "run": "run", "result": "REFUSED", "tool": "sleeper",
+        "args": ["-s", "30", "192.0.2.6"], "reason": "run was stopped"}
+    g.budget.release(held)
+
+
+def test_slot_released_on_timeout(ctx, tmp_path):
+    g = sleeper_guard(ctx, tmp_path)
+    with pytest.raises(_subprocess.TimeoutExpired):
+        g.call("sleeper", ["-s", "30", "192.0.2.5"], "t1.log", timeout=0.3)
+    assert g.budget.running("sleeper") == 0
+    done = []
+    t = threading.Thread(target=lambda: done.append(
+        g.call("sleeper", ["-s", "0", "192.0.2.6"], "t2.log")), daemon=True)
+    t.start()
+    t.join(5)
+    assert done == [0]                                    # the same family's one slot was free
+
+
+def test_timeout_starts_at_acquire(ctx, tmp_path, monkeypatch):
+    g = sleeper_guard(ctx, tmp_path)
+    started = count_popens(monkeypatch)
+    held = g.budget.acquire("sleeper", frozenset({"192.0.2.5"}), None)
+    threading.Timer(1.0, g.budget.release, args=(held,)).start()       # queued about 1 s
+    begin = time.monotonic()
+    with pytest.raises(_subprocess.TimeoutExpired):
+        g.call("sleeper", ["-s", "30", "192.0.2.6"], "t.log", timeout=1.5)
+    ended = time.monotonic()
+    assert len(started) == 1 and started[0] - begin >= 0.9               # it waited for the slot
+    assert ended - started[0] >= 1.4                                     # then got its whole 1.5 s
+
+
+def test_stop_kills_32_inflight(ctx, tmp_path):
+    wide = replace(TODAY, preset="scale", web_devices_parallel=32)
+    g = sleeper_guard(ctx, tmp_path, tool="nuclei", intensity=wide)
+    assert g.budget.running("nuclei") == 0
+    outcomes = []
+
+    def run(i):
+        try:
+            g.call("nuclei", ["-s", "30", f"192.0.2.{i + 1}"], f"n{i}.log")
+        except Stopped:
+            outcomes.append("stopped")
+
+    threads = [threading.Thread(target=run, args=(i,), daemon=True) for i in range(32)]
+    for t in threads:
+        t.start()
+    deadline = time.time() + 15
+    while len(g._procs) < 32 and time.time() < deadline:
+        time.sleep(0.05)
+    assert len(g._procs) == 32 and g.budget.running("nuclei") == 32
+    pgids = [p.pid for p in g._procs]
+    start = time.monotonic()
+    g.stop()
+    for t in threads:
+        t.join(10)
+    assert outcomes == ["stopped"] * 32
+    alive = list(pgids)
+    while alive and time.monotonic() - start <= 6.0:     # _kill_group's 5 s grace, plus 1 s
+        for pgid in list(alive):
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                alive.remove(pgid)
+        if alive:
+            time.sleep(0.05)
+    assert alive == []
+    assert g.budget.running("nuclei") == 0
+
+
+def test_audit_has_slot_and_concurrent(ctx, tmp_path):
+    g = make_guard(ctx, tmp_path, {"echoer": ECHO}, {"echoer": Grammar(positional=target_ip)})
+    g.call("echoer", ["192.0.2.5"], "echo.log")
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "ALLOWED" and rec["slot"] == 0 and rec["concurrent"] == 1
+    assert list(rec)[-2:] == ["slot", "concurrent"]
+
+
+def test_a_calls_ips_are_the_hosts_its_targets_send_to(tmp_path):
+    """The per-IP ledger keys on addresses: two ports of one device are one IP, a naabu list is
+    each of its IPs, and a testssl name target is the address its --ip pins it to."""
+    run = tmp_path / "run"
+    run.mkdir()
+    ctx = Ctx(make_scope(["192.0.2.0/24"]), run, tmp_path / "tpl",
+              names=NameMap((("app.example.com", ("192.0.2.3",)),)))
+    g = Guard(ctx, tmp_path / "audit.jsonl",
+              {t: "/bin/true" for t in ("nuclei", "naabu", "testssl", "nmap")}, intensity=TODAY)
+
+    def ips(tool, args):
+        final, targets, _ = g._vet_args(tool, args)
+        return _guard._call_ips(final, targets)
+
+    assert ips("nuclei", ["-u", "http://192.0.2.5:80", "-u", "https://192.0.2.5:8443",
+                          "-as"]) == {"192.0.2.5"}
+    assert ips("naabu", ["-host", "192.0.2.5,192.0.2.6"]) == {"192.0.2.5", "192.0.2.6"}
+    assert ips("testssl", ["192.0.2.7:443"]) == {"192.0.2.7"}           # a range call: --ip one
+    assert ips("testssl", ["--ip", "192.0.2.3", "app.example.com:443"]) == {"192.0.2.3"}
+    assert ips("nmap", ["-sT", "-n", "192.0.2.8"]) == {"192.0.2.8"}
