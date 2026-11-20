@@ -276,7 +276,7 @@ def test_guard_injects_site_limits(ctx, tmp_path):
 def test_guard_clamps_and_logs_when_above_the_ceiling(ctx, tmp_path, capsys):
     g = nuclei_guard(ctx, tmp_path, intensity=Intensity(2000, 40))
     argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
-    assert argv[-4:] == ["-rl", "50", "-c", "25"]   # clamped, then today's per-device 50
+    assert argv[-4:] == ["-rl", "50", "-c", "25"]   # today's per-device 50 binds (ceiling: below)
     err = capsys.readouterr().err
     assert "web_rps 2000 exceeds product ceiling 1600" in err
     assert "web_concurrency 40 exceeds product ceiling 25" in err
@@ -326,7 +326,7 @@ def test_guard_refuses_a_caller_httpx_rate_flag(ctx, tmp_path, extra):
 @pytest.mark.parametrize("intensity,want", [
     (TODAY, "300"),                    # what naabu has always been forced with (`today` preset)
     (_I(50, 10, None, 100), "100"),    # a site or an approval can only lower it
-    (_I(50, 10, None, 2400), "300")])  # never above the ceiling, nor today's per-device 300 x 1 host
+    (_I(50, 10, None, 2400), "300")])  # today's per-device 300 x 1 host binds (ceiling: below)
 def test_guard_injects_naabu_rate_from_the_run_caps(ctx, tmp_path, intensity, want):
     argv = rate_guard(ctx, tmp_path, "naabu", intensity).vet("naabu", ["-host", "192.0.2.5"])
     assert argv[-2:] == ["-rate", want] and argv.count("-rate") == 1
@@ -347,7 +347,7 @@ def test_guard_refuses_a_caller_naabu_rate(ctx, tmp_path):
 @pytest.mark.parametrize("intensity,rate", [
     (TODAY, "300"),                    # the same 300 pps naabu has always been forced with
     (_I(50, 10, None, 100), "100"),    # a site or an approval can only lower it
-    (_I(50, 10, None, 2400), "300")])  # never above the ceiling, nor today's per-device 300 x 1 host
+    (_I(50, 10, None, 2400), "300")])  # today's per-device 300 x 1 host binds (ceiling: below)
 def test_guard_injects_nmap_rate_and_hostgroup_from_the_run_caps(ctx, tmp_path, intensity, rate):
     argv = rate_guard(ctx, tmp_path, "nmap", intensity).vet(
         "nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5", "-oX", "ports.xml"])
@@ -789,3 +789,30 @@ def test_today_per_device_caps_still_lower_the_call(ctx, tmp_path):
         "nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5"])[-4:-2] == ["--max-rate", "5"]
     assert rate_guard(ctx, tmp_path, "nuclei", low).vet(
         "nuclei", ["-u", "http://192.0.2.5:80", "-as"])[-4:] == ["-rl", "10", "-c", "10"]
+
+
+# --- the product ceiling is what binds the injected rate (review round 2) ----------------------
+# Hand-built scale intensities whose own values sit far above the ceiling: only the guard's
+# clamp_to_ceiling keeps each call's rate down, so an unclamped fill would fail every case.
+TEN = [f"192.0.2.{i}" for i in range(10, 20)]
+
+
+def test_guard_ceiling_binds_the_naabu_rate(ctx, tmp_path):
+    loud = _I(port_rate=9999, port_device_rate=300, preset="scale")
+    argv = rate_guard(ctx, tmp_path, "naabu", loud).vet("naabu", ["-host", ",".join(TEN)])
+    assert argv[-2:] == ["-rate", "2000"]       # min(ceiling 2000, 300 x 10); unclamped: 3000
+    assert argv.count("-rate") == 1
+
+
+def test_guard_ceiling_binds_the_nmap_rate(ctx, tmp_path):
+    loud = _I(port_rate=9999, port_device_rate=300, preset="scale")
+    argv = rate_guard(ctx, tmp_path, "nmap", loud).vet("nmap", ["-sT", "-Pn", "-n", "-p", "22", *TEN])
+    # min(ceiling 2000 // 16 slots, 300 x 10) = 125; unclamped: 9999 // 16 = 624
+    assert argv[-4:] == ["--max-rate", "125", "--max-hostgroup", "64"]
+
+
+def test_guard_ceiling_binds_the_nuclei_rl(ctx, tmp_path):
+    loud = _I(web_rps=9999, web_device_rps=9999, preset="scale")
+    argv = rate_guard(ctx, tmp_path, "nuclei", loud).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    # min(device ceiling 150, ceiling 1600 // 16 slots) = 100; unclamped: min(9999, 9999 // 16) = 624
+    assert argv[-4:-2] == ["-rl", "100"]
