@@ -27,9 +27,16 @@ MAX_WAIT_TEST still writes a closing `scanTime: Scan interrupted` row (its TERM 
 footer), so such a JSON is failed (`mass-mode: timeout`), never silently checked. A non-empty
 existing per-target log would make the child exit ERR_FCREATE, so it is pre-checked like the JSON.
 tls.json and the counts keep their keys; counts gain mode, parallel and targets_file_sha256.
-Lines are written round robin by host (each host's 1st port, then each host's 2nd, ...), counts
-record max_tls_ports_per_host, and a host with more TLS ports than there are hosts is named in
-the reason (accepted residual risk; lower tls_parallel for the site).
+Targets are grouped into rounds by host (`rounds_by_host`: round k holds each host's k-th target).
+Under the `today` preset the rounds are written as ONE file, round robin by host (each host's 1st
+port, then each host's 2nd, ...), and one call is made, exactly main's; counts record
+max_tls_ports_per_host, and a host with more TLS ports than there are hosts is named in the reason
+(there that risk remains; lower tls_parallel for the site). Under `scale` each round of two or more
+targets is its own mass call (a host is never twice in one call, so one device gets one testssl at a
+time) and a one-target round uses the sequential path; each round's file is kept as
+tls/targets-round-<k>.txt, and counts gain `rounds`. The stage submits one testssl call at a time
+(a round, or one name target, never two at once): that is what keeps "at most tls_parallel testssl
+targets at once" true while the guard injects MAX_PARALLEL = tls_parallel into every mass call.
 One target, or tls_parallel 1, uses the sequential path above unchanged.
 
 A target whose address is in scope only through one of the run's names (scanengine.resolve) is
@@ -273,16 +280,17 @@ def _plan(ctx: StageContext, todo, mass: bool):
     return start, failed, skipped, errors, skip_reasons
 
 
-def round_robin_by_host(
+def rounds_by_host(
         start: list[tuple[str, int, str | None, str | None]]
-) -> list[tuple[str, int, str | None, str | None]]:
-    """Each host's 1st port, then each host's 2nd port, ... (host order kept): testssl starts
-    children in file order, so the first MAX_PARALLEL of them spread over devices."""
+) -> list[list[tuple[str, int, str | None, str | None]]]:
+    """Round k holds each host's k-th target (host order kept, no host twice in a round).
+    Concatenated they are each host's 1st port, then each host's 2nd, ...: testssl starts children
+    in file order, so the first MAX_PARALLEL of them spread over devices."""
     by_host: dict[str, list] = {}
     for t in start:
         by_host.setdefault(t[0], []).append(t)
-    rounds = max((len(v) for v in by_host.values()), default=0)
-    return [v[i] for i in range(rounds) for v in by_host.values() if i < len(v)]
+    depth = max((len(v) for v in by_host.values()), default=0)
+    return [[v[i] for v in by_host.values() if i < len(v)] for i in range(depth)]
 
 
 def _with_note(result: StageResult, note: str | None) -> StageResult:
@@ -475,46 +483,67 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
     if tls_dir.is_symlink() or not tls_dir.is_dir():
         return StageResult("failed", reason="tls/ is not a real directory in the run folder",
                            counts=extra)
-    start = round_robin_by_host(start)
+    scale = ctx.intensity.preset == "scale"
+    rounds = rounds_by_host(start)
+    start = [t for rnd in rounds for t in rnd]
     per_host: dict[str, int] = {}
     for ip, _, _proto, _name in start:
         per_host[ip] = per_host.get(ip, 0) + 1
-    most = max(per_host.values())
-    extra["max_tls_ports_per_host"] = most
-    crowded = [ip for ip in per_host if per_host[ip] > len(per_host)]
-    note = (f"{', '.join(f'{ip} has {per_host[ip]} TLS ports' for ip in crowded)}, more than the "
-            f"{len(per_host)} hosts in the batch: several of its testssl checks can run at once; "
-            "lower intensity.tls_parallel for this site to limit that") if crowded else None
-    text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n"
-                   for ip, port, proto, _name in start)
-    try:
-        _write_targets_file(path, text)
-    except FileExistsError:
-        return StageResult("failed", reason="tls/targets.txt already exists; not overwritten",
-                           counts=extra)
-    written = hashlib.sha256(text.encode("ascii")).hexdigest()
-    extra["targets_file_sha256"] = written
-    rc, budget_out = None, False
-    try:
-        rc = ctx.guard.call("testssl-mass", ["--quiet", "--file", str(path), "--mode", "parallel"],
-                            MASS_LOG, timeout=mass_timeout(len(start), parallel))
-    except subprocess.TimeoutExpired:
-        budget_out = True        # the guard killed the group; each target is judged below
-        extra["batch_budget_exhausted"] = True
-        spent = f"batch budget of {mass_timeout(len(start), parallel)} s exhausted"
-        note = f"{note}; {spent}" if note else spent
-    if isinstance(rc, int):      # the parent's own exit code, named as the sequential path does
-        extra["mass_exit"] = rc
-        if rc >= 240:
-            _bump(errors, f"mass parent: {testssl_err_name(rc)}")
-            parent = f"testssl-mass exited {rc} ({testssl_err_name(rc)})"
-            note = f"{note}; {parent}" if note else parent
-    observed = _sha256(path)
-    if observed != written:      # nothing from this call is trusted: every started target failed
-        counts = {"targets": len(todo), "checked": 0, "failed": failed + len(start),
-                  "skipped": skipped, "targets_file_sha256_observed": observed} | extra
-        return StageResult("failed", reason="tls/targets.txt changed during the testssl call "
-                           "(sha256 tripwire); results not trusted", counts=counts)
+    extra["max_tls_ports_per_host"] = max(per_host.values())
+    note = None
+    if scale:
+        extra["rounds"] = len(rounds)
+    else:
+        rounds = [start]                  # today: one call over every target, round robin by host
+        crowded = [ip for ip in per_host if per_host[ip] > len(per_host)]
+        note = (f"{', '.join(f'{ip} has {per_host[ip]} TLS ports' for ip in crowded)}, more than "
+                f"the {len(per_host)} hosts in the batch: several of its testssl checks can run at "
+                "once; lower intensity.tls_parallel for this site to limit that") \
+            if crowded else None
+    judged: list[tuple[tuple, bool]] = []     # (target, its batch ran out of the guard's budget)
+    mass_rounds = 0
+    for k, rnd in enumerate(rounds, 1):
+        if len(rnd) < 2:                      # a lone target: the sequential path, a testssl to itself
+            n_checked, n_failed = _sequential(ctx, rnd, issues, errors)
+            checked += n_checked
+            failed += n_failed
+            continue
+        mass_rounds += 1
+        text = "".join(mass_line(f"{ip}:{port}", proto, gctx) + "\n"
+                       for ip, port, proto, _name in rnd)
+        try:
+            _write_targets_file(path, text)
+        except FileExistsError:
+            return StageResult("failed", reason="tls/targets.txt already exists; not overwritten",
+                               counts=extra)
+        written = hashlib.sha256(text.encode("ascii")).hexdigest()
+        if mass_rounds == 1:
+            extra["targets_file_sha256"] = written
+        rc, budget_out = None, False
+        try:
+            rc = ctx.guard.call("testssl-mass",
+                                ["--quiet", "--file", str(path), "--mode", "parallel"],
+                                MASS_LOG, timeout=mass_timeout(len(rnd), parallel))
+        except subprocess.TimeoutExpired:
+            budget_out = True    # the guard killed the group; each target is judged below
+            extra["batch_budget_exhausted"] = True
+            spent = f"batch budget of {mass_timeout(len(rnd), parallel)} s exhausted"
+            note = f"{note}; {spent}" if note else spent
+        if isinstance(rc, int):  # the parent's own exit code, named as the sequential path does
+            extra["mass_exit"] = max(rc, extra.get("mass_exit", rc))
+            if rc >= 240:
+                _bump(errors, f"mass parent: {testssl_err_name(rc)}")
+                parent = f"testssl-mass exited {rc} ({testssl_err_name(rc)})"
+                note = f"{note}; {parent}" if note else parent
+        observed = _sha256(path)
+        if observed != written:  # nothing from this call is trusted: every started target failed
+            counts = {"targets": len(todo), "checked": 0, "failed": failed + len(start),
+                      "skipped": skipped, "targets_file_sha256_observed": observed} | extra
+            return StageResult("failed", reason="tls/targets.txt changed during the testssl call "
+                               "(sha256 tripwire); results not trusted", counts=counts)
+        judged += [(t, budget_out) for t in rnd]
+        if scale:                # free the one path the guard accepts for the next round's file
+            os.rename(path, tls_dir / f"targets-round-{k}.txt")
     # The run's name targets, one testssl at a time: their results are the run's own, whatever the
     # batch did, so they are counted here and never retried below.
     n_start, n_failed, n_skipped, n_errors, n_skip_reasons = _plan(ctx, named, mass=False)
@@ -530,7 +559,7 @@ def _run_mass(ctx: StageContext, todo, parallel: int, named=()) -> StageResult:
     # nothing about the host, only about the batch it was in, so it waits for the one call below
     # and its error name is only recorded when that call gives no answer either.
     timed_out: list[tuple[tuple, str]] = []
-    for ip, port, proto, name in start:
+    for (ip, port, proto, name), budget_out in judged:
         json_path = ctx.run_dir / f"{_stem(ip, port, name)}.json"
         if budget_out and (interrupted_testssl_json(json_path)
                            or not usable_testssl_json(json_path)):
