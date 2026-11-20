@@ -137,7 +137,9 @@ class Guard:
         """nmap's --max-rate (packets/s) and --max-hostgroup (SAFE2): the rate is the run's
         port_rate, naabu's own, never above the product ceiling; the host group is the fixed
         NMAP_HOSTGROUP_MAX. The grammar's -T3 stays as it was and these two come after it, so a
-        fragile network now slows nmap's sweep, connect scan and -sV as it already slowed naabu."""
+        fragile network now slows nmap's ping sweep and connect scan as it already slowed naabu
+        (nmap's rate options bound discovery and port-scan probes; -sV and NSE keep their own
+        timing, so they are not claimed here)."""
         rate, hostgroup = nmap_limits(self.intensity)
         # belt: refuse to stack a second copy if a grammar change ever put either back, in either
         # spelling nmap reads (`--max-rate 300` or `--max-rate=300`); the grammar refuses both today

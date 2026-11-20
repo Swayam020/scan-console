@@ -4,7 +4,8 @@ web_rps / web_concurrency: nuclei's -rl/-c, and httpx's -rl/-t (never above http
 HTTPX_RPS_MAX / HTTPX_THREADS_MAX). tls_parallel: how many testssl.sh children the tls stage's one
 mass-mode call may run at once (testssl's MAX_PARALLEL). port_rate: naabu's -rate, packets per
 second, and nmap's --max-rate too (SAFE2): one rate source for both port scanners, so a fragile
-network quiets nmap's sweep, connect scan and -sV the way it quiets naabu. nmap also gets a
+network quiets nmap's ping sweep and connect scan the way it quiets naabu (-sV and NSE keep
+nmap's own timing). nmap also gets a
 --max-hostgroup of NMAP_HOSTGROUP_MAX, a product bound no site or approval moves. The guard is the
 last word: callers can never pass -rl/-c/-t/-rate, --max-rate/--max-hostgroup or MAX_PARALLEL, and
 values above a product or a tool ceiling are clamped here and in the guard, never forwarded as-is.

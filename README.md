@@ -233,7 +233,8 @@ schedule.
 Four numbers decide how many packets a run sends, and the guard injects all four, so no stage can
 pass a louder value: `web_rps` / `web_concurrency` (default 50/10, product ceiling 150/25) are
 nuclei's `-rl`/`-c` and — never above httpx's own 50 req/s and 10 threads — httpx's `-rl`/`-t`;
-`port_rate` is naabu's `-rate` in packets/s (300, ceiling 300) and `tls_parallel` is how many
+`port_rate` is naabu's `-rate` and nmap's `--max-rate` in packets/s (300, ceiling 300; nmap also
+gets a fixed `--max-hostgroup 64`) and `tls_parallel` is how many
 testssl.sh children the tls stage's one mass-mode call runs at once (4, ceiling 8). A site may set
 all four in `site.yml`; an engagement's `intensity:` block can only lower them, and the approval's
 `checksum:` binds what it said. Anything above a ceiling is clamped, and the run prints where each
