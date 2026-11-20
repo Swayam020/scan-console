@@ -22,11 +22,11 @@ def tools():
             for n in ("nuclei", "httpx")}
 
 
-def setup(tmp_path, base_rows=None, base_lines=None, base=True):
+def setup(tmp_path, base_rows=None, base_lines=None, base=True, web_counts=None):
     root = tmp_path / "site"
     if base:
         make_run(root, BASE, httpx=base_rows if base_rows is not None
-                 else [hx(), hx(ip="192.0.2.3")], nuclei=base_lines or [], ports=PORTS)
+                 else [hx(), hx(ip="192.0.2.3")], nuclei=base_lines or [], ports=PORTS, web_counts=web_counts)
     run_dir = root / RUN
     run_dir.mkdir(parents=True)
     (run_dir / "ports.json").write_text(json.dumps(PORTS))

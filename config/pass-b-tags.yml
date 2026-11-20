@@ -1,0 +1,25 @@
+# Pass B (B-tech/v1): httpx tech name -> nuclei tags. A service's httpx tech list picks the tag
+# templates Pass B runs (all severities); nothing else runs, and a service with no mapped tech gets
+# no Pass B call. Matching is case-insensitive on the name before any ":version". A tech that is a
+# header fact, not a product, maps to no tag ([]). A tag with more templates than PASS_B_TAG_MAX
+# (300) is dropped from the run and logged (pass_b_dropped_tags), so one generic tag cannot turn
+# Pass B into the whole tree. Names are the generic httpx products seen in the 20 Nov run.
+# per-tag template counts: PENDING (counted on the laptop's template tree; research desk R4)
+tags:
+  HSTS: []
+  IIS: [iis]
+  Windows Server: [windows]
+  jQuery: [jquery]
+  Microsoft ASP.NET: [aspnet]
+  Apache HTTP Server: [apache]
+  AngularJS: [angular]
+  Python: [python]
+  Uvicorn: [uvicorn]
+  Ubuntu: []
+  PHP: [php]
+  crypto-js: []
+  lighttpd: [lighttpd]
+  Microsoft HTTPAPI: [microsoft]
+  Bootstrap: [bootstrap]
+  RequireJS: [requirejs]
+  Nginx: [nginx]

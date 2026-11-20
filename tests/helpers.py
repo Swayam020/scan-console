@@ -231,3 +231,27 @@ def plant_run(site_dir: Path, run_id: str, *, files: dict[str, bytes | str] | No
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body if isinstance(body, bytes) else body.encode())
     return run_dir
+
+
+NGINX_TEMPLATE = "http/technologies/nginx-detect.yaml"
+
+
+def pass_tree(root, nginx_templates=(NGINX_TEMPLATE,), files=True):
+    """A fixture templates tree holding every Pass A path (dirs made, files minimal) and the given
+    nginx-tagged templates, so a web run's Pass A -t list is the full one and Pass B has templates
+    for httpx's "Nginx" tech (the web stage tests' default httpx row)."""
+    from scanengine.nuclei_pass_a import pass_a_template_paths
+    root = Path(root)
+    for rel in pass_a_template_paths():
+        if rel.endswith(".yaml"):
+            if not files:       # dirs only: Pass A selects 0 templates, as the carry tests pin
+                continue
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("id: x\ninfo:\n  name: x\n  severity: info\n  tags: misconfig\n")
+        else:
+            (root / rel).mkdir(parents=True, exist_ok=True)
+    for rel in nginx_templates:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("id: nginx-detect\ninfo:\n  name: x\n  severity: info\n"
+                                "  tags: tech,nginx\n")
+    return root

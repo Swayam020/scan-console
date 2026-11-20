@@ -1,0 +1,266 @@
+"""Pass B selection from httpx tech (Task 10): a fixture templates tree, no real nuclei tree."""
+from pathlib import Path
+
+from scanengine.nuclei_pass_b import PASS_B_RULE, PASS_B_TAG_MAX, load_tag_map, select_pass_b
+
+
+def tpl(root: Path, rel: str, tags: str, severity: str = "info") -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"id: {path.stem}\ninfo:\n  name: x\n  severity: {severity}\n  tags: {tags}\n")
+
+
+def tree(tmp_path: Path) -> Path:
+    tpl(tmp_path, "http/cves/nginx-a.yaml", "cve,nginx")
+    tpl(tmp_path, "http/misconfiguration/nginx-b.yaml", "misconfig,nginx", "low")
+    tpl(tmp_path, "http/technologies/php-c.yaml", "tech,php")
+    tpl(tmp_path, "http/technologies/apache-d.yaml", "tech,apache")
+    return tmp_path
+
+
+def test_tech_maps_to_tags(tmp_path):
+    got = select_pass_b(["Nginx", "PHP"], tree(tmp_path))
+    assert got.paths == ["http/cves/nginx-a.yaml", "http/misconfiguration/nginx-b.yaml",
+                         "http/technologies/php-c.yaml"]
+    assert got.dropped_tags == {}
+    assert got.rule == PASS_B_RULE == "B-tech/v1"
+
+
+def test_version_suffix_and_case_do_not_matter(tmp_path):
+    got = select_pass_b(["nginx:1.25", "Apache HTTP Server"], tree(tmp_path))
+    assert "http/technologies/apache-d.yaml" in got.paths
+    assert "http/cves/nginx-a.yaml" in got.paths
+
+
+def test_generic_tag_over_max_dropped_and_logged(tmp_path):
+    root = tree(tmp_path)
+    for n in range(5):
+        tpl(root, f"http/technologies/more-{n}.yaml", "nginx")
+    got = select_pass_b(["Nginx", "PHP"], root, tag_max=6)
+    assert got.dropped_tags == {"nginx": 7}
+    assert got.paths == ["http/technologies/php-c.yaml"]
+    assert PASS_B_TAG_MAX == 300
+
+
+def test_no_tech_no_pass_b_call(tmp_path):
+    root = tree(tmp_path)
+    for tech in ([], ["HSTS"], ["Ubuntu"], ["Unknown Thing"]):
+        got = select_pass_b(tech, root)
+        assert got.paths == [] and got.dropped_tags == {}
+
+
+def test_all_severities_kept(tmp_path):
+    root = tmp_path
+    for sev in ("info", "low", "medium", "high", "critical"):
+        tpl(root, f"http/cves/php-{sev}.yaml", "php", sev)
+    assert len(select_pass_b(["PHP"], root).paths) == 5
+
+
+def test_selected_paths_exist_in_tree(tmp_path):
+    root = tree(tmp_path)
+    tpl(root, "http/cves/php-bad.yaml", "php,rce")        # a forced -etags tag: never selected
+    got = select_pass_b(["Nginx", "PHP", "Apache HTTP Server"], root)
+    assert got.paths and all((root / p).is_file() for p in got.paths)
+    assert "http/cves/php-bad.yaml" not in got.paths
+
+
+def test_no_templates_dir_selects_nothing():
+    assert select_pass_b(["Nginx"], None).paths == []
+
+
+def test_load_tag_map_returns_the_error_instead_of_an_empty_map(tmp_path):
+    got, err = load_tag_map(tmp_path / "missing.yml")
+    assert got == {} and err and err.startswith("cannot read")
+    bad = tmp_path / "bad.yml"
+    bad.write_text("tags: [unclosed\n")
+    assert load_tag_map(bad)[0] == {} and load_tag_map(bad)[1]
+    shaped = tmp_path / "shaped.yml"
+    shaped.write_text("tags: 3\n")
+    assert load_tag_map(shaped) == ({}, "no tags")
+    ok = tmp_path / "ok.yml"
+    ok.write_text("tags:\n  Nginx: [NGINX]\n")
+    assert load_tag_map(ok) == ({"nginx": ["nginx"]}, None)
+
+
+def test_shipped_map_covers_the_seen_tech_and_header_facts_have_no_tag():
+    tags, err = load_tag_map()
+    assert err is None
+    assert tags["nginx"] == ["nginx"] and tags["hsts"] == []
+    assert {"iis", "jquery", "php", "lighttpd", "apache http server"} <= set(tags)
+
+
+# --- the web stage: Pass B from httpx's tech ------------------------------------------------
+import json                                                                # noqa: E402
+
+from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos  # noqa: E402
+from scanengine.intensity import SCALE, TODAY                              # noqa: E402
+from scanengine.stages import web                                          # noqa: E402
+
+IP_A, IP_B = "192.0.2.4", "192.0.2.7"
+
+
+def run_web(tmp_path, tech_by_ip, intensity=SCALE, tree=None, tools=("nuclei", "httpx"), on_b=None):
+    (tmp_path / "ports.json").write_text(json.dumps({ip: [{"port": 80}] for ip in tech_by_ip}))
+
+    def handler(tool, args, log):
+        if tool == "httpx":
+            (tmp_path / "httpx.json").write_text("".join(json.dumps(
+                {"url": f"http://{ip}:80", "host": ip, "port": "80", "scheme": "http",
+                 "tech": tech}) + "\n" for ip, tech in tech_by_ip.items()))
+        elif tool == "nuclei" and "-stats" not in args and on_b:
+            on_b(args)
+        return 0
+
+    guard = FakeGuard(tmp_path, handler=handler)
+    ctx = make_ctx(tmp_path, guard, scope=make_scope(["192.0.2.0/24"]), profile={"nuclei": True},
+                   tools=tool_infos(*tools), intensity=intensity,
+                   templates_dir=tree if tree is not None else pass_tree(tmp_path / "tpl"))
+    return guard, web.run(ctx)
+
+
+def b_calls(guard):
+    return [a for t, a in guard.calls if t == "nuclei" and "-stats" not in a]
+
+
+def test_stage_runs_pass_b_with_the_selected_templates_and_no_as(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx", "HSTS"]})
+    (args,) = b_calls(guard)
+    assert "-as" not in args
+    assert args == ["-u", f"http://{IP_A}:80", "-t", NGINX_TEMPLATE,
+                    "-jle", f"nuclei/{IP_A}-b.jsonl", "-nc"]
+    c = result.counts
+    assert c["pass_b_rule"] == "B-tech/v1" and c["pass_b_templates_selected"] == 1
+    assert c["pass_b_dropped_tags"] == {} and c["pass_b_services_without_tags"] == 0
+    assert result.state == "done"
+
+
+def test_no_mapped_tech_means_no_pass_b_call_and_the_service_is_counted(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["HSTS", "Ubuntu"], IP_B: []})
+    assert b_calls(guard) == []
+    assert result.counts["pass_b_templates_selected"] == 0
+    assert result.counts["pass_b_services_without_tags"] == 2
+
+
+def test_per_device_scale_each_device_gets_its_own_tech_union(tmp_path):
+    tree = pass_tree(tmp_path / "tpl")
+    (tree / "http/technologies/php-x.yaml").write_text(
+        "id: php-x\ninfo:\n  name: x\n  severity: low\n  tags: php\n")
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: ["PHP"]}, intensity=SCALE, tree=tree)
+    by_ip = {a[1]: [a[i + 1] for i, x in enumerate(a) if x == "-t"] for a in b_calls(guard)}
+    assert by_ip == {f"http://{IP_A}:80": [NGINX_TEMPLATE],
+                     f"http://{IP_B}:80": ["http/technologies/php-x.yaml"]}
+    assert result.counts["pass_b_templates_selected"] == 2
+
+
+def test_generic_tag_over_max_is_dropped_in_the_stage_and_logged(tmp_path):
+    tree = pass_tree(tmp_path / "tpl", nginx_templates=[
+        f"http/technologies/nginx-{n}.yaml" for n in range(PASS_B_TAG_MAX + 1)])
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, tree=tree)
+    assert b_calls(guard) == []
+    assert result.counts["pass_b_dropped_tags"] == {"nginx": PASS_B_TAG_MAX + 1}
+    assert result.counts["pass_b_templates_selected"] == 0
+
+
+def test_today_keeps_mains_as_and_never_reads_the_tech_list(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: []}, intensity=TODAY)
+    (args,) = b_calls(guard)
+    assert "-as" in args and "-t" not in args
+    assert result.counts["pass_b_rule"] == "as/v1"
+    assert result.counts["pass_b_templates_selected"] == "not available"
+    assert "pass_b_dropped_tags" not in result.counts
+
+
+def test_today_pass_b_unchanged(tmp_path):
+    """Golden (R18): under today Pass B is main's -as call exactly, whatever the tools are, and no
+    fallback is recorded (today is not a fallback, it is the rule)."""
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, intensity=TODAY, tools=("nuclei",))
+    (args,) = b_calls(guard)
+    assert args == ["-u", f"http://{IP_A}:80", "-as", "-jle", "nuclei-pass-b.jsonl", "-nc"]
+    assert "pass_b_fallback" not in result.counts and result.counts["pass_b_rule"] == "as/v1"
+
+
+def test_no_httpx_falls_back_to_as_under_scale(tmp_path):
+    def on_b(args):      # main's -as logs one skip for a service nuclei found no tech tags on
+        if args[1] == f"http://{IP_A}:80":
+            (tmp_path / "nuclei").mkdir(exist_ok=True)
+            (tmp_path / "nuclei" / f"{IP_A}-b.log").write_text(
+                "[INF] Skipping automatic scan since no tags were found\n")
+
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: []}, tools=("nuclei",), on_b=on_b)
+    assert sorted(a[1] for a in b_calls(guard)) == [f"http://{IP_A}:80", f"http://{IP_B}:80"]
+    assert all("-as" in a and "-t" not in a for a in b_calls(guard))
+    c = result.counts
+    assert c["pass_b_fallback"] == "httpx unusable" and c["pass_b_rule"] == "B-as/fallback"
+    assert c["pass_b_services_without_tags"] == 1     # read from the -as logs, not a made-up 0
+    assert result.state == "done"
+
+
+def test_httpx_rejected_by_the_identity_check_falls_back_too(tmp_path):
+    (tmp_path / "ports.json").write_text(json.dumps({IP_A: [{"port": 80}]}))
+    guard = FakeGuard(tmp_path)
+    ctx = make_ctx(tmp_path, guard, scope=make_scope(["192.0.2.0/24"]), profile={"nuclei": True},
+                   tools=tool_infos("nuclei", rejected=("httpx",)), intensity=SCALE,
+                   templates_dir=pass_tree(tmp_path / "tpl"))
+    result = web.run(ctx)
+    assert result.counts["pass_b_fallback"] == "httpx unusable"
+    assert all("-as" in a for a in b_calls(guard))
+
+
+def test_unreadable_tag_map_falls_back_and_reports(tmp_path, monkeypatch):
+    bad = tmp_path / "no-such-tags.yml"
+    monkeypatch.setattr(web, "PASS_B_TAGS_FILE", bad)
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]})
+    (args,) = b_calls(guard)
+    assert "-as" in args and "-t" not in args
+    assert result.counts["pass_b_fallback"].startswith("tag map unreadable: ")
+    assert result.counts["pass_b_rule"] == "B-as/fallback"
+
+
+def test_empty_tag_map_falls_back(tmp_path, monkeypatch):
+    empty = tmp_path / "empty.yml"
+    empty.write_text("tags: {}\n")
+    monkeypatch.setattr(web, "PASS_B_TAGS_FILE", empty)
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]})
+    assert all("-as" in a for a in b_calls(guard)) and b_calls(guard)
+    assert result.counts["pass_b_fallback"] == "tag map unreadable: no tags"
+
+
+def test_no_templates_dir_falls_back(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, tree=tmp_path / "missing-tree")
+    (args,) = b_calls(guard)
+    assert "-as" in args and "-t" not in args
+    assert result.counts["pass_b_fallback"] == "no templates dir"
+
+
+def test_empty_tech_with_httpx_makes_no_pass_b(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: [], IP_B: ["HSTS"]})
+    assert b_calls(guard) == []
+    assert "pass_b_fallback" not in result.counts
+    assert result.counts["pass_b_rule"] == "B-tech/v1"
+
+
+def test_a_failing_pass_b_call_is_not_pass_b_done(tmp_path):
+    """b_done under scale respects failures_b: the services-without-tags count stays NOT_RUN."""
+    (tmp_path / "ports.json").write_text(json.dumps({IP_A: [{"port": 80}]}))
+
+    def handler(tool, args, log):
+        if tool == "httpx":
+            (tmp_path / "httpx.json").write_text(json.dumps(
+                {"url": f"http://{IP_A}:80", "host": IP_A, "port": "80", "scheme": "http",
+                 "tech": ["Nginx"]}) + "\n")
+            return 0
+        return 0 if "-stats" in args else 2
+
+    ctx = make_ctx(tmp_path, FakeGuard(tmp_path, handler=handler),
+                   scope=make_scope(["192.0.2.0/24"]), profile={"nuclei": True},
+                   tools=tool_infos("nuclei", "httpx"), intensity=SCALE,
+                   templates_dir=pass_tree(tmp_path / "tpl"))
+    result = web.run(ctx)
+    assert result.state == "failed"
+    assert result.counts["pass_b_services_without_tags"] != 0
+
+
+def test_scale_records_the_rule_and_the_tag_map_digest(tmp_path):
+    from scanengine.nuclei_pass_b import load_tag_map, tag_map_sha256
+    _guard, result = run_web(tmp_path, {IP_A: ["Nginx"]})
+    assert result.counts["pass_b_map_sha256"] == tag_map_sha256(load_tag_map()[0])

@@ -16,7 +16,7 @@ copied forward, each tagged carried_from=<baseline run id> and checked_in=<run o
 check>. A service whose last full check is more than 7 days old is scanned anyway; --full-web
 scans everything. A finding of the host on a port that is not a web service (Pass B's network
 templates) is carried only when every web service of that host is carried AND the host's open
-ports and nmap products equal the baseline's; otherwise the host's -as pass runs again and would
+ports and nmap products equal the baseline's; otherwise the host's Pass B runs again and would
 produce it afresh. The device must be the same: the MAC for the IP (hosts.json) of both runs must
 be known and equal, so a host seen without a MAC (routed, no ARP) is always scanned. Every miss errs towards a rescan: it costs time, never a check.
 """
@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 from scanengine.diff import _product_key, previous_run
 from scanengine.nuclei_pass_a import PASS_A_RULE
+from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_B_RULE
 from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
 from scanengine.run import RunState
 
@@ -230,7 +231,8 @@ def templates_identity(templates_dir: Path | None, selected: int) -> dict:
 
 def load_baseline(run_dir: Path, target_range: str, profile: str | None,
                   nuclei_version: str | None, templates: dict | None = None,
-                  scope_sha256: str | None = None) -> tuple[Baseline | None, str | None]:
+                  scope_sha256: str | None = None, pass_b_rule: str = PASS_B_AS_RULE,
+                  pass_b_map_sha256: str | None = None) -> tuple[Baseline | None, str | None]:
     """The baseline, or None and why not (that reason goes into the stage counts). `templates` is
     templates_identity() of this run: a template update under the same nuclei binary is no
     baseline, as is a run (either side) whose template set was not recorded. The baseline is bound
@@ -254,6 +256,13 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
         return None, f"run {prev.name} did not run nuclei"
     if (web.counts or {}).get("pass_a_rule") != PASS_A_RULE:
         return None, f"run {prev.name} used another Pass A rule"
+    # Pass B is `-as` under today and httpx's tech list under scale (and that list depends on
+    # config/pass-b-tags.yml): coverage differs, so a baseline of the other kind is no baseline
+    rule_b = (web.counts or {}).get("pass_b_rule")
+    if rule_b not in (PASS_B_AS_RULE, PASS_B_RULE, PASS_B_FALLBACK_RULE) or rule_b != pass_b_rule:
+        return None, f"run {prev.name} used another Pass B rule"
+    if (web.counts or {}).get("pass_b_map_sha256") != pass_b_map_sha256:
+        return None, f"run {prev.name} used another Pass B tag map"
     before = ((state.tools or {}).get("nuclei") or {}).get("version")
     if before is None or nuclei_version is None:
         return None, f"nuclei version not recorded for run {prev.name} or this run"

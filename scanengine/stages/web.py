@@ -5,8 +5,9 @@ Pass A is the versioned A-recommended generic exposures/misconfig set plus the A
 checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with),
 with -stats so the
 up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
-nuclei's automatic scan (-as) for tech-targeted checks; its estimate is recorded as not
-available, and services that yielded no tech tags are counted. Both passes use the same
+the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v1, no -as): a call
+whose URLs show no mapped tech gets no Pass B call; its estimate is recorded as not available,
+and services whose tech maps to no tag are counted. Both passes use the same
 guard-injected rate limits. Findings are merged into nuclei.jsonl.
 
 Incremental (speed option A, scanengine.webcarry): on a repeat same-profile, same-range run, a
@@ -58,6 +59,17 @@ from scanengine.nuclei_pass_a import (
     parse_services_without_tags,
     pass_a_template_paths,
     requests_per_service,
+)
+from scanengine.nuclei_pass_b import (
+    PASS_B_AS_RULE,
+    PASS_B_FALLBACK_RULE,
+    PASS_B_RULE,
+    PASS_B_TAGS_FILE,
+    PassB,
+    load_tag_map,
+    select_pass_b,
+    tag_index,
+    tag_map_sha256,
 )
 from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
 from scanengine.run import private_mkdir
@@ -382,13 +394,15 @@ def _nuclei_version(ctx: StageContext) -> str | None:
 
 
 def _plan_carry(ctx: StageContext, urls: list[str], templates: dict,
-                url_ips: dict[str, str] | None = None):
+                url_ips: dict[str, str] | None = None, pass_b_rule: str = PASS_B_AS_RULE,
+                pass_b_map_sha256: str | None = None):
     """(plan, baseline or None, why there is none, this run's fingerprints). `url_ips` maps the
     name urls to the address each was pinned to, so the MAC test sees the device."""
     fps = webcarry.current_fingerprints(ctx.run_dir / "httpx.json")
     baseline, why = (None, None) if ctx.full_web else webcarry.load_baseline(
         ctx.run_dir, ctx.label, ctx.profile_name, _nuclei_version(ctx), templates,
-        scope_sha256=ctx.scope_sha256)
+        scope_sha256=ctx.scope_sha256,
+        pass_b_rule=pass_b_rule, pass_b_map_sha256=pass_b_map_sha256)
     try:
         now = datetime.fromisoformat(ctx.started)
     except (TypeError, ValueError):
@@ -433,6 +447,21 @@ def run(ctx: StageContext) -> StageResult:
                 _NameProbe(ip, url, f"{parts.scheme}://{nm}:{parts.port}"))
     names_order = [nm for nm, _addrs in ctx.scope.name_addresses.pairs if nm in name_groups]
     name_run = bool(ctx.scope.name_addresses.pairs)
+    tech_of: dict[str, set[str]] = {}      # scheme://ip:port -> httpx tech names (Pass B's input)
+    # B1 (Pass B from httpx's tech, no -as) is the scale preset's: under today (one nuclei slot) the
+    # web stage keeps main's -as exactly (ruling R2); the same condition splits the calls per device
+    per_device = slots_of(ctx.intensity, "nuclei") > 1
+    tag_map: dict[str, list[str]] = {}
+    fallback: str | None = None      # R18: why Pass B is main's -as under scale, when it must be
+    if per_device:
+        tag_map, map_error = load_tag_map(PASS_B_TAGS_FILE)
+        tree_ok = ctx.templates_dir is not None and Path(ctx.templates_dir).is_dir()
+        fallback = ("httpx unusable" if not httpx else "no templates dir" if not tree_ok
+                    else f"tag map unreadable: {map_error}" if map_error else None)
+    # (the rule, tag-map digest) this run's Pass B is recorded and carried under
+    pb_rule = (PASS_B_AS_RULE if not per_device else
+               PASS_B_FALLBACK_RULE if fallback else PASS_B_RULE)
+    pb_sha = tag_map_sha256(tag_map) if pb_rule == PASS_B_RULE else None
     counts: dict = {"urls": len(plain_urls) + sum(len(g) for g in name_groups.values())}
     confirmed: dict[str, list[_NameProbe]] = {}     # name -> probes httpx answered (or, with no
     if httpx and (plain_urls or names_order):       # httpx, all of this name's candidates)
@@ -462,6 +491,8 @@ def run(ctx: StageContext) -> StageResult:
         rows, dropped = httpx_pairs(ctx.run_dir / "httpx.json")
         answered = {f"{r['scheme']}://{r['ip']}:{r['port']}"
                     for r, _raw in rows if not r.get("name")}
+        for r, _raw in rows:
+            tech_of.setdefault(f"{r['scheme']}://{r['ip']}:{r['port']}", set()).update(r["tech"])
         plain_urls = [u for u in plain_urls if u in answered]  # nuclei only where httpx got a reply
         for nm, path, probes in name_files:   # a name's call answers for its own URLs only
             got = _name_answered(path, probes)
@@ -495,7 +526,7 @@ def run(ctx: StageContext) -> StageResult:
     selected = list_pass_a(ctx.templates_dir)
     templates = webcarry.templates_identity(ctx.templates_dir, len(selected))
     # incremental: only with httpx (no fingerprints without it)
-    carry = _plan_carry(ctx, urls, templates, url_ips) if httpx else None
+    carry = _plan_carry(ctx, urls, templates, url_ips, pb_rule, pb_sha) if httpx else None
     if carry is not None:
         plan, baseline, why, fps = carry
         lines = webcarry.carry_findings(baseline, plan, webcarry.host_ports(ctx.run_dir)) \
@@ -523,11 +554,15 @@ def run(ctx: StageContext) -> StageResult:
         "pass_a_rule": PASS_A_RULE,
         "pass_a_templates_selected": len(selected),
         "templates_sha256": templates["templates_sha256"],
+        "pass_b_rule": pb_rule,
+        "pass_b_map_sha256": pb_sha,
         "pass_b_templates_selected": "not available",
         "pass_b_total_requests": "not available",
         # until pass B has run these are its own words, not a count of nothing
         "pass_b_services_without_tags": NOT_RUN,
     }
+    if fallback:
+        counts["pass_b_fallback"] = fallback
     ctx.report_counts(dict(counts))
     if not urls:                                   # every service unchanged: no nuclei call at all
         counts |= {"pass_a_total_requests": ALL_CARRIED, "pass_a_requests_per_service": ALL_CARRIED,
@@ -550,12 +585,37 @@ def run(ctx: StageContext) -> StageResult:
         template_args += ["-t", path]
     counts["pass_a_missing"] = pass_a_missing
     scanned = set(urls)
-    per_device = slots_of(ctx.intensity, "nuclei") > 1
     units = (_device_jobs if per_device else _today_jobs)(plain_urls, names_order, confirmed,
                                                           scanned)
     jobs = [job for unit in units for job in unit]
     if per_device:
         private_mkdir(ctx.run_dir / DEVICE_DIR, exist_ok=True)
+
+    # Pass B under scale (B-tech/v1): per call, the templates for the tech httpx saw on that call's
+    # URLs; a call whose tech maps to no template gets no Pass B call at all (there is no -as).
+    # Under today every call keeps main's -as.
+    pass_b: dict[int, PassB] = {}
+    without_tags = 0
+    if per_device and not fallback:
+        index: dict[str, list[str]] | None = None
+        dropped_tags: dict[str, int] = {}
+        for job in jobs:
+            tech = sorted(set().union(*(tech_of.get(u, set()) for u in job.ask)))
+            if not any(tag_map.get(t.split(":", 1)[0].strip().lower()) for t in tech):
+                continue
+            if index is None:
+                index = tag_index(ctx.templates_dir)
+            picked = select_pass_b(tech, ctx.templates_dir, tag_map=tag_map, index=index)
+            dropped_tags |= picked.dropped_tags
+            if picked.paths:
+                pass_b[id(job)] = picked
+        counts["pass_b_templates_selected"] = sum(len(p.paths) for p in pass_b.values())
+        counts["pass_b_dropped_tags"] = dict(sorted(dropped_tags.items()))
+        # a service is one -u of one call (a name service asks its pinned address, which is httpx's key)
+        without_tags = sum(1 for job in jobs for u in job.ask
+                           if not any(tag_map.get(t.split(":", 1)[0].strip().lower())
+                                      for t in tech_of.get(u, ())))
+        ctx.report_counts(dict(counts))
 
     # one estimate for the stage, not one per call: each call's total is read from its own log once
     # it returns (a lone call also has the live watcher), and n_services is the total over every
@@ -593,7 +653,9 @@ def run(ctx: StageContext) -> StageResult:
 
     def pass_b_args(job: _Job) -> list[str]:
         return ([a for url in job.ask for a in ("-u", url)] + job.pin
-                + ["-as", "-jle", job.out_b, "-nc"])
+                + ([a for path in pass_b[id(job)].paths for a in ("-t", path)]
+                   if per_device and not fallback else ["-as"])
+                + ["-jle", job.out_b, "-nc"])
 
     def call(args: list[str], log: str) -> int | None:
         """The call's exit code, or None when the guard killed it at NUCLEI_TIMEOUT."""
@@ -637,6 +699,8 @@ def run(ctx: StageContext) -> StageResult:
         for job in unit:
             if abort.is_set():
                 return
+            if per_device and not fallback and id(job) not in pass_b:
+                continue
             ran_b.set()
             rc = call(pass_b_args(job), job.log_b)
             if job.name is not None:
@@ -680,11 +744,17 @@ def run(ctx: StageContext) -> StageResult:
         counts["pass_b_timed_out"] = True
     if per_device and timed_out:
         counts["timed_out"] = [job.label for job in timed_out]
-    if ran_b.is_set() and not timeouts_b:
-        counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
+    # a Pass A that failed or a kill leaves Pass B's words as they are (not run), never a count of nothing
+    b_done = ran_b.is_set() and not timeouts_b
+    if per_device:
+        b_done = not (failures_a or timeouts_a or timeouts_b or failures_b)
+    if b_done:
+        # under a scale fallback every device ran main's -as: its own logs hold the real count
+        counts["pass_b_services_without_tags"] = (without_tags if per_device and not fallback
+                                                  else _pass_b_skips(ctx.run_dir))
     # what the passes got through before a failure or a kill is still worth merging
     _publish_findings(counts, ctx.run_dir)
-    if ran_b.is_set() and not timeouts_b:
+    if b_done:
         ctx.report_counts(dict(counts))
     if not per_device:      # one call per name over every address: main's verdicts, in its order
         if timed_out:

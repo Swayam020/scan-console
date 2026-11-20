@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from helpers import FakeGuard, make_ctx, make_scope, tool_infos
+from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos
 from scanengine.guard import Stopped
 from scanengine.intensity import SCALE, TODAY, Intensity, resolve_intensity
 from scanengine.nuclei_pass_a import pass_a_template_paths
@@ -47,7 +47,7 @@ class Play:
     -jle file and, for Pass A, a -stats line (10 requests per URL) to its own log. While a nuclei
     call runs, the IPs it names are on the play's ledger: `overlap` lists any IP two calls named at
     once. `barrier` holds the first `barrier.parties` nuclei calls until that many run together;
-    `timeout_on` holds (ip, '-as' in args) pairs whose call raises what the guard raises once it
+    `timeout_on` holds (ip, is Pass B) pairs whose call raises what the guard raises once it
     killed a call at its timeout (after writing a partial line); `stop_on` holds IPs whose call
     raises what the guard raises after a Stop, at once; `hold_on` gives some IPs a longer hold."""
 
@@ -87,7 +87,7 @@ class Play:
             if wait:
                 self.barrier.wait()
             time.sleep(max([self.hold] + [self.hold_on.get(ip, 0) for ip in ips]))
-            pass_b = "-as" in args
+            pass_b = "-stats" not in args
             out.write_text("".join(json.dumps(
                 {"template-id": "b-check" if pass_b else "a-check",
                  "info": {"severity": "info", "name": "x"}, "host": u, "ip": ip_of(u),
@@ -108,7 +108,8 @@ def run_web(tmp_path, play, names=(), intensity=SCALE, table=TABLE):
     versions_json(tmp_path, table)
     guard = FakeGuard(tmp_path, handler=play)
     ctx = make_ctx(tmp_path, guard, scope=SCOPE, names=names, profile={"nuclei": True},
-                   tools=tool_infos("nuclei", "httpx"), intensity=intensity)
+                   tools=tool_infos("nuclei", "httpx"), intensity=intensity,
+                   templates_dir=pass_tree(tmp_path / "tpl"))
     return guard, web.run(ctx)
 
 
@@ -222,7 +223,7 @@ def test_one_device_timeout_others_complete(tmp_path):
     _guard, result = run_web(tmp_path, play, table=table)
     by_ip = {}
     for a, _l in nuclei_calls(play):
-        by_ip.setdefault(ip_of(urls_of(a)[0]), []).append("-as" in a)
+        by_ip.setdefault(ip_of(urls_of(a)[0]), []).append("-stats" not in a)
     assert by_ip == {"192.0.2.4": [False], "192.0.2.7": [False, True]}
     assert result.counts["timed_out"] == ["192.0.2.4"]
     assert result.state == "failed"
@@ -241,7 +242,7 @@ def test_a_stop_in_one_device_raises_and_no_device_calls_again(tmp_path):
     play = Play(tmp_path, stop_on={"192.0.2.4"}, hold_on={"192.0.2.7": 0.5})
     with pytest.raises(Stopped):
         run_web(tmp_path, play, table={ip: TABLE[ip] for ip in ("192.0.2.4", "192.0.2.7")})
-    assert sorted((ip_of(urls_of(a)[0]), "-as" in a) for a, _l in nuclei_calls(play)) == [
+    assert sorted((ip_of(urls_of(a)[0]), "-stats" not in a) for a, _l in nuclei_calls(play)) == [
         ("192.0.2.4", False), ("192.0.2.7", False)]
 
 
@@ -253,19 +254,43 @@ def test_pool_size_follows_slots(tmp_path):
     guard = FakeGuard(tmp_path, handler=play)
     result = web.run(make_ctx(tmp_path, guard, scope=make_scope(["192.0.2.0/24"]),
                               profile={"nuclei": True}, tools=tool_infos("nuclei", "httpx"),
-                              intensity=two))
+                              intensity=two, templates_dir=pass_tree(tmp_path / "tpl")))
     assert len(nuclei_calls(play)) == 10 and play.max_running == 2
     assert result.state == "done"
+
+
+def scale_counts():
+    """The web counts a scale run records (its Pass B rule and tag-map digest)."""
+    from scanengine.nuclei_pass_a import PASS_A_RULE
+    from scanengine.nuclei_pass_b import PASS_B_RULE, load_tag_map, tag_map_sha256
+    from test_webcarry import TPL
+    return {"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": PASS_B_RULE,
+            "pass_b_map_sha256": tag_map_sha256(load_tag_map()[0])} | TPL
+
+
+def test_a_today_run_does_not_carry_from_a_scale_baseline(tmp_path):
+    """Scale's Pass B ran only httpx's tech templates: today's -as coverage must run afresh."""
+    run_dir = setup(tmp_path, base_lines=[nl("a")], web_counts=scale_counts())
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    ctx = ctx_for(run_dir, guard)               # today
+    result = web.run(ctx)
+    assert result.counts["carried"] == 0
+    assert "Pass B rule" in result.counts["carry_note"]
+    assert len(nuclei_urls(guard)) == 2
 
 
 def test_carried_device_gets_no_call(tmp_path):
     """Incremental carry under scale: the unchanged device (.2) gets no nuclei call at all and its
     findings are carried; the changed one (.3) gets its own two calls."""
-    run_dir = setup(tmp_path, base_lines=[nl("a"), nl("old-b", ip="192.0.2.3")])
+    run_dir = setup(tmp_path, base_lines=[nl("a"), nl("old-b", ip="192.0.2.3")],
+                    web_counts=scale_counts())
     guard = player(run_dir, [hx(), hx(ip="192.0.2.3", title="changed")],
                    {("http://192.0.2.3:80", False): [nl("new-b", ip="192.0.2.3")]})
     ctx = ctx_for(run_dir, guard)
     ctx.intensity = guard.intensity = SCALE
+    nginx = ctx.templates_dir / NGINX_TEMPLATE      # Pass B's input for httpx's "Nginx"
+    nginx.parent.mkdir(parents=True, exist_ok=True)
+    nginx.write_text("id: n\ninfo:\n  name: x\n  severity: info\n  tags: nginx\n")
     result = web.run(ctx)
     assert nuclei_urls(guard) == [["http://192.0.2.3:80"], ["http://192.0.2.3:80"]]
     assert [a[a.index("-jle") + 1] for t, a in guard.calls if t == "nuclei"] == [
