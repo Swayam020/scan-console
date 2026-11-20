@@ -57,7 +57,7 @@ def run(ctx: StageContext) -> StageResult:
         rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "--top-ports",
                                      str(NMAP_TOP_MAX) if capped else top, "--max-retries", "1",
                                      "--stats-every", "30s", *ips, "-oX", "ports.xml"],
-                            "ports.log", timeout=NMAP_TIMEOUT)
+                            "ports.log", timeout=NMAP_TIMEOUT, exclusive=True)   # runs alone
     except subprocess.TimeoutExpired:
         return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT))
     if rc != 0:
@@ -178,7 +178,8 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
     try:
         rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, extra)),
                                      "--max-retries", "1", "--stats-every", "30s",
-                                     *ips, "-oX", EXTRA_XML], EXTRA_XML_LOG, timeout=NMAP_TIMEOUT)
+                                     *ips, "-oX", EXTRA_XML], EXTRA_XML_LOG, timeout=NMAP_TIMEOUT,
+                            exclusive=True)                  # runs alone, after the top-ports call
     except subprocess.TimeoutExpired:
         rc, why = None, timeout_reason(NMAP_TIMEOUT)
     else:

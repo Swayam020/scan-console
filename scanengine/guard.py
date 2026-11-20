@@ -32,7 +32,12 @@ waits for a slot, and for no running call of its family to name one of its IPs, 
 starts. Stop and the window end bound that wait too, and both are checked again once the slot is
 granted, with the seconds left recomputed, so a call that queued never starts after a Stop or past
 `not_after` and its timeout runs from the moment it starts. Its ALLOWED line says which slot it
-had and how many calls of its family were running then.
+had and how many calls of its family were running then. A stage declares a call that runs alone
+with `exclusive=True` (NMAP-1, ruling R17): it holds every slot of its family, so no other call of
+the family runs beside it, and an nmap one gets up to port_rate (nmap_lone_rate) instead of its
+share; its ALLOWED line says `"exclusive": true`. Either way the running nmap calls' rates add up
+to at most port_rate (naabu clamps by its own rule), so the flag can make a call faster but never
+the run louder.
 
 The one external process that does not start through `call` is the SIEM's ssh session
 (scanengine/wazuh.py): it needs the script on stdin, the SSH_ASKPASS environment and its stdout
@@ -58,8 +63,8 @@ from scanengine.budget import FAMILY, Budget, Slot
 from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
                                 call_names, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
-                                  naabu_rate, nmap_limits, nmap_max_rate, nuclei_rl, slots_of,
-                                  tls_parallel_of)
+                                  naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
+                                  nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import parse_ipv4
 
 WINDOW_ENDED = "engagement window ended"
@@ -119,9 +124,10 @@ class Guard:
         self._audit_allowed(tool, final, targets, names)
         return [self.tool_paths[tool], *final]
 
-    def _vet_args(self, tool: str, args: list[str]) -> tuple[list[str], list[str], tuple[str, ...]]:
-        """The call vetted, its limits injected, nothing audited: (final args, targets, names).
-        Raises Refused."""
+    def _vet_args(self, tool: str, args: list[str], exclusive: bool = False
+                  ) -> tuple[list[str], list[str], tuple[str, ...]]:
+        """The call vetted, its limits injected (`exclusive`: as a call holding every slot of its
+        family), nothing audited: (final args, targets, names). Raises Refused."""
         grammar = self.grammars.get(tool)
         if grammar is None:
             raise Refused(f"tool {tool!r} is not on the allow-list")
@@ -136,16 +142,20 @@ class Guard:
         elif tool == "naabu":
             final = self._naabu_rate(final, targets)
         elif tool == "nmap":
-            final = self._nmap_limits(final, targets)
+            final = self._nmap_limits(final, targets, exclusive)
         return final, targets, names
 
     def _audit_allowed(self, tool: str, final: list[str], targets: list[str],
-                       names: tuple[str, ...], slot: Slot | None = None) -> None:
+                       names: tuple[str, ...], slot: Slot | None = None,
+                       exclusive: bool = False) -> None:
         # a call that names a host says which one, next to the address it was pinned to; a range
-        # call's line keeps the keys it has always had. A call that ran says which slot it had.
+        # call's line keeps the keys it has always had. A call that ran says which slot it had,
+        # and a call that held every slot of its family says so.
         extra = {"names": list(names)} if names else {}
         if slot is not None:
             extra |= {"slot": slot.index, "concurrent": slot.concurrent}
+        if exclusive:
+            extra |= {"exclusive": True}
         self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets,
                      **extra})
 
@@ -214,19 +224,21 @@ class Guard:
             raise Refused("naabu's -rate is injected by the guard and cannot appear in the call")
         return [*final, "-rate", str(rate)]
 
-    def _nmap_limits(self, final: list[str], targets: list[str]) -> list[str]:
+    def _nmap_limits(self, final: list[str], targets: list[str], exclusive: bool = False
+                     ) -> list[str]:
         """nmap's --max-rate (packets/s) and --max-hostgroup (SAFE2): the rate is the run's
         port_rate, naabu's own, never above the product ceiling; the host group is the fixed
         NMAP_HOSTGROUP_MAX. The grammar's -T3 stays as it was and these two come after it, so a
         fragile network now slows nmap's ping sweep and connect scan as it already slowed naabu
         (nmap's rate options bound discovery and port-scan probes; -sV and NSE keep their own
         timing, so they are not claimed here). With more than one nmap slot a -sV call is one
-        device, and the rate is this call's share (nmap_max_rate)."""
+        device, and the rate is this call's share (nmap_max_rate); a call that holds every nmap
+        slot (`exclusive`) gets up to port_rate instead (nmap_lone_rate, NMAP-1)."""
         hosts = len(_call_ips(final, targets))
         if "-sV" in final and hosts > 1 and slots_of(self.intensity, "nmap") > 1:
             raise Refused("one device per version call")
         hostgroup = nmap_limits(self.intensity)[1]
-        rate = nmap_max_rate(self.intensity, hosts)
+        rate = (nmap_lone_rate if exclusive else nmap_max_rate)(self.intensity, hosts)
         # belt: refuse to stack a second copy if a grammar change ever put either back, in either
         # spelling nmap reads (`--max-rate 300` or `--max-rate=300`); the grammar refuses both today
         for flag in ("--max-rate", "--max-hostgroup"):
@@ -297,21 +309,24 @@ class Guard:
             raise WindowEnded(WINDOW_ENDED)
         return left
 
-    def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:
+    def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None, *,
+             exclusive: bool = False) -> int:
         """Run one vetted tool call to its end and return its exit code. In order: refuse after a
         Stop or past the window; vet; wait for the family's slot and the call's IPs (no longer than
         the window); check Stop and the window again and recompute the seconds left; vet again
         (what a grammar reads may have changed during the wait) and write the ALLOWED line with the
-        slot; start the tool. The slot is released however the call ends."""
+        slot; start the tool. The slot is released however the call ends. `exclusive`: the stage
+        says this call runs alone, so it waits for and holds every slot of its family."""
         left = self._still_running(tool, args)
         try:
-            final, targets, names = self._vet_args(tool, args)
+            final, targets, names = self._vet_args(tool, args, exclusive)
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
             raise
         deadline = None if left is None else time.monotonic() + left
         try:
-            slot = self.budget.acquire(FAMILY.get(tool, tool), _call_ips(final, targets), deadline)
+            slot = self.budget.acquire(FAMILY.get(tool, tool), _call_ips(final, targets), deadline,
+                                       exclusive=exclusive)
         except Budget.Expired:
             self._audit({"result": "REFUSED", "tool": tool, "args": list(args),
                          "reason": WINDOW_ENDED})
@@ -322,20 +337,20 @@ class Guard:
             raise Stopped("run was stopped") from None
         try:
             left = self._still_running(tool, args)       # the wait may have outlived either
-            final, targets, names = self._vet_again(tool, args, slot)
-            self._audit_allowed(tool, final, targets, names, slot)
+            final, targets, names = self._vet_again(tool, args, slot, exclusive)
+            self._audit_allowed(tool, final, targets, names, slot, exclusive)
             return self._run(tool, args, [self.tool_paths[tool], *final], log_name, timeout, left)
         finally:
             self.budget.release(slot)
 
-    def _vet_again(self, tool: str, args: list[str], slot: Slot
+    def _vet_again(self, tool: str, args: list[str], slot: Slot, exclusive: bool = False
                    ) -> tuple[list[str], list[str], tuple[str, ...]]:
         """Vet the call again once its slot is held (spec 6.1: vet, then ALLOWED, then Popen, with
         no wait between them): what a grammar reads besides the args, such as testssl-mass's
         targets file, may have changed during the wait. Refused (audited) for a call that no longer
         vets, or whose addresses are no longer all ones the slot holds."""
         try:
-            final, targets, names = self._vet_args(tool, args)
+            final, targets, names = self._vet_args(tool, args, exclusive)
             if not _call_ips(final, targets) <= slot.ips:
                 raise Refused("the call's addresses changed while it waited for its slot")
         except Refused as exc:

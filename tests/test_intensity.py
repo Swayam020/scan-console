@@ -379,3 +379,54 @@ def test_scale_rates():
 def test_rates_are_at_least_one():
     low = Intensity(5, 10, 8, 3, 50, 16, 20, 16, preset="scale")
     assert nuclei_rl(low) == 1 and nmap_max_rate(low, 1) == 1 and naabu_rate(low, 0) >= 1
+
+
+# --- NMAP-1: a lone nmap call (it holds every nmap slot) gets the whole port_rate ---------------
+from scanengine.intensity import nmap_lone_rate    # noqa: E402
+
+
+def test_nmap_lone_rate_under_today_is_todays_value():
+    for hosts in (1, 15, 75, 256):
+        assert nmap_lone_rate(TODAY, hosts) == 300 == nmap_max_rate(TODAY, hosts)
+
+
+def test_nmap_lone_rate_under_scale():
+    assert nmap_lone_rate(SCALE, 256) == 1000          # min(1000, 20 * 256), not 1000 // 16
+    assert nmap_lone_rate(SCALE, 10) == 200            # min(1000, 20 * 10)
+    assert nmap_lone_rate(SCALE, 1) == 20
+    assert nmap_lone_rate(SCALE, 0) == 20              # no host counts as one
+
+
+def test_nmap_lone_rate_is_clamped_and_lowered():
+    loud = Intensity(port_rate=9999, port_device_rate=300, preset="scale")
+    assert nmap_lone_rate(loud, 256) == CEILINGS["port_rate"]     # 2000, never 9999
+    low = resolve_intensity(parse_intensity({"port_rate": 100}, "s", required=True))[0]
+    assert nmap_lone_rate(low, 256) == 100             # a lower site value wins
+    assert nmap_lone_rate(Intensity(5, 10, 8, 3, 50, 16, 20, 16, preset="scale"), 256) == 3
+
+
+# --- R19: nmap's --max-rate is shared by one hostgroup (NMAP_HOSTGROUP_MAX hosts at a time) -----
+from scanengine.intensity import NMAP_HOSTGROUP_MAX    # noqa: E402
+
+
+@pytest.mark.parametrize("preset,hosts,shared,lone", [
+    (TODAY, 1, 300, 300), (TODAY, 64, 300, 300), (TODAY, 65, 300, 300), (TODAY, 256, 300, 300),
+    (SCALE, 1, 20, 20), (SCALE, 64, 62, 1000), (SCALE, 65, 62, 1000), (SCALE, 256, 62, 1000)])
+def test_nmap_rates_of_the_presets_are_unchanged_by_the_group_cap(preset, hosts, shared, lone):
+    """The values each preset gave at 4d2b165: 300 x 64 >= 300 and 20 x 64 >= 1000."""
+    assert (nmap_max_rate(preset, hosts), nmap_lone_rate(preset, hosts)) == (shared, lone)
+
+
+def test_nmap_per_device_cap_counts_the_hostgroup_not_the_call():
+    low = resolve_intensity(parse_intensity({"port_device_rate": 5}, "s", required=True))[0]
+    assert NMAP_HOSTGROUP_MAX == 64
+    assert nmap_lone_rate(low, 200) == 5 * 64          # 320, not min(1000, 5 x 200)
+    assert nmap_lone_rate(low, 64) == 320 and nmap_lone_rate(low, 10) == 50
+    one = Intensity(port_rate=2000, port_device_rate=1, preset="scale")
+    assert nmap_max_rate(one, 200) == 64               # min(2000 // 16, 1 x 64), not 125
+    assert naabu_rate(low, 200) == 1000                # naabu has no hostgroup: min(1000, 5 x 200)
+
+
+def test_nmap_no_host_counts_as_one_device():
+    low = resolve_intensity(parse_intensity({"port_device_rate": 5}, "s", required=True))[0]
+    assert nmap_lone_rate(low, 0) == 5 and nmap_max_rate(low, 0) == 5

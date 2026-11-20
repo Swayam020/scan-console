@@ -7,6 +7,12 @@ its family names one of its IPs, so a device gets one call of a family at a time
 the stages submit in ("one call per device at a time", review 2). Families are separate: a
 running nmap call never holds up a nuclei call on the same IP.
 
+An exclusive acquire (NMAP-1, ruling R17: the stage declares a call that runs alone) waits until
+no call of its family is running, then holds every slot of the family: until it is released every
+other acquire of that family waits, exclusive or not. There is no fairness rule: while an
+exclusive call waits, shared calls of its family may keep being granted ahead of it. It works the
+same for any family.
+
 A wait ends three ways: a slot comes free (`acquire` returns the `Slot`), the deadline passes
 (`Budget.Expired`; the guard passes the approved window's end), or `cancel_all` (Stop) wakes every
 waiter with `Budget.Cancelled`, and every later `acquire` gets the same. One Condition guards all
@@ -45,19 +51,29 @@ class Budget:
         self._clock = clock                       # what a deadline is measured on
         self._cond = threading.Condition()
         self._held: dict[str, dict[int, Slot]] = {}
+        self._exclusive: dict[str, Slot] = {}     # family -> the exclusive call holding all of it
         self._cancelled = False
 
-    def acquire(self, family: str, ips: frozenset[str], deadline: float | None) -> Slot:
+    def acquire(self, family: str, ips: frozenset[str], deadline: float | None,
+                exclusive: bool = False) -> Slot:
         """Wait until the family has a slot free and none of its running calls names any of
-        `ips`, then take it. Raises Expired once `deadline` (on the budget's clock) passes first,
-        Cancelled after cancel_all."""
+        `ips`, then take it. With `exclusive`, wait until no call of the family is running and
+        take every slot (the Slot says index 0, concurrent 1). Raises Expired once `deadline` (on
+        the budget's clock) passes first, Cancelled after cancel_all."""
         size = self._slots.get(family, 1)
         with self._cond:
             held = self._held.setdefault(family, {})
             while True:
                 if self._cancelled:
                     raise Budget.Cancelled("run was stopped")
-                if len(held) < size and not any(ips & s.ips for s in held.values()):
+                if exclusive:
+                    if not held:
+                        slot = Slot(family, 0, ips, 1)
+                        held[0] = slot
+                        self._exclusive[family] = slot
+                        return slot
+                elif family not in self._exclusive and len(held) < size \
+                        and not any(ips & s.ips for s in held.values()):
                     index = min(set(range(size)) - set(held))
                     slot = Slot(family, index, ips, len(held) + 1)
                     held[index] = slot
@@ -77,6 +93,8 @@ class Budget:
             held = self._held.get(slot.family, {})
             if held.get(slot.index) is slot:
                 del held[slot.index]
+                if self._exclusive.get(slot.family) is slot:
+                    del self._exclusive[slot.family]
                 self._cond.notify_all()
 
     def running(self, family: str) -> int:
