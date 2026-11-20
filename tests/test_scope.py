@@ -61,6 +61,35 @@ def test_narrowed_leaves_the_site_scope_it_came_from_untouched():
     assert s.is_fragile("192.0.2.9")                  # a limit narrows allows, never is_fragile
 
 
+N = ipaddress.IPv4Network
+
+
+def test_narrowing_a_narrowed_scope_keeps_the_smaller_of_two_nested_ranges():
+    """D-24b: narrowing never widens. A second narrowing intersects the limit already there:
+    of two nested ranges the smaller one stands, whichever side it came from."""
+    site = make_scope(["192.0.2.0/24"])
+    assert site.narrowed(["192.0.2.0/25"]).narrowed(["192.0.2.0/24"]).limit == (N("192.0.2.0/25"),)
+    assert site.narrowed(["192.0.2.0/24"]).narrowed(["192.0.2.16/28"]).limit == (N("192.0.2.16/28"),)
+    twice = site.narrowed(["192.0.2.16/28"]).narrowed(["192.0.2.0/24"])
+    assert twice.allows("192.0.2.17") and not twice.allows("192.0.2.40")
+
+
+def test_narrowing_to_a_disjoint_range_leaves_nothing():
+    s = make_scope(["192.0.2.0/24"]).narrowed(["192.0.2.0/28"]).narrowed(["192.0.2.128/25"])
+    assert s.limit == () and not s.allows("192.0.2.5") and not s.allows("192.0.2.200")
+
+
+def test_narrowing_a_names_only_approval_never_brings_a_range_back():
+    names_only = make_scope(["192.0.2.0/24"]).narrowed([])     # an approval of names only
+    assert names_only.narrowed(["192.0.2.0/24"]).limit == ()
+
+
+def test_narrowing_intersects_each_range_and_drops_repeats():
+    s = make_scope(["192.0.2.0/24"]).narrowed(["192.0.2.0/26", "192.0.2.128/25"]).narrowed(
+        ["192.0.2.0/25", "192.0.2.192/27", "192.0.2.0/26"])
+    assert s.limit == (N("192.0.2.0/26"), N("192.0.2.192/27"))
+
+
 def test_an_unlimited_scope_limits_nothing():
     assert make_scope(["192.0.2.0/24"]).limit is None and make_scope(["192.0.2.0/24"]).allows(
         "192.0.2.9")

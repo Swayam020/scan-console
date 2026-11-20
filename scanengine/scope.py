@@ -151,8 +151,20 @@ class Scope:
 
     def narrowed(self, ranges: Iterable[str]) -> "Scope":
         """This scope, only over an engagement's ranges: it can shrink what a run may touch, to
-        nothing at all when the approval names hosts rather than ranges."""
-        return replace(self, limit=tuple(ipaddress.IPv4Network(r) for r in ranges))
+        nothing at all when the approval names hosts rather than ranges. A scope that already has
+        a limit is intersected with the new ranges, never replaced by them, so narrowing twice can
+        only shrink (D-24b): two CIDRs are nested or disjoint, so each pair keeps its smaller side
+        or nothing."""
+        new = [ipaddress.IPv4Network(r) for r in ranges]
+        if self.limit is None:
+            return replace(self, limit=tuple(new))
+        kept = []
+        for old in self.limit:
+            for net in new:
+                smaller = old if old.subnet_of(net) else net if net.subnet_of(old) else None
+                if smaller is not None and smaller not in kept:
+                    kept.append(smaller)
+        return replace(self, limit=tuple(kept))
 
     def with_names(self, names: NameMap) -> "Scope":
         """This scope, plus the addresses the run's name targets resolved to: a copy, as narrowed."""
