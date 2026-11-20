@@ -69,6 +69,9 @@ DERIVED_NAMES = ("hosts.json", "ports.json", "versions.json", "smb.json", "tls.j
                  "wazuh.json", "web-services.json", "inventory.json", "findings.json", "diff.json",
                  "rule-stats.json",      # scanengine/rulestats.py: `scan rebuild` rewrites it (E9)
                  "accuracy.json",        # scanengine/accuracy.py: `scan validate` rewrites it from inventory + truth
+                 # `scan validate --site S --all`, at the site's top level: it belongs to no run, so a purge keeps
+                 # it with the NO_AGE reason (never planned, never "unclassified"); --all rewrites it
+                 "accuracy-index.json",
                  "vulns.json", "vulns.stale.json", "analyst.json", "analyst.md", "analyst.raw.txt",
                  "analyst.status")
 RECORD_NAMES = ("run.json", "report.html", "report.pdf")     # what nothing can rebuild (D3)

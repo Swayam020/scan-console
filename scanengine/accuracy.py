@@ -19,12 +19,18 @@ Truth file (`version: 1`):
 
 A port in two lists is refused. A device the truth doesn't name is counted (`untracked`) and never scored: a subnet run may hold
 many hosts while the truth describes a few. Nothing here reads the network.
+
+`index_runs` scores every run of a site against one truth file (`scan validate --site S --all`), oldest first, so the rates can be
+read as a trend across runs and engine versions; `trend_lines` is the short text of it.
 """
 import ipaddress
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+from scanengine.run import RUN_ID_RE
 
 TRUTH_VERSION = 1
 TOP_KEYS = {"version", "hosts"}
@@ -300,4 +306,97 @@ def summary_lines(result: dict) -> list[str]:
     lines += [f"  {r['class']:<15} {r['host']} {r['item']} {r['detail']}".rstrip()
               for r in result["rows"] if r["class"] not in ("found",)]
     lines.append("clean: no miss, no false positive" if result["clean"] else "NOT clean: see the rows above")
+    return lines
+
+
+# the per-layer rates an index keeps for each run, in the order the trend prints them; lower is better for every one
+# None = nothing to measure under this truth (see _rate), printed as n/a
+RATE_KEYS = ("hosts_miss_rate", "tcp_miss_rate", "tcp_fp_rate", "service_wrong_rate",
+             "smb_signing_wrong_rate", "smb_signing_unchecked_rate", "smbv1_wrong_rate", "smbv1_unchecked_rate")
+
+
+def rates(result: dict) -> dict:
+    """One scored run reduced to its per-layer rates; None where the layer had nothing to measure (never a perfect 0)."""
+    lay = result["layers"]
+    h, s = lay["hosts"], lay["service"]
+    out = {"hosts_miss_rate": _rate(h["miss"], h["found"] + h["miss"]),
+           "tcp_miss_rate": lay["tcp"]["miss_rate"], "tcp_fp_rate": lay["tcp"]["fp_rate"],
+           "service_wrong_rate": _rate(s["wrong"], s["right"] + s["wrong"])}
+    for layer in ("smb_signing", "smbv1"):
+        c = lay[layer]
+        total = c["right"] + c["wrong"] + c["unchecked"]
+        out[f"{layer}_wrong_rate"] = _rate(c["wrong"], total)
+        out[f"{layer}_unchecked_rate"] = _rate(c["unchecked"], total)
+    return out
+
+
+def _run_folders(site_dir: Path) -> list[Path]:
+    """The site's run folders, oldest id first, with the checks scanengine/purge.py:run_dirs applies: a name RUN_ID_RE
+    fullmatches, a real directory, not a symlink, resolving inside this site."""
+    if not site_dir.is_dir():
+        return []
+    root = site_dir.resolve()
+    return [e for e in sorted(site_dir.iterdir(), key=lambda p: p.name)
+            if RUN_ID_RE.fullmatch(e.name) and not e.is_symlink() and e.is_dir() and e.resolve().parent == root]
+
+
+def _run_meta(run_dir: Path) -> dict:
+    """What the index quotes from run.json, read raw (an engine commit is a key RunState doesn't know yet); a missing or
+    unreadable run.json gives None for each, never a stop: the inventory is what gets scored."""
+    try:
+        raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {k: raw.get(k) for k in ("started", "profile", "state", "engine_commit")}
+
+
+def index_runs(site_dir: Path, truth: dict[str, HostTruth]) -> dict:
+    """Every run of a site scored against one truth: `runs` (oldest first: run id, run.json facts, clean, rates) and
+    `skipped` (a run folder with no inventory.json, or one that won't parse, with the reason). Writes nothing."""
+    runs, skipped = [], []
+    for d in _run_folders(Path(site_dir)):
+        inv = d / "inventory.json"
+        if not inv.is_file():
+            skipped.append({"run": d.name, "reason": "no inventory.json"})
+            continue
+        try:
+            devices = json.loads(inv.read_text(encoding="utf-8"))
+            check_inventory(devices)                  # the same refusal a single-run `scan validate` gives
+            result = score(devices, truth)
+        except (OSError, ValueError) as exc:
+            skipped.append({"run": d.name, "reason": f"unreadable inventory.json: {exc}"})
+            continue
+        runs.append({"run": d.name, **_run_meta(d), "clean": result["clean"], "rates": rates(result),
+                     "layers": result["layers"]})
+    return {"runs": runs, "skipped": skipped}
+
+
+def _pct(x: float | None) -> str:
+    return "n/a" if x is None else f"{round(x * 100)}%"
+
+
+def _direction(a: float | None, b: float | None) -> str:
+    # "no data" on either side is not a measurement, so it is never an improvement or a regression
+    if a is None or b is None:
+        return "not comparable"
+    return "better" if b < a else "worse"
+
+
+def trend_lines(index: dict) -> list[str]:
+    """The short text of an index: one line per scored run (oldest first), then each rate that moved between the last two runs."""
+    lines = [f"{'run':<17} {'result':<10} " + " ".join(k.replace("_rate", "") for k in RATE_KEYS)]
+    for r in index["runs"]:
+        lines.append(f"{r['run']:<17} {'clean' if r['clean'] else 'NOT clean':<10} "
+                     + " ".join(_pct(r["rates"][k]) for k in RATE_KEYS)
+                     + (f"  engine {r['engine_commit']}" if r.get("engine_commit") else ""))
+    lines += [f"  skipped {s['run']}: {s['reason']}" for s in index["skipped"]]
+    if len(index["runs"]) < 2:
+        lines.append("only one scored run: nothing to compare yet" if index["runs"] else "no scored run")
+        return lines
+    prev, last = index["runs"][-2], index["runs"][-1]
+    moved = [(k, prev["rates"][k], last["rates"][k]) for k in RATE_KEYS if prev["rates"][k] != last["rates"][k]]
+    lines.append(f"since {prev['run']}:" + ("" if moved else " no rate changed"))
+    lines += [f"  {k} {_pct(a)} -> {_pct(b)} ({_direction(a, b)})" for k, a, b in moved]
     return lines

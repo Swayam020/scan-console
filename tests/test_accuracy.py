@@ -234,3 +234,191 @@ def test_the_recorded_truth_hash_is_of_the_bytes_that_were_scored(tmp_path, trut
     assert cli.main(["validate", str(run), "--truth", str(truth_file)]) == 0
     doc = json.loads((run / "accuracy.json").read_text())
     assert doc["truth_sha256"] == hashlib.sha256(truth_file.read_bytes()).hexdigest()
+
+
+# --- ACC1 follow-up: every run of a site scored into one index, plus a short trend (`scan validate --site S --all`) ---
+
+BAD = [device("192.0.2.21", [port(22, "ssh"), port(445, "microsoft-ds"), port(8080, "http-proxy")],
+              smb_signing="required", smbv1=False)]        # 3 of 5 must ports missed, one false positive
+
+
+def make_run(site_dir, run_id, devices=None, run_json=None):
+    d = site_dir / run_id
+    d.mkdir(parents=True)
+    if devices is not None:
+        (d / "inventory.json").write_text(json.dumps(devices))
+    if run_json is not None:
+        (d / "run.json").write_text(json.dumps(run_json))
+    return d
+
+
+def state(run_id, **extra):
+    return {"id": run_id, "range": "192.0.2.0/24", "profile": "standard", "started": "2026-11-20T15:00:00+05:30",
+            "scanner_ip": None, "privileged": False, "stages": {}, "state": "done", "site": "lab", **extra}
+
+
+def test_rates_are_per_layer_miss_and_false_positive_rates(truth_file):
+    rates = accuracy.rates(accuracy.score(BAD, accuracy.load_truth(truth_file)))
+    assert rates["hosts_miss_rate"] == 0.0
+    assert rates["tcp_miss_rate"] == pytest.approx(3 / 5)
+    assert rates["tcp_fp_rate"] == pytest.approx(1 / 3)
+    assert rates["service_wrong_rate"] == 0.0
+    assert rates["smb_signing_wrong_rate"] == 0.0 and rates["smbv1_wrong_rate"] == 0.0
+
+
+def test_the_index_scores_every_run_with_an_inventory_oldest_first(tmp_path, truth_file):
+    site = tmp_path / "lab"
+    make_run(site, "20261120_150000", GOOD, state("20261120_150000", engine_commit="bb7db75"))
+    make_run(site, "20261119_090000", BAD, state("20261119_090000", profile="quick"))
+    make_run(site, "20261119_120000", run_json=state("20261119_120000"))        # no inventory: listed, not scored
+    (site / "notes").mkdir()                                                    # not a run id: ignored
+    index = accuracy.index_runs(site, accuracy.load_truth(truth_file))
+    assert [r["run"] for r in index["runs"]] == ["20261119_090000", "20261120_150000"]
+    old, new = index["runs"]
+    assert old["clean"] is False and old["profile"] == "quick" and old["engine_commit"] is None
+    assert old["rates"]["tcp_miss_rate"] == pytest.approx(3 / 5)
+    assert new["clean"] is True and new["engine_commit"] == "bb7db75" and new["started"].startswith("2026-11-20")
+    assert index["skipped"] == [{"run": "20261119_120000", "reason": "no inventory.json"}]
+
+
+def test_an_unreadable_inventory_or_run_json_does_not_stop_the_index(tmp_path, truth_file):
+    site = tmp_path / "lab"
+    bad = make_run(site, "20261119_090000")
+    (bad / "inventory.json").write_text("{not json")
+    ok = make_run(site, "20261120_150000", GOOD)
+    (ok / "run.json").write_text("{half-written")
+    index = accuracy.index_runs(site, accuracy.load_truth(truth_file))
+    assert [r["run"] for r in index["runs"]] == ["20261120_150000"]
+    assert index["runs"][0]["profile"] is None and index["runs"][0]["started"] is None
+    assert index["skipped"][0]["run"] == "20261119_090000" and "unreadable" in index["skipped"][0]["reason"]
+
+
+def test_a_symlinked_run_folder_is_not_indexed(tmp_path, truth_file):
+    site = tmp_path / "lab"
+    real = make_run(tmp_path / "elsewhere", "20261120_150000", GOOD)
+    site.mkdir()
+    (site / "20261120_150000").symlink_to(real, target_is_directory=True)
+    assert accuracy.index_runs(site, accuracy.load_truth(truth_file))["runs"] == []
+
+
+def test_the_trend_shows_each_run_and_what_changed_since_the_previous_one(tmp_path, truth_file):
+    site = tmp_path / "lab"
+    make_run(site, "20261119_090000", BAD)
+    make_run(site, "20261120_150000", GOOD)
+    lines = accuracy.trend_lines(accuracy.index_runs(site, accuracy.load_truth(truth_file)))
+    text = "\n".join(lines)
+    assert lines[1].startswith("20261119_090000") and "NOT clean" in lines[1]
+    assert lines[2].startswith("20261120_150000") and "clean" in lines[2]
+    assert "tcp_miss_rate 60% -> 0% (better)" in text
+    assert "tcp_fp_rate 33% -> 0% (better)" in text
+
+
+def test_the_trend_of_a_single_run_says_there_is_nothing_to_compare(tmp_path, truth_file):
+    site = tmp_path / "lab"
+    make_run(site, "20261120_150000", GOOD)
+    assert "only one scored run" in "\n".join(accuracy.trend_lines(accuracy.index_runs(site, accuracy.load_truth(truth_file))))
+
+
+@pytest.fixture
+def runs_root(tmp_path, monkeypatch):
+    root = tmp_path / "runs"
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(root))
+    return root
+
+
+def test_scan_validate_all_writes_the_index_and_exits_by_the_latest_run(runs_root, truth_file, capsys):
+    make_run(runs_root / "lab", "20261119_090000", GOOD)
+    make_run(runs_root / "lab", "20261120_150000", BAD)
+    assert cli.main(["validate", "--site", "lab", "--all", "--truth", str(truth_file)]) == 1   # latest is not clean
+    doc = json.loads((runs_root / "lab" / "accuracy-index.json").read_text())
+    assert doc["site"] == "lab" and doc["truth_sha256"] and len(doc["runs"]) == 2
+    assert "tcp_miss_rate 0% -> 60% (worse)" in capsys.readouterr().out
+    assert not (runs_root / "lab" / "20261119_090000" / "accuracy.json").exists()    # run folders are not written
+
+
+def test_scan_validate_all_is_clean_when_the_latest_run_is(runs_root, truth_file):
+    make_run(runs_root / "lab", "20261119_090000", BAD)
+    make_run(runs_root / "lab", "20261120_150000", GOOD)
+    assert cli.main(["validate", "--site", "lab", "--all", "--truth", str(truth_file)]) == 0
+
+
+@pytest.mark.parametrize("argv", [
+    ["validate", "--site", "../etc", "--all"],              # not a site name
+    ["validate", "--site", "nosuch", "--all"],              # no runs folder
+    ["validate", "--all"],                                  # --all needs --site
+    ["validate", "--site", "lab"],                          # --site without --all and no run folder
+    ["validate", "RUN", "--site", "lab", "--all"],          # one run or all of them, not both
+])
+def test_scan_validate_all_refuses_a_wrong_call(runs_root, truth_file, argv):
+    make_run(runs_root / "lab", "20261120_150000", GOOD)
+    assert cli.main(argv + ["--truth", str(truth_file)]) == 2
+
+
+def test_scan_validate_all_refuses_a_site_with_no_scored_run(runs_root, truth_file):
+    make_run(runs_root / "lab", "20261120_150000", run_json=state("20261120_150000"))
+    assert cli.main(["validate", "--site", "lab", "--all", "--truth", str(truth_file)]) == 2
+
+
+# --- acc1-index on the reviewed base: no-data rates, the site lock, purge, inventory checks ---
+
+NO_TCP_TRUTH = "version: 1\nhosts:\n  192.0.2.21: {smb_signing: required}\n"
+
+
+def test_a_rate_with_nothing_to_measure_stays_none_in_the_index(tmp_path):
+    f = tmp_path / "t.yml"
+    f.write_text(NO_TCP_TRUTH)
+    rates = accuracy.rates(accuracy.score([device("192.0.2.21", smb_signing="required")], accuracy.load_truth(f)))
+    assert rates["tcp_miss_rate"] is None and rates["tcp_fp_rate"] is None and rates["service_wrong_rate"] is None
+    assert rates["smbv1_wrong_rate"] is None                    # the truth says nothing about SMBv1
+    assert rates["smb_signing_wrong_rate"] == 0.0 and rates["hosts_miss_rate"] == 0.0
+
+
+def test_the_trend_prints_no_data_as_n_a_and_never_calls_it_better_or_worse(tmp_path, truth_file):
+    site = tmp_path / "lab"
+    make_run(site, "20261119_090000", [device("192.0.2.21", smb_signing="required", smbv1=False)])
+    make_run(site, "20261120_150000", GOOD)
+    no_tcp = tmp_path / "no-tcp.yml"
+    no_tcp.write_text(NO_TCP_TRUTH)
+    lines = accuracy.trend_lines(accuracy.index_runs(site, accuracy.load_truth(no_tcp)))
+    assert "n/a" in lines[1]                                    # tcp has nothing to measure under this truth
+    index = accuracy.index_runs(site, accuracy.load_truth(truth_file))
+    index["runs"][0]["rates"]["tcp_fp_rate"] = None             # an older run that had no reported port
+    text = "\n".join(accuracy.trend_lines(index))
+    assert "tcp_fp_rate n/a -> 0% (not comparable)" in text
+    assert "better" not in next(line for line in text.splitlines() if "tcp_fp_rate" in line)
+
+
+def test_the_index_skips_an_inventory_the_checker_refuses(tmp_path, truth_file):
+    site = tmp_path / "lab"
+    make_run(site, "20261119_090000", ["192.0.2.21"])           # a list, but not of device mappings
+    make_run(site, "20261120_150000", GOOD)
+    index = accuracy.index_runs(site, accuracy.load_truth(truth_file))
+    assert [r["run"] for r in index["runs"]] == ["20261120_150000"]
+    assert index["skipped"][0]["run"] == "20261119_090000" and "unreadable" in index["skipped"][0]["reason"]
+
+
+def test_scan_validate_all_takes_the_site_lock(runs_root, truth_file):
+    make_run(runs_root / "lab", "20261120_150000", GOOD)
+    lock = acquire(runs_root / "lab", shared=False)             # a purge holding the site
+    try:
+        assert cli.main(["validate", "--site", "lab", "--all", "--truth", str(truth_file)]) == 2
+        assert not (runs_root / "lab" / "accuracy-index.json").exists()
+    finally:
+        lock.release()
+    assert cli.main(["validate", "--site", "lab", "--all", "--truth", str(truth_file)]) == 0
+
+
+def test_accuracy_index_json_is_derived_and_a_purge_keeps_it_by_name_not_as_unclassified(tmp_path, monkeypatch):
+    from datetime import datetime
+    from scanengine.site import load_site
+    assert purge.classify("accuracy-index.json") == "derived"
+    monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
+    site = load_site("example")
+    site_dir = tmp_path / "example"
+    site_dir.mkdir()
+    (site_dir / "accuracy-index.json").write_text("{}")
+    plan = purge.build_plan(site, site_dir, policy=site.retention, filters={k: None for k in purge.FILTER_KEYS},
+                            now=datetime(2027, 6, 1, 12, 0).astimezone())
+    assert "accuracy-index.json" not in plan.unclassified
+    assert not [e for e in plan.entries if e.site_rel == "accuracy-index.json"]     # never planned for deletion
+    assert [k.reason for k in plan.kept if k.site_rel == "accuracy-index.json"] == [purge.NO_AGE]
