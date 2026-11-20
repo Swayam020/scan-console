@@ -727,3 +727,18 @@ def test_log_tail_follows_the_newest_log_of_a_multi_tool_stage(runs_root):
                       stages={"ports": StageState(state="running")})
     (ports / "naabu.log").write_text("naabu found 3 ports\n")
     assert manager.log_tail(SITE, "20261112_150000") == "naabu found 3 ports\n"
+
+
+def test_the_console_makes_a_first_time_site_folder_owner_only(tmp_path):
+    """c7 review, 20 Nov (SAFE3): in the console flow the launcher makes the site's runs folder
+    before the engine runs, so it must be owner-only too, or private_mkdir finds it already there
+    and the site's audit log and engine logs stay readable by every local account."""
+    old = os.umask(0)
+    try:
+        site_runs = tmp_path / "runs" / "lab"
+        proc = manager_module.default_launcher([sys.executable, "-c", "pass"],
+                                               site_runs / "engine.log", dict(os.environ))
+        proc.wait(timeout=30)
+    finally:
+        os.umask(old)
+    assert (os.stat(site_runs).st_mode & 0o777) == 0o700

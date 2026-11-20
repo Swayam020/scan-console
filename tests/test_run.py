@@ -244,3 +244,12 @@ def test_local_ips_parses_ip_addr_and_leaves_out_loopback():
            "3: wlo1    inet 192.0.2.83/24 brd 192.0.2.255 scope global wlo1\n")
     fake = lambda cmd, **kw: SimpleNamespace(stdout=out)  # noqa: E731
     assert local_ips(run=fake) == {"192.0.2.83"}     # loopback is governed by scope.allow alone
+
+
+def test_private_mkdir_refuses_a_leaf_that_is_not_a_folder_even_with_exist_ok(tmp_path, open_umask):
+    """c7 review, 20 Nov: as Path.mkdir(exist_ok=True) does. A dangling symlink is the case that
+    reached the race branch every time (exists() follows the link and says no)."""
+    link = tmp_path / "dangling"
+    link.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(FileExistsError):
+        private_mkdir(link, exist_ok=True)

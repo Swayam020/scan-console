@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Protocol
 
 from app.console import unreadable_row
-from scanengine.run import RUN_ID_RE, RunState, now_iso
+from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir
 from scanengine.site import NAME_RE
 
 LOG = logging.getLogger("scan-console.manager")
@@ -87,7 +87,7 @@ def default_launcher(argv: list[str], log_path: Path, env: dict) -> subprocess.P
     engine creates it, and a refusal must leave nothing behind but this file. `env` is this
     process's environment plus SCAN_RUNS_DIR, which is where the engine puts its run folder."""
     log_path = Path(log_path)
-    log_path.parent.mkdir(parents=True, exist_ok=True)     # a first-time site has no folder yet
+    private_mkdir(log_path.parent, exist_ok=True)   # a first-time site has no folder yet (SAFE3)
     with open(log_path, "ab") as log:                      # Popen dups the fd; we just open it
         return subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True,
@@ -401,7 +401,7 @@ class ScanManager:
                   "reason": note}
         try:
             audit = self.runs_root / run_dir.parent.name / "audit.jsonl"
-            audit.parent.mkdir(parents=True, exist_ok=True)
+            private_mkdir(audit.parent, exist_ok=True)               # owner-only (SAFE3)
             with open(audit, "a") as f:                    # the guard appends to the same file
                 f.write(json.dumps(record) + "\n")
         except OSError:

@@ -120,8 +120,8 @@ def private_mkdir(path: Path, exist_ok: bool = False) -> None:
         except FileExistsError:
             # a racing creator made it between the check and here: theirs, not ours to chmod; the
             # leaf itself is still a clash unless the caller allowed one
-            if p == path and not exist_ok:
-                raise
+            if p == path and (not exist_ok or not p.is_dir()):
+                raise                            # as Path.mkdir: a non-folder leaf always clashes
             continue
         os.chmod(p, PRIVATE_DIR_MODE)
 
