@@ -459,6 +459,15 @@ def load_profiles(path) -> dict:
     return {name: validate_profile(str(name), entry) for name, entry in doc.items()}
 
 
+def profile_digest(entry) -> str:
+    """sha256 of one profile entry from config/profiles.yml as canonical JSON (keys sorted), D-23 (Swayam 20 Nov: "record
+    the stages now, hash it later"). The approval hashes only the profile's name, so a run records this digest (run.json
+    and every audit line) with the entry itself: a profile whose stages, ports or nuclei setting changed after the
+    approval shows up in the run's own records. Binding it into the approval hash is SCH1 v1.5."""
+    blob = json.dumps(entry, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
 def extra_ports(profile) -> list[int]:
     """The AI-service ports (AI1) one loaded profile names, [] when it names none."""
     ports = profile.get("extra_ports") if isinstance(profile, dict) else None

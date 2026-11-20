@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from helpers import nmap_xml, plant_run, tool_infos, xhost, xport, xscript
-from scanengine import cli, doctor, environment, oui, tools, webcarry
+from scanengine import cli, doctor, engagement, environment, oui, tools, webcarry
 from scanengine.engagement import load_engagement, new_engagement
 from scanengine.environment import ENV_FILE, Probes
 from scanengine.nuclei_pass_a import PASS_A_RULE
@@ -2047,3 +2047,18 @@ def test_a_rebuild_after_the_address_was_denied_does_not_allow_it(app, monkeypat
     capsys.readouterr()
     assert cli.main(["rebuild", str(seen["ctx"].run_dir), "--site", SITE]) == 0
     assert scopes and all(not scope.allows(NAME_IP) for scope in scopes)
+
+
+def test_run_records_the_profile_definition_it_ran_under(site, monkeypatch):
+    """D-23 (Swayam 20 Nov: "record the stages now, hash it later"): profiles.yml is not part of the
+    approval, so each run records the profile entry exactly as it was loaded, and its digest goes on
+    every audit line; a profile widened after the approval then shows up in the run's own records."""
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    state = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    entry = engagement.load_profiles(cli.CONFIG / "profiles.yml")[state["profile"]]
+    assert state["profile_definition"] == json.loads(json.dumps(entry))
+    assert state["profile_definition"]["stages"] == entry["stages"]
+    assert state["profile_sha256"] == engagement.profile_digest(entry)
+    assert seen["ctx"].guard.audit_extra["profile_sha256"] == state["profile_sha256"]

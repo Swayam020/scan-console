@@ -883,3 +883,14 @@ def test_check_reports_a_host_removed_from_scope_hosts(host_site):
     assert check(eng, host_site, None, "quick", now=NOW, host="app.example.com",
                  current_sha256=approved) == [
         f"host app.example.com is no longer in site {host_site.name}'s scope.hosts"]
+
+
+def test_profile_digest_is_stable_and_changes_with_the_definition():
+    """D-23: the digest of one profile entry, independent of key order; any change to its stages,
+    ports or nuclei setting changes it."""
+    from scanengine.engagement import profile_digest
+    a = {"stages": ["discover", "ports"], "top_ports": 100}
+    assert profile_digest(a) == profile_digest({"top_ports": 100, "stages": ["discover", "ports"]})
+    assert len(profile_digest(a)) == 64
+    assert profile_digest(a) != profile_digest({"stages": ["discover", "ports", "versions"], "top_ports": 100})
+    assert profile_digest(a) != profile_digest({"stages": ["discover", "ports"], "top_ports": 1000})

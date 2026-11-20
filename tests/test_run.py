@@ -55,9 +55,28 @@ def test_the_new_fields_are_the_last_fields_of_the_dataclass():
     # each new field is APPENDED, so a run.json written by an older version still loads:
     # `pre_run_gaps` (the doctor's gate), then the two `targets*` fields scanengine.resolve records
     # and `ports_extra` (the site's optional `ports:` block), the most recent
-    assert [f.name for f in dataclasses.fields(RunState)][-12:] == [
+    assert [f.name for f in dataclasses.fields(RunState)][-14:] == [
         "site", "engagement", "scope_sha256", "tools", "full_web", "ranges",
-        "engagement_checksum", "pre_run_gaps", "targets", "targets_refused", "ports_extra", "engine_commit"]
+        "engagement_checksum", "pre_run_gaps", "targets", "targets_refused", "ports_extra", "engine_commit",
+        "profile_definition", "profile_sha256"]      # D-23
+
+
+def test_the_profile_record_round_trips_and_an_older_run_json_reads_none(tmp_path):
+    """D-23: a run.json written before profile_definition / profile_sha256 existed still loads, with None."""
+    state = RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
+                     started="2026-11-12T14:50:00+05:30", scanner_ip=None, privileged=False,
+                     stages={}, site="example",
+                     profile_definition={"stages": ["discover", "ports"], "top_ports": 100},
+                     profile_sha256="e" * 64)
+    state.save(tmp_path)
+    back = RunState.load(tmp_path)
+    assert back.profile_definition == {"stages": ["discover", "ports"], "top_ports": 100}
+    assert back.profile_sha256 == "e" * 64
+    raw = json.loads((tmp_path / "run.json").read_text())
+    del raw["profile_definition"], raw["profile_sha256"]
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    older = RunState.load(tmp_path)
+    assert older.profile_definition is None and older.profile_sha256 is None
 
 
 def test_the_engine_commit_round_trips_and_an_older_run_json_reads_none(tmp_path):
