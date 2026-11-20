@@ -20,6 +20,8 @@ import fcntl
 import os
 from pathlib import Path
 
+from scanengine.run import private_mkdir
+
 LOCK_FILE = ".purge.lock"     # dot-prefixed, so no run listing can mistake it for a run
 
 
@@ -52,8 +54,10 @@ class SiteLock:
 def acquire(site_dir: Path, *, shared: bool, block: bool = False) -> SiteLock:
     """Take the site's lock: shared to read a site, exclusive to purge one. Without `block` a busy
     site raises at once; with it the call sits in flock until the site is free. The site dir is
-    created if absent, so locking a site that has never been scanned needs no check of its own."""
-    site_dir.mkdir(parents=True, exist_ok=True)
+    created if absent, so locking a site that has never been scanned needs no check of its own —
+    owner-only, as every folder the engine makes for run data is (SAFE3; an existing one is left
+    as it is, see scanengine/run.py private_mkdir)."""
+    private_mkdir(site_dir, exist_ok=True)
     path = site_dir / LOCK_FILE
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     lock_op = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if block else fcntl.LOCK_NB)

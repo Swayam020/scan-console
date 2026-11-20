@@ -22,6 +22,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from scanengine.run import private_mkdir
+
 AUDIT = "audit.jsonl"
 ROTATED_GLOB = "audit-*.jsonl"   # every name rotated_name gives; never matches AUDIT
 ROTATED_MAX = 100                # first free of 1..100 for one second, then refuse
@@ -34,8 +36,9 @@ class RotateRefused(ValueError):
 
 
 def append(path: Path, record: dict) -> None:
-    """One audit line, created parents included; append mode, so nothing already written moves."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """One audit line, created parents included (owner-only, like every folder the engine makes for
+    a site's data: SAFE3); append mode, so nothing already written moves."""
+    private_mkdir(path.parent, exist_ok=True)
     with open(path, "a") as f:
         f.write(json.dumps(record) + "\n")
 
@@ -77,8 +80,9 @@ def _free_name(site_dir: Path, ts: datetime) -> Path | None:
 def rotate(site_dir: Path, *, max_bytes: int, ts: datetime, site: str) -> dict | None:
     """Rename an over-large `audit.jsonl` aside, hash what was moved, then append the handover line
     to the new log and return it; None when there is nothing to rotate, in which case the log is not
-    even opened. The site dir is always `runs_dir()/<site>` and is created here if it is absent."""
-    site_dir.mkdir(parents=True, exist_ok=True)
+    even opened. The site dir is always `runs_dir()/<site>` and is created here, owner-only, if
+    it is absent."""
+    private_mkdir(site_dir, exist_ok=True)
     live = site_dir / AUDIT
     if not live.is_file() or live.stat().st_size <= max_bytes:
         return None                       # strictly over the cap rotates; at it, nothing happens

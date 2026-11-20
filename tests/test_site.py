@@ -91,6 +91,50 @@ def test_wazuh_site_loads(tmp_path):
     assert site.timezone == "UTC" and site.tz().key == "UTC"
 
 
+# --- the credential file is the SIEM password: owner-only at load (SAFE3, 20 Nov) ------------
+
+def cred_file(tmp_path, mode: int) -> Path:
+    path = tmp_path / "secrets" / "ssh-pass"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("not-a-real-secret\n", encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o444], ids=oct)
+def test_a_group_or_other_readable_credential_file_is_refused_naming_file_and_mode(tmp_path, mode):
+    cred = cred_file(tmp_path, mode)
+    make_site(tmp_path, "lab", config=site_config("lab", siem=wazuh_siem(tmp_path, cred=cred)))
+    with pytest.raises(SiteError) as err:
+        load_site("lab", root=tmp_path)
+    msg = str(err.value)
+    assert str(tmp_path / "lab" / "site.yml") in msg and "siem.credential_file" in msg
+    assert str(cred) in msg and f"{mode:04o}" in msg and "chmod 600" in msg
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o400, 0o700], ids=oct)
+def test_an_owner_only_credential_file_loads(tmp_path, mode):
+    cred = cred_file(tmp_path, mode)
+    make_site(tmp_path, "lab", config=site_config("lab", siem=wazuh_siem(tmp_path, cred=cred)))
+    assert load_site("lab", root=tmp_path).credential_file == cred
+
+
+def test_the_mode_checked_is_the_file_a_symlink_names(tmp_path):
+    """The password is read through the link, so the target's bits are the ones that matter."""
+    target = cred_file(tmp_path, 0o644)
+    link = tmp_path / "cred-link"
+    link.symlink_to(target)
+    make_site(tmp_path, "lab", config=site_config("lab", siem=wazuh_siem(tmp_path, cred=link)))
+    with pytest.raises(SiteError, match="0644"):
+        load_site("lab", root=tmp_path)
+
+
+def test_a_missing_credential_file_still_loads(tmp_path):
+    # unchanged: a file not (yet) where the site says is the doctor's fix line, not a load refusal
+    make_site(tmp_path, "lab", config=site_config("lab", siem=wazuh_siem(tmp_path)))
+    assert not load_site("lab", root=tmp_path).credential_file.exists()
+
+
 def test_rules_file_none_when_absent(tmp_path):
     make_site(tmp_path, "lab")
     assert load_site("lab", root=tmp_path).rules_file() is None

@@ -1,5 +1,6 @@
 """run.json: what a run is and how far each stage has got. Written atomically on every change,
 so the console (M2) can poll it while the pipeline runs."""
+import errno
 import json
 import os
 import re
@@ -90,6 +91,41 @@ def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+# Run folders and a site's runs folder hold the client's data — addresses, banners, findings, the
+# audit log's argv — so the engine makes every one it creates owner-only (SAFE3, architect review
+# 20 Nov). Only folders made here are set: one that already exists is someone's choice (an
+# operator's shared runs root, a site folder the console made first) and is left exactly as it is.
+PRIVATE_DIR_MODE = 0o700
+
+
+def private_mkdir(path: Path, exist_ok: bool = False) -> None:
+    """`path.mkdir(parents=True)`, except that each folder this call creates — the leaf and any
+    missing parent — is 0700. mkdir's own mode is masked by the umask, which may only take bits
+    away; the chmod after it makes the mode exactly 0700 whatever the umask, so a run started from
+    a shell with umask 000 is as private as one started from a normal one. An existing leaf raises
+    FileExistsError unless `exist_ok` (and is then not chmodded), as Path.mkdir does."""
+    path = Path(path)
+    missing = []
+    for p in (path, *path.parents):
+        if p.exists():
+            break
+        missing.append(p)
+    if not missing:
+        if not exist_ok or not path.is_dir():
+            raise FileExistsError(errno.EEXIST, "File exists", str(path))
+        return
+    for p in reversed(missing):                  # outermost first
+        try:
+            p.mkdir(mode=PRIVATE_DIR_MODE)
+        except FileExistsError:
+            # a racing creator made it between the check and here: theirs, not ours to chmod; the
+            # leaf itself is still a clash unless the caller allowed one
+            if p == path and not exist_ok:
+                raise
+            continue
+        os.chmod(p, PRIVATE_DIR_MODE)
+
+
 def new_run_dir(runs_dir: Path, now: datetime) -> Path:
     base = now.strftime("%Y%m%d_%H%M%S")
     candidate, n = base, 1
@@ -97,7 +133,7 @@ def new_run_dir(runs_dir: Path, now: datetime) -> Path:
         n += 1
         candidate = f"{base}-{n}"
     path = runs_dir / candidate
-    path.mkdir(parents=True)
+    private_mkdir(path)                          # and the site folder too, if this run makes it
     return path
 
 
