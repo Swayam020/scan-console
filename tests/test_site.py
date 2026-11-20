@@ -427,3 +427,26 @@ def test_site_intensity_tls_and_port_rate_are_loaded(tmp_path):
 def test_example_site_uses_default_intensity(monkeypatch):
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
     assert load_site("example").intensity == DEFAULT_INTENSITY
+
+
+# --- siem.host: an address or a hostname, never an ssh option (M1) ---------------------------------
+
+@pytest.mark.parametrize("host", [
+    "-oProxyCommand=id", "-V", "-v.example.com",              # option-shaped: ssh would parse them
+    "siem-reader@-oProxyCommand=id", "-user@198.51.100.9",     # ... behind a user part too
+    "host name", "198.51.100.9 ", "wazuh\tlab",               # whitespace
+    "wazuh;id", "$(id).example", "wazuh`id`", "a/b.example",  # shell and path metacharacters
+    "a..b", ".wazuh.example", "trailing.dot.", "bad_label.example", "a.-b.example", "a-.example",
+    "256.1.1.1", "198.51.100", "2001:db8::1", "@198.51.100.9", "a@b@198.51.100.9",
+    "x" * 64 + ".example"])
+def test_a_siem_host_that_is_not_an_address_or_a_hostname_is_refused(tmp_path, host):
+    make_site(tmp_path, "lab", config=site_config("lab", siem=wazuh_siem(tmp_path, host=host)))
+    with pytest.raises(SiteError, match=r"site\.yml: siem\.host"):
+        load_site("lab", root=tmp_path)
+
+
+@pytest.mark.parametrize("host", ["198.51.100.9", "wazuh.lab.example", "wazuh-mgr", "Wazuh.Lab.Example",
+                                  "siem-reader@198.51.100.9", "siem_reader@siem.lab.example"])
+def test_a_siem_host_that_is_an_ipv4_address_or_a_hostname_loads(tmp_path, host):
+    make_site(tmp_path, "lab", config=site_config("lab", siem=wazuh_siem(tmp_path, host=host)))
+    assert load_site("lab", root=tmp_path).siem_host == host

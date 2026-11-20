@@ -128,3 +128,22 @@ def test_password_stays_out_of_argv_and_env(tmp_path, monkeypatch):
     assert SshRunner(HOST, tmp_path / "ssh-pass")("x", []) == ""
     assert "s3cret" not in seen["argv"]
     assert all("s3cret" not in str(v) for v in seen["env"].values())
+
+
+@pytest.mark.parametrize("host", [HOST, "-oProxyCommand=id"])
+def test_the_ssh_argv_ends_its_options_before_the_host(tmp_path, monkeypatch, host):
+    """`--` sits right before the destination, so even a host that reached here option-shaped
+    (site.py refuses one; this is the second wall) is a destination to ssh, never an option."""
+    (tmp_path / "ssh-pass").write_text("s3cret")
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(wazuh.subprocess, "run", fake_run)
+    SshRunner(host, tmp_path / "ssh-pass")("x", ["a"])
+    argv = seen["argv"]
+    at = argv.index(host)
+    assert argv[at - 1] == "--" and argv.count("--") == 1
+    assert argv[at + 1:] == ["sudo python3 - a"]

@@ -5,6 +5,7 @@ SCAN_SITES_DIR overrides where sites live. site.yml holds no secrets: the SIEM c
 must resolve outside the repo. Every refusal is a SiteError naming the offending file.
 """
 import base64
+import ipaddress
 import hashlib
 import os
 import re
@@ -16,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from scanengine.coverage import CoverageConfig, parse_coverage
-from scanengine.hostscope import HOSTS_FILE, HostPattern, load_host_patterns
+from scanengine.hostscope import HOSTS_FILE, MAX_LABEL, MAX_NAME, HostPattern, load_host_patterns
 from scanengine.intensity import DEFAULT_INTENSITY, Intensity, parse_intensity
 from scanengine.scope import Scope
 
@@ -274,6 +275,32 @@ def _expanded(value) -> Path:
     return Path(os.path.expanduser(str(value)))
 
 
+# siem.host: `[user@]host`, the host an IPv4 literal or an RFC 1123 hostname. The host lands in an ssh
+# argv (wazuh.SshRunner), so a value ssh could read as an option (`-oProxyCommand=...`), or one holding
+# whitespace or any character a hostname cannot, is refused here, at load (M1). Label lengths are
+# hostscope's (RFC 1035); a label is letters, digits and inner hyphens, never a leading or trailing one.
+SIEM_USER = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}")
+SIEM_LABEL = re.compile(rf"[A-Za-z0-9](?:[A-Za-z0-9-]{{0,{MAX_LABEL - 2}}}[A-Za-z0-9])?")
+SIEM_HOST_RULE = ("an IPv4 address or an RFC 1123 hostname, optionally after `user@`; "
+                  "no leading '-', no whitespace, no other characters")
+
+
+def _siem_host_ok(value: str) -> bool:
+    """Is this `[user@]host`, the user a plain login name and the host an IPv4 literal or an RFC 1123
+    hostname? A dotted all-digit name is an address or nothing (RFC 1123 §2.1)."""
+    user, at, host = value.rpartition("@")
+    if at and SIEM_USER.fullmatch(user) is None:
+        return False
+    try:
+        ipaddress.IPv4Address(host)
+        return True
+    except ValueError:
+        pass
+    labels = host.split(".")
+    return (0 < len(host) <= MAX_NAME and all(SIEM_LABEL.fullmatch(label) for label in labels)
+            and not labels[-1].isdigit())
+
+
 def load_site(name: str, root: Path | None = None) -> Site:
     root = Path(root) if root is not None else sites_dir()
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
@@ -311,6 +338,8 @@ def load_site(name: str, root: Path | None = None) -> Site:
         host = siem.get("host")
         if not isinstance(host, str) or not host.strip():
             raise SiteError(f"{f}: siem.host must be a non-empty string for type wazuh")
+        if not _siem_host_ok(host):
+            raise SiteError(f"{f}: siem.host {host!r} must be {SIEM_HOST_RULE}")
         if "credential_file" not in siem:
             raise SiteError(f"{f}: siem.credential_file is required for type wazuh")
         siem_host = host

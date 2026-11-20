@@ -132,11 +132,13 @@ class SshRunner:
             env = {**os.environ, "SSH_ASKPASS": str(askpass), "SSH_ASKPASS_REQUIRE": "force",
                    "DISPLAY": os.environ.get("DISPLAY", ":0")}
             remote = "sudo python3 - " + " ".join(shlex.quote(a) for a in args)
+            # `--` ends ssh's options, so the host is only ever the destination (OpenSSH getopt;
+            # checked with `ssh -G -- -oProxyCommand=id x`: refused as a hostname, never an option). M1
             try:
                 proc = subprocess.run(
                     ["ssh", "-q", "-o", "StrictHostKeyChecking=accept-new",
                      "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
-                     "-o", "NumberOfPasswordPrompts=1", self.host, remote],
+                     "-o", "NumberOfPasswordPrompts=1", "--", self.host, remote],
                     input=script, capture_output=True, text=True, env=env, timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 raise WazuhError(f"ssh to {self.host} timed out after {self.timeout} s") from None
