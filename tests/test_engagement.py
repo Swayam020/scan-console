@@ -980,3 +980,13 @@ def test_engagement_preset_round_trips_and_only_a_named_preset_changes_the_check
     eng = load_engagement(site, EID)
     assert eng.intensity.preset == "today" and eng.intensity.preset_explicit
     assert engagement_checksum(eng) != base
+
+
+@pytest.mark.parametrize("preset", ["today", "scale"])
+@pytest.mark.parametrize("keys", [{}, {"web_rps": 40, "web_concurrency": 8},
+                                  {"web_rps": 40, "web_concurrency": 8, "port_rate": 100}])
+def test_a_hand_built_intensity_reloads_with_its_own_preset(site, preset, keys):
+    """The approval writer must never make an approval louder than the Intensity it was handed."""
+    new(site, intensity=Intensity(preset=preset, **keys))
+    got = load_engagement(site, EID).intensity          # never raises
+    assert got.preset == preset

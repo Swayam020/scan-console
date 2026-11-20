@@ -278,7 +278,10 @@ def _intensity_doc(intensity: Intensity) -> dict:
     """The intensity block as written and hashed: preset and each key only when the file named it,
     so an approval written before any of them existed keeps the same checksum."""
     doc: dict = {}
-    if intensity.preset_explicit:
+    # name the preset whenever re-parsing the doc would lose it or refuse it: a non-scale preset, or
+    # a block without both web keys (which only a preset may stand in for)
+    if (intensity.preset_explicit or intensity.preset != "scale"
+            or intensity.web_rps is None or intensity.web_concurrency is None):
         doc["preset"] = intensity.preset
     for key in KEYS:                      # only what the file named: an old approval hashes as before
         if getattr(intensity, key) is not None:
