@@ -420,8 +420,10 @@ def cmd_run(args) -> int:
                 return _refused(f"run {args.run_id} already exists under {site_runs}")
             private_mkdir(run_dir)                      # a racing same-id start raises and exits 2
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
+        profile_sha = engagement.profile_digest(profile)     # D-23: the profile as run, on every audit line
         audit_extra = {"site": site.name, "engagement": eng.id,
-                       "engagement_checksum": approval_hash, "scope_sha256": scope_hash}
+                       "engagement_checksum": approval_hash, "scope_sha256": scope_hash,
+                       "profile_sha256": profile_sha}
         if named is not None:
             # which name answered to which address, on every audit line; not `targets`, the key the
             # guard's own ALLOWED record uses for the call's targets (guard merges record over extra)
@@ -453,7 +455,10 @@ def cmd_run(args) -> int:
                          # the ports this site asked for beyond its profile's, looked up at run start:
                          # the run page shows them even when the ports stage never ran
                          ports_extra=list(site.ports_extra()) or None,
-                         engine_commit=engineversion.engine_commit())   # which engine built it (ACC1)
+                         engine_commit=engineversion.engine_commit(),   # which engine built it (ACC1)
+                         # D-23: what the profile meant when this run started (profiles.yml is not hashed)
+                         profile_definition=json.loads(json.dumps(profile, default=str)),
+                         profile_sha256=profile_sha)
         state.save(run_dir)
         resolved, notes = resolve_intensity(site.intensity, eng.intensity)
         for note in notes:

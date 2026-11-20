@@ -917,3 +917,14 @@ def test_a_profile_without_a_stages_list_allows_no_stage(tmp_path):
     problems = stage_problems(profiles, "quick", ["discover"])
     assert problems and "profiles.yml: quick: stages: none" in problems[0]
     assert stage_problems(profiles, "nope", ["discover"])     # an unknown profile allows nothing
+
+
+def test_profile_digest_is_stable_and_changes_with_the_definition():
+    """D-23: the digest of one profile entry, independent of key order; any change to its stages,
+    ports or nuclei setting changes it."""
+    from scanengine.engagement import profile_digest
+    a = {"stages": ["discover", "ports"], "top_ports": 100}
+    assert profile_digest(a) == profile_digest({"top_ports": 100, "stages": ["discover", "ports"]})
+    assert len(profile_digest(a)) == 64
+    assert profile_digest(a) != profile_digest({"stages": ["discover", "ports", "versions"], "top_ports": 100})
+    assert profile_digest(a) != profile_digest({"stages": ["discover", "ports"], "top_ports": 1000})

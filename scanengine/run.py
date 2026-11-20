@@ -73,6 +73,11 @@ class RunState:
     # the git commit of the engine that wrote this run (scanengine.engineversion): None outside a git checkout and for
     # a run.json written before this key existed. ACC1's index (`scan validate --all`) compares runs by it.
     engine_commit: str | None = None
+    # D-23: the profile entry from config/profiles.yml exactly as this run loaded it, and its digest
+    # (scanengine.engagement.profile_digest), which also goes on every audit line. The approval names
+    # only the profile, so this is how a later edit to the profile shows up. None in older run.json files.
+    profile_definition: dict | None = None
+    profile_sha256: str | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
