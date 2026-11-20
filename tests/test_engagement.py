@@ -883,3 +883,41 @@ def test_check_reports_a_host_removed_from_scope_hosts(host_site):
     assert check(eng, host_site, None, "quick", now=NOW, host="app.example.com",
                  current_sha256=approved) == [
         f"host app.example.com is no longer in site {host_site.name}'s scope.hosts"]
+
+
+# --- SAFE1: an approval binds the profile's stages, not just its name ---------------------------
+# `check` compares the profile name against the approval; `stage_problems` is what makes that name
+# mean something: a run may narrow its profile's stages, never add one the profile does not list.
+
+def _shipped():
+    return load_profiles(CONFIG_DIR / "profiles.yml")
+
+
+def test_a_stage_outside_quick_is_refused_naming_the_stage_the_profile_and_the_field():
+    from scanengine.engagement import stage_problems
+    problems = stage_problems(_shipped(), "quick", ["discover", "versions"])
+    assert len(problems) == 1                                  # discover is quick's own
+    assert "'versions'" in problems[0] and "'quick'" in problems[0]
+    assert "profiles.yml: quick: stages: discover, ports, web, wazuh" in problems[0]
+
+
+def test_every_stage_outside_the_profile_gets_its_own_line_once():
+    from scanengine.engagement import stage_problems
+    problems = stage_problems(_shipped(), "quick", ["versions", "tls", "versions", "smb"])
+    assert [re.search(r"stage '(\w+)'", p).group(1) for p in problems] == ["versions", "tls", "smb"]
+
+
+def test_a_subset_of_the_profile_is_allowed():
+    from scanengine.engagement import stage_problems
+    assert stage_problems(_shipped(), "standard", ["ports", "web"]) == []
+    assert stage_problems(_shipped(), "quick", ["discover", "ports", "web", "wazuh"]) == []
+    assert stage_problems(_shipped(), "full", ["tls"]) == []
+
+
+def test_a_profile_without_a_stages_list_allows_no_stage(tmp_path):
+    """A hand-edited entry with no `stages:` is not an unbounded profile: every stage is refused."""
+    from scanengine.engagement import stage_problems
+    profiles = load_profiles(write_profiles(tmp_path, "quick: {top_ports: 100}\n"))
+    problems = stage_problems(profiles, "quick", ["discover"])
+    assert problems and "profiles.yml: quick: stages: none" in problems[0]
+    assert stage_problems(profiles, "nope", ["discover"])     # an unknown profile allows nothing

@@ -392,6 +392,26 @@ def test_post_with_no_stages_selected_is_refused(tmp_path, monkeypatch):
     assert launcher.argvs == []
 
 
+def test_post_with_a_stage_outside_the_profile_is_refused(tmp_path, monkeypatch):
+    """SAFE1: the form refuses what `scan run` refuses — a `quick` run asking for `versions` — in
+    the engine's own line (`engagement.stage_problems`), and launches nothing."""
+    from scanengine.engagement import load_profiles, stage_problems
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, stages=["discover", "versions"])
+    assert resp.status_code == 400
+    expected = stage_problems(load_profiles(web_scans.PROFILES_FILE), "quick", ["versions"])
+    assert expected and expected[0] in unescape(resp.text)
+    assert launcher.argvs == []
+
+
+def test_post_with_a_subset_of_the_profiles_stages_starts_the_run(tmp_path, monkeypatch):
+    """SAFE1: narrowing is allowed — `standard` with only ports and web is launched as asked."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    resp = post(client, app, profile="standard", stages=["ports", "web"])
+    assert resp.status_code == 303
+    assert flag(launcher.argvs[0], "--stages") == "ports,web"
+
+
 def test_a_valid_post_starts_the_run_and_redirects_to_its_page(tmp_path, monkeypatch):
     app, launcher, client = build(tmp_path, monkeypatch)
     resp = post(client, app)

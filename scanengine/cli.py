@@ -287,6 +287,15 @@ def cmd_run(args) -> int:
     unknown = sorted(set(selected) - set(STAGE_ORDER))
     if unknown:
         return _refused(f"unknown stage {unknown[0]!r}; choose from {', '.join(STAGE_ORDER)}")
+    # SAFE1: the approval names a profile, so the profile's own stages are all it approves. A run
+    # may narrow them (`--stages ports,web` under standard), never add one: a quick approval is not
+    # an approval for `versions`. One line per stage, before the gate and the run folder; the same
+    # function refuses the console's form, so both say it in the same words.
+    outside = engagement.stage_problems(profiles, args.profile, selected)
+    for problem in outside:
+        print(problem, file=sys.stderr)
+    if outside:
+        return 2
     if args.run_id is not None and not RUN_ID_RE.match(args.run_id):
         return _refused(f"run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2 for a second run in the same second")

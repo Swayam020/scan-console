@@ -2,8 +2,9 @@
 
 The page checks what the CLI checks — the site loads, the engagement is in window and covers the
 range, every typed hostname and the profile, the range sits inside the site scope and leaves
-targets, and this host can run the stages the form selected — using the engine's own functions, so
-a refusal here says what the CLI would have said, before a run folder or a child process exists.
+targets, the stages the form selected are ones the chosen profile runs, and this host can run
+them — using the engine's own functions, so a refusal here says what the CLI would have said,
+before a run folder or a child process exists.
 The engine re-checks everything anyway (spec §7 "M2 decisions").
 
 STAGE_ORDER and profiles.yml: the app must not import the engine's pipeline — it pulls in
@@ -25,7 +26,7 @@ from scanengine import doctor, tools, vulns
 from scanengine import exceptions as site_exceptions
 from scanengine.engagement import Engagement, EngagementError
 from scanengine.engagement import check as engagement_check, load_engagement
-from scanengine.engagement import load_profiles
+from scanengine.engagement import load_profiles, stage_problems
 from scanengine.engagement import ProfileError
 from scanengine.hostscope import split_hosts
 from scanengine.run import local_ips
@@ -299,6 +300,11 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
         errors.append(f"unknown stage {s!r}; choose from {', '.join(STAGE_ORDER)}")
     if not chosen_stages:
         errors.append("choose at least one stage: " + ", ".join(STAGE_ORDER))
+    if profile in known:                         # an unknown profile is already its own line above
+        # SAFE1: the stages the approved profile runs, never more — the engine's own check, so the
+        # form refuses exactly what `scan run` would. The unknown names were refused just above.
+        errors.extend(stage_problems(known, profile,
+                                     [s for s in chosen_stages if s in STAGE_ORDER]))
     if chosen is not None and range:                 # no range typed: the names are the targets
         try:
             targets = chosen.scope().hosts(range, exclude=local_ips())
