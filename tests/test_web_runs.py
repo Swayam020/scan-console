@@ -724,3 +724,18 @@ def test_an_older_run_page_is_unchanged(tmp_path, monkeypatch):
     assert "/stop" not in body                                     # a finished run cannot be stopped
     assert "<dt>Range</dt>" in body                                # the label line, as today
     assert "Targets" not in body                                   # and no block to fill in
+
+
+def test_a_finished_run_with_a_partial_versions_stage_matches_the_live_poller(tmp_path, monkeypatch):
+    """Versions missed some hosts, so that stage ended `partial`: it reached its end, so it counts
+    as finished (meter at 100%), and the sub-line names it, the same words app.js writes while the
+    run is live. The finished page must never say 'none skipped or failed' over a partial stage."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    names = ("discover", "ports", "versions", "web", "analyse")
+    stages = {n: StageState(state="done") for n in names}
+    stages["versions"] = StageState(state="partial")
+    plant_run(tmp_path / "runs", DONE_ID, state="partial", stages=stages)
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert stages_kpi(body) == (5, 5)
+    assert stages_note(body) == "1 stage partial"
+    assert 'class="stages-meter" style="width: 100%"' in body
