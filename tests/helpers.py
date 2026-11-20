@@ -48,19 +48,64 @@ def nmap_xml(*hosts):
     return "<?xml version='1.0'?><nmaprun>" + "".join(hosts) + "</nmaprun>"
 
 
+DEFAULT_TEST_SCOPE = (["192.0.2.0/24"], ["192.0.2.1/32"])   # make_ctx's and vet_calls' default
+
+# Every vetting FakeGuard made since the last drain; conftest.py drains it around each test and
+# fails the test on any refusal (fake_guard_refusals). A plain list, not weak references: a test
+# that drops its guard before it returns must still answer for the calls that guard saw.
+_VETTING_GUARDS: list["FakeGuard"] = []
+
+
 class FakeGuard:
     """Records calls and writes canned output files instead of running tools. `handler`, when
     given, plays the tool instead: handler(tool, args, log_name) writes what that one call would
-    and returns its exit code (stages that call several tools, or one tool per target)."""
+    and returns its exit code (stages that call several tools, or one tool per target).
+
+    Every call is also vetted, as it is recorded, by the real allow-only grammar (TEST1, architect
+    review 20 Nov): a fake that took any argv proved only that the stage built *an* argv, not one
+    the real guard would have let run, and the opt-in `vet_calls()` was easy to forget. The vet
+    uses the scope, names and templates root of the StageContext the guard was last handed to by
+    `make_ctx` (or the helpers' default scope when it never was), and a refusal is *recorded* in
+    `grammar_refusals`, never raised into the stage: a stage that catches Refused would turn the
+    finding into a quiet "refused" branch and the test might still pass. The conftest.py hook
+    fails the test instead, listing every refused call with the grammar's reason.
+
+    `vet=False` is the explicit opt-out for a test that records an invalid argv on purpose (a
+    stage handed a hostile value, a fake tool the grammar does not know); each such construction
+    says why in a comment next to it."""
 
     def __init__(self, run_dir: Path, outputs: dict[str, str] | None = None, rc: int = 0,
-                 handler=None):
+                 handler=None, vet: bool = True):
         self.run_dir, self.outputs, self.rc, self.handler = run_dir, outputs or {}, rc, handler
         self.calls: list[tuple[str, list[str]]] = []
         self.logs: list[str] = []
         self.timeouts: list[float | None] = []
         self.stopped = False
         self.intensity = None        # like Guard.intensity; None = the product default
+        self.vet = vet
+        # what the grammar is vetted against; make_ctx sets these from the context it builds
+        self.vet_scope: Scope | None = None
+        self.vet_names: NameMap = NameMap()
+        self.vet_templates: Path | None = None
+        self.grammar_refusals: list[str] = []      # "tool argv: reason", one per refused call
+        if vet:
+            _VETTING_GUARDS.append(self)
+
+    def _vet(self, tool: str, args: list[str]) -> None:
+        """Put one recorded call through the real grammar; record (not raise) a refusal."""
+        from scanengine.grammar import GRAMMARS, Ctx, Refused
+        scope = self.vet_scope or make_scope(*DEFAULT_TEST_SCOPE)
+        if self.vet_names.pairs and self.vet_scope is None:
+            scope = scope.with_names(self.vet_names)
+        ctx = Ctx(scope, self.run_dir, self.vet_templates or self.run_dir / "tpl",
+                  names=self.vet_names)
+        try:
+            grammar = GRAMMARS.get(tool)
+            if grammar is None:
+                raise Refused(f"tool {tool!r} is not on the allow-list")
+            grammar.vet(list(args), ctx)
+        except Refused as exc:
+            self.grammar_refusals.append(f"{tool} {args!r}: {exc}")
 
     def mass_parallel(self) -> int:
         """What the real Guard injects as testssl-mass MAX_PARALLEL for self.intensity."""
@@ -69,6 +114,8 @@ class FakeGuard:
 
     def call(self, tool, args, log_name, timeout=None):
         self.calls.append((tool, list(args)))
+        if self.vet:
+            self._vet(tool, list(args))
         self.logs.append(log_name)
         self.timeouts.append(timeout)
         if self.handler is not None:
@@ -76,6 +123,14 @@ class FakeGuard:
         for name, content in self.outputs.items():
             (self.run_dir / name).write_text(content)
         return self.rc
+
+
+def fake_guard_refusals() -> list[str]:
+    """Every grammar refusal any vetting FakeGuard recorded since the last call, and forget those
+    guards: conftest.py calls it before a test (to start clean) and after (to fail on any)."""
+    out = [msg for g in _VETTING_GUARDS for msg in g.grammar_refusals]
+    _VETTING_GUARDS.clear()
+    return out
 
 
 def tool_infos(*found: str, privileged=(), rejected=()) -> dict[str, ToolInfo]:
@@ -106,13 +161,19 @@ def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None,
         kw["report_counts"] = report_counts
     if templates_dir is not None:
         kw["templates_dir"] = templates_dir
-    scope = scope or make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"])
+    scope = scope or make_scope(*DEFAULT_TEST_SCOPE)
     names = as_name_map(names)
     if names.pairs:
         scope = scope.with_names(names)
+    guard = guard or FakeGuard(run_dir)
+    if isinstance(guard, FakeGuard):
+        # the fake vets each call against this context, the way cli.py builds the real guard's
+        # Ctx from the same scope (names on it), the same map and the site's templates root
+        guard.vet_scope, guard.vet_names = scope, names
+        guard.vet_templates = templates_dir
     return StageContext(run_dir=run_dir, target_range=target_range, scope=scope,
                         targets=targets, ports_extra=ports_extra,
-                        guard=guard or FakeGuard(run_dir), profile=profile or {},
+                        guard=guard, profile=profile or {},
                         local_ips={"192.0.2.6"}, read_neigh=lambda: neigh,
                         started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6",
                         config_dir=run_dir, siem=siem, site_rules=site_rules,
@@ -126,7 +187,7 @@ def vet_calls(guard: "FakeGuard", scope=None, run_dir: Path | None = None,
     a call that names a host and pins it vets the way the real guard's context would let it."""
     from scanengine.grammar import GRAMMARS, Ctx
     names = as_name_map(names)
-    scope = scope or make_scope(["192.0.2.0/24"], deny=["192.0.2.1/32"])
+    scope = scope or make_scope(*DEFAULT_TEST_SCOPE)
     if names.pairs:      # as cli.py builds the real one: the map is on the scope too, which is
         scope = scope.with_names(names)    # what puts a name's address in scope for this run
     ctx = Ctx(scope, run_dir or guard.run_dir, (run_dir or guard.run_dir) / "tpl", names=names)
