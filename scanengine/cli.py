@@ -114,7 +114,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import (analyst, baseline, cdn, doctor, engagement, environment, evalcorpus,
+from scanengine import (analyst, baseline, cdn, doctor, engagement, engineversion, environment, evalcorpus,
                         hostscope, inventory, onboarding, oui, purge, purge_delete, report,
                         report_vulns, resolve, rulestats, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
@@ -415,7 +415,8 @@ def cmd_run(args) -> int:
                                           if named is not None else None),
                          # the ports this site asked for beyond its profile's, looked up at run start:
                          # the run page shows them even when the ports stage never ran
-                         ports_extra=list(site.ports_extra()) or None)
+                         ports_extra=list(site.ports_extra()) or None,
+                         engine_commit=engineversion.engine_commit())   # which engine built it (ACC1)
         state.save(run_dir)
         resolved, notes = resolve_intensity(site.intensity, eng.intensity)
         for note in notes:
@@ -734,7 +735,8 @@ def cmd_import(args) -> int:
         # which did run.
         RunState(id=run_dir.name, range=args.range, profile="imported", started=args.started,
                  scanner_ip=args.scanner_ip, privileged=False, stages={}, state="imported",
-                 finished=args.started, site=site.name).save(run_dir)
+                 finished=args.started, site=site.name,
+                 engine_commit=engineversion.engine_commit()).save(run_dir)
         table = _oui_table(Path(args.oui) if args.oui else None)
         _vulns_step(run_dir, site.scope(), table)
         done = _analyse(run_dir, site, site.scope(), table, args.range, "imported")

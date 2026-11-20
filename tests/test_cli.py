@@ -609,6 +609,21 @@ def test_import_harness_writes_under_the_site(site, tmp_path):
     assert "devices 1" in cli.summary(run_dir)
 
 
+def test_run_records_the_engine_commit_in_run_json(site, monkeypatch):
+    """ACC1's index compares runs across engine versions, so run.json says which commit built the run."""
+    monkeypatch.setattr(cli.engineversion, "engine_commit", lambda root=None: "c" * 40)
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    assert json.loads((seen["ctx"].run_dir / "run.json").read_text())["engine_commit"] == "c" * 40
+
+
+def test_an_import_records_the_engine_commit_too(site, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.engineversion, "engine_commit", lambda root=None: "d" * 40)
+    state = json.loads((imported_run(tmp_path) / "run.json").read_text())
+    assert state["engine_commit"] == "d" * 40
+
+
 def test_import_harness_records_state_imported(site, tmp_path):
     """Item 9: an import called no scanner of its own, so run.json says `imported` and not `done` —
     a reader that takes `done` as "this run scanned the network" would take an import for a scan.

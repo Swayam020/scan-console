@@ -69,6 +69,9 @@ class RunState:
     # the site's `ports: extra:` as the run started, a preset name already looked up: the run page
     # can show the final list even when the ports stage never ran. None for a site with no block.
     ports_extra: list[int] | None = None
+    # the git commit of the engine that wrote this run (scanengine.engineversion): None outside a git checkout and for
+    # a run.json written before this key existed. ACC1's index (`scan validate --all`) compares runs by it.
+    engine_commit: str | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"

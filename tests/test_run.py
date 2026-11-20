@@ -55,9 +55,21 @@ def test_the_new_fields_are_the_last_fields_of_the_dataclass():
     # each new field is APPENDED, so a run.json written by an older version still loads:
     # `pre_run_gaps` (the doctor's gate), then the two `targets*` fields scanengine.resolve records
     # and `ports_extra` (the site's optional `ports:` block), the most recent
-    assert [f.name for f in dataclasses.fields(RunState)][-11:] == [
+    assert [f.name for f in dataclasses.fields(RunState)][-12:] == [
         "site", "engagement", "scope_sha256", "tools", "full_web", "ranges",
-        "engagement_checksum", "pre_run_gaps", "targets", "targets_refused", "ports_extra"]
+        "engagement_checksum", "pre_run_gaps", "targets", "targets_refused", "ports_extra", "engine_commit"]
+
+
+def test_the_engine_commit_round_trips_and_an_older_run_json_reads_none(tmp_path):
+    state = RunState(id="20261112_145000", range="192.0.2.0/24", profile="quick",
+                     started="2026-11-12T14:50:00+05:30", scanner_ip=None, privileged=False,
+                     stages={}, site="example", engine_commit="b" * 40)
+    state.save(tmp_path)
+    assert RunState.load(tmp_path).engine_commit == "b" * 40
+    raw = json.loads((tmp_path / "run.json").read_text())
+    raw.pop("engine_commit")                       # a run.json written before engines recorded themselves
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    assert RunState.load(tmp_path).engine_commit is None
 
 
 def test_the_approval_checksum_round_trips(tmp_path):
