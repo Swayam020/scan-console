@@ -23,7 +23,7 @@ RUNBOOK = REPO / "docs" / "ops" / "runbook.md"
 README = REPO / "README.md"
 ENGINE = REPO / "scanengine"
 SECTIONS = ("Prerequisites", "Before the window", "After the window", "Standard run",
-            "Two-pass run", "Scoring", "Stop", "Purge", "Troubleshooting", "Time estimates")
+            "Two-pass run", "Speed", "Scoring", "Stop", "Purge", "Troubleshooting", "Time estimates")
 
 
 class _Parsed(Exception):
@@ -162,3 +162,17 @@ def test_runbook_addresses_are_documentation_ranges_and_names_are_generic():
 
 def test_readme_points_at_the_runbook():
     assert "docs/ops/runbook.md" in README.read_text(encoding="utf-8")
+
+
+def test_speed_section_names_the_default_the_opt_down_and_the_middlebox_check():
+    body = section("Speed")
+    for want in ("`scale`", "default", "intensity: {preset: today}", "middlebox", "session",
+                 "pass_b_fallback"):
+        assert want in body, f"the speed section never says {want!r}"
+
+
+def test_design_spec_points_at_the_scale_preset():
+    spec = (REPO / "docs" / "superpowers" / "specs" / "2026-11-12-scan-console-design.md")
+    body = spec.read_text(encoding="utf-8")
+    assert "intensity: {preset: scale}" in body
+    assert "2026-11-20-scan-speed-design.md" in body
