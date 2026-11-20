@@ -241,7 +241,7 @@ def test_a_nonempty_existing_log_is_err_fcreate_in_mass_mode(tmp_path):
 
 @pytest.mark.parametrize("intensity,n,expect", [
     (None, 3, "mass"), (Intensity(50, 10, 1), 3, "seq"), (None, 1, "seq"),
-    (Intensity(50, 10, 20), 3, "mass")])
+    (Intensity(50, 10, 40), 3, "mass")])
 def test_path_choice(tmp_path, intensity, n, expect):
     table = {"192.0.2.5": [(443, "https", True)], "192.0.2.6": [(443, "https", True)],
              "192.0.2.7": [(443, "https", True)]}
@@ -256,7 +256,7 @@ def test_path_choice(tmp_path, intensity, n, expect):
         guard, seen = play_mass(tmp_path)
         result = run_mass(tmp_path, guard, seen, intensity=intensity)
         assert [t for t, _ in guard.calls] == ["testssl-mass"]
-        assert result.counts["parallel"] == (8 if intensity else 4)
+        assert result.counts["parallel"] == (16 if intensity else 4)
         assert guard.timeouts == [tls.mass_timeout(n, result.counts["parallel"])]
 
 

@@ -528,12 +528,12 @@ def test_site_intensity_defaults_when_omitted(tmp_path):
 def test_site_intensity_is_loaded(tmp_path):
     make_site(tmp_path, "lab",
               config=site_config("lab", intensity={"web_rps": 80, "web_concurrency": 20}))
-    assert load_site("lab", root=tmp_path).intensity == Intensity(80, 20)
+    assert load_site("lab", root=tmp_path).intensity == Intensity(80, 20, preset="scale")
 
 
-def test_site_intensity_partial_uses_defaults(tmp_path):
+def test_site_intensity_partial_leaves_the_rest_to_the_preset(tmp_path):
     make_site(tmp_path, "lab", config=site_config("lab", intensity={"web_rps": 80}))
-    assert load_site("lab", root=tmp_path).intensity == Intensity(80, 10)
+    assert load_site("lab", root=tmp_path).intensity == Intensity(80, preset="scale")      # None = the preset's value
 
 
 def test_site_intensity_rejects_bad_values(tmp_path):
@@ -547,7 +547,7 @@ def test_site_intensity_tls_and_port_rate_are_loaded(tmp_path):
     default, and an unknown key next to them is still a load error."""
     make_site(tmp_path, "lab", config=site_config("lab", intensity={"tls_parallel": 2,
                                                                     "port_rate": 120}))
-    assert load_site("lab", root=tmp_path).intensity == Intensity(50, 10, 2, 120)
+    assert load_site("lab", root=tmp_path).intensity == Intensity(None, None, 2, 120, preset="scale")
     make_site(tmp_path, "lab2", config=site_config("lab2", intensity={"port_rates": 120}))
     with pytest.raises(SiteError, match="port_rates: unknown key"):
         load_site("lab2", root=tmp_path)

@@ -9,7 +9,7 @@ import pytest
 from helpers import ECHO, make_scope
 from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
-from scanengine.intensity import DEFAULT_INTENSITY, Intensity
+from scanengine.intensity import DEFAULT_INTENSITY, TODAY, Intensity
 from scanengine.scope import NameMap
 
 
@@ -253,7 +253,7 @@ def test_other_tools_keep_the_inherited_environment(ctx, tmp_path, monkeypatch):
 
 # --- nuclei rate limits injected by the guard --------------------------------
 
-def nuclei_guard(ctx, tmp_path, intensity=None):
+def nuclei_guard(ctx, tmp_path, intensity=TODAY):    # the `today` preset pins today's calls
     return Guard(ctx, tmp_path / "audit.jsonl", {"nuclei": "/bin/true"},
                  intensity=intensity)
 
@@ -274,11 +274,11 @@ def test_guard_injects_site_limits(ctx, tmp_path):
 
 
 def test_guard_clamps_and_logs_when_above_the_ceiling(ctx, tmp_path, capsys):
-    g = nuclei_guard(ctx, tmp_path, intensity=Intensity(200, 40))
+    g = nuclei_guard(ctx, tmp_path, intensity=Intensity(2000, 40))
     argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
-    assert argv[-4:] == ["-rl", "150", "-c", "25"]
+    assert argv[-4:] == ["-rl", "1600", "-c", "25"]
     err = capsys.readouterr().err
-    assert "web_rps 200 exceeds product ceiling 150" in err
+    assert "web_rps 2000 exceeds product ceiling 1600" in err
     assert "web_concurrency 40 exceeds product ceiling 25" in err
 
 
@@ -289,8 +289,9 @@ def test_guard_refuses_caller_rate_flags_for_nuclei(ctx, tmp_path):
     assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
 
 
-def test_guard_default_intensity_matches_today(ctx, tmp_path):
-    assert nuclei_guard(ctx, tmp_path).intensity == DEFAULT_INTENSITY
+def test_guard_default_intensity_is_the_scale_default(ctx, tmp_path):
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"nuclei": "/bin/true"})
+    assert g.intensity == DEFAULT_INTENSITY and g.intensity.preset == "scale"
 
 
 # --- httpx and naabu take the run's caps as nuclei does (audit 5) ------------------------------
@@ -323,9 +324,9 @@ def test_guard_refuses_a_caller_httpx_rate_flag(ctx, tmp_path, extra):
 
 
 @pytest.mark.parametrize("intensity,want", [
-    (None, "300"),                     # what naabu has always been forced with
+    (TODAY, "300"),                    # what naabu has always been forced with (`today` preset)
     (_I(50, 10, None, 100), "100"),    # a site or an approval can only lower it
-    (_I(50, 10, None, 400), "300")])   # and never above the ceiling
+    (_I(50, 10, None, 2400), "2000")])  # and never above the ceiling
 def test_guard_injects_naabu_rate_from_the_run_caps(ctx, tmp_path, intensity, want):
     argv = rate_guard(ctx, tmp_path, "naabu", intensity).vet("naabu", ["-host", "192.0.2.5"])
     assert argv[-2:] == ["-rate", want] and argv.count("-rate") == 1
@@ -344,9 +345,9 @@ def test_guard_refuses_a_caller_naabu_rate(ctx, tmp_path):
 
 # --- SAFE2: nmap takes the run's port_rate as naabu does, and a bounded host group --------------
 @pytest.mark.parametrize("intensity,rate", [
-    (None, "300"),                     # the same 300 pps naabu has always been forced with
+    (TODAY, "300"),                    # the same 300 pps naabu has always been forced with
     (_I(50, 10, None, 100), "100"),    # a site or an approval can only lower it
-    (_I(50, 10, None, 400), "300")])   # and never above the ceiling
+    (_I(50, 10, None, 2400), "2000")])  # and never above the ceiling
 def test_guard_injects_nmap_rate_and_hostgroup_from_the_run_caps(ctx, tmp_path, intensity, rate):
     argv = rate_guard(ctx, tmp_path, "nmap", intensity).vet(
         "nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5", "-oX", "ports.xml"])
@@ -429,8 +430,8 @@ def write_targets(ctx, *targets):
     return str(path)
 
 
-@pytest.mark.parametrize("intensity,want", [(None, "4"), (_Intensity(50, 10, 6), "6"),
-                                            (_Intensity(50, 10, 20), "8"),
+@pytest.mark.parametrize("intensity,want", [(TODAY, "4"), (_Intensity(50, 10, 6), "6"),
+                                            (_Intensity(50, 10, 20), "16"),
                                             (_Intensity(50, 10, 1), "1")])
 def test_testssl_mass_gets_capped_max_parallel_and_max_wait(ctx, tmp_path, monkeypatch,
                                                             intensity, want):
@@ -497,8 +498,8 @@ def _call_quiet(g, path):
     return "returned"
 
 
-@pytest.mark.parametrize("intensity,want", [(None, 4), (_Intensity(50, 10, 6), 6),
-                                            (_Intensity(50, 10, 20), 8), (_Intensity(50, 10, 1), 1)])
+@pytest.mark.parametrize("intensity,want", [(TODAY, 4), (_Intensity(50, 10, 6), 6),
+                                            (_Intensity(50, 10, 20), 16), (_Intensity(50, 10, 1), 1)])
 def test_item6_the_guard_reports_the_max_parallel_it_applies(ctx, tmp_path, intensity, want):
     """Spark item 6: ONE value. The stage sizes its budget from what the guard injects."""
     g = Guard(ctx, tmp_path / "audit.jsonl", {"testssl-mass": "/bin/true"}, intensity=intensity)

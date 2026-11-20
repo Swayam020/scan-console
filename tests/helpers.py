@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
+from scanengine.intensity import TODAY
 from scanengine.run import RunState, StageState
 from scanengine.scope import NameMap, Scope
 from scanengine.stages import StageContext
@@ -156,6 +157,8 @@ def make_ctx(run_dir, guard=None, profile=None, neigh="", scope=None, siem=None,
     kw = {}
     if tls_parallel_source is not None:
         kw["tls_parallel_source"] = tls_parallel_source
+    if intensity is None:
+        intensity = TODAY      # stage tests pin today's calls; scale is the product default
     if intensity is not None:
         kw["intensity"] = intensity
         # the cli hands the same resolved Intensity to the Guard and the context: mirror that

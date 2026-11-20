@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from scanengine.hostscope import matches_any, normalise
-from scanengine.intensity import Intensity, parse_intensity
+from scanengine.intensity import KEYS, Intensity, parse_intensity
 from scanengine.scope import Scope
 from scanengine.site import Site, SiteError, scope_sha256
 
@@ -275,13 +275,14 @@ def _hosts_approved(hosts, site: Site, where: str) -> None:
 
 
 def _intensity_doc(intensity: Intensity) -> dict:
-    """The intensity block as written and hashed. tls_parallel and port_rate only when set, so an
-    approval written before either existed keeps the same checksum."""
-    doc = {"web_rps": intensity.web_rps, "web_concurrency": intensity.web_concurrency}
-    if intensity.tls_parallel is not None:
-        doc["tls_parallel"] = intensity.tls_parallel
-    if intensity.port_rate is not None:
-        doc["port_rate"] = intensity.port_rate
+    """The intensity block as written and hashed: preset and each key only when the file named it,
+    so an approval written before any of them existed keeps the same checksum."""
+    doc: dict = {}
+    if intensity.preset_explicit:
+        doc["preset"] = intensity.preset
+    for key in KEYS:                      # only what the file named: an old approval hashes as before
+        if getattr(intensity, key) is not None:
+            doc[key] = getattr(intensity, key)
     return doc
 
 

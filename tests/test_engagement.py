@@ -467,7 +467,7 @@ def test_new_engagement_without_intensity_omits_the_field(site):
 
 
 def test_new_engagement_writes_and_loads_intensity(site):
-    cap = Intensity(40, 8)
+    cap = Intensity(40, 8, preset="scale")
     path = new(site, intensity=cap)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert doc["intensity"] == {"web_rps": 40, "web_concurrency": 8}
@@ -476,7 +476,7 @@ def test_new_engagement_writes_and_loads_intensity(site):
 
 def test_load_intensity_from_hand_written_doc(site):
     write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 30, "web_concurrency": 5})]))
-    assert load_engagement(site, EID).intensity == Intensity(30, 5)
+    assert load_engagement(site, EID).intensity == Intensity(30, 5, preset="scale")
 
 
 def test_engagement_checksum_covers_intensity(site):
@@ -512,7 +512,7 @@ EDITED_FIELDS = [("window.end", "2027-06-30T19:00:00+05:30"),
 
 @pytest.mark.parametrize("path, value", EDITED_FIELDS, ids=[p for p, _ in EDITED_FIELDS])
 def test_an_edit_to_an_approved_file_is_a_refusal(site, path, value):
-    new(site, intensity=Intensity(40, 8))          # written by the tool, so it carries a checksum
+    new(site, intensity=Intensity(40, 8, preset="scale"))          # written by the tool, so it carries a checksum
     f = site.dir / "engagements" / f"{EID}.yml"
     doc = yaml.safe_load(f.read_text(encoding="utf-8"))
     apply_edit(doc, path, value)                   # the edit alone: nobody re-hashed it
@@ -542,11 +542,11 @@ def test_a_forged_checksum_line_does_not_save_an_edit(site):
 def test_reformatting_a_file_changes_nothing(site):
     """The checksum covers what the tool read, not the bytes: a re-serialised, re-ordered file that
     says the same thing still loads, so the refusal is about the approval, not the editor's habits."""
-    f = new(site, intensity=Intensity(40, 8))
+    f = new(site, intensity=Intensity(40, 8, preset="scale"))
     doc = yaml.safe_load(f.read_text(encoding="utf-8"))
     f.write_text(yaml.safe_dump(doc, sort_keys=True, default_flow_style=True, width=40),
                  encoding="utf-8")
-    assert load_engagement(site, EID).intensity == Intensity(40, 8)
+    assert load_engagement(site, EID).intensity == Intensity(40, 8, preset="scale")
 
 
 def test_the_checksum_covers_the_approver_and_the_approval_date(site):
@@ -586,7 +586,7 @@ def test_engagement_checksum_unchanged_without_tls_parallel_and_covers_it(site):
     # an approval written before tls_parallel existed keeps its checksum; setting it changes it
     write_doc(site, edited(base_doc(site), [("intensity", {"web_rps": 40, "web_concurrency": 8})]))
     eng = load_engagement(site, EID)
-    assert eng.intensity == Intensity(40, 8) and eng.intensity.tls_parallel is None
+    assert eng.intensity == Intensity(40, 8, preset="scale") and eng.intensity.tls_parallel is None
     before = engagement_checksum(eng)
     import dataclasses
     import hashlib
@@ -611,10 +611,10 @@ def test_engagement_checksum_unchanged_without_tls_parallel_and_covers_it(site):
 
 
 def test_new_engagement_writes_tls_parallel_only_when_set(site):
-    path = new(site, intensity=Intensity(40, 8, 3))
+    path = new(site, intensity=Intensity(40, 8, 3, preset="scale"))
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert doc["intensity"] == {"web_rps": 40, "web_concurrency": 8, "tls_parallel": 3}
-    assert load_engagement(site, EID).intensity == Intensity(40, 8, 3)
+    assert load_engagement(site, EID).intensity == Intensity(40, 8, 3, preset="scale")
 
 
 # --- config/profiles.yml: the product's own profile file (AI1) -------------------------------------
@@ -706,7 +706,7 @@ def test_validate_profile_leaves_every_other_key_alone():
 # --- port_rate: the naabu cap an approval can set, and the hash that binds it (audit 5) --------
 
 def test_new_engagement_writes_and_loads_port_rate(site):
-    cap = Intensity(40, 8, None, 120)
+    cap = Intensity(40, 8, None, 120, preset="scale")
     doc = yaml.safe_load(new(site, intensity=cap).read_text(encoding="utf-8"))
     assert doc["intensity"] == {"web_rps": 40, "web_concurrency": 8, "port_rate": 120}
     assert load_engagement(site, EID).intensity == cap
@@ -746,7 +746,7 @@ def test_an_approval_without_port_rate_keeps_its_checksum(site):
 
 
 def test_an_edited_port_rate_cap_is_a_refusal(site):
-    new(site, intensity=Intensity(40, 8, None, 200))     # written by the tool, so it is hashed
+    new(site, intensity=Intensity(40, 8, None, 200, preset="scale"))     # written by the tool, so it is hashed
     f = site.dir / "engagements" / f"{EID}.yml"
     doc = yaml.safe_load(f.read_text(encoding="utf-8"))
     apply_edit(doc, "intensity.port_rate", 3000)         # the edit alone: nobody re-hashed it
@@ -970,3 +970,13 @@ def test_a_bad_sector_or_frameworks_is_refused_naming_the_field(site, key, value
     write_doc(site, {**base_doc(site), key: value})
     with pytest.raises(EngagementError, match=key):
         load_engagement(site, EID)
+
+
+def test_engagement_preset_round_trips_and_only_a_named_preset_changes_the_checksum(site):
+    plain = new(site, intensity=Intensity(40, 8, preset="scale"))
+    base = engagement_checksum(load_engagement(site, EID))
+    plain.unlink()
+    new(site, intensity=Intensity(40, 8, preset="today", preset_explicit=True))
+    eng = load_engagement(site, EID)
+    assert eng.intensity.preset == "today" and eng.intensity.preset_explicit
+    assert engagement_checksum(eng) != base

@@ -10,22 +10,24 @@ nmap's own timing). nmap also gets a
 last word: callers can never pass -rl/-c/-t/-rate, --max-rate/--max-hostgroup or MAX_PARALLEL, and
 values above a product or a tool ceiling are clamped here and in the guard, never forwarded as-is.
 
-tls_parallel and port_rate are optional everywhere: None on a site means the product default (4
-and 300), None on an engagement means no cap. Both stay None through resolve_intensity when neither
-sets it, so an engagement written before they existed keeps its checksum.
+Presets (scan-speed design 6.2): `scale` is the default for every site and engagement, `today` is the
+opt-down (`intensity: {preset: today}`, site or engagement; the lower preset wins). Every key is optional
+on a parsed block: None means "the preset's value". An explicit value can only lower the preset's value
+(min), and the product CEILINGS cap everything. resolve_intensity returns every field filled; a parsed
+engagement keeps its checksum because the hashed block only names what the file named.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-WEB_RPS_DEFAULT = 50
+WEB_RPS_DEFAULT = 50           # the `today` preset's values; the names predate the presets
 WEB_CONCURRENCY_DEFAULT = 10
-WEB_RPS_CEILING = 150
-WEB_CONCURRENCY_CEILING = 25
 TLS_PARALLEL_DEFAULT = 4
-TLS_PARALLEL_CEILING = 8
-PORT_RATE_DEFAULT = 300        # what naabu has always been forced with, now a cap that can lower
-PORT_RATE_CEILING = 300        # a site or an engagement can only slow naabu down, never speed it up
+PORT_RATE_DEFAULT = 300
+WEB_RPS_CEILING = 1600
+WEB_CONCURRENCY_CEILING = 25
+TLS_PARALLEL_CEILING = 16
+PORT_RATE_CEILING = 2000
 # httpx's own two rate flags, the values the grammar used to force before the run's caps existed:
 # a louder site does not make httpx louder, but a fragile network does make it quieter.
 HTTPX_RPS_MAX = 50
@@ -38,16 +40,35 @@ HTTPX_THREADS_MAX = 10
 # run setting: --max-rate is what a site or an approval turns down.
 NMAP_HOSTGROUP_MAX = 64
 
+KEYS = ("web_rps", "web_device_rps", "web_concurrency", "web_devices_parallel",
+        "port_rate", "port_device_rate", "versions_parallel", "tls_parallel")
+PRESETS = ("today", "scale")
+
 
 @dataclass(frozen=True)
 class Intensity:
-    web_rps: int
-    web_concurrency: int
-    tls_parallel: int | None = None    # None: product default on a site, no cap on an engagement
-    port_rate: int | None = None       # naabu -rate: ditto (product default 300, ceiling 300)
+    web_rps: int | None = None             # every key: None = the preset's value (site) / no cap (engagement)
+    web_concurrency: int | None = None
+    tls_parallel: int | None = None
+    port_rate: int | None = None           # naabu -rate and nmap --max-rate, scan-wide
+    web_device_rps: int | None = None      # one nuclei call = one device
+    web_devices_parallel: int | None = None
+    port_device_rate: int | None = None    # naabu pps per device
+    versions_parallel: int | None = None   # nmap -sV calls at once
+    preset: str = "today"                  # a hand-built Intensity keeps today's behaviour
+    preset_explicit: bool = False          # the block named a preset (so the hashed doc names it)
 
 
-DEFAULT_INTENSITY = Intensity(WEB_RPS_DEFAULT, WEB_CONCURRENCY_DEFAULT)
+TODAY = Intensity(50, 10, 4, 300, 50, 1, 300, 1, preset="today")
+SCALE = Intensity(800, 10, 8, 1000, 50, 16, 20, 16, preset="scale")
+CEILINGS: dict[str, int] = {
+    "web_rps": WEB_RPS_CEILING, "web_device_rps": 150, "web_concurrency": WEB_CONCURRENCY_CEILING,
+    "web_devices_parallel": 32, "port_rate": PORT_RATE_CEILING, "port_device_rate": 300,
+    "versions_parallel": 32, "tls_parallel": TLS_PARALLEL_CEILING,
+}
+_PRESET = {"today": TODAY, "scale": SCALE}
+
+DEFAULT_INTENSITY = Intensity(preset="scale")      # scale is the default: every value from the preset
 
 
 def _positive_int(value, field: str, where: str) -> int:
@@ -60,113 +81,126 @@ def _positive_int(value, field: str, where: str) -> int:
 def parse_intensity(block, where: str, *, required: bool) -> Intensity | None:
     """Read an intensity mapping. required=False and block is None → no value (engagement).
 
-    When required is True (site.yml), a missing block yields the product defaults.
-    A present mapping may omit a key (site defaults apply). On an engagement both
-    keys are required if the block is present. tls_parallel and port_rate are
-    optional on either: absent means the product default (site) or no cap (engagement).
+    When required is True (site.yml), a missing block yields the default (the scale preset).
+    A present site mapping may omit any key (the preset's value applies). On an engagement
+    web_rps and web_concurrency are both required if the block is present, unless it names a
+    `preset` (which may then stand alone). Every other key is optional on either.
     """
     if block is None:
         return DEFAULT_INTENSITY if required else None
     if not isinstance(block, dict):
         raise ValueError(f"{where}: intensity must be a mapping of web_rps and web_concurrency")
-    unknown = set(block) - {"web_rps", "web_concurrency", "tls_parallel", "port_rate"}
+    unknown = set(block) - set(KEYS) - {"preset"}
     if unknown:
         key = sorted(unknown)[0]
         raise ValueError(f"{where}: intensity.{key}: unknown key")
-    tls = (None if "tls_parallel" not in block
-           else _positive_int(block["tls_parallel"], "intensity.tls_parallel", where))
-    rate = (None if "port_rate" not in block
-            else _positive_int(block["port_rate"], "intensity.port_rate", where))
-    if required:
-        rps = (WEB_RPS_DEFAULT if "web_rps" not in block
-               else _positive_int(block["web_rps"], "intensity.web_rps", where))
-        conc = (WEB_CONCURRENCY_DEFAULT if "web_concurrency" not in block
-                else _positive_int(block["web_concurrency"], "intensity.web_concurrency", where))
-        return Intensity(rps, conc, tls, rate)
-    if "web_rps" not in block or "web_concurrency" not in block:
-        missing = "web_rps" if "web_rps" not in block else "web_concurrency"
-        raise ValueError(f"{where}: intensity.{missing}: missing required key")
-    return Intensity(_positive_int(block["web_rps"], "intensity.web_rps", where),
-                     _positive_int(block["web_concurrency"], "intensity.web_concurrency", where),
-                     tls, rate)
+    preset = block.get("preset", "scale")
+    if preset not in PRESETS:
+        raise ValueError(f"{where}: intensity.preset: unknown preset {preset!r} "
+                         f"(one of {', '.join(PRESETS)})")
+    if not required and "preset" not in block:
+        for key in ("web_rps", "web_concurrency"):
+            if key not in block:
+                raise ValueError(f"{where}: intensity.{key}: missing required key")
+    vals = {k: _positive_int(block[k], f"intensity.{k}", where) for k in KEYS if k in block}
+    return Intensity(preset=preset, preset_explicit="preset" in block, **vals)
+
+
+def _effective_preset(site: Intensity, engagement: Intensity | None) -> str:
+    """The lower preset wins: today anywhere is today."""
+    if site.preset == "today" or (engagement is not None and engagement.preset == "today"):
+        return "today"
+    return "scale"
 
 
 def resolve_intensity(site: Intensity, engagement: Intensity | None = None,
                       note_default: bool = True) -> tuple[Intensity, list[str]]:
-    """min(site, engagement if present, product ceiling). Notes describe every clamp, and (with
-    note_default) a tls_parallel that comes from the product default, so a run under an approval
+    """Every key: the effective preset's value, min with the site's explicit value, min with the
+    engagement's explicit value, then the product ceiling. Notes describe every cap and clamp,
+    and (with note_default) a tls_parallel that comes from the preset, so a run under an approval
     written before tls_parallel existed says where its parallelism came from."""
-    rps, conc = site.web_rps, site.web_concurrency
+    preset = _effective_preset(site, engagement)
     notes: list[str] = []
-    if engagement is not None:
-        if engagement.web_rps < rps or engagement.web_concurrency < conc:
-            notes.append(
-                f"engagement intensity web_rps {engagement.web_rps}, "
-                f"web_concurrency {engagement.web_concurrency} caps the site "
-                f"web_rps {rps}, web_concurrency {conc}")
-        rps, conc = min(rps, engagement.web_rps), min(conc, engagement.web_concurrency)
-    if rps > WEB_RPS_CEILING:
-        notes.append(f"web_rps {rps} exceeds product ceiling {WEB_RPS_CEILING}; "
-                     f"clamped to {WEB_RPS_CEILING}")
-        rps = WEB_RPS_CEILING
-    if conc > WEB_CONCURRENCY_CEILING:
-        notes.append(f"web_concurrency {conc} exceeds product ceiling {WEB_CONCURRENCY_CEILING}; "
-                     f"clamped to {WEB_CONCURRENCY_CEILING}")
-        conc = WEB_CONCURRENCY_CEILING
-    tls = site.tls_parallel
-    if engagement is not None and engagement.tls_parallel is not None:
-        current = TLS_PARALLEL_DEFAULT if tls is None else tls
-        if engagement.tls_parallel < current:
-            notes.append(f"engagement intensity tls_parallel {engagement.tls_parallel} caps the "
-                         f"site tls_parallel {current}")
-        tls = min(current, engagement.tls_parallel)
-    if tls is not None and tls > TLS_PARALLEL_CEILING:
-        notes.append(f"tls_parallel {tls} exceeds product ceiling {TLS_PARALLEL_CEILING}; "
-                     f"clamped to {TLS_PARALLEL_CEILING}")
-        tls = TLS_PARALLEL_CEILING
-    if tls is None and note_default:
-        notes.append(f"tls_parallel {TLS_PARALLEL_DEFAULT} = product default, not set in site or "
-                     "engagement")
-    rate = site.port_rate
-    if engagement is not None and engagement.port_rate is not None:
-        current = PORT_RATE_DEFAULT if rate is None else rate
-        if engagement.port_rate < current:
-            notes.append(f"engagement intensity port_rate {engagement.port_rate} caps the "
-                         f"site port_rate {current}")
-        rate = min(current, engagement.port_rate)
-    if rate is not None and rate > PORT_RATE_CEILING:
-        notes.append(f"port_rate {rate} exceeds product ceiling {PORT_RATE_CEILING}; "
-                     f"clamped to {PORT_RATE_CEILING}")
-        rate = PORT_RATE_CEILING
-    return Intensity(rps, conc, tls, rate), notes
+    if engagement is not None and engagement.preset == "today" and site.preset == "scale":
+        notes.append("engagement preset today caps the site preset scale")
+    out: dict[str, int] = {}
+    for key in KEYS:
+        value = getattr(_PRESET[preset], key)
+        if getattr(site, key) is not None:
+            value = min(value, getattr(site, key))
+        eng = None if engagement is None else getattr(engagement, key)
+        if eng is not None:
+            if eng < value:
+                notes.append(f"engagement intensity {key} {eng} caps the site {key} {value}")
+            value = min(value, eng)
+        if value > CEILINGS[key]:
+            notes.append(f"{key} {value} exceeds product ceiling {CEILINGS[key]}; "
+                         f"clamped to {CEILINGS[key]}")
+            value = CEILINGS[key]
+        out[key] = value
+    if note_default and site.tls_parallel is None \
+            and (engagement is None or engagement.tls_parallel is None):
+        notes.append(f"tls_parallel {out['tls_parallel']} = "
+                     + ("product default" if preset == "today" else "scale preset")
+                     + ", not set in site or engagement")
+    return Intensity(preset=preset, **out), notes
 
 
 def tls_parallel_source(site: Intensity, engagement: Intensity | None = None) -> str:
     """Where the run's tls_parallel came from, for the tls counts in run.json: "engagement cap"
-    when the engagement's value is below what the site (or the product default) would use,
-    else "site" when the site sets it, else "default". The ceiling clamp does not change it."""
-    current = TLS_PARALLEL_DEFAULT if site.tls_parallel is None else site.tls_parallel
+    when the engagement's value is below what the site (or the preset) would use, else "site"
+    when the site sets it, else "scale preset" / "default" (the today preset). The ceiling clamp
+    does not change it."""
+    preset = _effective_preset(site, engagement)
+    current = _PRESET[preset].tls_parallel if site.tls_parallel is None \
+        else min(site.tls_parallel, _PRESET[preset].tls_parallel)
     if engagement is not None and engagement.tls_parallel is not None \
             and engagement.tls_parallel < current:
         return "engagement cap"
-    return "default" if site.tls_parallel is None else "site"
+    if site.tls_parallel is not None:
+        return "site"
+    return "default" if preset == "today" else "scale preset"
 
 
 def clamp_to_ceiling(intensity: Intensity) -> tuple[Intensity, list[str]]:
-    """The guard's last cap: never inject above the product ceiling."""
-    return resolve_intensity(intensity, None, note_default=False)   # the run already noted it
+    """The guard's last cap: fill any key the intensity leaves open from its preset, then never
+    go above the product ceiling. Explicit values are taken as given (resolve_intensity already
+    applied the min with the preset); notes only for clamps, the run already noted the rest."""
+    notes: list[str] = []
+    out: dict[str, int] = {}
+    for key in KEYS:
+        value = getattr(intensity, key)
+        if value is None:
+            value = getattr(_PRESET[intensity.preset], key)
+        if value > CEILINGS[key]:
+            notes.append(f"{key} {value} exceeds product ceiling {CEILINGS[key]}; "
+                         f"clamped to {CEILINGS[key]}")
+            value = CEILINGS[key]
+        out[key] = value
+    return Intensity(preset=intensity.preset, **out), notes
+
+
+def slots_of(intensity: Intensity, family: str) -> int:
+    """How many calls of one tool family may run at once under this intensity (the guard counts
+    them): nuclei by web_devices_parallel, nmap -sV by versions_parallel, testssl by tls_parallel,
+    naabu always 1."""
+    capped, _ = clamp_to_ceiling(intensity)
+    try:
+        return {"nuclei": capped.web_devices_parallel, "nmap": capped.versions_parallel,
+                "testssl": capped.tls_parallel, "naabu": 1}[family]
+    except KeyError:
+        raise ValueError(f"unknown tool family {family!r}") from None
 
 
 def tls_parallel_of(intensity: Intensity) -> int:
-    """The testssl MAX_PARALLEL to use: the set value (default 4), never above the ceiling."""
-    n = TLS_PARALLEL_DEFAULT if intensity.tls_parallel is None else intensity.tls_parallel
-    return max(1, min(n, TLS_PARALLEL_CEILING))
+    """The testssl MAX_PARALLEL to use: the set value (default: the preset's), never above the
+    ceiling."""
+    return max(1, clamp_to_ceiling(intensity)[0].tls_parallel)
 
 
 def port_rate_of(intensity: Intensity) -> int:
-    """The naabu -rate to inject: the set value (default 300 pps), never above the ceiling."""
-    n = PORT_RATE_DEFAULT if intensity.port_rate is None else intensity.port_rate
-    return max(1, min(n, PORT_RATE_CEILING))
+    """The naabu -rate to inject: the set value (default: the preset's), never above the ceiling."""
+    return max(1, clamp_to_ceiling(intensity)[0].port_rate)
 
 
 def httpx_limits(intensity: Intensity) -> tuple[int, int]:
@@ -179,7 +213,6 @@ def httpx_limits(intensity: Intensity) -> tuple[int, int]:
 
 def nmap_limits(intensity: Intensity) -> tuple[int, int]:
     """The (--max-rate, --max-hostgroup) to inject for nmap (SAFE2): the rate is naabu's own
-    port_rate_of — the same set value (default 300 pps) under the same ceiling, so the two port
-    scanners can never disagree about how loud the run may be — and the host group is the fixed
-    NMAP_HOSTGROUP_MAX. Before this nmap ran at whatever -T3 adapted to, with no cap at all."""
+    port_rate_of — the same set value under the same ceiling, so the two port scanners can never
+    disagree about how loud the run may be — and the host group is the fixed NMAP_HOSTGROUP_MAX."""
     return port_rate_of(intensity), NMAP_HOSTGROUP_MAX
