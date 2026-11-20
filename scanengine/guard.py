@@ -58,7 +58,8 @@ from scanengine.budget import FAMILY, Budget, Slot
 from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
                                 call_names, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
-                                  nmap_limits, port_rate_of, slots_of, tls_parallel_of)
+                                  naabu_rate, nmap_limits, nmap_max_rate, nuclei_rl, slots_of,
+                                  tls_parallel_of)
 from scanengine.scope import parse_ipv4
 
 WINDOW_ENDED = "engagement window ended"
@@ -129,13 +130,13 @@ class Guard:
         final, targets = grammar.vet(list(args), self.ctx)
         names = call_names(args, self.ctx)
         if tool == "nuclei":
-            final = self._nuclei_limits(final)
+            final = self._nuclei_limits(final, targets)
         elif tool == "httpx":
             final = self._httpx_limits(final)
         elif tool == "naabu":
-            final = self._naabu_rate(final)
+            final = self._naabu_rate(final, targets)
         elif tool == "nmap":
-            final = self._nmap_limits(final)
+            final = self._nmap_limits(final, targets)
         return final, targets, names
 
     def _audit_allowed(self, tool: str, final: list[str], targets: list[str],
@@ -182,13 +183,17 @@ class Guard:
             print(f"scan: warning: {note}", file=sys.stderr)
         return capped
 
-    def _nuclei_limits(self, final: list[str]) -> list[str]:
-        """Append the run's -rl/-c, always capped by the product ceiling. Callers never pass them."""
+    def _nuclei_limits(self, final: list[str], targets: list[str]) -> list[str]:
+        """Append the run's -rl/-c, always capped by the product ceiling. Callers never pass them.
+        -rl is this call's share of the scan-wide web_rps (nuclei_rl). With more than one nuclei
+        slot a call is one device: its -u URLs may name only one address."""
         capped = self._capped()
+        if slots_of(capped, "nuclei") > 1 and len(_call_ips(final, targets)) > 1:
+            raise Refused("one device per nuclei call")
         # belt: refuse to stack a second copy if a grammar change ever put them back
         if "-rl" in final or "-c" in final:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
-        return [*final, "-rl", str(capped.web_rps), "-c", str(capped.web_concurrency)]
+        return [*final, "-rl", str(nuclei_rl(capped)), "-c", str(capped.web_concurrency)]
 
     def _httpx_limits(self, final: list[str]) -> list[str]:
         """httpx takes the run's caps too (audit 5): -rl/-t, min(run web caps, httpx's own 50/10).
@@ -199,23 +204,29 @@ class Guard:
             raise Refused("httpx rate limits are injected by the guard and cannot appear in the call")
         return [*final, "-rl", str(rps), "-t", str(threads)]
 
-    def _naabu_rate(self, final: list[str]) -> list[str]:
-        """naabu's -rate (packets/s): the run's port_rate, never above the product ceiling, so a
-        fragile network can be quieter than the 300 pps this call always carried (audit 5)."""
-        rate = port_rate_of(self.intensity)
+    def _naabu_rate(self, final: list[str], targets: list[str]) -> list[str]:
+        """naabu's -rate (packets/s): min(the run's port_rate, port_device_rate x this call's
+        hosts), never above the product ceiling, so a fragile network can be quieter than the
+        300 pps this call always carried (audit 5)."""
+        rate = naabu_rate(self.intensity, len(_call_ips(final, targets)))
         # belt: refuse to stack a second copy if a grammar change ever put it back
         if "-rate" in final:
             raise Refused("naabu's -rate is injected by the guard and cannot appear in the call")
         return [*final, "-rate", str(rate)]
 
-    def _nmap_limits(self, final: list[str]) -> list[str]:
+    def _nmap_limits(self, final: list[str], targets: list[str]) -> list[str]:
         """nmap's --max-rate (packets/s) and --max-hostgroup (SAFE2): the rate is the run's
         port_rate, naabu's own, never above the product ceiling; the host group is the fixed
         NMAP_HOSTGROUP_MAX. The grammar's -T3 stays as it was and these two come after it, so a
         fragile network now slows nmap's ping sweep and connect scan as it already slowed naabu
         (nmap's rate options bound discovery and port-scan probes; -sV and NSE keep their own
-        timing, so they are not claimed here)."""
-        rate, hostgroup = nmap_limits(self.intensity)
+        timing, so they are not claimed here). With more than one nmap slot a -sV call is one
+        device, and the rate is this call's share (nmap_max_rate)."""
+        hosts = len(_call_ips(final, targets))
+        if "-sV" in final and hosts > 1 and slots_of(self.intensity, "nmap") > 1:
+            raise Refused("one device per version call")
+        hostgroup = nmap_limits(self.intensity)[1]
+        rate = nmap_max_rate(self.intensity, hosts)
         # belt: refuse to stack a second copy if a grammar change ever put either back, in either
         # spelling nmap reads (`--max-rate 300` or `--max-rate=300`); the grammar refuses both today
         for flag in ("--max-rate", "--max-hostgroup"):

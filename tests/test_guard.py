@@ -9,7 +9,7 @@ import pytest
 from helpers import ECHO, make_scope
 from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
-from scanengine.intensity import DEFAULT_INTENSITY, TODAY, Intensity
+from scanengine.intensity import DEFAULT_INTENSITY, SCALE, TODAY, Intensity
 from scanengine.scope import NameMap
 
 
@@ -735,3 +735,44 @@ def test_a_calls_ips_are_the_hosts_its_targets_send_to(tmp_path):
     assert ips("testssl", ["192.0.2.7:443"]) == {"192.0.2.7"}           # a range call: --ip one
     assert ips("testssl", ["--ip", "192.0.2.3", "app.example.com:443"]) == {"192.0.2.3"}
     assert ips("nmap", ["-sT", "-n", "192.0.2.8"]) == {"192.0.2.8"}
+
+
+# --- per-call rates and one device per call (scan-speed task 4) -------------------------------
+def vet_args(g, tool, args):
+    return g.vet(tool, args)[1:]
+
+
+def test_multi_device_nuclei_refused_under_scale(ctx, tmp_path):
+    g = rate_guard(ctx, tmp_path, "nuclei", SCALE)
+    with pytest.raises(Refused, match="one device per nuclei call"):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-u", "http://192.0.2.6:80", "-as"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+    # one device on two ports is one call
+    argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-u", "https://192.0.2.5:8443", "-as"])
+    assert argv[-4:] == ["-rl", "50", "-c", "10"]
+
+
+def test_multi_host_sV_refused_under_scale(ctx, tmp_path):
+    g = rate_guard(ctx, tmp_path, "nmap", SCALE)
+    with pytest.raises(Refused, match="one device per version call"):
+        g.vet("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.5", "192.0.2.6"])
+    argv = g.vet("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.5"])
+    assert argv[-4:] == ["--max-rate", "20", "--max-hostgroup", "64"]
+    # a multi-host connect scan (no -sV) stays legal, at 20 pps per host
+    argv = g.vet("nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5", "192.0.2.6"])
+    assert argv[-4:] == ["--max-rate", "40", "--max-hostgroup", "64"]
+
+
+def test_naabu_rate_counts_the_call_hosts_under_scale(ctx, tmp_path):
+    g = rate_guard(ctx, tmp_path, "naabu", SCALE)
+    assert g.vet("naabu", ["-host", "192.0.2.5"])[-2:] == ["-rate", "20"]
+    assert g.vet("naabu", ["-host", "192.0.2.5,192.0.2.6"])[-2:] == ["-rate", "40"]
+
+
+def test_today_allows_multi_device_calls(ctx, tmp_path):
+    g = rate_guard(ctx, tmp_path, "nuclei", TODAY)
+    argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-u", "http://192.0.2.6:80", "-as"])
+    assert argv[-4:] == ["-rl", "50", "-c", "10"]
+    g = rate_guard(ctx, tmp_path, "nmap", TODAY)
+    argv = g.vet("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.5", "192.0.2.6"])
+    assert argv[-4:] == ["--max-rate", "300", "--max-hostgroup", "64"]

@@ -2,6 +2,7 @@
 import pytest
 
 from scanengine.intensity import (CEILINGS, KEYS, SCALE, TODAY, clamp_to_ceiling, slots_of,
+                                  naabu_rate, nmap_max_rate, nuclei_rl,
                                   DEFAULT_INTENSITY, Intensity, WEB_CONCURRENCY_CEILING,
                                   WEB_CONCURRENCY_DEFAULT, WEB_RPS_CEILING, WEB_RPS_DEFAULT,
                                   parse_intensity, resolve_intensity, tls_parallel_source)
@@ -346,3 +347,25 @@ def test_tls_parallel_source_names_the_scale_preset():
     assert tls_parallel_source(parse_intensity({"tls_parallel": 3}, "s", required=True)) == "site"
     eng = parse_intensity({"preset": "scale", "tls_parallel": 2}, "e", required=False)
     assert tls_parallel_source(DEFAULT_INTENSITY, eng) == "engagement cap"
+
+
+def test_today_rates_unchanged():
+    assert nuclei_rl(TODAY) == 50
+    for hosts in (15, 75, 300):
+        assert naabu_rate(TODAY, hosts) == 300
+        assert nmap_max_rate(TODAY, hosts) == 300
+    # an explicit lower value under today is still the whole-scan value, as before
+    assert nuclei_rl(Intensity(20, 4)) == 20 and naabu_rate(Intensity(port_rate=100), 1) == 100
+
+
+def test_scale_rates():
+    assert nuclei_rl(SCALE) == 50                      # min(50, 800 // 16)
+    assert naabu_rate(SCALE, 75) == 1000               # min(1000, 20 * 75)
+    assert naabu_rate(SCALE, 1) == 20
+    assert nmap_max_rate(SCALE, 1) == 20
+    assert nmap_max_rate(SCALE, 200) == 62             # min(1000 // 16, 20 * 200)
+
+
+def test_rates_are_at_least_one():
+    low = Intensity(5, 10, 8, 3, 50, 16, 20, 16, preset="scale")
+    assert nuclei_rl(low) == 1 and nmap_max_rate(low, 1) == 1 and naabu_rate(low, 0) >= 1
