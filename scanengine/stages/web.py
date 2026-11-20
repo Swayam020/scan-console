@@ -30,10 +30,17 @@ CDN's default page, not this service — while an address the site owns outright
 bare-address probe beside its name's. Every call writes its own file, and `_merge_httpx` plus
 `_rename_lines` give the run back its one httpx.json and nuclei.jsonl, with a name service under
 its name url and the vetted address as its ip.
+
+With more than one nuclei slot (scan-speed spec 6.5, the `scale` preset) every nuclei call is one
+device: per IP, its plain call over its own URLs and one call per (name, that IP), files under
+nuclei/. A device's calls run one after another in one pool task and the devices run side by side,
+as many as the slots; a device whose call timed out is named and the others go on. With one slot
+(`today`) the stage makes exactly the calls above, in the same order.
 """
 import subprocess
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +49,7 @@ from urllib.parse import urlsplit
 import json
 
 from scanengine import webcarry
+from scanengine.intensity import slots_of
 
 from scanengine.nuclei_pass_a import (
     PASS_A_RULE,
@@ -52,6 +60,7 @@ from scanengine.nuclei_pass_a import (
     requests_per_service,
 )
 from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
+from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
 from scanengine.stages import StageContext, StageResult, timeout_reason, unusable_reason, usable
 
@@ -74,6 +83,11 @@ NUCLEI_TIMEOUT = 120 * 60
 # over every call's own file, in sorted order
 PASS_A_GLOB, PASS_B_GLOB = "nuclei-pass-a*.jsonl", "nuclei-pass-b*.jsonl"
 PASS_B_LOG_GLOB = "web-pass-b*.log"
+# with more than one nuclei slot every call is one device (scan-speed spec 6.5): its files and logs
+# are nuclei/<ip>-a.jsonl, nuclei/<ip>-<name>-a.jsonl (and -b, and .log), read by these globs too
+DEVICE_DIR = "nuclei"
+DEVICE_A_GLOB, DEVICE_B_GLOB = f"{DEVICE_DIR}/*-a.jsonl", f"{DEVICE_DIR}/*-b.jsonl"
+DEVICE_B_LOG_GLOB = f"{DEVICE_DIR}/*-b.log"
 
 
 def _candidates(versions: dict | None, ports: dict) -> list[tuple[str, str]]:
@@ -136,7 +150,9 @@ def _name_url_ips(confirmed: dict[str, list[_NameProbe]]) -> dict[str, str]:
 class _Job:
     """One nuclei pair: a plain call (name None) or one name's call, its own out files and logs.
     ask holds the -u URLs (the name call asks its pinned addresses, not the name: the guard
-    resolves nothing); pin is the -H/-sni pair, empty for the plain call."""
+    resolves nothing); pin is the -H/-sni pair, empty for the plain call. ip is the one device
+    the call is for, or None for today's call over every address (one nuclei slot)."""
+    ip: str | None
     name: str | None
     ask: list[str]
     pin: list[str]
@@ -145,6 +161,68 @@ class _Job:
     log_a: str
     log_b: str
     probes: list[_NameProbe] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        """Who a failure names: the device (`ip`, `ip/name`), or today's `addresses` / name."""
+        if self.ip is None:
+            return "addresses" if self.name is None else self.name
+        return self.ip if self.name is None else f"{self.ip}/{self.name}"
+
+
+def _name_pin(nm: str) -> list[str]:
+    return ["-H", f"Host: {nm}", "-sni", nm]
+
+
+def _today_jobs(plain_urls: list[str], names_order: list[str],
+                confirmed: dict[str, list[_NameProbe]], scanned: set[str]) -> list[list[_Job]]:
+    """One nuclei slot: main's calls, as one unit run in order. The plain call over every address
+    the site owns, then one call per name over every address it resolved to."""
+    jobs: list[_Job] = []
+    plain_ask = [u for u in plain_urls if u in scanned]
+    if plain_ask:
+        jobs.append(_Job(None, None, plain_ask, [], PASS_A_JSONL, PASS_B_JSONL,
+                         PASS_A_LOG, PASS_B_LOG))
+    for nm in names_order:
+        probes = [p for p in confirmed.get(nm, ()) if p.name_url in scanned]
+        if probes:
+            jobs.append(_Job(None, nm, [p.ip_url for p in probes], _name_pin(nm),
+                             f"nuclei-pass-a-{nm}.jsonl", f"nuclei-pass-b-{nm}.jsonl",
+                             f"web-pass-a-{nm}.log", f"web-pass-b-{nm}.log", probes))
+    return [jobs] if jobs else []
+
+
+def _device_jobs(plain_urls: list[str], names_order: list[str],
+                 confirmed: dict[str, list[_NameProbe]], scanned: set[str]) -> list[list[_Job]]:
+    """More than one nuclei slot: one unit per device (IP), in address order. A unit holds the
+    device's plain call over its own URLs, then one call per (name, this address) in the run's
+    name order, so its calls can run one after another and the device sees one call at a time."""
+    plain: dict[str, list[str]] = {}
+    for url in plain_urls:
+        if url in scanned:
+            plain.setdefault(urlsplit(url).hostname, []).append(url)
+    named: dict[str, list[tuple[str, list[_NameProbe]]]] = {}
+    for nm in names_order:
+        by_ip: dict[str, list[_NameProbe]] = {}
+        for p in confirmed.get(nm, ()):
+            if p.name_url in scanned:
+                by_ip.setdefault(p.ip, []).append(p)
+        for ip, probes in by_ip.items():
+            named.setdefault(ip, []).append((nm, probes))
+
+    def job(ip: str, nm: str | None, ask: list[str], probes: list[_NameProbe]) -> _Job:
+        stem = f"{DEVICE_DIR}/{ip}" + ("" if nm is None else f"-{nm}")
+        return _Job(ip, nm, ask, [] if nm is None else _name_pin(nm),
+                    f"{stem}-a.jsonl", f"{stem}-b.jsonl", f"{stem}-a.log", f"{stem}-b.log",
+                    probes)
+
+    units = []
+    for ip in sorted(set(plain) | set(named), key=ip_key):
+        unit = [job(ip, None, plain[ip], [])] if ip in plain else []
+        unit += [job(ip, nm, [p.ip_url for p in probes], probes)
+                 for nm, probes in named.get(ip, ())]
+        units.append(unit)
+    return units
 
 
 def _obj_port(obj: dict, parts) -> int | None:
@@ -264,8 +342,9 @@ def _merge_findings_counted(run_dir: Path) -> tuple[int, int]:
     carried, never twice — and a line the reader cannot use is counted, not silently lost (audit
     item 5: nine findings off twelve lines used to report `findings: 9` and nothing else)."""
     parts, fresh = [], set()
-    # a pass is now several calls (one per name): every call's own file, in sorted order
-    for pattern in (PASS_A_GLOB, PASS_B_GLOB):
+    # a pass is now several calls (one per name, or per device): every call's own file, in sorted
+    # order, Pass A's before Pass B's
+    for pattern in (PASS_A_GLOB, DEVICE_A_GLOB, PASS_B_GLOB, DEVICE_B_GLOB):
         for path in sorted(run_dir.glob(pattern)):
             text = path.read_text()
             parts.append(text if not text or text.endswith("\n") else text + "\n")
@@ -319,9 +398,11 @@ def _plan_carry(ctx: StageContext, urls: list[str], templates: dict,
 
 
 def _pass_b_skips(run_dir: Path) -> int:
-    """Tag-less services over every Pass B call's own log (one per name, plus the plain one)."""
+    """Tag-less services over every Pass B call's own log (one per name, plus the plain one, or
+    one per device call)."""
     return sum(parse_services_without_tags(path.read_text(errors="replace"))
-               for path in sorted(run_dir.glob(PASS_B_LOG_GLOB)))
+               for pattern in (PASS_B_LOG_GLOB, DEVICE_B_LOG_GLOB)
+               for path in sorted(run_dir.glob(pattern)))
 
 
 def run(ctx: StageContext) -> StageResult:
@@ -466,38 +547,39 @@ def run(ctx: StageContext) -> StageResult:
         template_args += ["-t", path]
     counts["pass_a_missing"] = pass_a_missing
     scanned = set(urls)
-    jobs: list[_Job] = []
-    plain_ask = [u for u in plain_urls if u in scanned]
-    if plain_ask:
-        jobs.append(_Job(None, plain_ask, [], PASS_A_JSONL, PASS_B_JSONL, PASS_A_LOG, PASS_B_LOG))
-    for nm in names_order:
-        probes = [p for p in confirmed.get(nm, ()) if p.name_url in scanned]
-        if probes:
-            jobs.append(_Job(nm, [p.ip_url for p in probes], ["-H", f"Host: {nm}", "-sni", nm],
-                             f"nuclei-pass-a-{nm}.jsonl", f"nuclei-pass-b-{nm}.jsonl",
-                             f"web-pass-a-{nm}.log", f"web-pass-b-{nm}.log", probes))
+    per_device = slots_of(ctx.intensity, "nuclei") > 1
+    units = (_device_jobs if per_device else _today_jobs)(plain_urls, names_order, confirmed,
+                                                          scanned)
+    jobs = [job for unit in units for job in unit]
+    if per_device:
+        private_mkdir(ctx.run_dir / DEVICE_DIR, exist_ok=True)
 
-    # one estimate for the stage, not one per call: the plain call keeps the watcher, a name
-    # call's total is read from its own log once it returns, and n_services is the total over
-    # every call
-    stats = {"plain": None, "names": 0}
+    # one estimate for the stage, not one per call: each call's total is read from its own log once
+    # it returns (a lone call also has the live watcher), and n_services is the total over every
+    # call. The pool's threads report here, so the sum and the report are taken under one lock.
+    lock = threading.Lock()
+    totals: dict[str, int] = {}                  # a call's Pass A log -> its total requests
 
-    def publish_stats() -> None:
-        if stats["plain"] is None and not stats["names"]:
-            return
-        _record_pass_a_stats(counts, (stats["plain"] or 0) + stats["names"],
-                             len(urls), ctx.report_counts)
+    def note_total(log_a: str, total: int) -> None:
+        with lock:
+            if log_a in totals:     # the watcher and the read after the call can both get here
+                return
+            totals[log_a] = total
+            _record_pass_a_stats(counts, sum(totals.values()), len(urls), ctx.report_counts)
 
-    def note_plain(total: int) -> None:
-        if stats["plain"] is None:     # the watcher and the read below can both get here: one total
-            stats["plain"] = total
-            publish_stats()
+    def read_total(job: _Job) -> None:
+        log = ctx.run_dir / job.log_a
+        if log.exists():
+            got = first_nuclei_stats(log.read_text(errors="replace"))
+            if got is not None:
+                note_total(job.log_a, got[1])
 
     stop = threading.Event()
-    plain_job = jobs[0] if jobs and jobs[0].name is None else None
+    lone = jobs[0] if len(jobs) == 1 else None
     watcher = threading.Thread(target=_watch_stats,
-                               args=(ctx.run_dir / PASS_A_LOG, note_plain, stop),
-                               daemon=True, name="nuclei-pass-a-stats") if plain_job else None
+                               args=(ctx.run_dir / lone.log_a,
+                                     lambda total: note_total(lone.log_a, total), stop),
+                               daemon=True, name="nuclei-pass-a-stats") if lone else None
     if watcher is not None:
         watcher.start()
 
@@ -506,72 +588,119 @@ def run(ctx: StageContext) -> StageResult:
         return (args + job.pin + template_args
                 + ["-jle", job.out_a, "-stats", "-si", "30", "-nc"])
 
-    # a failing call is that job's verdict, not a stop order for the rest of the run: every job
-    # runs whatever the earlier ones did, a failed name's partial lines are still renamed to it
-    # (they are that name's answer too), and the refusals are collected to say at the end who
-    # actually failed. The bare-address call answers for every address, so it is labelled
-    # `addresses`; a name call is labelled with its name.
-    # A call the guard killed at NUCLEI_TIMEOUT is different: the stage stops there, the way a
-    # one-call pass A did, and keeps what the pass got through (its partial lines renamed too).
-    failures: list[tuple[str, int]] = []
-    pass_a_timed_out = False
-    try:
-        for job in jobs:
-            try:
-                rc = ctx.guard.call("nuclei", pass_a_args(job),
-                                    PASS_A_LOG if job.name is None else job.log_a,
-                                    timeout=NUCLEI_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                pass_a_timed_out, rc = True, None
+    def pass_b_args(job: _Job) -> list[str]:
+        return ([a for url in job.ask for a in ("-u", url)] + job.pin
+                + ["-as", "-jle", job.out_b, "-nc"])
+
+    def call(args: list[str], log: str) -> int | None:
+        """The call's exit code, or None when the guard killed it at NUCLEI_TIMEOUT."""
+        try:
+            return ctx.guard.call("nuclei", args, log, timeout=NUCLEI_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return None
+
+    # a failing call is that job's verdict, not a stop order for the rest of the run: every job of
+    # the device runs whatever the earlier ones did, a failed name's partial lines are still renamed
+    # to it (they are that name's answer too), and the refusals are collected to say at the end who
+    # actually failed. A device whose Pass A failed gets no Pass B (as a failed Pass A always did).
+    # A call the guard killed at NUCLEI_TIMEOUT ends its device's turn and keeps what it got through
+    # (its partial lines renamed too); the other devices go on.
+    failures_a: list[tuple[_Job, int]] = []
+    failures_b: list[tuple[_Job, int]] = []
+    timeouts_a: list[_Job] = []
+    timeouts_b: list[_Job] = []
+    ran_b = threading.Event()
+    abort = threading.Event()        # a call raised (a refusal, a stop): no device calls again
+
+    def run_device(unit: list[_Job]) -> None:
+        """One device's calls, one after another: every job's Pass A, then every job's Pass B."""
+        failed = False
+        for job in unit:
+            if abort.is_set():
+                return
+            rc = call(pass_a_args(job), job.log_a)
             if job.name is not None:
                 _rename_lines(ctx.run_dir / job.out_a, job.probes)
-                if (ctx.run_dir / job.log_a).exists():
-                    got = first_nuclei_stats((ctx.run_dir / job.log_a).read_text(errors="replace"))
-                    if got is not None:
-                        stats["names"] += got[1]
-                        publish_stats()
-            if pass_a_timed_out:
-                break
-            if rc != 0:
-                failures.append((job.name if job.name is not None else "addresses", rc))
+            read_total(job)
+            with lock:
+                if rc is None:
+                    timeouts_a.append(job)
+                    return
+                if rc != 0:
+                    failures_a.append((job, rc))
+                    failed = True
+        if failed:
+            return
+        for job in unit:
+            if abort.is_set():
+                return
+            ran_b.set()
+            rc = call(pass_b_args(job), job.log_b)
+            if job.name is not None:
+                _rename_lines(ctx.run_dir / job.out_b, job.probes)
+            with lock:
+                if rc is None:
+                    timeouts_b.append(job)
+                    return
+                if rc != 0:
+                    failures_b.append((job, rc))
+
+    try:
+        if per_device:      # one pool task per device, as many at once as the run's nuclei slots
+            with ThreadPoolExecutor(max_workers=slots_of(ctx.intensity, "nuclei"),
+                                    thread_name_prefix="nuclei-device") as pool:
+                futures = [pool.submit(run_device, unit) for unit in units]
+                try:
+                    for future in as_completed(futures):
+                        future.result()
+                except BaseException:   # a refusal or a stop: no further call anywhere, then raise
+                    abort.set()
+                    for future in futures:
+                        future.cancel()
+                    raise
+        else:
+            for unit in units:
+                run_device(unit)
     finally:
         stop.set()
         if watcher is not None:
             watcher.join(timeout=1)
-    # the watcher only reports while the call is still running, so a fast plain call can finish with
-    # its total only in its own log: read it there, whatever the name calls already published
-    if (plain_job is not None and stats["plain"] is None
-            and (ctx.run_dir / PASS_A_LOG).exists()):
-        got = first_nuclei_stats((ctx.run_dir / PASS_A_LOG).read_text(errors="replace"))
-        if got is not None:
-            note_plain(got[1])
-    if pass_a_timed_out:
-        # what pass A got through before the guard killed the group is still worth merging
-        _publish_findings(counts, ctx.run_dir)
-        return StageResult("failed", reason=timeout_reason(NUCLEI_TIMEOUT), counts=counts)
-    if failures:
-        _publish_findings(counts, ctx.run_dir)
-        return StageResult("failed", reason="nuclei pass A failed: " + ", ".join(
-            f"{label} exited {rc}" for label, rc in failures), counts=counts)
 
-    rc_b = 0
-    for job in jobs:
-        args_b = ([a for url in job.ask for a in ("-u", url)] + job.pin
-                  + ["-as", "-jle", job.out_b, "-nc"])
-        try:
-            rc = ctx.guard.call("nuclei", args_b, job.log_b, timeout=NUCLEI_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            if job.name is not None:
-                _rename_lines(ctx.run_dir / job.out_b, job.probes)
-            counts["pass_b_timed_out"] = True
-            _publish_findings(counts, ctx.run_dir)
-            return StageResult("failed", reason=timeout_reason(NUCLEI_TIMEOUT), counts=counts)
-        if job.name is not None:
-            _rename_lines(ctx.run_dir / job.out_b, job.probes)
-        rc_b = rc or rc_b
-    counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
+    # the threads finish in any order; every list below is in the jobs' own order
+    timed_out = [job for job in jobs if any(job is t for t in timeouts_a + timeouts_b)]
+
+    def said(found: list[tuple[_Job, int]]) -> str:
+        rcs = {id(job): rc for job, rc in found}
+        return ", ".join(f"{job.label} exited {rcs[id(job)]}" for job in jobs if id(job) in rcs)
+
+    if timeouts_b:
+        counts["pass_b_timed_out"] = True
+    if per_device and timed_out:
+        counts["timed_out"] = [job.label for job in timed_out]
+    if ran_b.is_set() and not timeouts_b:
+        counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
+    # what the passes got through before a failure or a kill is still worth merging
     _publish_findings(counts, ctx.run_dir)
-    ctx.report_counts(dict(counts))
-    if rc_b != 0:
-        return StageResult("failed", reason=f"nuclei pass B exited {rc_b}", counts=counts)
+    if ran_b.is_set() and not timeouts_b:
+        ctx.report_counts(dict(counts))
+    if not per_device:      # one call per name over every address: main's verdicts, in its order
+        if timed_out:
+            return StageResult("failed", reason=timeout_reason(NUCLEI_TIMEOUT), counts=counts)
+        if failures_a:
+            return StageResult("failed", reason="nuclei pass A failed: " + said(failures_a),
+                               counts=counts)
+        if failures_b:
+            return StageResult("failed", reason=f"nuclei pass B exited {failures_b[-1][1]}",
+                               counts=counts)
+        return StageResult("done", counts=counts)
+    problems = []
+    if timed_out:
+        problems.append(f"{timeout_reason(NUCLEI_TIMEOUT)}: "
+                        + ", ".join(job.label for job in timed_out))
+    if failures_a:
+        problems.append("nuclei pass A failed: " + said(failures_a))
+    if failures_b:
+        problems.append("nuclei pass B failed: " + said(failures_b))
+    if problems:
+        return StageResult("failed", reason="; ".join(problems), counts=counts)
     return StageResult("done", counts=counts)
