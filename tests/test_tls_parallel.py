@@ -5,14 +5,17 @@ import json
 import os
 import stat
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from helpers import FakeGuard, make_ctx, make_scope, tool_infos
+from scanengine.budget import FAMILY, Budget
 from scanengine.grammar import GRAMMARS, Ctx, mass_targets_path
-from scanengine.guard import Guard
-from scanengine.intensity import Intensity
+from scanengine.guard import Guard, _call_ips
+from scanengine.intensity import SCALE, TODAY, Intensity
 from scanengine.stages import tls
 from test_stages import (CDN, CDN_IP, SCANPROBLEM_ONLY, TESTSSL_JSON, name_tls_ctx, play_testssl,
                          versions_json)
@@ -568,3 +571,161 @@ def test_one_port_named_http_by_nmap_and_https_by_httpx_is_one_target(tmp_path):
     result = run_mass(tmp_path, guard, seen)
     assert seen["targets"] == [["192.0.2.5:443", "192.0.2.6:8443"]]
     assert result.state == "done"
+
+
+# --- Task 9 (scan speed): rounds, one target per host at a time -----------------------------------
+
+def rounds_player(tmp_path, delay=0.0):
+    """Plays every testssl call (a mass round or a single target) and records, in order, what each
+    one was: (tool, its targets, its addresses) and how many were ever in flight at once."""
+    seen = {"calls": [], "in_flight": 0, "max_in_flight": 0}
+    lock = threading.Lock()
+
+    def handler(tool, args, log):
+        if tool == "testssl-mass":
+            _final, targets = GRAMMARS["testssl-mass"].vet(args, seen["ctx"])
+            path = Path(args[args.index("--file") + 1])
+            lines = [line.split(" ") for line in path.read_text().splitlines()]
+        else:
+            targets = [args[-1]]
+            lines = [args]
+        with lock:
+            seen["in_flight"] += 1
+            seen["max_in_flight"] = max(seen["max_in_flight"], seen["in_flight"])
+        try:
+            time.sleep(delay)
+            seen["calls"].append((tool, list(targets), {t.rsplit(":", 1)[0] for t in targets}))
+            for toks in lines:
+                jf = Path(toks[toks.index("--jsonfile") + 1])
+                (jf if jf.is_absolute() else tmp_path / jf).write_text(TESTSSL_JSON)
+                if tool == "testssl-mass":
+                    Path(toks[toks.index("--logfile") + 1]).write_text("log\n")
+        finally:
+            with lock:
+                seen["in_flight"] -= 1
+        return 0
+    return FakeGuard(tmp_path, handler=handler), seen
+
+
+def run_rounds(tmp_path, guard, seen, intensity):
+    ctx = make_ctx(tmp_path, guard, tools=tool_infos("testssl"), intensity=intensity)
+    seen["ctx"] = gctx(ctx)
+    return tls.run(ctx)
+
+
+def uneven(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (8443, "https", True),
+                                           (9443, "https", True)],
+                             "192.0.2.6": [(443, "https", True), (8443, "https", True)],
+                             "192.0.2.7": [(443, "https", True)]})
+
+
+def test_rounds_by_host_pure():
+    t = lambda ip, port: (ip, port, None, None)       # noqa: E731
+    start = [t("a", 1), t("a", 2), t("a", 3), t("b", 1), t("c", 1), t("c", 2)]
+    assert tls.rounds_by_host(start) == [[t("a", 1), t("b", 1), t("c", 1)],
+                                         [t("a", 2), t("c", 2)], [t("a", 3)]]
+    assert tls.rounds_by_host([]) == []
+
+
+def test_today_argv_equals_main(tmp_path):
+    """Under today the stage makes main's one mass call, over one file in today's order (each
+    host's 1st port, then each host's 2nd, ...), and its residual-risk note is still there."""
+    uneven(tmp_path)
+    guard, seen = rounds_player(tmp_path)
+    result = run_rounds(tmp_path, guard, seen, TODAY)
+    path = str(mass_targets_path(seen["ctx"]))
+    assert guard.calls == [("testssl-mass", ["--quiet", "--file", path, "--mode", "parallel"])]
+    assert guard.logs == ["tls/testssl-mass.log"] and guard.timeouts == [tls.mass_timeout(6, 4)]
+    assert seen["calls"][0][1] == ["192.0.2.5:443", "192.0.2.6:443", "192.0.2.7:443",
+                                   "192.0.2.5:8443", "192.0.2.6:8443", "192.0.2.5:9443"]
+    assert "rounds" not in result.counts
+    assert not (tmp_path / "tls" / "targets-round-1.txt").exists()
+    assert "192.0.2.5 has 3 TLS ports" not in (result.reason or "")   # 3 ports, 3 hosts: no note
+
+
+def test_today_keeps_the_crowded_host_note(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (8443, "https", True),
+                                           (9443, "https", True)],
+                             "192.0.2.6": [(443, "https", True)]})
+    guard, seen = rounds_player(tmp_path)
+    result = run_rounds(tmp_path, guard, seen, TODAY)
+    assert len(guard.calls) == 1 and "192.0.2.5 has 3 TLS ports" in result.reason
+
+
+def test_round_never_repeats_a_host(tmp_path):
+    uneven(tmp_path)
+    guard, seen = rounds_player(tmp_path)
+    result = run_rounds(tmp_path, guard, seen, SCALE)
+    assert seen["calls"]
+    for _tool, targets, hosts in seen["calls"]:
+        assert len(hosts) == len(targets)                 # no host twice in one call
+    assert [c[1] for c in seen["calls"] if c[0] == "testssl-mass"] == [
+        ["192.0.2.5:443", "192.0.2.6:443", "192.0.2.7:443"], ["192.0.2.5:8443", "192.0.2.6:8443"]]
+    assert result.state == "done" and result.counts["checked"] == 6
+    assert result.counts["failed"] == 0 and result.counts["rounds"] == 3
+    assert result.counts["max_tls_ports_per_host"] == 3
+    assert result.reason is None                          # the residual-risk note cannot apply
+
+
+def test_host_with_three_ports_spans_three_rounds(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (8443, "https", True),
+                                           (9443, "https", True)],
+                             "192.0.2.6": [(443, "https", True)]})
+    guard, seen = rounds_player(tmp_path)
+    result = run_rounds(tmp_path, guard, seen, SCALE)
+    assert result.counts["rounds"] == 3 and result.counts["checked"] == 4
+    # round 1 holds both hosts (one mass call); rounds 2 and 3 are one target each: sequential
+    assert [(t, tg) for t, tg, _ in seen["calls"]] == [
+        ("testssl-mass", ["192.0.2.5:443", "192.0.2.6:443"]),
+        ("testssl", ["192.0.2.5:8443"]), ("testssl", ["192.0.2.5:9443"])]
+    # each round's own file is kept; the guard's one accepted path is free again at the end
+    assert (tmp_path / "tls" / "targets-round-1.txt").is_file()
+    assert not (tmp_path / "tls" / "targets.txt").exists()
+    assert guard.timeouts[0] == tls.mass_timeout(2, 8)
+
+
+def test_one_host_with_many_ports_makes_no_mass_call(tmp_path):
+    versions_json(tmp_path, {"192.0.2.5": [(443, "https", True), (8443, "https", True)]})
+    guard, seen = rounds_player(tmp_path)
+    result = run_rounds(tmp_path, guard, seen, SCALE)
+    assert [t for t, _ in guard.calls] == ["testssl", "testssl"]
+    assert result.state == "done" and result.counts["checked"] == 2
+
+
+def test_one_testssl_call_in_flight_at_a_time(tmp_path):
+    """R11: the guard injects MAX_PARALLEL = tls_parallel into every mass call, so the scan-wide
+    'at most tls_parallel testssl targets at once' holds only while the stage submits one testssl
+    call at a time: a round, a name target and a retry never overlap."""
+    versions_json(tmp_path, {"192.0.2.4": [(443, "https", True), (8443, "https", True)],
+                             "192.0.2.7": [(443, "https", True), (8443, "https", True)],
+                             CDN_IP: [(443, "https", True)]})
+    guard, seen = rounds_player(tmp_path, delay=0.02)
+    ctx = make_ctx(tmp_path, guard, scope=name_tls_scope(), names=((CDN, (CDN_IP,)),),
+                   tools=tool_infos("testssl"), intensity=SCALE)
+    seen["ctx"] = gctx(ctx)
+    result = tls.run(ctx)
+    tools = [t for t, _, _ in seen["calls"]]
+    assert tools.count("testssl-mass") == 2 and tools.count("testssl") == 1   # the name target
+    assert seen["max_in_flight"] == 1
+    assert result.counts["checked"] == 5
+
+
+def name_tls_scope():
+    from test_stages import TLS_SCOPE
+    return TLS_SCOPE
+
+
+def test_name_call_and_mass_round_never_share_an_ip():
+    """With the Task 3 ledger: a name target (counted as the address it is pinned to) waits while a
+    round that holds that address is running, and starts when the round is over."""
+    assert FAMILY["testssl"] == FAMILY["testssl-mass"]
+    round_ips = _call_ips(["--quiet"], ["192.0.2.3:443", "192.0.2.5:443"])
+    name_ips = _call_ips(["--ip", "192.0.2.3", "app.example.com:443"], ["app.example.com:443"])
+    assert name_ips == frozenset({"192.0.2.3"}) <= round_ips
+    budget = Budget({"testssl": 8})
+    slot = budget.acquire("testssl", round_ips, None)
+    with pytest.raises(Budget.Expired):
+        budget.acquire("testssl", name_ips, time.monotonic() + 0.05)
+    budget.release(slot)
+    budget.release(budget.acquire("testssl", name_ips, time.monotonic() + 0.05))
