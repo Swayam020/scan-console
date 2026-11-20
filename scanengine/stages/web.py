@@ -349,6 +349,8 @@ def dedupe_by_fingerprint(urls: list[str], fingerprints: dict[str, str | None],
             to_scan.append(url)
             if fp is not None:
                 first[key] = url
+        elif url == first[key] or url in shared.get(first[key], ()):
+            continue                   # a name on several addresses repeats in `urls`: one copy
         else:
             shared.setdefault(first[key], []).append(url)
     return to_scan, shared

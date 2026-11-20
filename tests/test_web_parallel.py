@@ -422,3 +422,27 @@ def test_findings_copied_with_shared_from(tmp_path):
     assert result.counts["shared"] == 1
     rec = json.loads((tmp_path / "web-services.json").read_text())[f"https://{NAME}:443"]
     assert rec["checked_in"] == tmp_path.name and rec["carried_from"] is None
+
+
+def test_repeated_url_never_shares_with_itself():
+    """A name on two addresses is listed twice in `urls`: the repeat is neither scanned twice nor
+    shared with itself."""
+    a, b, n = "https://192.0.2.4:443", "https://192.0.2.5:443", "https://name.example:443"
+    to_scan, shared = web.dedupe_by_fingerprint([a, b, n, n], {a: "f1", b: "f2", n: "f1"},
+                                                {n: "192.0.2.4"})
+    assert to_scan == [a, b] and shared == {a: [n]}
+    assert web.dedupe_by_fingerprint([a, n, n], {a: "f1", n: "f1"}, {n: "192.0.2.4"}) == (
+        [a], {a: [n]})
+    assert web.dedupe_by_fingerprint([a, a], {a: "f1"}) == ([a], {})
+
+
+def test_name_on_two_addresses_findings_not_doubled(tmp_path):
+    """The name sits on .3 and .4, every page identical: no finding is written twice, no line
+    shares a page with its own URL, and `shared` counts only distinct URLs."""
+    play = Play(tmp_path, same_page=True)
+    _g, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),))
+    merged = [json.loads(line) for line in (tmp_path / "nuclei.jsonl").read_text().splitlines()]
+    assert not any(o.get("shared_from") == o["matched-at"].rsplit("/", 1)[0] for o in merged)
+    keys = [(o["template-id"], o["matched-at"], o["ip"]) for o in merged]
+    assert len(keys) == len(set(keys)) and result.counts["findings"] == len(keys)
+    assert result.counts.get("shared", 0) <= 1
