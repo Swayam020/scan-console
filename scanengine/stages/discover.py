@@ -76,9 +76,13 @@ def _sweep_list(ctx: StageContext) -> list[str]:
 
 def _on_link_iface(ctx: StageContext) -> str | None:
     """The scanner's interface when the whole range sits on that interface's subnet, else None
-    (including when the scanner address is on no listed interface: never guess one)."""
+    (including when the scanner address is on no listed interface: never guess one).
+
+    Read strictly, like every other range (ONE-LIST #12): a run refuses a `--range` with host bits
+    before a stage starts (`scanengine/cli.py:cmd_run`), so a range arriving here that is not a
+    network address is no range to sit on rather than a block to widen into."""
     try:
-        target = ipaddress.IPv4Network(ctx.target_range, strict=False)
+        target = ipaddress.IPv4Network(ctx.target_range)
     except ValueError:
         return None        # a name run has no range to sit on: ARP is off-link, so no arp-scan call
     entry = parse_ip_addr(ctx.read_addrs()).get(ctx.scanner_ip or "")

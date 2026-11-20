@@ -274,6 +274,20 @@ def test_discover_without_arp_scan_says_why(tmp_path):
         assert result.counts["arp_scan"] == why
 
 
+def test_the_arp_decision_does_not_widen_a_range_with_host_bits(tmp_path):
+    """ONE-LIST #12: `run` refuses a range with host bits before a stage starts
+    (`scanengine/cli.py:cmd_run`), so the ARP decision is the second line of defence rather than the
+    first. A loose parse reads 192.0.2.5/28 as 192.0.2.0/28, finds it on this scanner's own /24 and
+    puts arp-scan on eth0 for a range nobody named; a range that is not a network address is no
+    range to sit on, and a real one still is."""
+    guard = sweep_then_arp(tmp_path)
+    infos = tool_infos("nmap", "arp-scan", privileged=("arp-scan",))
+    ctx = make_ctx(tmp_path, guard, addrs=ON_LINK, tools=infos, target_range="192.0.2.5/28")
+    assert discover._on_link_iface(ctx) is None
+    assert discover._on_link_iface(make_ctx(tmp_path, guard, addrs=ON_LINK,
+                                            tools=infos)) == "eth0"
+
+
 def test_discover_a_failed_arp_scan_leaves_the_sweep_standing(tmp_path):
     guard = sweep_then_arp(tmp_path, up=("192.0.2.2",), arp="arp-scan: pcap error\n", arp_rc=1)
     result = discover.run(make_ctx(tmp_path, guard, addrs=ON_LINK,

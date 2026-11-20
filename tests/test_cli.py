@@ -224,6 +224,21 @@ def test_run_refuses_a_range_outside_the_site_scope(site, tmp_path, capsys):
     assert not (tmp_path / "runs").exists()
 
 
+def test_run_refuses_a_range_with_host_bits_before_any_stage_runs(site, tmp_path, capsys):
+    """ONE-LIST #12: a range is a network, and a run reads it strictly before a run folder, a stage
+    or a packet. 192.0.2.5/28 widens to 192.0.2.0/28, which the approval does cover, so the only
+    thing this run can be refused for is the widening — said with both spellings, the same sentence
+    a scope file's line gets (`scanengine/scope.py:host_bits_refusal`)."""
+    approve(site)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", "192.0.2.5/28",
+                     "--profile", "quick", "--no-baseline"]) == 2
+    err = capsys.readouterr().err
+    assert "--range: 192.0.2.5/28 has host bits set" in err
+    assert "write 192.0.2.0/28 (the network) or 192.0.2.5/32 (one host)" in err
+    assert "Traceback" not in err
+    assert not (tmp_path / "runs").exists()
+
+
 def test_run_refuses_a_profile_the_engagement_does_not_cover(site, tmp_path, capsys):
     approve(site)
     assert cli.main(["run", "--site", SITE, "--engagement", EID, "--range", RANGE,

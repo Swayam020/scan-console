@@ -23,6 +23,9 @@ uv run scan engagement new --site example --id 2026-11-lab \
 uv run scan engagement check --site example --id 2026-11-lab --range 192.0.2.0/25 --profile quick
 uv run scan run --site example --engagement 2026-11-lab --range 192.0.2.1/32 \
   --profile quick --no-baseline                       # a run aims at addresses, at names, or both
+# a range is a network address, in --range, in an engagement's --ranges and in the three scope files:
+# 192.0.2.5/28 is refused with "has host bits set; write 192.0.2.0/28 (the network) or 192.0.2.5/32
+# (one host)" rather than scanned as 192.0.2.0/28, the block it sits in
 # a --target name is resolved once, at run start, and what it resolves to is in scope for that run,
 # for that name: the bound is the name, which scope.hosts and the engagement's hosts: both approve
 # (a public address only; a private one must be in scope.allow; loopback, link-local, multicast,

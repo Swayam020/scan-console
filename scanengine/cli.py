@@ -4,6 +4,8 @@
            (--range CIDR | --target NAME | both)
            [--stages a,b] [--no-baseline] [--no-analyst] [--full-web] [--allow-gaps]
            [--run-id ID]
+                                      a `--range` is a network address: `--range 192.0.2.5/28` is
+                                      refused, never read as 192.0.2.0/28 (ONE-LIST #12)
                                       `--target` names a host to scan (repeatable; one flag may
                                       list several, comma-separated). Each is resolved once, here,
                                       before any run folder, and what it resolves to is in scope for
@@ -126,7 +128,7 @@ from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             scanner_ip_for)
-from scanengine.scope import NameMap
+from scanengine.scope import NameMap, host_bits_refusal
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
 from scanengine.sitelock import LockHeld, acquire
@@ -283,6 +285,13 @@ def cmd_run(args) -> int:
         return _refused("--target: " + "; ".join(problems))
     if args.range is None and not names:
         return _refused("a run needs a target: pass --range CIDR, --target NAME, or both")
+    if args.range is not None:
+        # a range is a network: `192.0.2.5/28` is 192.0.2.0/28 to a loose reader, a block of 16
+        # addresses the operator did not name. Refused here, in the scope loader's own words, before
+        # the gate, the run folder and the first packet (ONE-LIST #12)
+        refusal = host_bits_refusal(args.range, "--range")
+        if refusal:
+            return _refused(refusal)
     scope = site.scope()
     mine = local_ips()
     targets = []
