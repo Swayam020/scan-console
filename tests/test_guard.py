@@ -540,7 +540,7 @@ def count_popens(monkeypatch):
     return started
 
 
-def queued_call(g, args, timeout=None):
+def queued_call(g, args, timeout=None, tool="sleeper", log_name="q.log"):
     """Run g.call in a thread and return once it is waiting in the budget: (thread, outcome)."""
     entered, outcome = threading.Event(), {}
     real = g.budget.acquire
@@ -553,7 +553,7 @@ def queued_call(g, args, timeout=None):
 
     def run():
         try:
-            outcome["rc"] = g.call("sleeper", args, "q.log", timeout=timeout)
+            outcome["rc"] = g.call(tool, args, log_name, timeout=timeout)
         except BaseException as exc:
             outcome["error"] = exc
 
@@ -605,6 +605,42 @@ def test_queued_call_refused_after_stop(ctx, tmp_path, monkeypatch):
         "ts": None, "run": "run", "result": "REFUSED", "tool": "sleeper",
         "args": ["-s", "30", "192.0.2.6"], "reason": "run was stopped"}
     g.budget.release(held)
+
+
+MOVED = "the call's addresses changed while it waited for its slot"
+
+
+@pytest.mark.parametrize("rewrite,reason", [
+    ("198.51.100.5:443", "198.51.100.5"),          # out of scope: the grammar refuses the line
+    ("192.0.2.200:443", MOVED),                    # fragile: an address the slot does not hold
+    ("192.0.2.6:443", MOVED),                      # in scope, but another device
+    ("--protocols 192.0.2.5:443", "not the canonical"),   # the same IP, a line testssl must not get
+])
+def test_a_queued_call_is_vetted_again_once_it_has_its_slot(tmp_path, monkeypatch, rewrite,
+                                                            reason):
+    """testssl reads tls/targets.txt again when it starts, so a file rewritten while the call
+    waited for its slot is vetted again before the ALLOWED line: a line the guard would refuse,
+    or one for an address the slot does not hold, never reaches Popen."""
+    run = tmp_path / "run"
+    run.mkdir()
+    ctx = Ctx(make_scope(["192.0.2.0/24"], fragile=["192.0.2.192/26"]), run, tmp_path / "tpl")
+    path = write_targets(ctx, "192.0.2.5:443")
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"testssl-mass": "/bin/true"}, intensity=TODAY)
+    started = count_popens(monkeypatch)
+    held = g.budget.acquire("testssl", frozenset({"192.0.2.5"}), None)  # holds the call's IP
+    t, outcome = queued_call(g, ["--quiet", "--file", path, "--mode", "parallel"],
+                             tool="testssl-mass", log_name="tls/testssl-mass.log")
+    os.unlink(path)                                       # rewritten while the call waits
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    line = rewrite if " " in rewrite else mass_line(rewrite, None, ctx)
+    os.write(fd, (line + "\n").encode())
+    os.close(fd)
+    g.budget.release(held)
+    t.join(5)
+    assert not t.is_alive() and isinstance(outcome["error"], Refused)
+    assert started == [] and g.budget.running("testssl") == 0
+    assert [r["result"] for r in audit_lines(tmp_path)] == ["REFUSED"]
+    assert reason in audit_lines(tmp_path)[-1]["reason"]
 
 
 def test_slot_released_on_timeout(ctx, tmp_path):

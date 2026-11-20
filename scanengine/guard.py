@@ -289,8 +289,9 @@ class Guard:
     def call(self, tool: str, args: list[str], log_name: str, timeout: float | None = None) -> int:
         """Run one vetted tool call to its end and return its exit code. In order: refuse after a
         Stop or past the window; vet; wait for the family's slot and the call's IPs (no longer than
-        the window); check Stop and the window again and recompute the seconds left; write the
-        ALLOWED line with the slot; start the tool. The slot is released however the call ends."""
+        the window); check Stop and the window again and recompute the seconds left; vet again
+        (what a grammar reads may have changed during the wait) and write the ALLOWED line with the
+        slot; start the tool. The slot is released however the call ends."""
         left = self._still_running(tool, args)
         try:
             final, targets, names = self._vet_args(tool, args)
@@ -310,10 +311,26 @@ class Guard:
             raise Stopped("run was stopped") from None
         try:
             left = self._still_running(tool, args)       # the wait may have outlived either
+            final, targets, names = self._vet_again(tool, args, slot)
             self._audit_allowed(tool, final, targets, names, slot)
             return self._run(tool, args, [self.tool_paths[tool], *final], log_name, timeout, left)
         finally:
             self.budget.release(slot)
+
+    def _vet_again(self, tool: str, args: list[str], slot: Slot
+                   ) -> tuple[list[str], list[str], tuple[str, ...]]:
+        """Vet the call again once its slot is held (spec 6.1: vet, then ALLOWED, then Popen, with
+        no wait between them): what a grammar reads besides the args, such as testssl-mass's
+        targets file, may have changed during the wait. Refused (audited) for a call that no longer
+        vets, or whose addresses are no longer all ones the slot holds."""
+        try:
+            final, targets, names = self._vet_args(tool, args)
+            if not _call_ips(final, targets) <= slot.ips:
+                raise Refused("the call's addresses changed while it waited for its slot")
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": tool, "args": list(args), "reason": str(exc)})
+            raise
+        return final, targets, names
 
     def _run(self, tool: str, args: list[str], argv: list[str], log_name: str,
              timeout: float | None, left: float | None) -> int:
