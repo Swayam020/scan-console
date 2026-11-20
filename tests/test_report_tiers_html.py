@@ -506,3 +506,53 @@ def test_the_tier_row_does_not_pin_a_fixed_number_of_columns(tier_page):
     for rule in rules:
         if "grid-template-columns" in rule:
             assert "repeat(auto-fit" in rule, f"the tier row pins its columns: {rule}"
+
+
+# --- ONE-LIST #11: the per-host view follows the noise rule and caps its rows -------------------
+
+from scanengine.report_vulns import HOST_ROW_CAP          # noqa: E402  (the cap the brief pins: 10)
+from scanengine.vulnkb.model import NOFIX                  # noqa: E402
+
+LOW_NOFIX = {"device": WEB, "port": 80, "cve": "CVE-2026-2099", "cvss": 5.3, "kev": False, "epss": None,
+             "confidence": "distro", "status": NOFIX, "source": "oval"}
+
+
+def _many(n, start=3000):
+    """n likely rows on the web host's Apache, CVSS rising with the id, so the cap's order is checkable."""
+    return [{"device": WEB, "port": 80, "cve": f"CVE-2026-{start + i}", "cvss": round(1.0 + i * 0.5, 1),
+             "kev": False, "epss": None, "confidence": "banner", "status": "vulnerable", "source": "nvd"}
+            for i in range(n)]
+
+
+def _host(ctx, ip):
+    return next(h for h in ctx["hosts"]["rows"] if h["id"] == ip)
+
+
+def test_a_hidden_low_no_fix_cve_leaves_the_per_host_view_and_is_counted_there():
+    ctx = vulns_context(ROWS + [LOW_NOFIX], DEVICES, stage=None, hide_low_nofix=True, ruled_out=[RULED])
+    web = _host(ctx, WEB)
+    assert "CVE-2026-2099" not in [r["cve"] for s in web["services"] for r in s["rows"]]
+    assert web["hidden_low_nofix"] == 1
+
+
+def test_with_the_noise_rule_off_the_no_fix_row_is_back_in_the_per_host_view():
+    ctx = vulns_context(ROWS + [LOW_NOFIX], DEVICES, stage=None, hide_low_nofix=False, ruled_out=[RULED])
+    web = _host(ctx, WEB)
+    assert "CVE-2026-2099" in [r["cve"] for s in web["services"] for r in s["rows"]]
+    assert web["hidden_low_nofix"] == 0
+
+
+def test_a_host_shows_at_most_the_cap_highest_first_and_counts_the_rest():
+    ctx = vulns_context(_many(HOST_ROW_CAP + 4), DEVICES, stage=None, hide_low_nofix=True, ruled_out=[])
+    web = _host(ctx, WEB)
+    shown = [r for s in web["services"] for r in s["rows"]]
+    assert HOST_ROW_CAP == 10 and len(shown) == HOST_ROW_CAP and web["more"] == 4
+    assert [r["cvss"] for r in shown] == sorted((r["cvss"] for r in shown), reverse=True)
+    assert min(r["cvss"] for r in shown) > max(r["cvss"] for r in _many(4))     # the four lowest went
+
+
+def test_the_page_says_what_the_cap_and_the_noise_rule_left_out(tmp_path, site):
+    body = plain(hosts_body(_page(tmp_path, site, _many(HOST_ROW_CAP + 4) + [LOW_NOFIX], [])))
+    assert "4 more for this host in the CSV export (scan export-cves)" in body
+    assert "1 low-severity CVE with no fix released: see Appendix G" in body
+    assert "CVE-2026-2099" not in body

@@ -243,6 +243,8 @@ annotated is unknown:</p>
 <p class="ids">{{ s.ruled_out.cves | join(", ") }}</p>
 {% endif %}
 {% endfor %}
+{% if h.more %}<p class="quiet">{{ h.more }} more for this host in the CSV export (scan export-cves)</p>{% endif %}
+{% if h.hidden_low_nofix %}<p class="quiet">{{ h.hidden_low_nofix }} low-severity {{ "CVE" if h.hidden_low_nofix == 1 else "CVEs" }} with no fix released: see Appendix G</p>{% endif %}
 </div>
 {% endfor %}
 {% if vulns.hosts.more %}<p class="quiet">… and {{ vulns.hosts.more }} more hosts.</p>{% endif %}

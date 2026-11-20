@@ -133,7 +133,9 @@ def test_hosts_carry_their_services_rows_and_groups_exactly():
         # the KEV-carrying host first, whatever the CVSSs of the other one
         (WEB, "WEB01", 2, {"confirmed": 1, "likely": 1, "possible": 1, "ruled_out": 0}),
         (FILE, "FILE02", 0, {"confirmed": 1, "likely": 0, "possible": 0, "ruled_out": 1})]
-    assert set(v["hosts"]["rows"][0]) == {"id", "name", "kev", "counts", "services"}
+    # ONE-LIST #11 adds the per-host cap count and the hidden no-fix count, both 0 here
+    assert set(v["hosts"]["rows"][0]) == {"id", "name", "kev", "counts", "services", "more", "hidden_low_nofix"}
+    assert (v["hosts"]["rows"][0]["more"], v["hosts"]["rows"][0]["hidden_low_nofix"]) == (0, 0)
     web = _host(v, WEB)["services"]
     assert len(web) == 1
     assert set(web[0]) == {"port", "product", "rows", "possible", "ruled_out"}
