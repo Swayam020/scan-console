@@ -39,7 +39,7 @@ def make_site(root: Path, name: str = "lab", config: dict | None = None,
     return d
 
 
-def wazuh_siem(root: Path, host="siem-user@198.51.100.9", cred=None) -> dict:
+def wazuh_siem(root: Path, host="siem-reader@198.51.100.9", cred=None) -> dict:
     return {"type": "wazuh", "host": host,
             "credential_file": str(cred if cred is not None else root / "secrets" / "ssh-pass")}
 
@@ -84,7 +84,7 @@ def test_wazuh_site_loads(tmp_path):
                                                  baseline_file="~/.assistant/known-context.md"))
     site = load_site("lab", root=tmp_path)
     assert site.siem_type == "wazuh"
-    assert site.siem_host == "siem-user@198.51.100.9"
+    assert site.siem_host == "siem-reader@198.51.100.9"
     assert site.credential_file.resolve() == (tmp_path / "secrets" / "ssh-pass").resolve()
     home_ctx = Path.home() / ".assistant" / "known-context.md"
     assert site.baseline_file in (home_ctx, home_ctx.resolve())

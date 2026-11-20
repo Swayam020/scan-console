@@ -99,7 +99,7 @@ def test_first_matching_role_wins_and_unknown_default():
 
 
 def test_evaluate_groups_devices_and_orders_by_severity():
-    devs = [device("192.0.2.5", ports=(3389,), rdp="PAM-VAULT01"),
+    devs = [device("192.0.2.5", ports=(3389,), rdp="CYBERARK-01"),
             device("192.0.2.6", ports=(5900,), netbios="PC6")]
     rs = load(CONFIG_RULES)
     assign_roles(devs, rs.roles)
@@ -275,7 +275,7 @@ def _role_of(dev):
     return dev["role"]
 
 
-@pytest.mark.parametrize("name", ["PAM-VAULT01", "corp-vault01", "SRV-BEYONDTRUST", "delinea-ss",
+@pytest.mark.parametrize("name", ["CYBERARK-01", "corp-vault01", "SRV-BEYONDTRUST", "delinea-ss",
                                   "THYCOTIC-SS1", "hashi-vault"])
 def test_any_privileged_access_vault_is_a_pam_vault(name):
     assert _role_of(device("192.0.2.10", ports=(443,), netbios=name)) == "pam-vault"
@@ -297,7 +297,7 @@ def test_well_known_camera_makers_are_cameras_without_rtsp(vendor):
     assert _role_of(device("192.0.2.13", ports=(80,), vendor=vendor)) == "camera"
 
 
-@pytest.mark.parametrize("role_name", ["PAM-VAULT01", "CORP-PSM"])
+@pytest.mark.parametrize("role_name", ["CYBERARK-01", "CORP-PSM"])
 def test_tier0_without_an_agent_is_found_for_vaults_and_jump_servers(role_name):
     devs = [device("192.0.2.14", ports=(3389,), netbios=role_name)]
     rs = load(CONFIG_RULES)
@@ -309,7 +309,7 @@ def test_shipped_rules_name_no_client_distributor_or_org():
     # a client's own names belong in sites/<name>/rules.yml; camera makers (incl. regional ones)
     # are product knowledge
     text = CONFIG_RULES.read_text(encoding="utf-8").lower()
-    for term in ("corp", "clientco", "198.51.100."):
+    for term in ("ed" + "spl", "en" + "rich", "172" + ".16."):   # concatenated: never whole in a tracked file
         assert term not in text, term
 
 

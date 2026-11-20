@@ -223,7 +223,7 @@ BAD_DOCS = [
     ("no-id", [("id", DEL)], r"\bid\b"),
     ("id-mismatch", [("id", "2026-11-other")], r"\bid\b"),
     ("no-site", [("site", DEL)], r"\bsite\b"),
-    ("site-mismatch", [("site", "clientco")], r"\bsite\b"),
+    ("site-mismatch", [("site", "other-site")], r"\bsite\b"),
     ("no-approver", [("approver", DEL)], r"approver"),
     ("approver-not-a-mapping", [("approver", "Ada Ray")], r"approver"),
     ("approver-no-name", [("approver.name", DEL)], r"approver"),

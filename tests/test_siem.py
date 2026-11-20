@@ -22,7 +22,7 @@ AGENTS = [{"id": "0", "name": "wazuh-server", "ip": "127.0.0.1", "status": "acti
           {"id": "6", "name": "pc-a", "ip": "192.0.2.5", "status": "active",
            "os": "Microsoft Windows 11 Pro", "last_keepalive": 1794475000}]
 ALERTS = [{"rule": "5710", "level": 5, "description": "sshd", "agent": "pc-a", "count": 2}]
-HOST = "siem-user@198.51.100.9"
+HOST = "siem-reader@198.51.100.9"
 
 
 class FakeRunner:

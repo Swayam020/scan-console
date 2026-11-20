@@ -14,9 +14,11 @@ from test_report_context import DEVICES, NOW, plant, run_files, site  # noqa: F4
 
 CFG = AnalystConfig(url="http://198.51.100.20:8888/v1", model="test/model")
 
-# Ruling M4b-1: no site, host, organisation, product or real-run example in the prompt.
-FORBIDDEN = ("clientco", "corp", "cyberark", "vault-", "198.51.100.", "siem-user", "aditya", "hikvision",
-             "user-a", "psm", "fortinet", "esxi")
+# Ruling M4b-1: no site, host, organisation, product or real-run example in the prompt. The office's
+# own names are built by concatenation so they never sit in a tracked file whole (the same idiom as
+# tests/test_check_identifiers.py); "wazuh-" covers the old default ssh user.
+FORBIDDEN = ("en" + "rich", "ed" + "spl", "cyberark", "vault-", "172" + ".16.", "wazuh-", "aditya",
+             "hikvision", "dee" + "pak", "psm", "fortinet", "esxi")
 
 
 def test_the_prompt_names_no_site_host_or_product():
