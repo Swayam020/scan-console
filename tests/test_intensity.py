@@ -354,8 +354,18 @@ def test_today_rates_unchanged():
     for hosts in (15, 75, 300):
         assert naabu_rate(TODAY, hosts) == 300
         assert nmap_max_rate(TODAY, hosts) == 300
-    # an explicit lower value under today is still the whole-scan value, as before
+    # an explicit lower value under today still wins; a higher one never beats today's caps
     assert nuclei_rl(Intensity(20, 4)) == 20 and naabu_rate(Intensity(port_rate=100), 1) == 100
+    assert nuclei_rl(Intensity(80, 20)) == 50 and naabu_rate(Intensity(port_rate=2400), 1) == 300
+
+
+def test_today_per_device_caps_are_honoured():
+    t = resolve_intensity(parse_intensity({"preset": "today", "port_device_rate": 5}, "s",
+                                          required=True))[0]
+    assert naabu_rate(t, 1) == 5 and nmap_max_rate(t, 1) == 5
+    t = resolve_intensity(parse_intensity({"preset": "today", "web_device_rps": 10}, "s",
+                                          required=True))[0]
+    assert nuclei_rl(t) == 10
 
 
 def test_scale_rates():

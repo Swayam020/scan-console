@@ -268,15 +268,15 @@ def test_guard_injects_default_nuclei_limits(ctx, tmp_path):
 
 
 def test_guard_injects_site_limits(ctx, tmp_path):
-    g = nuclei_guard(ctx, tmp_path, intensity=Intensity(80, 20))
+    g = nuclei_guard(ctx, tmp_path, intensity=Intensity(30, 5))
     argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
-    assert argv[-4:] == ["-rl", "80", "-c", "20"]
+    assert argv[-4:] == ["-rl", "30", "-c", "5"]   # a site can only lower today's 50
 
 
 def test_guard_clamps_and_logs_when_above_the_ceiling(ctx, tmp_path, capsys):
     g = nuclei_guard(ctx, tmp_path, intensity=Intensity(2000, 40))
     argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
-    assert argv[-4:] == ["-rl", "1600", "-c", "25"]
+    assert argv[-4:] == ["-rl", "50", "-c", "25"]   # clamped, then today's per-device 50
     err = capsys.readouterr().err
     assert "web_rps 2000 exceeds product ceiling 1600" in err
     assert "web_concurrency 40 exceeds product ceiling 25" in err
@@ -326,7 +326,7 @@ def test_guard_refuses_a_caller_httpx_rate_flag(ctx, tmp_path, extra):
 @pytest.mark.parametrize("intensity,want", [
     (TODAY, "300"),                    # what naabu has always been forced with (`today` preset)
     (_I(50, 10, None, 100), "100"),    # a site or an approval can only lower it
-    (_I(50, 10, None, 2400), "2000")])  # and never above the ceiling
+    (_I(50, 10, None, 2400), "300")])  # never above the ceiling, nor today's per-device 300 x 1 host
 def test_guard_injects_naabu_rate_from_the_run_caps(ctx, tmp_path, intensity, want):
     argv = rate_guard(ctx, tmp_path, "naabu", intensity).vet("naabu", ["-host", "192.0.2.5"])
     assert argv[-2:] == ["-rate", want] and argv.count("-rate") == 1
@@ -347,7 +347,7 @@ def test_guard_refuses_a_caller_naabu_rate(ctx, tmp_path):
 @pytest.mark.parametrize("intensity,rate", [
     (TODAY, "300"),                    # the same 300 pps naabu has always been forced with
     (_I(50, 10, None, 100), "100"),    # a site or an approval can only lower it
-    (_I(50, 10, None, 2400), "2000")])  # and never above the ceiling
+    (_I(50, 10, None, 2400), "300")])  # never above the ceiling, nor today's per-device 300 x 1 host
 def test_guard_injects_nmap_rate_and_hostgroup_from_the_run_caps(ctx, tmp_path, intensity, rate):
     argv = rate_guard(ctx, tmp_path, "nmap", intensity).vet(
         "nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5", "-oX", "ports.xml"])
@@ -776,3 +776,16 @@ def test_today_allows_multi_device_calls(ctx, tmp_path):
     g = rate_guard(ctx, tmp_path, "nmap", TODAY)
     argv = g.vet("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.5", "192.0.2.6"])
     assert argv[-4:] == ["--max-rate", "300", "--max-hostgroup", "64"]
+
+
+def test_today_per_device_caps_still_lower_the_call(ctx, tmp_path):
+    """Lower value anywhere wins: a per-device cap set under `today` binds the lone call."""
+    from scanengine.intensity import parse_intensity, resolve_intensity
+    low, _ = resolve_intensity(parse_intensity(
+        {"preset": "today", "port_device_rate": 5, "web_device_rps": 10}, "s", required=True))
+    assert rate_guard(ctx, tmp_path, "naabu", low).vet(
+        "naabu", ["-host", "192.0.2.5"])[-2:] == ["-rate", "5"]
+    assert rate_guard(ctx, tmp_path, "nmap", low).vet(
+        "nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5"])[-4:-2] == ["--max-rate", "5"]
+    assert rate_guard(ctx, tmp_path, "nuclei", low).vet(
+        "nuclei", ["-u", "http://192.0.2.5:80", "-as"])[-4:] == ["-rl", "10", "-c", "10"]

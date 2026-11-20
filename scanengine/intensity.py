@@ -220,27 +220,21 @@ def nmap_limits(intensity: Intensity) -> tuple[int, int]:
 
 def nuclei_rl(intensity: Intensity) -> int:
     """The -rl of one nuclei call: min(the per-device cap, the scan-wide web_rps split over the
-    slots). Under `today` (one call over the whole pass) it is the run's web_rps as it always was."""
+    slots). Same formula under every preset: a lower per-device cap set under `today` still wins."""
     capped, _ = clamp_to_ceiling(intensity)
-    if capped.preset == "today":
-        return max(1, capped.web_rps)
     return max(1, min(capped.web_device_rps, capped.web_rps // slots_of(capped, "nuclei")))
 
 
 def naabu_rate(intensity: Intensity, hosts: int) -> int:
     """The -rate of one naabu call over `hosts` hosts: min(the scan-wide port_rate, the per-device
-    rate times the hosts). Under `today` it is the run's port_rate as it always was."""
+    rate times the hosts)."""
     capped, _ = clamp_to_ceiling(intensity)
-    if capped.preset == "today":
-        return max(1, capped.port_rate)
     return max(1, min(capped.port_rate, capped.port_device_rate * max(1, hosts)))
 
 
 def nmap_max_rate(intensity: Intensity, hosts: int) -> int:
     """The --max-rate of one nmap call over `hosts` hosts: min(the scan-wide port_rate split over
-    the nmap slots, the per-device rate times the hosts). Under `today` it is port_rate (SAFE2)."""
+    the nmap slots, the per-device rate times the hosts)."""
     capped, _ = clamp_to_ceiling(intensity)
-    if capped.preset == "today":
-        return max(1, capped.port_rate)
     return max(1, min(capped.port_rate // slots_of(capped, "nmap"),
                       capped.port_device_rate * max(1, hosts)))
