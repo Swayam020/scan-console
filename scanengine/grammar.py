@@ -10,6 +10,7 @@ Adding a flag means adding it here, with a test.
 """
 import os
 import re
+import shlex
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -586,3 +587,48 @@ GRAMMARS["testssl-mass"] = MassTestsslGrammar(
     # the pin testssl no longer carries in forced_before: a mass file has no names in it (a
     # NAME:PORT line is refused), so the call still says --ip one and resolves nothing
     forced_before=(*GRAMMARS["testssl"].forced_before, "--ip", "one"))
+
+
+# --- the SIEM's ssh call (GUARD-W): the Wazuh manager, read over ssh -------------------------------
+#
+# Not a scan tool, so not in GRAMMARS: its destination is the site's configured siem.host, not an
+# in-scope target, and it never goes through `Guard.call` (it needs the script on stdin, the
+# SSH_ASKPASS environment and its output back; scanengine/wazuh.py runs it). The guard vets and
+# audits it all the same (`Guard.vet_siem`), with this grammar: the caller gives the destination and
+# the script's own arguments, nothing else, and every ssh option is forced here.
+#
+# The options are exactly the ones scanengine/wazuh.py has always passed. Pinning
+# (StrictHostKeyChecking=accept-new) and the `sudo` are decision D-11 and are not changed by this
+# grammar; it only makes them values no caller can supply, drop or add to.
+SIEM_SSH_OPTIONS = ("-q", "-o", "StrictHostKeyChecking=accept-new",
+                    "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
+                    "-o", "NumberOfPasswordPrompts=1")
+SIEM_REMOTE = "sudo python3 -"         # the script comes on stdin; only read-only scripts are sent
+
+
+def vet_siem_ssh(args: list[str], siem_host: str | None) -> tuple[list[str], list[str]]:
+    """`[destination, *script_args]` → (the ssh argv after `ssh`, [destination]).
+
+    The destination must be exactly the site's configured siem.host (a site with none refuses every
+    call), and never option-shaped even then: site.py refuses such a host at load (M1) and this is
+    the second wall. A script argument is what AGENTS_PY / ALERTS_PY take — a UTC stamp, an address —
+    so one that starts with '-' or carries a control character is refused rather than relied on to
+    be harmless. The remote command is the fixed `sudo python3 -` plus each argument shell-quoted,
+    built here and never taken from the caller; `--` ends ssh's options right before the host."""
+    args = list(args)
+    if not args:
+        raise Refused("siem-ssh: the call must name the site's siem.host as its destination")
+    host, script_args = args[0], args[1:]
+    if siem_host is None:
+        raise Refused("siem-ssh: this site has no siem.host in site.yml, so no ssh call is allowed")
+    if host != siem_host:
+        raise Refused(f"siem-ssh: destination {host!r} is not the site's siem.host {siem_host!r}")
+    if host.startswith("-"):
+        raise Refused(f"siem-ssh: siem.host {host!r} must not start with '-'")
+    for value in script_args:
+        if value.startswith("-"):
+            raise Refused(f"siem-ssh: script argument {value!r} must not start with '-'")
+        if any(ord(c) < 0x20 or ord(c) == 0x7f for c in value):
+            raise Refused(f"siem-ssh: script argument {value!r} must not hold a control character")
+    remote = SIEM_REMOTE + " " + " ".join(shlex.quote(a) for a in script_args)
+    return [*SIEM_SSH_OPTIONS, "--", host, remote], [host]

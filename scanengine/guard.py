@@ -24,6 +24,15 @@ The guard also holds the engagement's approved end (`not_after`): no tool starts
 and a call's timeout is capped at the seconds left in the window, so a run cannot keep sending
 packets past the time the client approved. A tool killed for that reason stops the run exactly as a
 user's Stop does, with "engagement window ended" as the reason the stage and the audit give.
+
+The one external process that does not start through `call` is the SIEM's ssh session
+(scanengine/wazuh.py): it needs the script on stdin, the SSH_ASKPASS environment and its stdout
+back, which `call` (stdin closed, output to a log) does not carry. It still never starts around the
+guard (GUARD-W): `vet_siem` vets its argv with the allow-only ssh grammar (scanengine/grammar.py,
+`vet_siem_ssh`: the destination exactly the site's siem.host, every ssh option forced) and writes
+the same ALLOWED/REFUSED audit line as every other tool, and wazuh.py runs exactly the argv it hands
+back. `siem_ssh_argv` is that grammar with no audit line, for the one caller that has no run to
+audit into (the doctor's `--probe`).
 """
 import os
 import signal
@@ -36,11 +45,21 @@ from pathlib import Path
 
 from scanengine.auditlog import append
 from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
-                                call_names)
+                                call_names, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
                                   port_rate_of, tls_parallel_of)
 
 WINDOW_ENDED = "engagement window ended"
+SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
+SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
+
+
+def siem_ssh_argv(args: list[str], siem_host: str | None) -> list[str]:
+    """The SIEM ssh call's whole argv, vetted by the grammar (`vet_siem_ssh`) and audited nowhere:
+    for a caller with no run and so no guard (the doctor's `--probe`). A scan run uses its guard's
+    `vet_siem`, which vets the same way and writes the audit line."""
+    final, _ = vet_siem_ssh(args, siem_host)
+    return [SSH, *final]
 
 
 class Stopped(Exception):
@@ -59,7 +78,8 @@ class WindowEnded(Stopped):
 class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
                  grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None,
-                 intensity: Intensity | None = None, not_after: datetime | None = None):
+                 intensity: Intensity | None = None, not_after: datetime | None = None,
+                 siem_host: str | None = None):
         self.ctx = ctx
         self.audit_path = audit_path
         self.tool_paths = tool_paths
@@ -67,6 +87,7 @@ class Guard:
         self.audit_extra = dict(audit_extra or {})   # site / engagement, on every record
         self.intensity = intensity or DEFAULT_INTENSITY
         self.not_after = not_after                   # the engagement's window end, or None
+        self.siem_host = siem_host                   # the site's siem.host; None = no ssh call
         self.stopped = False
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
@@ -95,6 +116,21 @@ class Guard:
         extra = {"names": list(names)} if names else {}
         self._audit({"result": "ALLOWED", "tool": tool, "args": final, "targets": targets, **extra})
         return [path, *final]
+
+    def vet_siem(self, args: list[str]) -> list[str]:
+        """The SIEM ssh call, `[destination, *script_args]`, vetted and audited like `vet`: the
+        whole argv to run, or Refused (audited, with the reason) for a destination that is not this
+        site's siem.host, any ssh option the caller tried to give, or a script argument the grammar
+        does not take. The audit line holds the argv and the destination, never the password: the
+        askpass helper reads that from its file at ssh's request (scanengine/wazuh.py)."""
+        try:
+            final, targets = vet_siem_ssh(list(args), self.siem_host)
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": SIEM_SSH, "args": list(args),
+                         "reason": str(exc)})
+            raise
+        self._audit({"result": "ALLOWED", "tool": SIEM_SSH, "args": final, "targets": targets})
+        return [SSH, *final]
 
     def _capped(self) -> Intensity:
         """The intensity as this guard will use it, plus any ceiling note the run has not heard."""

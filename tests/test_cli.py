@@ -284,6 +284,20 @@ def test_run_refuses_an_unwritable_baseline_before_creating_a_run(tmp_path, monk
     assert not (tmp_path / "runs").exists()
 
 
+def test_a_wazuh_site_run_vets_its_ssh_call_through_the_run_guard(tmp_path, monkeypatch):
+    """GUARD-W: the run's guard knows the site's siem.host, and the run's SIEM connector vets and
+    audits its ssh call through that guard, not around it. Nothing is asked of a manager here."""
+    site = use_site(tmp_path, monkeypatch,
+                    siem={"type": "wazuh", "host": SIEM_HOST,
+                          "credential_file": str(tmp_path / "ssh-pass")})
+    approve(site)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    ctx = seen["ctx"]
+    assert ctx.guard.siem_host == SIEM_HOST
+    assert ctx.siem.runner.vet == ctx.guard.vet_siem
+
+
 def test_run_reports_a_bad_scope_line_as_a_message(tmp_path, monkeypatch, capsys):
     use_site(tmp_path, monkeypatch, load=False,
              scopes=dict(SCOPE_FILES, **{"scope.allow": "not-an-ip\n"}))

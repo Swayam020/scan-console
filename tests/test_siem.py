@@ -110,6 +110,25 @@ def test_for_site_wazuh_type_builds_a_wazuh_siem(tmp_path):
     assert "ssh-pass" in str(exc.value)
 
 
+def test_for_site_hands_the_run_guard_to_the_ssh_runner(tmp_path):
+    """A scan run's connector vets and audits through the run's own guard (GUARD-W)."""
+    from scanengine.grammar import Ctx
+    from scanengine.guard import Guard
+    site = make_site(tmp_path, "wazuh", host=HOST, cred=tmp_path / "ssh-pass")
+    guard = Guard(Ctx(make_scope(["192.0.2.0/24"]), tmp_path, tmp_path / "tpl"),
+                  tmp_path / "audit.jsonl", {}, siem_host=HOST)
+    assert for_site(site, guard=guard).runner.vet == guard.vet_siem
+
+
+def test_for_site_without_a_guard_still_vets_with_the_grammar(tmp_path):
+    """The doctor's `--probe` has no run and so no guard: its call is still the grammar's argv."""
+    site = make_site(tmp_path, "wazuh", host=HOST, cred=tmp_path / "ssh-pass")
+    vet = for_site(site).runner.vet
+    assert vet([HOST])[-2:] == [HOST, "sudo python3 - "]
+    with pytest.raises(Exception, match="siem.host"):
+        vet(["siem-reader@198.51.100.10"])
+
+
 # --- the stage ---------------------------------------------------------------
 
 def test_stage_writes_agents_json_and_summary(tmp_path):
