@@ -749,7 +749,8 @@ def run(ctx: StageContext) -> StageResult:
     if per_device:
         b_done = not (failures_a or timeouts_a or timeouts_b or failures_b)
     if b_done:
-        counts["pass_b_services_without_tags"] = (without_tags if per_device
+        # under a scale fallback every device ran main's -as: its own logs hold the real count
+        counts["pass_b_services_without_tags"] = (without_tags if per_device and not fallback
                                                   else _pass_b_skips(ctx.run_dir))
     # what the passes got through before a failure or a kill is still worth merging
     _publish_findings(counts, ctx.run_dir)

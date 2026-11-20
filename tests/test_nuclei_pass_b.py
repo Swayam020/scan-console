@@ -99,7 +99,7 @@ from scanengine.stages import web                                          # noq
 IP_A, IP_B = "192.0.2.4", "192.0.2.7"
 
 
-def run_web(tmp_path, tech_by_ip, intensity=SCALE, tree=None, tools=("nuclei", "httpx")):
+def run_web(tmp_path, tech_by_ip, intensity=SCALE, tree=None, tools=("nuclei", "httpx"), on_b=None):
     (tmp_path / "ports.json").write_text(json.dumps({ip: [{"port": 80}] for ip in tech_by_ip}))
 
     def handler(tool, args, log):
@@ -107,6 +107,8 @@ def run_web(tmp_path, tech_by_ip, intensity=SCALE, tree=None, tools=("nuclei", "
             (tmp_path / "httpx.json").write_text("".join(json.dumps(
                 {"url": f"http://{ip}:80", "host": ip, "port": "80", "scheme": "http",
                  "tech": tech}) + "\n" for ip, tech in tech_by_ip.items()))
+        elif tool == "nuclei" and "-stats" not in args and on_b:
+            on_b(args)
         return 0
 
     guard = FakeGuard(tmp_path, handler=handler)
@@ -178,11 +180,18 @@ def test_today_pass_b_unchanged(tmp_path):
 
 
 def test_no_httpx_falls_back_to_as_under_scale(tmp_path):
-    guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: []}, tools=("nuclei",))
+    def on_b(args):      # main's -as logs one skip for a service nuclei found no tech tags on
+        if args[1] == f"http://{IP_A}:80":
+            (tmp_path / "nuclei").mkdir(exist_ok=True)
+            (tmp_path / "nuclei" / f"{IP_A}-b.log").write_text(
+                "[INF] Skipping automatic scan since no tags were found\n")
+
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: []}, tools=("nuclei",), on_b=on_b)
     assert sorted(a[1] for a in b_calls(guard)) == [f"http://{IP_A}:80", f"http://{IP_B}:80"]
     assert all("-as" in a and "-t" not in a for a in b_calls(guard))
     c = result.counts
     assert c["pass_b_fallback"] == "httpx unusable" and c["pass_b_rule"] == "B-as/fallback"
+    assert c["pass_b_services_without_tags"] == 1     # read from the -as logs, not a made-up 0
     assert result.state == "done"
 
 
