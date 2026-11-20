@@ -833,6 +833,15 @@ def test_lone_sweep_gets_full_rate_under_scale(ctx, tmp_path):
     assert audit_lines(tmp_path)[-1]["args"][-4:-2] == ["--max-rate", "62"]
 
 
+def test_lone_sweep_rate_counts_the_hostgroup(ctx, tmp_path):
+    """R19: nmap shares --max-rate across one hostgroup of 64 hosts, so a site that lowers
+    port_device_rate to 5 gets 5 x 64 = 320 on a 256-host sweep, not min(1000, 5 x 256)."""
+    low = Intensity(port_device_rate=5, preset="scale")
+    g = rate_guard(ctx, tmp_path, "nmap", low)
+    assert g.call("nmap", SWEEP, "discover.log", exclusive=True) == 0
+    assert audit_lines(tmp_path)[-1]["args"][-4:] == ["--max-rate", "320", "--max-hostgroup", "64"]
+
+
 def test_exclusive_flag_in_audit(ctx, tmp_path):
     g = rate_guard(ctx, tmp_path, "nmap", SCALE)
     g.call("nmap", ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5"], "a.log", exclusive=True)

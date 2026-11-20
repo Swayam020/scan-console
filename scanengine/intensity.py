@@ -232,17 +232,23 @@ def naabu_rate(intensity: Intensity, hosts: int) -> int:
     return max(1, min(capped.port_rate, capped.port_device_rate * max(1, hosts)))
 
 
+def _nmap_device_cap(capped: Intensity, hosts: int) -> int:
+    """The per-device cap of one nmap call over `hosts` hosts (ruling R19): nmap's --max-rate is
+    shared by one hostgroup (--max-hostgroup NMAP_HOSTGROUP_MAX hosts at a time), so it counts the
+    group, not the call: port_device_rate times min(hosts, NMAP_HOSTGROUP_MAX), no host as one."""
+    return capped.port_device_rate * min(max(1, hosts), NMAP_HOSTGROUP_MAX)
+
+
 def nmap_max_rate(intensity: Intensity, hosts: int) -> int:
     """The --max-rate of one nmap call over `hosts` hosts: min(the scan-wide port_rate split over
-    the nmap slots, the per-device rate times the hosts)."""
+    the nmap slots, the per-device cap of its hostgroup)."""
     capped, _ = clamp_to_ceiling(intensity)
-    return max(1, min(capped.port_rate // slots_of(capped, "nmap"),
-                      capped.port_device_rate * max(1, hosts)))
+    return max(1, min(capped.port_rate // slots_of(capped, "nmap"), _nmap_device_cap(capped, hosts)))
 
 
 def nmap_lone_rate(intensity: Intensity, hosts: int) -> int:
     """The --max-rate of one nmap call that runs alone (NMAP-1): it holds every nmap slot, so it
-    may take the whole scan-wide port_rate, still no more than the per-device rate times the
-    hosts. Under `today` (one nmap slot) it equals nmap_max_rate."""
+    may take the whole scan-wide port_rate, still no more than the per-device cap of its
+    hostgroup. Under `today` (one nmap slot) it equals nmap_max_rate."""
     capped, _ = clamp_to_ceiling(intensity)
-    return max(1, min(capped.port_rate, capped.port_device_rate * max(1, hosts)))
+    return max(1, min(capped.port_rate, _nmap_device_cap(capped, hosts)))

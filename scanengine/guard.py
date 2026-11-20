@@ -34,9 +34,10 @@ granted, with the seconds left recomputed, so a call that queued never starts af
 `not_after` and its timeout runs from the moment it starts. Its ALLOWED line says which slot it
 had and how many calls of its family were running then. A stage declares a call that runs alone
 with `exclusive=True` (NMAP-1, ruling R17): it holds every slot of its family, so no other call of
-the family runs beside it, and an nmap one gets the whole port_rate (nmap_lone_rate) instead of
-its share; its ALLOWED line says `"exclusive": true`. Either way the family's rates add up to at
-most port_rate, so the flag can make a call faster but never the run louder.
+the family runs beside it, and an nmap one gets up to port_rate (nmap_lone_rate) instead of its
+share; its ALLOWED line says `"exclusive": true`. Either way the running nmap calls' rates add up
+to at most port_rate (naabu clamps by its own rule), so the flag can make a call faster but never
+the run louder.
 
 The one external process that does not start through `call` is the SIEM's ssh session
 (scanengine/wazuh.py): it needs the script on stdin, the SSH_ASKPASS environment and its stdout
@@ -232,7 +233,7 @@ class Guard:
         (nmap's rate options bound discovery and port-scan probes; -sV and NSE keep their own
         timing, so they are not claimed here). With more than one nmap slot a -sV call is one
         device, and the rate is this call's share (nmap_max_rate); a call that holds every nmap
-        slot (`exclusive`) gets the whole port_rate instead (nmap_lone_rate, NMAP-1)."""
+        slot (`exclusive`) gets up to port_rate instead (nmap_lone_rate, NMAP-1)."""
         hosts = len(_call_ips(final, targets))
         if "-sV" in final and hosts > 1 and slots_of(self.intensity, "nmap") > 1:
             raise Refused("one device per version call")
