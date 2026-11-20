@@ -23,6 +23,8 @@ ALERTS_PY = """\
 import collections, json, re, sys
 from datetime import datetime, timezone
 since, scanner = sys.argv[1], sys.argv[2]
+# the scanner as a whole address: 10.0.0.1 must not count 10.0.0.15 or 110.0.0.1 (M2)
+mentions = re.compile(r"(?<![0-9.])" + re.escape(scanner) + r"(?![0-9])")
 path = sys.argv[3] if len(sys.argv) > 3 else "/var/ossec/logs/alerts/alerts.json"
 
 def utc_stamp(ts):
@@ -39,7 +41,7 @@ def utc_stamp(ts):
 counts = collections.Counter()
 with open(path, errors="replace") as f:
     for line in f:
-        if scanner not in line:
+        if mentions.search(line) is None:
             continue
         try:
             a = json.loads(line)
