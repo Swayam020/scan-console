@@ -5,8 +5,9 @@ Pass A is the versioned A-recommended generic exposures/misconfig set plus the A
 checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with),
 with -stats so the
 up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
-nuclei's automatic scan (-as) for tech-targeted checks; its estimate is recorded as not
-available, and services that yielded no tech tags are counted. Both passes use the same
+the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v1, no -as): a call
+whose URLs show no mapped tech gets no Pass B call; its estimate is recorded as not available,
+and services whose tech maps to no tag are counted. Both passes use the same
 guard-injected rate limits. Findings are merged into nuclei.jsonl.
 
 Incremental (speed option A, scanengine.webcarry): on a repeat same-profile, same-range run, a
@@ -55,9 +56,15 @@ from scanengine.nuclei_pass_a import (
     PASS_A_RULE,
     first_nuclei_stats,
     list_pass_a,
-    parse_services_without_tags,
     pass_a_template_paths,
     requests_per_service,
+)
+from scanengine.nuclei_pass_b import (
+    PASS_B_RULE,
+    PassB,
+    load_tag_map,
+    select_pass_b,
+    tag_index,
 )
 from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
 from scanengine.run import private_mkdir
@@ -79,15 +86,13 @@ MERGED_JSONL = "nuclei.jsonl"
 # the pipeline forever. The guard kills the whole group past the ceiling.
 HTTPX_TIMEOUT = 30 * 60
 NUCLEI_TIMEOUT = 120 * 60
-# a pass is now several calls (one per name), so the merged file and the Pass B tag count are read
+# a pass is now several calls (one per name), so the merged file is read
 # over every call's own file, in sorted order
 PASS_A_GLOB, PASS_B_GLOB = "nuclei-pass-a*.jsonl", "nuclei-pass-b*.jsonl"
-PASS_B_LOG_GLOB = "web-pass-b*.log"
 # with more than one nuclei slot every call is one device (scan-speed spec 6.5): its files and logs
 # are nuclei/<ip>-a.jsonl, nuclei/<ip>-<name>-a.jsonl (and -b, and .log), read by these globs too
 DEVICE_DIR = "nuclei"
 DEVICE_A_GLOB, DEVICE_B_GLOB = f"{DEVICE_DIR}/*-a.jsonl", f"{DEVICE_DIR}/*-b.jsonl"
-DEVICE_B_LOG_GLOB = f"{DEVICE_DIR}/*-b.log"
 
 
 def _candidates(versions: dict | None, ports: dict) -> list[tuple[str, str]]:
@@ -400,14 +405,6 @@ def _plan_carry(ctx: StageContext, urls: list[str], templates: dict,
             baseline, why, fps)
 
 
-def _pass_b_skips(run_dir: Path) -> int:
-    """Tag-less services over every Pass B call's own log (one per name, plus the plain one, or
-    one per device call)."""
-    return sum(parse_services_without_tags(path.read_text(errors="replace"))
-               for pattern in (PASS_B_LOG_GLOB, DEVICE_B_LOG_GLOB)
-               for path in sorted(run_dir.glob(pattern)))
-
-
 def run(ctx: StageContext) -> StageResult:
     nuclei = bool(ctx.profile.get("nuclei", False))
     httpx = usable(ctx, "httpx") is not None
@@ -433,6 +430,7 @@ def run(ctx: StageContext) -> StageResult:
                 _NameProbe(ip, url, f"{parts.scheme}://{nm}:{parts.port}"))
     names_order = [nm for nm, _addrs in ctx.scope.name_addresses.pairs if nm in name_groups]
     name_run = bool(ctx.scope.name_addresses.pairs)
+    tech_of: dict[str, set[str]] = {}      # scheme://ip:port -> httpx tech names (Pass B's input)
     counts: dict = {"urls": len(plain_urls) + sum(len(g) for g in name_groups.values())}
     confirmed: dict[str, list[_NameProbe]] = {}     # name -> probes httpx answered (or, with no
     if httpx and (plain_urls or names_order):       # httpx, all of this name's candidates)
@@ -462,6 +460,8 @@ def run(ctx: StageContext) -> StageResult:
         rows, dropped = httpx_pairs(ctx.run_dir / "httpx.json")
         answered = {f"{r['scheme']}://{r['ip']}:{r['port']}"
                     for r, _raw in rows if not r.get("name")}
+        for r, _raw in rows:
+            tech_of.setdefault(f"{r['scheme']}://{r['ip']}:{r['port']}", set()).update(r["tech"])
         plain_urls = [u for u in plain_urls if u in answered]  # nuclei only where httpx got a reply
         for nm, path, probes in name_files:   # a name's call answers for its own URLs only
             got = _name_answered(path, probes)
@@ -523,6 +523,7 @@ def run(ctx: StageContext) -> StageResult:
         "pass_a_rule": PASS_A_RULE,
         "pass_a_templates_selected": len(selected),
         "templates_sha256": templates["templates_sha256"],
+        "pass_b_rule": PASS_B_RULE,
         "pass_b_templates_selected": "not available",
         "pass_b_total_requests": "not available",
         # until pass B has run these are its own words, not a count of nothing
@@ -556,6 +557,30 @@ def run(ctx: StageContext) -> StageResult:
     jobs = [job for unit in units for job in unit]
     if per_device:
         private_mkdir(ctx.run_dir / DEVICE_DIR, exist_ok=True)
+
+    # Pass B (B-tech/v1): per call, the templates for the tech httpx saw on that call's URLs; a call
+    # whose tech maps to no template gets no Pass B call at all (there is no -as any more)
+    tag_map = load_tag_map()
+    pass_b: dict[int, PassB] = {}
+    index: dict[str, list[str]] | None = None
+    dropped_tags: dict[str, int] = {}
+    for job in jobs:
+        tech = sorted(set().union(*(tech_of.get(u, set()) for u in job.ask)))
+        if not any(tag_map.get(t.split(":", 1)[0].strip().lower()) for t in tech):
+            continue
+        if index is None:
+            index = tag_index(ctx.templates_dir)
+        picked = select_pass_b(tech, ctx.templates_dir, tag_map=tag_map, index=index)
+        dropped_tags |= picked.dropped_tags
+        if picked.paths:
+            pass_b[id(job)] = picked
+    counts["pass_b_templates_selected"] = sum(len(p.paths) for p in pass_b.values())
+    counts["pass_b_dropped_tags"] = dict(sorted(dropped_tags.items()))
+    # a service is one -u of one call (a name service asks its pinned address, which is httpx's key)
+    without_tags = sum(1 for job in jobs for u in job.ask
+                       if not any(tag_map.get(t.split(":", 1)[0].strip().lower())
+                                  for t in tech_of.get(u, ())))
+    ctx.report_counts(dict(counts))
 
     # one estimate for the stage, not one per call: each call's total is read from its own log once
     # it returns (a lone call also has the live watcher), and n_services is the total over every
@@ -593,7 +618,8 @@ def run(ctx: StageContext) -> StageResult:
 
     def pass_b_args(job: _Job) -> list[str]:
         return ([a for url in job.ask for a in ("-u", url)] + job.pin
-                + ["-as", "-jle", job.out_b, "-nc"])
+                + [a for path in pass_b[id(job)].paths for a in ("-t", path)]
+                + ["-jle", job.out_b, "-nc"])
 
     def call(args: list[str], log: str) -> int | None:
         """The call's exit code, or None when the guard killed it at NUCLEI_TIMEOUT."""
@@ -612,7 +638,6 @@ def run(ctx: StageContext) -> StageResult:
     failures_b: list[tuple[_Job, int]] = []
     timeouts_a: list[_Job] = []
     timeouts_b: list[_Job] = []
-    ran_b = threading.Event()
     abort = threading.Event()        # a call raised (a refusal, a stop): no device calls again
 
     def run_device(unit: list[_Job]) -> None:
@@ -637,7 +662,8 @@ def run(ctx: StageContext) -> StageResult:
         for job in unit:
             if abort.is_set():
                 return
-            ran_b.set()
+            if id(job) not in pass_b:
+                continue
             rc = call(pass_b_args(job), job.log_b)
             if job.name is not None:
                 _rename_lines(ctx.run_dir / job.out_b, job.probes)
@@ -680,11 +706,13 @@ def run(ctx: StageContext) -> StageResult:
         counts["pass_b_timed_out"] = True
     if per_device and timed_out:
         counts["timed_out"] = [job.label for job in timed_out]
-    if ran_b.is_set() and not timeouts_b:
-        counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
+    # a Pass A that failed or a kill leaves Pass B's words as they are (not run), never a count of nothing
+    b_done = not (failures_a or timeouts_a or timeouts_b)
+    if b_done:
+        counts["pass_b_services_without_tags"] = without_tags
     # what the passes got through before a failure or a kill is still worth merging
     _publish_findings(counts, ctx.run_dir)
-    if ran_b.is_set() and not timeouts_b:
+    if b_done:
         ctx.report_counts(dict(counts))
     if not per_device:      # one call per name over every address: main's verdicts, in its order
         if timed_out:

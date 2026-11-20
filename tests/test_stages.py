@@ -84,7 +84,7 @@ def test_web_does_not_probe_fragile_hosts(tmp_path):
 
 
 # --- ports via naabu, then nmap on the open ports only (M5 Task 2) ---------------------------
-from helpers import tool_infos, vet_calls                          # noqa: E402
+from helpers import NGINX_TEMPLATE, pass_tree, tool_infos, vet_calls                          # noqa: E402
 
 LIVE = [{"ip": ip, "mac": "", "seen_by": "tcp"} for ip in ("192.0.2.2", "192.0.2.3", "192.0.2.4")]
 
@@ -443,7 +443,7 @@ def test_web_httpx_confirms_and_nuclei_gets_only_confirmed_urls(tmp_path):
     assert tool == "nuclei"
     assert [args[i + 1] for i, a in enumerate(args) if a == "-u"] == [
         "http://192.0.2.2:80", "https://192.0.2.2:443", "https://192.0.2.3:8443"]
-    assert [t for t, _ in guard.calls] == ["httpx", "nuclei", "nuclei"]
+    assert [t for t, _ in guard.calls] == ["httpx", "nuclei"]     # no templates tree: no Pass B
     vet_calls(guard, scope=scope)
     assert result.state == "done"
     assert result.counts["urls"] == 6 and result.counts["confirmed"] == 3
@@ -505,7 +505,8 @@ def test_web_without_httpx_runs_nuclei_on_the_candidates(tmp_path):
     for infos in (tool_infos("nuclei"), tool_infos("nuclei", rejected=("httpx",))):
         guard = FakeGuard(tmp_path)
         result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, tools=infos))
-        assert [t for t, _ in guard.calls] == ["nuclei", "nuclei"]
+        # no httpx, no tech list: Pass A only, there is no -as to find tech with
+        assert [t for t, _ in guard.calls] == ["nuclei"]
         assert guard.calls[0][1][:2] == ["-u", "http://192.0.2.2:80"]
         assert result.counts["urls"] == 1 and result.counts["findings"] == 0
 
@@ -521,7 +522,8 @@ def test_web_without_httpx_or_nuclei_skips_naming_httpx(tmp_path):
 
 
 def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
-    """Pass A is the versioned generic set with -stats; Pass B is -as (estimate not available)."""
+    """Pass A is the versioned generic set with -stats; Pass B is the templates for httpx's tech
+    (estimate not available)."""
     from helpers import FIXTURES
     from scanengine.nuclei_pass_a import PASS_A_EXPOSURE_DIRS, pass_a_template_paths
 
@@ -533,25 +535,31 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
                          "host": "http://192.0.2.2:80", "ip": "192.0.2.2", "port": "80"}) + "\n"
     stats = ("[0:00:05] | Templates: 0/9 | Hosts: 0/1 | RPS: 50 | "
              "Errors: 0 | Requests: 10/230 (4%)\n")
-    skip = "[INF] Skipping automatic scan since no tags were found\n"
 
     def handler(tool, args, log):
-        assert tool == "nuclei"
-        if "-as" in args:
+        if tool == "httpx":
+            (tmp_path / "httpx.json").write_text(
+                json.dumps(hx_row("http://192.0.2.2:80", "192.0.2.2", port=80, scheme="http")) + "\n")
+            return 0
+        if "-stats" not in args:
             (tmp_path / "nuclei-pass-b.jsonl").write_text(line_b)
-            (tmp_path / log).write_text(skip)
+            (tmp_path / log).write_text("")
             return 0
         (tmp_path / "nuclei-pass-a.jsonl").write_text(line_a)
         (tmp_path / log).write_text(stats)
         return 0
 
     guard = FakeGuard(tmp_path, handler=handler)
-    tree = FIXTURES / "nuclei-pass-a"
-    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, templates_dir=tree))
-    assert [t for t, _ in guard.calls] == ["nuclei", "nuclei"]
-    assert guard.logs == ["web-pass-a.log", "web-pass-b.log"]
+    tree = tmp_path / "tpl"
+    import shutil
+    shutil.copytree(FIXTURES / "nuclei-pass-a", tree)
+    pass_tree(tree, files=False)        # adds one nginx-tagged template: Pass B's input for "Nginx"
+    result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True}, templates_dir=tree,
+                              tools=tool_infos("nuclei", "httpx")))
+    assert [t for t, _ in guard.calls] == ["httpx", "nuclei", "nuclei"]
+    assert guard.logs == ["httpx.log", "web-pass-a.log", "web-pass-b.log"]
 
-    args_a, args_b = guard.calls[0][1], guard.calls[1][1]
+    args_a, args_b = guard.calls[1][1], guard.calls[2][1]
     assert args_a[:2] == ["-u", "http://192.0.2.2:80"]
     t_vals = [args_a[i + 1] for i, a in enumerate(args_a) if a == "-t"]
     # only what the tree really holds rides the call: this miniature holds five category dirs
@@ -571,7 +579,9 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert args_a[args_a.index("-si") + 1] == "30"
     assert args_a[args_a.index("-jle") + 1] == "nuclei-pass-a.jsonl"
 
-    assert "-as" in args_b and "-t" not in args_b and "-stats" not in args_b
+    assert "-as" not in args_b and "-stats" not in args_b
+    assert args_b[:2] == ["-u", "http://192.0.2.2:80"]
+    assert [args_b[i + 1] for i, a in enumerate(args_b) if a == "-t"] == [NGINX_TEMPLATE]
     assert args_b[args_b.index("-jle") + 1] == "nuclei-pass-b.jsonl"
     vet_calls(guard)
     assert result.state == "done"
@@ -583,8 +593,10 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert result.counts["pass_a_total_requests"] == 230
     assert result.counts["pass_a_requests_per_service"] == 230
     assert result.counts["pass_b_total_requests"] == "not available"
-    assert result.counts["pass_b_templates_selected"] == "not available"
-    assert result.counts["pass_b_services_without_tags"] == 1
+    assert result.counts["pass_b_rule"] == "B-tech/v1"
+    assert result.counts["pass_b_templates_selected"] == 1
+    assert result.counts["pass_b_dropped_tags"] == {}
+    assert result.counts["pass_b_services_without_tags"] == 0
     assert "eta_s" not in result.counts
     # inventory still reads the merged file
     assert (tmp_path / "nuclei.jsonl").read_text() == line_a + line_b
@@ -648,9 +660,6 @@ def test_web_publishes_requests_per_service_not_minutes(tmp_path):
         seen.append(dict(counts))
 
     def handler(tool, args, log):
-        if "-as" in args:
-            (tmp_path / log).write_text("")
-            return 0
         (tmp_path / log).write_text(
             "[0:00:05] | Requests: 100/16600 (0%)\n")
         return 0
@@ -674,17 +683,18 @@ def test_web_a_failed_pass_a_says_pass_b_never_ran(tmp_path):
     label: the bare-address call answers for every address, so it is `addresses`."""
     ports_json(tmp_path, {"192.0.2.2": [80]})
     row = json.dumps({"url": "http://192.0.2.2:80", "host": "192.0.2.2", "port": "80",
-                      "scheme": "http"})
+                      "scheme": "http", "tech": ["Nginx"]})
 
     def handler(tool, args, log):
         if tool == "httpx":
             (tmp_path / "httpx.json").write_text(row + "\n")
             return 0
-        assert "-as" not in args, "pass B must not run after a failed pass A"
+        assert "-stats" in args, "pass B must not run after a failed pass A"
         return 1
 
     result = web.run(make_ctx(tmp_path, FakeGuard(tmp_path, handler=handler),
-                              profile={"nuclei": True}, tools=tool_infos("nuclei", "httpx")))
+                              profile={"nuclei": True}, tools=tool_infos("nuclei", "httpx"),
+                              templates_dir=pass_tree(tmp_path / "tpl")))
     assert result.state == "failed"
     assert result.reason == "nuclei pass A failed: addresses exited 1"
     assert result.counts["pass_b_services_without_tags"] == web.NOT_RUN
@@ -1415,28 +1425,39 @@ def nuclei_files(tmp_path):
 
 
 def run_two_nuclei_passes_hanging(tmp_path, nth):
-    """web.run without httpx, so the only calls are nuclei pass A then pass B, and the `nth`th of
-    them is the one that hangs."""
+    """web.run with httpx seeing Nginx and a tree with an nginx template, so the nuclei calls are
+    pass A then pass B, and the `nth`th of them is the one that hangs."""
     ports_json(tmp_path, {"192.0.2.2": [80]})
-    guard = FakeGuard(tmp_path, handler=hangs("nuclei", nuclei_files(tmp_path), nth=nth))
+    write = nuclei_files(tmp_path)
+
+    def others(tool_name, args, log_name):
+        if tool_name == "httpx":
+            (tmp_path / "httpx.json").write_text(json.dumps(
+                {"url": "http://192.0.2.2:80", "host": "192.0.2.2", "port": "80",
+                 "scheme": "http", "tech": ["Nginx"]}) + "\n")
+            return 0
+        return write(tool_name, args, log_name)
+
+    guard = FakeGuard(tmp_path, handler=hangs("nuclei", others, nth=nth))
     result = web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
-                              tools=tool_infos("nuclei")))
+                              tools=tool_infos("nuclei", "httpx"),
+                              templates_dir=pass_tree(tmp_path / "tpl")))
     return guard, result
 
 
 def test_web_a_hung_pass_a_fails_the_stage_without_running_pass_b(tmp_path):
     guard, result = run_two_nuclei_passes_hanging(tmp_path, nth=0)
-    assert [t for t, _ in guard.calls] == ["nuclei"]
-    assert guard.timeouts == [web.NUCLEI_TIMEOUT] and guard.logs == ["web-pass-a.log"]
+    assert [t for t, _ in guard.calls] == ["httpx", "nuclei"]
+    assert guard.timeouts[1:] == [web.NUCLEI_TIMEOUT] and guard.logs[1:] == ["web-pass-a.log"]
     assert result.state == "failed" and result.reason == "timed out after 120 min"
     assert "pass_b_timed_out" not in result.counts
 
 
 def test_web_a_hung_pass_b_fails_the_stage_and_keeps_what_pass_a_found(tmp_path):
     guard, result = run_two_nuclei_passes_hanging(tmp_path, nth=1)
-    assert [t for t, _ in guard.calls] == ["nuclei", "nuclei"]
-    assert guard.timeouts == [web.NUCLEI_TIMEOUT, web.NUCLEI_TIMEOUT]
-    assert guard.logs == ["web-pass-a.log", "web-pass-b.log"]
+    assert [t for t, _ in guard.calls] == ["httpx", "nuclei", "nuclei"]
+    assert guard.timeouts[1:] == [web.NUCLEI_TIMEOUT, web.NUCLEI_TIMEOUT]
+    assert guard.logs[1:] == ["web-pass-a.log", "web-pass-b.log"]
     assert result.state == "failed" and result.reason == "timed out after 120 min"
     assert result.counts["pass_b_timed_out"] is True
     assert result.counts["findings"] == 1                    # pass A's finding is not lost
@@ -1582,7 +1603,6 @@ NAME = "app.example.com"                  # RFC 2606; its addresses are RFC 5737
 ADMIN = "admin.example.com"
 NAME_PIN = ("-H", f"Host: {NAME}", "-sni", NAME)
 HTTPX_JSON = HTTPX_FLAGS[:-2]             # today's httpx flags, without the -o the stage appends
-NO_TAGS = "[INF] Skipping automatic scan since no tags were found\n"
 # The disclosure a CDN-fronted application is judged on, by path (test_nuclei_pass_a pins it too);
 # the name's own answer carries that header, so the check rides its Pass A call. TECH_DISCLOSURE
 # is the path fix wave F6 dropped: no such file in an installed nuclei-templates v10.5.2 (measured
@@ -1722,7 +1742,7 @@ def test_two_names_on_one_address_answer_for_themselves_only(tmp_path):
     row = hx_row("https://192.0.2.3:443", "192.0.2.3")
     guard = web_plays(tmp_path, {f"httpx-{NAME}.json": [row], f"httpx-{ADMIN}.json": []})
     names = ((NAME, ("192.0.2.3",)), (ADMIN, ("192.0.2.3",)))
-    result = web.run(name_web_ctx(tmp_path, guard, names))
+    result = web.run(name_web_ctx(tmp_path, guard, names, templates_dir=pass_tree(tmp_path / "tpl")))
     assert [t for t, _ in guard.calls] == ["httpx", "httpx", "nuclei", "nuclei"]
     for _tool, args in guard.calls[2:]:
         assert args[:2] == ["-u", "https://192.0.2.3:443"]
@@ -1743,7 +1763,7 @@ def test_each_name_gets_its_own_nuclei_pass_a_and_pass_b_call(tmp_path):
             f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")]}
     guard = web_plays(tmp_path, outs)
     names = ((NAME, ("192.0.2.3",)),)
-    result = web.run(name_web_ctx(tmp_path, guard, names))
+    result = web.run(name_web_ctx(tmp_path, guard, names, templates_dir=pass_tree(tmp_path / "tpl")))
     assert [t for t, _ in guard.calls] == ["httpx", "httpx", "nuclei", "nuclei", "nuclei", "nuclei"]
     passes = {a[a.index("-jle") + 1]: a for t, a in guard.calls if t == "nuclei"}
     assert sorted(passes) == [f"nuclei-pass-a-{NAME}.jsonl", "nuclei-pass-a.jsonl",
@@ -1757,10 +1777,11 @@ def test_each_name_gets_its_own_nuclei_pass_a_and_pass_b_call(tmp_path):
     assert "-stats" in name_a and name_a[name_a.index("-si") + 1] == "30"
     assert [t for t in name_a if t == "-t"] == ["-t"] * len(pass_a_template_paths())
     plain_b, name_b = passes["nuclei-pass-b.jsonl"], passes[f"nuclei-pass-b-{NAME}.jsonl"]
-    assert plain_b[:2] == ["-u", "https://192.0.2.7:443"] and "-as" in plain_b
+    assert plain_b[:2] == ["-u", "https://192.0.2.7:443"] and "-as" not in plain_b
+    assert plain_b[plain_b.index("-t") + 1] == NGINX_TEMPLATE
     assert "-H" not in plain_b
     assert name_b[:2] == ["-u", "https://192.0.2.3:443"] and f"Host: {NAME}" in name_b
-    assert name_b[name_b.index("-sni") + 1] == NAME and "-as" in name_b
+    assert name_b[name_b.index("-sni") + 1] == NAME and name_b[name_b.index("-t") + 1] == NGINX_TEMPLATE
     assert {"web-pass-a.log", "web-pass-b.log", f"web-pass-a-{NAME}.log",
             f"web-pass-b-{NAME}.log"} <= set(guard.logs)
     assert result.state == "done"
@@ -1808,19 +1829,19 @@ def test_the_merged_findings_carry_the_name_url(tmp_path):
 
 def test_the_pass_a_requests_are_summed_over_the_calls(tmp_path):
     """One estimate for the stage, not one per call: a name call's total is read from its own log
-    once it returns and adds to the plain call's, over the services of both, and Pass B's tag-less
-    services are counted over every pass B log."""
+    once it returns and adds to the plain call's, over the services of both. Both services show
+    Nginx, so none lacks a tag."""
     versions_json(tmp_path, {"192.0.2.3": [(443, "https", True)],
                              "192.0.2.7": [(443, "https", True)]})
     outs = {"httpx.json": [hx_row("https://192.0.2.7:443", "192.0.2.7")],
             f"httpx-{NAME}.json": [hx_row("https://192.0.2.3:443", "192.0.2.3")]}
     guard = web_plays(tmp_path, outs, logs={
-        "web-pass-a.log": stats_line(230), f"web-pass-a-{NAME}.log": stats_line(100),
-        "web-pass-b.log": NO_TAGS, f"web-pass-b-{NAME}.log": NO_TAGS})
-    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),)))
+        "web-pass-a.log": stats_line(230), f"web-pass-a-{NAME}.log": stats_line(100)})
+    result = web.run(name_web_ctx(tmp_path, guard, ((NAME, ("192.0.2.3",)),),
+                                  templates_dir=pass_tree(tmp_path / "tpl")))
     assert result.counts["pass_a_total_requests"] == 330
     assert result.counts["pass_a_requests_per_service"] == 165       # 330 over 2 services
-    assert result.counts["pass_b_services_without_tags"] == 2
+    assert result.counts["pass_b_services_without_tags"] == 0
 
 
 def test_a_name_that_failed_pass_a_does_not_skip_the_names_after_it(tmp_path):

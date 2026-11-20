@@ -1,0 +1,144 @@
+"""Pass B selection from httpx tech (Task 10): a fixture templates tree, no real nuclei tree."""
+from pathlib import Path
+
+from scanengine.nuclei_pass_b import PASS_B_RULE, PASS_B_TAG_MAX, load_tag_map, select_pass_b
+
+
+def tpl(root: Path, rel: str, tags: str, severity: str = "info") -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"id: {path.stem}\ninfo:\n  name: x\n  severity: {severity}\n  tags: {tags}\n")
+
+
+def tree(tmp_path: Path) -> Path:
+    tpl(tmp_path, "http/cves/nginx-a.yaml", "cve,nginx")
+    tpl(tmp_path, "http/misconfiguration/nginx-b.yaml", "misconfig,nginx", "low")
+    tpl(tmp_path, "http/technologies/php-c.yaml", "tech,php")
+    tpl(tmp_path, "http/technologies/apache-d.yaml", "tech,apache")
+    return tmp_path
+
+
+def test_tech_maps_to_tags(tmp_path):
+    got = select_pass_b(["Nginx", "PHP"], tree(tmp_path))
+    assert got.paths == ["http/cves/nginx-a.yaml", "http/misconfiguration/nginx-b.yaml",
+                         "http/technologies/php-c.yaml"]
+    assert got.dropped_tags == {}
+    assert got.rule == PASS_B_RULE == "B-tech/v1"
+
+
+def test_version_suffix_and_case_do_not_matter(tmp_path):
+    got = select_pass_b(["nginx:1.25", "Apache HTTP Server"], tree(tmp_path))
+    assert "http/technologies/apache-d.yaml" in got.paths
+    assert "http/cves/nginx-a.yaml" in got.paths
+
+
+def test_generic_tag_over_max_dropped_and_logged(tmp_path):
+    root = tree(tmp_path)
+    for n in range(5):
+        tpl(root, f"http/technologies/more-{n}.yaml", "nginx")
+    got = select_pass_b(["Nginx", "PHP"], root, tag_max=6)
+    assert got.dropped_tags == {"nginx": 7}
+    assert got.paths == ["http/technologies/php-c.yaml"]
+    assert PASS_B_TAG_MAX == 300
+
+
+def test_no_tech_no_pass_b_call(tmp_path):
+    root = tree(tmp_path)
+    for tech in ([], ["HSTS"], ["Ubuntu"], ["Unknown Thing"]):
+        got = select_pass_b(tech, root)
+        assert got.paths == [] and got.dropped_tags == {}
+
+
+def test_all_severities_kept(tmp_path):
+    root = tmp_path
+    for sev in ("info", "low", "medium", "high", "critical"):
+        tpl(root, f"http/cves/php-{sev}.yaml", "php", sev)
+    assert len(select_pass_b(["PHP"], root).paths) == 5
+
+
+def test_selected_paths_exist_in_tree(tmp_path):
+    root = tree(tmp_path)
+    tpl(root, "http/cves/php-bad.yaml", "php,rce")        # a forced -etags tag: never selected
+    got = select_pass_b(["Nginx", "PHP", "Apache HTTP Server"], root)
+    assert got.paths and all((root / p).is_file() for p in got.paths)
+    assert "http/cves/php-bad.yaml" not in got.paths
+
+
+def test_no_templates_dir_selects_nothing():
+    assert select_pass_b(["Nginx"], None).paths == []
+
+
+def test_shipped_map_covers_the_seen_tech_and_header_facts_have_no_tag():
+    tags = load_tag_map()
+    assert tags["nginx"] == ["nginx"] and tags["hsts"] == []
+    assert {"iis", "jquery", "php", "lighttpd", "apache http server"} <= set(tags)
+
+
+# --- the web stage: Pass B from httpx's tech ------------------------------------------------
+import json                                                                # noqa: E402
+
+from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos  # noqa: E402
+from scanengine.intensity import SCALE, TODAY                              # noqa: E402
+from scanengine.stages import web                                          # noqa: E402
+
+IP_A, IP_B = "192.0.2.4", "192.0.2.7"
+
+
+def run_web(tmp_path, tech_by_ip, intensity=TODAY, tree=None):
+    (tmp_path / "ports.json").write_text(json.dumps({ip: [{"port": 80}] for ip in tech_by_ip}))
+
+    def handler(tool, args, log):
+        if tool == "httpx":
+            (tmp_path / "httpx.json").write_text("".join(json.dumps(
+                {"url": f"http://{ip}:80", "host": ip, "port": "80", "scheme": "http",
+                 "tech": tech}) + "\n" for ip, tech in tech_by_ip.items()))
+        return 0
+
+    guard = FakeGuard(tmp_path, handler=handler)
+    ctx = make_ctx(tmp_path, guard, scope=make_scope(["192.0.2.0/24"]), profile={"nuclei": True},
+                   tools=tool_infos("nuclei", "httpx"), intensity=intensity,
+                   templates_dir=tree if tree is not None else pass_tree(tmp_path / "tpl"))
+    return guard, web.run(ctx)
+
+
+def b_calls(guard):
+    return [a for t, a in guard.calls if t == "nuclei" and "-stats" not in a]
+
+
+def test_stage_runs_pass_b_with_the_selected_templates_and_no_as(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx", "HSTS"]})
+    (args,) = b_calls(guard)
+    assert "-as" not in args
+    assert args == ["-u", f"http://{IP_A}:80", "-t", NGINX_TEMPLATE,
+                    "-jle", "nuclei-pass-b.jsonl", "-nc"]
+    c = result.counts
+    assert c["pass_b_rule"] == "B-tech/v1" and c["pass_b_templates_selected"] == 1
+    assert c["pass_b_dropped_tags"] == {} and c["pass_b_services_without_tags"] == 0
+    assert result.state == "done"
+
+
+def test_no_mapped_tech_means_no_pass_b_call_and_the_service_is_counted(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["HSTS", "Ubuntu"], IP_B: []})
+    assert b_calls(guard) == []
+    assert result.counts["pass_b_templates_selected"] == 0
+    assert result.counts["pass_b_services_without_tags"] == 2
+
+
+def test_per_device_scale_each_device_gets_its_own_tech_union(tmp_path):
+    tree = pass_tree(tmp_path / "tpl")
+    (tree / "http/technologies/php-x.yaml").write_text(
+        "id: php-x\ninfo:\n  name: x\n  severity: low\n  tags: php\n")
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: ["PHP"]}, intensity=SCALE, tree=tree)
+    by_ip = {a[1]: [a[i + 1] for i, x in enumerate(a) if x == "-t"] for a in b_calls(guard)}
+    assert by_ip == {f"http://{IP_A}:80": [NGINX_TEMPLATE],
+                     f"http://{IP_B}:80": ["http/technologies/php-x.yaml"]}
+    assert result.counts["pass_b_templates_selected"] == 2
+
+
+def test_generic_tag_over_max_is_dropped_in_the_stage_and_logged(tmp_path):
+    tree = pass_tree(tmp_path / "tpl", nginx_templates=[
+        f"http/technologies/nginx-{n}.yaml" for n in range(PASS_B_TAG_MAX + 1)])
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, tree=tree)
+    assert b_calls(guard) == []
+    assert result.counts["pass_b_dropped_tags"] == {"nginx": PASS_B_TAG_MAX + 1}
+    assert result.counts["pass_b_templates_selected"] == 0
