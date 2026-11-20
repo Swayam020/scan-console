@@ -126,6 +126,7 @@ def make_site(sites_root: Path, name: str = SITE, siem: str = "none", cred: Path
         cred = cred or sites_root.parent / "secrets" / f"{name}-ssh-pass"
         cred.parent.mkdir(parents=True, exist_ok=True)
         cred.write_text(SECRET, encoding="utf-8")
+        cred.chmod(0o600)              # owner-only, as a site load requires of it (SAFE3)
         cfg["siem"] = {"type": "wazuh", "host": SIEM_HOST, "credential_file": str(cred)}
     cfg.pop(drop, None)
     (d / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")

@@ -140,7 +140,7 @@ from scanengine.intensity import resolve_intensity, tls_parallel_source
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
-                            scanner_ip_for)
+                            private_mkdir, scanner_ip_for)
 from scanengine.scope import NameMap, host_bits_refusal
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
@@ -418,7 +418,7 @@ def cmd_run(args) -> int:
             run_dir = site_runs / args.run_id
             if run_dir.exists():
                 return _refused(f"run {args.run_id} already exists under {site_runs}")
-            run_dir.mkdir(parents=True)                 # a racing same-id start raises and exits 2
+            private_mkdir(run_dir)                      # a racing same-id start raises and exits 2
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
         audit_extra = {"site": site.name, "engagement": eng.id,
                        "engagement_checksum": approval_hash, "scope_sha256": scope_hash}

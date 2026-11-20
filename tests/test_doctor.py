@@ -708,6 +708,7 @@ def test_the_doctor_stats_the_credential_file_and_never_reads_it(tmp_path, monke
     cred = tmp_path / "secrets" / "ssh-pass"
     cred.parent.mkdir(parents=True)
     cred.write_text("a secret that stays on this disk\n", encoding="utf-8")
+    cred.chmod(0o600)                  # owner-only, as a site load requires of it (SAFE3)
     lab = make_site(tmp_path / "sites", "sealed", siem=siem_block(cred))
     rows = [{"id": "01", "name": "lab-host", "ip": "192.0.2.10", "status": "active", "os": "Linux"}]
     kwargs = provisioned(tmp_path)

@@ -283,6 +283,27 @@ def _expanded(value) -> Path:
     return Path(os.path.expanduser(str(value)))
 
 
+# siem.credential_file holds the SIEM reader's password (the askpass helper wazuh.SshRunner starts
+# cats it to ssh), so a copy any other local account can read is a leaked client credential (SAFE3,
+# architect review 20 Nov). Checked at load, like ssh checks a private key: the read bits for group and other must be
+# clear. stat() follows a symlink, so the bits judged are those of the file the password is read
+# from. A file that is not there (yet) is not a load refusal: the doctor's SIEM fix line names it.
+CREDENTIAL_GROUP_OTHER_READ = 0o044
+
+
+def _credential_owner_only(path: Path, site_yml: Path) -> None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise SiteError(f"{site_yml}: siem.credential_file {path}: cannot stat: {exc}") from exc
+    mode = st.st_mode & 0o7777
+    if mode & CREDENTIAL_GROUP_OTHER_READ:
+        raise SiteError(f"{site_yml}: siem.credential_file {path} is mode {mode:04o}, readable by "
+                        f"group or other; it holds the SIEM password: chmod 600 {path}")
+
+
 # siem.host: `[user@]host`, the host an IPv4 literal or an RFC 1123 hostname. The host lands in an ssh
 # argv (wazuh.SshRunner), so a value ssh could read as an option (`-oProxyCommand=...`), or one holding
 # whitespace or any character a hostname cannot, is refused here, at load (M1). Label lengths are
@@ -355,6 +376,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
         resolved = credential_file.resolve()     # symlinks too: a link into the repo is in the repo
         if resolved == REPO_ROOT or REPO_ROOT in resolved.parents:
             raise SiteError("credential_file must live outside the repository")
+        _credential_owner_only(credential_file, f)
 
     baseline_file = None
     if cfg.get("baseline_file") is not None:

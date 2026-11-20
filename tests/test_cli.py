@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -525,6 +526,9 @@ def test_a_given_run_id_names_the_run_folder_and_engine_pid_is_written(site, tmp
     assert int((run_dir / "engine.pid").read_text()) == os.getpid()
     assert seen["state"].id == "20261112_145000" == seen["ctx"].run_dir.name
     assert json.loads((run_dir / "run.json").read_text())["id"] == "20261112_145000"
+    # SAFE3: a run folder the console named is still the client's data, owner-only like one
+    # new_run_dir named (umask 022 alone would leave it 0755, readable by every local account)
+    assert stat.S_IMODE(run_dir.stat().st_mode) == 0o700
 
 
 def test_a_suffixed_run_id_is_a_run_id(site, tmp_path, monkeypatch):

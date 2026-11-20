@@ -1,10 +1,14 @@
 import dataclasses
 import json
+import os
+import stat
 from datetime import datetime
 from types import SimpleNamespace
 
+import pytest
+
 from scanengine.run import (RunState, StageState, local_ips, new_run_dir, parse_route_src,
-                            scanner_ip_for)
+                            private_mkdir, scanner_ip_for)
 
 
 def test_save_load_round_trip(tmp_path):
@@ -160,6 +164,71 @@ def test_new_run_dir_adds_suffix_on_clash(tmp_path):
     assert new_run_dir(tmp_path, now).name == "20261112_145000-2"
 
 
+# --- run and site folders are the client's data: owner-only (SAFE3, architect review 20 Nov) ---
+
+@pytest.fixture
+def open_umask():
+    """umask 000 for one test, so a folder that comes out 0700 is the engine's doing, not the
+    machine's default umask quietly taking the group and other bits off."""
+    old = os.umask(0)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
+def mode_of(path) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def test_new_run_dir_is_owner_only(tmp_path, open_umask):
+    run_dir = new_run_dir(tmp_path, datetime(2026, 11, 12, 14, 50, 0))
+    assert mode_of(run_dir) == 0o700
+    assert mode_of(new_run_dir(tmp_path, datetime(2026, 11, 12, 14, 50, 0))) == 0o700   # "-2" too
+
+
+def test_new_run_dir_makes_a_missing_site_folder_owner_only_and_leaves_an_existing_one(
+        tmp_path, open_umask):
+    tmp_path.chmod(0o755)                            # the runs root: not the engine's to change
+    site_runs = tmp_path / "lab"
+    new_run_dir(site_runs, datetime(2026, 11, 12, 14, 50, 0))
+    assert mode_of(site_runs) == 0o700               # the engine made it: owner-only
+    assert mode_of(tmp_path) == 0o755                # it existed: untouched
+    other = tmp_path / "other"
+    other.mkdir(mode=0o750)                          # a site folder someone else made, as made
+    new_run_dir(other, datetime(2026, 11, 12, 14, 50, 0))
+    assert mode_of(other) == 0o750
+
+
+def test_private_mkdir_refuses_an_existing_leaf_unless_exist_ok(tmp_path, open_umask):
+    leaf = tmp_path / "a" / "b"
+    private_mkdir(leaf)
+    assert mode_of(tmp_path / "a") == 0o700 and mode_of(leaf) == 0o700    # each one it made
+    with pytest.raises(FileExistsError):
+        private_mkdir(leaf)
+    leaf.chmod(0o755)
+    private_mkdir(leaf, exist_ok=True)               # there already: left exactly as it was
+    assert mode_of(leaf) == 0o755
+
+
+def test_the_site_lock_makes_a_missing_site_folder_owner_only(tmp_path, open_umask):
+    from scanengine import sitelock
+    with sitelock.acquire(tmp_path / "lab", shared=True):
+        pass
+    assert mode_of(tmp_path / "lab") == 0o700
+    existing = tmp_path / "old"
+    existing.mkdir(mode=0o755)
+    with sitelock.acquire(existing, shared=True):
+        pass
+    assert mode_of(existing) == 0o755                # not created here: not chmodded here
+
+
+def test_the_audit_log_makes_a_missing_site_folder_owner_only(tmp_path, open_umask):
+    from scanengine import auditlog
+    auditlog.append(tmp_path / "lab" / auditlog.AUDIT, {"result": "NOTED"})
+    assert mode_of(tmp_path / "lab") == 0o700
+
+
 def test_parse_route_src():
     assert parse_route_src("192.0.2.1 dev wlo1 src 192.0.2.83 uid 1000\n    cache") == "192.0.2.83"
     assert parse_route_src("RTNETLINK answers: Network is unreachable") is None
@@ -175,3 +244,12 @@ def test_local_ips_parses_ip_addr_and_leaves_out_loopback():
            "3: wlo1    inet 192.0.2.83/24 brd 192.0.2.255 scope global wlo1\n")
     fake = lambda cmd, **kw: SimpleNamespace(stdout=out)  # noqa: E731
     assert local_ips(run=fake) == {"192.0.2.83"}     # loopback is governed by scope.allow alone
+
+
+def test_private_mkdir_refuses_a_leaf_that_is_not_a_folder_even_with_exist_ok(tmp_path, open_umask):
+    """c7 review, 20 Nov: as Path.mkdir(exist_ok=True) does. A dangling symlink is the case that
+    reached the race branch every time (exists() follows the link and says no)."""
+    link = tmp_path / "dangling"
+    link.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(FileExistsError):
+        private_mkdir(link, exist_ok=True)

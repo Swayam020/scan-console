@@ -1,4 +1,5 @@
-"""Suite-wide isolation: no test reads the machine's real vulnerability KB.
+"""Suite-wide isolation: no test reads the machine's real vulnerability KB; and every call a
+FakeGuard records is one the real allow-only grammar takes (the hooks at the end).
 
 The vulns step (scanengine/vulns.py) defaults to ~/.local/share/scan-console/vulnkb.sqlite; every
 test gets SCAN_VULNKB pointed at a path that does not exist, so a rebuild, an import or a pipeline
@@ -10,3 +11,30 @@ import pytest
 @pytest.fixture(autouse=True)
 def _no_real_vulnkb(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("SCAN_VULNKB", str(tmp_path_factory.getbasetemp() / "no-real-vulnkb.sqlite"))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    """Forget any FakeGuard a previous test left behind, before this test's fixtures run (so a
+    guard a fixture builds is still checked when the test body uses it)."""
+    from helpers import fake_guard_refusals
+    fake_guard_refusals()
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """Fail a test whose FakeGuard recorded a call the real allow-only grammar would refuse
+    (TEST1, architect review 20 Nov). The fake records the refusal instead of raising it into the
+    stage (a stage that catches Refused would hide it); this is where it becomes a failure, with
+    every refused call and the grammar's reason. A test whose argv is invalid on purpose builds
+    its guard with `FakeGuard(..., vet=False)` and says why. A test that already failed keeps its
+    own error: the refusals are drained and dropped with it."""
+    from helpers import fake_guard_refusals
+    result = yield
+    refused = fake_guard_refusals()
+    if refused:
+        raise AssertionError("FakeGuard recorded call(s) the real guard would refuse "
+                             "(tests/helpers.py FakeGuard; vet=False opts out):\n  "
+                             + "\n  ".join(refused))
+    return result
