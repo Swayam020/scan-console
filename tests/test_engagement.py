@@ -118,10 +118,10 @@ def edited(doc: dict, edits) -> dict:
 
 def new(site, ranges=("192.0.2.0/25",), profiles=("quick", "standard"),
         start=START, end=END, eid=EID, approved_on=APPROVED, approver=APPROVER,
-        intensity=None, hosts=()) -> Path:
+        intensity=None, hosts=(), **d12) -> Path:
     return new_engagement(site, eid, approver[0], approver[1], approver[2], list(ranges),
                           list(profiles), start, end, approved_on, intensity=intensity,
-                          hosts=list(hosts))
+                          hosts=list(hosts), **d12)
 
 
 # --- the error type ----------------------------------------------------------
@@ -928,3 +928,45 @@ def test_profile_digest_is_stable_and_changes_with_the_definition():
     assert len(profile_digest(a)) == 64
     assert profile_digest(a) != profile_digest({"stages": ["discover", "ports", "versions"], "top_ports": 100})
     assert profile_digest(a) != profile_digest({"stages": ["discover", "ports"], "top_ports": 1000})
+
+
+# --- D-12: the engagement's `sector` and `frameworks` (plan v2:1156) --------------------------------
+# Free-text records for the compliance packs (CMP1, Phase 4): optional, approved and hashed like the
+# rest of the file, and an approval that carries neither hashes exactly as it did before they existed.
+
+def test_sector_and_frameworks_are_written_and_read_back(site):
+    path = new(site, sector="Banking", frameworks=["SEBI CSCRF", "CERT-In", "SEBI CSCRF"])
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert doc["sector"] == "Banking"
+    assert doc["frameworks"] == ["CERT-In", "SEBI CSCRF"]          # sorted, each one once
+    eng = load_engagement(site, EID)
+    assert eng.sector == "Banking" and eng.frameworks == ("CERT-In", "SEBI CSCRF")
+
+
+def test_an_engagement_without_them_reads_none_and_keeps_its_checksum(site):
+    """Every approval already on disk carries neither key: it loads (its checksum unchanged, which
+    test_an_engagement_without_hosts_hashes_exactly_as_before pins byte for byte) and reads empty."""
+    write_doc(site, base_doc(site))
+    eng = load_engagement(site, EID)
+    assert eng.sector is None and eng.frameworks == ()
+    assert "sector" not in yaml.safe_load(new(site, eid="2026-11-plain").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("key,value", [("sector", "Insurance"), ("frameworks", ["PCI DSS"])])
+def test_sector_and_frameworks_are_covered_by_the_checksum(site, key, value):
+    f = new(site, sector="Banking", frameworks=["CERT-In"])
+    doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+    doc[key] = value
+    write_doc(site, doc, sign=False)
+    with pytest.raises(EngagementError, match=r"was edited after approval"):
+        load_engagement(site, EID)
+
+
+@pytest.mark.parametrize("key,value", [("sector", ""), ("sector", "  "), ("sector", 3),
+                                       ("sector", ["Banking"]), ("frameworks", "CERT-In"),
+                                       ("frameworks", [""]), ("frameworks", [7]),
+                                       ("frameworks", [])])
+def test_a_bad_sector_or_frameworks_is_refused_naming_the_field(site, key, value):
+    write_doc(site, {**base_doc(site), key: value})
+    with pytest.raises(EngagementError, match=key):
+        load_engagement(site, EID)

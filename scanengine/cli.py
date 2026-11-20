@@ -35,6 +35,7 @@
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
                       --profiles quick,standard --from ISO --to ISO
                       [--ranges A,B] [--hosts H1,H2] [--approved-on YYYY-MM-DD]
+                      [--sector S] [--frameworks F1,F2]
                       an approval covers ranges, hostnames, or both: at least one of the two
   scan engagement check --site S --id ID --profile P (--range CIDR | --host NAME)
   scan doctor --site S [--detect] [--probe] [--json] [--confirm KIND [--operator NAME]]
@@ -948,7 +949,10 @@ def cmd_engagement_new(args) -> int:
     ranges = args.ranges.split(",") if args.ranges else []
     f = engagement.new_engagement(site, args.id, args.approver_name, args.approver_role,
                                   args.approver_email, ranges, args.profiles.split(","),
-                                  args.start, args.end, approved_on, hosts=hosts)
+                                  args.start, args.end, approved_on, hosts=hosts,
+                                  sector=args.sector,
+                                  frameworks=[f.strip() for f in args.frameworks.split(",")]
+                                  if args.frameworks else ())
     print(f)
     return 0
 
@@ -1448,6 +1452,8 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--from", dest="start", required=True)
     n.add_argument("--to", dest="end", required=True)
     n.add_argument("--approved-on")                     # defaults to today
+    n.add_argument("--sector")                          # D-12: the client's sector, free text
+    n.add_argument("--frameworks")                      # D-12: compliance frameworks, comma-separated
     n.set_defaults(func=cmd_engagement_new)
     c = esub.add_parser("check")
     c.add_argument("--site", required=True)
