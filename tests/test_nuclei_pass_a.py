@@ -267,3 +267,18 @@ def test_templates_per_service_before_and_after(tmp_path):
     after_plain = len(pass_a_template_paths([], tree))
     after_nginx = len(pass_a_template_paths(["Nginx"], tree))
     assert (before, after_plain, after_nginx) == (6, 3, 4)
+
+
+def test_empty_or_unreadable_tag_map_returns_full_list(tmp_path):
+    (tmp_path / "http" / "exposed-panels").mkdir(parents=True)
+    (tmp_path / "http" / "exposed-panels" / "x.yaml").write_text("id: x\ninfo:\n  tags: panel\n")
+    full = pass_a_template_paths()
+    assert pass_a_template_paths(["nginx"], tmp_path, tag_map={}) == full
+
+
+def test_unreadable_map_file_returns_full_list(tmp_path, monkeypatch):
+    import scanengine.nuclei_pass_b as pb
+    (tmp_path / "http").mkdir()
+    monkeypatch.setattr(pb, "PASS_B_TAGS_FILE", tmp_path / "missing.yml")
+    monkeypatch.setattr(pb.load_tag_map, "__defaults__", (tmp_path / "missing.yml",))
+    assert pass_a_template_paths(["nginx"], tmp_path) == pass_a_template_paths()
