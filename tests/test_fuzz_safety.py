@@ -212,11 +212,8 @@ def test_an_engagement_limit_only_ever_shrinks_the_scope(data):
             assert scope.allows(ip), (scope, ranges, ip)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "DESIGN QUESTION, not a bug in the normal flow: Scope.narrowed replaces the limit instead of "
-    "intersecting it (scope.py:155), so narrowing an already-narrowed scope can widen it. Both "
-    "callers narrow a freshly loaded site scope (cli.py:305/344, cli.py:519). Found by FUZZ1."))
 def test_narrowing_an_already_narrowed_scope_never_widens_it():
+    """Found by FUZZ1: narrowed() used to replace the limit, so a second narrowing could widen."""
     names_only = Scope((Net("192.0.2.0/24"),), (), ()).narrowed([])    # an approval of names only
     assert not names_only.allows("192.0.2.5")
     assert not names_only.narrowed(["192.0.2.0/24"]).allows("192.0.2.5")
