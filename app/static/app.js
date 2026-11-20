@@ -52,8 +52,8 @@ document.querySelectorAll("table[data-sortable]").forEach((t) => {
 // words, and the markup below was rendered from those same maps, so a polled row looks exactly
 // like a rendered one.
 const STAGE_LABELS = {queued: "Queued", running: "Running", done: "Done", skipped: "Skipped",
-                      failed: "Failed", stopped: "Stopped"};
-const LIGHTS = {queued: "idle", running: "busy", done: "ok", skipped: "idle", failed: "bad",
+                      partial: "Partial", failed: "Failed", stopped: "Stopped"};
+const LIGHTS = {queued: "idle", running: "busy", done: "ok", skipped: "idle", partial: "warn", failed: "bad",
                 stopped: "idle", interrupted: "idle"};
 
 const LIVE = ["running", "starting"];            // a run that has no final state yet, run.json or not
@@ -109,12 +109,14 @@ if (run) {
       if (all.length) {
         // Finished as the page counts it: a stage the engine skipped on purpose reached its end, a
         // failed or a still-running one did not. The sub-line says what the count cannot.
-        const finished = all.filter((s) => s.state === "done" || s.state === "skipped").length;
+        const finished = all.filter((s) => ["done", "skipped", "partial"].includes(s.state)).length;
         const parts = [];
         const skipped = all.filter((s) => s.state === "skipped").length;
         const failed = all.filter((s) => s.state === "failed").length;
+        const partial = all.filter((s) => s.state === "partial").length;
         if (skipped) parts.push(`${plural(skipped, "stage")} skipped`);
         if (failed) parts.push(`${plural(failed, "stage")} failed`);
+        if (partial) parts.push(`${plural(partial, "stage")} partial`);
         if (done) done.textContent = finished;
         if (meter) meter.style.width = `${Math.round((100 * finished) / all.length)}%`;
         if (note) note.textContent = parts.join(" · ") || "none skipped or failed";

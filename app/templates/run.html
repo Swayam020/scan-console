@@ -14,11 +14,17 @@
 {% set live = state in ("running", "starting") %}
 {# A stage is finished when it reached its end, and a stage the engine skipped on purpose — a tool
    this machine has not got, a stage outside the profile — reached its end. Skipped therefore counts
-   as finished and says so in the sub-line; a failed or a still-running stage did not finish and is
-   left out of the count. #}
-{% set n_finished = stages|selectattr("state", "in", ["done", "skipped"])|list|length %}
+   as finished and says so in the sub-line; so does a partial one (it ended, but missed some hosts).
+   A failed or a still-running stage did not finish and is left out of the count. app.js counts the
+   same way, so the live page and the finished page agree. #}
+{% set n_finished = stages|selectattr("state", "in", ["done", "skipped", "partial"])|list|length %}
 {% set n_skipped = stages|selectattr("state", "equalto", "skipped")|list|length %}
 {% set n_failed = stages|selectattr("state", "equalto", "failed")|list|length %}
+{% set n_partial = stages|selectattr("state", "equalto", "partial")|list|length %}
+{% set note_parts = [] %}
+{% if n_skipped %}{% set _ = note_parts.append(n_skipped|plural("stage") ~ " skipped") %}{% endif %}
+{% if n_failed %}{% set _ = note_parts.append(n_failed|plural("stage") ~ " failed") %}{% endif %}
+{% if n_partial %}{% set _ = note_parts.append(n_partial|plural("stage") ~ " partial") %}{% endif %}
 <div class="page-head">
   <p class="crumbs"><a href="/runs">Runs</a> · {{ site }}</p>
   <div class="head-row">
@@ -120,7 +126,7 @@
        "did not finish". app.js writes both from the same two state words. #}
     <div class="stat"><span class="k">Stages</span>
       <span class="v"><span class="stages-done">{{ n_finished }}</span><small>of {{ stages|length }} finished</small></span>
-      <span class="s stages-note">{% if n_skipped and n_failed %}{{ n_skipped|plural("stage") }} skipped · {{ n_failed|plural("stage") }} failed{% elif n_skipped %}{{ n_skipped|plural("stage") }} skipped{% elif n_failed %}{{ n_failed|plural("stage") }} failed{% else %}none skipped or failed{% endif %}</span>
+      <span class="s stages-note">{{ note_parts|join(" · ") if note_parts else "none skipped or failed" }}</span>
       <span class="meter" aria-hidden="true"><i class="stages-meter" style="width: {{ (100 * n_finished / stages|length)|round|int if stages else 0 }}%"></i></span></div>
     <div class="stat"><span class="k">Elapsed</span>
       <span class="v elapsed">{{ elapsed }}</span>

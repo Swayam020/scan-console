@@ -16,7 +16,7 @@ from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.intensity import clamp_to_ceiling
-from scanengine.run import RunState, now_iso
+from scanengine.run import PROBLEM_STATES, RunState, now_iso
 from scanengine.site import SiteError, scope_sha256
 from scanengine.stages import StageContext
 
@@ -112,7 +112,7 @@ def failed_scan_stages(state: RunState) -> list[str]:
     `analyst` and `report` are excluded for the reason this module's own docstring gives — a model
     that is down or a machine without Chrome is a failed stage, never a failed scan."""
     return [name for name, stage in state.stages.items()
-            if stage.state == "failed" and name not in POST_STAGES]
+            if stage.state in PROBLEM_STATES and name not in POST_STAGES]
 
 
 def _vulns_stage(state: RunState, ctx: StageContext, oui_table: dict) -> None:

@@ -140,7 +140,7 @@ from scanengine.guard import Guard
 from scanengine.intensity import resolve_intensity, tls_parallel_source
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
-from scanengine.run import (RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
+from scanengine.run import (PROBLEM_STATES, RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             private_mkdir, scanner_ip_for)
 from scanengine.scope import NameMap, host_bits_refusal
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
@@ -200,9 +200,16 @@ def summary(run_dir: Path) -> str:
     return "\n".join(lines)
 
 
+def _has_versions_xml(run_dir: Path) -> bool:
+    """True when the run kept raw versions XML: the single versions.xml, or per-host versions/*.xml
+    (a scale run). A bare versions/ folder does not count: purge removes the XML and may leave the
+    folder, and deriving from nothing would overwrite versions.json with {}."""
+    return (run_dir / "versions.xml").exists() or any((run_dir / "versions").glob("*.xml"))
+
+
 def exit_code(state: RunState) -> int:
     """A stopped run, or one with any failed stage, is a failure for the caller."""
-    if state.state == "stopped" or any(s.state == "failed" for s in state.stages.values()):
+    if state.state == "stopped" or any(s.state in PROBLEM_STATES for s in state.stages.values()):
         return 1
     return 0
 
@@ -522,7 +529,7 @@ def cmd_rebuild(args) -> int:
         site = load_site(name)
         state = RunState.load(run_dir)
         table = _oui_table()
-        if (run_dir / "versions.xml").exists():
+        if _has_versions_xml(run_dir):
             # re-derive versions.json from the raw nmap XML with the current parser, so a run recorded
             # before a versions.json key existed (cpes, version) is analysed and reported as a current
             # one would be; an unreadable versions.xml leaves the versions.json that is there
@@ -859,7 +866,7 @@ def cmd_import(args) -> int:
         (run_dir / "hosts.json").write_text(json.dumps(hosts, indent=1))
         if (run_dir / "ports.xml").exists():
             ports.derive(run_dir)
-        if (run_dir / "versions.xml").exists():
+        if _has_versions_xml(run_dir):
             versions.derive(run_dir)
         # `imported`, never `done`: this run called no scanner of its own, so it can never claim
         # a scan happened (audit item 9). The one stage record it gets is the vulns step below,
