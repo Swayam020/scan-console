@@ -51,7 +51,10 @@ class Play:
     killed a call at its timeout (after writing a partial line); `stop_on` holds IPs whose call
     raises what the guard raises after a Stop, at once; `hold_on` gives some IPs a longer hold."""
 
-    def __init__(self, run_dir, barrier=None, timeout_on=(), hold=0.02, stop_on=(), hold_on=None):
+    def __init__(self, run_dir, barrier=None, timeout_on=(), hold=0.02, stop_on=(), hold_on=None,
+                 tech_by_ip=None, same_page=False):
+        self.same_page = same_page      # a name serves the very page its address does (B3 shares them)
+        self.tech_by_ip = tech_by_ip or {}      # ip -> the tech list httpx reports there
         self.run_dir, self.barrier, self.timeout_on, self.hold = run_dir, barrier, timeout_on, hold
         self.stop_on, self.hold_on = stop_on, hold_on or {}
         self.lock = threading.Lock()
@@ -67,7 +70,10 @@ class Play:
         out = self.run_dir / args[args.index("-o" if tool == "httpx" else "-jle") + 1]
         if tool == "httpx":
             out.write_text("".join(json.dumps(hx_row(
-                u, ip_of(u), port=urlsplit(u).port, scheme=urlsplit(u).scheme)) + "\n"
+                u, ip_of(u), port=urlsplit(u).port, scheme=urlsplit(u).scheme)
+                | ({"tech": self.tech_by_ip[ip_of(u)]} if ip_of(u) in self.tech_by_ip else {})
+                | ({"title": args[args.index("-sni") + 1]} if "-sni" in args and not self.same_page
+                   else {})) + "\n"
                 for u in urls))
             return 0
         ips = {ip_of(u) for u in urls}
@@ -104,12 +110,15 @@ class Play:
                 self.now -= 1
 
 
-def run_web(tmp_path, play, names=(), intensity=SCALE, table=TABLE):
+def run_web(tmp_path, play, names=(), intensity=SCALE, table=TABLE, tweak=None):
+    """`tweak(tree)` may change the fixture templates tree before the stage reads it."""
     versions_json(tmp_path, table)
     guard = FakeGuard(tmp_path, handler=play)
+    tree = pass_tree(tmp_path / "tpl")
+    if tweak is not None:
+        tweak(tree)
     ctx = make_ctx(tmp_path, guard, scope=SCOPE, names=names, profile={"nuclei": True},
-                   tools=tool_infos("nuclei", "httpx"), intensity=intensity,
-                   templates_dir=pass_tree(tmp_path / "tpl"))
+                   tools=tool_infos("nuclei", "httpx"), intensity=intensity, templates_dir=tree)
     return guard, web.run(ctx)
 
 
@@ -260,12 +269,13 @@ def test_pool_size_follows_slots(tmp_path):
 
 
 def scale_counts():
-    """The web counts a scale run records (its Pass B rule and tag-map digest)."""
-    from scanengine.nuclei_pass_a import PASS_A_RULE
+    """The web counts a scale run records (Pass A's v3 rule and Pass B's, with the map digest)."""
     from scanengine.nuclei_pass_b import PASS_B_RULE, load_tag_map, tag_map_sha256
+    from scanengine.webcarry import PASS_A_SPLIT_RULE
     from test_webcarry import TPL
-    return {"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": PASS_B_RULE,
-            "pass_b_map_sha256": tag_map_sha256(load_tag_map()[0])} | TPL
+    digest = tag_map_sha256(load_tag_map()[0])
+    return {"findings": 0, "pass_a_rule": PASS_A_SPLIT_RULE, "pass_a_map_sha256": digest,
+            "pass_b_rule": PASS_B_RULE, "pass_b_map_sha256": digest} | TPL
 
 
 def test_a_today_run_does_not_carry_from_a_scale_baseline(tmp_path):
@@ -275,7 +285,7 @@ def test_a_today_run_does_not_carry_from_a_scale_baseline(tmp_path):
     ctx = ctx_for(run_dir, guard)               # today
     result = web.run(ctx)
     assert result.counts["carried"] == 0
-    assert "Pass B rule" in result.counts["carry_note"]
+    assert "Pass A rule" in result.counts["carry_note"]    # v3 baseline, v2 run (R21)
     assert len(nuclei_urls(guard)) == 2
 
 
@@ -299,3 +309,140 @@ def test_carried_device_gets_no_call(tmp_path):
     assert {o["template-id"]: o.get("carried_from") for o in merged} == {
         "new-b": None, "a": "20261113_100000"}
     assert result.counts["carried"] == 1 and result.state == "done"
+
+
+# ---- Task 12: B2 wired under scale, B3 one scan per identical page ----------------------------
+
+PRODUCT_NGINX = "http/exposures/configs/nginx-only.yaml"
+PRODUCT_PYTHON = "http/exposures/configs/python-only.yaml"
+TWO_TECH = {"192.0.2.4": ["Nginx"], "192.0.2.7": ["Python"]}
+TWO_DEVICES = {"192.0.2.4": [(443, "https", True)], "192.0.2.7": [(8080, "http", False)]}
+
+
+def with_products(tree):
+    for rel, tag in ((PRODUCT_NGINX, "nginx"), (PRODUCT_PYTHON, "python")):
+        (tree / rel).write_text(f"id: x\ninfo:\n  name: x\n  severity: info\n  tags: {tag}\n")
+
+
+def pass_a_t(args):
+    return [args[i + 1] for i, a in enumerate(args) if a == "-t"]
+
+
+def pass_a_calls(play):
+    return {ip_of(urls_of(a)[0]): pass_a_t(a) for a, _log in play.nuclei if "-stats" in a}
+
+
+def test_scale_pass_a_per_job_split(tmp_path):
+    """scale: every call's Pass A -t list is pass_a_template_paths for that call's own tech; the
+    run says A-recommended/v3, the digest of the map it split with, and the union it selected."""
+    from scanengine.nuclei_pass_b import load_tag_map, tag_map_sha256
+    tag_map = load_tag_map()[0]
+    play = Play(tmp_path, tech_by_ip=TWO_TECH)
+    _g, result = run_web(tmp_path, play, table=TWO_DEVICES, tweak=with_products)
+    tree = tmp_path / "tpl"
+    calls = pass_a_calls(play)
+    assert calls["192.0.2.4"] == pass_a_template_paths(["Nginx"], tree, tag_map=tag_map)
+    assert calls["192.0.2.7"] == pass_a_template_paths(["Python"], tree, tag_map=tag_map)
+    assert calls["192.0.2.4"] != calls["192.0.2.7"]
+    counts = result.counts
+    assert counts["pass_a_rule"] == "A-recommended/v3"
+    assert counts["pass_a_map_sha256"] == tag_map_sha256(tag_map)
+    assert counts["pass_a_templates_selected"] == len(set(calls["192.0.2.4"]) | set(calls["192.0.2.7"]))
+    assert result.state == "done"
+
+
+def test_scale_fallback_uses_full_pass_a_and_v2(tmp_path, monkeypatch):
+    """R18 fallback (no usable tag map): Pass A is main's full list on every call, recorded v2."""
+    monkeypatch.setattr(web, "load_tag_map", lambda path=None: ({}, "tag map unreadable: test"))
+    play = Play(tmp_path, tech_by_ip=TWO_TECH)
+    _g, result = run_web(tmp_path, play, table=TWO_DEVICES, tweak=with_products)
+    assert all(t == [p for p in pass_a_template_paths()] for t in pass_a_calls(play).values())
+    assert result.counts["pass_a_rule"] == "A-recommended/v2"
+    assert result.counts["pass_a_map_sha256"] is None
+    assert result.counts["pass_b_fallback"]
+
+
+def test_pass_a_missing_counts_paths_once(tmp_path, monkeypatch):
+    """A template path the tree lacks is counted once for the stage, however many calls would
+    have carried it."""
+    monkeypatch.setattr(web, "load_tag_map", lambda path=None: ({}, "tag map unreadable: test"))
+    missing = pass_a_template_paths()[-1]
+    play = Play(tmp_path)
+    _g, result = run_web(tmp_path, play, table=TWO_DEVICES,
+                         tweak=lambda tree: (tree / missing).unlink())
+    assert len(pass_a_calls(play)) == 2
+    assert result.counts["pass_a_missing"] == 1
+    assert all(missing not in t for t in pass_a_calls(play).values())
+
+
+def test_today_argv_unchanged(tmp_path):
+    """today keeps the one global -t list on every call and v2 with no map digest."""
+    play = Play(tmp_path)
+    _g, result = run_web(tmp_path, play, table=TWO_DEVICES, intensity=TODAY, tweak=with_products)
+    assert [pass_a_t(a) for a, _l in play.nuclei if "-stats" in a] == [pass_a_template_paths()]
+    assert result.counts["pass_a_rule"] == "A-recommended/v2"
+    assert result.counts["pass_a_map_sha256"] is None
+
+
+# B3 -------------------------------------------------------------------------------------------
+
+def test_same_fingerprint_same_ipport_scanned_once():
+    a, b, c = "http://192.0.2.4:80", "https://192.0.2.4:80", "http://192.0.2.7:80"
+    to_scan, shared = web.dedupe_by_fingerprint([a, b, c], {a: "f1", b: "f1", c: "f1"})
+    assert to_scan == [a, c]                      # first in urls order is scanned; .7 is another device
+    assert shared == {a: [b]}
+
+
+def test_different_port_never_deduped():
+    a, b = "http://192.0.2.4:80", "http://192.0.2.4:8080"
+    assert web.dedupe_by_fingerprint([a, b], {a: "f1", b: "f1"}) == ([a, b], {})
+
+
+def test_none_fingerprint_never_deduped():
+    a, b = "http://192.0.2.4:80", "https://192.0.2.4:80"
+    assert web.dedupe_by_fingerprint([a, b], {a: None, b: None}) == ([a, b], {})
+    assert web.dedupe_by_fingerprint([a, b], {}) == ([a, b], {})
+
+
+def test_findings_copied_with_shared_from(tmp_path):
+    """The name URL and the plain URL on 192.0.2.4:443 serve the same page: one call scans the
+    plain URL, the name gets no call; its findings are copies under the name URL, tagged, and its
+    service record says it was fully checked in this run (so the next run can carry it)."""
+    table = {"192.0.2.4": [(443, "https", True)]}
+    play = Play(tmp_path, same_page=True)
+    _g, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.4",)),), table=table)
+    assert all(not any(NAME in a_ for a_ in a) for a, _l in play.nuclei)
+    assert {tuple(urls_of(a)) for a, _l in play.nuclei} == {("https://192.0.2.4:443",)}
+    merged = [json.loads(line) for line in (tmp_path / "nuclei.jsonl").read_text().splitlines()]
+    shared = sorted((o["template-id"], o["matched-at"], o["ip"], o["shared_from"])
+                    for o in merged if "shared_from" in o)
+    assert shared == [(t, f"https://{NAME}:443/x", "192.0.2.4", "https://192.0.2.4:443")
+                      for t in ("a-check", "b-check")]
+    assert len(merged) == 4 and result.counts["findings"] == 4
+    assert result.counts["shared"] == 1
+    rec = json.loads((tmp_path / "web-services.json").read_text())[f"https://{NAME}:443"]
+    assert rec["checked_in"] == tmp_path.name and rec["carried_from"] is None
+
+
+def test_repeated_url_never_shares_with_itself():
+    """A name on two addresses is listed twice in `urls`: the repeat is neither scanned twice nor
+    shared with itself."""
+    a, b, n = "https://192.0.2.4:443", "https://192.0.2.5:443", "https://name.example:443"
+    to_scan, shared = web.dedupe_by_fingerprint([a, b, n, n], {a: "f1", b: "f2", n: "f1"},
+                                                {n: "192.0.2.4"})
+    assert to_scan == [a, b] and shared == {a: [n]}
+    assert web.dedupe_by_fingerprint([a, n, n], {a: "f1", n: "f1"}, {n: "192.0.2.4"}) == (
+        [a], {a: [n]})
+    assert web.dedupe_by_fingerprint([a, a], {a: "f1"}) == ([a], {})
+
+
+def test_name_on_two_addresses_findings_not_doubled(tmp_path):
+    """The name sits on .3 and .4, every page identical: no finding is written twice, no line
+    shares a page with its own URL, and `shared` counts only distinct URLs."""
+    play = Play(tmp_path, same_page=True)
+    _g, result = run_web(tmp_path, play, names=((NAME, ("192.0.2.3", "192.0.2.4")),))
+    merged = [json.loads(line) for line in (tmp_path / "nuclei.jsonl").read_text().splitlines()]
+    assert not any(o.get("shared_from") == o["matched-at"].rsplit("/", 1)[0] for o in merged)
+    keys = [(o["template-id"], o["matched-at"], o["ip"]) for o in merged]
+    assert len(keys) == len(set(keys)) and result.counts["findings"] == len(keys)
+    assert result.counts.get("shared", 0) <= 1

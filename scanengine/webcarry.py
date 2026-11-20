@@ -34,6 +34,7 @@ from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_
 from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
 from scanengine.run import RunState
 
+PASS_A_SPLIT_RULE = "A-recommended/v3"  # scale's Pass A, split per service by httpx tech (B2)
 SERVICES_JSON = "web-services.json"     # this run's per-service record, written every nuclei run
 CARRIED_JSONL = "nuclei-carried.jsonl"  # the baseline lines carried into this run, tagged
 MAX_AGE = timedelta(days=7)
@@ -232,7 +233,8 @@ def templates_identity(templates_dir: Path | None, selected: int) -> dict:
 def load_baseline(run_dir: Path, target_range: str, profile: str | None,
                   nuclei_version: str | None, templates: dict | None = None,
                   scope_sha256: str | None = None, pass_b_rule: str = PASS_B_AS_RULE,
-                  pass_b_map_sha256: str | None = None) -> tuple[Baseline | None, str | None]:
+                  pass_b_map_sha256: str | None = None, pass_a_rule: str = PASS_A_RULE,
+                  pass_a_map_sha256: str | None = None) -> tuple[Baseline | None, str | None]:
     """The baseline, or None and why not (that reason goes into the stage counts). `templates` is
     templates_identity() of this run: a template update under the same nuclei binary is no
     baseline, as is a run (either side) whose template set was not recorded. The baseline is bound
@@ -254,8 +256,12 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     web = state.stages.get("web")
     if web is None or web.state != "done" or "findings" not in (web.counts or {}):
         return None, f"run {prev.name} did not run nuclei"
-    if (web.counts or {}).get("pass_a_rule") != PASS_A_RULE:
+    # v2 (main's list) and v3 (split per service by tech) cover different templates per service,
+    # so the baseline's rule must be this run's own, never the module constant
+    if (web.counts or {}).get("pass_a_rule") != pass_a_rule:
         return None, f"run {prev.name} used another Pass A rule"
+    if (web.counts or {}).get("pass_a_map_sha256") != pass_a_map_sha256:
+        return None, f"run {prev.name} used another Pass A tag map"
     # Pass B is `-as` under today and httpx's tech list under scale (and that list depends on
     # config/pass-b-tags.yml): coverage differs, so a baseline of the other kind is no baseline
     rule_b = (web.counts or {}).get("pass_b_rule")
@@ -269,6 +275,8 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     if before != nuclei_version:
         return None, f"run {prev.name} used another nuclei version"
     then = {k: (web.counts or {}).get(k) for k in ("pass_a_templates_selected", "templates_sha256")}
+    if "pass_a_tree_selected" in (web.counts or {}):    # v3 records the union of its per-call picks
+        then["pass_a_templates_selected"] = web.counts["pass_a_tree_selected"]    # beside the tree's count
     if templates is None or not templates.get("templates_sha256") or not then["templates_sha256"]:
         return None, f"nuclei template set not recorded for run {prev.name} or this run"
     if then != {k: templates.get(k) for k in then}:
