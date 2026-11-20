@@ -2,6 +2,7 @@
 
 Deterministic, scope-guarded network scanning, one site (organisation) at a time. No AI.
 Design: `docs/superpowers/specs/2026-11-12-scan-console-design.md`.
+Running a real scan window (checklist, commands in order, two-pass, stop, troubleshooting): `docs/ops/runbook.md`.
 
 ```bash
 uv sync
