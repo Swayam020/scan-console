@@ -424,7 +424,9 @@ def small_network():
     return net
 
 
-def run_small(tmp_path, monkeypatch):
+def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=None):
+    """The whole fake run. `net` (default small_network()) and `profile_name` change what it scans;
+    `seen`, a dict, gets the run's guard and stage context, so a test can call the guard after it."""
     fake_env, write_tools = fake_tools().fake_env, fake_tools().write_tools
     from scanengine.auditlog import AUDIT
     from scanengine.engagement import load_profiles
@@ -435,7 +437,7 @@ def run_small(tmp_path, monkeypatch):
     from scanengine.tools import ToolInfo
 
     config = Path(__file__).resolve().parents[1] / "config"
-    net = small_network()
+    net = net or small_network()
     run_dir = tmp_path / "runs" / "site" / "20261123_000000"
     run_dir.mkdir(parents=True)
     audit = tmp_path / "runs" / "site" / AUDIT
@@ -454,18 +456,20 @@ def run_small(tmp_path, monkeypatch):
     names = NameMap(tuple(net.names.items()))
     scope = make_scope([net.range], fragile=[net.fragile_range]).with_names(names)
     g = Guard(Ctx(scope, run_dir, templates, names), audit, tool_paths, intensity=SCALE)
-    profile = load_profiles(config / "profiles.yml")["standard"]
+    profile = load_profiles(config / "profiles.yml")[profile_name]
     tools = {n: ToolInfo(n, p, False, "0", None) for n, p in tool_paths.items()}
     ctx = StageContext(
         run_dir=run_dir, target_range=net.range, scope=scope, guard=g, profile=profile,
         local_ips={net.scanner}, read_neigh=lambda: "", started="2026-11-23T00:00:00+05:30",
         scanner_ip=net.scanner, config_dir=config, tools=tools, intensity=SCALE,
-        templates_dir=templates, profile_name="standard", run_label=net.range,
+        templates_dir=templates, profile_name=profile_name, run_label=net.range,
         targets=tuple(Target(n, a, (), "2026-11-23T00:00:00+05:30") for n, a in net.names.items()))
-    state = RunState(id=run_dir.name, range=net.range, profile="standard", started=ctx.started,
+    state = RunState(id=run_dir.name, range=net.range, profile=profile_name, started=ctx.started,
                      scanner_ip=net.scanner, privileged=False,
                      stages={s: StageState() for s in STAGE_ORDER if s in profile["stages"]}
                      | {"analyse": StageState()})
+    if seen is not None:
+        seen.update(guard=g, ctx=ctx, run_dir=run_dir)
     state = run_pipeline(state, ctx, {})
     lines = [json.loads(line) for line in audit.read_text().splitlines()]
     return net, state, lines
