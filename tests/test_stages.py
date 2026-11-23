@@ -1295,59 +1295,73 @@ def test_no_stage_call_is_left_without_a_timeout():
     assert missing == []
 
 
-# S9 (final review; round-1 review: the first version missed aliases and local `guard` names). Only
-# these modules may start a process: the guard (every scan tool), the CLI (host argv checks),
-# hostnet (ip/arp reads), report (Chrome for the PDF), tools (version probes), wazuh (the SIEM ssh).
-PROCESS_MODULES = {"guard.py", "cli.py", "hostnet.py", "report.py", "tools.py", "wazuh.py"}
-VET_MODULES = {"guard.py", "grammar.py", "wazuh.py"}   # Grammar.vet / the guard / the injected siem vet
-_STARTER_MODULES = {"subprocess", "os", "asyncio", "pty", "multiprocessing"}
-_STARTERS = {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput",
-             "system", "popen", "fork", "forkpty", "spawn", "create_subprocess_exec",
-             "create_subprocess_shell", "Process", "Pool"}
+# S9 (final review; review rounds 1-2: aliases, local `guard` names, same-named files, a starter or
+# vet passed instead of called). Paths are relative to the repo. Only these modules may start a
+# process: the guard (every scan tool), the CLI (host argv checks), hostnet (ip/arp reads), report
+# (Chrome for the PDF), tools (version probes), wazuh (the SIEM ssh), and the console's manager
+# (it starts the engine). Per-function lists inside them: a design question (NEXT 37).
+PROCESS_MODULES = {"scanengine/guard.py", "scanengine/cli.py", "scanengine/hostnet.py",
+                   "scanengine/report.py", "scanengine/tools.py", "scanengine/wazuh.py",
+                   "app/manager.py"}
+VET_MODULES = {"scanengine/guard.py", "scanengine/grammar.py", "scanengine/wazuh.py"}
+_EXEC = ("exec", "spawn", "posix_spawn")
+_STARTERS = {           # per module: the attributes that start a process
+    "subprocess": {"Popen", "run", "call", "check_call", "check_output", "getoutput",
+                   "getstatusoutput"},
+    "os": {"system", "popen", "fork", "forkpty"},            # plus exec*, spawn*, posix_spawn*
+    "asyncio": {"create_subprocess_exec", "create_subprocess_shell"},
+    "pty": {"fork", "spawn"},
+    "multiprocessing": {"Process", "Pool", "get_context"},
+}
 
 
-def _starter_name(name: str) -> bool:
-    return (name in _STARTERS or name.startswith(("exec", "spawn", "posix_spawn")))
+def _starts(module: str, name: str) -> bool:
+    return name == "*" or name in _STARTERS[module] or (module == "os" and name.startswith(_EXEC))
 
 
-def _process_and_vet_uses(path: Path) -> list[str]:
+def _process_and_vet_uses(path: Path, rel: str = "") -> list[str]:
+    """Each use (called, stored or passed) of a process starter or of a `.vet` in one file, unless
+    `rel` (its path from the repo root) is allowed to have it."""
     import ast
 
     tree = ast.parse(path.read_text())
-    aliases = set()                                   # local names bound to a starter module
+    aliases: dict[str, str] = {}                     # local name -> starter module
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.split(".")[0]
-                if root in _STARTER_MODULES:
-                    aliases.add(alias.asname or root)
-                    if root in ("pty", "multiprocessing"):
-                        found.append(f"{path.name}:{node.lineno} import {alias.name}")
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _STARTER_MODULES:
+                if root in _STARTERS:
+                    aliases[alias.asname or root] = root
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _STARTERS:
+            module = node.module.split(".")[0]
             for alias in node.names:
-                if _starter_name(alias.name) or node.module.split(".")[0] in ("pty", "multiprocessing"):
-                    found.append(f"{path.name}:{node.lineno} from {node.module} import {alias.name}")
-        elif isinstance(node, ast.Call):
-            func = node.func
-            if (isinstance(func, ast.Attribute) and _starter_name(func.attr)
-                    and isinstance(func.value, ast.Name) and func.value.id in aliases):
-                found.append(f"{path.name}:{node.lineno} {func.value.id}.{func.attr}")
-            if isinstance(func, ast.Attribute) and func.attr == "vet" and path.name not in VET_MODULES:
-                found.append(f"{path.name}:{node.lineno} .vet(")
-            if (isinstance(func, ast.Name) and func.id == "getattr" and len(node.args) > 1
-                    and isinstance(node.args[1], ast.Constant) and node.args[1].value == "vet"
-                    and path.name not in VET_MODULES):
-                found.append(f"{path.name}:{node.lineno} getattr(..., 'vet')")
-    return [f for f in found if path.name not in PROCESS_MODULES or ".vet(" in f or "'vet'" in f]
+                if _starts(module, alias.name):
+                    found.append(f"{rel}:{node.lineno} from {node.module} import {alias.name}")
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in aliases and _starts(aliases[node.value.id], node.attr)):
+            found.append(f"{rel}:{node.lineno} {node.value.id}.{node.attr}")
+    if rel in PROCESS_MODULES:
+        found = []
+    if rel not in VET_MODULES:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "vet":
+                found.append(f"{rel}:{node.lineno} .vet")
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr" and len(node.args) > 1
+                    and isinstance(node.args[1], ast.Constant) and node.args[1].value == "vet"):
+                found.append(f"{rel}:{node.lineno} getattr(..., 'vet')")
+    return found
 
 
 def test_no_engine_module_runs_a_vetted_argv_itself():
     """S9 (final review): Guard.vet returns a runnable argv that holds no slot, so only the guard
-    may start a scan tool. No engine module outside PROCESS_MODULES starts a process (whatever the
-    import spelling), and none outside VET_MODULES calls a `.vet(`."""
-    root = Path(discover.__file__).parent.parent             # scanengine/
-    found = [f for path in sorted(root.rglob("*.py")) for f in _process_and_vet_uses(path)]
+    may start a scan tool. No module of the engine or the console outside PROCESS_MODULES uses a
+    process starter (whatever the import spelling), and none outside VET_MODULES touches a `.vet`."""
+    repo = Path(discover.__file__).parents[2]
+    found = [f for top in ("scanengine", "app") for path in sorted((repo / top).rglob("*.py"))
+             for f in _process_and_vet_uses(path, path.relative_to(repo).as_posix())]
     assert found == []
 
 
@@ -1355,24 +1369,39 @@ def test_no_engine_module_runs_a_vetted_argv_itself():
     "def f(ctx, guard):\n    guard.vet('nmap', [])\n",
     "def f(ctx):\n    g = ctx.guard\n    g.vet('nmap', [])\n",
     "def f(ctx):\n    getattr(ctx.guard, 'vet')('nmap', [])\n",
+    "def f(ctx):\n    vet = ctx.guard.vet\n    vet('nmap', [])\n",
     "from subprocess import Popen as P\nP(['true'])\n",
+    "from subprocess import *\n",
     "import subprocess as sp\nsp.run(['true'])\n",
+    "import subprocess\ndef d(cmd, run=subprocess.run):\n    return run(cmd)\n",
+    "import subprocess\nstart = subprocess.Popen\nstart(['true'])\n",
     "import os\nos.posix_spawn('true', ['true'], {})\n",
     "import asyncio\nasyncio.create_subprocess_exec('true')\n",
     "from os import execv\n",
-    "import multiprocessing\n",
+    "import multiprocessing\nmultiprocessing.Process(target=print)\n",
 ])
 def test_the_s9_check_catches_each_bypass_form(tmp_path, code):
     stage = tmp_path / "somestage.py"
     stage.write_text(code)
-    assert _process_and_vet_uses(stage) != []
+    assert _process_and_vet_uses(stage, "scanengine/stages/somestage.py") != []
 
 
-def test_the_s9_check_allows_timeout_expired_and_os_paths(tmp_path):
+def test_the_s9_check_keys_by_path_not_file_name(tmp_path):
+    """stages/wazuh.py is a stage, not the SIEM module scanengine/wazuh.py."""
+    stage = tmp_path / "wazuh.py"
+    stage.write_text("import subprocess\nsubprocess.Popen(['true'])\ndef f(ctx):\n"
+                     "    ctx.guard.vet('nmap', [])\n")
+    assert len(_process_and_vet_uses(stage, "scanengine/stages/wazuh.py")) == 2
+    assert _process_and_vet_uses(stage, "scanengine/wazuh.py") == []
+
+
+def test_the_s9_check_allows_ordinary_os_subprocess_asyncio_use(tmp_path):
     ok = tmp_path / "somestage.py"
-    ok.write_text("import os\nimport subprocess\nfrom subprocess import TimeoutExpired\n"
-                  "os.path.join('a', 'b')\nos.environ.get('X')\n")
-    assert _process_and_vet_uses(ok) == []
+    ok.write_text("import asyncio\nimport multiprocessing\nimport os\nimport subprocess\n"
+                  "from subprocess import TimeoutExpired\nos.path.join('a', 'b')\n"
+                  "os.environ.get('X')\nos.cpu_count()\nmultiprocessing.cpu_count()\n"
+                  "asyncio.run(None)\nexcept_on = subprocess.TimeoutExpired\n")
+    assert _process_and_vet_uses(ok, "scanengine/stages/somestage.py") == []
 
 
 def hangs(tool, others=None, nth=0):
