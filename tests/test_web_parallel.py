@@ -311,6 +311,16 @@ def test_carried_device_gets_no_call(tmp_path):
     assert result.counts["carried"] == 1 and result.state == "done"
 
 
+def test_all_carried_under_scale_says_not_run_for_the_unmapped_counts_too(tmp_path):
+    run_dir = setup(tmp_path, base_lines=[nl("a")], web_counts=scale_counts())
+    guard = player(run_dir, [hx(), hx(ip="192.0.2.3")])
+    ctx = ctx_for(run_dir, guard)
+    ctx.intensity = guard.intensity = SCALE
+    c = web.run(ctx).counts
+    assert c["pass_b_services_without_tags"] == web.ALL_CARRIED, c.get("carry_note")
+    assert c["pass_b_unmapped_tech"] == c["pass_b_unmapped_templates"] == web.ALL_CARRIED
+
+
 # ---- Task 12: B2 wired under scale, B3 one scan per identical page ----------------------------
 
 PRODUCT_NGINX = "http/exposures/configs/nginx-only.yaml"

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from scanengine import webcarry
-from scanengine.nuclei_pass_b import PASS_B_AS_RULE
+from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_RULE
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.run import RunState, StageState
 
@@ -196,15 +196,24 @@ def _tech_run(tmp_path, rule, sha):
 
 
 def test_another_pass_b_tag_map_is_no_baseline(tmp_path):
-    cur = _tech_run(tmp_path, "B-tech/v1", "old-map")
+    cur = _tech_run(tmp_path, PASS_B_RULE, "old-map")
     base, why = webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL,
-                                       scope_sha256=SCOPE, pass_b_rule="B-tech/v1",
+                                       scope_sha256=SCOPE, pass_b_rule=PASS_B_RULE,
                                        pass_b_map_sha256="new-map")
     assert base is None and "another Pass B tag map" in why
     base, why = webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL,
-                                       scope_sha256=SCOPE, pass_b_rule="B-tech/v1",
+                                       scope_sha256=SCOPE, pass_b_rule=PASS_B_RULE,
                                        pass_b_map_sha256="old-map")
     assert base is not None
+
+
+def test_a_v1_pass_b_baseline_is_no_baseline_for_a_v2_run(tmp_path):
+    # PASSB-2: v2 also tries unmapped tech as tags, so a v1 selection never counts as covered
+    cur = _tech_run(tmp_path, "B-tech/v1", "m")
+    base, why = webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE, pass_b_rule=PASS_B_RULE,
+                                       pass_b_map_sha256="m")
+    assert base is None and "Pass B rule" in why
 
 
 def test_a_fallback_pass_b_baseline_only_serves_a_fallback_run(tmp_path):
