@@ -12,7 +12,7 @@ from helpers import make_scope
 
 from scanengine import autofragile
 from scanengine.autofragile import AutoFragileError, classify, extra_ports
-from scanengine.rules import load, load_layers
+from scanengine.rules import fragile_hit, load, load_layers
 
 REPO = Path(__file__).resolve().parents[1]
 CONFIG_RULES = REPO / "config" / "rules.yml"
@@ -27,6 +27,11 @@ VENDORS = {
     "apc": "American Power Conversion Corp", "yealink": "Yealink(Xiamen) Network Technology Co.,Ltd.",
     "ubiquiti": "Ubiquiti Inc", "intel": "Intel Corporate", "microsoft": "Microsoft Corporation",
     "acme-switch": "Acme Switching Systems Ltd",       # a switch maker no list names
+    "tplink": "TP-LINK TECHNOLOGIES CO.,LTD.", "dlink": "D-Link International",
+    "arcadyan": "Arcadyan Corporation", "sagemcom": "Sagemcom Broadband SAS",
+    "asus": "ASUSTek COMPUTER INC.", "bosch": "Bosch Security Systems B.V.", "hpinc": "HP Inc.",
+    "gigabyte": "GIGA-BYTE TECHNOLOGY CO.,LTD.", "realtek": "Realtek Semiconductor Corp.",
+    "hp": "Hewlett Packard",
 }
 PREFIX = {key: f"0010{i:02X}" for i, key in enumerate(VENDORS)}
 OUI = {PREFIX[k]: name for k, name in VENDORS.items()}
@@ -116,6 +121,14 @@ VENDOR_ROWS = [
     ("network-maker", "ubiquiti", []),              # any ports or none
     ("embedded-unknown-maker", "unlisted", [80]),
     ("embedded-unknown-maker", "unlisted", [21, 8080]),
+    ("embedded-unknown-maker", "unlisted", [53]),               # RZ-10: E gains 53, 8000, 8443
+    ("embedded-unknown-maker", "unlisted", [8000, 8443]),
+    ("network-maker", "tplink", [139, 445]),                    # RZ-9: 445 is no Windows evidence
+    ("network-maker", "tplink", [53, 80, 139, 445]),
+    ("network-maker", "arcadyan", [53, 80, 443]),               # RZ-10: ISP and consumer routers
+    ("network-maker", "sagemcom", [53, 80, 443]),
+    ("network-maker", "asus", [53, 80, 443]),
+    ("camera-maker", "bosch", [80, 8000]),                      # no 554
 ]
 
 
@@ -167,6 +180,130 @@ def test_an_unknown_maker_needs_at_least_one_open_port(tmp_path):
 
 def test_a_printer_maker_with_more_than_web_ports_is_not_a_printer_by_maker(tmp_path):
     assert one(tmp_path, [80, 22, 445], mac_=mac("brother"), family="windows") is None
+
+
+# --- RZ-9: Windows RPC / RDP evidence keeps a network-maker NIC out ------------------------------
+
+@pytest.mark.parametrize("maker,ports", [("tplink", [135, 445]), ("dlink", [3389]),
+                                         ("tplink", [135, 139, 445, 3389])])
+def test_a_network_maker_nic_showing_rpc_or_rdp_is_not_fragile(tmp_path, maker, ports):
+    assert one(tmp_path, ports, mac_=mac(maker), family="windows") is None
+
+
+@pytest.mark.parametrize("ports", [[445, ("u", 135)], [22, ("u", 3389)], [("u", 135), ("u", 3389)]])
+def test_an_unconfirmed_rpc_or_rdp_port_never_removes_the_mark(tmp_path, ports):
+    got = one(tmp_path, ports, mac_=mac("tplink"), family="windows")
+    assert got is not None and got["signature"] == "network-maker"
+
+
+def test_the_ports_none_ports_join_no_list():
+    assert not set(autofragile.signature_ports(RULES)) & {135, 3389}
+
+
+# --- RZ-10 / minor: the embedded not-list --------------------------------------------------------
+
+def embedded_when():
+    return next(s for s in RULES.fragile if s.id == "embedded-unknown-maker").when
+
+
+@pytest.mark.parametrize("maker", ["gigabyte", "realtek", "hpinc", "intel", "microsoft"])
+def test_a_known_pc_maker_is_on_the_not_list(maker):
+    d = {"ports": [{"port": 80, "proto": "tcp"}], "macs": ["m"], "vendor": VENDORS[maker]}
+    assert fragile_hit(d, embedded_when()) is None
+
+
+@pytest.mark.parametrize("vendor", ["ASUSTek COMPUTER INC.", "Hewlett Packard", "GIGABYTE x",
+                                    "LCFC(HeFei) Electronics Technology co., ltd",
+                                    "Hon Hai Precision Ind. Co.,Ltd.", "Liteon Technology Corporation",
+                                    "AzureWave Technology Inc."])
+def test_the_not_list_spelling(vendor):
+    d = {"ports": [{"port": 80, "proto": "tcp"}], "macs": ["m"], "vendor": vendor}
+    hit = fragile_hit(d, embedded_when())
+    if vendor.startswith(("ASUSTek", "Hewlett")):
+        assert hit is not None                      # asustek left the list; hewlett packard never on it
+    else:
+        assert hit is None
+
+
+@pytest.mark.parametrize("ports,sig", [([80, 443], "printer-maker"), ([80], "printer-maker"),
+                                       ([9100], "printer-ports"), ([9100, 80, 443], "printer-ports")])
+def test_an_hp_inc_printer_stays_fragile(tmp_path, ports, sig):
+    got = one(tmp_path, ports, mac_=mac("hpinc"))
+    assert got is not None and got["signature"] == sig
+
+
+# nmap's top 100 TCP ports (nmap-services frequency order, as `nmap --top-ports 100 -oG -` prints them
+# in nmap 7.x; naabu's `-top-ports 100` is the same list). Every profile scans at least these.
+NMAP_TOP_100 = {7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111, 113, 119, 135,
+                139, 143, 144, 179, 199, 389, 427, 443, 444, 445, 465, 513, 514, 515, 543, 544, 548,
+                554, 587, 631, 646, 873, 990, 993, 995, 1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720,
+                1723, 1755, 1900, 2000, 2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899,
+                5000, 5009, 5051, 5060, 5101, 5190, 5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001,
+                6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443, 8888, 9100, 9999, 10000, 32768, 49152,
+                49153, 49154, 49155, 49156, 49157}
+
+
+def test_every_unlisted_rows_ports_are_in_nmaps_top_100():
+    """A `list_ports: false` row's ports are not in the extra call: safe only while the top-N call
+    of every profile (quick = 100) lists them."""
+    assert len(NMAP_TOP_100) == 100
+    unlisted = [s for s in RULES.fragile if not s.list_ports]
+    assert unlisted
+    for s in unlisted:
+        named = {p for k in ("ports_any", "ports_all", "ports_only") for p in s.when.get(k, [])}
+        assert named <= NMAP_TOP_100, (s.id, sorted(named - NMAP_TOP_100))
+
+
+def test_every_profile_lists_at_least_the_top_100():
+    for name, profile in PROFILES.items():
+        top = profile.get("top_ports", 100)
+        assert top == "full" or int(top) >= 100, name
+
+
+# --- RZ-11: a truncated OUI table fails closed -----------------------------------------------------
+
+def macs_run(tmp_path, first_octets, shared=False):
+    hosts = [{"ip": f"192.0.2.{10 + i}", "family": "unix-like",
+              "mac": f"{o:02x}:30:00:00:00:{0 if shared else i:02x}"} for i, o in enumerate(first_octets)]
+    write_run(tmp_path, hosts, {h["ip"]: [22] for h in hosts})
+
+
+def test_five_on_link_macs_no_maker_resolves_raises(tmp_path):
+    macs_run(tmp_path, [0x00] * 5)
+    with pytest.raises(AutoFragileError, match="OUI"):
+        classify(tmp_path, OUI, SCOPE, RULES)
+
+
+def test_four_unresolved_macs_are_judged(tmp_path):
+    macs_run(tmp_path, [0x00] * 4)
+    assert classify(tmp_path, OUI, SCOPE, RULES) == {}       # unknown makers, but 22 is open
+
+
+def test_one_resolving_mac_is_enough(tmp_path):
+    macs_run(tmp_path, [0x00] * 5)
+    hosts = json.loads((tmp_path / "hosts.json").read_text())
+    hosts[0]["mac"] = mac("intel")
+    (tmp_path / "hosts.json").write_text(json.dumps(hosts))
+    classify(tmp_path, OUI, SCOPE, RULES)              # does not raise
+
+
+def test_one_mac_on_five_addresses_is_one_mac(tmp_path):
+    macs_run(tmp_path, [0x00] * 5, shared=True)
+    classify(tmp_path, OUI, SCOPE, RULES)
+
+
+@pytest.mark.parametrize("octets", [[0x02, 0x06, 0x0A, 0x0E, 0xF2],      # locally administered: randomised
+                                    [0x00, 0x04, 0x08, 0x0C, 0x12]])     # four clear, one set
+def test_randomised_macs_do_not_count(tmp_path, octets):
+    macs_run(tmp_path, octets)
+    classify(tmp_path, OUI, SCOPE, RULES)
+
+
+def test_the_locally_administered_bit_is_the_one_checked(tmp_path):
+    """0x04, 0x08, 0x0C and 0x10 set other bits of the first octet, never 0x02: not randomised."""
+    macs_run(tmp_path, [0x00, 0x04, 0x08, 0x0C, 0x10])
+    with pytest.raises(AutoFragileError, match="OUI"):
+        classify(tmp_path, OUI, SCOPE, RULES)
 
 
 # --- the cases the re-review named -----------------------------------------------------------------

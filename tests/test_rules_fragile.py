@@ -80,6 +80,8 @@ BAD_ENTRIES = [
     ("regex not text", {"id": "x", "when": {"on_link": True, "vendor_regex": 5}}),
     ("on_link not bool", {"id": "x", "when": {"on_link": "yes"}}),
     ("vendor off-link", {"id": "x", "when": {"on_link": False, "vendor_regex": "acme"}}),
+    ("empty ports_none", {"id": "x", "when": {"ports_none": []}}),
+    ("ports_none as text", {"id": "x", "when": {"ports_none": "135"}}),
     ("ttl family unknown", {"id": "x", "when": {"ttl_family": "printer"}}),
     ("ttl family empty", {"id": "x", "when": {"ttl_family": []}}),
     ("list_ports not bool", {"id": "x", "when": {"ports_any": [502]}, "list_ports": "no"}),
@@ -205,6 +207,23 @@ def test_ports_only_is_a_subset_and_holds_on_the_confirmed_or_the_full_set():
     # only the full set matches: the one port is unconfirmed, and it counts
     assert fragile_hit(dev(unconfirmed=[80]), when)
     assert fragile_hit(dev(unconfirmed=[22]), when) is None
+
+
+def test_ports_none_holds_on_the_confirmed_or_the_full_set():
+    """RZ-9: an unconfirmed 135/3389 never removes a mark (the confirmed set lacks it)."""
+    when = {"on_link": True, "vendor_regex": "Acme", "ports_none": [135, 3389]}
+    on = {"macs": ["m"], "vendor": "Acme"}
+    assert fragile_hit({**dev(ports=[445]), **on}, when)
+    assert fragile_hit({**dev(ports=[445, 135]), **on}, when) is None
+    assert fragile_hit({**dev(ports=[3389]), **on}, when) is None
+    assert fragile_hit({**dev(ports=[445], unconfirmed=[135]), **on}, when)
+    assert fragile_hit({**dev(unconfirmed=[3389]), **on}, when)
+    assert "no TCP 135, 3389 open" in fragile_hit({**dev(ports=[445]), **on}, when)
+
+
+def test_the_network_maker_row_carries_ports_none():
+    sig = next(s for s in load(CONFIG_RULES).fragile if s.id == "network-maker")
+    assert sig.when["ports_none"] == [135, 3389]
 
 
 def test_ttl_unknown_fires_no_ttl_condition():

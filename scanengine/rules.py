@@ -37,8 +37,8 @@ NOT_A_MAPPING = "must be a mapping"                 # a file whose whole documen
 # fragile signatures: only what is known once the ports stage is done (ports.json, hosts.json's
 # MAC and ping TTL). Every other condition (names, products, roles, smb, tls, ssh, wazuh, vulns) is
 # known only later, so a signature that names one is an error, not a signature that never fires.
-FRAGILE_CONDITIONS = {"ports_all", "ports_any", "ports_only", "on_link", "ttl_family",
-                      "vendor_regex", "vendor_not_regex"}
+FRAGILE_CONDITIONS = {"ports_all", "ports_any", "ports_only", "ports_none", "on_link",
+                      "ttl_family", "vendor_regex", "vendor_not_regex"}
 FRAGILE_KEYS = ("id", "when", "list_ports")
 VENDOR_KEYS = ("vendor_regex", "vendor_not_regex")
 TTL_FAMILIES = ("unix-like", "windows", "network-device")    # stages/discover.py ttl_family
@@ -150,7 +150,7 @@ def _check_fragile_when(when) -> str | None:
         if key not in FRAGILE_CONDITIONS:
             return (f"condition {key!r} is not known before the ports stage" if key in CONDITIONS
                     else f"unknown condition {key!r}")
-    for key in ("ports_all", "ports_any", "ports_only"):
+    for key in ("ports_all", "ports_any", "ports_only", "ports_none"):
         if key in when and not _is_ports(when[key]):
             return f"{key} must be a non-empty list of ports 1-65535"
     for key in VENDOR_KEYS:
@@ -400,6 +400,12 @@ def _fragile_facts(device: dict, when: dict) -> list[str] | None:
                 return None
             facts.append(f"only TCP {', '.join(map(str, sorted(open_ports)))} open" if open_ports
                          else "no TCP port open")
+        elif key == "ports_none":
+            # RZ-9: checked on each port set as every other condition is, so a port that only the
+            # full set holds (an unconfirmed one) never removes a mark: the confirmed set matches
+            if set(want) & open_ports:
+                return None
+            facts.append(f"no TCP {', '.join(map(str, want))} open")
         elif key == "on_link":
             if on_link is not want:
                 return None
@@ -426,7 +432,7 @@ def _fragile_facts(device: dict, when: dict) -> list[str] | None:
 def fragile_hit(device: dict, when: dict) -> str | None:
     """Why `device` matches one fragile signature's `when`, or None. It matches on its confirmed
     ports alone or on all of them, unconfirmed ones included (an unconfirmed port counts): a subset
-    condition (ports_only) can hold on the first and fail on the second."""
+    or absence condition (ports_only, ports_none) can hold on the first and fail on the second."""
     facts = _fragile_facts(_confirmed_only(device), when)
     if facts is not None:
         return "; ".join(facts)

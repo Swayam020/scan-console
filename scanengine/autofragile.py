@@ -5,7 +5,8 @@ maker (docs/plans/2026-11-20-z0-auto-fragile-signatures.md, build-ready revision
 Two pure functions, the pipeline's hand-off (Z5) and the ports stage (Z3) call them:
 - classify(): {ip: {"signature", "why"}} for every address of every device that matches ANY of
   the ruleset's `fragile:` signatures (rules.py). Fail closed: a broken signature (built-in or
-  site), no built-in signature at all, no OUI table while on-link hosts exist, or a run folder whose
+  site), no built-in signature at all, no OUI table while on-link hosts exist, a table that names
+  no maker of 5 or more on-link MACs (RZ-11), or a run folder whose
   hosts.json / ports.json cannot be read raises AutoFragileError and classifies nothing.
 - extra_ports(): the ports stage's one extra call's list: the profile's extra ports, the site's
   `ports: extra:`, then every port of a built-in signature (27), once each; none for `full` with
@@ -14,12 +15,31 @@ import json
 from pathlib import Path
 
 from scanengine import inventory
+from scanengine.oui import PRIVATE, vendor
 from scanengine.rules import RuleSet, fragile_hit
 from scanengine.scope import Scope
 
 
+UNKNOWN_VENDOR = "Unknown vendor"       # oui.vendor's answer for a MAC the table does not hold
+TRUNCATED_AT = 5    # RZ-11: this many on-link, non-randomised MACs and no maker: the table is broken
+
+
 class AutoFragileError(Exception):
     """The classifier cannot judge this run, so it judges no host: the caller fails closed."""
+
+
+def _check_oui(macs: set[str], oui_table: dict | None) -> None:
+    """No table while on-link hosts exist, or a table that names the maker of none of at least
+    TRUNCATED_AT real MACs (RZ-11): every maker test would read "unknown", so fail closed. A
+    randomised MAC (the locally administered bit, oui.vendor) and one that is not 12 hex digits
+    have no maker in any table, so they do not count."""
+    if macs and not oui_table:
+        raise AutoFragileError("no OUI table, and on-link hosts exist: their makers are unknown "
+                               "(run `scan update-oui`)")
+    real = [m for m in macs if vendor(m, oui_table or {}) not in (PRIVATE, "")]
+    if len(real) >= TRUNCATED_AT and all(vendor(m, oui_table) == UNKNOWN_VENDOR for m in real):
+        raise AutoFragileError(f"the OUI table names the maker of none of {len(real)} on-link MACs: "
+                               "truncated or wrong (run `scan update-oui`)")
 
 
 def _check_ruleset(ruleset: RuleSet) -> None:
@@ -52,16 +72,14 @@ def classify(run_dir: Path, oui_table: dict | None, scope: Scope,
     try:
         listed = {h["ip"] for h in hosts}
         families = {h["ip"]: h.get("os_family_guess") for h in hosts}
-        on_link = any(h.get("mac") for h in hosts)
+        macs = {h["mac"].lower() for h in hosts if h.get("mac")}
     except (TypeError, KeyError, AttributeError) as exc:
         raise AutoFragileError(f"hosts.json unreadable: {exc!r}") from exc
     # every later stage reads ports.json: an address in it that is not judged here is not passed on
     stray = sorted(set(ports) - listed)
     if stray:
         raise AutoFragileError(f"ports.json lists addresses hosts.json does not: {', '.join(stray)}")
-    if on_link and not oui_table:
-        raise AutoFragileError("no OUI table, and on-link hosts exist: their makers are unknown "
-                               "(run `scan update-oui`)")
+    _check_oui(macs, oui_table)
     try:
         devices = inventory.build(run_dir, oui_table or {}, scope)
     except Exception as exc:                  # whatever the build trips on, nothing is judged
