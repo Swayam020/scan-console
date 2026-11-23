@@ -24,7 +24,7 @@ def test_tech_maps_to_tags(tmp_path):
     assert got.paths == ["http/cves/nginx-a.yaml", "http/misconfiguration/nginx-b.yaml",
                          "http/technologies/php-c.yaml"]
     assert got.dropped_tags == {}
-    assert got.rule == PASS_B_RULE == "B-tech/v2"
+    assert got.rule == PASS_B_RULE == "B-tech/v3"
 
 
 def test_version_suffix_and_case_do_not_matter(tmp_path):
@@ -166,7 +166,7 @@ def test_stage_runs_pass_b_with_the_selected_templates_and_no_as(tmp_path):
     assert args == ["-u", f"http://{IP_A}:80", "-t", NGINX_TEMPLATE,
                     "-jle", f"nuclei/{IP_A}-b.jsonl", "-nc"]
     c = result.counts
-    assert c["pass_b_rule"] == "B-tech/v2" and c["pass_b_templates_selected"] == 1
+    assert c["pass_b_rule"] == "B-tech/v3" and c["pass_b_templates_selected"] == 1
     assert c["pass_b_dropped_tags"] == {} and c["pass_b_services_without_tags"] == 0
     assert result.state == "done"
 
@@ -273,7 +273,7 @@ def test_empty_tech_with_httpx_makes_no_pass_b(tmp_path):
     guard, result = run_web(tmp_path, {IP_A: [], IP_B: ["HSTS"]})
     assert b_calls(guard) == []
     assert "pass_b_fallback" not in result.counts
-    assert result.counts["pass_b_rule"] == "B-tech/v2"
+    assert result.counts["pass_b_rule"] == "B-tech/v3"
 
 
 def test_a_failing_pass_b_call_is_not_pass_b_done(tmp_path):
@@ -333,14 +333,17 @@ def test_stage_unmapped_tech_without_templates_makes_no_call_and_is_recorded(tmp
     assert c["pass_b_services_without_tags"] == 2
 
 
-def test_stage_unmapped_tech_over_max_is_dropped_and_recorded(tmp_path):
+def test_stage_unmapped_tech_over_max_runs_as_and_is_recorded(tmp_path):
+    # PASSB-3 (was: dropped, no call): the over-cap unrecognised tag is still reported as before
     tree = odd_tree(tmp_path, n=PASS_B_TAG_MAX + 1)
     guard, result = run_web(tmp_path, {IP_A: ["Odd Thing"]}, tree=tree)
-    assert b_calls(guard) == []
+    (args,) = b_calls(guard)
+    assert "-as" in args and "-t" not in args
     c = result.counts
     assert c["pass_b_dropped_tags"] == {"odd-thing": PASS_B_TAG_MAX + 1}
     assert c["pass_b_unmapped_templates"] == {"odd-thing": PASS_B_TAG_MAX + 1}
-    assert c["pass_b_services_without_tags"] == 1
+    assert c["pass_b_as_fallback"] == {"odd-thing": 1}
+    assert c["pass_b_services_without_tags"] == 0
 
 
 def test_stage_mapped_tech_is_not_recorded_as_unmapped(tmp_path):
@@ -409,3 +412,99 @@ def test_tag_index_parses_each_template_once(tmp_path, monkeypatch):
     assert len(calls) == 2
     assert index == {"cve": ["http/cves/nginx-a.yaml"], "nginx": ["http/cves/nginx-a.yaml"],
                      "tech": ["http/technologies/php-c.yaml"], "php": ["http/technologies/php-c.yaml"]}
+
+
+# --- PASSB-3: an unrecognised name whose own tag is too broad gets main's -as ------------------
+
+def broad_tree(tmp_path, tag="zebra", n=PASS_B_TAG_MAX + 1, small=("quokka", 2)):
+    root = pass_tree(tmp_path / "tpl")
+    for i in range(n):
+        p = root / f"http/technologies/{tag}-{i}.yaml"
+        p.write_text(f"id: {tag}-{i}\ninfo:\n  name: x\n  severity: info\n  tags: {tag}\n")
+    for i in range(small[1]):
+        p = root / f"http/technologies/{small[0]}-{i}.yaml"
+        p.write_text(f"id: {small[0]}-{i}\ninfo:\n  name: x\n  severity: info\n  tags: {small[0]}\n")
+    return root
+
+
+def test_unrecognised_over_cap_name_runs_as_for_that_device_only(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["Zebra", "Nginx"], IP_B: ["Nginx"]},
+                            tree=broad_tree(tmp_path))
+    by_ip = {a[1]: a for a in b_calls(guard)}
+    assert "-as" in by_ip[f"http://{IP_A}:80"] and "-t" not in by_ip[f"http://{IP_A}:80"]
+    assert by_ip[f"http://{IP_B}:80"][2:4] == ["-t", NGINX_TEMPLATE]
+    c = result.counts
+    assert c["pass_b_as_fallback"] == {"zebra": 1}
+    assert c["pass_b_templates_selected"] == 1      # only the -t device's list
+    assert c["pass_b_services_without_tags"] == 0
+    assert c["pass_b_unmapped_tech"] == {"zebra": 1}
+    assert result.state == "done"
+
+
+def test_as_call_keeps_the_same_shape_as_mains_pass_b(tmp_path):
+    guard, _ = run_web(tmp_path, {IP_A: ["Zebra"]}, tree=broad_tree(tmp_path))
+    (args,) = b_calls(guard)
+    assert args == ["-u", f"http://{IP_A}:80", "-as", "-jle", f"nuclei/{IP_A}-b.jsonl", "-nc"]
+
+
+def test_a_mapped_over_cap_tag_is_still_dropped_not_as(tmp_path):
+    tree = pass_tree(tmp_path / "tpl", nginx_templates=[
+        f"http/technologies/nginx-{n}.yaml" for n in range(PASS_B_TAG_MAX + 1)])
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, tree=tree)
+    assert b_calls(guard) == []
+    assert result.counts["pass_b_as_fallback"] == {}
+    assert result.counts["pass_b_dropped_tags"] == {"nginx": PASS_B_TAG_MAX + 1}
+
+
+def test_in_cap_unrecognised_name_keeps_its_t_list(tmp_path):
+    guard, result = run_web(tmp_path, {IP_A: ["Quokka"]}, tree=broad_tree(tmp_path))
+    (args,) = b_calls(guard)
+    assert "-as" not in args and args.count("-t") == 2
+    assert result.counts["pass_b_as_fallback"] == {}
+
+
+def test_as_fallback_counts_devices_per_name_sorted(tmp_path):
+    tree = broad_tree(tmp_path)
+    for i in range(PASS_B_TAG_MAX + 1):
+        (tree / f"http/technologies/yak-{i}.yaml").write_text(
+            f"id: yak-{i}\ninfo:\n  name: x\n  severity: info\n  tags: yak\n")
+    _, result = run_web(tmp_path, {IP_A: ["Zebra", "Yak"], IP_B: ["Zebra"]}, tree=tree)
+    assert list(result.counts["pass_b_as_fallback"].items()) == [("yak", 1), ("zebra", 2)]
+
+
+def test_as_fallback_says_not_run_when_pass_b_fails(tmp_path):
+    (tmp_path / "ports.json").write_text(json.dumps({IP_A: [{"port": 80}]}))
+
+    def handler(tool, args, log):
+        if tool == "httpx":
+            (tmp_path / "httpx.json").write_text(json.dumps(
+                {"url": f"http://{IP_A}:80", "host": IP_A, "port": "80", "scheme": "http",
+                 "tech": ["Zebra"]}) + "\n")
+            return 0
+        return 0 if "-stats" in args else 2
+
+    ctx = make_ctx(tmp_path, FakeGuard(tmp_path, handler=handler),
+                   scope=make_scope(["192.0.2.0/24"]), profile={"nuclei": True},
+                   tools=tool_infos("nuclei", "httpx"), intensity=SCALE,
+                   templates_dir=broad_tree(tmp_path))
+    assert web.run(ctx).counts["pass_b_as_fallback"] == web.NOT_RUN
+
+
+def test_today_and_the_fallback_add_no_as_fallback_key(tmp_path):
+    for kw in ({"intensity": TODAY}, {"tools": ("nuclei",)}):
+        _, result = run_web(tmp_path, {IP_A: ["Zebra"]}, tree=broad_tree(tmp_path), **kw)
+        assert "pass_b_as_fallback" not in result.counts, kw
+
+
+def test_as_device_nuclei_skip_is_counted_as_without_tags(tmp_path):
+    """PASSB-3 recorded like PASSB-1's fallback: a service nuclei -as skips is not covered."""
+    def on_b(args):
+        if "-as" in args:
+            (tmp_path / "nuclei").mkdir(exist_ok=True)
+            (tmp_path / "nuclei" / f"{IP_A}-b.log").write_text(
+                "[INF] Skipping automatic scan since no tags were found\n")
+
+    guard, result = run_web(tmp_path, {IP_A: ["Zebra", "Nginx"], IP_B: ["Nginx"]},
+                            tree=broad_tree(tmp_path), on_b=on_b)
+    assert result.counts["pass_b_as_fallback"] == {"zebra": 1}
+    assert result.counts["pass_b_services_without_tags"] == 1

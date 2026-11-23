@@ -430,3 +430,26 @@ def test_estimate_basis_stays_out_of_the_words():                  # N5
     assert views.counts_text(counts) == "live 3 · estimate 1 min"
     js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
     assert 'key !== "estimate_basis"' in js
+
+
+def test_share_basis_after_a_partial_ports_stage_counts_only_confirmed_hosts(tmp_path, monkeypatch):
+    """R29 (re-review minor 5): ports `partial` records with_open over every host, but a host whose
+    only ports failed confirmation gets no deep probe, so the share basis (no exact count for tls
+    here: no versions.json or httpx.json) must count only the hosts with a confirmed port."""
+    run = _planted(tmp_path, {
+        "192.0.2.1": [{"port": 443, "proto": "tcp", "service": "https", "product": ""}],
+        "192.0.2.2": [{"port": 443, "proto": "tcp", "unconfirmed": True}],
+        "192.0.2.3": [{"port": 80, "proto": "tcp", "unconfirmed": True}],
+        "192.0.2.4": [{"port": 22, "proto": "tcp", "service": "ssh", "product": ""}]})
+    seen = {}
+    real = pipeline.estimate
+    monkeypatch.setattr(pipeline, "estimate",
+                        lambda name, cin, inten: seen.setdefault(name, dict(cin)) and real(name, cin, inten))
+    reg = {"discover": lambda c: StageResult("done", counts={"targets": 4, "live": 4}),
+           "ports": lambda c: StageResult("partial", reason="group 2",
+                                          counts={"hosts": 4, "with_open": 4}),
+           "tls": lambda c: StageResult("done", counts={})}
+    state = run_pipeline(new_state(["discover", "ports", "tls"]),
+                         make_ctx(run, intensity=SCALE, profile={}), {}, reg)
+    assert state.stages["tls"].counts["estimate_basis"] == "share"
+    assert seen["tls"]["with_open"] == 2          # recorded count is 4; two hosts have no confirmed port
