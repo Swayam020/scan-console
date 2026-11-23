@@ -278,9 +278,12 @@ def _records(run_dir: Path, oui_table: dict, cdn_table: cdn.Table) -> dict[str, 
                        "tls": tls_names(vports),
                        "sha1": {p["cert_sha1"] for p in vports if p.get("cert_sha1")},
                        # version and cpes as nmap gave them (Task 13): the vulns step's input
+                       # `unconfirmed` (UNCONF-MARK-1): naabu's port whose nmap group failed, kept
+                       # with no version; present only when true, so a confirmed port reads as before
                        "ports": [{**{k: p.get(k, "") for k in ("port", "proto", "service", "product",
                                                               "version")},
-                                  "cpes": [c for c in p.get("cpes") or [] if isinstance(c, str)]}
+                                  "cpes": [c for c in p.get("cpes") or [] if isinstance(c, str)],
+                                  **({"unconfirmed": True} if p.get("unconfirmed") is True else {})}
                                  for p in vports],
                        "smb_signing": smb_signing(hostscripts, nxc), "smb": smb_facts(nxc),
                        "agents": agents.get(ip, []),
@@ -361,12 +364,13 @@ def build(run_dir: Path, oui_table: dict, scope: Scope,
     devices = []
     for ips, evidence in _groups(records):
         recs = [records[ip] for ip in ips]
-        ports, seen = [], set()
+        by_key: dict[tuple, dict] = {}
         for r in recs:
             for p in r["ports"]:
-                if (p["port"], p["proto"]) not in seen:
-                    seen.add((p["port"], p["proto"]))
-                    ports.append(p)
+                held = by_key.get((p["port"], p["proto"]))
+                if held is None or (held.get("unconfirmed") and not p.get("unconfirmed")):
+                    by_key[(p["port"], p["proto"])] = p     # a confirmed sighting beats a marked one
+        ports = list(by_key.values())
         wazuh, previous = _pick([a for r in recs for a in r["agents"]], reference)
         devices.append({
             "id": ips[0], "ips": ips, "macs": sorted({r["mac"].lower() for r in recs if r["mac"]}),

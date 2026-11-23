@@ -254,13 +254,35 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
         d["role"] = next((r.role for r in roles if matches(d, r.when)), "unknown")
 
 
+def _unconfirmed_ports(device: dict, when: dict, critical: bool) -> list[int]:
+    """The ports of `device` that this rule's port condition (ports_all / ports_any) leans on and
+    that the port check did not confirm (UNCONF-MARK-1), [] when the rule matches without them:
+    a finding that rests on other evidence, or on a confirmed port, is not marked."""
+    marked = {p["port"] for p in device["ports"] if p.get("unconfirmed")}
+    if not marked or not any(k in when for k in ("ports_all", "ports_any")):
+        return []
+    confirmed = {**device, "ports": [p for p in device["ports"] if not p.get("unconfirmed")]}
+    if matches(confirmed, when, critical):
+        return []
+    wanted = {n for k in ("ports_all", "ports_any") for n in when.get(k, [])}
+    return sorted(marked & wanted)
+
+
 def evaluate(devices: list[dict], rules: list[Rule]) -> list[dict]:
     findings = []
     for rule in rules:
         critical = rule.severity == "critical"
-        hits = [{"id": d["id"], "name": (_names(d) or [""])[0]} for d in devices
-                if matches(d, rule.when, critical)]
+        hits = []
+        for d in devices:
+            if matches(d, rule.when, critical):
+                hit = {"id": d["id"], "name": (_names(d) or [""])[0]}
+                if unconfirmed := _unconfirmed_ports(d, rule.when, critical):
+                    hit["unconfirmed_ports"] = unconfirmed
+                hits.append(hit)
         if hits:
-            findings.append({"rule": rule.id, "severity": rule.severity, "title": rule.title,
-                             "action": rule.action, "devices": hits})
+            finding = {"rule": rule.id, "severity": rule.severity, "title": rule.title,
+                       "action": rule.action, "devices": hits}
+            if marked := sorted({n for h in hits for n in h.get("unconfirmed_ports", [])}):
+                finding["unconfirmed_ports"] = marked
+            findings.append(finding)
     return sorted(findings, key=lambda f: SEVERITIES.index(f["severity"]))

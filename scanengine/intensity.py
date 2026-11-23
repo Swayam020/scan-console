@@ -191,10 +191,28 @@ def speed_summary(intensity: Intensity | None) -> str:
                if (v := getattr(intensity, k)) is not None}
     if intensity.preset == "today":
         rps, pps = at_most.get("web_rps", TODAY.web_rps), at_most.get("port_rate", TODAY.port_rate)
-        head = f"network limit (at most {rps} req/s, {pps} pps)"
         rest = [f"{k} {v}" for k, v in at_most.items() if k not in ("web_rps", "port_rate")]
-        return "limited: " + ", ".join([head, *rest])
+        return "limited: " + ", ".join([f"network limit ({_rates(rps, pps)})", *rest])
     return "limited: " + ", ".join(f"{k} {v}" for k, v in at_most.items())
+
+
+def _rates(rps: int, pps: int) -> str:
+    """The two rates the approval and the report state, per tool kind (R30): -sV/NSE, testssl, nxc
+    and ssh-audit are not claimed, because no rate here bounds them."""
+    return f"web scanners at most {rps} req/s; port scanners at most {pps} pps"
+
+
+def run_speed_line(resolved: Intensity) -> str:
+    """The speed a finished run records (run.json `intensity`, every value filled), for the report's
+    method section (NETLIMIT-2, R30): "standard speed" when the scale preset ran as it is,
+    "standard speed, lowered: <key value, ...>" naming each key below it, and for `today`
+    "limited (web scanners at most N req/s; port scanners at most N pps)". Not for an approval's
+    block, whose keys may be open: that is `speed_summary`."""
+    if resolved.preset == "today":
+        return f"limited ({_rates(resolved.web_rps or TODAY.web_rps, resolved.port_rate or TODAY.port_rate)})"
+    lowered = [f"{k} {v}" for k in KEYS
+               if (v := getattr(resolved, k)) is not None and v < getattr(SCALE, k)]
+    return "standard speed, lowered: " + ", ".join(lowered) if lowered else "standard speed"
 
 
 def clamp_to_ceiling(intensity: Intensity) -> tuple[Intensity, list[str]]:
