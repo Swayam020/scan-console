@@ -84,7 +84,9 @@ QUIET_COUNTS = ("unparsed", "errors", "dropped", "rule_errors")
 
 
 # the two times each stage records (scanengine.estimate, Z0): read as times, not as "estimate s 120"
-HIDDEN_COUNTS = ("estimate_basis",)     # run.json keeps it; the run page does not print it
+# run.json keeps these; the run page does not print them. auto_fragile_fallback is an address
+# list (Z3): the page prints auto_fragile_fallback_count instead
+HIDDEN_COUNTS = ("estimate_basis", "auto_fragile_fallback")
 TIME_COUNTS = {"estimate_s": "estimate", "actual_s": "took"}
 
 

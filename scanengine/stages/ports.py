@@ -19,17 +19,23 @@ Signature ports (Z0 Z3, RZ-4): the auto-fragile signatures' TCP ports (autofragi
 today) join that one extra call for every profile, `full` without naabu included (nmap caps it at
 the top 1000); `full` with naabu lists 1-65535 and makes no extra call. So the extra call is no
 longer optional, and its failure fails closed: a non-zero exit is retried once (same argv, same
-log, appended); a timeout is never retried, so a stall is not doubled. If it still fails, or the
-ruleset cannot give the list (rules.yml unreadable, a broken built-in or site signature: autofragile
-raises), every live host with none of 22, 445 or 3389 confirmed is recorded in the counts as
-`auto_fragile_fallback: [{ip, reason: "signature ports not listed"}]` (address order) and the stage
-is partial. This stage cannot widen the scope: the hand-off after `ports` reads that field.
-Time cost: the retry adds at most one more extra call (only after a non-zero exit).
+log, appended), with only what is left of the tool's ceiling, and not at all when under
+RETRY_FLOOR is left; a timeout is never retried. So the extra call never takes more than one
+ceiling, retry included. A 0 exit whose output cannot be read (a torn naabu line, an nmap XML that
+does not parse) is a failure too, not retried. If it still fails, or the ruleset cannot give the
+list (rules.yml unreadable, a broken built-in or site signature: autofragile raises), every live
+host with none of 22, 445 or 3389 confirmed is recorded in the counts as
+`auto_fragile_fallback: [{ip, reason: "signature ports not listed"}]` (address order; the console
+prints `auto_fragile_fallback_count`) and the stage is partial. This stage cannot widen the scope:
+the hand-off after `ports` reads that field. A guard refusal or a tool that cannot start (Refused,
+OSError) still fails the stage, unretried (RZ-12): no deep stage runs after a failed `ports`.
 """
 import json
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 from scanengine import autofragile
 from scanengine.grammar import Refused
@@ -52,6 +58,9 @@ NMAP_TIMEOUT = 45 * 60
 # becomes auto-fragile when the signature ports could not be listed
 SPARING_PORTS = (22, 445, 3389)
 FALLBACK_REASON = "signature ports not listed"
+# a retry gets what is left of the ceiling the first try was given; under this, none at all
+RETRY_FLOOR = 60
+_clock = time.monotonic          # a test swaps in a fake clock
 
 
 def run(ctx: StageContext) -> StageResult:
@@ -86,7 +95,8 @@ def _fail_closed(run_dir: Path, ips: list[str], result: StageResult, why: str) -
     hosts = [ip for ip in sorted(set(ips), key=ip_key)
              if not any(p["port"] in SPARING_PORTS for p in table.get(ip) or [])]
     counts = result.counts | {"auto_fragile_fallback": [{"ip": ip, "reason": FALLBACK_REASON}
-                                                        for ip in hosts]}
+                                                        for ip in hosts],
+                              "auto_fragile_fallback_count": len(hosts)}
     reason = (f"{FALLBACK_REASON} ({why}): {len(hosts)} live host(s) with none of "
               f"{', '.join(map(str, SPARING_PORTS))} confirmed are treated as fragile")
     if result.state == "partial" and result.reason:
@@ -119,32 +129,39 @@ def _nmap_only(ctx: StageContext, ips: list[str], top: str,
 
 
 def _note_extra(result: StageResult, outcome) -> str | None:
-    """Put the extra call's outcome (count or "failed: ...", the first try's failure when it was
-    retried) into the counts; the failure, or None."""
+    """Put the extra call's outcome (count or "failed: ...", plus its own counts: extra_retry,
+    extra_unparsed) into the counts; the failure, or None."""
     if outcome is None:
         return None
-    said, retried = outcome
+    said, more = outcome
     result.counts["extra_ports"] = said
-    if retried is not None:
-        result.counts["extra_retry"] = retried
+    result.counts |= more
     return said if isinstance(said, str) else None
 
 
-def _one_retry(tool: str, attempt, timeout: float) -> tuple[str | None, str | None]:
-    """Run `attempt(n)` (one guarded call, its exit code), once more if it exits non-zero (Z3). A
-    timeout is final, never retried, so a stall is never doubled. (None on success or
-    "failed: <why>", the first try's failure when a retry ran)."""
-    retried = None
-    for n in range(2):
-        try:
-            rc = attempt(n)
-        except subprocess.TimeoutExpired:
-            return f"failed: {timeout_reason(timeout)}", retried
-        if rc == 0:
-            return None, retried
-        if n == 0:
-            retried = f"{tool} exited {rc}"
-    return f"failed: {tool} exited {rc}", retried
+def _one_retry(tool: str, attempt, timeout: float) -> tuple[str | None, dict]:
+    """Run `attempt(n, timeout)` (one guarded call, its exit code), once more if it exits non-zero
+    (Z3), given only what the first try left of `timeout`; with under RETRY_FLOOR left, no retry. A
+    timeout is final, never retried. So the two tries together never run past one `timeout`.
+    (None on success or "failed: <why>", counts: extra_retry = the first try's failure)."""
+    started = _clock()
+    try:
+        rc = attempt(0, timeout)
+    except subprocess.TimeoutExpired:
+        return f"failed: {timeout_reason(timeout)}", {}
+    if rc == 0:
+        return None, {}
+    first = f"{tool} exited {rc}"
+    left = timeout - (_clock() - started)
+    if left < RETRY_FLOOR:
+        return f"failed: {first}; no retry, {max(0, int(left))} s of the ceiling left", {}
+    try:
+        rc = attempt(1, left)
+    except subprocess.TimeoutExpired:
+        return f"failed: {timeout_reason(timeout)} (first try and retry)", {"extra_retry": first}
+    if rc == 0:
+        return None, {"extra_retry": first}
+    return f"failed: {tool} exited {rc}", {"extra_retry": first}
 
 
 def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bool,
@@ -268,20 +285,23 @@ def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged
                  found: dict[str, list[int]], wanted: set[str]):
     """The extra_ports call (retried once on a non-zero exit), merged into `found` in place; (what
     run.counts should say about it, the first try's failure when it was retried)."""
-    def attempt(n: int) -> int:
+    def attempt(n: int, timeout: float) -> int:
         if n:                                        # a retry starts from no file, not the failed one's
             (ctx.run_dir / EXTRA_JSON).unlink(missing_ok=True)
         return ctx.guard.call("naabu", ["-host", ",".join(ips), "-p", ",".join(map(str, extra)),
                                         "-s", "s" if privileged else "c",
                                         "-json", "-silent", "-nc", "-o", EXTRA_JSON], EXTRA_LOG,
-                              timeout=NAABU_TIMEOUT)
-    failed, retried = _one_retry("naabu", attempt, NAABU_TIMEOUT)
+                              timeout=timeout)
+    failed, counts = _one_retry("naabu", attempt, NAABU_TIMEOUT)
     if failed is not None:                           # the top-N result stands; the caller fails closed
-        return failed, retried
+        return failed, counts
+    unparsed = jsonl(ctx.run_dir / EXTRA_JSON)[1]
+    if unparsed:                    # a torn line may have held a signature port: not listed, then
+        return f"failed: {unparsed} unparsed line(s)", counts | {"extra_unparsed": unparsed}
     more = {ip: ps for ip, ps in parse_naabu(ctx.run_dir / EXTRA_JSON).items() if ip in wanted}
     for ip, ps in more.items():
         found[ip] = sorted(set(found.get(ip, ())) | set(ps))
-    return sum(len(ps) for ps in more.values()), retried    # open ports, on this run's addresses only
+    return sum(len(ps) for ps in more.values()), counts    # open ports, on this run's addresses only
 
 
 def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
@@ -292,24 +312,29 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
         if (ctx.run_dir / EXTRA_XML).exists():
             (ctx.run_dir / EXTRA_XML).replace(ctx.run_dir / EXTRA_XML_FAILED)
 
-    def attempt(_n: int) -> int:
+    def attempt(_n: int, timeout: float) -> int:
         try:
             rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, extra)),
                                          "--max-retries", "1", "--stats-every", "30s",
                                          *ips, "-oX", EXTRA_XML], EXTRA_XML_LOG,
-                                timeout=NMAP_TIMEOUT, exclusive=True)  # alone, after the top-ports call
+                                timeout=timeout, exclusive=True)  # alone, after the top-ports call
         except subprocess.TimeoutExpired:
             set_aside()
             raise
         if rc != 0:
             set_aside()
         return rc
-    failed, retried = _one_retry("nmap", attempt, NMAP_TIMEOUT)
+    failed, counts = _one_retry("nmap", attempt, NMAP_TIMEOUT)
     if failed is not None:                            # the top-1000 result stands; the caller fails closed
-        return failed, retried
+        return failed, counts
     if not (ctx.run_dir / EXTRA_XML).exists():        # nmap wrote nothing: it found nothing
-        return 0, retried
-    return sum(len(h["ports"]) for h in parse_nmap(ctx.run_dir / EXTRA_XML).values()), retried
+        return 0, counts
+    try:
+        parsed = parse_nmap(ctx.run_dir / EXTRA_XML)
+    except ParseError:              # a 0 exit and no readable XML: never merged, the call failed
+        set_aside()
+        return "failed: unreadable XML", counts
+    return sum(len(h["ports"]) for h in parsed.values()), counts
 
 
 def derive(run_dir: Path) -> StageResult:

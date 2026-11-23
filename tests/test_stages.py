@@ -2413,6 +2413,7 @@ def test_naabu_rate_by_host_count(tmp_path):
         hosts = [f"192.0.2.{i}" for i in range(10, 10 + n)]
         (run / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": "", "seen_by": "tcp"}
                                                     for ip in hosts]))
+        shutil.copy(CONFIG / "rules.yml", run / "rules.yml")     # its own config_dir (Z3)
         guard = FakeGuard(run, handler=lambda t, a, l: 0)
         scope = make_ctx(run, guard).scope
         ports.run(make_ctx(run, guard, profile={"top_ports": 100}, intensity=SCALE,

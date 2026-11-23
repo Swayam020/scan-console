@@ -279,3 +279,190 @@ def test_no_live_host_needs_no_ruleset(tmp_path):
     (tmp_path / "hosts.json").write_text("[]")
     result = run(tmp_path, FakeGuard(tmp_path), PROFILES["quick"])
     assert result.state == "done" and "auto_fragile_fallback" not in result.counts
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------
+
+class FakeClock:
+    """ports._clock in place of time.monotonic: each failing extra call advances it by `took`."""
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def timed_guard(tmp_path, clock, plays, naabu=True):
+    """Each extra call plays (exit code or "timeout", seconds it took); the top-N calls take 0 s."""
+    plays = list(plays)
+
+    def handler(tool, args, log):
+        is_extra = "naabu-extra.json" in args or "ports-extra.xml" in args
+        if not is_extra:
+            if tool == "naabu":
+                (tmp_path / "naabu.json").write_text(naabu_file(TOP_FOUND))
+            else:
+                hosts = [a for a in args if a.startswith("192.0.2.")]
+                wanted = (None if "--top-ports" in args
+                          else {int(p) for p in args[args.index("-p") + 1].split(",")})
+                out = args[args.index("-oX") + 1]
+                (tmp_path / out).write_text(xml_for([(ip, p) for ip, p in TOP_FOUND
+                                                     if ip in hosts and (wanted is None or p in wanted)]))
+            return 0
+        play, took = plays.pop(0)
+        clock.now += took
+        if play == "timeout":
+            raise subprocess.TimeoutExpired(tool, 1)
+        return play
+    return FakeGuard(tmp_path, handler=handler)
+
+
+@pytest.mark.parametrize("naabu", [True, False])
+def test_a_slow_failure_leaves_no_time_to_retry(tmp_path, monkeypatch, naabu):
+    """Item 1: an exit 1 at 29.5 min of naabu's 30 (or 44.5 of nmap's 45) is not retried at all:
+    the extra call never takes more than one ceiling."""
+    setup(tmp_path)
+    clock = FakeClock()
+    monkeypatch.setattr(ports, "_clock", clock)
+    ceiling = ports.NAABU_TIMEOUT if naabu else ports.NMAP_TIMEOUT
+    guard = timed_guard(tmp_path, clock, [(1, ceiling - 30)], naabu)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=naabu)
+    assert len(extra_calls(guard)) == 1
+    assert_fallback(result)
+    assert "no retry" in result.counts["extra_ports"]
+
+
+@pytest.mark.parametrize("naabu", [True, False])
+def test_a_retry_gets_only_what_is_left_of_the_ceiling(tmp_path, monkeypatch, naabu):
+    setup(tmp_path)
+    clock = FakeClock()
+    monkeypatch.setattr(ports, "_clock", clock)
+    ceiling = ports.NAABU_TIMEOUT if naabu else ports.NMAP_TIMEOUT
+    guard = timed_guard(tmp_path, clock, [(1, 600), (0, 5)], naabu)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=naabu)
+    assert len(extra_calls(guard)) == 2
+    extra_timeouts = [t for (tool, args), t in zip(guard.calls, guard.timeouts)
+                      if "naabu-extra.json" in args or "ports-extra.xml" in args]
+    assert extra_timeouts == [ceiling, ceiling - 600]
+    assert result.state == "done" and "auto_fragile_fallback" not in result.counts
+
+
+@pytest.mark.parametrize("naabu", [True, False])
+def test_a_fast_failure_is_retried(tmp_path, monkeypatch, naabu):
+    setup(tmp_path)
+    clock = FakeClock()
+    monkeypatch.setattr(ports, "_clock", clock)
+    guard = timed_guard(tmp_path, clock, [(1, 2), (1, 2)], naabu)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=naabu)
+    assert len(extra_calls(guard)) == 2
+    assert_fallback(result)
+
+
+@pytest.mark.parametrize("naabu", [True, False])
+def test_a_remainder_just_under_a_minute_is_no_retry(tmp_path, monkeypatch, naabu):
+    setup(tmp_path)
+    clock = FakeClock()
+    monkeypatch.setattr(ports, "_clock", clock)
+    ceiling = ports.NAABU_TIMEOUT if naabu else ports.NMAP_TIMEOUT
+    guard = timed_guard(tmp_path, clock, [(1, ceiling - ports.RETRY_FLOOR + 1)], naabu)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=naabu)
+    assert len(extra_calls(guard)) == 1
+    assert_fallback(result)
+
+
+@pytest.mark.parametrize("naabu", [True, False])
+def test_a_remainder_of_exactly_a_minute_is_retried(tmp_path, monkeypatch, naabu):
+    setup(tmp_path)
+    clock = FakeClock()
+    monkeypatch.setattr(ports, "_clock", clock)
+    ceiling = ports.NAABU_TIMEOUT if naabu else ports.NMAP_TIMEOUT
+    guard = timed_guard(tmp_path, clock, [(1, ceiling - ports.RETRY_FLOOR), (0, 1)], naabu)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=naabu)
+    assert len(extra_calls(guard)) == 2
+    assert result.state == "done"
+
+
+def test_a_torn_line_in_the_extra_naabu_file_fails_closed(tmp_path):
+    """Item 2: exit 0, but a line naabu tore: what it held is unknown, so the call failed."""
+    setup(tmp_path)
+
+    def handler(tool, args, log):
+        if tool == "naabu":
+            out = args[args.index("-o") + 1]
+            if out == "naabu.json":
+                (tmp_path / out).write_text(naabu_file(TOP_FOUND))
+            else:
+                (tmp_path / out).write_text(naabu_file([(D, 9100)]) + '{"ip": "192.0.2.5", "po')
+            return 0
+        hosts = [a for a in args if a.startswith("192.0.2.")]
+        wanted = {int(p) for p in args[args.index("-p") + 1].split(",")}
+        (tmp_path / args[args.index("-oX") + 1]).write_text(
+            xml_for([(ip, p) for ip, p in [*TOP_FOUND, (D, 9100)] if ip in hosts and p in wanted]))
+        return 0
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = run(tmp_path, guard, PROFILES["quick"])
+    assert_fallback(result)
+    assert result.counts["extra_unparsed"] == 1
+    assert result.counts["extra_ports"] == "failed: 1 unparsed line(s)"
+    assert len(extra_calls(guard)) == 1                     # a 0 exit is not retried
+
+
+def test_an_unreadable_extra_xml_fails_closed_and_keeps_the_top_result(tmp_path):
+    """Item 4: nmap exits 0 but its -oX file is not XML: set aside, the call failed, fallback."""
+    setup(tmp_path)
+
+    def handler(tool, args, log):
+        if log == "ports.log":
+            (tmp_path / "ports.xml").write_text(xml_for(TOP_FOUND))
+        else:
+            (tmp_path / "ports-extra.xml").write_text("<nmaprun><host")
+        return 0
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = run(tmp_path, guard, PROFILES["quick"], naabu=False)
+    assert_fallback(result)
+    assert result.counts["extra_ports"] == "failed: unreadable XML"
+    assert not (tmp_path / "ports-extra.xml").exists() and (tmp_path / "ports-extra.failed.xml").exists()
+    saved = json.loads((tmp_path / "ports.json").read_text())
+    assert {ip: [p["port"] for p in ps] for ip, ps in saved.items()} == {
+        A: [22], B: [445], C: [3389], D: [80]}
+
+
+@pytest.mark.parametrize("exc", [ports.Refused("refused"), OSError("cannot start")],
+                         ids=["Refused", "OSError"])
+@pytest.mark.parametrize("naabu", [True, False])
+def test_a_refused_or_unstartable_extra_call_fails_the_stage(tmp_path, exc, naabu):
+    """RZ-12: the guard refusing the signature-port call (or the tool not starting) fails `ports`
+    as before, so no deep stage runs; the call is not retried."""
+    setup(tmp_path)
+
+    def handler(tool, args, log):
+        if "naabu-extra.json" in args or "ports-extra.xml" in args:
+            raise exc
+        if tool == "naabu":
+            (tmp_path / "naabu.json").write_text(naabu_file(TOP_FOUND))
+        else:
+            (tmp_path / "ports.xml").write_text(xml_for(TOP_FOUND))
+        return 0
+    guard = FakeGuard(tmp_path, handler=handler)
+    with pytest.raises(type(exc)):
+        run(tmp_path, guard, PROFILES["quick"], naabu=naabu)
+    assert len(extra_calls(guard)) == 1
+
+
+def test_the_fallback_says_its_size_as_a_number(tmp_path):
+    """Item 5: the console prints a count, never the address list."""
+    setup(tmp_path)
+    result = run(tmp_path, naabu_guard(tmp_path, extra_plays=(1, 1)), PROFILES["quick"])
+    assert result.counts["auto_fragile_fallback_count"] == 1
+
+
+def test_the_run_page_prints_the_fallback_count_not_the_list():
+    """Item 5: views.counts_text and app.js both hide the address list; the count stays."""
+    from app import views
+    counts = {"hosts": 4, "auto_fragile_fallback": [{"ip": D, "reason": FALLBACK}],
+              "auto_fragile_fallback_count": 1}
+    text = views.counts_text(counts)
+    assert text == "hosts 4 · auto fragile fallback count 1"
+    assert D not in text
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
+    assert '"auto_fragile_fallback"' in js and "HIDDEN_COUNTS" in js
