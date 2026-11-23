@@ -453,3 +453,99 @@ def test_share_basis_after_a_partial_ports_stage_counts_only_confirmed_hosts(tmp
                          make_ctx(run, intensity=SCALE, profile={}), {}, reg)
     assert state.stages["tls"].counts["estimate_basis"] == "share"
     assert seen["tls"]["with_open"] == 2          # recorded count is 4; two hosts have no confirmed port
+
+
+# --- Z4: the ports estimate bills the extra call (RZ-4) -------------------------------------------
+from scanengine import autofragile, rules                      # noqa: E402
+from helpers import tool_infos                                  # noqa: E402
+
+# the design's time table: hosts x 27 / rate (naabu_rate or nmap_lone_rate), in seconds
+Z4_CELLS = [("scale", SCALE, 254, True, 6.9), ("scale", SCALE, 254, False, 22.9),
+            ("scale", SCALE, 1000, True, 27.0), ("scale", SCALE, 1000, False, 90.0),
+            ("today", TODAY, 254, True, 22.9), ("today", TODAY, 254, False, 22.9),
+            ("today", TODAY, 1000, True, 90.0), ("today", TODAY, 1000, False, 90.0)]
+
+
+def _real_ruleset():
+    return rules.load_layers(CONFIG / "rules.yml", None)
+
+
+@pytest.mark.parametrize("name,preset,hosts,naabu,seconds", Z4_CELLS)
+def test_z4_table_cell(name, preset, hosts, naabu, seconds):
+    n = len(autofragile.extra_ports({"top_ports": 100}, (), _real_ruleset(), naabu))
+    assert n == 27                                  # the length comes from extra_ports, not typed here
+    base = {"hosts": hosts, "ports": 100, "naabu": naabu}
+    added = estimate("ports", {**base, "extra": n}, preset) - estimate("ports", base, preset)
+    assert abs(added - seconds) <= 1                # whole-second ceilings
+
+
+def test_z4_full_with_naabu_bills_nothing():
+    rs = _real_ruleset()
+    assert autofragile.extra_ports({"top_ports": "full"}, (), rs, True) == []
+    base = {"hosts": 254, "ports": "full", "naabu": True}
+    assert estimate("ports", {**base, "extra": 0}, SCALE) == estimate("ports", base, SCALE)
+
+
+def test_z4_full_without_naabu_bills_the_call():
+    n = len(autofragile.extra_ports({"top_ports": "full"}, (), _real_ruleset(), False))
+    assert n == 27
+    base = {"hosts": 1000, "ports": "full", "naabu": False}
+    assert estimate("ports", {**base, "extra": n}, SCALE) - estimate("ports", base, SCALE) in (90, 91)
+
+
+def _ports_counts(run, profile, tools, **kw):
+    reg = {"discover": lambda c: StageResult("done", counts={"targets": 6, "live": 6}),
+           "ports": lambda c: StageResult("done", counts={"hosts": 6, "with_open": 1})}
+    captured = {}
+    orig = pipeline._counts_in
+
+    def spy(name, state, ctx):
+        out = orig(name, state, ctx)
+        if name == "ports":
+            captured.update(out)
+        return out
+    pipeline._counts_in = spy
+    try:
+        run_pipeline(new_state(["discover", "ports"]),
+                     make_ctx(run, intensity=SCALE, profile=profile, tools=tools, **kw), {}, reg)
+    finally:
+        pipeline._counts_in = orig
+    return captured
+
+
+def test_z4_counts_in_takes_the_list_length_from_extra_ports(tmp_path):
+    run = setup(tmp_path)
+    for profile, naabu, ports_extra in [({"top_ports": 100}, True, ()),
+                                        ({"top_ports": 1000, "extra_ports": [11434, 7860]}, True,
+                                         (8080,)),
+                                        ({"top_ports": "full"}, True, ()),
+                                        ({"top_ports": "full"}, False, ())]:
+        tools = tool_infos("nmap", "naabu") if naabu else tool_infos("nmap")
+        got = _ports_counts(run, profile, tools, ports_extra=ports_extra)
+        assert got["extra"] == len(autofragile.extra_ports(profile, ports_extra, _real_ruleset(),
+                                                           naabu))
+        assert "basis" not in got
+    assert _ports_counts(run, {"top_ports": "full"}, tool_infos("nmap", "naabu"))["extra"] == 0
+
+
+def test_z4_broken_ruleset_falls_back_to_27_and_records_it(tmp_path, ):
+    run = setup(tmp_path)
+    (run / "rules.yml").write_text("fragile: [this is not a signature]\n")
+    tools = tool_infos("nmap", "naabu")
+    got = _ports_counts(run, {"top_ports": 100}, tools)
+    assert got["extra"] == 27 and got["basis"] == "fallback_27"
+    (run / "rules.yml").unlink()                     # no file at all
+    assert _ports_counts(run, {"top_ports": 100}, tools)["extra"] == 27
+    full = _ports_counts(run, {"top_ports": "full"}, tools)      # full with naabu still bills 0
+    assert full["extra"] == 0
+
+
+def test_z4_fallback_basis_reaches_run_json(tmp_path):
+    run = setup(tmp_path)
+    (run / "rules.yml").write_text("fragile: [broken]\n")
+    state = run_pipeline(new_state(["discover", "ports"]),
+                         make_ctx(run, intensity=SCALE, tools=tool_infos("nmap", "naabu")), {},
+                         {"discover": lambda c: StageResult("done", counts={"targets": 6, "live": 6}),
+                          "ports": lambda c: StageResult("done", counts={})})
+    c = state.stages["ports"].counts
+    assert c["estimate_s"] > 0 and c["estimate_basis"] == "fallback_27"
