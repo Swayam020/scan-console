@@ -162,6 +162,41 @@ def tls_parallel_source(site: Intensity, engagement: Intensity | None = None) ->
     return "default" if preset == "today" else "scale preset"
 
 
+def approval_intensity(network_limit: bool, rps: int | None = None,
+                       pps: int | None = None) -> Intensity:
+    """The intensity block `scan engagement new` writes (SPEED-2, NETLIMIT-1): clients are never
+    asked for speeds. Standard speed names the scale preset explicitly, so the checksummed text
+    states it; "the network has a traffic limit or sensitive equipment" names `today`, capped by the
+    client's own numbers when its IT team gave any (web_rps req/s, port_rate pps). Numbers without
+    the limit are refused: an approval that says standard speed carries no caps."""
+    if not network_limit:
+        if rps is not None or pps is not None:
+            raise ValueError("--limit-rps and --limit-pps need --network-limit")
+        return Intensity(preset="scale", preset_explicit=True)
+    for name, value in (("--limit-rps", rps), ("--limit-pps", pps)):
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+            raise ValueError(f"{name} must be a positive whole number")
+    return Intensity(preset="today", preset_explicit=True, web_rps=rps, port_rate=pps)
+
+
+def speed_summary(intensity: Intensity | None) -> str:
+    """One line for the approval: "standard speed", or "limited: ..." naming the rates the scan will
+    run at, never more than it will (a client number above the preset's value shows the preset's:
+    the lower value wins, so "--limit-pps 500" under `today` runs, and says, 300 pps)."""
+    if intensity is None or (intensity.preset == "scale"
+                             and all(getattr(intensity, k) is None for k in KEYS)):
+        return "standard speed"
+    preset = _PRESET[intensity.preset]
+    at_most = {k: min(v, getattr(preset, k)) for k in KEYS
+               if (v := getattr(intensity, k)) is not None}
+    if intensity.preset == "today":
+        rps, pps = at_most.get("web_rps", TODAY.web_rps), at_most.get("port_rate", TODAY.port_rate)
+        head = f"network limit (at most {rps} req/s, {pps} pps)"
+        rest = [f"{k} {v}" for k, v in at_most.items() if k not in ("web_rps", "port_rate")]
+        return "limited: " + ", ".join([head, *rest])
+    return "limited: " + ", ".join(f"{k} {v}" for k, v in at_most.items())
+
+
 def clamp_to_ceiling(intensity: Intensity) -> tuple[Intensity, list[str]]:
     """The guard's last cap: fill any key the intensity leaves open from its preset, then never
     go above the product ceiling. Explicit values are taken as given (resolve_intensity already
@@ -182,12 +217,16 @@ def clamp_to_ceiling(intensity: Intensity) -> tuple[Intensity, list[str]]:
 
 def slots_of(intensity: Intensity, family: str) -> int:
     """How many calls of one tool family may run at once under this intensity (the guard counts
-    them): nuclei by web_devices_parallel, nmap -sV by versions_parallel, testssl by tls_parallel,
-    naabu always 1."""
+    them): nuclei by web_devices_parallel and nmap by versions_parallel, each never more than its
+    scan-wide rate (web_rps, port_rate) so every call gets at least 1 of it and slots x per-call
+    rate stays within the approved rate (final review M1); testssl and naabu always 1 (S1: the
+    testssl-mass call is parallel inside, MAX_PARALLEL = tls_parallel_of, so one call at a time is
+    what keeps testssl at tls_parallel; the guard enforces it rather than trusting the stage)."""
     capped, _ = clamp_to_ceiling(intensity)
     try:
-        return {"nuclei": capped.web_devices_parallel, "nmap": capped.versions_parallel,
-                "testssl": capped.tls_parallel, "naabu": 1}[family]
+        return {"nuclei": min(capped.web_devices_parallel, capped.web_rps),
+                "nmap": min(capped.versions_parallel, capped.port_rate),
+                "testssl": 1, "naabu": 1}[family]
     except KeyError:
         raise ValueError(f"unknown tool family {family!r}") from None
 
@@ -235,8 +274,12 @@ def naabu_rate(intensity: Intensity, hosts: int) -> int:
 def _nmap_device_cap(capped: Intensity, hosts: int) -> int:
     """The per-device cap of one nmap call over `hosts` hosts (ruling R19): nmap's --max-rate is
     shared by one hostgroup (--max-hostgroup NMAP_HOSTGROUP_MAX hosts at a time), so it counts the
-    group, not the call: port_device_rate times min(hosts, NMAP_HOSTGROUP_MAX), no host as one."""
-    return capped.port_device_rate * min(max(1, hosts), NMAP_HOSTGROUP_MAX)
+    group, not the call: port_device_rate times min(hosts, NMAP_HOSTGROUP_MAX), no host as one.
+    Never above the port_device_rate ceiling (final review M2, settles R23): nmap applies the rate
+    to the whole call, so the last host still scanning (a fragile one included) can take all of it;
+    300 is main's per-call peak."""
+    return min(capped.port_device_rate * min(max(1, hosts), NMAP_HOSTGROUP_MAX),
+               CEILINGS["port_device_rate"])
 
 
 def nmap_max_rate(intensity: Intensity, hosts: int) -> int:

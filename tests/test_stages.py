@@ -1295,6 +1295,115 @@ def test_no_stage_call_is_left_without_a_timeout():
     assert missing == []
 
 
+# S9 (final review; review rounds 1-2: aliases, local `guard` names, same-named files, a starter or
+# vet passed instead of called). Paths are relative to the repo. Only these modules may start a
+# process: the guard (every scan tool), the CLI (host argv checks), hostnet (ip/arp reads), report
+# (Chrome for the PDF), tools (version probes), wazuh (the SIEM ssh), and the console's manager
+# (it starts the engine). Per-function lists inside them: a design question (NEXT 37).
+PROCESS_MODULES = {"scanengine/guard.py", "scanengine/cli.py", "scanengine/hostnet.py",
+                   "scanengine/report.py", "scanengine/tools.py", "scanengine/wazuh.py",
+                   "app/manager.py"}
+VET_MODULES = {"scanengine/guard.py", "scanengine/grammar.py", "scanengine/wazuh.py"}
+_EXEC = ("exec", "spawn", "posix_spawn")
+_STARTERS = {           # per module: the attributes that start a process
+    "subprocess": {"Popen", "run", "call", "check_call", "check_output", "getoutput",
+                   "getstatusoutput"},
+    "os": {"system", "popen", "fork", "forkpty"},            # plus exec*, spawn*, posix_spawn*
+    "asyncio": {"create_subprocess_exec", "create_subprocess_shell"},
+    "pty": {"fork", "spawn"},
+    "multiprocessing": {"Process", "Pool", "get_context"},
+}
+
+
+def _starts(module: str, name: str) -> bool:
+    return name == "*" or name in _STARTERS[module] or (module == "os" and name.startswith(_EXEC))
+
+
+def _process_and_vet_uses(path: Path, rel: str = "") -> list[str]:
+    """Each use (called, stored or passed) of a process starter or of a `.vet` in one file, unless
+    `rel` (its path from the repo root) is allowed to have it."""
+    import ast
+
+    tree = ast.parse(path.read_text())
+    aliases: dict[str, str] = {}                     # local name -> starter module
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in _STARTERS:
+                    aliases[alias.asname or root] = root
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _STARTERS:
+            module = node.module.split(".")[0]
+            for alias in node.names:
+                if _starts(module, alias.name):
+                    found.append(f"{rel}:{node.lineno} from {node.module} import {alias.name}")
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in aliases and _starts(aliases[node.value.id], node.attr)):
+            found.append(f"{rel}:{node.lineno} {node.value.id}.{node.attr}")
+    if rel in PROCESS_MODULES:
+        found = []
+    if rel not in VET_MODULES:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "vet":
+                found.append(f"{rel}:{node.lineno} .vet")
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr" and len(node.args) > 1
+                    and isinstance(node.args[1], ast.Constant) and node.args[1].value == "vet"):
+                found.append(f"{rel}:{node.lineno} getattr(..., 'vet')")
+    return found
+
+
+def test_no_engine_module_runs_a_vetted_argv_itself():
+    """S9 (final review): Guard.vet returns a runnable argv that holds no slot, so only the guard
+    may start a scan tool. No module of the engine or the console outside PROCESS_MODULES uses a
+    process starter (whatever the import spelling), and none outside VET_MODULES touches a `.vet`."""
+    repo = Path(discover.__file__).parents[2]
+    found = [f for top in ("scanengine", "app") for path in sorted((repo / top).rglob("*.py"))
+             for f in _process_and_vet_uses(path, path.relative_to(repo).as_posix())]
+    assert found == []
+
+
+@pytest.mark.parametrize("code", [
+    "def f(ctx, guard):\n    guard.vet('nmap', [])\n",
+    "def f(ctx):\n    g = ctx.guard\n    g.vet('nmap', [])\n",
+    "def f(ctx):\n    getattr(ctx.guard, 'vet')('nmap', [])\n",
+    "def f(ctx):\n    vet = ctx.guard.vet\n    vet('nmap', [])\n",
+    "from subprocess import Popen as P\nP(['true'])\n",
+    "from subprocess import *\n",
+    "import subprocess as sp\nsp.run(['true'])\n",
+    "import subprocess\ndef d(cmd, run=subprocess.run):\n    return run(cmd)\n",
+    "import subprocess\nstart = subprocess.Popen\nstart(['true'])\n",
+    "import os\nos.posix_spawn('true', ['true'], {})\n",
+    "import asyncio\nasyncio.create_subprocess_exec('true')\n",
+    "from os import execv\n",
+    "import multiprocessing\nmultiprocessing.Process(target=print)\n",
+])
+def test_the_s9_check_catches_each_bypass_form(tmp_path, code):
+    stage = tmp_path / "somestage.py"
+    stage.write_text(code)
+    assert _process_and_vet_uses(stage, "scanengine/stages/somestage.py") != []
+
+
+def test_the_s9_check_keys_by_path_not_file_name(tmp_path):
+    """stages/wazuh.py is a stage, not the SIEM module scanengine/wazuh.py."""
+    stage = tmp_path / "wazuh.py"
+    stage.write_text("import subprocess\nsubprocess.Popen(['true'])\ndef f(ctx):\n"
+                     "    ctx.guard.vet('nmap', [])\n")
+    assert len(_process_and_vet_uses(stage, "scanengine/stages/wazuh.py")) == 2
+    assert _process_and_vet_uses(stage, "scanengine/wazuh.py") == []
+
+
+def test_the_s9_check_allows_ordinary_os_subprocess_asyncio_use(tmp_path):
+    ok = tmp_path / "somestage.py"
+    ok.write_text("import asyncio\nimport multiprocessing\nimport os\nimport subprocess\n"
+                  "from subprocess import TimeoutExpired\nos.path.join('a', 'b')\n"
+                  "os.environ.get('X')\nos.cpu_count()\nmultiprocessing.cpu_count()\n"
+                  "asyncio.run(None)\nexcept_on = subprocess.TimeoutExpired\n")
+    assert _process_and_vet_uses(ok, "scanengine/stages/somestage.py") == []
+
+
 def hangs(tool, others=None, nth=0):
     """A guard handler that raises what the guard raises once it has killed the group, on the
     `nth`th call of `tool` (0 = the first). Any other call goes to `others(tool, args, log)`."""

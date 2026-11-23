@@ -155,7 +155,9 @@ def test_peak_concurrent_calls_per_family_within_slots(scaled):
     for call in scaled.calls:
         by_family[call.family].append((call.start, call.end))
     for family, spans in by_family.items():
-        slots = slots_of(SCALE, family) if family in ("nuclei", "nmap", "testssl", "naabu") else 1
+        if family == "testssl":           # the log holds the mass call's children: checked below
+            continue
+        slots = slots_of(SCALE, family) if family in ("nuclei", "nmap", "naabu") else 1
         assert peak(spans) <= slots, (family, peak(spans), slots)
     assert peak(by_family["nuclei"]) > 1 and peak(by_family["nmap"]) > 1     # it really ran in parallel
     # the guard's own lines agree: slot index and concurrency never past the family's slots
@@ -169,7 +171,11 @@ def test_peak_concurrent_calls_per_family_within_slots(scaled):
     for tool in ("nmap", "nuclei"):
         seen = max(ln["concurrent"] for ln in scaled.audit_lines if ln["tool"] == tool and "concurrent" in ln)
         assert seen == slots_of(SCALE, tool), (tool, seen)
-    # testssl: the mass calls' children are what the log holds; they ran side by side
+    # testssl (S1): the guard runs one testssl-mass call at a time (every ALLOWED line above has
+    # slot 0, concurrent 1); its children are what the log holds, and they ran side by side
+    assert slots_of(SCALE, "testssl") == 1
+    assert {(ln["slot"], ln["concurrent"]) for ln in scaled.audit_lines
+            if ln["result"] == "ALLOWED" and ln["tool"] == "testssl-mass"} == {(0, 1)}
     assert len(by_family["testssl"]) >= 250
     assert peak(by_family["testssl"]) == SCALE.tls_parallel, peak(by_family["testssl"])
 

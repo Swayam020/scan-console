@@ -34,8 +34,9 @@ granted, with the seconds left recomputed, so a call that queued never starts af
 `not_after` and its timeout runs from the moment it starts. Its ALLOWED line says which slot it
 had and how many calls of its family were running then. A stage declares a call that runs alone
 with `exclusive=True` (NMAP-1, ruling R17): it holds every slot of its family, so no other call of
-the family runs beside it, and an nmap one gets up to port_rate (nmap_lone_rate) instead of its
-share; its ALLOWED line says `"exclusive": true`. Either way the running nmap calls' rates add up
+the family runs beside it, and an nmap one gets up to min(port_rate, its hostgroup's per-device
+cap, at most 300: final review M2) (nmap_lone_rate) instead of its share; its ALLOWED line says
+`"exclusive": true`. Either way the running nmap calls' rates add up
 to at most port_rate (naabu clamps by its own rule), so the flag can make a call faster but never
 the run louder.
 
@@ -233,7 +234,8 @@ class Guard:
         (nmap's rate options bound discovery and port-scan probes; -sV and NSE keep their own
         timing, so they are not claimed here). With more than one nmap slot a -sV call is one
         device, and the rate is this call's share (nmap_max_rate); a call that holds every nmap
-        slot (`exclusive`) gets up to port_rate instead (nmap_lone_rate, NMAP-1)."""
+        slot (`exclusive`) gets up to port_rate instead, within its hostgroup's per-device cap and
+        never above 300 pps (nmap_lone_rate, NMAP-1, final review M2)."""
         hosts = len(_call_ips(final, targets))
         if "-sV" in final and hosts > 1 and slots_of(self.intensity, "nmap") > 1:
             raise Refused("one device per version call")

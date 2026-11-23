@@ -266,7 +266,7 @@ def test_today_preset_resolves_to_today():     # from the site or from the engag
                                    parse_intensity(eng, "eng", required=False))
         assert (got.web_rps, got.port_rate, got.tls_parallel, got.preset) == (50, 300, 4, "today")
         assert slots_of(got, "nuclei") == slots_of(got, "nmap") == slots_of(got, "naabu") == 1
-        assert slots_of(got, "testssl") == 4
+        assert slots_of(got, "testssl") == 1          # S1: one testssl-mass call at a time
         assert got == TODAY
 
 
@@ -332,7 +332,7 @@ def test_unknown_preset_refused():
 
 
 def test_slots_of_families_and_unknown_family():
-    assert [slots_of(SCALE, f) for f in ("nuclei", "nmap", "testssl", "naabu")] == [16, 16, 8, 1]
+    assert [slots_of(SCALE, f) for f in ("nuclei", "nmap", "testssl", "naabu")] == [16, 16, 1, 1]
     with pytest.raises(ValueError, match="family"):
         slots_of(SCALE, "httpx")
 
@@ -391,7 +391,7 @@ def test_nmap_lone_rate_under_today_is_todays_value():
 
 
 def test_nmap_lone_rate_under_scale():
-    assert nmap_lone_rate(SCALE, 256) == 1000          # min(1000, 20 * 256), not 1000 // 16
+    assert nmap_lone_rate(SCALE, 256) == 300           # min(1000, 20 * 64, ceiling 300): M2
     assert nmap_lone_rate(SCALE, 10) == 200            # min(1000, 20 * 10)
     assert nmap_lone_rate(SCALE, 1) == 20
     assert nmap_lone_rate(SCALE, 0) == 20              # no host counts as one
@@ -399,7 +399,7 @@ def test_nmap_lone_rate_under_scale():
 
 def test_nmap_lone_rate_is_clamped_and_lowered():
     loud = Intensity(port_rate=9999, port_device_rate=300, preset="scale")
-    assert nmap_lone_rate(loud, 256) == CEILINGS["port_rate"]     # 2000, never 9999
+    assert nmap_lone_rate(loud, 256) == CEILINGS["port_device_rate"]   # 300 (M2), never 9999
     low = resolve_intensity(parse_intensity({"port_rate": 100}, "s", required=True))[0]
     assert nmap_lone_rate(low, 256) == 100             # a lower site value wins
     assert nmap_lone_rate(Intensity(5, 10, 8, 3, 50, 16, 20, 16, preset="scale"), 256) == 3
@@ -411,17 +411,19 @@ from scanengine.intensity import NMAP_HOSTGROUP_MAX    # noqa: E402
 
 @pytest.mark.parametrize("preset,hosts,shared,lone", [
     (TODAY, 1, 300, 300), (TODAY, 64, 300, 300), (TODAY, 65, 300, 300), (TODAY, 256, 300, 300),
-    (SCALE, 1, 20, 20), (SCALE, 64, 62, 1000), (SCALE, 65, 62, 1000), (SCALE, 256, 62, 1000)])
-def test_nmap_rates_of_the_presets_are_unchanged_by_the_group_cap(preset, hosts, shared, lone):
-    """The values each preset gave at 4d2b165: 300 x 64 >= 300 and 20 x 64 >= 1000."""
+    (SCALE, 1, 20, 20), (SCALE, 64, 62, 300), (SCALE, 65, 62, 300), (SCALE, 256, 62, 300)])
+def test_nmap_rates_of_the_presets_under_the_group_cap_and_m2(preset, hosts, shared, lone):
+    """The values each preset gave at 4d2b165 (300 x 64 >= 300 and 20 x 64 >= 1000), except the
+    scale lone rate: final review M2 caps every nmap call at the 300 pps per-device ceiling."""
     assert (nmap_max_rate(preset, hosts), nmap_lone_rate(preset, hosts)) == (shared, lone)
 
 
 def test_nmap_per_device_cap_counts_the_hostgroup_not_the_call():
     low = resolve_intensity(parse_intensity({"port_device_rate": 5}, "s", required=True))[0]
     assert NMAP_HOSTGROUP_MAX == 64
-    assert nmap_lone_rate(low, 200) == 5 * 64          # 320, not min(1000, 5 x 200)
-    assert nmap_lone_rate(low, 64) == 320 and nmap_lone_rate(low, 10) == 50
+    assert nmap_lone_rate(low, 200) == 300             # 5 x 64 = 320, capped at 300 (M2)
+    assert nmap_lone_rate(low, 64) == 300 and nmap_lone_rate(low, 10) == 50
+    assert nmap_lone_rate(low, 50) == 250              # the hostgroup count below the cap
     one = Intensity(port_rate=2000, port_device_rate=1, preset="scale")
     assert nmap_max_rate(one, 200) == 64               # min(2000 // 16, 1 x 64), not 125
     assert naabu_rate(low, 200) == 1000                # naabu has no hostgroup: min(1000, 5 x 200)
@@ -430,3 +432,51 @@ def test_nmap_per_device_cap_counts_the_hostgroup_not_the_call():
 def test_nmap_no_host_counts_as_one_device():
     low = resolve_intensity(parse_intensity({"port_device_rate": 5}, "s", required=True))[0]
     assert nmap_lone_rate(low, 0) == 5 and nmap_max_rate(low, 0) == 5
+
+
+# --- final review 23 Nov: M1 (slots never outnumber the rate), M2 (lone nmap peak), S1 (testssl) ---
+from hypothesis import HealthCheck, given, settings          # noqa: E402
+from hypothesis import strategies as st                       # noqa: E402
+
+from scanengine.intensity import PRESETS, nmap_lone_rate      # noqa: E402
+
+_maybe = lambda hi: st.one_of(st.none(), st.integers(1, hi))  # noqa: E731
+INTENSITIES = st.builds(
+    Intensity, web_rps=_maybe(2000), web_concurrency=_maybe(40), tls_parallel=_maybe(20),
+    port_rate=_maybe(2500), web_device_rps=_maybe(200), web_devices_parallel=_maybe(40),
+    port_device_rate=_maybe(400), versions_parallel=_maybe(40), preset=st.sampled_from(PRESETS))
+
+
+@settings(max_examples=300, deadline=None, database=None,
+          suppress_health_check=[HealthCheck.too_slow])
+@given(INTENSITIES, st.integers(1, 1100))
+def test_property_slots_times_rate_never_above_the_scan_wide_rate(intensity, hosts):
+    """M1: whatever a site or an approval sets, the guard's own functions never let the calls of
+    one family add up above the approved scan-wide rate (nothing louder than approved, spec 7.2)."""
+    capped, _ = clamp_to_ceiling(intensity)
+    nuclei_slots, nmap_slots = slots_of(intensity, "nuclei"), slots_of(intensity, "nmap")
+    assert nuclei_slots >= 1 and nmap_slots >= 1
+    assert nuclei_slots * nuclei_rl(intensity) <= capped.web_rps
+    assert nuclei_rl(intensity) <= capped.web_device_rps
+    assert nmap_slots * nmap_max_rate(intensity, hosts) <= capped.port_rate
+    assert nmap_lone_rate(intensity, hosts) <= capped.port_rate
+    # M2: no nmap call, lone or shared, is louder than main's per-call peak (the 300 pps ceiling)
+    assert nmap_lone_rate(intensity, hosts) <= CEILINGS["port_device_rate"]
+    assert nmap_max_rate(intensity, hosts) <= CEILINGS["port_device_rate"]
+    assert slots_of(intensity, "testssl") == 1 and slots_of(intensity, "naabu") == 1   # S1
+
+
+def test_m1_a_low_web_rps_under_scale_is_never_louder_than_approved():
+    low = Intensity(web_rps=10, preset="scale")           # the final review's case: was 16 x 1
+    assert slots_of(low, "nuclei") == 10 and nuclei_rl(low) == 1
+    low = Intensity(port_rate=5, preset="scale")
+    assert slots_of(low, "nmap") == 5 and nmap_max_rate(low, 1) == 1
+    # the presets themselves are unchanged
+    assert (slots_of(SCALE, "nuclei"), slots_of(SCALE, "nmap")) == (16, 16)
+    assert (nuclei_rl(SCALE), nmap_max_rate(SCALE, 64)) == (50, 62)
+
+
+def test_m2_a_lone_nmap_call_peaks_at_main_s_300():
+    assert nmap_lone_rate(SCALE, 64) == 300 and nmap_lone_rate(SCALE, 1000) == 300   # was 1000
+    assert nmap_lone_rate(SCALE, 1) == 20 and nmap_lone_rate(SCALE, 10) == 200
+    assert nmap_lone_rate(TODAY, 64) == 300 and nmap_max_rate(TODAY, 64) == 300     # today unchanged

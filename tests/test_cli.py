@@ -2139,3 +2139,74 @@ def test_run_records_the_profile_definition_it_ran_under(site, monkeypatch):
     assert state["profile_definition"]["stages"] == entry["stages"]
     assert state["profile_sha256"] == engagement.profile_digest(entry)
     assert seen["ctx"].guard.audit_extra["profile_sha256"] == state["profile_sha256"]
+
+
+# --- final review M3 + NETLIMIT-1: the approval always names its speed; clients get one question ---
+from scanengine.intensity import SCALE, TODAY, resolve_intensity      # noqa: E402
+
+ENG_NEW = ["engagement", "new", "--site", SITE, "--id", EID, "--approver-name", APPROVER[0],
+       "--approver-role", APPROVER[1], "--approver-email", APPROVER[2], "--ranges", COVERS,
+       "--profiles", "quick", "--from", FROM_ISO, "--to", TO_ISO]
+
+
+def _resolved(site):
+    return resolve_intensity(site.intensity, load_engagement(site, EID).intensity)[0]
+
+
+def test_engagement_new_writes_the_scale_preset_by_default(site, capsys):
+    """SPEED-2: the checksummed text names the speed. No flag = standard speed = scale."""
+    assert cli.main(ENG_NEW) == 0
+    got = capsys.readouterr()
+    assert got.out.strip() == str(site.dir / "engagements" / f"{EID}.yml")   # stdout: the path only
+    assert "standard speed" in got.err
+    doc = yaml.safe_load((site.dir / "engagements" / f"{EID}.yml").read_text())
+    assert doc["intensity"] == {"preset": "scale"}
+    assert load_engagement(site, EID).intensity.preset == "scale"           # checksum round-trips
+    assert _resolved(site) == SCALE
+
+
+def test_engagement_new_network_limit_writes_today(site, capsys):
+    assert cli.main([*ENG_NEW, "--network-limit"]) == 0
+    assert "limited: network limit (at most 50 req/s, 300 pps)" in capsys.readouterr().err
+    doc = yaml.safe_load((site.dir / "engagements" / f"{EID}.yml").read_text())
+    assert doc["intensity"] == {"preset": "today"}
+    assert _resolved(site) == TODAY                    # a scale site is slowed by the approval
+
+
+def test_engagement_new_network_limit_with_the_client_s_numbers(site, capsys):
+    assert cli.main([*ENG_NEW, "--network-limit", "--limit-rps", "20", "--limit-pps", "100"]) == 0
+    assert "limited: network limit (at most 20 req/s, 100 pps)" in capsys.readouterr().err
+    got = _resolved(site)
+    assert (got.preset, got.web_rps, got.port_rate) == ("today", 20, 100)
+
+
+@pytest.mark.parametrize("extra", [["--limit-rps", "20"], ["--limit-pps", "100"],
+                                   ["--network-limit", "--limit-rps", "0"]])
+def test_engagement_new_limit_numbers_need_the_flag_and_are_positive(site, capsys, extra):
+    assert cli.main([*ENG_NEW, *extra]) == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert not (site.dir / "engagements" / f"{EID}.yml").exists()
+
+
+def test_an_old_approval_with_no_intensity_still_runs_scale(site):
+    """NETLIMIT-1 (supersedes OLDAPPR-1): an approval written before the presets loads unchanged
+    and runs the scale default; nothing asks the client to re-sign."""
+    approve(site)                                       # new_engagement with no intensity at all
+    doc = yaml.safe_load((site.dir / "engagements" / f"{EID}.yml").read_text())
+    assert "intensity" not in doc
+    assert load_engagement(site, EID).intensity is None and _resolved(site) == SCALE
+
+
+def test_the_speed_line_never_says_more_than_the_scan_runs(site, capsys):
+    """N-1: a client number above today's value is shown as today's (the lower value wins)."""
+    assert cli.main([*ENG_NEW, "--network-limit", "--limit-rps", "500", "--limit-pps", "500"]) == 0
+    assert "limited: network limit (at most 50 req/s, 300 pps)" in capsys.readouterr().err
+    got = _resolved(site)
+    assert (got.web_rps, got.port_rate) == (50, 300)
+
+
+def test_a_non_ascii_digit_limit_is_refused_in_one_line(site, capsys):
+    assert cli.main([*ENG_NEW, "--network-limit", "--limit-rps", "\u00b2"]) == 2
+    err = capsys.readouterr().err
+    assert "positive whole number" in err and len(err.strip().splitlines()) == 1

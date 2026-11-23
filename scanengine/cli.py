@@ -36,7 +36,11 @@
                       --profiles quick,standard --from ISO --to ISO
                       [--ranges A,B] [--hosts H1,H2] [--approved-on YYYY-MM-DD]
                       [--sector S] [--frameworks F1,F2]
-                      an approval covers ranges, hostnames, or both: at least one of the two
+                      [--network-limit [--limit-rps N] [--limit-pps N]]
+                      an approval covers ranges, hostnames, or both: at least one of the two;
+                      it runs at standard speed (scale) unless the client's network has a
+                      traffic limit or sensitive equipment (--network-limit: today, capped by
+                      the client's numbers if its IT team gave any)
   scan engagement check --site S --id ID --profile P (--range CIDR | --host NAME)
   scan doctor --site S [--detect] [--probe] [--json] [--confirm KIND [--operator NAME]]
              [--profile quick|standard|full]
@@ -137,7 +141,8 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
-from scanengine.intensity import resolve_intensity, tls_parallel_source
+from scanengine.intensity import (approval_intensity, resolve_intensity, speed_summary,
+                                  tls_parallel_source)
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (PROBLEM_STATES, RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
@@ -954,14 +959,27 @@ def cmd_engagement_new(args) -> int:
     # --from/--to reach engagement.new_engagement as written: it parses them and refuses a time
     # without a UTC offset rather than guessing the site's.
     ranges = args.ranges.split(",") if args.ranges else []
+    # SPEED-2 + NETLIMIT-1: the approval always names its speed, from one optional question
+    try:
+        speed = approval_intensity(args.network_limit, _whole(args.limit_rps), _whole(args.limit_pps))
+    except ValueError as exc:
+        return _refused(f"engagement new: {exc}")
     f = engagement.new_engagement(site, args.id, args.approver_name, args.approver_role,
                                   args.approver_email, ranges, args.profiles.split(","),
-                                  args.start, args.end, approved_on, hosts=hosts,
+                                  args.start, args.end, approved_on, intensity=speed, hosts=hosts,
                                   sector=args.sector,
                                   frameworks=[f.strip() for f in args.frameworks.split(",")]
                                   if args.frameworks else ())
-    print(f)
+    print(f)                                   # stdout stays the path alone
+    print(f"approval speed: {speed_summary(speed)}", file=sys.stderr)
     return 0
+
+
+def _whole(text: str | None):
+    """A --limit-* value as an int when it is one, else the text (approval_intensity refuses it)."""
+    if text is None:
+        return None
+    return int(text) if text.strip().isdecimal() else text
 
 
 def cmd_engagement_check(args) -> int:
@@ -1461,6 +1479,10 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--approved-on")                     # defaults to today
     n.add_argument("--sector")                          # D-12: the client's sector, free text
     n.add_argument("--frameworks")                      # D-12: compliance frameworks, comma-separated
+    # NETLIMIT-1: the one speed question a client is asked; numbers only if its IT team gives any
+    n.add_argument("--network-limit", action="store_true")   # traffic limit or sensitive equipment
+    n.add_argument("--limit-rps")                       # with --network-limit: web requests/s
+    n.add_argument("--limit-pps")                       # with --network-limit: port-scan packets/s
     n.set_defaults(func=cmd_engagement_new)
     c = esub.add_parser("check")
     c.add_argument("--site", required=True)

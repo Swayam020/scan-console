@@ -763,6 +763,45 @@ def test_multi_host_sV_refused_under_scale(ctx, tmp_path):
     assert argv[-4:] == ["--max-rate", "40", "--max-hostgroup", "64"]
 
 
+def test_m1_guard_slots_and_injected_rates_follow_a_low_web_rps(ctx, tmp_path):
+    low = Intensity(web_rps=10, port_rate=6, preset="scale")
+    g = rate_guard(ctx, tmp_path, "nuclei", low)
+    assert g.budget._slots["nuclei"] == 10 and g.budget._slots["nmap"] == 6
+    assert g.budget._slots["testssl"] == 1                       # S1
+    argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert argv[-4:] == ["-rl", "1", "-c", "10"]
+    g = rate_guard(ctx, tmp_path, "nmap", low)
+    argv = g.vet("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.5"])
+    assert argv[-4:] == ["--max-rate", "1", "--max-hostgroup", "64"]
+
+
+def test_t4_per_device_ceilings_reach_the_argv(ctx, tmp_path):
+    """A site asking for more than the per-device ceilings gets the ceilings on the wire: nuclei
+    -rl 150 (web_device_rps), naabu -rate 300 for one host (port_device_rate)."""
+    loud = Intensity(web_rps=9999, web_device_rps=9999, web_devices_parallel=1,
+                     port_rate=2000, port_device_rate=9999, preset="scale")
+    g = rate_guard(ctx, tmp_path, "nuclei", loud)
+    assert g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])[-4:-2] == ["-rl", "150"]
+    g = rate_guard(ctx, tmp_path, "naabu", loud)
+    assert g.vet("naabu", ["-host", "192.0.2.5"])[-2:] == ["-rate", "300"]
+
+
+def test_t9_a_second_testssl_call_waits_for_the_first(ctx, tmp_path):
+    """S1: the guard's testssl family has one slot, so a second testssl or testssl-mass call on
+    another address cannot start while one runs (it waits, here until its deadline)."""
+    from scanengine.budget import FAMILY, Budget
+
+    assert FAMILY["testssl-mass"] == FAMILY["testssl"] == "testssl"   # mass calls share the slot
+    g = rate_guard(ctx, tmp_path, "testssl", SCALE)
+    first = g.budget.acquire("testssl", frozenset({"192.0.2.5"}), None)
+    try:
+        with pytest.raises(Budget.Expired):
+            g.budget.acquire("testssl", frozenset({"192.0.2.6"}), time.monotonic() + 0.2)
+    finally:
+        g.budget.release(first)
+    g.budget.release(g.budget.acquire("testssl", frozenset({"192.0.2.6"}), time.monotonic() + 1))
+
+
 def test_naabu_rate_counts_the_call_hosts_under_scale(ctx, tmp_path):
     g = rate_guard(ctx, tmp_path, "naabu", SCALE)
     assert g.vet("naabu", ["-host", "192.0.2.5"])[-2:] == ["-rate", "20"]
@@ -822,12 +861,12 @@ def test_guard_ceiling_binds_the_nuclei_rl(ctx, tmp_path):
 SWEEP = ["-sn", "-n", *(f"192.0.2.{i}" for i in range(256)), "-oX", "discover.xml"]
 
 
-def test_lone_sweep_gets_full_rate_under_scale(ctx, tmp_path):
+def test_lone_sweep_gets_the_capped_lone_rate_under_scale(ctx, tmp_path):
     g = rate_guard(ctx, tmp_path, "nmap", SCALE)
     assert g.call("nmap", SWEEP, "discover.log", exclusive=True) == 0
     rec = audit_lines(tmp_path)[-1]
-    # min(port_rate 1000, port_device_rate 20 x 256 hosts), not Task 4's share 1000 // 16 = 62
-    assert rec["args"][-4:] == ["--max-rate", "1000", "--max-hostgroup", "64"]
+    # min(port_rate 1000, port_device_rate 20 x 64-host group, ceiling 300 (M2)), not the share 62
+    assert rec["args"][-4:] == ["--max-rate", "300", "--max-hostgroup", "64"]
     assert (rec["slot"], rec["concurrent"]) == (0, 1)
     assert g.call("nmap", SWEEP, "discover2.log") == 0          # not declared lone: the share
     assert audit_lines(tmp_path)[-1]["args"][-4:-2] == ["--max-rate", "62"]
@@ -835,11 +874,15 @@ def test_lone_sweep_gets_full_rate_under_scale(ctx, tmp_path):
 
 def test_lone_sweep_rate_counts_the_hostgroup(ctx, tmp_path):
     """R19: nmap shares --max-rate across one hostgroup of 64 hosts, so a site that lowers
-    port_device_rate to 5 gets 5 x 64 = 320 on a 256-host sweep, not min(1000, 5 x 256)."""
-    low = Intensity(port_device_rate=5, preset="scale")
+    port_device_rate to 4 gets 4 x 64 = 256 on a 256-host sweep, not min(1000, 4 x 256); at 5 the
+    group's 320 is capped at the 300 per-device ceiling (final review M2)."""
+    low = Intensity(port_device_rate=4, preset="scale")
     g = rate_guard(ctx, tmp_path, "nmap", low)
     assert g.call("nmap", SWEEP, "discover.log", exclusive=True) == 0
-    assert audit_lines(tmp_path)[-1]["args"][-4:] == ["--max-rate", "320", "--max-hostgroup", "64"]
+    assert audit_lines(tmp_path)[-1]["args"][-4:] == ["--max-rate", "256", "--max-hostgroup", "64"]
+    g = rate_guard(ctx, tmp_path, "nmap", Intensity(port_device_rate=5, preset="scale"))
+    assert g.call("nmap", SWEEP, "discover2.log", exclusive=True) == 0
+    assert audit_lines(tmp_path)[-1]["args"][-4:] == ["--max-rate", "300", "--max-hostgroup", "64"]
 
 
 def test_exclusive_flag_in_audit(ctx, tmp_path):
