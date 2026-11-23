@@ -5,9 +5,9 @@ Pass A is the versioned A-recommended generic exposures/misconfig set plus the A
 checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with),
 with -stats so the
 up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
-the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v1, no -as): a call
-whose URLs show no mapped tech gets no Pass B call; its estimate is recorded as not available,
-and services whose tech maps to no tag are counted. Both passes use the same
+the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v2, no -as): a call
+whose URLs' tech gives no template (mapped, or its own name as a tag) gets no Pass B call; its estimate is recorded as not available,
+and services whose tech gives no path are counted, as are the unmapped names. Both passes use the same
 guard-injected rate limits. Findings are merged into nuclei.jsonl.
 
 Incremental (speed option A, scanengine.webcarry): on a repeat same-profile, same-range run, a
@@ -70,6 +70,7 @@ from scanengine.nuclei_pass_b import (
     select_pass_b,
     tag_index,
     tag_map_sha256,
+    unmapped_names,
 )
 from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
 from scanengine.run import private_mkdir
@@ -633,6 +634,8 @@ def run(ctx: StageContext) -> StageResult:
         # until pass B has run these are its own words, not a count of nothing
         "pass_b_services_without_tags": NOT_RUN,
     }
+    if per_device and not fallback:      # PASSB-2: same words as pass_b_services_without_tags
+        counts |= {"pass_b_unmapped_tech": NOT_RUN, "pass_b_unmapped_templates": NOT_RUN}
     if fallback:
         counts["pass_b_fallback"] = fallback
     ctx.report_counts(dict(counts))
@@ -640,6 +643,8 @@ def run(ctx: StageContext) -> StageResult:
         counts |= {"pass_a_total_requests": ALL_CARRIED, "pass_a_requests_per_service": ALL_CARRIED,
                    "pass_b_templates_selected": ALL_CARRIED, "pass_b_total_requests": ALL_CARRIED,
                    "pass_b_services_without_tags": ALL_CARRIED}
+        if per_device and not fallback:
+            counts |= {"pass_b_unmapped_tech": ALL_CARRIED, "pass_b_unmapped_templates": ALL_CARRIED}
         _publish_findings(counts, ctx.run_dir)
         return StageResult("done", counts=counts)
 
@@ -674,30 +679,43 @@ def run(ctx: StageContext) -> StageResult:
     args_of = {key: [a for p in paths if p in have for a in ("-t", p)]
                for key, paths in paths_of.items()}
 
-    # Pass B under scale (B-tech/v1): per call, the templates for the tech httpx saw on that call's
-    # URLs; a call whose tech maps to no template gets no Pass B call at all (there is no -as).
+    # Pass B under scale (B-tech/v2): per call, the templates for the tech httpx saw on that call's
+    # URLs; a call whose tech gives no template path (mapped, or its own name as a tag: PASSB-2) gets no
+    # Pass B call at all (there is no -as).
     # Under today every call keeps main's -as.
     pass_b: dict[int, PassB] = {}
     without_tags = 0
+    unmapped_tech: dict[str, int] = {}
+    unmapped_templates: dict[str, int] = {}
     if per_device and not fallback:
         index: dict[str, list[str]] | None = None
         dropped_tags: dict[str, int] = {}
-        for job in jobs:
-            tech = sorted(set().union(*(tech_of.get(u, set()) for u in job.ask)))
-            if not any(tag_map.get(t.split(":", 1)[0].strip().lower()) for t in tech):
-                continue
+
+        def pick(names) -> PassB:
+            nonlocal index
             if index is None:
                 index = tag_index(ctx.templates_dir)
-            picked = select_pass_b(tech, ctx.templates_dir, tag_map=tag_map, index=index)
+            return select_pass_b(sorted(names), ctx.templates_dir, tag_map=tag_map, index=index)
+
+        for job in jobs:
+            tech = set().union(*(tech_of.get(u, set()) for u in job.ask))
+            if not tech:
+                continue
+            picked = pick(tech)
             dropped_tags |= picked.dropped_tags
+            unmapped_templates |= picked.unmapped
             if picked.paths:
                 pass_b[id(job)] = picked
         counts["pass_b_templates_selected"] = sum(len(p.paths) for p in pass_b.values())
         counts["pass_b_dropped_tags"] = dict(sorted(dropped_tags.items()))
         # a service is one -u of one call (a name service asks its pinned address, which is httpx's key)
-        without_tags = sum(1 for job in jobs for u in job.ask
-                           if not any(tag_map.get(t.split(":", 1)[0].strip().lower())
-                                      for t in tech_of.get(u, ())))
+        for job in jobs:
+            for u in job.ask:
+                names = tech_of.get(u, set())
+                for name in unmapped_names(names, tag_map):
+                    unmapped_tech[name] = unmapped_tech.get(name, 0) + 1
+                if not names or not pick(names).paths:
+                    without_tags += 1
         ctx.report_counts(dict(counts))
 
     # one estimate for the stage, not one per call: each call's total is read from its own log once
@@ -835,6 +853,9 @@ def run(ctx: StageContext) -> StageResult:
         # under a scale fallback every device ran main's -as: its own logs hold the real count
         counts["pass_b_services_without_tags"] = (without_tags if per_device and not fallback
                                                   else _pass_b_skips(ctx.run_dir))
+        if per_device and not fallback:
+            counts["pass_b_unmapped_tech"] = dict(sorted(unmapped_tech.items()))
+            counts["pass_b_unmapped_templates"] = dict(sorted(unmapped_templates.items()))
     # what the passes got through before a failure or a kill is still worth merging
     if shared:
         _copy_shared(ctx.run_dir, shared)

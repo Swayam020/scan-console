@@ -1,6 +1,9 @@
-# Pass B (B-tech/v1): httpx tech name -> nuclei tags. A service's httpx tech list picks the tag
-# templates Pass B runs (all severities); nothing else runs, and a service with no mapped tech gets
-# no Pass B call. Matching is case-insensitive on the name before any ":version". A tech that is a
+# Pass B (B-tech/v2): httpx tech name -> nuclei tags. A service's httpx tech list picks the tag
+# templates Pass B runs (all severities); nothing else runs, and a service whose tech gives
+# no template path gets no Pass B call. A tech name not listed here is tried as a nuclei tag under its
+# normalised name (no :version, lower case, spaces and underscores -> "-"), when the tag holds 1..300
+# templates (PASSB-2); unlisted names and their counts are reported (pass_b_unmapped_tech).
+# Matching is case-insensitive on the name before any ":version". A tech that is a
 # header fact, not a product, maps to no tag ([]). A tag with more templates than PASS_B_TAG_MAX
 # (300) is dropped from the run and logged (pass_b_dropped_tags), so one generic tag cannot turn
 # Pass B into the whole tree. Names are the generic httpx products seen in the 20 Nov run.

@@ -1,23 +1,26 @@
-"""Pass B of the web stage (rule B-tech/v1): the templates for the technologies httpx saw.
+"""Pass B of the web stage (rule B-tech/v2): the templates for the technologies httpx saw.
 
 Replaces nuclei's automatic scan (-as): httpx already fingerprints every service, so the stage
 maps its tech names to nuclei tags (`config/pass-b-tags.yml`) and hands nuclei the template files
 carrying those tags, as -t paths, all severities. A tag with more than `tag_max` templates is
-dropped and reported, so a generic tag cannot pull in the whole tree. The forced -etags still
+dropped and reported, so a generic tag cannot pull in the whole tree. A tech name with no entry in
+the map is tried as a tag under its normalised name (PASSB-2), under the same cap; such names and
+their template counts are always reported. The forced -etags still
 apply in the guard; templates with an excluded tag are left out here too, as in Pass A.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
-from scanengine.nuclei_pass_a import _EXCLUDED_TAGS, _YAML_SUFFIXES, _tags
+from scanengine.nuclei_pass_a import _EXCLUDED_TAGS, _YAML_SUFFIXES
 
-PASS_B_RULE = "B-tech/v1"
+PASS_B_RULE = "B-tech/v2"   # v2 (PASSB-2): unmapped tech is tried as a tag; v1 baselines are no baseline
 PASS_B_AS_RULE = "as/v1"      # today preset: nuclei's automatic scan, as main runs it
 PASS_B_FALLBACK_RULE = "B-as/fallback"   # scale, selection impossible (R18): main's -as call
 PASS_B_TAG_MAX = 300
@@ -29,6 +32,12 @@ class PassB:
     paths: list[str] = field(default_factory=list)
     dropped_tags: dict[str, int] = field(default_factory=dict)
     rule: str = PASS_B_RULE
+    unmapped: dict[str, int] = field(default_factory=dict)   # unmapped name -> templates found (0, n, > max)
+
+
+def normalise_tech(name: str) -> str:
+    """A tech name as a tag: no `:version`, stripped, lower case, whitespace/underscore runs -> "-"."""
+    return re.sub(r"[\s_]+", "-", name.split(":", 1)[0].strip().lower())
 
 
 def load_tag_map(path: Path = PASS_B_TAGS_FILE) -> tuple[dict[str, list[str]], str | None]:
@@ -46,8 +55,40 @@ def load_tag_map(path: Path = PASS_B_TAGS_FILE) -> tuple[dict[str, list[str]], s
                                          if str(t).strip()] for name, tags in raw.items()}, None)
 
 
+_FLAG_DIRS = {"code", "file", "headless"}
+_FLAG_KEYS = {"code", "file", "headless"}
+
+
+def _load(path: Path) -> dict | None:
+    """The parsed template, or None (unreadable, bad YAML, not a mapping). One parse per file:
+    tag_index takes both the tags and the protocol-flag check from it (~14k files per stage)."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _needs_protocol_flag(data: dict) -> bool:
+    """True for a template with a top-level code:, file: or headless: block: nuclei runs those only
+    with -code / -file / -headless, which Pass B never passes, so they are dead -t paths."""
+    return bool(_FLAG_KEYS & set(data))
+
+
+def _template_tags(data: dict) -> set[str]:
+    """info.tags, lower case, read the way nuclei_pass_a._tags reads it (comma string or list)."""
+    info = data.get("info") or {}
+    raw = info.get("tags") if isinstance(info, dict) else None
+    if isinstance(raw, str):
+        return {t.strip().lower() for t in raw.split(",") if t.strip()}
+    if isinstance(raw, list):
+        return {str(t).strip().lower() for t in raw if str(t).strip()}
+    return set()
+
+
 def tag_index(templates_dir: Path | None) -> dict[str, list[str]]:
-    """Tag -> sorted relative paths of the usable templates carrying it, over the whole tree. Built
+    """Tag -> sorted relative paths of the usable templates carrying it, over the whole tree (templates
+    that need a protocol flag, code/file/headless, are left out: nuclei would not run them). Built
     once per stage: it reads every template."""
     if templates_dir is None or not Path(templates_dir).is_dir():
         return {}
@@ -56,10 +97,15 @@ def tag_index(templates_dir: Path | None) -> dict[str, list[str]]:
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in _YAML_SUFFIXES:
             continue
-        tags = _tags(path)
+        rel = str(path.relative_to(root)).replace("\\", "/")
+        if rel.split("/", 1)[0] in _FLAG_DIRS:
+            continue                       # never parsed
+        data = _load(path)
+        if data is None or _needs_protocol_flag(data):
+            continue
+        tags = _template_tags(data)
         if tags & _EXCLUDED_TAGS:
             continue
-        rel = str(path.relative_to(root)).replace("\\", "/")
         for tag in tags:
             index.setdefault(tag, []).append(rel)
     return index
@@ -72,8 +118,10 @@ def select_pass_b(tech: list[str], templates_dir: Path | None, tag_max: int = PA
     tag_map and index are for a caller that selects many times: load them once."""
     tag_map = load_tag_map()[0] if tag_map is None else tag_map
     index = tag_index(templates_dir) if index is None else index
-    tags = sorted({tag for name in tech
-                   for tag in tag_map.get(name.split(":", 1)[0].strip().lower(), ())})
+    mapped = {normalise_tech(k): v for k, v in tag_map.items()}
+    names = {n for n in map(normalise_tech, tech) if n}
+    unmapped = sorted(n for n in names if n not in mapped)
+    tags = sorted({tag for n in names - set(unmapped) for tag in mapped[n]} | set(unmapped))
     chosen: set[str] = set()
     dropped: dict[str, int] = {}
     for tag in tags:
@@ -82,7 +130,13 @@ def select_pass_b(tech: list[str], templates_dir: Path | None, tag_max: int = PA
             dropped[tag] = len(found)
         else:
             chosen.update(found)
-    return PassB(sorted(chosen), dropped)
+    return PassB(sorted(chosen), dropped, unmapped={n: len(index.get(n, [])) for n in unmapped})
+
+
+def unmapped_names(tech, tag_map: dict[str, list[str]]) -> set[str]:
+    """The normalised names in `tech` that the tag map has no entry for."""
+    mapped = {normalise_tech(k) for k in tag_map}
+    return {n for n in map(normalise_tech, tech) if n and n not in mapped}
 
 
 def tag_map_sha256(tag_map: dict[str, list[str]]) -> str:
