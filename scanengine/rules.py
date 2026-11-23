@@ -1,7 +1,12 @@
 """rules.yml -> device roles and findings. Deterministic: roles and rules are data, not code.
 A malformed entry, or a whole document that is not a mapping, is reported in RuleSet.errors and
 skipped; it never raises.
-load_layers() puts an optional per-site rules.yml on top of the product default (spec §8b)."""
+load_layers() puts an optional per-site rules.yml on top of the product default (spec §8b).
+
+`fragile:` (Z0.2 auto-fragile) is a third list: signatures the classifier (scanengine/autofragile.py)
+tests every device against after the ports stage, any-match, never first-match. Its problems go to
+RuleSet.fragile_errors as well as errors, because the classifier refuses to run on any of them
+(fail closed). A site may add signatures; disabling, replacing or re-using a built-in id is an error."""
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +34,14 @@ SMB_SIGNING_STATES = ("required", "not-required")   # what inventory.smb_signing
 SMBV1_STATES = ("enabled", "disabled")              # from the smb stage (NetExec)
 TLS_SEVERITIES = ("low", "medium", "high", "critical")   # testssl.sh's, lower-cased, in order
 NOT_A_MAPPING = "must be a mapping"                 # a file whose whole document is a list or text
+# fragile signatures: only what is known once the ports stage is done (ports.json, hosts.json's
+# MAC and ping TTL). Every other condition (names, products, roles, smb, tls, ssh, wazuh, vulns) is
+# known only later, so a signature that names one is an error, not a signature that never fires.
+FRAGILE_CONDITIONS = {"ports_all", "ports_any", "ports_only", "on_link", "ttl_family",
+                      "vendor_regex", "vendor_not_regex"}
+FRAGILE_KEYS = ("id", "when", "list_ports")
+VENDOR_KEYS = ("vendor_regex", "vendor_not_regex")
+TTL_FAMILIES = ("unix-like", "windows", "network-device")    # stages/discover.py ttl_family
 
 
 @dataclass(frozen=True)
@@ -46,11 +59,28 @@ class Rule:
     action: str
 
 
+@dataclass(frozen=True)
+class FragileSig:
+    """One auto-fragile signature. `builtin`: from config/rules.yml, not a site layer. `list_ports`:
+    whether its ports_any / ports_all ports join the ports stage's extra list (built-in only; the
+    embedded rows' ports are in every profile's top-N list already)."""
+    id: str
+    when: dict
+    builtin: bool
+    list_ports: bool = True
+
+
 @dataclass
 class RuleSet:
     roles: list[RoleRule] = field(default_factory=list)
     rules: list[Rule] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    fragile: list[FragileSig] = field(default_factory=list)
+    fragile_errors: list[str] = field(default_factory=list)   # also in errors; any one stops classify
+
+    def fragile_error(self, text: str) -> None:
+        self.errors.append(text)
+        self.fragile_errors.append(text)
 
 
 def _is_ports(value) -> bool:
@@ -113,8 +143,73 @@ def _check_when(when) -> str | None:
     return None
 
 
-def _parse(raw: dict) -> RuleSet:
+def _check_fragile_when(when) -> str | None:
+    if not isinstance(when, dict) or not when:
+        return "when must be a non-empty mapping"
+    for key in when:
+        if key not in FRAGILE_CONDITIONS:
+            return (f"condition {key!r} is not known before the ports stage" if key in CONDITIONS
+                    else f"unknown condition {key!r}")
+    for key in ("ports_all", "ports_any", "ports_only"):
+        if key in when and not _is_ports(when[key]):
+            return f"{key} must be a non-empty list of ports 1-65535"
+    for key in VENDOR_KEYS:
+        if key in when:
+            if not isinstance(when[key], str):
+                return f"{key} must be a string"
+            try:
+                re.compile(when[key])
+            except re.error as exc:
+                return f"{key}: {exc}"
+    if "on_link" in when and type(when["on_link"]) is not bool:
+        return "on_link must be true or false"
+    if when.get("on_link") is False and any(k in when for k in VENDOR_KEYS):
+        return "a vendor condition needs the network card's maker, which only on_link has"
+    if "ttl_family" in when:
+        want = when["ttl_family"]
+        values = want if isinstance(want, list) else [want]
+        if not values or not all(isinstance(v, str) and v in TTL_FAMILIES for v in values):
+            return f"ttl_family must be one of {', '.join(TTL_FAMILIES)}, or a list of them"
+    return None
+
+
+def _check_fragile(item) -> str | None:
+    if not isinstance(item, dict):
+        return "must be a mapping"
+    unknown = sorted(set(item) - set(FRAGILE_KEYS), key=str)
+    if unknown:
+        return f"unknown key {unknown[0]!r}"
+    if not isinstance(item.get("id"), str) or not item["id"]:
+        return "id is required"
+    if "list_ports" in item and type(item["list_ports"]) is not bool:
+        return "list_ports must be true or false"
+    return _check_fragile_when(item.get("when"))
+
+
+def _parse_fragile(raw: dict, rs: RuleSet, builtin: bool) -> None:
+    items = raw.get("fragile")
+    if items is None:
+        return
+    if not isinstance(items, list):
+        rs.fragile_error("fragile must be a list of signatures")
+        return
+    seen = set()
+    for i, item in enumerate(items):
+        problem = _check_fragile(item)
+        if not problem and item["id"] in seen:
+            problem = f"duplicate signature id {item['id']!r}"
+        if problem:
+            name = item.get("id", "?") if isinstance(item, dict) else "?"
+            rs.fragile_error(f"fragile[{i}] ({name}): {problem}")
+            continue
+        seen.add(item["id"])
+        rs.fragile.append(FragileSig(item["id"], item["when"], builtin,
+                                     item.get("list_ports", True)))
+
+
+def _parse(raw: dict, builtin: bool = True) -> RuleSet:
     rs = RuleSet()
+    _parse_fragile(raw, rs, builtin)
     for i, item in enumerate(raw.get("roles") or []):
         problem = ("must be a mapping" if not isinstance(item, dict)
                    else "role is required" if not item.get("role") else _check_when(item.get("when")))
@@ -144,7 +239,8 @@ def load(path: Path) -> RuleSet:
     """The rules in one file; a document whose top level is not a mapping is one error, no rules."""
     raw = yaml.safe_load(Path(path).read_text()) or {}
     if not isinstance(raw, dict):
-        return RuleSet(errors=[f"{Path(path).name}: {NOT_A_MAPPING}"])
+        problem = f"{Path(path).name}: {NOT_A_MAPPING}"
+        return RuleSet(errors=[problem], fragile_errors=[problem])
     return _parse(raw)
 
 
@@ -153,23 +249,42 @@ def load_layers(default: Path, site: Path | None) -> RuleSet:
 
     Roles: site roles first, so they win. Rules: the defaults minus anything named in the site's
     `disable`, then each site rule replaces the default rule of the same id in its position or is
-    appended. Site problems are reported after the default ones, prefixed `site: `."""
+    appended. Site problems are reported after the default ones, prefixed `site: `.
+
+    Fragile signatures: the defaults, then the site's after them. A site entry that re-uses a
+    built-in id, and a `disable` that names one, are errors (fragile_errors): a site adds
+    signatures and never takes one away. A site file that is not a mapping, or a `disable` that is
+    not a list, is one too: whatever it meant cannot be read, so the classifier must not run."""
     base = load(default)
     if site is None:
         return base
     site_raw = yaml.safe_load(Path(site).read_text()) or {}
     if not isinstance(site_raw, dict):        # a list, a string, a number: the layer holds nothing
+        problem = f"site: {Path(site).name}: {NOT_A_MAPPING}"
         return RuleSet(roles=list(base.roles), rules=list(base.rules),
-                       errors=[*base.errors, f"site: {Path(site).name}: {NOT_A_MAPPING}"])
-    top = _parse(site_raw)
+                       errors=[*base.errors, problem], fragile=list(base.fragile),
+                       fragile_errors=[*base.fragile_errors, problem])
+    top = _parse(site_raw, builtin=False)
     rs = RuleSet(roles=[*top.roles, *base.roles], rules=list(base.rules),
-                 errors=[*base.errors, *(f"site: {e}" for e in top.errors)])
+                 errors=[*base.errors, *(f"site: {e}" for e in top.errors)],
+                 fragile=list(base.fragile),
+                 fragile_errors=[*base.fragile_errors, *(f"site: {e}" for e in top.fragile_errors)])
+    builtin_ids = {s.id for s in base.fragile}
+    for sig in top.fragile:
+        if sig.id in builtin_ids:
+            rs.fragile_error(f"site: fragile: {sig.id!r} is a built-in signature id: a site may add "
+                             "signatures, never replace one")
+        else:
+            rs.fragile.append(sig)
     disable = site_raw.get("disable") or []
     if not isinstance(disable, list) or not all(isinstance(x, str) for x in disable):
-        rs.errors.append("site: disable must be a list of rule ids")
+        rs.fragile_error("site: disable must be a list of rule ids")
         disable = []
     for rule_id in disable:
-        if not any(r.id == rule_id for r in rs.rules):
+        if rule_id in builtin_ids:
+            rs.fragile_error(f"site: disable: {rule_id!r} is a built-in fragile signature and "
+                             "cannot be disabled")
+        elif not any(r.id == rule_id for r in rs.rules):
             rs.errors.append(f"site: disable: unknown rule id {rule_id!r}")
     rs.rules = [r for r in rs.rules if r.id not in set(disable)]
     for rule in top.rules:
@@ -251,6 +366,74 @@ def matches(device: dict, when: dict, critical: bool = False) -> bool:
 
 def _confirmed_only(device: dict) -> dict:
     return {**device, "ports": [p for p in device["ports"] if not p.get("unconfirmed")]}
+
+
+def _tcp_open(device: dict) -> set[int]:
+    """The open ports a signature reads: every one but a UDP port (the signatures are TCP; RZ-3)."""
+    return {p["port"] for p in device["ports"] if p.get("proto") != "udp"}
+
+
+def _fragile_facts(device: dict, when: dict) -> list[str] | None:
+    """The facts that make `device` match `when`, one per condition in its order; None when one
+    fails. Port and TTL conditions read every host. A vendor condition reads the network card's
+    maker, which only an on-link host (one with a MAC) has: off-link neither form of it holds.
+    On-link, an empty maker is an unknown one."""
+    open_ports = _tcp_open(device)
+    on_link = bool(device.get("macs"))
+    vendor = device.get("vendor") or ""
+    # every member address's ping family (autofragile adds `ttl_families`); a device built
+    # without it has the one inventory kept
+    families = set(device.get("ttl_families", [device.get("os_family_guess")])) - {None}
+    facts = []
+    for key, want in when.items():
+        if key == "ports_any":
+            hit = sorted(set(want) & open_ports)
+            if not hit:
+                return None
+            facts.append(f"TCP {', '.join(map(str, hit))} open")
+        elif key == "ports_all":
+            if not set(want) <= open_ports:
+                return None
+            facts.append(f"TCP {' + '.join(map(str, want))} open")
+        elif key == "ports_only":
+            if not open_ports <= set(want):
+                return None
+            facts.append(f"only TCP {', '.join(map(str, sorted(open_ports)))} open" if open_ports
+                         else "no TCP port open")
+        elif key == "on_link":
+            if on_link is not want:
+                return None
+            facts.append("on the local network" if on_link else "not on the local network")
+        elif key == "ttl_family":
+            hit = sorted(families & set(want if isinstance(want, list) else [want]))
+            if not hit:
+                return None                       # no ping reply: no TTL condition holds
+            facts.append(f"ping TTL family {', '.join(hit)}")
+        elif key == "vendor_regex":
+            if not on_link or not re.search(want, vendor):
+                return None
+            facts.append(f"network card maker {vendor!r}")
+        elif key == "vendor_not_regex":
+            if not on_link or re.search(want, vendor):
+                return None
+            facts.append(f"network card maker {vendor or 'unknown'!r} is not a known PC or "
+                         "server maker")
+        else:
+            raise KeyError(f"not a fragile condition: {key!r}")    # the loader lets none through
+    return facts
+
+
+def fragile_hit(device: dict, when: dict) -> str | None:
+    """Why `device` matches one fragile signature's `when`, or None. It matches on its confirmed
+    ports alone or on all of them, unconfirmed ones included (an unconfirmed port counts): a subset
+    condition (ports_only) can hold on the first and fail on the second."""
+    facts = _fragile_facts(_confirmed_only(device), when)
+    if facts is not None:
+        return "; ".join(facts)
+    facts = _fragile_facts(device, when)
+    if facts is None:
+        return None
+    return "; ".join(facts) + " (an unconfirmed port counts)"
 
 
 def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:

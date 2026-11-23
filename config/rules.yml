@@ -123,3 +123,56 @@ rules:
     title: "Known-exploited CVE (CISA KEV) matched from the service banner only, not confirmed"
     when: { vuln_kev: true, vuln_confidence_in: [banner] }
     action: "Confirm the installed version on the host (a distro may have backported the fix); patch or upgrade if it is affected."
+
+# Auto-fragile signatures (Z0.2; docs/plans/2026-11-20-z0-auto-fragile-signatures.md). After the
+# ports stage every device is tested against EVERY signature (any match, not first match); a match
+# makes all its addresses fragile for the rest of the run: discovery and the port list only.
+# Conditions: ports_any, ports_all, ports_only (every open TCP port is in the list; none open
+# counts), on_link (true: the host has a MAC), ttl_family (unix-like|windows|network-device, or a
+# list: the ping reply's family; no reply matches none), vendor_regex and vendor_not_regex (the
+# network card's maker: on-link only, an empty maker is an unknown one). Ports and TTL fire on every
+# host. A device matches on its confirmed ports alone or on all of them. A site rules.yml may add
+# signatures under `fragile:`; disabling, replacing or re-using a built-in id is a load error, and
+# any error stops the classifier (every host with an open port is then fragile). Every port in a
+# built-in ports_any / ports_all joins the ports stage's extra list (27 ports), except where
+# list_ports is false. BACnet 47808/udp and IPMI 623/udp: not detectable until UDP exists (RZ-3).
+# Vendor lists: check them against real OUI strings (design open question 5).
+fragile:
+  - id: printer-ports
+    when: { ports_any: [9100, 515, 631] }
+  - id: printer-maker
+    when: { on_link: true, vendor_regex: "(?i)hp inc|hewlett|kyocera|ricoh|canon|epson|brother|lexmark|xerox|konica|sharp|toshiba tec", ports_only: [80, 443] }
+  - id: camera-ports
+    when: { ports_any: [554, 37777] }
+  - id: camera-maker
+    when: { on_link: true, vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus" }
+  - id: ot-ics-ports                     # Modbus, S7, EtherNet/IP, DNP3, IEC-104, Niagara Fox, FINS, Red Lion, GE SRTP
+    when: { ports_any: [502, 102, 44818, 20000, 2404, 1911, 4911, 9600, 789, 18245, 18246] }
+  - id: medical-ports                    # DICOM, HL7 MLLP, DICOM alt
+    when: { ports_any: [104, 2575, 11112] }
+  - id: hypervisor-esxi-auth             # VMware auth daemon with the host client
+    when: { ports_all: [902, 443] }
+  - id: hypervisor-esxi-slp
+    when: { ports_all: [427, 443] }
+  - id: hypervisor-vcenter               # VCSA appliance management
+    when: { ports_any: [5480] }
+  - id: hypervisor-proxmox
+    when: { ports_any: [8006] }
+  - id: bmc-maker                        # iDRAC, iLO, XClarity, Supermicro IPMI web (RZ-7); server NICs too: accepted
+    when: { on_link: true, vendor_regex: "(?i)dell|hewlett packard enterprise|lenovo|super ?micro", ports_only: [22, 80, 443, 5900] }
+  - id: power-maker                      # UPS / PDU management cards
+    when: { on_link: true, vendor_regex: "(?i)american power conversion|schneider|eaton|vertiv|liebert|cyberpower|raritan" }
+  - id: voip-maker                       # phone makers only: PBXs listen on SIP too
+    when: { on_link: true, vendor_regex: "(?i)polycom|yealink|grandstream|cisco-linksys|avaya|snom|fanvil", ports_any: [5060, 5061] }
+  - id: network-bgp
+    when: { ports_any: [179] }
+  - id: network-maker                    # network, wireless and ONT makers, any ports or none (RZ-6 a)
+    when: { on_link: true, vendor_regex: "(?i)cisco|juniper|fortinet|palo alto|aruba|mikrotik|routerboard|ubiquiti|netgear|tp-link|d-link|zyxel|sophos|sonicwall|huawei|zte|fiberhome|nokia|calix|alcatel|ruckus|cambium|mimosa|meraki|ruijie|arista|extreme networks|brocade|allied telesis|h3c|tenda|linksys|watchguard|check point|barracuda|peplink|draytek|edgecore|accton" }
+  - id: embedded-ttl                     # a router's or a device's TTL family, any ports
+    when: { ttl_family: network-device }
+  - id: embedded-telnet                  # telnet open and TTL <= 64
+    list_ports: false
+    when: { ttl_family: unix-like, ports_any: [23] }
+  - id: embedded-unknown-maker           # web, telnet or FTP only (at least one) and no known PC or server maker
+    list_ports: false
+    when: { on_link: true, ports_only: [21, 23, 80, 443, 8080], ports_any: [21, 23, 80, 443, 8080], vendor_not_regex: '(?i)\b(dell|hewlett packard enterprise|lenovo|intel corporate|super ?micro|vmware|microsoft|apple|asustek|gigabyte|micro-star|qemu|xensource)\b' }
