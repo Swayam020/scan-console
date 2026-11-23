@@ -424,9 +424,10 @@ def small_network():
     return net
 
 
-def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=None):
+def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=None, recorded=None):
     """The whole fake run. `net` (default small_network()) and `profile_name` change what it scans;
-    `seen`, a dict, gets the run's guard and stage context, so a test can call the guard after it."""
+    `seen`, a dict, gets the run's guard and stage context, so a test can call the guard after it;
+    `recorded` is a run.json `auto_fragile` set the run starts with (a resume, Z0.2 RZ-1)."""
     fake_env, write_tools = fake_tools().fake_env, fake_tools().write_tools
     from scanengine.auditlog import AUDIT
     from scanengine.engagement import load_profiles
@@ -468,6 +469,8 @@ def run_small(tmp_path, monkeypatch, net=None, profile_name="standard", seen=Non
                      scanner_ip=net.scanner, privileged=False,
                      stages={s: StageState() for s in STAGE_ORDER if s in profile["stages"]}
                      | {"analyse": StageState()})
+    if recorded is not None:
+        state.auto_fragile = recorded
     if seen is not None:
         seen.update(guard=g, ctx=ctx, run_dir=run_dir)
     state = run_pipeline(state, ctx, {})

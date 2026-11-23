@@ -588,8 +588,9 @@ def test_the_source_check_catches_each_raw_form():
            "    dataclasses.replace(s, **kw)\n"
            "    Scope(a, b, c, None, n, frozenset())\n"
            "    object.__setattr__(s, 'auto_fragile', x)\n"
-           "    replace(s, limit=())\n")
-    assert [line for line, _ in _scope_calls_with_auto(ast.parse(src))] == [2, 3, 4, 5, 6]
+           "    replace(s, limit=())\n"
+           "    Scope(*parts)\n")
+    assert [line for line, _ in _scope_calls_with_auto(ast.parse(src))] == [2, 3, 4, 5, 6, 8]
 
 
 # --- 8. Z2 finding 6: a site rules file that is not YAML fails closed -------------------------------
@@ -604,3 +605,130 @@ def test_load_layers_turns_a_site_yaml_error_into_a_fragile_error(tmp_path):
     assert [r.id for r in rs.rules] == [r.id for r in base.rules]   # the product layer stands
     with pytest.raises(autofragile.AutoFragileError, match="not YAML"):
         autofragile.classify(tmp_path, {}, make_scope(["192.0.2.0/24"]), rs)
+
+
+# --- 9. fix round 1 (review of 131fe43) ------------------------------------------------------------
+
+def test_every_stage_after_ports_but_wazuh_is_blocked_by_construction(monkeypatch):
+    """Item 1: a probe stage added after `ports` is skipped when the set is not in place, with no
+    list to keep by hand: only NO_PROBE_STAGES (the SIEM read) is let through."""
+    from scanengine import pipeline
+    assert pipeline.NO_PROBE_STAGES == ("wazuh",)
+    order = ("discover", "ports", "versions", "newprobe", "smb", "web", "tls", "ssh", "wazuh")
+    monkeypatch.setattr(pipeline, "STAGE_ORDER", order)
+    assert [n for n in order if pipeline._blocks(n)] == ["versions", "newprobe", "smb", "web",
+                                                         "tls", "ssh"]
+
+
+def test_a_new_stage_after_ports_is_skipped_when_the_hand_off_fails(tmp_path, monkeypatch):
+    from scanengine import pipeline
+    monkeypatch.setattr(pipeline, "STAGE_ORDER", (*pipeline.STAGE_ORDER[:2], "newprobe",
+                                                  *pipeline.STAGE_ORDER[2:]))
+    run, seen = setup(tmp_path), {}
+    fake = FakeGuard(run)
+
+    def refuse(scope):
+        raise Refused("scope change refused: allow differs")
+    fake.widen_scope = refuse
+    reg = registry(seen) | {"newprobe": recorder(seen, "newprobe")}
+    state = run_pipeline(new_state([*ALL, "newprobe"]), make_ctx(run, fake), {}, reg)
+    assert state.stages["newprobe"].state == "skipped" and "newprobe" not in seen
+    assert state.stages["wazuh"].state == "done" and state.state == "partial"
+
+
+def test_rz1_1_at_pipeline_entry_a_recorded_host_gets_no_deep_call(tmp_path, monkeypatch):
+    """Item 2: a run that starts with a recorded set (a resume) on a host the classifier would not
+    flag: the real Guard and stages send it nothing deep, from the first stage on."""
+    recorded = {GOOD: {"signature": "camera-ports", "why": "TCP 554 open"}}
+    net, state, lines = run_small(tmp_path, monkeypatch, recorded=recorded)
+    assert state.auto_fragile == recorded                 # the classifier adds nothing here
+    # applied at entry: the guard took the set before the first tool started, not only after ports
+    first = lines[0]
+    assert (first["result"], first["tool"], first["auto_fragile"]) == ("WIDENED", "widen_scope",
+                                                                        [GOOD])
+    deep = _deep(lines)
+    tools = {x["tool"] for x in deep}
+    # nxc: .2 is the only non-site-fragile host with 445, so no SMB call is left at all
+    assert tools >= {"nmap", "httpx", "ssh-audit"} and tools & {"testssl", "testssl-mass"}
+    assert state.stages["smb"].counts.get("hosts", 0) == 0
+    assert not [x for x in deep if GOOD in _names(x)]
+    assert not [x for x in lines if x["result"] == "REFUSED"]
+    assert state.state == "done"
+
+
+def test_analyse_runs_on_the_product_rules_when_the_site_file_is_not_yaml(tmp_path):
+    """Item 3: the new analyse result is pinned: done, the product rules, the error recorded."""
+    run, seen = setup(tmp_path), {}
+    site = tmp_path / "site-rules.yml"
+    site.write_text("rules: [\n")
+    state = run_pipeline(new_state(ALL), make_ctx(run, site_rules=site), {}, registry(seen))
+    assert state.stages["analyse"].state == "done"
+    errors = json.loads((run / "findings.json").read_text())["rule_errors"]
+    assert any(e.startswith("site: site-rules.yml: not YAML") for e in errors)
+
+
+def _unreadable(tmp_path, kind):
+    site = tmp_path / "site-rules.yml"
+    if kind == "missing":
+        return site
+    if kind == "directory":
+        site.mkdir()
+        return site
+    site.write_bytes(b"fragile: \xff\xfe\n")               # not UTF-8
+    return site
+
+
+@pytest.mark.parametrize("kind,err", [("missing", "FileNotFoundError"),
+                                      ("directory", "IsADirectoryError"),
+                                      ("not utf-8", "UnicodeDecodeError")])
+def test_load_layers_turns_an_unreadable_site_file_into_a_fragile_error(tmp_path, kind, err):
+    rs = rules.load_layers(CONFIG / "rules.yml", _unreadable(tmp_path, kind))
+    assert rs.fragile_errors[-1].startswith(f"site: site-rules.yml: unreadable: {err}")
+    assert rs.fragile_errors[-1] in rs.errors
+    assert [r.id for r in rs.rules] == [r.id for r in rules.load(CONFIG / "rules.yml").rules]
+    with pytest.raises(autofragile.AutoFragileError, match="unreadable"):
+        autofragile.classify(tmp_path, {}, make_scope(["192.0.2.0/24"]), rs)
+
+
+def test_a_range_touching_a_site_net_and_an_auto_host_is_marked_auto(tmp_path):
+    """Item 4: 192.0.2.0/24 holds the site's .200 and the auto .12: the refusal says auto-fragile."""
+    ctx = Ctx(base_scope().with_auto_fragile([PRINTER]), tmp_path, tmp_path / "tpl")
+    anything = {"anything": grammar.Grammar(positional=lambda value, ctx: value)}
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"anything": ECHO}, anything, intensity=TODAY)
+    with pytest.raises(Refused) as exc:
+        g.call("anything", ["192.0.2.0/24"], "a.log")
+    assert str(exc.value) == _guard.AUTO_FRAGILE_REFUSAL + "192.0.2.0/24" + _guard.AUTO_MARK
+
+
+def test_a_range_holding_only_site_fragile_hosts_keeps_the_site_text(tmp_path):
+    ctx = Ctx(base_scope().with_auto_fragile([PRINTER]), tmp_path, tmp_path / "tpl")
+    anything = {"anything": grammar.Grammar(positional=lambda value, ctx: value)}
+    g = Guard(ctx, tmp_path / "audit.jsonl", {"anything": ECHO}, anything, intensity=TODAY)
+    with pytest.raises(Refused) as exc:
+        g.call("anything", ["192.0.2.192/26"], "a.log")       # .200 only
+    assert str(exc.value) == FRAGILE_REFUSAL + "192.0.2.192/26"
+
+
+def test_the_hand_off_never_crashes_on_counts_none(tmp_path):
+    """Item 5: counts become a dict before anything is written into them."""
+    from scanengine import pipeline
+    run = setup(tmp_path)
+    stage = StageState(state="done", counts=None)
+    ctx = make_ctx(run)                                      # no hosts.json: the hand-off fails
+    blocked = pipeline._hand_off(new_state(ALL), ctx, {}, stage)
+    assert blocked is not None and isinstance(stage.counts["auto_fragile_s"], float)
+    assert stage.state == "partial"
+
+
+def test_widen_refusal_refuses_a_scope_subclass(tmp_path):
+    """Item 6: exactly a Scope; a subclass could answer is_fragile its own way."""
+    class LooseScope(Scope):
+        def is_fragile(self, ip):
+            return False
+    s = base_scope()
+    loose = LooseScope(s.allow, s.deny, s.fragile, s.limit, s.name_addresses,
+                       frozenset({PRINTER}))
+    assert _guard.widen_refusal(s, loose) is not None
+    g = real_guard(tmp_path)
+    with pytest.raises(Refused, match="LooseScope"):
+        g.widen_scope(loose)
