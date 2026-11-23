@@ -36,6 +36,7 @@ from pathlib import Path
 from scanengine import cdn
 from scanengine.oui import vendor
 from scanengine.parsers import parse_httpx, parse_nuclei
+from scanengine.run import check_schema
 from scanengine.scope import Scope, ip_key
 from scanengine.wazuh import parse_agents
 
@@ -93,7 +94,9 @@ def _run_reference(run_dir: Path) -> int | None:
     """run.json's `started` as epoch seconds: the clock staleness is measured to. None when the
     folder holds no run.json or none worth reading."""
     try:
-        started = json.loads((run_dir / "run.json").read_text()).get("started")
+        raw = json.loads((run_dir / "run.json").read_text())
+        check_schema(raw, run_dir / "run.json")    # a newer major reads as unreadable (SCH1)
+        started = raw.get("started")
     except (OSError, ValueError, AttributeError):
         return None
     from scanengine.coverage import run_epoch         # noqa: PLC0415 - see _age
