@@ -88,7 +88,7 @@ def _offer(rule: RoleRule, evidence: str, because: str) -> dict:
 
 # --- the four near misses, and the port nobody mentions --------------------------------------
 
-def _answers_on(rule: RoleRule, device: dict) -> dict | None:
+def _answers_on(rule: RoleRule, device: dict, auto: bool = False) -> dict | None:
     """The device answers on a port this rule asks for, so the shipped rule is the answer whole — it
     simply never got to this device, which is why a site may want it as a rule of its own."""
     hit = _open_ports(device) & set(_ports_of(rule.when.get("ports_any")))
@@ -99,7 +99,7 @@ def _answers_on(rule: RoleRule, device: dict) -> dict | None:
                   f"rule of its own says so for this one")
 
 
-def _one_port_short(rule: RoleRule, device: dict) -> dict | None:
+def _one_port_short(rule: RoleRule, device: dict, auto: bool = False) -> dict | None:
     """A `ports_all` rule this device misses by ONE port — the role it nearly got, named with the
     port it is missing, which is the one thing a person can go and check."""
     want = set(_ports_of(rule.when.get("ports_all")))
@@ -112,7 +112,17 @@ def _one_port_short(rule: RoleRule, device: dict) -> dict | None:
                   f"scanned before pasting this to give it {rule.role} anyway")
 
 
-def _vendor_of_a_role(rule: RoleRule, device: dict) -> dict | None:
+AUTO_NOTE = "this host is treated as fragile automatically, so it was only port-listed"
+
+
+def _is_auto(device: dict, auto_fragile) -> bool:
+    """The device has an address the scanner judged fragile (and the site's own list does not name:
+    the caller passes only those). Its advice never offers scope.fragile: it is already treated so."""
+    ips = device.get("ips")
+    return any(ip in auto_fragile for ip in ips if isinstance(ip, str)) if isinstance(ips, list) else False
+
+
+def _vendor_of_a_role(rule: RoleRule, device: dict, auto: bool = False) -> dict | None:
     """A `vendor_regex` that matched a device this run gave another role to, or none: the evidence
     quotes the regex it matched, so a reader can see why this role is being offered."""
     want = rule.when.get("vendor_regex")
@@ -127,7 +137,8 @@ def _vendor_of_a_role(rule: RoleRule, device: dict) -> dict | None:
         return None
     return _offer(rule, f'vendor "{vendor}" matches {want}',
                   f"the shipped {rule.role} rule names this vendor and this device did not get "
-                  f"that role: a site rule of its own gives it, or scope.fragile excuses it")
+                  f"that role: a site rule of its own gives it" +
+                  (f"; {AUTO_NOTE}" if auto else ", or scope.fragile excuses it"))
 
 
 def _edits(name: str) -> list[str]:
@@ -138,7 +149,7 @@ def _edits(name: str) -> list[str]:
     return out + [name[:i] + c + name[i:] for i in range(len(name) + 1) for c in EDIT_ALPHABET]
 
 
-def _one_character_from(rule: RoleRule, device: dict) -> dict | None:
+def _one_character_from(rule: RoleRule, device: dict, auto: bool = False) -> dict | None:
     """A `name_regex` a name would match after one character's difference: close enough for a
     person to read the name again, too close to call a host what it is nearly called."""
     want = rule.when.get("name_regex")
@@ -155,11 +166,12 @@ def _one_character_from(rule: RoleRule, device: dict) -> dict | None:
         if near is not None:
             return _offer(rule, f'name "{name}" is one character from {want}: {near!r} matches',
                           f"a name this close to the shipped {rule.role} rule is worth reading "
-                          f"again: say which of the two is wrong, or scope.fragile excuses it")
+                          f"again: say which of the two is wrong" +
+                          (f"; {AUTO_NOTE}" if auto else ", or scope.fragile excuses it"))
     return None
 
 
-def _nobody_mentions(ports: set[int], roles: list[RoleRule]) -> list[dict]:
+def _nobody_mentions(ports: set[int], roles: list[RoleRule], auto: bool = False) -> list[dict]:
     """Each open port no role in either layer names, highest port first. The port is the fact and
     the role is the question, so this one carries `unknown` and the port as its condition: the only
     suggestion that is not a shipped rule, and it still invents no role."""
@@ -170,20 +182,24 @@ def _nobody_mentions(ports: set[int], roles: list[RoleRule]) -> list[dict]:
     return [{"role": UNKNOWN, "when": {"ports_any": [port]},
              "evidence": f"{port} open and no shipped rule names it",
              "because": f"only a person can say what answers on {port}: name it a role in "
-                        f"sites/NAME/rules.yml, or move the host to scope.fragile"}
+                        f"sites/NAME/rules.yml" +
+                        (f"; {AUTO_NOTE}" if auto else ", or move the host to scope.fragile")}
             for port in sorted(ports - mentioned, reverse=True)]
 
 
 READERS = (_answers_on, _one_port_short, _vendor_of_a_role, _one_character_from)
 
 
-def suggest(device: dict, roles: list[RoleRule]) -> list[dict]:
+def suggest(device: dict, roles: list[RoleRule], auto_fragile=frozenset()) -> list[dict]:
     """What a person could write for this device, most specific answer first: every rule they were
     handed that this device answers, nearly answers or nearly gets by name, then every open port
     none of them mentions, highest first. Read-only and repeatable, so a page may run it over an
-    inventory as many times as it renders."""
-    got = [s for read in READERS for rule in roles for s in [read(rule, device)] if s]
-    got += _nobody_mentions(_open_ports(device), roles)
+    inventory as many times as it renders. `auto_fragile` is the addresses the scanner judged fragile
+    that the site's own list does not name: for a device holding one, the advice says the host is
+    treated as fragile automatically and never offers `scope.fragile`."""
+    auto = _is_auto(device, auto_fragile)
+    got = [s for read in READERS for rule in roles for s in [read(rule, device, auto)] if s]
+    got += _nobody_mentions(_open_ports(device), roles, auto)
     seen: set[tuple] = set()
     out = []
     for s in got:                               # one suggestion per role and condition, first wins
