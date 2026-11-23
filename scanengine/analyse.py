@@ -6,6 +6,7 @@ from pathlib import Path
 from scanengine import coverage as cov
 from scanengine import cdn, inventory, rulestats, rules, vulns
 from scanengine.diff import diff, previous_run
+from scanengine.run import check_schema
 from scanengine.scope import Scope
 
 
@@ -19,6 +20,8 @@ def _run_record(run_dir: Path) -> dict:
     """run.json as written, or {}: the fleet finding needs only its start and scope hash."""
     try:
         raw = json.loads((run_dir / "run.json").read_text())
+        if isinstance(raw, dict):
+            check_schema(raw, run_dir / "run.json")    # a newer major reads as unreadable (SCH1)
     except (OSError, ValueError):
         return {}
     return raw if isinstance(raw, dict) else {}

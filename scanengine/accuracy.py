@@ -30,7 +30,7 @@ from pathlib import Path
 
 import yaml
 
-from scanengine.run import RUN_ID_RE
+from scanengine.run import RUN_ID_RE, check_schema
 
 TRUTH_VERSION = 1
 TOP_KEYS = {"version", "hosts"}
@@ -345,6 +345,8 @@ def _run_meta(run_dir: Path) -> dict:
     unreadable run.json gives None for each, never a stop: the inventory is what gets scored."""
     try:
         raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            check_schema(raw, run_dir / "run.json")    # a newer major reads as unreadable (SCH1)
     except (OSError, ValueError):
         raw = {}
     if not isinstance(raw, dict):
