@@ -396,7 +396,11 @@ def _scan_gaps(run: RunState) -> dict | None:
                             for g in rows("ports", "failed_groups", ("group", "hosts", "reason"))],
             "unmapped_tech": tally("pass_b_unmapped_tech"),
             "unmapped_templates": tally("pass_b_unmapped_templates")}
-    return gaps if any(gaps.values()) else None
+    if not any(gaps.values()):
+        return None
+    from scanengine.nuclei_pass_b import PASS_B_TAG_MAX
+    gaps["tag_max"] = PASS_B_TAG_MAX       # a tag over it is dropped: nothing ran (tfw4 re-review N1)
+    return gaps
 
 
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,

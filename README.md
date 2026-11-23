@@ -233,7 +233,7 @@ schedule.
 
 The guard injects every rate and limit, so no stage can pass a louder value. Two presets set them:
 `scale` (the default: web_rps 800 scan-wide and 50 per device, port_rate 1,000 pps scan-wide and 20 per
-device, 16 nuclei and 16 nmap -sV calls at once, tls_parallel 8) and `today` (the calls the engine made
+device, 16 nuclei and 16 nmap calls at once (-sV or port confirmation), tls_parallel 8) and `today` (the calls the engine made
 before the speed work: 50 req/s, 300 pps, one call per tool family, tls_parallel 4). Product ceilings cap
 everything: web_rps 1,600, 150 per device, web_concurrency 25, 32 devices in parallel, port_rate 2,000,
 300 pps per device, 32 version calls, tls_parallel 16; no nmap call ever exceeds 300 pps, and httpx never
@@ -241,7 +241,7 @@ goes above its own 50 req/s and 10 threads. The guard also never lets one family
 scan-wide rate. A site picks a preset or lower values in `site.yml`; an engagement can only lower them, and
 `scan engagement new --network-limit` (a network with a traffic limit or sensitive equipment) approves
 `today`, capped by the client's own numbers if any. The approval's `checksum:` binds what it said, anything
-above a ceiling is clamped, and the run prints where each value came from. Speed table and when to choose
+above a ceiling is clamped, and the run prints where each cap or clamp came from. Speed table and when to choose
 `today`: `docs/ops/runbook.md`. Details: `scanengine/intensity.py`, `scanengine/guard.py`.
 
 ## SIEM fleet coverage

@@ -58,3 +58,16 @@ def test_changes_section_names_hosts_whose_versions_were_not_checked(tmp_path):
     page = render_html(build_context(plant(tmp_path, artefacts=files),
                                      load_site(SITE, root=tmp_path), NOW))
     assert "Version changes not checked" in page and "192.0.2.5" in page
+
+
+def test_a_tag_too_broad_for_pass_b_is_marked_not_run(tmp_path):
+    """tfw4 re-review N1: a name whose tag holds more than PASS_B_TAG_MAX templates is dropped, so
+    nothing ran for it; the report must not read as if those templates ran."""
+    from scanengine.nuclei_pass_b import PASS_B_TAG_MAX
+    web = StageState("done", counts={"pass_b_unmapped_tech": {"WordPress": 3},
+                                     "pass_b_unmapped_templates": {"wordpress": PASS_B_TAG_MAX + 900,
+                                                                   "odd": 1, "none": 0}})
+    section = html_for(tmp_path, web=web).split("What the scan could not check", 1)[1].split("<h", 1)[0]
+    assert f"wordpress: {PASS_B_TAG_MAX + 900} (too broad, not run)" in section
+    assert "odd: 1;" in section and "odd: 1 (too broad" not in section
+    assert "none: 0 (nothing to run)" in section
