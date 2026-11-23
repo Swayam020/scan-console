@@ -293,8 +293,10 @@ def _unconfirmed_ports(device: dict, when: dict, critical: bool) -> list[int]:
     if not marked or matches(_plain(device), when, critical):
         return []
     leaned = marked & {n for k in ("ports_all", "ports_any") for n in when.get(k, [])}
-    # the role's ports count only when the confirmed role would fail role_in (tpm3 re-review minor 2):
-    # when it passes, the role is not what the hit rests on
+    # the role's ports count only when the confirmed role would fail role_in (tpm3 re-review minor 2).
+    # Caveat (tpm4 review minor 1, NEXT 45): a site rule whose own unconfirmed port moves the
+    # confirmed ports to a third role outside role_in still rests on the role's ports too; the hit
+    # stays marked, but the list names only the rule's own port. No shipped rule can do this.
     if "role_in" in when and device.get("role_confirmed", device.get("role")) not in when["role_in"]:
         leaned |= set(device.get("role_unconfirmed_ports") or ())
     # `or sorted(marked)`: defensive, as in assign_roles; not reached with today's conditions (the

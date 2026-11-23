@@ -194,7 +194,7 @@ def speed_summary(intensity: Intensity | None) -> str:
         rest = [f"{k} {v}" for k, v in at_most.items() if k not in ("web_rps", "port_rate")]
         return "limited: " + ", ".join([f"network limit ({_rates(rps, pps)})", *rest])
     # scale with client numbers: the two rates in the tool-kind words of R30, other keys by name
-    kinds = {"web_rps": "web scanners at most {} req/s", "port_rate": "port scanners at most {} pps"}
+    kinds = {"web_rps": _WEB_WORDS, "port_rate": _PORT_WORDS}
     named = [kinds[k].format(at_most[k]) for k in kinds if k in at_most]
     return "limited: " + "; ".join([*named, *(f"{k} {v}" for k, v in at_most.items() if k not in kinds)])
 
@@ -202,7 +202,11 @@ def speed_summary(intensity: Intensity | None) -> str:
 def _rates(rps: int, pps: int) -> str:
     """The two rates the approval and the report state, per tool kind (R30): -sV/NSE, testssl, nxc
     and ssh-audit are not claimed, because no rate here bounds them."""
-    return f"web scanners at most {rps} req/s; port scanners at most {pps} pps"
+    return f"{_WEB_WORDS.format(rps)}; {_PORT_WORDS.format(pps)}"
+
+
+_WEB_WORDS = "web scanners at most {} req/s"     # R30: one place for the tool-kind words
+_PORT_WORDS = "port scanners at most {} pps"
 
 
 def run_speed_line(resolved: Intensity) -> str:
