@@ -108,8 +108,9 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
             keep = lambda t: {ip: v for ip, v in t.items()   # noqa: E731
                               if not ctx.scope.is_fragile(ip)}
             versions = _read_json(ctx, "versions.json")
-            urls = web.candidate_urls(keep(versions) if versions is not None else None, keep(ports))
-            return {"services": len(urls)}
+            # what web.run selects (web._candidates, read only), name-run URLs not counted (deferred)
+            cands = web._candidates(keep(versions) if versions is not None else None, keep(ports))
+            return {"services": len(cands)}
         if name == "tls":
             from scanengine.stages import tls
             todo = tls.targets(ctx)

@@ -359,3 +359,71 @@ def test_report_counts_cell_and_skipped_stage(tmp_path):          # m2, m3
 def _mk(tmp_path, name):
     (tmp_path / name).mkdir()
     return tmp_path / name
+
+
+def test_quick_web_matches_the_measured_office_run():              # N1: 91 URLs took 28 s
+    est = estimate("web", {"services": 91, "nuclei": False}, SCALE)
+    assert 26 <= est <= 30 and over_twice(est, 28) is False
+
+
+def test_pipeline_quick_profile_uses_the_httpx_only_path(tmp_path):   # N2
+    port = {"port": 80, "proto": "tcp", "service": "http", "product": ""}
+    ports = {f"192.0.2.{n}": [port] for n in range(1, 5)}
+    quick = _stage_counts(_planted(_mk(tmp_path, "q"), ports), "web", 4, {"nuclei": False})
+    full = _stage_counts(_planted(_mk(tmp_path, "f"), ports), "web", 4, {"nuclei": True})
+    assert quick["estimate_s"] == estimate("web", {"services": 4, "nuclei": False}, SCALE)
+    assert quick["estimate_s"] < full["estimate_s"]
+
+
+def test_exact_counts_leave_out_fragile_hosts(tmp_path):          # N3
+    from helpers import make_scope
+    port = {"port": 80, "proto": "tcp", "service": "http", "product": ""}
+    ports = {f"192.0.2.{n}": [port] for n in (1, 2, 3)}
+    scope = make_scope(["192.0.2.0/29"], (), ["192.0.2.3"])      # .3 is fragile, with an open port
+
+    def counts(name, run):                    # today: one call, so the estimate follows the count
+        def stub(ctx):
+            return StageResult("done", counts={"hosts": 6, "with_open": 3})
+        reg = {"discover": stub, "ports": stub, name: lambda c: StageResult("done", counts={})}
+        st = run_pipeline(new_state(["discover", "ports", name]),
+                          make_ctx(run, intensity=TODAY, scope=scope, profile={"nuclei": True}),
+                          {}, reg)
+        return st.stages[name].counts
+    v = counts("versions", _planted(_mk(tmp_path, "v"), ports))
+    assert v["estimate_basis"] == "exact"
+    assert v["estimate_s"] == estimate("versions", {"hosts": 2}, TODAY) \
+        != estimate("versions", {"hosts": 3}, TODAY)
+    w = counts("web", _planted(_mk(tmp_path, "w"), ports))
+    assert w["estimate_basis"] == "exact"
+    assert w["estimate_s"] == estimate("web", {"services": 2, "web_split": False}, TODAY) \
+        != estimate("web", {"services": 3, "web_split": False}, TODAY)
+
+
+def test_web_counts_a_host_without_a_versions_entry(tmp_path):     # N4
+    p80 = {"port": 80, "proto": "tcp", "service": "http", "product": ""}
+    p443 = {"port": 443, "proto": "tcp", "service": "https", "product": ""}
+    ports = {"192.0.2.1": [p80], **{f"192.0.2.{n}": [p443] for n in range(2, 14)}}
+    versions = {"192.0.2.1": {"ports": [{"port": 80, "service": "http", "scripts": ""}]}}
+    from scanengine.stages import web
+    urls = len(web._candidates(versions, ports))
+    assert urls == 1 + 12 * 2                  # 443 is probed as https then http, no entry needed
+    got = _stage_counts(_planted(_mk(tmp_path, "n"), ports, versions), "web", 13, {"nuclei": False})
+    assert got["estimate_basis"] == "exact"
+    assert got["estimate_s"] == estimate("web", {"services": urls, "nuclei": False}, SCALE)
+    assert got["estimate_s"] > estimate("web", {"services": 1, "nuclei": False}, SCALE)
+
+
+def test_exact_tls_count(tmp_path):
+    run = _planted(_mk(tmp_path, "t"), {"192.0.2.1": [{"port": 443}]},
+                   {"192.0.2.1": {"ports": [{"port": 443, "service": "https", "scripts": "",
+                                             "product": ""}]}})
+    got = _stage_counts(run, "tls", 1)
+    assert got["estimate_basis"] == "exact" and got["estimate_s"] == 60   # 1 target, 1 round
+
+
+def test_estimate_basis_stays_out_of_the_words():                  # N5
+    from app import views
+    counts = {"live": 3, "estimate_s": 60, "estimate_basis": "exact"}
+    assert views.counts_text(counts) == "live 3 · estimate 1 min"
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
+    assert 'key !== "estimate_basis"' in js

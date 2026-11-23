@@ -27,7 +27,7 @@
 <body>
 {% macro counts_cell(counts) -%}
 {# estimate_s / actual_s are in the Stage times table, not repeated here #}
-{% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s")) | list if counts else [] %}
+{% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s", "estimate_basis")) | list if counts else [] %}
 {% if shown %}{% for k, v in shown %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}
 {%- endmacro %}
 {% macro host(ip) -%}

@@ -6,7 +6,7 @@ never flagged. The pipeline records it as `estimate_s` beside the stage's `actua
 appendix flags a stage whose actual is over twice its estimate (`over_twice`).
 
 Every rate is read from the functions the guard injects its flags from (scanengine.intensity:
-httpx_limits, naabu_rate, nmap_lone_rate, nuclei_rl, slots_of, tls_parallel_of), never a re-typed number, so a
+naabu_rate, nmap_lone_rate, nuclei_rl, slots_of, tls_parallel_of), never a re-typed number, so a
 change to a preset, a site cap or a ceiling moves the estimate with it. The per-unit costs below are
 measured or tabled in docs/superpowers/specs/2026-11-20-scan-speed-design.md ("spec") and are
 counted only where the product wires them today (ledger: Task 13 counts only what is wired).
@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 
-from scanengine.intensity import (Intensity, NMAP_HOSTGROUP_MAX, httpx_limits, naabu_rate, nmap_lone_rate,
+from scanengine.intensity import (Intensity, NMAP_HOSTGROUP_MAX, naabu_rate, nmap_lone_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 
 # discover: spec 3 "discover (nmap -sn + ping) 39 s" for a /24 (254 targets). 39 s x 300 pps
@@ -52,9 +52,9 @@ WEB_REQUESTS_PER_SERVICE_SPLIT = 3700
 # ... and today / the R18 fallback (nuclei -as for pass B), spec 3: pass A about 2,726 requests per
 # service, pass B 24 min 26 s at 50 req/s = 73,300 requests over 19 services = about 3,858.
 WEB_REQUESTS_PER_SERVICE_AS = 2726 + round((24 * 60 + 26) * 50 / 19)
-# web with `nuclei: false` (the quick profile): httpx only. About 3 requests per candidate URL (probe,
-# title and tech follow-up) at httpx's own rate min(web_rps, 50). [J] a judgement, not a measurement.
-HTTPX_REQUESTS_PER_URL = 3
+# web with `nuclei: false` (the quick profile): httpx only. Measured on the office quick run
+# 20261120_150000: 91 candidate URLs, web stage 28 s = about 0.31 s per URL (pen R26).
+HTTPX_S_PER_URL = 28 / 91
 # tls: spec 4 "about 1 min each"; spec 6.7 "36 min at 8" for 290 targets = one round of
 # `tls_parallel` targets per minute. A round is that many targets at once.
 TLS_S_PER_ROUND = 60
@@ -112,7 +112,7 @@ def _web(c: dict, i: Intensity) -> int | None:
     if (services := _share(c, "services", WEB_SERVICES_PER_OPEN_HOST)) is None:
         return None
     if not c.get("nuclei", True):                 # quick: httpx only, no nuclei calls
-        return math.ceil(services * HTTPX_REQUESTS_PER_URL / httpx_limits(i)[0])
+        return math.ceil(services * HTTPX_S_PER_URL)
     slots = slots_of(i, "nuclei")
     split = bool(c.get("web_split", slots > 1)) and slots > 1
     requests = WEB_REQUESTS_PER_SERVICE_SPLIT if split else WEB_REQUESTS_PER_SERVICE_AS
