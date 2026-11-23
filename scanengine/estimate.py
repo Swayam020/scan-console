@@ -36,9 +36,6 @@ DISCOVER_FLOOR_S_PER_TARGET = 39 / 254
 # ports, confirm step: spec 6.7 "confirm: about 20 s (office, 75 live) / about 3 min (1,000)":
 # 0.25 s per live host sits between the two (0.27 and 0.18).
 CONFIRM_S_PER_LIVE_HOST = 0.25
-# the signature ports the ports stage lists in its extra call (RZ-4): the count the estimate bills
-# when the ruleset is broken and extra_ports cannot be asked (the pipeline records the basis)
-FALLBACK_EXTRA_PORTS = 27
 FULL_PORTS = 65535                      # naabu's "full"
 NMAP_TOP_MAX = 1000                     # ports.NMAP_TOP_MAX: without naabu nmap scans the top 1,000 only
 # versions: spec 6.7 "ceil(hosts/slots) x 60": one nmap -sV call per device takes about a minute (spec

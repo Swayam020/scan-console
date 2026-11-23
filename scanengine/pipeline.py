@@ -12,12 +12,12 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import analyst, autofragile, cdn, rules, exceptions as site_exceptions, inventory, report, vulns
+from scanengine import analyst, autofragile, cdn, exceptions as site_exceptions, inventory, report, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
 from scanengine.guard import Stopped
-from scanengine.estimate import FALLBACK_EXTRA_PORTS, estimate
+from scanengine.estimate import estimate
 from scanengine.intensity import clamp_to_ceiling, slots_of
 from scanengine.run import PROBLEM_STATES, RunState, now_iso
 from scanengine.site import SiteError, scope_sha256
@@ -75,15 +75,13 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
             return {}
         naabu = usable(ctx, "naabu") is not None
         out = {"hosts": live, "naabu": naabu, "ports": ctx.profile.get("top_ports", 100)}
-        # the extra call's port count from the helper the ports stage uses (Z4); a broken ruleset
-        # must not stop the estimate: bill the 27 and record it as the basis
-        try:
-            ruleset = rules.load_layers(Path(ctx.config_dir) / "rules.yml", ctx.site_rules)
-            out["extra"] = len(autofragile.extra_ports(ctx.profile, ctx.ports_extra, ruleset, naabu))
-        except Exception:
-            full = ctx.profile.get("top_ports", 100) == "full"
-            out["extra"] = 0 if full and naabu else FALLBACK_EXTRA_PORTS
-            out["basis"] = "fallback_27"
+        # the extra call's ports from the helper the ports stage calls, with the stage's own inputs
+        # (Z4); a broken ruleset bills what the stage then scans and records why
+        extra, why = autofragile.extra_ports_or_why(ctx.profile, ctx.ports_extra, ctx.config_dir,
+                                                    ctx.site_rules, naabu)
+        out["extra"] = len(extra)
+        if why:
+            out["basis"], out["extra_error"] = "signature_ports_failed", why
         return out
     with_open = up("ports", "with_open")
     if with_open is not None and state.stages["ports"].state == "partial":
@@ -182,6 +180,8 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         extra = {} if est is None else {"estimate_s": est}
         if est is not None and basis:
             extra["estimate_basis"] = basis
+            if cin.get("extra_error"):
+                extra["estimate_extra_error"] = cin["extra_error"]
         stage.counts = dict(extra)
         state.save(ctx.run_dir)
 

@@ -85,7 +85,7 @@ if (run) {
     return minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes / 60} h`;
   };
   const countsText = (counts) => Object.entries(counts || {})
-    .filter(([key, value]) => key !== "estimate_basis"
+    .filter(([key, value]) => key !== "estimate_basis" && key !== "estimate_extra_error"
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))
     .map(([key, value]) => (key in TIME_COUNTS && typeof value === "number")
       ? `${TIME_COUNTS[key]} ${durationText(value)}` : `${key.replace(/_/g, " ")} ${value}`)

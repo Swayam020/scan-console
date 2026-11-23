@@ -460,18 +460,18 @@ from scanengine import autofragile, rules                      # noqa: E402
 from helpers import tool_infos                                  # noqa: E402
 
 # the design's time table: hosts x 27 / rate (naabu_rate or nmap_lone_rate), in seconds
-Z4_CELLS = [("scale", SCALE, 254, True, 6.9), ("scale", SCALE, 254, False, 22.9),
-            ("scale", SCALE, 1000, True, 27.0), ("scale", SCALE, 1000, False, 90.0),
-            ("today", TODAY, 254, True, 22.9), ("today", TODAY, 254, False, 22.9),
-            ("today", TODAY, 1000, True, 90.0), ("today", TODAY, 1000, False, 90.0)]
+Z4_CELLS = [(SCALE, 254, True, 6.9), (SCALE, 254, False, 22.9),
+            (SCALE, 1000, True, 27.0), (SCALE, 1000, False, 90.0),
+            (TODAY, 254, True, 22.9), (TODAY, 254, False, 22.9),
+            (TODAY, 1000, True, 90.0), (TODAY, 1000, False, 90.0)]
 
 
 def _real_ruleset():
     return rules.load_layers(CONFIG / "rules.yml", None)
 
 
-@pytest.mark.parametrize("name,preset,hosts,naabu,seconds", Z4_CELLS)
-def test_z4_table_cell(name, preset, hosts, naabu, seconds):
+@pytest.mark.parametrize("preset,hosts,naabu,seconds", Z4_CELLS)
+def test_z4_table_cell(preset, hosts, naabu, seconds):
     n = len(autofragile.extra_ports({"top_ports": 100}, (), _real_ruleset(), naabu))
     assert n == 27                                  # the length comes from extra_ports, not typed here
     base = {"hosts": hosts, "ports": 100, "naabu": naabu}
@@ -528,19 +528,21 @@ def test_z4_counts_in_takes_the_list_length_from_extra_ports(tmp_path):
     assert _ports_counts(run, {"top_ports": "full"}, tool_infos("nmap", "naabu"))["extra"] == 0
 
 
-def test_z4_broken_ruleset_falls_back_to_27_and_records_it(tmp_path, ):
+def test_z4_broken_ruleset_bills_what_the_stage_scans(tmp_path):
     run = setup(tmp_path)
     (run / "rules.yml").write_text("fragile: [this is not a signature]\n")
     tools = tool_infos("nmap", "naabu")
-    got = _ports_counts(run, {"top_ports": 100}, tools)
-    assert got["extra"] == 27 and got["basis"] == "fallback_27"
-    (run / "rules.yml").unlink()                     # no file at all
-    assert _ports_counts(run, {"top_ports": 100}, tools)["extra"] == 27
+    profile = {"top_ports": 1000, "extra_ports": [11434, 7860]}
+    got = _ports_counts(run, profile, tools, ports_extra=(7860, 8080))
+    assert got["extra"] == 3                         # profile + site extras, once each: no signature ports
+    assert got["basis"] == "signature_ports_failed" and got["extra_error"]
+    (run / "rules.yml").unlink()                     # no file at all: the same
+    assert _ports_counts(run, {"top_ports": 100}, tools)["extra"] == 0
     full = _ports_counts(run, {"top_ports": "full"}, tools)      # full with naabu still bills 0
     assert full["extra"] == 0
 
 
-def test_z4_fallback_basis_reaches_run_json(tmp_path):
+def test_z4_failure_reaches_run_json_with_its_error(tmp_path):
     run = setup(tmp_path)
     (run / "rules.yml").write_text("fragile: [broken]\n")
     state = run_pipeline(new_state(["discover", "ports"]),
@@ -548,4 +550,20 @@ def test_z4_fallback_basis_reaches_run_json(tmp_path):
                          {"discover": lambda c: StageResult("done", counts={"targets": 6, "live": 6}),
                           "ports": lambda c: StageResult("done", counts={})})
     c = state.stages["ports"].counts
-    assert c["estimate_s"] > 0 and c["estimate_basis"] == "fallback_27"
+    assert c["estimate_s"] > 0 and c["estimate_basis"] == "signature_ports_failed"
+    assert c["estimate_extra_error"]
+    from app.views import HIDDEN_COUNTS
+    assert "estimate_extra_error" in HIDDEN_COUNTS
+
+
+def test_z4_site_rules_reaching_the_helper(tmp_path):
+    run = setup(tmp_path)
+    tools = tool_infos("nmap", "naabu")
+    bad = tmp_path / "bad.yml"                       # reuses a built-in id: a load error
+    bad.write_text("fragile:\n  - id: printer-ports\n    when: { ports_any: [1] }\n")
+    got = _ports_counts(run, {"top_ports": 100}, tools, site_rules=bad)
+    assert got["basis"] == "signature_ports_failed" and "built-in" in got["extra_error"]
+    good = tmp_path / "good.yml"
+    good.write_text("fragile:\n  - id: site-lab-plc\n    when: { ports_any: [8888] }\n")
+    got = _ports_counts(run, {"top_ports": 100}, tools, site_rules=good)
+    assert got["extra"] == 27 and "basis" not in got

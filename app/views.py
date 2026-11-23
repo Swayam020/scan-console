@@ -84,7 +84,7 @@ QUIET_COUNTS = ("unparsed", "errors", "dropped", "rule_errors")
 
 
 # the two times each stage records (scanengine.estimate, Z0): read as times, not as "estimate s 120"
-HIDDEN_COUNTS = ("estimate_basis",)     # run.json keeps it; the run page does not print it
+HIDDEN_COUNTS = ("estimate_basis", "estimate_extra_error")     # run.json keeps it; the run page does not print it
 TIME_COUNTS = {"estimate_s": "estimate", "actual_s": "took"}
 
 
