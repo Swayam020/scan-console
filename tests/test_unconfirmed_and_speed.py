@@ -235,3 +235,51 @@ def test_an_unconfirmed_port_that_changes_the_role_marks_it():
     box = _dev([_p(22), _p(445, True)], wazuh=None)
     _roles_and_findings([box])
     assert box["role"] == "windows" and box["role_unconfirmed_ports"] == [445]
+
+
+# --- tpm3 review (I-1a/b) and ROLE-BOTH-1 (Swayam): exact marks, and a confirmed finding never vanishes
+def test_a_finding_the_confirmed_ports_alone_raise_is_not_marked():
+    """I-1a: confirmed 445 + unconfirmed 53/88/389 is a DC only through unconfirmed ports, but its
+    agent-not-reporting finding fires as plain windows too: it is confirmed, so unmarked."""
+    dev = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445)], wazuh={"status": "disconnected"})
+    found = _roles_and_findings([dev])
+    assert dev["role"] == "domain-controller" and dev["role_confirmed"] == "windows"
+    assert "unconfirmed_ports" not in found["agent-not-reporting"]
+
+
+def test_an_unconfirmed_port_beside_a_confirmed_role_records_nothing():
+    """I-1b (M3): confirmed 445 + unconfirmed 3389 is windows either way: no role mark, and the
+    windows-no-agent finding is unmarked."""
+    dev = _dev([_p(445), _p(3389, True)], wazuh=None)
+    found = _roles_and_findings([dev])
+    assert dev["role"] == "windows" and "role_unconfirmed_ports" not in dev and "role_confirmed" not in dev
+    assert "unconfirmed_ports" not in found["windows-no-agent"]
+
+
+def test_a_non_role_finding_on_an_unconfirmed_role_is_not_marked():
+    """I-1b (M4): smb-signing-not-required rests on smb evidence, not on the role."""
+    dev = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445, True)], wazuh=None,
+               smb_signing="not-required")
+    found = _roles_and_findings([dev])
+    assert dev["role"] == "domain-controller"
+    assert "unconfirmed_ports" not in found["smb-signing-not-required"]
+
+
+def test_role_both_keeps_the_confirmed_finding_and_marks_the_extra_one():
+    """ROLE-BOTH-1: confirmed 445 + unconfirmed 554 becomes a camera; the confirmed windows-no-agent
+    finding stays (unmarked) and camera-on-lan is marked [554]."""
+    dev = _dev([_p(445), _p(554, True)], wazuh=None)
+    found = _roles_and_findings([dev])
+    assert dev["role"] == "camera" and dev["role_confirmed"] == "windows"
+    assert "windows-no-agent" in found and "unconfirmed_ports" not in found["windows-no-agent"]
+    assert found["camera-on-lan"]["unconfirmed_ports"] == [554]
+
+
+def test_assign_roles_twice_leaves_no_stale_marks():
+    from scanengine.rules import assign_roles
+    rs = load(__import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "rules.yml")
+    dev = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445, True)], wazuh=None)
+    assign_roles([dev], rs.roles)
+    dev["ports"] = [{**p, "unconfirmed": False} for p in dev["ports"]]
+    assign_roles([dev], rs.roles)
+    assert "role_unconfirmed_ports" not in dev and "role_confirmed" not in dev
