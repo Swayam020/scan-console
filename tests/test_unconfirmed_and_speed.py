@@ -1,0 +1,166 @@
+"""UNCONF-MARK-1 (R32): an unconfirmed port is marked in the inventory, the findings and the report;
+NETLIMIT-2 (R30): the report's method section says the speed the run used."""
+import json
+from dataclasses import asdict
+
+import pytest
+from helpers import make_scope
+from test_report_context import NOW, SITE, make_site, plant, run_files
+
+from scanengine.intensity import SCALE, TODAY, Intensity, run_speed_line, speed_summary
+from scanengine.inventory import build
+from scanengine.report import build_context, render_html
+from scanengine.rules import evaluate, load, matches
+from scanengine.run import StageState
+from scanengine.site import load_site
+
+SCOPE = make_scope(["192.0.2.0/24"])
+IP = "192.0.2.50"
+
+
+def _unconf(n):
+    return {"port": n, "proto": "tcp", "service": "", "product": "", "version": "", "cpes": [],
+            "scripts": {}, "cert_sha1": None, "unconfirmed": True}
+
+
+def _seen(n, service="http"):
+    return {"port": n, "proto": "tcp", "service": service, "product": "", "scripts": {},
+            "cert_sha1": None}
+
+
+def _inventory(tmp_path, ports):
+    (tmp_path / "hosts.json").write_text(json.dumps([{"ip": IP, "mac": "", "seen_by": "tcp"}]))
+    (tmp_path / "ports.json").write_text(json.dumps({IP: ports}))
+    return build(tmp_path, {}, SCOPE)[0]
+
+
+# --- inventory ---------------------------------------------------------------------------------
+def test_the_inventory_port_record_carries_the_unconfirmed_mark(tmp_path):
+    dev = _inventory(tmp_path, [_unconf(23), _seen(80)])
+    by_port = {p["port"]: p for p in dev["ports"]}
+    assert by_port[23]["unconfirmed"] is True
+    assert "unconfirmed" not in by_port[80]            # a confirmed port is recorded as before
+
+
+def test_a_port_another_address_confirmed_is_not_left_marked(tmp_path):
+    (tmp_path / "hosts.json").write_text(json.dumps(
+        [{"ip": IP, "mac": "aa:00:00:00:00:01", "seen_by": "tcp"},
+         {"ip": "192.0.2.51", "mac": "aa:00:00:00:00:01", "seen_by": "tcp"}]))
+    (tmp_path / "ports.json").write_text(json.dumps({IP: [_unconf(80)], "192.0.2.51": [_seen(80)]}))
+    dev, = build(tmp_path, {}, SCOPE)
+    assert "unconfirmed" not in dev["ports"][0]
+
+
+# --- findings ----------------------------------------------------------------------------------
+def _dev(ports, **over):
+    return {"id": IP, "ips": [IP], "vendor": "", "names": {"netbios": "PC1", "rdp": None, "tls": []},
+            "ports": ports, "smb_signing": None, "wazuh": None, "role": None, **over}
+
+
+def _p(n, unconfirmed=False):
+    return {"port": n, "proto": "tcp", "service": "", "product": "",
+            **({"unconfirmed": True} if unconfirmed else {})}
+
+
+def _vnc(devices):
+    rs = load(__import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "rules.yml")
+    return [f for f in evaluate(devices, rs.rules) if f["rule"] == "vnc-exposed"]
+
+
+def test_a_finding_matched_only_by_an_unconfirmed_port_says_so():
+    f, = _vnc([_dev([_p(5900, unconfirmed=True)])])
+    assert f["unconfirmed_ports"] == [5900]
+    assert f["devices"][0]["unconfirmed_ports"] == [5900]
+
+
+def test_a_finding_matched_by_a_confirmed_port_is_unchanged():
+    f, = _vnc([_dev([_p(5900)])])
+    assert "unconfirmed_ports" not in f and "unconfirmed_ports" not in f["devices"][0]
+    assert f["devices"] == [{"id": IP, "name": "PC1"}]
+
+
+def test_a_finding_with_one_confirmed_and_one_unconfirmed_device_marks_only_the_second():
+    other = {**_dev([_p(5900, unconfirmed=True)]), "id": "192.0.2.51", "ips": ["192.0.2.51"]}
+    f, = _vnc([_dev([_p(5900)]), other])
+    assert [("unconfirmed_ports" in h) for h in f["devices"]] == [False, True]
+    assert f["unconfirmed_ports"] == [5900]
+
+
+def test_matches_on_a_non_port_condition_is_untouched_by_the_mark():
+    assert matches(_dev([_p(5900, unconfirmed=True)]), {"name_regex": "PC1"})
+
+
+# --- the report --------------------------------------------------------------------------------
+def _page(tmp_path, *, devices, findings, stages=None, intensity="absent"):
+    make_site(tmp_path)
+    run_dir = plant(tmp_path, artefacts=run_files({"inventory.json": devices,
+                                                   "findings.json": {"findings": findings}}),
+                    stages={"discover": StageState("done"), **(stages or {}),
+                            "analyse": StageState("done")})
+    if intensity != "absent":
+        raw = json.loads((run_dir / "run.json").read_text())
+        raw["intensity"] = intensity
+        (run_dir / "run.json").write_text(json.dumps(raw))
+    return render_html(build_context(run_dir, load_site(SITE, root=tmp_path), NOW))
+
+
+def _device(ports):
+    from test_report_context import device
+    return device(IP, netbios="PC1", ports=ports)
+
+
+FINDING = {"rule": "vnc-exposed", "severity": "high", "title": "VNC exposed", "action": "close it",
+           "devices": [{"id": IP, "name": "PC1"}]}
+
+
+def test_the_device_table_says_unconfirmed_beside_the_port(tmp_path):
+    page = _page(tmp_path, devices=[_device([_p(5900, True), _p(22)])], findings=[])
+    assert "5900/tcp (unconfirmed)" in page and "22/tcp (unconfirmed)" not in page
+    assert "22/tcp" in page
+
+
+def test_a_finding_on_an_unconfirmed_port_says_so_in_the_report(tmp_path):
+    f = {**FINDING, "unconfirmed_ports": [5900],
+         "devices": [{**FINDING["devices"][0], "unconfirmed_ports": [5900]}]}
+    page = _page(tmp_path, devices=[_device([_p(5900, True)])], findings=[f])
+    assert "on a port not confirmed by the port check" in page
+
+
+def test_a_finding_on_a_confirmed_port_does_not_say_so(tmp_path):
+    page = _page(tmp_path, devices=[_device([_p(5900)])], findings=[FINDING])
+    assert "not confirmed by the port check" not in page
+
+
+# --- speed line --------------------------------------------------------------------------------
+def test_run_speed_line_for_scale_and_a_lowered_scale():
+    assert run_speed_line(SCALE) == "standard speed"
+    low = Intensity(**{**asdict(SCALE), "web_rps": 100, "tls_parallel": 2})
+    assert run_speed_line(low) == "standard speed, lowered: web_rps 100, tls_parallel 2"
+
+
+def test_run_speed_line_for_today_and_client_numbers():
+    assert run_speed_line(TODAY) == \
+        "limited (web scanners at most 50 req/s; port scanners at most 300 pps)"
+    client = Intensity(**{**asdict(TODAY), "web_rps": 20, "port_rate": 100})
+    assert run_speed_line(client) == \
+        "limited (web scanners at most 20 req/s; port scanners at most 100 pps)"
+
+
+def test_speed_summary_names_the_tool_kind():
+    got = speed_summary(Intensity(preset="today", web_rps=20, port_rate=100))
+    assert got == "limited: network limit (web scanners at most 20 req/s; port scanners at most 100 pps)"
+
+
+def test_the_method_section_shows_the_run_s_speed(tmp_path):
+    page = _page(tmp_path, devices=[], findings=[], intensity=asdict(SCALE))
+    assert "Scan speed: standard speed." in page
+
+
+def test_the_method_section_shows_a_limited_run(tmp_path):
+    page = _page(tmp_path, devices=[], findings=[], intensity=asdict(TODAY))
+    assert "Scan speed: limited (web scanners at most 50 req/s; port scanners at most 300 pps)." in page
+
+
+@pytest.mark.parametrize("value", [None, "fast", {"preset": "bogus"}, {"preset": "scale", "web_rps": "x"}])
+def test_a_run_without_a_usable_intensity_prints_no_speed_line(tmp_path, value):
+    assert "Scan speed" not in _page(tmp_path, devices=[], findings=[], intensity=value)

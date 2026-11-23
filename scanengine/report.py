@@ -38,6 +38,7 @@ from scanengine import (exceptions as site_exceptions, report_vulns, roles as ro
                         unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
+from scanengine.intensity import KEYS, PRESETS, Intensity, run_speed_line
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
 from scanengine.run import RunState
@@ -154,6 +155,14 @@ def _kpis(devices: list[dict], findings: list[dict], wazuh: dict | None) -> dict
             else None}
 
 
+def _unconfirmed(hit: dict) -> dict:
+    """UNCONF-MARK-1: the ports a finding's hit rests on that the port check did not confirm, under
+    the key the finding file uses; nothing for a hit that carries none."""
+    ports = hit.get("unconfirmed_ports")
+    ports = [n for n in ports if type(n) is int] if isinstance(ports, list) else []
+    return {"unconfirmed_ports": ports} if ports else {}
+
+
 def _expand_findings(findings: list[dict], devices: list[dict], items: list,
                      today: date) -> list[dict]:
     """Worst first, each hit carrying the addresses its device answered on as well as the name, and
@@ -170,7 +179,7 @@ def _expand_findings(findings: list[dict], devices: list[dict], items: list,
         hits = [{"id": h["id"], "name": h.get("name") or h["id"],     # a nameless host: the address
                  "ips": by_id.get(h["id"], {}).get("ips", [h["id"]]),
                  "accepted": site_exceptions.status(items, rule, h["id"], today)}
-                for h in f["devices"]]
+                | _unconfirmed(h) for h in f["devices"]]
         got = site_exceptions.accepted(items, f, today)
         accepted = None
         if got is not None and not got["partial"]:
@@ -395,12 +404,29 @@ def _scan_gaps(run: RunState) -> dict | None:
                              if isinstance(g["hosts"], list) else []}
                             for g in rows("ports", "failed_groups", ("group", "hosts", "reason"))],
             "unmapped_tech": tally("pass_b_unmapped_tech"),
-            "unmapped_templates": tally("pass_b_unmapped_templates")}
+            "unmapped_templates": tally("pass_b_unmapped_templates"),
+            "as_fallback": tally("pass_b_as_fallback")}      # PASSB-3: name -> devices that ran -as
     if not any(gaps.values()):
         return None
     from scanengine.nuclei_pass_b import PASS_B_TAG_MAX
     gaps["tag_max"] = PASS_B_TAG_MAX       # a tag over it is dropped: nothing ran (tfw4 re-review N1)
     return gaps
+
+
+def _speed_line(run: RunState) -> str | None:
+    """NETLIMIT-2: the speed words the approval used, from the run's own recorded intensity. None
+    for a run that recorded none (before schema 1.1) or one this reader cannot make sense of: the
+    template then says nothing rather than guess a speed."""
+    raw = run.intensity
+    try:
+        if not isinstance(raw, dict) or raw.get("preset") not in PRESETS:
+            return None
+        values = {k: raw[k] for k in KEYS if raw.get(k) is not None}
+        if any(type(v) is not int for v in values.values()):
+            return None
+        return run_speed_line(Intensity(preset=raw["preset"], **values))
+    except (TypeError, ValueError):
+        return None
 
 
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
@@ -421,6 +447,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "stages": [{"name": name, "state": s.state, "reason": s.reason, "counts": s.counts}
                    for name, s in run.stages.items() if name not in POST_STAGES],
         "stage_times": _stage_times(run),
+        "speed": _speed_line(run),
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,
@@ -493,7 +520,8 @@ def _appendices(devices: list[dict]) -> tuple[list, list, list]:
                             else d["wazuh"]["name"] if agent_active(d)
                             else f"{d['wazuh']['name']} ({agent_status(d)})"),
                   "agent_status": agent_status(d) if d.get("wazuh_checked") else "not checked",
-                  "ports": ", ".join(f"{p['port']}/{p['proto']}" for p in d["ports"])}
+                  "ports": ", ".join(f"{p['port']}/{p['proto']}" + (" (unconfirmed)" if p.get("unconfirmed") else "")
+                                     for p in d["ports"])}
                  | _cdn_lines(d)
                  for d in devices]
     versions = [{"id": d["id"], "port": p["port"], "proto": p["proto"],

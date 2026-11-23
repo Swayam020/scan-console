@@ -68,6 +68,28 @@ def test_a_tag_too_broad_for_pass_b_is_marked_not_run(tmp_path):
                                      "pass_b_unmapped_templates": {"wordpress": PASS_B_TAG_MAX + 900,
                                                                    "odd": 1, "none": 0}})
     section = html_for(tmp_path, web=web).split("What the scan could not check", 1)[1].split("<h", 1)[0]
-    assert f"wordpress: {PASS_B_TAG_MAX + 900} (too broad, not run)" in section
+    assert f"wordpress: {PASS_B_TAG_MAX + 900} (too broad for a tag: automatic scan ran)" in section
     assert "odd: 1;" in section and "odd: 1 (too broad" not in section
     assert "none: 0 (nothing to run)" in section
+
+
+def test_pass_b_as_fallback_is_listed_and_the_marker_names_the_automatic_scan(tmp_path):
+    """R31: an unrecognised tag over the cap runs main's -as for that device; the report says so."""
+    from scanengine.nuclei_pass_b import PASS_B_TAG_MAX
+    web = StageState("done", counts={"pass_b_unmapped_tech": {"WordPress": 3},
+                                     "pass_b_unmapped_templates": {"wordpress": PASS_B_TAG_MAX + 1},
+                                     "pass_b_as_fallback": {"wordpress": 3}})
+    section = html_for(tmp_path, web=web).split("What the scan could not check", 1)[1].split("<h", 1)[0]
+    assert ("Unrecognised technologies whose tag is too broad: Pass B ran the automatic scan on "
+            "those devices instead (wordpress: 3)") in section
+    assert "(too broad for a tag: automatic scan ran)" in section and "not run)" not in section
+
+
+@pytest.mark.parametrize("fallback", ["not run", None, {}, {"x": "many"}])
+def test_an_absent_or_not_run_as_fallback_renders_nothing(tmp_path, fallback):
+    counts = {"pass_b_unmapped_tech": {"Zope": 2}}
+    if fallback is not None:
+        counts["pass_b_as_fallback"] = fallback
+    section = html_for(tmp_path, web=StageState("done", counts=counts)).split(
+        "What the scan could not check", 1)[1].split("<h", 1)[0]
+    assert "automatic scan on" not in section
