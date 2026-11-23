@@ -1,4 +1,6 @@
 import json
+import shutil
+from pathlib import Path
 
 from scanengine.diff import diff, previous_run
 from scanengine.run import RunState, StageState
@@ -163,3 +165,75 @@ def test_item6_previous_run_never_follows_a_symlinked_run_folder(tmp_path):
     (runs / "20261106_100000").symlink_to(want, target_is_directory=True)     # a sibling, still a link
     cur = save_run(runs, "20261112_100000", "192.0.2.0/24", "standard")
     assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+# --- PARTIAL-1 (R28): which runs are baselines ----------------------------------------------------
+import pytest  # noqa: E402
+
+from scanengine.diff import _comparable, failed_version_hosts  # noqa: E402
+
+
+@pytest.mark.parametrize("state,stages,want", [
+    ("done", {}, True),
+    ("done", {"versions": StageState("done")}, True),
+    ("partial", {"versions": StageState("partial", reason="x")}, True),   # the shape the pipeline writes
+    ("partial", {"versions": StageState("failed", reason="x")}, False),
+    ("partial", {"versions": StageState("partial"), "ports": StageState("partial")}, False),
+    ("partial", {}, False),
+    ("done", {"versions": StageState("partial", reason="x")}, True),
+    ("done", {"versions": StageState("failed", reason="x")}, False),
+    ("done", {"ports": StageState("partial", reason="x")}, False),
+    ("done", {"versions": StageState("partial"), "ports": StageState("partial")}, False),
+    ("done", {"versions": StageState("partial"), "web": StageState("failed")}, False),
+    ("imported", {}, True)])
+def test_comparable_truth_table(state, stages, want):
+    run = RunState(id="r", range="r", profile="p", started="x", scanner_ip=None, privileged=False,
+                   stages=stages, state=state)
+    assert _comparable(run) is want
+
+
+def test_previous_run_takes_a_versions_partial_baseline_but_not_a_ports_partial(tmp_path):
+    want = save_run(tmp_path, "20261105_100000", "192.0.2.0/24", "standard",
+                    stages={"versions": StageState("partial", reason="x")})
+    save_run(tmp_path, "20261106_100000", "192.0.2.0/24", "standard",
+             stages={"ports": StageState("partial", reason="x")})
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == want
+
+
+def test_diff_skips_version_changes_for_hosts_the_baseline_could_not_probe():
+    prev = [dev("192.0.2.10", "aa:00:00:00:00:0a", (22, 80), "OpenSSH 8.0"),
+            dev("192.0.2.11", "aa:00:00:00:00:0b", (22,), "OpenSSH 8.0")]
+    cur = [dev("192.0.2.10", "aa:00:00:00:00:0a", (22, 80), "OpenSSH 9.0"),
+           dev("192.0.2.11", "aa:00:00:00:00:0b", (22,), "OpenSSH 9.0")]
+    assert [c["device"] for c in diff(prev, cur)["changes"]] == ["192.0.2.10", "192.0.2.11"]
+    d = diff(prev, cur, {"192.0.2.10"})
+    assert [c["device"] for c in d["changes"]] == ["192.0.2.11"]
+    assert d["versions_unchecked"] == ["192.0.2.10"]
+    assert diff(prev, cur)["versions_unchecked"] == []
+
+
+def test_failed_version_hosts_reads_the_baselines_versions_counts(tmp_path):
+    d = save_run(tmp_path, "20261105_100000", "r", "p", stages={"versions": StageState(
+        "partial", counts={"failed": [{"ip": "192.0.2.5", "reason": "x"}]}, reason="x")})
+    assert failed_version_hosts(d) == {"192.0.2.5"}
+    assert failed_version_hosts(save_run(tmp_path, "20261106_100000", "r", "p")) == frozenset()
+    assert failed_version_hosts(tmp_path / "nope") == frozenset()
+
+
+def test_previous_run_takes_a_versions_partial_baseline_built_by_the_pipeline(tmp_path):
+    """The run state the pipeline really writes (`partial`, pipeline.failed_scan_stages) for a run
+    whose versions stage ended `partial` must still be a baseline (R28/PARTIAL-1)."""
+    from helpers import make_ctx
+    from scanengine.pipeline import run_pipeline
+    from scanengine.stages import StageResult
+    run = tmp_path / "20261105_100000"
+    run.mkdir()
+    shutil.copy(Path(__file__).resolve().parents[1] / "config" / "rules.yml", run / "rules.yml")
+    st = RunState(id=run.name, range="192.0.2.0/24", profile="standard", started="x", scanner_ip=None,
+                  privileged=False, stages={s: StageState() for s in ("discover", "ports", "versions", "analyse")})
+    reg = {"discover": lambda ctx: StageResult("done"), "ports": lambda ctx: StageResult("done"),
+           "versions": lambda ctx: StageResult("partial", reason="some hosts failed")}
+    assert run_pipeline(st, make_ctx(run), {}, reg).state == "partial"
+    cur = save_run(tmp_path, "20261112_100000", "192.0.2.0/24", "standard")
+    assert previous_run(cur, "192.0.2.0/24", "standard") == run

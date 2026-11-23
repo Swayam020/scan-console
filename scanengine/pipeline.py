@@ -142,7 +142,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             state.save(ctx.run_dir)
             continue
         dep = DEPENDS.get(name)
-        if dep and (dep not in state.stages or state.stages[dep].state != "done"):
+        if dep and (dep not in state.stages or state.stages[dep].state not in ("done", "partial")):
             stage.state, stage.reason = "skipped", f"needs {dep}"
             state.save(ctx.run_dir)
             continue

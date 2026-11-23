@@ -41,17 +41,25 @@ def _agents(prev: list[dict], cur: list[dict]) -> dict | None:
             "after": sum(1 for d in cur if agent_active(d))}
 
 
-def diff(prev: list[dict], cur: list[dict]) -> dict:
+def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozenset()) -> dict:
+    """What changed from `prev` to `cur`. `unchecked`: addresses whose versions the baseline never
+    got (its versions stage `failed` list, `failed_version_hosts`): a device with one of them shows
+    no version change, and its id is named under `versions_unchecked` so the report can say so
+    (PARTIAL-1). Its opened and closed ports still count: the ports stage did look."""
     p = {_key(d): d for d in prev}
     c = {_key(d): d for d in cur}
-    changes = []
+    changes, skipped = [], []
     for k in sorted(set(p) & set(c)):
+        blind = bool(unchecked.intersection(p[k].get("ips") or [p[k]["id"]]))
+        if blind:
+            skipped.append(c[k]["id"])
         before = {(x["port"], x["proto"]): x for x in p[k]["ports"]}
         after = {(x["port"], x["proto"]): x for x in c[k]["ports"]}
         versions = [{"port": port, "before": before[(port, proto)]["product"],
                      "after": after[(port, proto)]["product"]}
                     for port, proto in sorted(set(before) & set(after))
-                    if _product_key(before[(port, proto)]["product"])
+                    if not blind
+                    and _product_key(before[(port, proto)]["product"])
                     and _product_key(after[(port, proto)]["product"])
                     and _product_key(before[(port, proto)]["product"])
                     != _product_key(after[(port, proto)]["product"])]
@@ -62,17 +70,35 @@ def diff(prev: list[dict], cur: list[dict]) -> dict:
     return {"new": sorted(c[k]["id"] for k in set(c) - set(p)),
             "gone": sorted(p[k]["id"] for k in set(p) - set(c)),
             "changes": changes,
+            "versions_unchecked": sorted(skipped),
             "agents": _agents(prev, cur)}
 
 
 def _comparable(state: RunState) -> bool:
-    """Only a finished run with no failed stage is worth taking as a baseline automatically, with no
-    warning line to go with it. `done` counts, and so does a harness import — audit item 9 gave it
-    the state word `imported` (the same string as its profile word), and it has no failed stage
-    because it ran no stage of its own. A `partial` run does not: the compare page can name the
-    stages that did not run, an automatic baseline gets no such line."""
-    return (state.state in ("done", IMPORTED)
-            and not any(s.state in PROBLEM_STATES for s in state.stages.values()))
+    """A finished run worth taking as a baseline automatically, with no warning line to go with it:
+    `done` (or `partial` for the versions exception below), or a harness import (audit item 9 gave it the state word `imported`, and it has no
+    failed stage because it ran no stage of its own), with no problem stage. One exception
+    (PARTIAL-1): a run whose only problem stage is `versions` in `partial` (some hosts' -sV calls
+    failed) stays comparable; the diff then skips those hosts (`failed_version_hosts`). A ports
+    `partial` run (failed confirmation groups) is not, and neither is any other problem stage."""
+    problems = {name: s for name, s in state.stages.items() if s.state in PROBLEM_STATES}
+    only_versions_partial = all(name == "versions" and s.state == "partial"
+                                for name, s in problems.items())
+    if state.state == "partial":
+        # the pipeline marks any run with a partial scan stage `partial` (pipeline.failed_scan_stages),
+        # so this is the shape a real versions-partial run is saved in
+        return bool(problems) and only_versions_partial
+    return state.state in ("done", IMPORTED) and only_versions_partial
+
+
+def failed_version_hosts(run_dir: Path) -> frozenset:
+    """The addresses a run's versions stage recorded as failed (counts `failed`: ip + reason);
+    empty for a run with no such record or an unreadable one."""
+    try:
+        counts = RunState.load(run_dir).stages["versions"].counts
+        return frozenset(f["ip"] for f in counts["failed"])
+    except (ValueError, TypeError, KeyError, OSError):
+        return frozenset()
 
 
 def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
@@ -91,8 +117,8 @@ def previous_run(run_dir: Path, target_range: str, profile: str) -> Path | None:
         except (ValueError, TypeError, KeyError, OSError):
             continue                      # a half-written or corrupt run.json is not a baseline
         # Same profile only, and only a run `_comparable` accepts as finished: an import counts
-        # (it has no stage of its own to have failed), a `partial` run does not — this baseline
-        # feeds the report's "changes since last run" with no warning line to go with it.
+        # (it has no stage of its own to have failed), and so does a run whose only problem is
+        # failed version calls (PARTIAL-1); any other `partial` run does not.
         if state.range == target_range and state.profile == profile and _comparable(state):
             return d
     return None
