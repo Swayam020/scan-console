@@ -5,14 +5,27 @@ run page shows them live and Stop works between them: `analyst` (advisory notes 
 model) and `report` (report.html + report.pdf). Neither can fail the run: the findings written by
 `analyse` are the record, and a model that is down or a machine without Chrome is a failed stage
 with its reason, never a failed scan. A run.json that does not list them (an older caller) runs
-neither."""
+neither.
+
+Auto-fragile hand-off (Z0.2, RZ-1): right after `ports` is saved done or partial, the live hosts are
+classified (scanengine/autofragile.py, the ruleset loaded as the ports stage loads it), joined with
+the ports stage's own fallback (`counts.auto_fragile_fallback`), recorded in run.json
+(`auto_fragile`), put into `ctx.scope` and, through `Guard.widen_scope`, into the guard. Every later
+stage filter, tls's own Ctx, the guard's #10 check, inventory and the report read one of the two.
+It fails closed. If classify raises, every live host with an open port is auto-fragile
+("classification failed: <reason>") and `ports` is partial. Any other error in the hand-off (a
+widen_scope refusal included) skips versions, smb, web, tls and ssh with that reason, and the run is
+partial. A set already recorded in run.json is applied the same way before the first stage (a
+future resume), and one that cannot be applied skips the same stages."""
 import json
 import threading
+import time
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import analyst, autofragile, cdn, exceptions as site_exceptions, inventory, report, vulns
+from scanengine import analyst, autofragile, cdn, exceptions as site_exceptions, inventory, report, \
+    rules, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
 from scanengine.grammar import Refused
@@ -38,6 +51,11 @@ def default_registry() -> dict:
 
 
 POST_STAGES = ("analyst", "report")     # after analyse, in this order; both need analyse done
+# the stages a fragile host never gets (ONE-LIST #10): skipped when the auto-fragile set cannot be
+# put in place, so no deep probe can reach a host the scanner could not judge
+DEEP_STAGES = ("versions", "smb", "web", "tls", "ssh")
+CLASSIFY_FAILED = "classification-failed"   # the `signature` of a host the classifier never judged
+PORTS_FALLBACK = "ports-fallback"           # ... of one the ports stage's fallback named (Z3)
 NOTE_SECTIONS = ("summary", "chains", "gaps", "rule_proposals")
 POLL_S = 0.2                            # how often a post stage looks at Stop while it waits
 
@@ -154,12 +172,17 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
                  registry: dict | None = None) -> RunState:
     registry = registry or default_registry()
     state.intensity = asdict(clamp_to_ceiling(ctx.intensity)[0])   # the first save below records it
+    blocked = _apply_recorded(state, ctx)   # why the deep stages may not run, or None
     for name in STAGE_ORDER:
         stage = state.stages.get(name)
         if stage is None:
             continue
         if ctx.guard.stopped:
             stage.state, stage.reason = "stopped", "run stopped before this stage"
+            state.save(ctx.run_dir)
+            continue
+        if blocked is not None and name in DEEP_STAGES:
+            stage.state, stage.reason = "skipped", blocked
             state.save(ctx.run_dir)
             continue
         dep = DEPENDS.get(name)
@@ -196,6 +219,9 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         if (actual := _seconds(stage)) is not None:
             stage.counts["actual_s"] = actual
         state.save(ctx.run_dir)
+        if name == "ports" and stage.state in ("done", "partial"):
+            handed = _hand_off(state, ctx, oui_table, stage)
+            blocked = blocked if blocked is not None else handed   # the first reason stands
 
     if "vulns" in state.stages:
         _vulns_stage(state, ctx, oui_table)
@@ -217,10 +243,84 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         if name in state.stages:
             _post_stage(state, ctx, name)
     state.state = "stopped" if ctx.guard.stopped else (
-        "partial" if failed_scan_stages(state) else "done")
+        "partial" if failed_scan_stages(state) or blocked is not None else "done")
     state.finished = now_iso()
     state.save(ctx.run_dir)
     return state
+
+
+def _widen(ctx: StageContext, ips) -> None:
+    """The scope with `ips` added as auto-fragile, into the stages' context and then the guard
+    (`Guard.widen_scope`, which refuses anything but a superset). Raises on any failure."""
+    if not isinstance(ips, dict):
+        raise TypeError(f"an auto-fragile set is a mapping of addresses, not {type(ips).__name__}")
+    ctx.scope = ctx.scope.with_auto_fragile(list(ips))      # a non-IPv4 entry raises ValueError
+    ctx.guard.widen_scope(ctx.scope)
+
+
+def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
+    """A set run.json already holds (a future resume, RZ-1 reload b), put in place before the
+    first stage; None when there is none or it applied, else why the deep stages may not run."""
+    if state.auto_fragile is None or state.auto_fragile == {}:
+        return None
+    try:
+        _widen(ctx, state.auto_fragile)
+    except Exception as exc:                # fail closed: no deep stage without the recorded set
+        return (f"recorded auto-fragile set could not be applied ({type(exc).__name__}: {exc}): "
+                "not run, so no deep probe can reach a host the scanner judged fragile")
+    return None
+
+
+def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
+    """(the classifier's {ip: {signature, why}}, None), or, when loading the ruleset (as
+    autofragile.extra_ports_or_why loads it) or classifying raises, (every live host with an open
+    port in ports.json, unconfirmed ports included, as CLASSIFY_FAILED, the reason). A ports.json
+    that cannot be read then raises: the hand-off fails closed on it."""
+    try:
+        ruleset = rules.load_layers(Path(ctx.config_dir) / "rules.yml", ctx.site_rules)
+        return autofragile.classify(ctx.run_dir, oui_table, ctx.scope, ruleset), None
+    except Exception as exc:
+        why = f"classification failed: {type(exc).__name__}: {exc}"
+    # the whole table, not confirmed_only: a host whose only open port is unconfirmed is still a
+    # host nobody judged, and when unsure, a host is fragile
+    table = json.loads((ctx.run_dir / "ports.json").read_text())
+    if not isinstance(table, dict):
+        raise ValueError(f"ports.json is not a mapping of addresses ({why})")
+    return {ip: {"signature": CLASSIFY_FAILED, "why": why} for ip, ps in table.items() if ps}, why
+
+
+def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage) -> str | None:
+    """The auto-fragile hand-off after `ports` (module doc): None when the widened scope is in
+    place, else why the deep stages may not run (and `ports` is partial). Records the set in
+    run.json and `auto_fragile_count` / `auto_fragile_s` (classification seconds) in ports' counts."""
+    started = time.monotonic()
+    blocked = None
+    try:
+        found, why = _classified(ctx, oui_table)
+        if why is not None:
+            _partial(stage, f"{why}: {len(found)} live host(s) with an open port are treated as "
+                            "fragile")
+        for item in (stage.counts or {}).get("auto_fragile_fallback") or []:
+            found.setdefault(item["ip"], {"signature": PORTS_FALLBACK, "why": item["reason"]})
+        merged = dict(state.auto_fragile or {})            # a recorded set only grows
+        for ip, entry in found.items():
+            merged.setdefault(ip, entry)
+        state.auto_fragile = merged
+        stage.counts["auto_fragile_count"] = len(merged)
+        _widen(ctx, merged)
+    except Exception as exc:                # fail closed: nothing deep runs on an unjudged scope
+        reason = f"auto-fragile hand-off failed ({type(exc).__name__}: {exc})"
+        _partial(stage, f"{reason}; versions, SMB, web, TLS and SSH not run")
+        blocked = (f"{reason}: not run, so no deep probe can reach a host the scanner could not "
+                   "judge")
+    stage.counts["auto_fragile_s"] = round(time.monotonic() - started, 3)
+    state.save(ctx.run_dir)
+    return blocked
+
+
+def _partial(stage, reason: str) -> None:
+    stage.state = "partial"
+    stage.reason = f"{stage.reason}; {reason}" if stage.reason else reason
 
 
 def failed_scan_stages(state: RunState) -> list[str]:

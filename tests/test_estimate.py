@@ -209,7 +209,7 @@ def test_schema_and_readers_accept_the_new_keys(tmp_path):
     raw = json.loads((run / "run.json").read_text())
     check_schema(raw, run / "run.json")
     assert RunState.load(run).stages["discover"].counts["live"] == 3
-    assert raw["schema_version"] == "1.1"
+    assert raw["schema_version"] == "1.2"     # the estimate keys added none; 1.2 is auto_fragile
 
 
 # --- the words -----------------------------------------------------------------------------------
@@ -305,6 +305,9 @@ def test_half_minutes_round_up():                                 # S3
 def _planted(tmp_path, ports, versions=None):
     run = setup(tmp_path)
     (run / "ports.json").write_text(json.dumps(ports))
+    # what the ports stage writes beside it: the Z0.2 hand-off classifies from both (off-link hosts
+    # with no ping data, so no signature fires on these web ports)
+    (run / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": ""} for ip in ports]))
     if versions is not None:
         (run / "versions.json").write_text(json.dumps(versions))
     return run
@@ -337,11 +340,17 @@ def test_exact_counts_at_stage_start(tmp_path):                   # R25 deviatio
 
 
 def test_share_fallback_is_recorded(tmp_path):
+    from scanengine.pipeline import _counts_in
     run = setup(tmp_path)                                         # no ports.json at all
-    counts = _stage_counts(run, "versions", 54)
-    assert counts["estimate_basis"] == "share" and counts["estimate_s"] > 0
-    tls_counts = _stage_counts(setup(_mk(tmp_path, "t")), "tls", 54)  # no versions.json or httpx.json
-    assert tls_counts["estimate_basis"] == "share"
+    state = new_state(["discover", "ports", "versions"])
+    state.stages["ports"] = StageState("done", counts={"hosts": 6, "with_open": 54})
+    cin = _counts_in("versions", state, make_ctx(run, intensity=SCALE))
+    assert cin == {"with_open": 54, "basis": "share"} and estimate("versions", cin, SCALE) > 0
+    # in a run, a done ports stage with no ports.json cannot be judged (Z0.2 hand-off): versions is
+    # skipped, so this basis is only what _counts_in says, as above
+    assert "estimate_basis" not in _stage_counts(setup(_mk(tmp_path, "v")), "versions", 54)
+    tls_counts = _stage_counts(_planted(_mk(tmp_path, "t"), {"192.0.2.1": []}), "tls", 54)
+    assert tls_counts["estimate_basis"] == "share"             # no versions.json or httpx.json
 
 
 def test_report_counts_cell_and_skipped_stage(tmp_path):          # m2, m3
@@ -406,7 +415,8 @@ def test_web_counts_a_host_without_a_versions_entry(tmp_path):     # N4
     p80 = {"port": 80, "proto": "tcp", "service": "http", "product": ""}
     p443 = {"port": 443, "proto": "tcp", "service": "https", "product": ""}
     ports = {"192.0.2.1": [p80], **{f"192.0.2.{n}": [p443] for n in range(2, 14)}}
-    versions = {"192.0.2.1": {"ports": [{"port": 80, "service": "http", "scripts": ""}]}}
+    versions = {"192.0.2.1": {"ports": [{"port": 80, "proto": "tcp", "service": "http",
+                                         "scripts": ""}]}}
     from scanengine.stages import web
     urls = len(web._candidates(versions, ports))
     assert urls == 1 + 12 * 2                  # 443 is probed as https then http, no entry needed
@@ -417,9 +427,9 @@ def test_web_counts_a_host_without_a_versions_entry(tmp_path):     # N4
 
 
 def test_exact_tls_count(tmp_path):
-    run = _planted(_mk(tmp_path, "t"), {"192.0.2.1": [{"port": 443}]},
-                   {"192.0.2.1": {"ports": [{"port": 443, "service": "https", "scripts": "",
-                                             "product": ""}]}})
+    run = _planted(_mk(tmp_path, "t"), {"192.0.2.1": [{"port": 443, "proto": "tcp"}]},
+                   {"192.0.2.1": {"ports": [{"port": 443, "proto": "tcp", "service": "https",
+                                             "scripts": "", "product": ""}]}})
     got = _stage_counts(run, "tls", 1)
     assert got["estimate_basis"] == "exact" and got["estimate_s"] == 60   # 1 target, 1 round
 
