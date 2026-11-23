@@ -386,3 +386,26 @@ def test_stage_unmapped_tag_with_only_flag_templates_makes_no_call(tmp_path):
     c = result.counts
     assert c["pass_b_unmapped_templates"] == {"ubuntu": 0}
     assert c["pass_b_services_without_tags"] == 1 and c["pass_b_templates_selected"] == 0
+
+
+def test_tag_index_parses_each_template_once(tmp_path, monkeypatch):
+    """Review round 2: the index reads ~14k templates on the critical path, so each file is parsed
+    once (tags and the protocol-flag check come from the same parse); flag-dir files not at all."""
+    import yaml
+
+    from scanengine import nuclei_pass_b
+    tpl(tmp_path, "http/cves/nginx-a.yaml", "cve,nginx")
+    tpl(tmp_path, "http/technologies/php-c.yaml", "tech,php")
+    tpl(tmp_path, "code/privesc/u-0.yaml", "ubuntu")
+    calls = []
+    real = yaml.safe_load
+
+    def counting(stream):
+        calls.append(stream)
+        return real(stream)
+
+    monkeypatch.setattr(yaml, "safe_load", counting)
+    index = nuclei_pass_b.tag_index(tmp_path)
+    assert len(calls) == 2
+    assert index == {"cve": ["http/cves/nginx-a.yaml"], "nginx": ["http/cves/nginx-a.yaml"],
+                     "tech": ["http/technologies/php-c.yaml"], "php": ["http/technologies/php-c.yaml"]}

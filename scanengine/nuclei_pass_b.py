@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from scanengine.nuclei_pass_a import _EXCLUDED_TAGS, _YAML_SUFFIXES, _tags
+from scanengine.nuclei_pass_a import _EXCLUDED_TAGS, _YAML_SUFFIXES
 
 PASS_B_RULE = "B-tech/v2"   # v2 (PASSB-2): unmapped tech is tried as a tag; v1 baselines are no baseline
 PASS_B_AS_RULE = "as/v1"      # today preset: nuclei's automatic scan, as main runs it
@@ -59,14 +59,31 @@ _FLAG_DIRS = {"code", "file", "headless"}
 _FLAG_KEYS = {"code", "file", "headless"}
 
 
-def _needs_protocol_flag(path: Path) -> bool:
+def _load(path: Path) -> dict | None:
+    """The parsed template, or None (unreadable, bad YAML, not a mapping). One parse per file:
+    tag_index takes both the tags and the protocol-flag check from it (~14k files per stage)."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _needs_protocol_flag(data: dict) -> bool:
     """True for a template with a top-level code:, file: or headless: block: nuclei runs those only
     with -code / -file / -headless, which Pass B never passes, so they are dead -t paths."""
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
-        return False
-    return isinstance(data, dict) and bool(_FLAG_KEYS & set(data))
+    return bool(_FLAG_KEYS & set(data))
+
+
+def _template_tags(data: dict) -> set[str]:
+    """info.tags, lower case, read the way nuclei_pass_a._tags reads it (comma string or list)."""
+    info = data.get("info") or {}
+    raw = info.get("tags") if isinstance(info, dict) else None
+    if isinstance(raw, str):
+        return {t.strip().lower() for t in raw.split(",") if t.strip()}
+    if isinstance(raw, list):
+        return {str(t).strip().lower() for t in raw if str(t).strip()}
+    return set()
 
 
 def tag_index(templates_dir: Path | None) -> dict[str, list[str]]:
@@ -81,9 +98,12 @@ def tag_index(templates_dir: Path | None) -> dict[str, list[str]]:
         if not path.is_file() or path.suffix.lower() not in _YAML_SUFFIXES:
             continue
         rel = str(path.relative_to(root)).replace("\\", "/")
-        if rel.split("/", 1)[0] in _FLAG_DIRS or _needs_protocol_flag(path):
+        if rel.split("/", 1)[0] in _FLAG_DIRS:
+            continue                       # never parsed
+        data = _load(path)
+        if data is None or _needs_protocol_flag(data):
             continue
-        tags = _tags(path)
+        tags = _template_tags(data)
         if tags & _EXCLUDED_TAGS:
             continue
         for tag in tags:
