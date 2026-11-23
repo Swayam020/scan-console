@@ -1,11 +1,40 @@
 import json
+import shutil
+from pathlib import Path
+
+import pytest
 
 from helpers import FakeGuard, make_ctx, make_scope, nmap_xml, xhost, xport, xscript
+from scanengine import autofragile, rules
 from scanengine.stages import discover, ports, versions, web
+
+CONFIG = Path(__file__).resolve().parents[1] / "config"
+# the auto-fragile signature ports every profile's extra call lists since Z0 Z3 (RZ-4)
+SIG = autofragile.signature_ports(rules.load_layers(CONFIG / "rules.yml", None))
+SIG_P = ",".join(map(str, SIG))
+
+
+@pytest.fixture(autouse=True)
+def product_rules(tmp_path):
+    """make_ctx uses the run folder as config_dir; the ports stage reads rules.yml there (Z3), and
+    without it fails closed. No other stage reads config_dir."""
+    shutil.copy(CONFIG / "rules.yml", tmp_path / "rules.yml")
 
 
 def read(run_dir, name):
     return json.loads((run_dir / name).read_text())
+
+
+def naabu_sig_argv(hosts, listed=SIG_P, scan="c"):
+    """The extra naabu call every profile but `full` makes since Z3 (AI ports first, then SIG)."""
+    return ["-host", hosts, "-p", listed, "-s", scan, "-json", "-silent", "-nc",
+            "-o", "naabu-extra.json"]
+
+
+def nmap_sig_argv(hosts, listed=SIG_P):
+    """The no-naabu extra call, `full` included since Z3."""
+    return ["-sT", "-Pn", "-n", "-p", listed, "--max-retries", "1", "--stats-every", "30s",
+            *hosts, "-oX", "ports-extra.xml"]
 
 
 def test_discover_merges_tcp_and_arp(tmp_path):
@@ -36,7 +65,9 @@ def test_ports_uses_profile_top_ports(tmp_path):
     args = guard.calls[0][1]
     assert args[args.index("--top-ports") + 1] == "1000"
     assert read(tmp_path, "ports.json")["192.0.2.2"][0]["port"] == 22
-    assert result.counts == {"hosts": 1, "with_open": 1, "open_ports": 1, "scanner": "nmap"}
+    # the signature-port call (Z3) wrote no ports-extra.xml here: it found nothing
+    assert result.counts == {"hosts": 1, "with_open": 1, "open_ports": 1, "scanner": "nmap",
+                             "extra_ports": 0}
 
 
 def test_versions_skips_fragile_and_portless(tmp_path):
@@ -117,17 +148,18 @@ def test_ports_naabu_then_nmap_on_the_union_of_open_ports(tmp_path):
     assert guard.calls == [
         ("naabu", ["-host", "192.0.2.2,192.0.2.3,192.0.2.4", "-top-ports", "1000", "-s", "c",
                    "-json", "-silent", "-nc", "-o", "naabu.json"]),
+        ("naabu", naabu_sig_argv("192.0.2.2,192.0.2.3,192.0.2.4")),     # the signature ports (Z3)
         # only hosts with an open port, only the ports naabu saw anywhere
         ("nmap", ["-sT", "-Pn", "-n", "-p", "22,443,445", "--max-retries", "1",
                   "--stats-every", "30s", "192.0.2.2", "192.0.2.3", "-oX", "ports.xml"])]
-    assert guard.logs == ["naabu.log", "ports.log"]
+    assert guard.logs == ["naabu.log", "naabu-extra.log", "ports.log"]
     vet_calls(guard)
     saved = read(tmp_path, "ports.json")
     assert [p["port"] for p in saved["192.0.2.2"]] == [22, 445]
     assert saved["192.0.2.4"] == []                  # live, nothing open: still listed, as in M1
     assert result.state == "done"
     assert result.counts == {"hosts": 3, "with_open": 2, "open_ports": 3,
-                             "scanner": "naabu+nmap", "unparsed": 0}
+                             "scanner": "naabu+nmap", "unparsed": 0, "extra_ports": 0}
 
 
 def test_ports_naabu_syn_scans_only_when_privileged(tmp_path):
@@ -138,9 +170,10 @@ def test_ports_naabu_syn_scans_only_when_privileged(tmp_path):
                        tools=tool_infos("nmap", "naabu", privileged=("naabu",))))
     args = guard.calls[0][1]
     assert args[args.index("-s") + 1] == "s" and args[args.index("-top-ports") + 1] == "100"
+    assert guard.calls[1] == ("naabu", naabu_sig_argv("192.0.2.2", scan="s"))   # Z3, SYN too
     # nmap with file caps alone still needs --privileged for -sS, which the grammar never allows;
     # the confirmation touches only known-open ports, so a connect scan costs nothing there
-    assert guard.calls[1][1][0] == "-sT"
+    assert guard.calls[2][1][0] == "-sT"
 
 
 def test_ports_full_profile_hands_naabu_the_full_range(tmp_path):
@@ -158,11 +191,11 @@ def test_ports_nothing_open_anywhere_skips_nmap_and_is_done(tmp_path):
     guard = naabu_then_nmap(tmp_path, None)          # naabu writes no file when nothing is open
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
                                 tools=tool_infos("nmap", "naabu")))
-    assert [t for t, _ in guard.calls] == ["naabu"]
+    assert [t for t, _ in guard.calls] == ["naabu", "naabu"]    # top N, then the signature ports
     assert read(tmp_path, "ports.json") == {"192.0.2.2": [], "192.0.2.3": []}
     assert result.state == "done"
     assert result.counts == {"hosts": 2, "with_open": 0, "open_ports": 0,
-                             "scanner": "naabu+nmap", "unparsed": 0}
+                             "scanner": "naabu+nmap", "unparsed": 0, "extra_ports": 0}
 
 
 def test_ports_naabu_failure_is_failed_and_nmap_never_runs(tmp_path):
@@ -181,7 +214,8 @@ def test_ports_naabu_answers_for_its_own_targets_only(tmp_path):
                             xml=nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh"))))
     ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
                        tools=tool_infos("nmap", "naabu")))
-    nmap_args = guard.calls[1][1]
+    nmap_args = guard.calls[2][1]          # after the top-N and the signature-port naabu calls
+    assert guard.calls[2][0] == "nmap"
     assert "192.0.2.9" not in nmap_args and nmap_args[nmap_args.index("-p") + 1] == "22"
 
 
@@ -195,7 +229,8 @@ def test_ports_without_naabu_is_the_m1_nmap_scan(tmp_path):
     for infos in (tool_infos("nmap"), tool_infos("nmap", rejected=("naabu",))):
         guard = FakeGuard(tmp_path, {"ports.xml": nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")))})
         result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000}, tools=infos))
-        assert guard.calls == [("nmap", m1_ports_argv("1000"))]
+        assert guard.calls == [("nmap", m1_ports_argv("1000")),
+                               ("nmap", nmap_sig_argv(["192.0.2.2"]))]    # the signature ports (Z3)
         assert result.counts["scanner"] == "nmap"
 
 
@@ -205,7 +240,8 @@ def test_ports_without_naabu_caps_the_full_profile_at_the_top_1000(tmp_path):
     guard = FakeGuard(tmp_path, {"ports.xml": nmap_xml(xhost("192.0.2.2"))})
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": "full"},
                                 tools=tool_infos("nmap")))
-    assert guard.calls == [("nmap", m1_ports_argv("1000"))]
+    # capped at the top 1000, so `full` here lists the signature ports too (Z3)
+    assert guard.calls == [("nmap", m1_ports_argv("1000")), ("nmap", nmap_sig_argv(["192.0.2.2"]))]
     vet_calls(guard)
     assert result.counts["capped"] == "full range needs naabu; nmap scanned the top 1000"
 
@@ -1103,9 +1139,8 @@ def test_ports_naabu_makes_one_extra_call_for_the_profiles_ai_ports(tmp_path):
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
                                                           "extra_ports": AI_PORTS},
                                 tools=tool_infos("nmap", "naabu")))
-    assert guard.calls[1] == ("naabu", ["-host", "192.0.2.2,192.0.2.3", "-p", "11434,7860",
-                                        "-s", "c", "-json", "-silent", "-nc",
-                                        "-o", "naabu-extra.json"])
+    # the profile's AI ports first, then the signature ports (Z3), in the one extra call
+    assert guard.calls[1] == ("naabu", naabu_sig_argv("192.0.2.2,192.0.2.3", f"11434,7860,{SIG_P}"))
     assert guard.logs[1] == "naabu-extra.log"
     # merged before the confirmation: the extra port is in the union nmap is asked to confirm
     assert guard.calls[2][1][guard.calls[2][1].index("-p") + 1] == "22,11434"
@@ -1129,13 +1164,14 @@ def test_ports_naabu_extra_call_finds_ports_the_top_n_call_missed(tmp_path):
     assert result.counts["extra_ports"] == 1
 
 
-def test_ports_makes_no_extra_call_when_the_profile_names_none(tmp_path):
+def test_ports_quick_makes_the_signature_port_call_though_it_names_no_extra_ports(tmp_path):
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
     guard = naabu_extra_handler(tmp_path, [("192.0.2.2", 22)], [])
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
                                 tools=tool_infos("nmap", "naabu")))       # the quick profile
-    assert [t for t, _ in guard.calls] == ["naabu", "nmap"]
-    assert "extra_ports" not in result.counts
+    assert [t for t, _ in guard.calls] == ["naabu", "naabu", "nmap"]
+    assert guard.calls[1] == ("naabu", naabu_sig_argv("192.0.2.2"))     # Z3, RZ-4
+    assert result.counts["extra_ports"] == 0
 
 
 def test_ports_makes_no_extra_call_for_the_full_profile(tmp_path):
@@ -1149,15 +1185,17 @@ def test_ports_makes_no_extra_call_for_the_full_profile(tmp_path):
     assert "extra_ports" not in result.counts
 
 
-def test_ports_a_failing_extra_call_is_no_stage_failure(tmp_path):
-    """An AI port nobody answers on, or a naabu that dies on it, must not lose the top-1000 result."""
+def test_ports_a_failing_extra_call_keeps_the_top_n_result_and_fails_closed(tmp_path):
+    """A naabu that dies on the extra list must not lose the top-1000 result; since Z3 it is retried
+    once and then fails closed: the stage is partial (here 22 is confirmed, so no host is named)."""
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
     xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")))
     guard = naabu_extra_handler(tmp_path, [("192.0.2.2", 22)], [], extra_rc=2, xml=xml)
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
                                                           "extra_ports": AI_PORTS},
                                 tools=tool_infos("nmap", "naabu")))
-    assert result.state == "done"
+    assert [t for t, _ in guard.calls] == ["naabu", "naabu", "naabu", "nmap"]   # one retry
+    assert result.state == "partial" and result.counts["auto_fragile_fallback"] == []
     assert result.counts["extra_ports"] == "failed: naabu exited 2"
     assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22]
 
@@ -1182,9 +1220,7 @@ def test_ports_without_naabu_scans_the_ai_ports_and_merges_the_two_xmls(tmp_path
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
                                                           "extra_ports": AI_PORTS},
                                 tools=tool_infos("nmap")))
-    assert guard.calls[1] == ("nmap", ["-sT", "-Pn", "-n", "-p", "11434,7860", "--max-retries",
-                                       "1", "--stats-every", "30s", "192.0.2.2",
-                                       "-oX", "ports-extra.xml"])
+    assert guard.calls[1] == ("nmap", nmap_sig_argv(["192.0.2.2"], f"11434,7860,{SIG_P}"))
     assert guard.logs == ["ports.log", "ports-extra.log"]
     vet_calls(guard)
     saved = read(tmp_path, "ports.json")["192.0.2.2"]
@@ -1193,34 +1229,38 @@ def test_ports_without_naabu_scans_the_ai_ports_and_merges_the_two_xmls(tmp_path
     assert result.counts["scanner"] == "nmap"
 
 
-def test_ports_without_naabu_makes_no_extra_call_for_the_full_profile(tmp_path):
-    """No naabu and `full`: the top-1000 cap is said out loud, and `full` asks for no second call."""
+def test_ports_without_naabu_the_full_profile_makes_the_extra_call(tmp_path):
+    """No naabu and `full`: the top-1000 cap is said out loud, and since Z3 the capped `full` makes
+    the extra call too (it did not list the signature ports)."""
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
     guard = nmap_fallback_extra(tmp_path)
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": "full",
                                                           "extra_ports": AI_PORTS},
                                 tools=tool_infos("nmap")))
-    assert guard.logs == ["ports.log"]
+    assert guard.logs == ["ports.log", "ports-extra.log"]
+    assert guard.calls[1] == ("nmap", nmap_sig_argv(["192.0.2.2"], f"11434,7860,{SIG_P}"))
     assert result.counts["capped"] == ports.CAPPED
-    assert "extra_ports" not in result.counts
+    assert result.counts["extra_ports"] == 2
 
 
-def test_ports_without_naabu_makes_no_extra_call_without_extra_ports(tmp_path):
+def test_ports_without_naabu_makes_the_signature_call_without_extra_ports(tmp_path):
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
     guard = nmap_fallback_extra(tmp_path)
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100},
                                 tools=tool_infos("nmap")))
-    assert guard.logs == ["ports.log"]
-    assert "extra_ports" not in result.counts
+    assert guard.logs == ["ports.log", "ports-extra.log"]
+    assert guard.calls[1] == ("nmap", nmap_sig_argv(["192.0.2.2"]))
+    assert result.state == "done" and result.counts["extra_ports"] == 2
 
 
-def test_ports_without_naabu_a_failing_extra_call_is_no_stage_failure(tmp_path):
+def test_ports_without_naabu_a_failing_extra_call_keeps_the_top_result_and_fails_closed(tmp_path):
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE[:1]))
     guard = nmap_fallback_extra(tmp_path, extra_rc=3)
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000,
                                                           "extra_ports": AI_PORTS},
                                 tools=tool_infos("nmap")))
-    assert result.state == "done"
+    assert guard.logs == ["ports.log", "ports-extra.log", "ports-extra.log"]   # one retry
+    assert result.state == "partial" and result.counts["auto_fragile_fallback"] == []
     assert result.counts["extra_ports"] == "failed: nmap exited 3"
     assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22, 80]
 
@@ -1500,8 +1540,8 @@ def test_ports_a_hung_confirming_nmap_fails_the_stage(tmp_path):
     guard = FakeGuard(tmp_path, handler=hangs("nmap", others))
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000},
                                 tools=tool_infos("nmap", "naabu")))
-    assert [t for t, _ in guard.calls] == ["naabu", "nmap"]
-    assert guard.timeouts == [ports.NAABU_TIMEOUT, ports.NMAP_TIMEOUT]
+    assert [t for t, _ in guard.calls] == ["naabu", "naabu", "nmap"]    # top N, signature ports
+    assert guard.timeouts == [ports.NAABU_TIMEOUT, ports.NAABU_TIMEOUT, ports.NMAP_TIMEOUT]
     assert result.state == "failed" and result.reason == "timed out after 45 min"
 
 
@@ -1575,9 +1615,10 @@ def test_web_a_hung_pass_b_fails_the_stage_and_keeps_what_pass_a_found(tmp_path)
     assert (tmp_path / "nuclei.jsonl").read_text().count("env-disclosure") == 1
 
 
-# A hung extra_ports call (AI1) is that call's failure, never the stage's: the top-N result stands.
+# A hung extra_ports call (AI1) keeps the top-N result; since Z3 it is never retried and the stage
+# fails closed (partial, the fallback list; here every host has 22 confirmed, so it is empty).
 
-def test_ports_a_hung_naabu_extra_call_is_counted_and_the_stage_is_done(tmp_path):
+def test_ports_a_hung_naabu_extra_call_is_counted_not_retried_and_partial(tmp_path):
     live_hosts(tmp_path)
 
     def others(tool_name, args, log_name):
@@ -1591,7 +1632,8 @@ def test_ports_a_hung_naabu_extra_call_is_counted_and_the_stage_is_done(tmp_path
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000, "extra_ports": AI_PORTS},
                                 tools=tool_infos("nmap", "naabu")))
     assert guard.timeouts[:2] == [ports.NAABU_TIMEOUT, ports.NAABU_TIMEOUT]
-    assert result.state == "done"
+    assert [t for t, _ in guard.calls] == ["naabu", "naabu", "nmap"]       # no retry of a stall
+    assert result.state == "partial" and result.counts["auto_fragile_fallback"] == []
     assert result.counts["extra_ports"] == "failed: timed out after 30 min"
     assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22]
 
@@ -1613,7 +1655,8 @@ def test_ports_a_hung_nmap_extra_call_sets_its_xml_aside(tmp_path):
     guard = FakeGuard(tmp_path, handler=handler)
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 1000, "extra_ports": AI_PORTS},
                                 tools=tool_infos("nmap")))
-    assert result.state == "done"
+    assert guard.logs == ["ports.log", "ports-extra.log"]                    # no retry of a stall
+    assert result.state == "partial" and result.counts["auto_fragile_fallback"] == []
     assert result.counts["extra_ports"] == "failed: timed out after 45 min"
     assert [p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]] == [22]
     assert (tmp_path / "ports-extra.failed.xml").exists() and not (tmp_path / "ports-extra.xml").exists()
@@ -1627,8 +1670,7 @@ def test_extra_ports_get_a_second_naabu_call_with_p(tmp_path):
                        tools=tool_infos("nmap", "naabu"), ports_extra=EXTRA))
     assert guard.calls[:2] == [
         ("naabu", NAABU_TOP),
-        ("naabu", ["-host", "192.0.2.2,192.0.2.3,192.0.2.4", "-p", "2052,8880", "-s", "c",
-                   "-json", "-silent", "-nc", "-o", "naabu-extra.json"])]
+        ("naabu", naabu_sig_argv("192.0.2.2,192.0.2.3,192.0.2.4", f"2052,8880,{SIG_P}"))]
     assert guard.logs[0] == "naabu.log"
     vet_calls(guard)
 
@@ -1668,8 +1710,7 @@ def test_the_nmap_only_path_scans_extra_ports_in_a_second_xml(tmp_path):
                                 tools=tool_infos("nmap"), ports_extra=EXTRA))
     assert guard.calls == [
         ("nmap", m1_ports_argv("1000")),
-        ("nmap", ["-sT", "-Pn", "-n", "-p", "2052,8880", "--max-retries", "1",
-                  "--stats-every", "30s", "192.0.2.2", "-oX", "ports-extra.xml"])]
+        ("nmap", nmap_sig_argv(["192.0.2.2"], f"2052,8880,{SIG_P}"))]
     vet_calls(guard)
     assert sorted(p["port"] for p in read(tmp_path, "ports.json")["192.0.2.2"]) == [22, 2052, 8880]
     assert result.counts["extra_ports"] == 2          # open ports the extra call found
@@ -1677,7 +1718,7 @@ def test_the_nmap_only_path_scans_extra_ports_in_a_second_xml(tmp_path):
 
 def test_no_extra_ports_makes_exactly_todays_calls(tmp_path):
     """A site with no `ports:` block changes nothing this stage calls or records: the argv list is
-    the one today's test pins, byte for byte, and the counts carry no extra_ports key."""
+    the one today's test pins, byte for byte (since Z3 that includes the signature-port call)."""
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
     xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh") + xport(445, "microsoft-ds")),
                    xhost("192.0.2.3", ports=xport(443, "https")))
@@ -1687,10 +1728,11 @@ def test_no_extra_ports_makes_exactly_todays_calls(tmp_path):
                                 tools=tool_infos("nmap", "naabu")))
     assert guard.calls == [
         ("naabu", NAABU_TOP),
+        ("naabu", naabu_sig_argv("192.0.2.2,192.0.2.3,192.0.2.4")),
         ("nmap", ["-sT", "-Pn", "-n", "-p", "22,443,445", "--max-retries", "1",
                   "--stats-every", "30s", "192.0.2.2", "192.0.2.3", "-oX", "ports.xml"])]
     assert result.counts == {"hosts": 3, "with_open": 2, "open_ports": 3,
-                             "scanner": "naabu+nmap", "unparsed": 0}
+                             "scanner": "naabu+nmap", "unparsed": 0, "extra_ports": 0}
 
 
 def test_the_ports_counts_say_what_the_extra_call_found(tmp_path):
@@ -2319,10 +2361,11 @@ def test_today_argv_equals_main(tmp_path):
     guard = confirm_all(tmp_path, GROUPED)
     ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100}, intensity=TODAY,
                        tools=tool_infos("nmap", "naabu")))
-    assert guard.calls[1:] == [
+    assert guard.calls[1] == ("naabu", naabu_sig_argv("192.0.2.2,192.0.2.3,192.0.2.4"))   # Z3
+    assert guard.calls[2:] == [
         ("nmap", ["-sT", "-Pn", "-n", "-p", "22,80,443", "--max-retries", "1", "--stats-every",
                   "30s", "192.0.2.2", "192.0.2.3", "192.0.2.4", "-oX", "ports.xml"])]
-    assert guard.logs[1:] == ["ports.log"] and not (tmp_path / "ports").exists()
+    assert guard.logs[2:] == ["ports.log"] and not (tmp_path / "ports").exists()
 
 
 def test_confirm_groups_by_port_list(tmp_path):
@@ -2335,7 +2378,7 @@ def test_confirm_groups_by_port_list(tmp_path):
     assert sorted((a[a.index("-p") + 1], a[a.index("-oX") - 1], a[a.index("-oX") + 1])
                   for a in nmaps) == [("22,80", "192.0.2.3", "ports/0.xml"),
                                       ("443", "192.0.2.4", "ports/1.xml")]
-    assert sorted(guard.logs) == ["naabu.log", "ports/0.log", "ports/1.log"]
+    assert sorted(guard.logs) == ["naabu-extra.log", "naabu.log", "ports/0.log", "ports/1.log"]
     vet_calls(guard)
     assert result.state == "done" and result.counts["open_ports"] == 5
     # the per-group files are what derive reads back (a re-derive of a finished run)
