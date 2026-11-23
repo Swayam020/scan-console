@@ -249,23 +249,44 @@ def matches(device: dict, when: dict, critical: bool = False) -> bool:
     return True
 
 
+def _confirmed_only(device: dict) -> dict:
+    return {**device, "ports": [p for p in device["ports"] if not p.get("unconfirmed")]}
+
+
 def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
+    """First match wins. A role the confirmed ports alone would not give (laptop U-1: no rule
+    condition is negative over ports, so the difference can only come from an unconfirmed port)
+    records the unconfirmed ports its rule leans on as `role_unconfirmed_ports`; findings that
+    match on that role (`role_in`) then carry them too (UNCONF-MARK-1)."""
     for d in devices:
-        d["role"] = next((r.role for r in roles if matches(d, r.when)), "unknown")
+        chosen = next((r for r in roles if matches(d, r.when)), None)
+        d["role"] = chosen.role if chosen is not None else "unknown"
+        d.pop("role_unconfirmed_ports", None)
+        marked = {p["port"] for p in d["ports"] if p.get("unconfirmed")}
+        if chosen is None or not marked:
+            continue
+        plain = _confirmed_only(d)
+        if next((r.role for r in roles if matches(plain, r.when)), "unknown") != chosen.role:
+            wanted = {n for k in ("ports_all", "ports_any") for n in chosen.when.get(k, [])}
+            if leaned := sorted(marked & wanted):
+                d["role_unconfirmed_ports"] = leaned
 
 
 def _unconfirmed_ports(device: dict, when: dict, critical: bool) -> list[int]:
-    """The ports of `device` that this rule's port condition (ports_all / ports_any) leans on and
-    that the port check did not confirm (UNCONF-MARK-1), [] when the rule matches without them:
-    a finding that rests on other evidence, or on a confirmed port, is not marked."""
+    """The unconfirmed ports a finding on `device` rests on (UNCONF-MARK-1), [] when the rule matches
+    without them: the ports its own port condition (ports_all / ports_any) leans on, plus, for a rule
+    on the role (`role_in`), the ports the device's role rests on (assign_roles, laptop U-1). A
+    finding that rests on other evidence, or on confirmed ports and a confirmed role, is not marked."""
     marked = {p["port"] for p in device["ports"] if p.get("unconfirmed")}
-    if not marked or not any(k in when for k in ("ports_all", "ports_any")):
+    if not marked:
         return []
-    confirmed = {**device, "ports": [p for p in device["ports"] if not p.get("unconfirmed")]}
-    if matches(confirmed, when, critical):
-        return []
-    wanted = {n for k in ("ports_all", "ports_any") for n in when.get(k, [])}
-    return sorted(marked & wanted)
+    found: set[int] = set()
+    if any(k in when for k in ("ports_all", "ports_any")) and not matches(_confirmed_only(device),
+                                                                          when, critical):
+        found |= marked & {n for k in ("ports_all", "ports_any") for n in when.get(k, [])}
+    if "role_in" in when and device.get("role") in when["role_in"]:
+        found |= set(device.get("role_unconfirmed_ports") or ())
+    return sorted(found)
 
 
 def evaluate(devices: list[dict], rules: list[Rule]) -> list[dict]:

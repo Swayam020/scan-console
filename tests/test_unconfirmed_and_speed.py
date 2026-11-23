@@ -204,3 +204,34 @@ def test_the_analyst_finding_fact_carries_the_mark_only_when_set(tmp_path, uncon
     fact = build_facts(run_dir, load_site(SITE, root=tmp_path), NOW)["index"]["F:vnc-exposed"]
     hit = fact["data"]["devices"][0]
     assert (hit.get("unconfirmed_ports") == [5900]) if unconfirmed else ("unconfirmed_ports" not in hit)
+
+
+# --- laptop U-1 (16:56): a role chosen only because of unconfirmed ports marks the findings that rest on it
+def _roles_and_findings(devices):
+    from scanengine.rules import assign_roles
+    rs = load(__import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "rules.yml")
+    assign_roles(devices, rs.roles)
+    return {f["rule"]: f for f in evaluate(devices, rs.rules)}
+
+
+def test_a_role_built_from_unconfirmed_ports_marks_its_role_in_findings():
+    dc = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445, True)], wazuh=None)
+    found = _roles_and_findings([dc])
+    assert dc["role"] == "domain-controller" and dc["role_unconfirmed_ports"] == [53, 88, 389, 445]
+    tier0 = found["tier0-no-agent"]
+    assert tier0["unconfirmed_ports"] == [53, 88, 389, 445]
+    assert tier0["devices"][0]["unconfirmed_ports"] == [53, 88, 389, 445]
+
+
+def test_a_confirmed_role_is_not_marked():
+    dc = _dev([_p(53), _p(88), _p(389), _p(445)], wazuh=None)
+    found = _roles_and_findings([dc])
+    assert dc["role"] == "domain-controller" and "role_unconfirmed_ports" not in dc
+    assert "unconfirmed_ports" not in found["tier0-no-agent"]
+
+
+def test_an_unconfirmed_port_that_changes_the_role_marks_it():
+    """a Linux box (confirmed 22) whose only 445 is unconfirmed is first-matched as windows"""
+    box = _dev([_p(22), _p(445, True)], wazuh=None)
+    _roles_and_findings([box])
+    assert box["role"] == "windows" and box["role_unconfirmed_ports"] == [445]
