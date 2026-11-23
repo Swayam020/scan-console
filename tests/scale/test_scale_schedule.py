@@ -15,6 +15,7 @@ import os
 import time
 from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,6 +39,13 @@ pytestmark = pytest.mark.slow
 
 CONFIG = Path(__file__).resolve().parents[2] / "config"
 TWO_HOURS_S = 2 * 3600
+# section 6.7 row "rest" (smb, ssh, vulns, analyse, report): about 3 min at 1,000 devices. ESTIMATE, not
+# simulated by a fake tool (smb/ssh tools are not installed here); added to the path as a constant.
+REST_S = 3 * 60
+# Sensitivity (printed, never asserted): the estimates of fake_tools.TIMING at other plausible values.
+VERSIONS_90 = 90 / 60                              # versions 90 s per host instead of 60 (section 6.7)
+PASS_B_TODAY = 3858 / (3700 - 2726)                # pass B at today's ~3,858 requests per service (section 3)
+TESTSSL_90 = 90 / 60                               # testssl 90 s per target instead of 60 (section 4)
 
 
 class Run:
@@ -51,6 +59,9 @@ class Run:
         self.audit = tmp_path / "runs" / "site" / AUDIT
         self.tool_paths = write_tools(tmp_path / "fake-bin", self.net)
         self.log = tmp_path / f"fake-{scale}.log"
+        empty_path = tmp_path / "empty-path"                 # no real scanner can be found by name
+        empty_path.mkdir()
+        monkeypatch.setenv("PATH", str(empty_path))
         fake_env(monkeypatch, self.log, tmp_path / "fake-bin" / "net.json", scale)
         templates = pass_tree(tmp_path / "templates")
         names = NameMap(tuple(self.net.names.items()))
@@ -115,7 +126,7 @@ def test_synthetic_network_has_the_spec_4_mix(scaled):
     assert 410 <= len(net.version_targets()) <= 450       # ~430 version targets
     assert 235 <= net.web_services() <= 265               # ~250 web services
     assert 270 <= net.tls_targets() <= 310                # ~290 TLS targets
-    assert len(net.names.items()) == 3 and len(set(a for ads in net.names.values() for a in ads)) == 2
+    assert len(net.names.items()) == 4 and len(set(a for ads in net.names.values() for a in ads)) == 3
     assert len(net.fragile_live) == 14               # network gear
 
 
@@ -159,7 +170,29 @@ def test_peak_concurrent_calls_per_family_within_slots(scaled):
         seen = max(ln["concurrent"] for ln in scaled.audit_lines if ln["tool"] == tool and "concurrent" in ln)
         assert seen == slots_of(SCALE, tool), (tool, seen)
     # testssl: the mass calls' children are what the log holds; they ran side by side
-    assert peak(by_family["testssl"]) > 1 and len(by_family["testssl"]) >= 250
+    assert len(by_family["testssl"]) >= 250
+    assert peak(by_family["testssl"]) == SCALE.tls_parallel, peak(by_family["testssl"])
+
+
+def test_observed_concurrency_equals_the_configured_widths(scaled):
+    width = observed_widths(scaled)
+    assert width["confirm"] == SCALE.versions_parallel, width
+    assert width["versions"] == SCALE.versions_parallel, width
+    assert width["web"] == SCALE.web_devices_parallel, width
+    assert width["tls"] == SCALE.tls_parallel, width
+
+
+def test_every_testssl_call_is_on_the_path(scaled):
+    tags = [c.tag for c in scaled.calls if c.family == "testssl"]
+    in_rounds = tls_round_tags(scaled)
+    serial = [t for t in tags if t not in in_rounds]
+    assert len(tags) == len(in_rounds) + len(serial) and in_rounds <= set(tags)
+    assert sorted(serial) == sorted(t for t in tags if t.split("_")[0].endswith(".example.com")) and len(serial) == 3
+    # the path counts them: dropping them from the calls shortens the tls stage by exactly their sum
+    rest = SimpleNamespace(calls=[c for c in scaled.calls if c.tag not in serial],
+                           run_dir=scaled.run_dir, audit_lines=scaled.audit_lines)
+    gap = stage_paths(scaled)["tls"] - stage_paths(rest)["tls"]
+    assert gap == pytest.approx(sum(c.sim for c in scaled.calls if c.tag in serial)) and gap > 0
 
 
 def test_no_ip_in_two_calls_of_one_family_at_once(scaled):
@@ -180,7 +213,7 @@ def test_exclusive_nmap_calls_never_overlap_another_nmap_call(scaled):
                       if ln["tool"] == "nmap" and ln.get("exclusive") and ln["result"] == "ALLOWED"}
     assert "discover.xml" in exclusive_tags
     nmap = [c for c in scaled.calls if c.family == "nmap"]
-    for lone in (c for c in nmap if c.tag in exclusive_tags):
+    for lone in (c for c in nmap if Path(c.tag).name in exclusive_tags):
         for other in nmap:
             if other is not lone:
                 assert other.end <= lone.start or other.start >= lone.end, (lone.tag, other.tag)
@@ -212,7 +245,29 @@ def replay(jobs: list[float], workers: int) -> float:
     return max(free, default=0.0)
 
 
-def stage_paths(run: "Run") -> dict[str, float]:
+def tls_round_tags(run: "Run") -> set[str]:
+    return {Path(tok).name for path in (run.run_dir / "tls").glob("targets-round-*.txt")
+            for line in path.read_text().splitlines() for tok in line.split(" ") if tok.endswith(".json")}
+
+
+def observed_widths(run: "Run") -> dict[str, int]:
+    """The most calls of each stage seen at once. nmap and nuclei: the guard's own `concurrent` count
+    on its audit lines (the family's busy slots when the call started). The fake log's start/end
+    overlap cannot give it: a call sleeps a millisecond and the engine dispatches slower than that,
+    so calls that overlap on the VM do not overlap here (3 of 16 confirm calls seen at once).
+    testssl: the children are threads of one fake process, so their log spans do overlap."""
+    def guard_max(pick):
+        return max(ln["concurrent"] for ln in run.audit_lines
+                   if ln["result"] == "ALLOWED" and "concurrent" in ln and pick(ln))
+    nmap = lambda ln: ln["tool"] == "nmap" and not ln.get("exclusive")      # noqa: E731
+    sv = lambda ln: "-sV" in ln["args"]                                     # noqa: E731
+    return {"confirm": guard_max(lambda ln: nmap(ln) and not sv(ln)),
+            "versions": guard_max(lambda ln: nmap(ln) and sv(ln)),
+            "web": guard_max(lambda ln: ln["tool"] == "nuclei"),
+            "tls": peak([(c.start, c.end) for c in run.calls if c.family == "testssl"])}
+
+
+def stage_paths(run: "Run", stretch=lambda c: 1.0) -> dict[str, float]:
     """Each stage's simulated length in seconds: the measured call durations replayed
     through an ideal schedule of the guard's own limits.
 
@@ -223,9 +278,14 @@ def stage_paths(run: "Run") -> dict[str, float]:
     (calls are dispatched slower than they sleep). So each stage's calls are replayed in the order they
     started on as many workers as the family has slots: a device's nuclei calls are one job (one
     after another), a mass testssl round is a barrier (rounds replayed one after another), discover
-    is exclusive. Stages run one after another, so the run's path is the sum."""
+    is exclusive. Stages run one after another, so the run's path is the sum. The widths used are the
+    ones the fake tools were seen to reach (test_observed_concurrency_equals_the_configured_widths
+    asserts them equal to the config). `stretch(call)` multiplies a call's duration (sensitivity runs).
+    Every testssl call is counted: those in a round are replayed with the round's width, the rest (a
+    name target runs on its own, outside any mass round) are added serially. `rest` is REST_S."""
     calls = sorted(run.calls, key=lambda c: c.start)
-    dur = lambda c: c.sim                                             # noqa: E731
+    dur = lambda c: c.sim * stretch(c)                                # noqa: E731
+    width = observed_widths(run)
     chains: dict[str, float] = {}
     for c in calls:
         if c.family == "nuclei":
@@ -234,14 +294,17 @@ def stage_paths(run: "Run") -> dict[str, float]:
     rounds = [[by_tag[Path(tok).name] for line in path.read_text().splitlines()
                for tok in line.split(" ") if tok.endswith(".json")]
               for path in sorted((run.run_dir / "tls").glob("targets-round-*.txt"))]
+    in_rounds = tls_round_tags(run)
+    serial_tls = sum(d for tag, d in by_tag.items() if tag not in in_rounds)
     return {
         "discover": sum(dur(c) for c in calls if c.tag == "discover.xml"),
         "naabu": sum(dur(c) for c in calls if c.family == "naabu"),        # one slot: in turn
-        "confirm": replay([dur(c) for c in calls if c.tag.startswith("ports/")], SCALE.versions_parallel),
-        "versions": replay([dur(c) for c in calls if c.tag.startswith("versions/")], SCALE.versions_parallel),
+        "confirm": replay([dur(c) for c in calls if c.tag.startswith("ports/")], width["confirm"]),
+        "versions": replay([dur(c) for c in calls if c.tag.startswith("versions/")], width["versions"]),
         "web": (sum(dur(c) for c in calls if c.family == "httpx")
-                + replay(list(chains.values()), SCALE.web_devices_parallel)),
-        "tls": sum(replay(r, SCALE.tls_parallel) for r in rounds),
+                + replay(list(chains.values()), width["web"])),
+        "tls": sum(replay(r, width["tls"]) for r in rounds) + serial_tls,
+        "rest": REST_S,
     }
 
 
@@ -253,6 +316,23 @@ def test_scaled_wall_time_x1000_is_under_two_hours(scaled):
           + f"; start-up and engine overhead (raw wall minus the path x {SCALE_FACTOR}) {scaled.wall - simulated_s * SCALE_FACTOR:.1f} s")
     assert all(s > 0 for s in parts.values())          # a real schedule: every stage made calls
     assert simulated_s < TWO_HOURS_S
+    # sensitivity: ESTIMATES moved to other plausible values. Printed, NOT asserted.
+    cases = {
+        "as built (versions 60 s/host, pass B 974, testssl 60 s)": lambda c: 1.0,
+        "versions 90 s/host": lambda c: VERSIONS_90 if c.tag.startswith("versions/") else 1.0,
+        "pass B today ~3,858 req/service (section 3)":
+            lambda c: PASS_B_TODAY if c.family == "nuclei" and c.tag.endswith("-b.jsonl") else 1.0,
+        "testssl 90 s": lambda c: TESTSSL_90 if c.family == "testssl" else 1.0,
+        "all three": lambda c: (VERSIONS_90 if c.tag.startswith("versions/") else
+                                PASS_B_TODAY if c.family == "nuclei" and c.tag.endswith("-b.jsonl") else
+                                TESTSSL_90 if c.family == "testssl" else 1.0),
+    }
+    lines = ["| case | " + " | ".join(parts) + " | total min |", "|---|" + "---|" * (len(parts) + 1)]
+    for name, fn in cases.items():
+        p = stage_paths(scaled, fn)
+        lines.append(f"| {name} | " + " | ".join(f"{v / 60:.1f}" for v in p.values())
+                     + f" | {sum(p.values()) / 60:.1f} |")
+    print("\nSENSITIVITY (minutes, not asserted)\n" + "\n".join(lines))
 
 
 @pytest.mark.skipif(not os.environ.get("SCALE_MEASURE_OVERHEAD"),

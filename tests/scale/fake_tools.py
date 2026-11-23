@@ -9,8 +9,8 @@ SCALE_FACTOR, writes the minimal output the stage's parser reads, and appends on
     family start end ip,ip,... tag sim
 
 to the file named by FAKE_LOG (start/end are time.monotonic(), the tool process's own clock; `tag`
-is the basename of the call's output file, so a test can tell a discover call from a versions one, and
-`sim` the simulated seconds the call took, before SCALE_FACTOR: what a schedule replay adds up, free of
+is the basename of the call's output file (for nmap ports/ and versions/ calls, `ports/<n>.xml`), so a
+test can tell a discover call from a versions one; `sim` is the simulated seconds the call took, before SCALE_FACTOR: what a schedule replay adds up, free of
 the jitter a 1 ms sleep has under load).
 A testssl-mass call writes one line per child (family testssl), not one for the parent: the children
 are what run side by side. That file is the ground truth the guard's audit lines are checked against.
@@ -32,22 +32,26 @@ TOOL_NAMES = ("nmap", "naabu", "httpx", "nuclei", "testssl")
 # Simulated seconds, from the scan-speed spec section 3 (office /24, run of 20 Nov, measured) and the
 # per-unit costs of section 6.7. A script sleeps (these) x SCALE_FACTOR.
 TIMING = {
-    # section 3 row 1: discover (nmap -sn) 39 s over 75 hosts
-    "sn_s_per_host": 39 / 75,
+    # section 3 row 1: discover (nmap -sn) 39 s for the office /24: per ADDRESS swept (254), not per
+    # live host (75), as a sweep probes every address
+    "sn_s_per_address": 39 / 254,
     # section 3 row 3: naabu 4 min 13 s for 75 hosts x 1,000 ports at 300 pps, "exactly rate-bound":
     # a call takes hosts x ports / its injected -rate (the guard's, read from argv), so this is no constant
     "naabu_probes_per_host_top": 1000,
     # section 3 row 3: "naabu extra ports + nmap confirm 36 s" over 54 hosts
     "confirm_s_per_host": 36 / 54,
-    # section 6.7 / spec task 13: versions "ceil(hosts/slots) x 60 s", one -sV call per host
+    # ESTIMATE, not a measurement: section 6.7's own planning figure ("ceil(hosts/slots) x 60 s"),
+    # one -sV call per host. Section 3 measured one 6 min call over 32 hosts, no per-host figure.
     "versions_s_per_host": 60,
-    # section 3 row 6 (pass A: about 2,726 requests per service); pass B = section 6.7's 3,700
-    # requests per service in all, less pass A
+    # section 3 row 6 (pass A: about 2,726 requests per service, measured). Pass B is an ESTIMATE, not
+    # a measurement: section 6.7's target of 3,700 requests per service in all, less pass A. Today's
+    # measured pass B is about 3,858 per service (section 3); see SENSITIVITY in the test.
     "nuclei_pass_a_requests_per_url": 2726,
     "nuclei_pass_b_requests_per_url": 3700 - 2726,
     # httpx: one request per URL at its -rl (section 6.2: min(web_rps, 50))
     "httpx_requests_per_url": 1,
-    # section 4: tls "290 targets, 4 at a time, about 1 min each"
+    # ESTIMATE, not a measurement: section 4's "290 targets, 4 at a time, about 1 min each" (the one
+    # tls run of 20 Nov failed, section 3, so no measured per-target time exists)
     "testssl_s_per_target": 60,
 }
 
@@ -70,7 +74,7 @@ class FakeNetwork:
 
     @classmethod
     def build(cls) -> "FakeNetwork":
-        """Section 4's mix, by rule (no randomness): of 1,000 live, 12 are network gear (ports 22, 80,
+        """Section 4's mix, by rule (no randomness): of 1,000 live, 14 are network gear (the fragile /28; ports 22, 80,
         443); of the rest 7 in 10 have a port naabu finds (about 700 in all), 6 in 10 of those are
         confirmed by nmap (about 430 version targets; the others are filtered by a middlebox and nmap
         sees nothing). Of the confirmed, 3 in 5 serve a web page (about 250: https on 443, or http on
@@ -105,7 +109,8 @@ class FakeNetwork:
         web = [ip for ip in net.live[FRAGILE_LIVE:] if 443 in net.confirmed.get(ip, ())]
         # a few names sharing an IP: two names on one device, a third on another
         net.names = {"app.example.com": (web[20],), "api.example.com": (web[20],),
-                     "portal.example.com": (web[21],)}
+                     "portal.example.com": (web[21],),
+                     "gw.example.com": (net.fragile_live[0],)}   # a name on a fragile device (invariant 3)
         return net
 
     def version_targets(self) -> list[str]:
@@ -196,7 +201,7 @@ out = val("-oX")
 targets = [a for a in ARGS if IPV4.fullmatch(a)]
 live = set(NET["live"])
 if "-sn" in ARGS:                                   # discover: one sweep over the whole range
-    sim = TIMING["sn_s_per_host"] * len(targets)
+    sim = TIMING["sn_s_per_address"] * len(targets)
     simulate(sim)
     write_xml(out, [host_xml(ip) for ip in targets if ip in live])
 else:
