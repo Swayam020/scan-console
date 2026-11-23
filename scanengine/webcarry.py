@@ -3,7 +3,8 @@ which of the previous run's findings come with them. Pure: reads run folders, st
 
 A service (`scheme://ip:port` that httpx answered) is unchanged when its httpx fingerprint equals
 the one recorded for the same URL in the baseline: the previous finished, same-profile,
-same-range run (diff.previous_run: a `done` or imported run, or one whose only problem stage is
+same-range run (diff.previous_run: a `done` or imported run (an import never matches a live
+run: its profile is `imported`), or one whose only problem stage is
 `versions` in `partial`, which stays a baseline, PARTIAL-1; a ports-partial run or any run with
 another failed stage is no baseline) with the same
 nuclei version and the same template set (templates_identity: the tree's templates-checksum.txt

@@ -5,7 +5,7 @@ Pass A is the versioned A-recommended generic exposures/misconfig set plus the A
 checks (scanengine.nuclei_pass_a.PASS_A_AI, which is what the AI ports AI1/AI2 are looked for with),
 with -stats so the
 up-front estimate (total_requests and requests/service) comes from this pass. Pass B is
-the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v2, no -as): a call
+the templates for the tech httpx saw (scanengine.nuclei_pass_b, rule B-tech/v3, no -as but for PASSB-3): a call
 whose URLs' tech gives no template (mapped, or its own name as a tag) gets no Pass B call; its estimate is recorded as not available,
 and services whose tech gives no path are counted, as are the unmapped names. Both passes use the same
 guard-injected rate limits. Findings are merged into nuclei.jsonl.
@@ -64,6 +64,7 @@ from scanengine.nuclei_pass_b import (
     PASS_B_AS_RULE,
     PASS_B_FALLBACK_RULE,
     PASS_B_RULE,
+    PASS_B_TAG_MAX,
     PASS_B_TAGS_FILE,
     PassB,
     load_tag_map,
@@ -636,7 +637,8 @@ def run(ctx: StageContext) -> StageResult:
         "pass_b_services_without_tags": NOT_RUN,
     }
     if per_device and not fallback:      # PASSB-2: same words as pass_b_services_without_tags
-        counts |= {"pass_b_unmapped_tech": NOT_RUN, "pass_b_unmapped_templates": NOT_RUN}
+        counts |= {"pass_b_unmapped_tech": NOT_RUN, "pass_b_unmapped_templates": NOT_RUN,
+                   "pass_b_as_fallback": NOT_RUN}
     if fallback:
         counts["pass_b_fallback"] = fallback
     ctx.report_counts(dict(counts))
@@ -645,7 +647,8 @@ def run(ctx: StageContext) -> StageResult:
                    "pass_b_templates_selected": ALL_CARRIED, "pass_b_total_requests": ALL_CARRIED,
                    "pass_b_services_without_tags": ALL_CARRIED}
         if per_device and not fallback:
-            counts |= {"pass_b_unmapped_tech": ALL_CARRIED, "pass_b_unmapped_templates": ALL_CARRIED}
+            counts |= {"pass_b_unmapped_tech": ALL_CARRIED, "pass_b_unmapped_templates": ALL_CARRIED,
+                       "pass_b_as_fallback": ALL_CARRIED}
         _publish_findings(counts, ctx.run_dir)
         return StageResult("done", counts=counts)
 
@@ -680,7 +683,7 @@ def run(ctx: StageContext) -> StageResult:
     args_of = {key: [a for p in paths if p in have for a in ("-t", p)]
                for key, paths in paths_of.items()}
 
-    # Pass B under scale (B-tech/v2): per call, the templates for the tech httpx saw on that call's
+    # Pass B under scale (B-tech/v3): per call, the templates for the tech httpx saw on that call's
     # URLs; a call whose tech gives no template path (mapped, or its own name as a tag: PASSB-2) gets no
     # Pass B call at all (there is no -as).
     # Under today every call keeps main's -as.
@@ -688,6 +691,8 @@ def run(ctx: StageContext) -> StageResult:
     without_tags = 0
     unmapped_tech: dict[str, int] = {}
     unmapped_templates: dict[str, int] = {}
+    as_jobs: set[int] = set()                  # PASSB-3: calls that run main's -as, not a -t list
+    as_devices: dict[str, set[str | None]] = {}     # unrecognised over-cap name -> devices
     if per_device and not fallback:
         index: dict[str, list[str]] | None = None
         dropped_tags: dict[str, int] = {}
@@ -705,7 +710,12 @@ def run(ctx: StageContext) -> StageResult:
             picked = pick(tech)
             dropped_tags |= picked.dropped_tags
             unmapped_templates |= picked.unmapped
-            if picked.paths:
+            broad = [n for n, found in picked.unmapped.items() if found > PASS_B_TAG_MAX]
+            if broad:           # PASSB-3: an unrecognised name whose tag is too broad for -t
+                as_jobs.add(id(job))
+                for n in broad:
+                    as_devices.setdefault(n, set()).add(job.ip)
+            elif picked.paths:
                 pass_b[id(job)] = picked
         counts["pass_b_templates_selected"] = sum(len(p.paths) for p in pass_b.values())
         counts["pass_b_dropped_tags"] = dict(sorted(dropped_tags.items()))
@@ -713,6 +723,10 @@ def run(ctx: StageContext) -> StageResult:
         for job in jobs:
             for u in job.ask:
                 names = tech_of.get(u, set())
+                if id(job) in as_jobs:      # its -as call is its Pass B, not a service without tags
+                    for name in unmapped_names(names, tag_map):
+                        unmapped_tech[name] = unmapped_tech.get(name, 0) + 1
+                    continue
                 for name in unmapped_names(names, tag_map):
                     unmapped_tech[name] = unmapped_tech.get(name, 0) + 1
                 if not names or not pick(names).paths:
@@ -756,7 +770,7 @@ def run(ctx: StageContext) -> StageResult:
     def pass_b_args(job: _Job) -> list[str]:
         return ([a for url in job.ask for a in ("-u", url)] + job.pin
                 + ([a for path in pass_b[id(job)].paths for a in ("-t", path)]
-                   if per_device and not fallback else ["-as"])
+                   if per_device and not fallback and id(job) not in as_jobs else ["-as"])
                 + ["-jle", job.out_b, "-nc"])
 
     def call(args: list[str], log: str) -> int | None:
@@ -801,7 +815,7 @@ def run(ctx: StageContext) -> StageResult:
         for job in unit:
             if abort.is_set():
                 return
-            if per_device and not fallback and id(job) not in pass_b:
+            if per_device and not fallback and id(job) not in pass_b and id(job) not in as_jobs:
                 continue
             ran_b.set()
             rc = call(pass_b_args(job), job.log_b)
@@ -857,6 +871,7 @@ def run(ctx: StageContext) -> StageResult:
         if per_device and not fallback:
             counts["pass_b_unmapped_tech"] = dict(sorted(unmapped_tech.items()))
             counts["pass_b_unmapped_templates"] = dict(sorted(unmapped_templates.items()))
+            counts["pass_b_as_fallback"] = {n: len(d) for n, d in sorted(as_devices.items())}
     # what the passes got through before a failure or a kill is still worth merging
     if shared:
         _copy_shared(ctx.run_dir, shared)

@@ -1,12 +1,14 @@
-"""Pass B of the web stage (rule B-tech/v2): the templates for the technologies httpx saw.
+"""Pass B of the web stage (rule B-tech/v3): the templates for the technologies httpx saw.
 
 Replaces nuclei's automatic scan (-as): httpx already fingerprints every service, so the stage
 maps its tech names to nuclei tags (`config/pass-b-tags.yml`) and hands nuclei the template files
 carrying those tags, as -t paths, all severities. A tag with more than `tag_max` templates is
 dropped and reported, so a generic tag cannot pull in the whole tree. A tech name with no entry in
 the map is tried as a tag under its normalised name (PASSB-2), under the same cap; such names and
-their template counts are always reported. The forced -etags still
-apply in the guard; templates with an excluded tag are left out here too, as in Pass A.
+their template counts are always reported. An unrecognised name whose own tag is over the cap
+makes that device's Pass B call main's -as (PASSB-3); a mapped tag over the cap stays dropped.
+The forced -etags still apply in the guard; templates with an excluded tag are left out here
+too, as in Pass A.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ import yaml
 
 from scanengine.nuclei_pass_a import _EXCLUDED_TAGS, _YAML_SUFFIXES
 
-PASS_B_RULE = "B-tech/v2"   # v2 (PASSB-2): unmapped tech is tried as a tag; v1 baselines are no baseline
+PASS_B_RULE = "B-tech/v3"   # v3 (PASSB-3): a broad unrecognised tag runs -as; v2 baselines left such a device with no Pass B
 PASS_B_AS_RULE = "as/v1"      # today preset: nuclei's automatic scan, as main runs it
 PASS_B_FALLBACK_RULE = "B-as/fallback"   # scale, selection impossible (R18): main's -as call
 PASS_B_TAG_MAX = 300

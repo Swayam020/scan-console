@@ -319,6 +319,7 @@ def test_all_carried_under_scale_says_not_run_for_the_unmapped_counts_too(tmp_pa
     c = web.run(ctx).counts
     assert c["pass_b_services_without_tags"] == web.ALL_CARRIED, c.get("carry_note")
     assert c["pass_b_unmapped_tech"] == c["pass_b_unmapped_templates"] == web.ALL_CARRIED
+    assert c["pass_b_as_fallback"] == web.ALL_CARRIED
 
 
 # ---- Task 12: B2 wired under scale, B3 one scan per identical page ----------------------------

@@ -326,10 +326,10 @@ def test_scaled_wall_time_x1000_is_under_two_hours(scaled):
     cases = {
         "as built (versions 60 s/host, pass B 974, testssl 60 s)": lambda c: 1.0,
         "versions 90 s/host": lambda c: VERSIONS_90 if c.tag.startswith("versions/") else 1.0,
-        "pass B today ~3,858 req/service (section 3)":
+        "pass B today ~3,858 req/service, only on the devices with tech (not all web devices)":
             lambda c: PASS_B_TODAY if c.family == "nuclei" and c.tag.endswith("-b.jsonl") else 1.0,
         "testssl 90 s": lambda c: TESTSSL_90 if c.family == "testssl" else 1.0,
-        "all three": lambda c: (VERSIONS_90 if c.tag.startswith("versions/") else
+        "all three (pass B only on the devices with tech)": lambda c: (VERSIONS_90 if c.tag.startswith("versions/") else
                                 PASS_B_TODAY if c.family == "nuclei" and c.tag.endswith("-b.jsonl") else
                                 TESTSSL_90 if c.family == "testssl" else 1.0),
     }

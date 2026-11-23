@@ -216,6 +216,28 @@ def test_a_v1_pass_b_baseline_is_no_baseline_for_a_v2_run(tmp_path):
     assert base is None and "Pass B rule" in why
 
 
+def test_a_v2_pass_b_baseline_is_no_baseline_for_a_v3_run(tmp_path):
+    # PASSB-3: under v2 a device with a broad unrecognised tag got no Pass B at all, under v3 it runs
+    # -as; carrying the v2 verdict would call that device covered
+    assert PASS_B_RULE == "B-tech/v3"
+    cur = _tech_run(tmp_path, "B-tech/v2", "m")
+    base, why = webcarry.load_baseline(cur, "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                       scope_sha256=SCOPE, pass_b_rule=PASS_B_RULE,
+                                       pass_b_map_sha256="m")
+    assert base is None and "Pass B rule" in why
+
+
+def test_a_v3_baseline_with_an_as_device_is_a_baseline_for_a_v3_run(tmp_path):
+    # same fingerprint (tech included), same templates, same map: the -as decision is the same
+    make_run(tmp_path, "20261113_100000", httpx=[hx()],
+             web_counts={"findings": 0, "pass_a_rule": PASS_A_RULE, "pass_b_rule": PASS_B_RULE,
+                         "pass_b_map_sha256": "m", "pass_b_as_fallback": {"zebra": 1}} | TPL)
+    base, _ = webcarry.load_baseline(current(tmp_path), "192.0.2.0/29", "standard", NUCLEI, TPL,
+                                     scope_sha256=SCOPE, pass_b_rule=PASS_B_RULE,
+                                     pass_b_map_sha256="m")
+    assert base is not None
+
+
 def test_a_fallback_pass_b_baseline_only_serves_a_fallback_run(tmp_path):
     from scanengine.nuclei_pass_b import PASS_B_FALLBACK_RULE
     cur = _tech_run(tmp_path, PASS_B_FALLBACK_RULE, None)
