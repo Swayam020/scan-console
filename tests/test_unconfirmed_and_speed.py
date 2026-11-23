@@ -164,3 +164,26 @@ def test_the_method_section_shows_a_limited_run(tmp_path):
 @pytest.mark.parametrize("value", [None, "fast", {"preset": "bogus"}, {"preset": "scale", "web_rps": "x"}])
 def test_a_run_without_a_usable_intensity_prints_no_speed_line(tmp_path, value):
     assert "Scan speed" not in _page(tmp_path, devices=[], findings=[], intensity=value)
+
+
+def test_a_ports_all_rule_met_partly_by_an_unconfirmed_port_marks_only_that_port(tmp_path):
+    """Re-review pm1: a ports_all condition met by confirmed 53/88/389 and an unconfirmed 445
+    rests on the unconfirmed one: the finding marks [445]."""
+    from scanengine.rules import load as load_rules
+    f = tmp_path / "rules.yml"
+    f.write_text("roles: []\nrules:\n  - id: dc-like\n    severity: info\n    title: t\n"
+                 "    when: { ports_all: [53, 88, 389, 445] }\n    action: a\n")
+    dev = _dev([_p(53), _p(88), _p(389), _p(445, unconfirmed=True)])
+    hit = [x for x in evaluate([dev], load_rules(f).rules) if x["rule"] == "dc-like"]
+    assert hit and hit[0]["unconfirmed_ports"] == [445]
+    assert hit[0]["devices"][0]["unconfirmed_ports"] == [445]
+
+
+def test_the_summary_and_the_analyst_carry_the_mark(tmp_path):
+    from scanengine.report import _summary_points
+    f = {**FINDING, "severity": "high", "unconfirmed_ports": [5900],
+         "devices": [{**FINDING["devices"][0], "unconfirmed_ports": [5900]}]}
+    kpis = {"findings_by_severity": {"medium": 0, "low": 0, "info": 0},
+            "agents": {"devices": 0, "not_reporting": 0}, "devices": 1}
+    point = _summary_points([f], kpis, siem_configured=False)[0]
+    assert "(port not confirmed)" in point

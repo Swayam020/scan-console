@@ -78,7 +78,10 @@ def build_facts(run_dir: Path, site: Site | None, now: datetime) -> dict:
             "without_agent": sum(1 for r in hit if r.get("agent") == "no"),
             "agent_not_reporting": sum(1 for r in hit if r.get("agent_status") not in
                                        (None, "active", "absent", "not checked")),
-            "devices": [{"id": d["id"], "name": d["name"]} for d in f["devices"]]}
+            # UNCONF-MARK-1: the analyst sees which hits rest only on unconfirmed ports
+            "devices": [{"id": d["id"], "name": d["name"],
+                         **({"unconfirmed_ports": d["unconfirmed_ports"]}
+                            if d.get("unconfirmed_ports") else {})} for d in f["devices"]]}
             # a device-less fleet finding: how many agents, never their names or addresses (an
             # address in a fact becomes citable, analyst_validate._allowed_ips)
             | ({"agents": len(f["agents"])} if not f["devices"] and isinstance(f.get("agents"), list)

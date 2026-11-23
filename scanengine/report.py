@@ -213,7 +213,10 @@ def _summary_points(findings: list[dict], kpis: dict, siem_configured: bool = Tr
                      if isinstance(a, dict)]
             unit = "agent(s)"
         else:
-            names, unit = [d["name"] for d in f["devices"]], "device(s)"
+            # UNCONF-MARK-1: a device whose hit rests only on unconfirmed ports says so here too
+            names = [d["name"] + (" (port not confirmed)" if d.get("unconfirmed_ports") else "")
+                     for d in f["devices"]]
+            unit = "device(s)"
         shown = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
         points.append(f"{f['title']}: {len(names)} {unit} ({shown})")
     sev = kpis["findings_by_severity"]
@@ -384,7 +387,8 @@ def _scan_gaps(run: RunState) -> dict | None:
     `failed_groups`), and what Pass B did not recognise (web counts `pass_b_unmapped_tech`:
     name -> services, `pass_b_unmapped_templates`: name -> templates). A key that is absent, or
     holds anything but the expected list or dict (Pass B's own "not run" word, a run from before the
-    key), gives nothing; None when all four are empty, and the template then prints no section."""
+    key), gives nothing; None when all five are empty, and the template then prints no section.
+    `as_fallback`: unrecognised names whose broad tag made Pass B run -as on those devices (PASSB-3)."""
     def counts(stage: str) -> dict:
         s = run.stages.get(stage)
         return s.counts if s is not None and isinstance(s.counts, dict) else {}
@@ -409,7 +413,9 @@ def _scan_gaps(run: RunState) -> dict | None:
     if not any(gaps.values()):
         return None
     from scanengine.nuclei_pass_b import PASS_B_TAG_MAX
-    gaps["tag_max"] = PASS_B_TAG_MAX       # a tag over it is dropped: nothing ran (tfw4 re-review N1)
+    gaps["tag_max"] = PASS_B_TAG_MAX       # a tag over it is too broad for tag selection (tfw4 N1)
+    # R33: "automatic scan ran" only for a name this run's -as fallback names (older runs: not run)
+    gaps["as_fallback_names"] = [n for n, _ in gaps["as_fallback"]]
     return gaps
 
 
