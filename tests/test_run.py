@@ -58,11 +58,12 @@ def test_new_fields_round_trip(tmp_path):
 def test_the_new_fields_are_the_last_fields_of_the_dataclass():
     # each new field is APPENDED, so a run.json written by an older version still loads:
     # `pre_run_gaps` (the doctor's gate), then the two `targets*` fields scanengine.resolve records
-    # and `ports_extra` (the site's optional `ports:` block), the most recent
-    assert [f.name for f in dataclasses.fields(RunState)][-15:] == [
+    # and `ports_extra` (the site's optional `ports:` block), then D-23, the resolved intensity and
+    # Z0.2's auto-fragile set (schema 1.2), the most recent
+    assert [f.name for f in dataclasses.fields(RunState)][-16:] == [
         "site", "engagement", "scope_sha256", "tools", "full_web", "ranges",
         "engagement_checksum", "pre_run_gaps", "targets", "targets_refused", "ports_extra", "engine_commit",
-        "profile_definition", "profile_sha256", "intensity"]      # D-23, then the resolved intensity
+        "profile_definition", "profile_sha256", "intensity", "auto_fragile"]
 
 
 def test_the_profile_record_round_trips_and_an_older_run_json_reads_none(tmp_path):
@@ -296,7 +297,7 @@ def test_save_writes_the_schema_version_this_engine_reads(tmp_path):
     from scanengine.run import RUN_SCHEMA
     _state().save(tmp_path)
     raw = json.loads((tmp_path / "run.json").read_text())
-    assert raw["schema_version"] == RUN_SCHEMA == "1.1"
+    assert raw["schema_version"] == RUN_SCHEMA == "1.2"
     assert list(raw)[0] == "schema_version"               # first, so a reader sees it before anything
     assert RunState.load(tmp_path) == _state()
 
@@ -323,7 +324,7 @@ def test_a_newer_major_is_refused_naming_the_file_and_both_versions(tmp_path):
     with pytest.raises(SchemaError) as exc:
         RunState.load(tmp_path)
     msg = str(exc.value)
-    assert str(tmp_path / "run.json") in msg and "2.0" in msg and "1.1" in msg, msg
+    assert str(tmp_path / "run.json") in msg and "2.0" in msg and "1.2" in msg, msg
     assert "\n" not in msg
     assert issubclass(SchemaError, ValueError)            # every caller's `except ValueError` holds
 
