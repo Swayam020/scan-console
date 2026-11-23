@@ -187,3 +187,20 @@ def test_the_summary_and_the_analyst_carry_the_mark(tmp_path):
             "agents": {"devices": 0, "not_reporting": 0}, "devices": 1}
     point = _summary_points([f], kpis, siem_configured=False)[0]
     assert "(port not confirmed)" in point
+
+
+@pytest.mark.parametrize("unconfirmed", [True, False])
+def test_the_analyst_finding_fact_carries_the_mark_only_when_set(tmp_path, unconfirmed):
+    """pm1 re-review minor 1: analyst.py's F: fact names unconfirmed_ports for a hit that rests only
+    on unconfirmed ports, and adds nothing for a confirmed one."""
+    from scanengine.analyst import build_facts
+    f = FINDING if not unconfirmed else {
+        **FINDING, "unconfirmed_ports": [5900],
+        "devices": [{**FINDING["devices"][0], "unconfirmed_ports": [5900]}]}
+    make_site(tmp_path)
+    run_dir = plant(tmp_path, artefacts=run_files({"inventory.json": [_device([_p(5900, unconfirmed)])],
+                                                   "findings.json": {"findings": [f]}}),
+                    stages={"discover": StageState("done"), "analyse": StageState("done")})
+    fact = build_facts(run_dir, load_site(SITE, root=tmp_path), NOW)["index"]["F:vnc-exposed"]
+    hit = fact["data"]["devices"][0]
+    assert (hit.get("unconfirmed_ports") == [5900]) if unconfirmed else ("unconfirmed_ports" not in hit)
