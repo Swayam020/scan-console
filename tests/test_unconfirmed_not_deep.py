@@ -41,22 +41,107 @@ def test_ssh_targets_skip_unconfirmed_port_22(tmp_path):
     assert ssh.targets(make_ctx(tmp_path, FakeGuard(tmp_path))) == [(OK, 22)]
 
 
-def test_every_deep_stage_reads_ports_json_through_confirmed_only():
-    """A stage that reads ports.json and is not the ports stage itself must pass what it read
-    through confirmed_only (source check, so a new reader cannot forget it)."""
+def test_every_ports_json_reader_calls_confirmed_only():
+    """A module that names ports.json (not the ports stage, which writes it) must call
+    confirmed_only: parsed, so a comment or a docstring does not count (review round 1, I2)."""
+    import ast
+
     stage_dir = Path(ports.__file__).parent
     bad = []
-    for path in sorted(stage_dir.glob("*.py")):
+    for path in [*sorted(stage_dir.glob("*.py")), stage_dir.parent / "pipeline.py"]:
         if path.name in ("ports.py", "__init__.py"):
             continue
-        text = path.read_text()
-        if '"ports.json"' in text and "confirmed_only(" not in text:
+        tree = ast.parse(path.read_text())
+        names = any(isinstance(n, ast.Constant) and n.value == "ports.json" for n in ast.walk(tree))
+        calls = any(isinstance(n, ast.Call) and getattr(n.func, "id", None) == "confirmed_only"
+                    for n in ast.walk(tree))
+        if names and not calls:
             bad.append(path.name)
-        reads = text.count('"ports.json"')
-        wrapped = text.count("confirmed_only(")
-        if reads > wrapped:
-            bad.append(f"{path.name}: {reads} reads, {wrapped} confirmed_only")
     assert bad == []
+
+
+def _versions_json(tmp_path, ip, port):
+    (tmp_path / "versions.json").write_text(json.dumps({ip: {"ports": [
+        {"port": port, "proto": "tcp", "service": "https", "product": "", "scripts": {},
+         "cert_sha1": None}], "hostscripts": {}}}))
+
+
+@pytest.mark.parametrize("with_versions", [False, True])
+def test_web_asks_httpx_nothing_about_an_unconfirmed_host(tmp_path, with_versions):
+    from helpers import tool_infos
+    from scanengine.stages import web
+    from test_stages import httpx_then_nuclei
+
+    (tmp_path / "ports.json").write_text(json.dumps(
+        {OK: [{"port": 443, "proto": "tcp"}],
+         STRUGGLING: [{"port": 443, "proto": "tcp", "unconfirmed": True},
+                      {"port": 8080, "proto": "tcp", "unconfirmed": True}]}))
+    if with_versions:
+        _versions_json(tmp_path, OK, 443)
+    guard = httpx_then_nuclei(tmp_path, "")
+    web.run(make_ctx(tmp_path, guard, profile={"nuclei": True},
+                     tools=tool_infos("nmap", "nuclei", "httpx")))
+    named = " ".join(a for _, args in guard.calls for a in args)
+    assert OK in named and STRUGGLING not in named
+
+
+def test_tls_targets_leave_out_an_unconfirmed_host_without_versions(tmp_path):
+    from helpers import tool_infos
+    from scanengine.stages import tls
+
+    (tmp_path / "ports.json").write_text(json.dumps(
+        {OK: [{"port": 443, "proto": "tcp"}],
+         STRUGGLING: [{"port": 465, "proto": "tcp", "unconfirmed": True}]}))
+    # .3 never got -sV, so it takes the port-number path (465 is one of its implicit-TLS ports;
+    # 443/8443 come through httpx.json instead, which web already filters)
+    _versions_json(tmp_path, OK, 443)
+    got = tls.targets(make_ctx(tmp_path, FakeGuard(tmp_path), tools=tool_infos("testssl")))
+    assert {t[0] for t in got} == {OK}
+
+
+def test_smb_calls_nxc_only_on_a_confirmed_445(tmp_path):
+    from helpers import tool_infos
+    from scanengine.stages import smb
+    from test_stages import nxc_plays
+
+    (tmp_path / "ports.json").write_text(json.dumps(
+        {OK: [{"port": 445, "proto": "tcp"}],
+         STRUGGLING: [{"port": 445, "proto": "tcp", "unconfirmed": True}]}))
+    guard = nxc_plays(tmp_path)
+    smb.run(make_ctx(tmp_path, guard, tools=tool_infos("nxc")))
+    named = [a for _, args in guard.calls for a in args if a.startswith("192.0.2.")]
+    assert named == [OK]
+
+
+def test_a_partial_ports_stage_still_gets_estimates_for_the_confirmed_hosts(tmp_path):
+    """I1: an upstream `partial` ports stage feeds the estimate (DEPENDS runs the stages), and the
+    estimate counts what the stages probe: the hosts with a confirmed port."""
+    from scanengine.intensity import TODAY
+    from scanengine.pipeline import run_pipeline
+    from scanengine.stages import StageResult
+    from test_estimate import new_state
+
+    def run(sub, ports_state, table):
+        d = tmp_path / sub
+        d.mkdir()
+        (d / "ports.json").write_text(json.dumps(table))
+
+        def discover(ctx):
+            return StageResult("done", counts={"targets": 3, "live": 3})
+
+        def ports_stub(ctx):
+            return StageResult(ports_state, counts={"hosts": 3, "with_open": len(table)})
+        reg = {"discover": discover, "ports": ports_stub,
+               "versions": lambda c: StageResult("done", counts={})}
+        st = run_pipeline(new_state(["discover", "ports", "versions"]),
+                          make_ctx(d, intensity=TODAY), {}, reg)
+        return st.stages["versions"].counts
+
+    confirmed = [{"port": 22, "proto": "tcp"}]
+    partial = run("p", "partial", {OK: confirmed, "192.0.2.4": confirmed,
+                                   STRUGGLING: [{"port": 22, "proto": "tcp", "unconfirmed": True}]})
+    done = run("d", "done", {OK: confirmed, "192.0.2.4": confirmed})
+    assert partial["estimate_basis"] == "exact" and partial["estimate_s"] == done["estimate_s"] > 0
 
 
 @pytest.mark.parametrize("exc", [TypeError("bug"), KeyError("bug")])

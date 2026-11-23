@@ -31,10 +31,13 @@ def sv_argv(hosts: list[str], ports: list[int], out: str) -> list[str]:
 def run(ctx: StageContext) -> StageResult:
     raw = json.loads((ctx.run_dir / "ports.json").read_text())
     ports = confirmed_only(raw)          # R29: no -sV on a port whose confirmation failed
-    unconfirmed = unconfirmed_hosts(raw)
+    # a fragile host counts as fragile_skipped whatever its ports; unconfirmed_skipped counts the
+    # other hosts that lost a port to R29
+    unconfirmed = unconfirmed_hosts({ip: ps for ip, ps in raw.items()
+                                     if not ctx.scope.is_fragile(ip)})
     targets = {ip: [p["port"] for p in ps] for ip, ps in ports.items()
                if ps and not ctx.scope.is_fragile(ip)}
-    skipped = sum(1 for ip, ps in ports.items() if ps and ctx.scope.is_fragile(ip))
+    skipped = sum(1 for ip, ps in raw.items() if ps and ctx.scope.is_fragile(ip))
     if not targets:
         (ctx.run_dir / "versions.json").write_text("{}")
         counts = {"probed": 0, "fragile_skipped": skipped}

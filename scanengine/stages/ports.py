@@ -114,7 +114,8 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
                           for g in failed_groups)
         result = StageResult("partial", result.counts,
                              f"nmap confirmation failed for {len(failed_groups)} port group(s): "
-                             f"{names}; naabu's open ports kept, unconfirmed")
+                             f"{names}; naabu's open ports kept, unconfirmed, and given no version, web, "
+                             "TLS, SMB or SSH check (R29)")
         result.counts["failed_groups"] = failed_groups
     if extra_count is not None:
         result.counts["extra_ports"] = extra_count
@@ -157,8 +158,8 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]]):
     """Run the confirmation calls (concurrently, as many as the nmap slots; the guard's budget
     keeps one call per address at a time); (a failed StageResult or None, ip -> confirmed ports,
     the failed groups). One call (`today`): its failure fails the stage, as on main. Grouped
-    (scale): a group that times out, exits non-zero or is refused is recorded and the others'
-    results stand (PORTS-FAIL-1); a stop still propagates."""
+    (scale): a group that times out, exits non-zero, is refused or cannot start (OSError) is
+    recorded and the others' results stand (PORTS-FAIL-1); a stop still propagates."""
     calls = _confirm_calls(ctx, found)
     grouped = slots_of(ctx.intensity, "nmap") > 1
     failed_groups: list[dict] = []

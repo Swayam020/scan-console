@@ -58,9 +58,10 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
     """What `estimate` needs, from the upstream stages' recorded counts (discover `live`, ports
     `with_open`) and the run's own inputs; {} when an upstream count is not there, which is no
     estimate (scanengine.estimate)."""
-    def up(stage: str, key: str):
+    def up(stage: str, key: str):          # what DEPENDS accepts: an upstream done or partial
         s = state.stages.get(stage)
-        return (s.counts or {}).get(key) if s is not None and s.state == "done" else None
+        return (s.counts or {}).get(key) if s is not None and s.state in ("done", "partial") \
+            else None
 
     if name == "discover":
         from scanengine.stages import discover
@@ -73,6 +74,14 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
         return {} if live is None else {"hosts": live, "naabu": usable(ctx, "naabu") is not None,
                                         "ports": ctx.profile.get("top_ports", 100)}
     with_open = up("ports", "with_open")
+    if with_open is not None and state.stages["ports"].state == "partial":
+        # R29: a failed confirmation group's hosts get no deep probe, so the share counts only the
+        # hosts with a confirmed port (ports' own with_open counts them all)
+        try:
+            table = confirmed_only(_read_json(ctx, "ports.json"))
+            with_open = with_open if table is None else sum(1 for ps in table.values() if ps)
+        except Exception:                   # an unreadable file keeps the recorded count
+            pass
     if with_open is None:
         return {}
     out = {"with_open": with_open, "basis": "share"}     # the spec 4 shares, unless exact below
