@@ -174,6 +174,12 @@ class Scope:
         addr = parse_ipv4(ip)
         return addr is not None and any(addr in f for f in self.fragile)
 
+    def overlaps_fragile(self, net: Net) -> bool:
+        """Whether a range holds any fragile address: the guard's check for a range target on a
+        probe a fragile host may not get (ONE-LIST #10). A set that widens `is_fragile` (Z0.2's
+        auto-fragile hosts) must widen this too."""
+        return any(net.overlaps(f) for f in self.fragile)
+
     def hosts(self, cidr: str, exclude: set[str] = frozenset()) -> list[str]:
         net = ipaddress.IPv4Network(cidr)
         if not any(net.subnet_of(a) for a in self.allow):

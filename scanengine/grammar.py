@@ -442,6 +442,51 @@ GRAMMARS.update({
 })
 
 
+# --- probe depth (ONE-LIST #10, ruling R10-3): what may touch a fragile host ----------------
+#
+# A fragile host (scope.fragile) may get discovery and port listing only. `probe_depth` says which a
+# call is, from a positive allowlist per tool: (bare flags, flags that take one value). A call is
+# shallow only when its tool is in this table and every flag it carries is in that tool's two sets;
+# any other flag (a later -sV, -sU, --script, -O, a `--flag=value` spelling) and any tool missing
+# from the table is deep, so whatever the grammar grows is fail-closed here until it is listed. The
+# table is written out, not derived from GRAMMARS, for exactly that reason. A non-flag token is a
+# target (nmap, arp-scan, ping take their targets positionally). nmap: the connect scan and the ping
+# sweep, the grammar's own -T3 and the guard's injected --max-rate/--max-hostgroup. naabu: the whole
+# of today's grammar, its forced -c/-retries and the guard's -rate. arp-scan: today's grammar. ping:
+# today's grammar, one echo request (the discover stage's TTL hint; the grammar already says a
+# fragile host can take exactly that). ping is not in R10-3's list: listed here pending the pen's
+# ruling, since without it every live fragile host's TTL ping would be refused.
+SHALLOW_FLAGS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "nmap": (frozenset({"-sT", "-sn", "-Pn", "-n", "-T3"}),
+             frozenset({"-p", "--top-ports", "-oX", "--stats-every", "--max-retries",
+                        "--max-rate", "--max-hostgroup"})),
+    "naabu": (frozenset({"-json", "-silent", "-nc"}),
+              frozenset({"-host", "-p", "-top-ports", "-o", "-s", "-c", "-retries", "-rate"})),
+    "arp-scan": (frozenset({"--plain", "--quiet"}), frozenset({"-I"})),
+    "ping": (frozenset({"-n"}), frozenset({"-c", "-W"})),
+}
+
+
+def probe_depth(tool: str, final_args: list[str]) -> str:
+    """"shallow" (discovery or port listing: may touch a fragile host) or "deep" (anything else)."""
+    table = SHALLOW_FLAGS.get(tool)
+    if table is None:
+        return "deep"
+    bare, valued = table
+    i = 0
+    while i < len(final_args):
+        token = final_args[i]
+        if token in valued:
+            if i + 1 >= len(final_args):
+                return "deep"                 # a valued flag with no value: unreadable
+            i += 2
+        elif token in bare or not token.startswith("-"):
+            i += 1
+        else:
+            return "deep"
+    return "shallow"
+
+
 # --- testssl mass mode (plan E): one call over a targets file the tls stage wrote itself --------
 #
 # testssl 3.2.5 reads `--file` one command line per line and runs each as `$0 <globals> $line`:
