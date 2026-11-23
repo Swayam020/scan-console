@@ -1344,6 +1344,9 @@ def _process_and_vet_uses(path: Path, rel: str = "") -> list[str]:
         if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                 and node.value.id in aliases and _starts(aliases[node.value.id], node.attr)):
             found.append(f"{rel}:{node.lineno} {node.value.id}.{node.attr}")
+        # asyncio's process starters whatever they hang off (asyncio.subprocess, a re-export, an alias)
+        if isinstance(node, ast.Attribute) and node.attr in _STARTERS["asyncio"]:
+            found.append(f"{rel}:{node.lineno} ….{node.attr}")
         # reached through another module's attribute: hostnet.subprocess.run, x.os.system
         if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
                 and node.value.attr in _STARTERS and _starts(node.value.attr, node.attr)):
@@ -1351,7 +1354,7 @@ def _process_and_vet_uses(path: Path, rel: str = "") -> list[str]:
         # a starter module imported by name at run time: __import__("subprocess"), importlib.import_module
         if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
             func = node.func
-            dynamic = ((isinstance(func, ast.Name) and func.id == "__import__")
+            dynamic = ((isinstance(func, ast.Name) and func.id in ("__import__", "import_module"))
                        or (isinstance(func, ast.Attribute) and func.attr == "import_module"))
             if dynamic and str(node.args[0].value).split(".")[0] in _STARTERS:
                 found.append(f"{rel}:{node.lineno} dynamic import of {node.args[0].value}")
@@ -1396,6 +1399,9 @@ def test_no_engine_module_runs_a_vetted_argv_itself():
     "from scanengine import hostnet\nhostnet.subprocess.run(['nmap'])\n",
     "__import__('subprocess').run(['nmap'])\n",
     "import importlib\nimportlib.import_module('subprocess').run(['nmap'])\n",
+    "from importlib import import_module\nimport_module('subprocess').run(['nmap'])\n",
+    "import asyncio\nasyncio.subprocess.create_subprocess_exec('nmap')\n",
+    "from asyncio import subprocess as asp\nasp.create_subprocess_exec('nmap')\n",
 ])
 def test_the_s9_check_catches_each_bypass_form(tmp_path, code):
     stage = tmp_path / "somestage.py"
