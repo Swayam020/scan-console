@@ -249,32 +249,63 @@ def matches(device: dict, when: dict, critical: bool = False) -> bool:
     return True
 
 
+def _confirmed_only(device: dict) -> dict:
+    return {**device, "ports": [p for p in device["ports"] if not p.get("unconfirmed")]}
+
+
 def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
+    """First match wins. Each device is also judged on its confirmed ports alone (UNCONF-MARK-1,
+    laptop U-1): when that gives another role, `role_confirmed` keeps it and `role_unconfirmed_ports`
+    the unconfirmed ports the chosen rule leans on. No rule condition is negative over ports (ports
+    only via ports_all / ports_any / product_regex, and an unconfirmed port has no product), so the
+    two can differ only because of an unconfirmed port. Both passes see the device as it came in
+    (tpm3 review I-1d), never the role this pass sets."""
     for d in devices:
-        d["role"] = next((r.role for r in roles if matches(d, r.when)), "unknown")
+        d.pop("role_unconfirmed_ports", None)
+        d.pop("role_confirmed", None)
+        plain = _confirmed_only(d)
+        chosen = next((r for r in roles if matches(d, r.when)), None)
+        d["role"] = chosen.role if chosen is not None else "unknown"
+        marked = {p["port"] for p in d["ports"] if p.get("unconfirmed")}
+        if chosen is None or not marked:
+            continue
+        plain_role = next((r.role for r in roles if matches(plain, r.when)), "unknown")
+        if plain_role != chosen.role:
+            wanted = {n for k in ("ports_all", "ports_any") for n in chosen.when.get(k, [])}
+            d["role_confirmed"] = plain_role
+            d["role_unconfirmed_ports"] = sorted(marked & wanted) or sorted(marked)
+
+
+def _plain(device: dict) -> dict:
+    """The device as its confirmed evidence alone shows it: confirmed ports and the confirmed role."""
+    return {**_confirmed_only(device), "role": device.get("role_confirmed", device.get("role"))}
 
 
 def _unconfirmed_ports(device: dict, when: dict, critical: bool) -> list[int]:
-    """The ports of `device` that this rule's port condition (ports_all / ports_any) leans on and
-    that the port check did not confirm (UNCONF-MARK-1), [] when the rule matches without them:
-    a finding that rests on other evidence, or on a confirmed port, is not marked."""
+    """The unconfirmed ports a hit on `device` rests on (UNCONF-MARK-1), [] when its confirmed
+    evidence alone matches the rule (exact: tpm3 review I-1a). Otherwise the ports the rule's own
+    port condition leans on, plus, for a rule on the role, the ports the role rests on (U-1)."""
     marked = {p["port"] for p in device["ports"] if p.get("unconfirmed")}
-    if not marked or not any(k in when for k in ("ports_all", "ports_any")):
+    if not marked or matches(_plain(device), when, critical):
         return []
-    confirmed = {**device, "ports": [p for p in device["ports"] if not p.get("unconfirmed")]}
-    if matches(confirmed, when, critical):
-        return []
-    wanted = {n for k in ("ports_all", "ports_any") for n in when.get(k, [])}
-    return sorted(marked & wanted)
+    leaned = marked & {n for k in ("ports_all", "ports_any") for n in when.get(k, [])}
+    if "role_in" in when:
+        leaned |= set(device.get("role_unconfirmed_ports") or ())
+    return sorted(leaned) or sorted(marked)
 
 
 def evaluate(devices: list[dict], rules: list[Rule]) -> list[dict]:
+    """One finding per rule over the devices that match it. A device matches on its full evidence
+    or on its confirmed evidence alone (ROLE-BOTH-1, Swayam 23 Nov): an unconfirmed port that moves
+    a device to another role never removes the finding its confirmed role gives; a hit that needs an
+    unconfirmed port is marked with it."""
     findings = []
     for rule in rules:
         critical = rule.severity == "critical"
         hits = []
         for d in devices:
-            if matches(d, rule.when, critical):
+            if matches(d, rule.when, critical) or ("role_confirmed" in d
+                                                   and matches(_plain(d), rule.when, critical)):
                 hit = {"id": d["id"], "name": (_names(d) or [""])[0]}
                 if unconfirmed := _unconfirmed_ports(d, rule.when, critical):
                     hit["unconfirmed_ports"] = unconfirmed

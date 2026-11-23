@@ -187,3 +187,99 @@ def test_the_summary_and_the_analyst_carry_the_mark(tmp_path):
             "agents": {"devices": 0, "not_reporting": 0}, "devices": 1}
     point = _summary_points([f], kpis, siem_configured=False)[0]
     assert "(port not confirmed)" in point
+
+
+@pytest.mark.parametrize("unconfirmed", [True, False])
+def test_the_analyst_finding_fact_carries_the_mark_only_when_set(tmp_path, unconfirmed):
+    """pm1 re-review minor 1: analyst.py's F: fact names unconfirmed_ports for a hit that rests only
+    on unconfirmed ports, and adds nothing for a confirmed one."""
+    from scanengine.analyst import build_facts
+    f = FINDING if not unconfirmed else {
+        **FINDING, "unconfirmed_ports": [5900],
+        "devices": [{**FINDING["devices"][0], "unconfirmed_ports": [5900]}]}
+    make_site(tmp_path)
+    run_dir = plant(tmp_path, artefacts=run_files({"inventory.json": [_device([_p(5900, unconfirmed)])],
+                                                   "findings.json": {"findings": [f]}}),
+                    stages={"discover": StageState("done"), "analyse": StageState("done")})
+    fact = build_facts(run_dir, load_site(SITE, root=tmp_path), NOW)["index"]["F:vnc-exposed"]
+    hit = fact["data"]["devices"][0]
+    assert (hit.get("unconfirmed_ports") == [5900]) if unconfirmed else ("unconfirmed_ports" not in hit)
+
+
+# --- laptop U-1 (16:56): a role chosen only because of unconfirmed ports marks the findings that rest on it
+def _roles_and_findings(devices):
+    from scanengine.rules import assign_roles
+    rs = load(__import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "rules.yml")
+    assign_roles(devices, rs.roles)
+    return {f["rule"]: f for f in evaluate(devices, rs.rules)}
+
+
+def test_a_role_built_from_unconfirmed_ports_marks_its_role_in_findings():
+    dc = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445, True)], wazuh=None)
+    found = _roles_and_findings([dc])
+    assert dc["role"] == "domain-controller" and dc["role_unconfirmed_ports"] == [53, 88, 389, 445]
+    tier0 = found["tier0-no-agent"]
+    assert tier0["unconfirmed_ports"] == [53, 88, 389, 445]
+    assert tier0["devices"][0]["unconfirmed_ports"] == [53, 88, 389, 445]
+
+
+def test_a_confirmed_role_is_not_marked():
+    dc = _dev([_p(53), _p(88), _p(389), _p(445)], wazuh=None)
+    found = _roles_and_findings([dc])
+    assert dc["role"] == "domain-controller" and "role_unconfirmed_ports" not in dc
+    assert "unconfirmed_ports" not in found["tier0-no-agent"]
+
+
+def test_an_unconfirmed_port_that_changes_the_role_marks_it():
+    """a Linux box (confirmed 22) whose only 445 is unconfirmed is first-matched as windows"""
+    box = _dev([_p(22), _p(445, True)], wazuh=None)
+    _roles_and_findings([box])
+    assert box["role"] == "windows" and box["role_unconfirmed_ports"] == [445]
+
+
+# --- tpm3 review (I-1a/b) and ROLE-BOTH-1 (Swayam): exact marks, and a confirmed finding never vanishes
+def test_a_finding_the_confirmed_ports_alone_raise_is_not_marked():
+    """I-1a: confirmed 445 + unconfirmed 53/88/389 is a DC only through unconfirmed ports, but its
+    agent-not-reporting finding fires as plain windows too: it is confirmed, so unmarked."""
+    dev = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445)], wazuh={"status": "disconnected"})
+    found = _roles_and_findings([dev])
+    assert dev["role"] == "domain-controller" and dev["role_confirmed"] == "windows"
+    assert "unconfirmed_ports" not in found["agent-not-reporting"]
+
+
+def test_an_unconfirmed_port_beside_a_confirmed_role_records_nothing():
+    """I-1b (M3): confirmed 445 + unconfirmed 3389 is windows either way: no role mark, and the
+    windows-no-agent finding is unmarked."""
+    dev = _dev([_p(445), _p(3389, True)], wazuh=None)
+    found = _roles_and_findings([dev])
+    assert dev["role"] == "windows" and "role_unconfirmed_ports" not in dev and "role_confirmed" not in dev
+    assert "unconfirmed_ports" not in found["windows-no-agent"]
+
+
+def test_a_non_role_finding_on_an_unconfirmed_role_is_not_marked():
+    """I-1b (M4): smb-signing-not-required rests on smb evidence, not on the role."""
+    dev = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445, True)], wazuh=None,
+               smb_signing="not-required")
+    found = _roles_and_findings([dev])
+    assert dev["role"] == "domain-controller"
+    assert "unconfirmed_ports" not in found["smb-signing-not-required"]
+
+
+def test_role_both_keeps_the_confirmed_finding_and_marks_the_extra_one():
+    """ROLE-BOTH-1: confirmed 445 + unconfirmed 554 becomes a camera; the confirmed windows-no-agent
+    finding stays (unmarked) and camera-on-lan is marked [554]."""
+    dev = _dev([_p(445), _p(554, True)], wazuh=None)
+    found = _roles_and_findings([dev])
+    assert dev["role"] == "camera" and dev["role_confirmed"] == "windows"
+    assert "windows-no-agent" in found and "unconfirmed_ports" not in found["windows-no-agent"]
+    assert found["camera-on-lan"]["unconfirmed_ports"] == [554]
+
+
+def test_assign_roles_twice_leaves_no_stale_marks():
+    from scanengine.rules import assign_roles
+    rs = load(__import__("pathlib").Path(__file__).resolve().parents[1] / "config" / "rules.yml")
+    dev = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445, True)], wazuh=None)
+    assign_roles([dev], rs.roles)
+    dev["ports"] = [{**p, "unconfirmed": False} for p in dev["ports"]]
+    assign_roles([dev], rs.roles)
+    assert "role_unconfirmed_ports" not in dev and "role_confirmed" not in dev

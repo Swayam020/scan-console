@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
-from scanengine.run import RUN_ID_RE
+from scanengine.run import RUN_ID_RE, check_schema
 from scanengine import cli, report, report_vulns, rulestats, vulns
 from scanengine.site import NAME_RE, SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire
@@ -61,6 +61,8 @@ def _gaps_as_recorded(status: dict, run_dir) -> list | None:
     check existed (M7 Task 10); the page prints a third sentence for that third case."""
     try:
         raw = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            check_schema(raw, run_dir / "run.json")    # a newer major reads as unreadable (SCH1)
     except (OSError, ValueError):
         return status.get("pre_run_gaps")        # unreadable here too, so the state's word stands
     gaps = raw.get("pre_run_gaps") if isinstance(raw, dict) else None
