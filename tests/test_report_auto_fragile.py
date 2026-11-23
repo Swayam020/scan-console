@@ -29,7 +29,7 @@ def build(tmp_path, *, auto="unset", intensity=SCALE, scanner="naabu+nmap", ping
           ports_counts=None, devices=None):
     make_site(tmp_path)
     stages = dict(STAGES)
-    stages["discover"] = StageState("done", counts={"hosts": 4, "ping": ping})
+    stages["discover"] = StageState("done", counts={"live": 4, "ping": ping})   # discover records `live`
     stages["ports"] = StageState("done", counts={"open": 6, "scanner": scanner, **(ports_counts or {})})
     run_dir = plant(tmp_path, stages=stages,
                     artefacts=run_files({"inventory.json": devices or DEVICES}))

@@ -482,7 +482,7 @@ def _rate_sentence(run: RunState) -> str | None:
     if scanner == "naabu+nmap":
         return (f"Port listing ran at about {capped.port_device_rate} packets per second per "
                 f"device ({resolved.preset} preset).")
-    hosts = (run.stages["discover"].counts or {}).get("hosts") if "discover" in run.stages else None
+    hosts = (run.stages["discover"].counts or {}).get("live") if "discover" in run.stages else None
     hosts = hosts if type(hosts) is int and hosts > 0 else 1
     return (f"Port listing ran by nmap at up to {nmap_lone_rate(resolved, hosts)} packets per second "
             f"per call, shared by up to {NMAP_HOSTGROUP_MAX} hosts scanned at once, so the last "
