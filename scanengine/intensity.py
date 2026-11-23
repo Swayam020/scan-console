@@ -193,7 +193,10 @@ def speed_summary(intensity: Intensity | None) -> str:
         rps, pps = at_most.get("web_rps", TODAY.web_rps), at_most.get("port_rate", TODAY.port_rate)
         rest = [f"{k} {v}" for k, v in at_most.items() if k not in ("web_rps", "port_rate")]
         return "limited: " + ", ".join([f"network limit ({_rates(rps, pps)})", *rest])
-    return "limited: " + ", ".join(f"{k} {v}" for k, v in at_most.items())
+    # scale with client numbers: the two rates in the tool-kind words of R30, other keys by name
+    kinds = {"web_rps": "web scanners at most {} req/s", "port_rate": "port scanners at most {} pps"}
+    named = [kinds[k].format(at_most[k]) for k in kinds if k in at_most]
+    return "limited: " + "; ".join([*named, *(f"{k} {v}" for k, v in at_most.items() if k not in kinds)])
 
 
 def _rates(rps: int, pps: int) -> str:
