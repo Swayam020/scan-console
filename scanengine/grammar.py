@@ -271,7 +271,13 @@ class Grammar:
             else:
                 i += 1
         if not named:
-            return                                   # a range call: no name, nothing to pin
+            # a range call: no name, nothing to pin. testssl sends to its --ip, so a pin the caller
+            # gave on a call naming no host would send to an address the target never named
+            # (review of #10, I-1); the range default `--ip one` is the guard's (defaults_before),
+            # never in the caller's args
+            if self.name_pinned is not None and self.name_pinned in rest:
+                raise Refused(f"{self.name_pinned} pins a name call only")
+            return
         # a name the run never resolved is refused by name, before the one-name rule: a call can
         # name one unknown host alongside one known one, and the unknown one is what the caller
         # got wrong; every message below says which host it refused.
@@ -454,8 +460,7 @@ GRAMMARS.update({
 # sweep, the grammar's own -T3 and the guard's injected --max-rate/--max-hostgroup. naabu: the whole
 # of today's grammar, its forced -c/-retries and the guard's -rate. arp-scan: today's grammar. ping:
 # today's grammar, one echo request (the discover stage's TTL hint; the grammar already says a
-# fragile host can take exactly that). ping is not in R10-3's list: listed here pending the pen's
-# ruling, since without it every live fragile host's TTL ping would be refused.
+# fragile host can take exactly that). ping is shallow by ruling R10-8 (pen, 23 Nov).
 SHALLOW_FLAGS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "nmap": (frozenset({"-sT", "-sn", "-Pn", "-n", "-T3"}),
              frozenset({"-p", "--top-ports", "-oX", "--stats-every", "--max-retries",

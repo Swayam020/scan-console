@@ -168,7 +168,7 @@ class Guard:
         if probe_depth(tool, final) == "shallow":
             return
         hosts = sorted(_call_ips(final, targets))
-        if not hosts:
+        if not hosts:       # a backstop: grammar.vet already refuses a call with no target
             raise Refused(f"a {tool} call is a deep probe and names no address to check against "
                           "scope.fragile")
         nets = {host: _host_or_range(host) for host in hosts}
@@ -461,9 +461,12 @@ class Guard:
 def _call_ips(final: list[str], targets: list[str]) -> frozenset[str]:
     """The addresses a vetted call sends to, for the budget's per-IP ledger: each target's host (a
     URL's, an ip:port's, each of a comma list's). A testssl name target counts as the address its
-    `--ip` pins it to; any other target that is no address counts as itself."""
+    `--ip` pins it to; any other target that is no address counts as itself. An address pin is
+    always counted too, since testssl sends to it (review of #10, I-1: the grammar refuses a pin on
+    a call naming no host, and this keeps the fragile check and the ledger right regardless)."""
     pin = final[final.index("--ip") + 1] if "--ip" in final else None
-    ips = set()
+    pinned = pin if pin is not None and parse_ipv4(pin) is not None else None
+    ips = {pinned} if pinned is not None else set()
     for target in targets:
         hosts = [urlsplit(target).hostname or ""] if "://" in target else \
             [part.partition(":")[0] for part in target.split(",")]

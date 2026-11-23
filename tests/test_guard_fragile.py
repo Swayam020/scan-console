@@ -507,3 +507,76 @@ def test_a_fake_run_with_fragile_hosts_is_unchanged_and_never_refused(tmp_path, 
     reached = [line for line in lines if line["result"] == "ALLOWED"
                and fragile & _guard._call_ips(line["args"], line["targets"])]
     assert {line["tool"] for line in reached} == {"nmap", "naabu", "ping"}   # discovery, ports
+
+
+# --- fix round 1 (critical review of afbbed0) ----------------------------------------------------
+# I-1: testssl sends to its --ip pin, so a call pinning a literal-IP target to another address is
+# refused by the grammar (--ip pins a name call only), and _call_ips counts an address pin anyway,
+# so the fragile check and the budget's ledger see it (belt and braces).
+
+@pytest.mark.parametrize("target", [f"{GOOD}:443", f"https://{GOOD}:443"])
+@pytest.mark.parametrize("pin", [FRAG, GOOD2])
+def test_testssl_grammar_refuses_an_ip_pin_on_an_address_target(tmp_path, target, pin):
+    ctx = make_ctx(tmp_path)
+    with pytest.raises(Refused, match="--ip pins a name call only"):
+        grammar.GRAMMARS["testssl"].vet(["--ip", pin, "--quiet", "--protocols", target], ctx)
+
+
+@pytest.mark.parametrize("target", [f"{GOOD}:443", f"https://{GOOD}:443"])
+def test_testssl_with_a_fragile_pin_on_an_address_target_is_refused_through_call(tmp_path,
+                                                                               monkeypatch,
+                                                                               target):
+    ctx = make_ctx(tmp_path)
+    args = ["--ip", FRAG, "--quiet", "--protocols", "--jsonfile", out(ctx, "t.json"), target]
+    g = deep_guard(ctx, tmp_path, path=ECHO)
+    started = count_popens(monkeypatch)
+    with pytest.raises(Refused):
+        g.call("testssl", args, "t.log")
+    assert started == [] and audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+@pytest.mark.parametrize("target", [f"{GOOD}:443", f"https://{GOOD}:443"])
+def test_call_ips_counts_an_address_pin(target):
+    final = ["--warnings", "batch", "--ip", FRAG, "--quiet", target]
+    assert _guard._call_ips(final, [target]) == {GOOD, FRAG}
+    assert _guard._call_ips(["--ip", "one", "--quiet", target], [target]) == {GOOD}
+    assert _guard._call_ips(["--ip", GOOD2, "app.example.com:443"],
+                            ["app.example.com:443"]) == {GOOD2}
+
+
+@pytest.mark.parametrize("target", [f"{GOOD}:443", f"https://{GOOD}:443"])
+def test_the_budget_ledger_sees_the_pin(target):
+    import time
+
+    from scanengine.budget import Budget
+    budget = Budget({"testssl": 8})
+    held = budget.acquire("testssl", frozenset({FRAG}), None)       # a call holding the pin
+    with pytest.raises(Budget.Expired):
+        budget.acquire("testssl", _guard._call_ips(["--ip", FRAG, target], [target]),
+                       time.monotonic() + 0.05)
+    budget.release(held)
+
+
+@pytest.mark.parametrize("name", [None, "app.example.com"])
+def test_todays_tls_stage_single_calls_still_pass(tmp_path, name):
+    from scanengine.stages.tls import _single_argv
+    ctx = make_ctx(tmp_path, (("app.example.com", (GOOD,)),))
+    args = _single_argv("tls/x", GOOD, 443, None, name)
+    assert deep_guard(ctx, tmp_path, path=ECHO).call("testssl", args, "t.log") == 0
+    line = audit_lines(tmp_path)[-1]
+    assert line["result"] == "ALLOWED"
+    assert _guard._call_ips(line["args"], line["targets"]) == {GOOD}
+
+
+# m-1: the shallow table stays in step with the grammars, so a flag turning bare in a grammar can
+# never make probe_depth read the token after it as that flag's value (and skip it).
+GUARD_INJECTED = {"--max-rate", "--max-hostgroup", "-rate", "-c", "-retries"}
+
+
+@pytest.mark.parametrize("tool", sorted(grammar.SHALLOW_FLAGS))
+def test_shallow_flags_stay_in_step_with_the_grammar(tool):
+    bare, valued = grammar.SHALLOW_FLAGS[tool]
+    g = grammar.GRAMMARS[tool]
+    assert bare <= g.bare | set(g.forced), tool
+    assert valued <= set(g.valued) | GUARD_INJECTED, tool
+    assert not valued & g.bare and not bare & set(g.valued), tool
