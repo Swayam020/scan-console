@@ -180,15 +180,21 @@ def approval_intensity(network_limit: bool, rps: int | None = None,
 
 
 def speed_summary(intensity: Intensity | None) -> str:
-    """One line for the approval: "standard speed", or "limited: ..." naming what caps the scan."""
+    """One line for the approval: "standard speed", or "limited: ..." naming the rates the scan will
+    run at, never more than it will (a client number above the preset's value shows the preset's:
+    the lower value wins, so "--limit-pps 500" under `today` runs, and says, 300 pps)."""
     if intensity is None or (intensity.preset == "scale"
                              and all(getattr(intensity, k) is None for k in KEYS)):
         return "standard speed"
-    parts = ["network limit"] if intensity.preset == "today" else []
-    units = {"web_rps": "req/s", "port_rate": "pps"}
-    parts += [f"{getattr(intensity, k)} {units[k]}" if k in units else f"{k} {getattr(intensity, k)}"
-              for k in KEYS if getattr(intensity, k) is not None]
-    return "limited: " + ", ".join(parts)
+    preset = _PRESET[intensity.preset]
+    at_most = {k: min(v, getattr(preset, k)) for k in KEYS
+               if (v := getattr(intensity, k)) is not None}
+    if intensity.preset == "today":
+        rps, pps = at_most.get("web_rps", TODAY.web_rps), at_most.get("port_rate", TODAY.port_rate)
+        head = f"network limit (at most {rps} req/s, {pps} pps)"
+        rest = [f"{k} {v}" for k, v in at_most.items() if k not in ("web_rps", "port_rate")]
+        return "limited: " + ", ".join([head, *rest])
+    return "limited: " + ", ".join(f"{k} {v}" for k, v in at_most.items())
 
 
 def clamp_to_ceiling(intensity: Intensity) -> tuple[Intensity, list[str]]:

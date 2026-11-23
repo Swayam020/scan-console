@@ -1295,27 +1295,84 @@ def test_no_stage_call_is_left_without_a_timeout():
     assert missing == []
 
 
-def test_no_engine_module_runs_a_vetted_argv_itself():
-    """S9 (final review): Guard.vet returns a runnable argv that holds no slot, so only the guard
-    may start a scan tool. No stage calls `guard.vet(...)`, and no stage or pipeline module starts
-    a process (subprocess.Popen/run/call/check_*, os.system/exec*/spawn*) itself."""
+# S9 (final review; round-1 review: the first version missed aliases and local `guard` names). Only
+# these modules may start a process: the guard (every scan tool), the CLI (host argv checks),
+# hostnet (ip/arp reads), report (Chrome for the PDF), tools (version probes), wazuh (the SIEM ssh).
+PROCESS_MODULES = {"guard.py", "cli.py", "hostnet.py", "report.py", "tools.py", "wazuh.py"}
+VET_MODULES = {"guard.py", "grammar.py", "wazuh.py"}   # Grammar.vet / the guard / the injected siem vet
+_STARTER_MODULES = {"subprocess", "os", "asyncio", "pty", "multiprocessing"}
+_STARTERS = {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput",
+             "system", "popen", "fork", "forkpty", "spawn", "create_subprocess_exec",
+             "create_subprocess_shell", "Process", "Pool"}
+
+
+def _starter_name(name: str) -> bool:
+    return (name in _STARTERS or name.startswith(("exec", "spawn", "posix_spawn")))
+
+
+def _process_and_vet_uses(path: Path) -> list[str]:
     import ast
 
-    starters = {"Popen", "run", "call", "check_call", "check_output", "system", "popen",
-                "execv", "execve", "execvp", "execvpe", "execl", "spawnv", "spawnve", "spawnl"}
-    stage_dir = Path(discover.__file__).parent
+    tree = ast.parse(path.read_text())
+    aliases = set()                                   # local names bound to a starter module
     found = []
-    for path in [*sorted(stage_dir.glob("*.py")), stage_dir.parent / "pipeline.py"]:
-        for node in ast.walk(ast.parse(path.read_text())):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
-                continue
-            owner = node.func.value
-            if node.func.attr == "vet" and isinstance(owner, ast.Attribute) and owner.attr == "guard":
-                found.append(f"{path.name}:{node.lineno} guard.vet")
-            if (node.func.attr in starters and isinstance(owner, ast.Name)
-                    and owner.id in ("subprocess", "os")):
-                found.append(f"{path.name}:{node.lineno} {owner.id}.{node.func.attr}")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in _STARTER_MODULES:
+                    aliases.add(alias.asname or root)
+                    if root in ("pty", "multiprocessing"):
+                        found.append(f"{path.name}:{node.lineno} import {alias.name}")
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _STARTER_MODULES:
+            for alias in node.names:
+                if _starter_name(alias.name) or node.module.split(".")[0] in ("pty", "multiprocessing"):
+                    found.append(f"{path.name}:{node.lineno} from {node.module} import {alias.name}")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if (isinstance(func, ast.Attribute) and _starter_name(func.attr)
+                    and isinstance(func.value, ast.Name) and func.value.id in aliases):
+                found.append(f"{path.name}:{node.lineno} {func.value.id}.{func.attr}")
+            if isinstance(func, ast.Attribute) and func.attr == "vet" and path.name not in VET_MODULES:
+                found.append(f"{path.name}:{node.lineno} .vet(")
+            if (isinstance(func, ast.Name) and func.id == "getattr" and len(node.args) > 1
+                    and isinstance(node.args[1], ast.Constant) and node.args[1].value == "vet"
+                    and path.name not in VET_MODULES):
+                found.append(f"{path.name}:{node.lineno} getattr(..., 'vet')")
+    return [f for f in found if path.name not in PROCESS_MODULES or ".vet(" in f or "'vet'" in f]
+
+
+def test_no_engine_module_runs_a_vetted_argv_itself():
+    """S9 (final review): Guard.vet returns a runnable argv that holds no slot, so only the guard
+    may start a scan tool. No engine module outside PROCESS_MODULES starts a process (whatever the
+    import spelling), and none outside VET_MODULES calls a `.vet(`."""
+    root = Path(discover.__file__).parent.parent             # scanengine/
+    found = [f for path in sorted(root.rglob("*.py")) for f in _process_and_vet_uses(path)]
     assert found == []
+
+
+@pytest.mark.parametrize("code", [
+    "def f(ctx, guard):\n    guard.vet('nmap', [])\n",
+    "def f(ctx):\n    g = ctx.guard\n    g.vet('nmap', [])\n",
+    "def f(ctx):\n    getattr(ctx.guard, 'vet')('nmap', [])\n",
+    "from subprocess import Popen as P\nP(['true'])\n",
+    "import subprocess as sp\nsp.run(['true'])\n",
+    "import os\nos.posix_spawn('true', ['true'], {})\n",
+    "import asyncio\nasyncio.create_subprocess_exec('true')\n",
+    "from os import execv\n",
+    "import multiprocessing\n",
+])
+def test_the_s9_check_catches_each_bypass_form(tmp_path, code):
+    stage = tmp_path / "somestage.py"
+    stage.write_text(code)
+    assert _process_and_vet_uses(stage) != []
+
+
+def test_the_s9_check_allows_timeout_expired_and_os_paths(tmp_path):
+    ok = tmp_path / "somestage.py"
+    ok.write_text("import os\nimport subprocess\nfrom subprocess import TimeoutExpired\n"
+                  "os.path.join('a', 'b')\nos.environ.get('X')\n")
+    assert _process_and_vet_uses(ok) == []
 
 
 def hangs(tool, others=None, nth=0):

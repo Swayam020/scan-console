@@ -979,7 +979,7 @@ def _whole(text: str | None):
     """A --limit-* value as an int when it is one, else the text (approval_intensity refuses it)."""
     if text is None:
         return None
-    return int(text) if text.strip().isdigit() else text
+    return int(text) if text.strip().isdecimal() else text
 
 
 def cmd_engagement_check(args) -> int:

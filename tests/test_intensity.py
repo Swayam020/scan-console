@@ -412,7 +412,7 @@ from scanengine.intensity import NMAP_HOSTGROUP_MAX    # noqa: E402
 @pytest.mark.parametrize("preset,hosts,shared,lone", [
     (TODAY, 1, 300, 300), (TODAY, 64, 300, 300), (TODAY, 65, 300, 300), (TODAY, 256, 300, 300),
     (SCALE, 1, 20, 20), (SCALE, 64, 62, 300), (SCALE, 65, 62, 300), (SCALE, 256, 62, 300)])
-def test_nmap_rates_of_the_presets_are_unchanged_by_the_group_cap(preset, hosts, shared, lone):
+def test_nmap_rates_of_the_presets_under_the_group_cap_and_m2(preset, hosts, shared, lone):
     """The values each preset gave at 4d2b165 (300 x 64 >= 300 and 20 x 64 >= 1000), except the
     scale lone rate: final review M2 caps every nmap call at the 300 pps per-device ceiling."""
     assert (nmap_max_rate(preset, hosts), nmap_lone_rate(preset, hosts)) == (shared, lone)
