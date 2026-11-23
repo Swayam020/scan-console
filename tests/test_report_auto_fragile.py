@@ -1,0 +1,177 @@
+"""Z7: the report's words about hosts the scanner judged fragile (design: Report wording, RZ-2 / S3).
+
+Planted runs on RFC 5737 addresses. The default site's scope.fragile holds 192.0.2.7 (CAMERA, which the
+inventory already flags); 192.0.2.9 (WORKSTATION) is the address the scanner judges in these tests.
+"""
+import dataclasses
+import json
+import re
+
+import pytest
+from test_report_context import (CAMERA, DEVICES, NOW, SITE, STAGES, WORKSTATION, make_site, plant,
+                                 run_files)
+
+from scanengine.intensity import SCALE, TODAY
+from scanengine.report import build_context, render_html
+from scanengine.run import StageState
+from scanengine.site import load_site
+
+AUTO = {"192.0.2.9": {"signature": "ot-ics-ports", "why": "TCP 502 open"}}
+RAW_KEYS = ("port_device_rate", "port_rate", "web_rps", "web_device_rps", "nmap_lone_rate",
+            "auto_fragile", "ports_only")
+
+
+def flagged(device):
+    return {**device, "fragile": True}
+
+
+def build(tmp_path, *, auto="unset", intensity=SCALE, scanner="naabu+nmap", ping="used",
+          ports_counts=None, devices=None):
+    make_site(tmp_path)
+    stages = dict(STAGES)
+    stages["discover"] = StageState("done", counts={"hosts": 4, "ping": ping})
+    stages["ports"] = StageState("done", counts={"open": 6, "scanner": scanner, **(ports_counts or {})})
+    run_dir = plant(tmp_path, stages=stages,
+                    artefacts=run_files({"inventory.json": devices or DEVICES}))
+    path = run_dir / "run.json"
+    raw = json.loads(path.read_text())
+    raw["intensity"] = dataclasses.asdict(intensity)
+    if auto != "unset":
+        raw["auto_fragile"] = auto
+    else:
+        raw.pop("auto_fragile", None)
+    path.write_text(json.dumps(raw))
+    ctx = build_context(run_dir, load_site(SITE, root=tmp_path), NOW)
+    return ctx, render_html(ctx)
+
+
+def method_text(page):
+    section = page.split("7 Methodology and scope", 1)[1].split("8 Analyst notes", 1)[0]
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", section))
+
+
+AUTO_DEVICES = [DEVICES[0], CAMERA, flagged(WORKSTATION)]
+
+
+def test_site_only_counts(tmp_path):
+    _, page = build(tmp_path, auto={})
+    assert ("1 host(s) on the site's fragile list and 0 host(s) the scanner judged fragile were "
+            "discovered and port-listed only") in method_text(page)
+
+
+def test_auto_only_counts(tmp_path):
+    devices = [DEVICES[0], {**CAMERA, "fragile": False}, flagged(WORKSTATION)]
+    _, page = build(tmp_path, auto=AUTO, devices=devices)
+    assert ("0 host(s) on the site's fragile list and 1 host(s) the scanner judged fragile"
+            in method_text(page))
+
+
+def test_an_address_on_both_counts_as_site(tmp_path):
+    both = {"192.0.2.7": {"signature": "camera-ports", "why": "TCP 554 open"}}
+    ctx, page = build(tmp_path, auto=both)
+    assert ("1 host(s) on the site's fragile list and 0 host(s) the scanner judged fragile"
+            in method_text(page))
+    assert "Treated as fragile automatically" not in page      # nothing auto left to list
+    assert ctx["method"]["auto_fragile"]["rows"] == []
+
+
+def test_the_scanner_s_basis_is_stated(tmp_path):
+    text = method_text(build(tmp_path, auto={})[1])
+    assert ("The scanner judges a host after port listing, from its open ports, its ping reply and, "
+            "on the local network, its network card's maker. So discovery and port listing reached "
+            "every live host first.") in text
+    assert "This doesn't protect a device that can't take a port scan: put it on the site's fragile list first." in text
+
+
+def test_naabu_rate_wording(tmp_path):
+    text = method_text(build(tmp_path, auto={}, scanner="naabu+nmap", intensity=SCALE)[1])
+    assert "at about 20 packets per second per device (scale preset)" in text
+    assert "shared by up to 64 hosts" not in text
+
+
+def test_naabu_rate_wording_today_preset(tmp_path):
+    text = method_text(build(tmp_path, auto={}, scanner="naabu+nmap", intensity=TODAY)[1])
+    assert "at about 300 packets per second per device (today preset)" in text
+
+
+def test_nmap_rate_wording(tmp_path):
+    text = method_text(build(tmp_path, auto={}, scanner="nmap", intensity=SCALE)[1])
+    assert ("by nmap at up to 80 packets per second per call, shared by up to 64 hosts scanned at once, "
+            "so the last hosts of a call can get most of it") in text
+    assert "per device" not in text.split("This doesn't protect")[0].split("never probed")[1]
+
+
+def test_no_rate_sentence_when_the_run_recorded_no_scanner(tmp_path):
+    text = method_text(build(tmp_path, auto={}, scanner=None)[1])
+    assert "packets per second" not in text
+
+
+@pytest.mark.parametrize("ping,word", [("missing", "missing"), ("rejected", "rejected"),
+                                       ("no reply", "unanswered")])
+def test_ping_note(tmp_path, ping, word):
+    text = method_text(build(tmp_path, auto={}, ping=ping)[1])
+    assert f"Ping was {word}, so no host was judged by its TTL." in text
+
+
+@pytest.mark.parametrize("ping", ["used", "no live hosts", "names only"])
+def test_no_ping_note_when_ttl_data_exists_or_nothing_was_asked(tmp_path, ping):
+    assert "Ping was" not in method_text(build(tmp_path, auto={}, ping=ping)[1])
+
+
+def test_known_gaps_text(tmp_path):
+    text = method_text(build(tmp_path, auto={})[1])
+    assert ("Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, 9440), "
+            "Hyper-V hosts (they look like Windows), and switches and firewalls with Dell, HPE or "
+            "Intel network cards that do not answer ping.") in text
+
+
+def test_the_section_lists_address_signature_fact_and_probes_not_run(tmp_path):
+    _, page = build(tmp_path, auto=AUTO, devices=AUTO_DEVICES)
+    section = page.split("Treated as fragile automatically", 1)[1].split("<h2", 1)[0]
+    flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", section))
+    assert "192.0.2.9" in flat and "TCP 502 open" in flat
+    assert "OT, ICS or building control" in flat
+    for probe in ("versions", "SMB", "web", "TLS", "SSH"):
+        assert probe in flat
+
+
+@pytest.mark.parametrize("auto", [{}, None])
+def test_section_absent_for_an_empty_or_unrecorded_set(tmp_path, auto):
+    kw = {} if auto is None else {"auto": auto}
+    assert "Treated as fragile automatically" not in build(tmp_path, **kw)[1]
+
+
+def test_a_run_before_1_2_keeps_the_one_count_sentence(tmp_path):
+    ctx, page = build(tmp_path)                     # no auto_fragile key at all
+    text = method_text(page)
+    assert ctx["method"]["auto_fragile"] is None
+    assert ("1 host(s) on the site's fragile list were discovered and port-listed only, never probed "
+            "for versions, SMB, web, TLS or SSH.") in text
+    for new in ("judged fragile", "Ping was", "Not detected yet", "packets per second",
+                "doesn't protect"):
+        assert new not in text
+
+
+def test_fallback_counts_say_why(tmp_path):
+    auto = {"192.0.2.9": {"signature": "classification-failed", "why": "classification failed: X"},
+            "192.0.2.8": {"signature": "classification-failed", "why": "classification failed: X"},
+            "192.0.2.6": {"signature": "ports-fallback", "why": "signature ports not listed"}}
+    text = method_text(build(tmp_path, auto=auto, devices=AUTO_DEVICES)[1])
+    assert ("2 host(s) were treated as fragile because the check that judges hosts could not run; "
+            "they were not probed for that reason, not because they were found to be devices.") in text
+    assert ("1 host(s) were treated as fragile because the extra port listing the check needs did "
+            "not finish; they were not probed for that reason, not because they were found to be "
+            "devices.") in text
+
+
+def test_no_fallback_line_when_none_fell_back(tmp_path):
+    assert "could not run" not in method_text(build(tmp_path, auto=AUTO, devices=AUTO_DEVICES)[1])
+
+
+@pytest.mark.parametrize("auto", [{}, AUTO])
+@pytest.mark.parametrize("scanner", ["naabu+nmap", "nmap"])
+def test_no_raw_config_key_in_the_method_section(tmp_path, auto, scanner):
+    page = build(tmp_path, auto=auto, scanner=scanner, devices=AUTO_DEVICES)[1]
+    text = method_text(page)
+    for key in RAW_KEYS:
+        assert key not in text
