@@ -3,6 +3,7 @@ here opens a file, so a template can call any of it with the data it was handed.
 from datetime import datetime
 
 from app.rundata import COMPLETE
+from scanengine.estimate import duration_text
 from scanengine.run import RunState
 from scanengine.text import plural              # re-exported: templates use it as a filter
 
@@ -82,6 +83,11 @@ def light(state: str) -> str:
 QUIET_COUNTS = ("unparsed", "errors", "dropped", "rule_errors")
 
 
+# the two times each stage records (scanengine.estimate, Z0): read as times, not as "estimate s 120"
+HIDDEN_COUNTS = ("estimate_basis",)     # run.json keeps it; the run page does not print it
+TIME_COUNTS = {"estimate_s": "estimate", "actual_s": "took"}
+
+
 def counts_text(counts: dict | None) -> str:
     """One stage's own counts as the run page's stage table prints them: "live 3 · ports 2", with
     the run.json key spoken as words ("rule errors 2", not "rule_errors 2", "arp_scan" as it is
@@ -89,7 +95,10 @@ def counts_text(counts: dict | None) -> str:
     console reads a count, not what the engine records."""
     parts = []
     for key, value in (counts or {}).items():
-        if not value and key.endswith(QUIET_COUNTS):
+        if key in HIDDEN_COUNTS or (not value and key.endswith(QUIET_COUNTS)):
+            continue
+        if key in TIME_COUNTS and isinstance(value, (int, float)) and not isinstance(value, bool):
+            parts.append(f"{TIME_COUNTS[key]} {duration_text(value)}")
             continue
         parts.append(f"{key.replace('_', ' ')} {value}")
     return " · ".join(parts)

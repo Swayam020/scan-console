@@ -1,0 +1,429 @@
+"""Scan-speed Task 13 (Z0 budget): each stage's time estimate against its actual time.
+
+`scanengine.estimate.estimate(stage, counts_in, intensity)` gives seconds from the counts a stage
+starts with, every rate read from the same functions the guard injects (so a rate change moves the
+estimate). The pipeline records `estimate_s` at stage start and `actual_s` at stage end in the
+stage's free-form counts; the run page words both and the report appendix flags a stage over twice
+its estimate. Counts are office-like and 1,000-device-like (spec 3, 4, 6.7); addresses are RFC 5737.
+"""
+import json
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from helpers import make_ctx
+from scanengine import pipeline
+from scanengine.estimate import estimate, over_twice
+from scanengine.intensity import SCALE, TODAY
+from scanengine.pipeline import run_pipeline
+from scanengine.run import RunState, StageState
+from scanengine.stages import StageResult
+
+CONFIG = Path(__file__).resolve().parents[1] / "config"
+# spec 3 / 4: the office /24 has 75 live, 54 with open ports; the 1,000-device network is 13x that
+OFFICE = {"discover": {"targets": 254}, "ports": {"hosts": 75, "ports": 1000, "naabu": True},
+          "versions": {"with_open": 54}, "web": {"with_open": 54, "web_split": True},
+          "tls": {"with_open": 54}}
+THOUSAND = {"discover": {"targets": 1024}, "ports": {"hosts": 1000, "ports": 1000, "naabu": True},
+            "versions": {"with_open": 700}, "web": {"with_open": 700, "web_split": True},
+            "tls": {"with_open": 700}}
+
+
+def total(counts: dict, i) -> int:
+    return sum(estimate(stage, c, i) for stage, c in counts.items())
+
+
+def test_office_like_counts_estimate_under_15_min_total():
+    assert total(OFFICE, SCALE) < 15 * 60
+    assert total(OFFICE, SCALE) > 5 * 60            # spec 6.7 says 10 to 12 min: not a trivial number
+
+
+def test_thousand_device_counts_under_2h_at_scale():
+    assert total(THOUSAND, SCALE) < 2 * 3600
+    assert total(THOUSAND, SCALE) > 3600            # spec 6.7: about 1 h 50 min
+
+
+def test_flag_when_over_twice():
+    assert over_twice(100, 201) is True
+    assert over_twice(100, 200) is False
+    assert over_twice(100, 90) is False
+
+
+def test_no_flag_without_estimate():
+    assert estimate("smb", {"with_open": 54}, SCALE) is None
+    assert estimate("wazuh", {}, SCALE) is None
+    assert over_twice(None, 9999) is False
+    assert estimate("ports", {}, SCALE) is None     # a missing upstream count is no estimate either
+
+
+def test_estimate_follows_intensity_rate():
+    slow = replace(SCALE, port_rate=500)
+    fast = estimate("ports", OFFICE["ports"], SCALE)
+    assert estimate("ports", OFFICE["ports"], slow) > fast
+    nobody = {**OFFICE["ports"], "naabu": False}
+    assert estimate("ports", nobody, slow) > estimate("ports", nobody, SCALE)
+    # the sweep is bound by the per-device cap of its hostgroup (R19): a site that lowers it is slower
+    quiet = replace(SCALE, port_device_rate=1)
+    assert estimate("discover", {"targets": 5000}, quiet) > estimate("discover", {"targets": 5000},
+                                                                     SCALE)
+    assert estimate("web", OFFICE["web"], replace(SCALE, web_rps=100, web_device_rps=10)) \
+        > estimate("web", OFFICE["web"], SCALE)
+    assert estimate("tls", OFFICE["tls"], replace(SCALE, tls_parallel=1)) \
+        > estimate("tls", OFFICE["tls"], SCALE)
+    assert estimate("versions", OFFICE["versions"], replace(SCALE, versions_parallel=2)) \
+        > estimate("versions", OFFICE["versions"], SCALE)
+
+
+def test_today_models_the_single_calls_it_makes():
+    # one -sV call and one nuclei -as run (spec 3): about 6 min and about 40 min on the office /24
+    assert 4 * 60 <= estimate("versions", OFFICE["versions"], TODAY) <= 10 * 60
+    today_web = estimate("web", {**OFFICE["web"], "web_split": False}, TODAY)
+    assert 30 * 60 <= today_web <= 55 * 60
+    # the R18 fallback under scale is that same -as path
+    assert estimate("web", {**OFFICE["web"], "web_split": False}, SCALE) > estimate(
+        "web", OFFICE["web"], SCALE)
+
+
+def test_nmap_fallback_is_estimated_separately():
+    full = {"hosts": 75, "ports": "full", "naabu": True}
+    # without naabu nmap scans the top 1,000 only (ports.NMAP_TOP_MAX), so "full" is far shorter
+    assert estimate("ports", {**full, "naabu": False}, SCALE) < estimate("ports", full, SCALE)
+    # and it is bound by the lone nmap rate: a lower per-device cap slows it (R19), not naabu's path
+    quiet = replace(SCALE, port_device_rate=1)
+    nmap = {**OFFICE["ports"], "naabu": False, "hosts": 10}
+    assert estimate("ports", nmap, quiet) > estimate("ports", nmap, SCALE)
+
+
+# --- the pipeline records both numbers -----------------------------------------------------------
+
+def new_state(stages):
+    return RunState(id="20261112_145000", range="192.0.2.0/29", profile="standard",
+                    started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6", privileged=False,
+                    stages={s: StageState() for s in [*stages, "analyse"]})
+
+
+def setup(tmp_path):
+    run = tmp_path / "20261112_145000"
+    run.mkdir()
+    (run / "rules.yml").write_text((CONFIG / "rules.yml").read_text())
+    return run
+
+
+def clock(monkeypatch, step):
+    """now_iso advances `step` seconds on every call."""
+    from datetime import datetime, timedelta, timezone
+    t = {"n": 0}
+
+    def fake():
+        t["n"] += 1
+        return (datetime(2026, 11, 12, 14, 50, tzinfo=timezone.utc)
+                + timedelta(seconds=step * t["n"])).isoformat(timespec="seconds")
+    monkeypatch.setattr(pipeline, "now_iso", fake)
+
+
+def saved(run, name):
+    return json.loads((run / "run.json").read_text())["stages"][name]["counts"]
+
+
+def test_counts_survive_stage_replacing_counts(tmp_path):
+    run = setup(tmp_path)
+
+    def discover(ctx):
+        return StageResult("done", counts={"targets": 254, "live": 75})
+
+    def ports(ctx):
+        ctx.report_counts({"hosts": 75})                  # mid-stage: replaces stage.counts today
+        assert ctx.report_counts is not None
+        return StageResult("done", counts={"hosts": 75, "with_open": 54, "open_ports": 300})
+
+    state = run_pipeline(new_state(["discover", "ports"]),
+                         make_ctx(run, intensity=SCALE, profile={"top_ports": 1000}), {},
+                         {"discover": discover, "ports": ports})
+    counts = state.stages["ports"].counts
+    assert counts["with_open"] == 54 and counts["estimate_s"] > 0 and "actual_s" in counts
+    assert saved(run, "ports") == counts
+    assert state.stages["discover"].counts["estimate_s"] > 0
+
+
+def test_estimate_survives_a_mid_stage_report(tmp_path):
+    run = setup(tmp_path)
+    seen = {}
+
+    def discover(ctx):
+        return StageResult("done", counts={"targets": 6, "live": 3})
+
+    def ports(ctx):
+        ctx.report_counts({"hosts": 3})
+        seen["mid"] = saved(run, "ports")
+        return StageResult("done", counts={"hosts": 3})
+
+    run_pipeline(new_state(["discover", "ports"]),
+                 make_ctx(run, intensity=SCALE, profile={"top_ports": 100}), {},
+                 {"discover": discover, "ports": ports})
+    assert seen["mid"]["hosts"] == 3 and seen["mid"]["estimate_s"] > 0
+
+
+@pytest.mark.parametrize("how", ["raise", "stop", "refuse"])
+def test_actual_recorded_on_failed_stage(tmp_path, monkeypatch, how):
+    from scanengine.grammar import Refused
+    from scanengine.guard import Stopped
+    clock(monkeypatch, 7)
+    run = setup(tmp_path)
+
+    def discover(ctx):
+        return StageResult("done", counts={"targets": 6, "live": 3})
+
+    def ports(ctx):
+        if how == "stop":
+            raise Stopped("stopped by user")
+        raise Refused("no") if how == "refuse" else RuntimeError("boom")
+
+    state = run_pipeline(new_state(["discover", "ports"]),
+                         make_ctx(run, intensity=SCALE, profile={"top_ports": 100}), {},
+                         {"discover": discover, "ports": ports})
+    stage = state.stages["ports"]
+    assert stage.state in ("failed", "stopped")
+    assert stage.counts["estimate_s"] > 0 and stage.counts["actual_s"] == 7
+    assert saved(run, "ports") == stage.counts
+
+
+def test_no_estimate_key_for_a_stage_without_a_model(tmp_path):
+    run = setup(tmp_path)
+    state = run_pipeline(new_state(["discover", "wazuh"]), make_ctx(run, intensity=SCALE), {},
+                         {"discover": lambda c: StageResult("done", counts={"live": 3}),
+                          "wazuh": lambda c: StageResult("done", counts={"alerts": 0})})
+    assert "estimate_s" not in state.stages["wazuh"].counts
+    assert "actual_s" in state.stages["wazuh"].counts
+
+
+def test_schema_and_readers_accept_the_new_keys(tmp_path):
+    from scanengine.run import check_schema
+    run = setup(tmp_path)
+    run_pipeline(new_state(["discover"]), make_ctx(run, intensity=SCALE), {},
+                 {"discover": lambda c: StageResult("done", counts={"targets": 6, "live": 3})})
+    raw = json.loads((run / "run.json").read_text())
+    check_schema(raw, run / "run.json")
+    assert RunState.load(run).stages["discover"].counts["live"] == 3
+    assert raw["schema_version"] == "1.1"
+
+
+# --- the words -----------------------------------------------------------------------------------
+
+def test_counts_text_reads_times():
+    from app import views
+    assert views.counts_text({"live": 3, "estimate_s": 120, "actual_s": 180}) \
+        == "live 3 · estimate 2 min · took 3 min"
+    assert views.counts_text({"estimate_s": 40, "actual_s": 5}) == "estimate 40 s · took 5 s"
+    assert views.counts_text({"estimate_s": 3900}) == "estimate 1 h 5 min"
+    # the JS twin says the same words
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
+    assert "estimate" in js and "took" in js and "estimate_s" in js and "actual_s" in js
+
+
+def test_report_appendix_flags_over_twice(tmp_path):
+    from scanengine import report
+    state = new_state(["discover", "ports", "wazuh"])
+    state.stages["discover"].counts = {"estimate_s": 60, "actual_s": 130}    # over twice: flagged
+    state.stages["ports"].counts = {"estimate_s": 100, "actual_s": 150}
+    state.stages["wazuh"].counts = {"actual_s": 5}                          # no estimate: no row
+    method = report._method(state, [], None, None, None)
+    rows = {r["name"]: r for r in method["stage_times"]}
+    assert set(rows) == {"discover", "ports"}
+    assert rows["discover"]["flag"] is True and rows["ports"]["flag"] is False
+
+
+def test_report_page_has_stage_times_table(tmp_path):
+    from scanengine.report import build_context, render_html
+    from scanengine.site import load_site
+    from test_report_context import NOW, SITE, make_site, plant
+    make_site(tmp_path)
+    stages = {"discover": StageState("done", counts={"estimate_s": 60, "actual_s": 130}),
+              "ports": StageState("done", counts={"estimate_s": 100, "actual_s": 150}),
+              "wazuh": StageState("done", counts={"actual_s": 5}),
+              "analyse": StageState("done")}
+    html = render_html(build_context(plant(tmp_path, stages=stages),
+                                     load_site(SITE, root=tmp_path), NOW))
+    assert "Stage times" in html
+    rows = re.findall(r"<tr><td>(\w+)</td><td>([^<]*)</td><td>([^<]*)</td><td>([^<]*)</td></tr>",
+                      html.split("Stage times", 1)[1].split("</table>", 1)[0])
+    assert rows == [("discover", "1 min", "2 min", "over twice the estimate"),
+                    ("ports", "2 min", "3 min", "—")]
+
+
+# --- review round 1 (opus, R25) ------------------------------------------------------------------
+
+def test_quick_profile_web_is_httpx_only():                       # M1
+    quick = {**OFFICE["web"], "nuclei": False}
+    assert 0 < estimate("web", quick, SCALE) < 60
+    assert estimate("web", quick, SCALE) < estimate("web", OFFICE["web"], SCALE)
+
+
+def test_r18_fallback_runs_slots_devices_at_once():               # S1
+    import math
+    from scanengine.estimate import WEB_REQUESTS_PER_SERVICE_AS
+    c = {"services": 40, "web_split": False}
+    assert estimate("web", c, SCALE) == math.ceil(math.ceil(40 / 16) * WEB_REQUESTS_PER_SERVICE_AS / 50)
+    assert estimate("web", c, TODAY) == math.ceil(40 * WEB_REQUESTS_PER_SERVICE_AS / 50)  # unchanged
+
+
+def test_counts_none_from_a_stage_is_survived(tmp_path):          # S5
+    run = setup(tmp_path)
+    state = run_pipeline(new_state(["discover"]), make_ctx(run, intensity=SCALE), {},
+                         {"discover": lambda c: StageResult("done", counts=None)})
+    assert "actual_s" in state.stages["discover"].counts
+
+
+def test_estimate_error_leaves_the_stage_done(tmp_path, monkeypatch):   # S4
+    def boom(*a, **k):
+        raise RuntimeError("model bug")
+    monkeypatch.setattr(pipeline, "estimate", boom)
+    run = setup(tmp_path)
+    state = run_pipeline(new_state(["discover"]), make_ctx(run, intensity=SCALE), {},
+                         {"discover": lambda c: StageResult("done", counts={"live": 3})})
+    st = state.stages["discover"]
+    assert st.state == "done" and "actual_s" in st.counts and "estimate_s" not in st.counts
+    monkeypatch.setattr(pipeline, "_counts_in", boom)
+    state = run_pipeline(new_state(["discover"]), make_ctx(run, intensity=SCALE), {},
+                         {"discover": lambda c: StageResult("done", counts={"live": 3})})
+    assert state.stages["discover"].state == "done"
+
+
+def test_half_minutes_round_up():                                 # S3
+    from app import views
+    assert views.counts_text({"estimate_s": 150}) == "estimate 3 min"
+    assert views.counts_text({"estimate_s": 90}) == "estimate 2 min"
+    assert views.counts_text({"estimate_s": 89}) == "estimate 1 min"
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
+    assert "Math.floor((seconds + 30) / 60)" in js
+
+
+def _planted(tmp_path, ports, versions=None):
+    run = setup(tmp_path)
+    (run / "ports.json").write_text(json.dumps(ports))
+    if versions is not None:
+        (run / "versions.json").write_text(json.dumps(versions))
+    return run
+
+
+def _stage_counts(run, name, upstream, profile=None):
+    def discover(ctx):
+        return StageResult("done", counts={"targets": 6, "live": 6})
+
+    def ports(ctx):
+        return StageResult("done", counts={"hosts": 6, "with_open": upstream})
+    reg = {"discover": discover, "ports": ports, name: lambda c: StageResult("done", counts={})}
+    stages = ["discover", "ports"] + ([name] if name not in ("discover", "ports") else [])
+    state = run_pipeline(new_state(stages), make_ctx(run, intensity=SCALE, profile=profile or {}),
+                         {}, reg)
+    return state.stages[name].counts
+
+
+def test_exact_counts_at_stage_start(tmp_path):                   # R25 deviation 4
+    port = lambda n: {"port": n, "proto": "tcp", "service": "http", "product": ""}   # noqa: E731
+    run = _planted(tmp_path, {"192.0.2.1": [port(80)], "192.0.2.2": [port(80), port(8080)],
+                              "192.0.2.3": []})
+    versions = _stage_counts(run, "versions", 3)
+    assert versions["estimate_basis"] == "exact"
+    assert versions["estimate_s"] == 60                          # 2 hosts, ceil(2/16) x 60
+    web = _stage_counts(_planted(_mk(tmp_path, "b"), {"192.0.2.1": [port(80)],
+                                                  "192.0.2.2": [port(80), port(8080)]}),
+                        "web", 2, {"nuclei": True})
+    assert web["estimate_basis"] == "exact"
+
+
+def test_share_fallback_is_recorded(tmp_path):
+    run = setup(tmp_path)                                         # no ports.json at all
+    counts = _stage_counts(run, "versions", 54)
+    assert counts["estimate_basis"] == "share" and counts["estimate_s"] > 0
+    tls_counts = _stage_counts(setup(_mk(tmp_path, "t")), "tls", 54)  # no versions.json or httpx.json
+    assert tls_counts["estimate_basis"] == "share"
+
+
+def test_report_counts_cell_and_skipped_stage(tmp_path):          # m2, m3
+    from scanengine.report import build_context, render_html
+    from scanengine.site import load_site
+    from test_report_context import NOW, SITE, make_site, plant
+    make_site(tmp_path)
+    stages = {"discover": StageState("done", counts={"hosts": 4, "estimate_s": 60, "actual_s": 70}),
+              "ports": StageState("skipped", counts={"estimate_s": 100, "actual_s": 1}),
+              "analyse": StageState("done")}
+    html = render_html(build_context(plant(tmp_path, stages=stages),
+                                     load_site(SITE, root=tmp_path), NOW))
+    assert "hosts=4" in html and "estimate_s=" not in html and "actual_s=" not in html
+    table = html.split("Stage times", 1)[1].split("</table>", 1)[0]
+    assert "discover" in table and "ports" not in table
+
+
+def _mk(tmp_path, name):
+    (tmp_path / name).mkdir()
+    return tmp_path / name
+
+
+def test_quick_web_matches_the_measured_office_run():              # N1: 91 URLs took 28 s
+    est = estimate("web", {"services": 91, "nuclei": False}, SCALE)
+    assert 26 <= est <= 30 and over_twice(est, 28) is False
+
+
+def test_pipeline_quick_profile_uses_the_httpx_only_path(tmp_path):   # N2
+    port = {"port": 80, "proto": "tcp", "service": "http", "product": ""}
+    ports = {f"192.0.2.{n}": [port] for n in range(1, 5)}
+    quick = _stage_counts(_planted(_mk(tmp_path, "q"), ports), "web", 4, {"nuclei": False})
+    full = _stage_counts(_planted(_mk(tmp_path, "f"), ports), "web", 4, {"nuclei": True})
+    assert quick["estimate_s"] == estimate("web", {"services": 4, "nuclei": False}, SCALE)
+    assert quick["estimate_s"] < full["estimate_s"]
+
+
+def test_exact_counts_leave_out_fragile_hosts(tmp_path):          # N3
+    from helpers import make_scope
+    port = {"port": 80, "proto": "tcp", "service": "http", "product": ""}
+    ports = {f"192.0.2.{n}": [port] for n in (1, 2, 3)}
+    scope = make_scope(["192.0.2.0/29"], (), ["192.0.2.3"])      # .3 is fragile, with an open port
+
+    def counts(name, run):                    # today: one call, so the estimate follows the count
+        def stub(ctx):
+            return StageResult("done", counts={"hosts": 6, "with_open": 3})
+        reg = {"discover": stub, "ports": stub, name: lambda c: StageResult("done", counts={})}
+        st = run_pipeline(new_state(["discover", "ports", name]),
+                          make_ctx(run, intensity=TODAY, scope=scope, profile={"nuclei": True}),
+                          {}, reg)
+        return st.stages[name].counts
+    v = counts("versions", _planted(_mk(tmp_path, "v"), ports))
+    assert v["estimate_basis"] == "exact"
+    assert v["estimate_s"] == estimate("versions", {"hosts": 2}, TODAY) \
+        != estimate("versions", {"hosts": 3}, TODAY)
+    w = counts("web", _planted(_mk(tmp_path, "w"), ports))
+    assert w["estimate_basis"] == "exact"
+    assert w["estimate_s"] == estimate("web", {"services": 2, "web_split": False}, TODAY) \
+        != estimate("web", {"services": 3, "web_split": False}, TODAY)
+
+
+def test_web_counts_a_host_without_a_versions_entry(tmp_path):     # N4
+    p80 = {"port": 80, "proto": "tcp", "service": "http", "product": ""}
+    p443 = {"port": 443, "proto": "tcp", "service": "https", "product": ""}
+    ports = {"192.0.2.1": [p80], **{f"192.0.2.{n}": [p443] for n in range(2, 14)}}
+    versions = {"192.0.2.1": {"ports": [{"port": 80, "service": "http", "scripts": ""}]}}
+    from scanengine.stages import web
+    urls = len(web._candidates(versions, ports))
+    assert urls == 1 + 12 * 2                  # 443 is probed as https then http, no entry needed
+    got = _stage_counts(_planted(_mk(tmp_path, "n"), ports, versions), "web", 13, {"nuclei": False})
+    assert got["estimate_basis"] == "exact"
+    assert got["estimate_s"] == estimate("web", {"services": urls, "nuclei": False}, SCALE)
+    assert got["estimate_s"] > estimate("web", {"services": 1, "nuclei": False}, SCALE)
+
+
+def test_exact_tls_count(tmp_path):
+    run = _planted(_mk(tmp_path, "t"), {"192.0.2.1": [{"port": 443}]},
+                   {"192.0.2.1": {"ports": [{"port": 443, "service": "https", "scripts": "",
+                                             "product": ""}]}})
+    got = _stage_counts(run, "tls", 1)
+    assert got["estimate_basis"] == "exact" and got["estimate_s"] == 60   # 1 target, 1 round
+
+
+def test_estimate_basis_stays_out_of_the_words():                  # N5
+    from app import views
+    counts = {"live": 3, "estimate_s": 60, "estimate_basis": "exact"}
+    assert views.counts_text(counts) == "live 3 · estimate 1 min"
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
+    assert 'key !== "estimate_basis"' in js

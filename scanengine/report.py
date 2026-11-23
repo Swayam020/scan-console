@@ -36,6 +36,7 @@ from markupsafe import Markup
 
 from scanengine import (exceptions as site_exceptions, report_vulns, roles as role_rules,
                         unclassified, vulns)
+from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
@@ -351,6 +352,22 @@ def _retention(site: Site) -> str:
             f"rules and scan purge are roadmap §5.")
 
 
+def _stage_times(run: RunState) -> list[dict]:
+    """The appendix's "Stage times": one row per scan stage that recorded an estimate and an actual
+    (scanengine.estimate, Z0), flagged when the actual is over twice the estimate. A stage with no
+    estimate, and a run.json from before the estimates, give no row."""
+    rows = []
+    for name, s in run.stages.items():
+        counts = s.counts if isinstance(s.counts, dict) else {}
+        est, act = counts.get("estimate_s"), counts.get("actual_s")
+        if name in POST_STAGES or s.state == "skipped" or not isinstance(est, int) or not isinstance(act, int):
+            continue
+        rows.append({"name": name, "estimate_s": est, "actual_s": act,
+                     "estimate": duration_text(est), "actual": duration_text(act),
+                     "flag": over_twice(est, act)})
+    return rows
+
+
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
             analyst_error: str | None = None) -> dict:
     """How this run was made: the stages in run.json's own order, the tools it recorded — {} for a
@@ -368,6 +385,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "pre_run_gaps": run.pre_run_gaps,
         "stages": [{"name": name, "state": s.state, "reason": s.reason, "counts": s.counts}
                    for name, s in run.stages.items() if name not in POST_STAGES],
+        "stage_times": _stage_times(run),
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,

@@ -1,0 +1,156 @@
+"""Per-stage time estimates (scan-speed Task 13, the Z0 budget of spec 6.7).
+
+`estimate(stage, counts_in, intensity)` returns whole seconds from the counts a stage starts with, or
+None for a stage with no model (smb, ssh, wazuh) or a missing count: a stage with no estimate is
+never flagged. The pipeline records it as `estimate_s` beside the stage's `actual_s`; the report
+appendix flags a stage whose actual is over twice its estimate (`over_twice`).
+
+Every rate is read from the functions the guard injects its flags from (scanengine.intensity:
+naabu_rate, nmap_lone_rate, nuclei_rl, slots_of, tls_parallel_of), never a re-typed number, so a
+change to a preset, a site cap or a ceiling moves the estimate with it. The per-unit costs below are
+measured or tabled in docs/superpowers/specs/2026-11-20-scan-speed-design.md ("spec") and are
+counted only where the product wires them today (ledger: Task 13 counts only what is wired).
+
+counts_in keys (the pipeline builds them from the upstream stages' recorded counts):
+  discover: targets            ports: hosts, ports ("full" or a number), naabu (bool)
+  versions / tls: with_open    web: with_open, web_split (bool)
+Where a stage's own input count is not recorded before it runs (version targets, web services, TLS
+targets), it is `with_open` (ports' recorded count of hosts with an open port) times the share spec 4
+gives; a caller that knows the exact number passes `hosts` / `services` / `targets` and it wins.
+"""
+from __future__ import annotations
+
+import math
+
+from scanengine.intensity import (Intensity, NMAP_HOSTGROUP_MAX, naabu_rate, nmap_lone_rate,
+                                  nuclei_rl, slots_of, tls_parallel_of)
+
+# discover: spec 3 "discover (nmap -sn + ping) 39 s" for a /24 (254 targets). 39 s x 300 pps
+# (today's rate) / 254 targets = about 46 probes per target when the sweep is rate-bound.
+DISCOVER_PROBES_PER_TARGET = 46
+# ... but spec 6.7 keeps the office sweep at "40 s" after the speed-up: it is nmap's own host timeouts,
+# not the rate, that bound it. 39 s / 254 targets (spec 3) is the floor per target.
+DISCOVER_FLOOR_S_PER_TARGET = 39 / 254
+# ports, confirm step: spec 6.7 "confirm: about 20 s (office, 75 live) / about 3 min (1,000)":
+# 0.25 s per live host sits between the two (0.27 and 0.18).
+CONFIRM_S_PER_LIVE_HOST = 0.25
+FULL_PORTS = 65535                      # naabu's "full"
+NMAP_TOP_MAX = 1000                     # ports.NMAP_TOP_MAX: without naabu nmap scans the top 1,000 only
+# versions: spec 6.7 "ceil(hosts/slots) x 60": one nmap -sV call per device takes about a minute (spec
+# 6.7, 27 min at 16 slots for 430 targets).
+VERSIONS_S_PER_CALL = 60
+# today's one call (spec 3: "versions 6 min 2 s", 32 hosts, one call over the union of ports).
+VERSIONS_ONE_CALL_S_PER_HOST = (6 * 60 + 2) / 32
+# shares of the hosts-with-open-ports count (spec 4: 700 hosts with open ports -> about 430 version
+# targets, 250 web services, 290 TLS targets; the office: 32 / 19 / about 22 of 54).
+VERSION_TARGETS_PER_OPEN_HOST = 430 / 700
+WEB_SERVICES_PER_OPEN_HOST = 250 / 700
+TLS_TARGETS_PER_OPEN_HOST = 290 / 700
+# web: requests per service. The selection is not known at stage start, so a per-preset constant.
+# The B2 split under scale (spec 6.7: "250 x about 3,700 requests at 800 req/s") ...
+WEB_REQUESTS_PER_SERVICE_SPLIT = 3700
+# ... and today / the R18 fallback (nuclei -as for pass B), spec 3: pass A about 2,726 requests per
+# service, pass B 24 min 26 s at 50 req/s = 73,300 requests over 19 services = about 3,858.
+WEB_REQUESTS_PER_SERVICE_AS = 2726 + round((24 * 60 + 26) * 50 / 19)
+# web with `nuclei: false` (the quick profile): httpx only. Measured on the office quick run
+# 20261120_150000: 91 candidate URLs, web stage 28 s = about 0.31 s per URL (pen R26).
+HTTPX_S_PER_URL = 28 / 91
+# tls: spec 4 "about 1 min each"; spec 6.7 "36 min at 8" for 290 targets = one round of
+# `tls_parallel` targets per minute. A round is that many targets at once.
+TLS_S_PER_ROUND = 60
+
+
+def _int(counts: dict, key: str) -> int | None:
+    value = counts.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _share(counts: dict, exact: str, share: float) -> int | None:
+    """The exact count when given, else with_open times the spec 4 share (at least 1 when any host
+    has an open port)."""
+    if (n := _int(counts, exact)) is not None:
+        return n
+    if (open_hosts := _int(counts, "with_open")) is None:
+        return None
+    return max(1, math.ceil(open_hosts * share)) if open_hosts else 0
+
+
+def _discover(c: dict, i: Intensity) -> int | None:
+    if (targets := _int(c, "targets")) is None:
+        return None
+    # the sweep is one exclusive nmap call (NMAP-1): the lone rate of its hostgroup (R19)
+    rate = nmap_lone_rate(i, min(targets, NMAP_HOSTGROUP_MAX))
+    by_rate = targets * DISCOVER_PROBES_PER_TARGET / rate
+    return math.ceil(max(by_rate, targets * DISCOVER_FLOOR_S_PER_TARGET))
+
+
+def _ports(c: dict, i: Intensity) -> int | None:
+    hosts = _int(c, "hosts")
+    if hosts is None:
+        return None
+    top = c.get("ports")
+    ports = FULL_PORTS if top == "full" else top if isinstance(top, int) else None
+    if ports is None:
+        return None
+    confirm = hosts * CONFIRM_S_PER_LIVE_HOST
+    if c.get("naabu", True):
+        return math.ceil(hosts * ports / naabu_rate(i, hosts) + confirm)
+    # no naabu: one lone nmap connect scan of the top ports (capped at 1,000), the slow case (R13)
+    return math.ceil(hosts * min(ports, NMAP_TOP_MAX) / nmap_lone_rate(i, hosts) + confirm)
+
+
+def _versions(c: dict, i: Intensity) -> int | None:
+    if (hosts := _share(c, "hosts", VERSION_TARGETS_PER_OPEN_HOST)) is None:
+        return None
+    slots = slots_of(i, "nmap")
+    if slots <= 1:                            # today: one call over every host
+        return math.ceil(hosts * VERSIONS_ONE_CALL_S_PER_HOST)
+    return math.ceil(hosts / slots) * VERSIONS_S_PER_CALL
+
+
+def _web(c: dict, i: Intensity) -> int | None:
+    if (services := _share(c, "services", WEB_SERVICES_PER_OPEN_HOST)) is None:
+        return None
+    if not c.get("nuclei", True):                 # quick: httpx only, no nuclei calls
+        return math.ceil(services * HTTPX_S_PER_URL)
+    slots = slots_of(i, "nuclei")
+    split = bool(c.get("web_split", slots > 1)) and slots > 1
+    requests = WEB_REQUESTS_PER_SERVICE_SPLIT if split else WEB_REQUESTS_PER_SERVICE_AS
+    # `slots` nuclei calls at once (web.py runs the R18 fallback that way too; today has one slot),
+    # each at nuclei_rl req/s
+    return math.ceil(math.ceil(services / slots) * requests / nuclei_rl(i))
+
+
+def _tls(c: dict, i: Intensity) -> int | None:
+    if (targets := _share(c, "targets", TLS_TARGETS_PER_OPEN_HOST)) is None:
+        return None
+    return math.ceil(targets / tls_parallel_of(i)) * TLS_S_PER_ROUND
+
+
+_MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls}
+
+
+def estimate(stage: str, counts_in: dict, i: Intensity) -> int | None:
+    """Seconds this stage should take from `counts_in` under `i`; None when it has no model or a
+    count it needs is missing."""
+    model = _MODELS.get(stage)
+    return None if model is None else model(counts_in or {}, i)
+
+
+def over_twice(estimate_s, actual_s) -> bool:
+    """The report's flag: the stage took more than twice its estimate. No estimate, no flag."""
+    return (isinstance(estimate_s, (int, float)) and isinstance(actual_s, (int, float))
+            and estimate_s > 0 and actual_s > 2 * estimate_s)
+
+
+def duration_text(seconds) -> str:
+    """Whole seconds as the run page says them: "40 s", "2 min", "1 h 5 min" (rounded to the minute
+    from a minute up). app.js `durationText` and app/views.py `counts_text` says the same words."""
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes = (seconds + 30) // 60          # half up, not banker's rounding: 150 s is 3 min
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min" if minutes else f"{hours} h"
