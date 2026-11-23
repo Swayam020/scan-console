@@ -10,14 +10,14 @@ import subprocess
 
 from scanengine.parsers import parse_ssh_audit
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, unusable_reason, usable
+from scanengine.stages import StageContext, StageResult, confirmed_only, unusable_reason, usable
 
 TARGET_TIMEOUT = 120        # seconds per target; ssh-audit's own connect timeout is far shorter
 
 
 def targets(ctx: StageContext) -> list[tuple[str, int]]:
     found = set()
-    ports = json.loads((ctx.run_dir / "ports.json").read_text())
+    ports = confirmed_only(json.loads((ctx.run_dir / "ports.json").read_text()))   # R29
     for ip, ps in ports.items():
         found |= {(ip, 22) for p in ps if p.get("port") == 22 and p.get("proto", "tcp") == "tcp"}
     vpath = ctx.run_dir / "versions.json"
