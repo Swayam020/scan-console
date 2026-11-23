@@ -541,7 +541,8 @@ def test_the_old_whole_run_is_unchanged_and_records_an_empty_set(tmp_path, monke
 def _scope_calls_with_auto(tree):
     """(line, enclosing function) of every call that could set Scope.auto_fragile directly: a call
     named Scope or replace with an `auto_fragile=` keyword, a `**` keyword (it could hold one), or
-    a 6th positional argument to Scope; and any setattr / object.__setattr__ naming the field."""
+    a 6th positional argument or a `*args` to Scope; and any setattr / object.__setattr__ naming
+    the field."""
     hits = []
 
     def visit(node, func):
@@ -555,8 +556,9 @@ def _scope_calls_with_auto(tree):
                 kws = [k.arg for k in child.keywords]
                 if name in ("Scope", "replace") and ("auto_fragile" in kws or None in kws):
                     hits.append((child.lineno, func))
-                if name == "Scope" and len(child.args) > 5:
-                    hits.append((child.lineno, func))
+                if name == "Scope" and (len(child.args) > 5
+                                        or any(isinstance(a, ast.Starred) for a in child.args)):
+                    hits.append((child.lineno, func))       # a 6th positional, or `*args`
                 if name in ("setattr", "__setattr__") and any(
                         isinstance(a, ast.Constant) and a.value == "auto_fragile"
                         for a in child.args):

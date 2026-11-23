@@ -106,8 +106,13 @@ def widen_refusal(old: Scope, new) -> str | None:
     """Why `new` may not replace `old` as a guard's scope, or None: it must be a Scope with the
     same allow, deny, limit and names, whose fragile networks cover every network of the old
     one's `fragile_nets()` (the site file and the auto set). So a swap can only add fragile hosts.
-    tests/helpers.FakeGuard.widen_scope asks the same question."""
-    if not isinstance(new, Scope):
+    tests/helpers.FakeGuard.widen_scope asks the same question.
+
+    Coverage is per old network: each must sit inside ONE new network. A site network re-split
+    into smaller ones that together cover it is refused (fail closed); it cannot happen today,
+    since with_auto_fragile never changes `fragile`. Exactly a Scope, not a subclass: a subclass
+    could answer is_fragile its own way."""
+    if type(new) is not Scope:
         return f"scope change refused: widen_scope takes a Scope, not {type(new).__name__}"
     same = "a widened scope keeps the same allow, deny, limit and names"
     for label, a, b in (("allow", old.allow, new.allow), ("deny", old.deny, new.deny),
@@ -217,9 +222,12 @@ class Guard:
                        else scope.overlaps_fragile(net))]
         if touched:
             touched.sort(key=lambda host: (nets[host].network_address, nets[host].prefixlen))
-            # a host the scanner judged fragile, and the site's file does not list, says so
-            auto = {host for host in touched
-                    if not any(nets[host].overlaps(f) for f in scope.fragile)}
+            # a target that holds an address the scanner judged fragile and the site's file does
+            # not list says so, a range that also holds a site network included
+            # (a refusal is rare, so a walk of the auto set here costs nothing in a normal run)
+            unlisted = [net for net in (Net(f"{ip}/32") for ip in scope.auto_fragile)
+                        if not any(net.subnet_of(f) for f in scope.fragile)]
+            auto = {host for host in touched if any(nets[host].overlaps(a) for a in unlisted)}
             if not auto:
                 raise Refused(FRAGILE_REFUSAL + ", ".join(touched))
             raise Refused(AUTO_FRAGILE_REFUSAL + ", ".join(
