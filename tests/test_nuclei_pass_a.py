@@ -213,7 +213,7 @@ def split_tree(tmp_path):
 GENERIC = ["http/exposures/configs/keep-config.yaml",
            "http/exposures/configs/obscure-product-config.yaml",
            "http/exposures/files/keep-file.yaml"]
-APACHE = "http/exposures/logs/lighttpd-error-log.yaml"
+LIGHTTPD = "http/exposures/logs/lighttpd-error-log.yaml"
 NGINX = "http/exposures/logs/nginx-access-log.yaml"
 PHP = "http/exposures/tokens/php-token.yaml"
 
@@ -241,7 +241,7 @@ def test_generic_always_included(tmp_path):
 
 def test_product_templates_only_with_matching_tech(tmp_path):
     tree = split_tree(tmp_path)
-    assert pass_a_template_paths(["lighttpd:1.4.71"], tree) == sorted([*GENERIC, APACHE])
+    assert pass_a_template_paths(["lighttpd:1.4.71"], tree) == sorted([*GENERIC, LIGHTTPD])
     assert pass_a_template_paths(["nginx", "PHP:8.1"], tree) == sorted([*GENERIC, NGINX, PHP])
     assert NGINX not in pass_a_template_paths(["lighttpd"], tree)
 
@@ -252,7 +252,7 @@ def test_split_covers_the_selection_exactly(tmp_path):
     every = ["lighttpd", "Nginx", "PHP"]
     assert pass_a_template_paths(every, tree) == list_pass_a(tree)
     product = set(pass_a_template_paths(every, tree)) - set(pass_a_template_paths([], tree))
-    assert product == {APACHE, NGINX, PHP}
+    assert product == {LIGHTTPD, NGINX, PHP}
     assert not product & set(GENERIC)
 
 

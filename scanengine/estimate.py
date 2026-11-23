@@ -7,7 +7,8 @@ appendix flags a stage whose actual is over twice its estimate (`over_twice`).
 
 Every rate is read from the functions the guard injects its flags from (scanengine.intensity:
 naabu_rate, nmap_lone_rate, nuclei_rl, slots_of, tls_parallel_of), never a re-typed number, so a
-change to a preset, a site cap or a ceiling moves the estimate with it. The per-unit costs below are
+change to a preset, a site cap or a ceiling moves the estimate with it; the one exception is the
+quick profile's httpx-only web time, a constant measured on the office run (HTTPX_S_PER_URL [J]). The per-unit costs below are
 measured or tabled in docs/superpowers/specs/2026-11-20-scan-speed-design.md ("spec") and are
 counted only where the product wires them today (ledger: Task 13 counts only what is wired).
 

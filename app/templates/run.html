@@ -123,7 +123,7 @@
         {% else %}finished {{ run.finished|when or "–" }}{% endif %}</span></div>
     {# Finished, not "done": the sub-line is what tells a reader that one of the finished stages was
        skipped on purpose rather than scanned, so a run that skipped a stage is never a run that
-       "did not finish". app.js writes both from the same two state words. #}
+       "did not finish". app.js writes both from the same three state words (skipped, failed, partial). #}
     <div class="stat"><span class="k">Stages</span>
       <span class="v"><span class="stages-done">{{ n_finished }}</span><small>of {{ stages|length }} finished</small></span>
       <span class="s stages-note">{{ note_parts|join(" · ") if note_parts else "none skipped or failed" }}</span>

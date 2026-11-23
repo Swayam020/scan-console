@@ -16,7 +16,7 @@ STARTTLS service is skipped with a reason, not counted as failed.
 testssl refuses to overwrite its --jsonfile (exit 253), so a target whose file already exists is
 not started. One failed target is counted; the stage fails only when every started target failed.
 
-Parallel (plan E): with two or more targets to start and tls_parallel > 1 (default 4, ceiling 8),
+Parallel (plan E): with two or more targets to start and tls_parallel > 1 (today 4, scale 8, product ceiling 16),
 the stage writes tls/targets.txt itself (O_EXCL, O_NOFOLLOW, 0600), one canonical line per target
 (`--jsonfile tls/<ip>_<port>.json --logfile tls/<ip>_<port>.log [--starttls p] --protocols
 --vulnerable <ip>:<port>`), and makes ONE guarded call, `testssl-mass --quiet --file <that path>

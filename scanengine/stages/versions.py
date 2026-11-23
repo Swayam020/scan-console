@@ -32,7 +32,7 @@ def run(ctx: StageContext) -> StageResult:
     raw = json.loads((ctx.run_dir / "ports.json").read_text())
     ports = confirmed_only(raw)          # R29: no -sV on a port whose confirmation failed
     # a fragile host counts as fragile_skipped whatever its ports; unconfirmed_skipped counts the
-    # other hosts that lost a port to R29
+    # other hosts that LOST a port to R29: such a host may still be probed on its confirmed ports
     unconfirmed = unconfirmed_hosts({ip: ps for ip, ps in raw.items()
                                      if not ctx.scope.is_fragile(ip)})
     targets = {ip: [p["port"] for p in ps] for ip, ps in ports.items()

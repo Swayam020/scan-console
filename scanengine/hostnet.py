@@ -3,8 +3,9 @@
 Linux runs the argv it was given, unchanged. macOS ships no iproute2, so `run` answers the same
 argv from `route`, `ifconfig` and `arp` and prints the answer in `ip`'s own line format: the three
 readers of that format (`run.parse_route_src`, `parsers.parse_ip_addr`, `parsers.parse_ip_neigh`)
-stay the only readers, and no caller has to know which host it is on. An argv this module does not
-know answers nothing, which every caller already reads as "this host did not say"."""
+stay the only readers, and no caller has to know which host it is on. `run` refuses (ValueError)
+any argv but the engine's own `ip -4` reads (neigh, addr, route get ADDRESS): it is not a way to start
+another process."""
 import ipaddress
 import re
 import subprocess
