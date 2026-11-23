@@ -522,6 +522,39 @@ def cmd_run(args) -> int:
     return exit_code(state)
 
 
+def run_scope(site: Site, state: RunState):
+    """The scope a recorded run is judged by again, and None; or None and why it cannot be built.
+    The one place that rebuilds it (Z0 RZ-1 (a)): `scan rebuild` today, any future resume too.
+
+    [SECURITY REVIEW] judged as the live run was: the site scope narrowed by the ranges the run
+    recorded (cmd_run narrows by the engagement's, and an approval of names only narrows it to
+    nothing); a run that recorded none at all — an import, an old run.json — gets the site scope.
+    A run that resolved name targets gets those addresses back from run.json, not from the DNS:
+    scope.deny is this site's as it reads NOW, so an address denied since the run stays out.
+    Then the hosts the run's scanner judged fragile (run.json `auto_fragile`, Z0.2), so a rebuild
+    keeps their inventory flag. A recorded set that cannot be applied whole (not a mapping, an
+    entry that is not a strict IPv4 address or has no string `signature` and `why`) is an error:
+    a rebuild that dropped it would report those hosts as ordinary ones (fail closed)."""
+    scope = site.scope().narrowed(state.ranges) if state.ranges is not None else site.scope()
+    if state.targets:
+        scope = scope.with_names(NameMap.from_json(state.targets))
+    recorded = state.auto_fragile
+    if recorded is None:                              # never classified: an import, a 1.1 run
+        return scope, None
+    if not isinstance(recorded, dict):
+        return None, f"run.json auto_fragile is not a mapping ({type(recorded).__name__})"
+    for ip, entry in recorded.items():
+        if not isinstance(entry, dict):
+            return None, f"run.json auto_fragile entry {ip!r} is not a mapping"
+        for key in ("signature", "why"):
+            if not isinstance(entry.get(key), str):
+                return None, f"run.json auto_fragile entry {ip!r} has no string {key!r}"
+    try:
+        return scope.with_auto_fragile(list(recorded)), None
+    except (TypeError, ValueError) as exc:            # Scope checks every address on construction
+        return None, f"run.json auto_fragile: {exc}"
+
+
 def cmd_rebuild(args) -> int:
     run_dir = Path(args.run_dir)
     name, error = _run_site(run_dir, RunState.load(run_dir), args.site)
@@ -533,6 +566,9 @@ def cmd_rebuild(args) -> int:
     try:
         site = load_site(name)
         state = RunState.load(run_dir)
+        scope, error = run_scope(site, state)
+        if error:                                   # before anything is re-derived or written
+            return _refused(f"{run_dir}: {error}; refusing to rebuild")
         table = _oui_table()
         if _has_versions_xml(run_dir):
             # re-derive versions.json from the raw nmap XML with the current parser, so a run recorded
@@ -543,14 +579,6 @@ def cmd_rebuild(args) -> int:
             except Exception as exc:                          # noqa: BLE001 - half-written tool output
                 print(f"scan: warning: versions.xml not re-derived ({exc}); kept versions.json",
                       file=sys.stderr)
-        # [SECURITY REVIEW] judged as the live run was: the site scope narrowed by the ranges the run
-        # recorded (cmd_run narrows by the engagement's, and an approval of names only narrows it to
-        # nothing); a run that recorded none at all — an import, an old run.json — gets the site scope.
-        # A run that resolved name targets gets those addresses back from run.json, not from the DNS:
-        # scope.deny is this site's as it reads NOW, so an address denied since the run stays out.
-        scope = site.scope().narrowed(state.ranges) if state.ranges is not None else site.scope()
-        if state.targets:
-            scope = scope.with_names(NameMap.from_json(state.targets))
         _vulns_step(run_dir, scope, table)
         done = _analyse(run_dir, site, scope, table, state.range, state.profile)
         if done:
