@@ -14,8 +14,8 @@ the ports stage's own fallback (`counts.auto_fragile_fallback`), recorded in run
 stage filter, tls's own Ctx, the guard's #10 check, inventory and the report read one of the two.
 It fails closed. If classify raises, every live host with an open port is auto-fragile
 ("classification failed: <reason>") and `ports` is partial. Any other error in the hand-off (a
-widen_scope refusal included) skips versions, smb, web, tls and ssh with that reason, and the run is
-partial. A set already recorded in run.json is applied the same way before the first stage (a
+widen_scope refusal included) skips every stage after `ports` but wazuh (versions, smb, web, tls,
+ssh, and any probe stage added later) with that reason, and the run is partial. A set already recorded in run.json is applied the same way before the first stage (a
 future resume), and one that cannot be applied skips the same stages."""
 import json
 import threading
@@ -51,9 +51,11 @@ def default_registry() -> dict:
 
 
 POST_STAGES = ("analyst", "report")     # after analyse, in this order; both need analyse done
-# the stages a fragile host never gets (ONE-LIST #10): skipped when the auto-fragile set cannot be
-# put in place, so no deep probe can reach a host the scanner could not judge
-DEEP_STAGES = ("versions", "smb", "web", "tls", "ssh")
+# When the auto-fragile set cannot be put in place, every stage after `ports` is skipped, so no
+# deep probe can reach a host the scanner could not judge: by construction, so a probe stage added
+# to STAGE_ORDER later is skipped too. Only these send nothing to a scanned host (wazuh reads the
+# SIEM) and still run.
+NO_PROBE_STAGES = ("wazuh",)
 CLASSIFY_FAILED = "classification-failed"   # the `signature` of a host the classifier never judged
 PORTS_FALLBACK = "ports-fallback"           # ... of one the ports stage's fallback named (Z3)
 NOTE_SECTIONS = ("summary", "chains", "gaps", "rule_proposals")
@@ -181,7 +183,7 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
             stage.state, stage.reason = "stopped", "run stopped before this stage"
             state.save(ctx.run_dir)
             continue
-        if blocked is not None and name in DEEP_STAGES:
+        if blocked is not None and _blocks(name):
             stage.state, stage.reason = "skipped", blocked
             state.save(ctx.run_dir)
             continue
@@ -249,6 +251,13 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
     return state
 
 
+def _blocks(name: str) -> bool:
+    """Whether `name` is skipped while the auto-fragile set is not in place: every stage after
+    `ports` in STAGE_ORDER except NO_PROBE_STAGES (fail closed for any stage added later)."""
+    after = STAGE_ORDER[STAGE_ORDER.index("ports") + 1:]
+    return name in after and name not in NO_PROBE_STAGES
+
+
 def _widen(ctx: StageContext, ips) -> None:
     """The scope with `ips` added as auto-fragile, into the stages' context and then the guard
     (`Guard.widen_scope`, which refuses anything but a superset). Raises on any failure."""
@@ -295,12 +304,13 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage) -> str
     run.json and `auto_fragile_count` / `auto_fragile_s` (classification seconds) in ports' counts."""
     started = time.monotonic()
     blocked = None
+    stage.counts = dict(stage.counts or {})      # written below on every path, the failure's too
     try:
         found, why = _classified(ctx, oui_table)
         if why is not None:
             _partial(stage, f"{why}: {len(found)} live host(s) with an open port are treated as "
                             "fragile")
-        for item in (stage.counts or {}).get("auto_fragile_fallback") or []:
+        for item in stage.counts.get("auto_fragile_fallback") or []:
             found.setdefault(item["ip"], {"signature": PORTS_FALLBACK, "why": item["reason"]})
         merged = dict(state.auto_fragile or {})            # a recorded set only grows
         for ip, entry in found.items():
@@ -310,7 +320,8 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage) -> str
         _widen(ctx, merged)
     except Exception as exc:                # fail closed: nothing deep runs on an unjudged scope
         reason = f"auto-fragile hand-off failed ({type(exc).__name__}: {exc})"
-        _partial(stage, f"{reason}; versions, SMB, web, TLS and SSH not run")
+        _partial(stage, f"{reason}; no probe stage after ports runs (versions, SMB, web, TLS, "
+                        "SSH)")
         blocked = (f"{reason}: not run, so no deep probe can reach a host the scanner could not "
                    "judge")
     stage.counts["auto_fragile_s"] = round(time.monotonic() - started, 3)
