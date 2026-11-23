@@ -55,8 +55,23 @@ def load_tag_map(path: Path = PASS_B_TAGS_FILE) -> tuple[dict[str, list[str]], s
                                          if str(t).strip()] for name, tags in raw.items()}, None)
 
 
+_FLAG_DIRS = {"code", "file", "headless"}
+_FLAG_KEYS = {"code", "file", "headless"}
+
+
+def _needs_protocol_flag(path: Path) -> bool:
+    """True for a template with a top-level code:, file: or headless: block: nuclei runs those only
+    with -code / -file / -headless, which Pass B never passes, so they are dead -t paths."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(data, dict) and bool(_FLAG_KEYS & set(data))
+
+
 def tag_index(templates_dir: Path | None) -> dict[str, list[str]]:
-    """Tag -> sorted relative paths of the usable templates carrying it, over the whole tree. Built
+    """Tag -> sorted relative paths of the usable templates carrying it, over the whole tree (templates
+    that need a protocol flag, code/file/headless, are left out: nuclei would not run them). Built
     once per stage: it reads every template."""
     if templates_dir is None or not Path(templates_dir).is_dir():
         return {}
@@ -65,10 +80,12 @@ def tag_index(templates_dir: Path | None) -> dict[str, list[str]]:
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in _YAML_SUFFIXES:
             continue
+        rel = str(path.relative_to(root)).replace("\\", "/")
+        if rel.split("/", 1)[0] in _FLAG_DIRS or _needs_protocol_flag(path):
+            continue
         tags = _tags(path)
         if tags & _EXCLUDED_TAGS:
             continue
-        rel = str(path.relative_to(root)).replace("\\", "/")
         for tag in tags:
             index.setdefault(tag, []).append(rel)
     return index

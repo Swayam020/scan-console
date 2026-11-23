@@ -372,3 +372,17 @@ def test_today_and_the_fallback_add_no_unmapped_keys(tmp_path):
     for kw in ({"intensity": TODAY}, {"tools": ("nuclei",)}):
         _, result = run_web(tmp_path, {IP_A: ["Odd Thing"]}, tree=odd_tree(tmp_path), **kw)
         assert "pass_b_unmapped_tech" not in result.counts, kw
+
+
+def test_stage_unmapped_tag_with_only_flag_templates_makes_no_call(tmp_path):
+    tree = pass_tree(tmp_path / "tpl")
+    (tree / "code/privesc").mkdir(parents=True)
+    (tree / "code/privesc/u-0.yaml").write_text(
+        "id: u-0\ninfo:\n  name: x\n  severity: low\n  tags: ubuntu\ncode:\n  - engine: [sh]\n")
+    (tree / "http/technologies/u-1.yaml").write_text(
+        "id: u-1\ninfo:\n  name: x\n  severity: low\n  tags: ubuntu\nfile:\n  - extensions: [all]\n")
+    guard, result = run_web(tmp_path, {IP_A: ["Ubuntu", "HSTS"]}, tree=tree)
+    assert b_calls(guard) == []
+    c = result.counts
+    assert c["pass_b_unmapped_templates"] == {"ubuntu": 0}
+    assert c["pass_b_services_without_tags"] == 1 and c["pass_b_templates_selected"] == 0
