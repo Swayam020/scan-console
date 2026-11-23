@@ -11,7 +11,8 @@
 # apache 291, php 66, nginx 34, python 22, iis 19, windows 83 (63 code, 16 http, 1 network), jquery 5,
 # angular 5, lighttpd 5, aspnet 3, bootstrap 1. No tag is over 300. Dropped: uvicorn, requirejs,
 # crypto-js, httpapi (0 templates) and ubuntu (14, all code templates, which never run without -code).
-# Pass A's generic/per-product split (B2) reads this same file: a tag listed here marks a product.
+# Pass A's generic/per-product split (B2) reads this same file: a tag listed here marks a product,
+# except the vendor/OS tags in PASS_A_NOT_PRODUCT_TAGS (nuclei_pass_a.py: apache, microsoft, windows).
 tags:
   HSTS: []
   IIS: [iis]

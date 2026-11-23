@@ -105,8 +105,10 @@ def _read_json(ctx: StageContext, name: str):
 
 def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
     """The stage's own input count as it will select it, read-only from the run files and the
-    stages' own helpers (versions.py:33-35, web.candidate_urls, tls.targets); None when a file is
-    missing or unreadable, which falls back to the spec 4 shares."""
+    stages' own helpers (the versions stage's host filter, web._candidates, tls.targets); ports.json
+    is read through confirmed_only (R29), so a port whose confirmation failed is not counted, as the
+    stages do not probe it. None when a file is missing or unreadable, which falls back to the
+    spec 4 shares."""
     try:
         ports = confirmed_only(_read_json(ctx, "ports.json"))     # R29: what the stages probe
         if name == "versions" and ports is not None:

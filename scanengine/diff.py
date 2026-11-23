@@ -76,11 +76,12 @@ def diff(prev: list[dict], cur: list[dict], unchecked: frozenset | set = frozens
 
 def _comparable(state: RunState) -> bool:
     """A finished run worth taking as a baseline automatically, with no warning line to go with it:
-    `done` (or `partial` for the versions exception below), or a harness import (audit item 9 gave it the state word `imported`, and it has no
-    failed stage because it ran no stage of its own), with no problem stage. One exception
-    (PARTIAL-1): a run whose only problem stage is `versions` in `partial` (some hosts' -sV calls
-    failed) stays comparable; the diff then skips those hosts (`failed_version_hosts`). A ports
-    `partial` run (failed confirmation groups) is not, and neither is any other problem stage."""
+    `done`, or a harness import (audit item 9 gave it the state word `imported`; it has no failed
+    stage because it ran no stage of its own), with no problem stage other than the versions
+    exception. That exception (PARTIAL-1): a run whose only problem stage is `versions` in
+    `partial` (some hosts' -sV calls failed) stays comparable, and the run itself is then saved as
+    `partial`; the diff skips those hosts (`failed_version_hosts`). A ports `partial` run (failed
+    confirmation groups) is not comparable, and neither is any other problem stage."""
     problems = {name: s for name, s in state.stages.items() if s.state in PROBLEM_STATES}
     only_versions_partial = all(name == "versions" and s.state == "partial"
                                 for name, s in problems.items())

@@ -227,15 +227,16 @@ class Guard:
 
     def _nmap_limits(self, final: list[str], targets: list[str], exclusive: bool = False
                      ) -> list[str]:
-        """nmap's --max-rate (packets/s) and --max-hostgroup (SAFE2): the rate is the run's
-        port_rate, naabu's own, never above the product ceiling; the host group is the fixed
+        """nmap's --max-rate (packets/s) and --max-hostgroup (SAFE2): the rate is nmap_max_rate
+        (this call's share) or, for a call that holds every nmap slot, nmap_lone_rate, never
+        above the run's port_rate and at most 300 per call; the host group is the fixed
         NMAP_HOSTGROUP_MAX. The grammar's -T3 stays as it was and these two come after it, so a
         fragile network now slows nmap's ping sweep and connect scan as it already slowed naabu
         (nmap's rate options bound discovery and port-scan probes; -sV and NSE keep their own
         timing, so they are not claimed here). With more than one nmap slot a -sV call is one
         device, and the rate is this call's share (nmap_max_rate); a call that holds every nmap
         slot (`exclusive`) gets up to port_rate instead, within its hostgroup's per-device cap and
-        never above 300 pps (nmap_lone_rate, NMAP-1, final review M2)."""
+        the same 300 pps (nmap_lone_rate, NMAP-1, NMAP-CAP-1, final review M2)."""
         hosts = len(_call_ips(final, targets))
         if "-sV" in final and hosts > 1 and slots_of(self.intensity, "nmap") > 1:
             raise Refused("one device per version call")

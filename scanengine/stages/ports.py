@@ -115,7 +115,7 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
         result = StageResult("partial", result.counts,
                              f"nmap confirmation failed for {len(failed_groups)} port group(s): "
                              f"{names}; naabu's open ports kept, unconfirmed, and given no version, web, "
-                             "TLS, SMB or SSH check (R29)")
+                             "TLS, SMB or SSH check")
         result.counts["failed_groups"] = failed_groups
     if extra_count is not None:
         result.counts["extra_ports"] = extra_count
@@ -237,7 +237,11 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
 
 def derive(run_dir: Path) -> StageResult:
     """ports.json from ports.xml (and the per-group ports/<n>.xml), and from ports-extra.xml too when the profile named extra ports
-    (AI1): per address the two listings are merged, de-duplicated by port number, lowest first."""
+    (AI1): per address the two listings are merged, de-duplicated by port number, lowest first.
+
+    Reads XML only. ports.json now also holds unconfirmed ports that no XML has (PORTS-FAIL-1: a failed
+    confirmation group keeps naabu's ports, marked unconfirmed), so a future re-derive (for example in
+    scan rebuild) must also read naabu.json and the counts' failed_groups, or those ports are lost."""
     parsed = parse_nmap(run_dir / "ports.xml") if (run_dir / "ports.xml").exists() else {}
     for part in sorted((run_dir / "ports").glob("*.xml"), key=lambda f: int(f.stem)):
         parsed |= parse_nmap(part)             # one call per port-list group: disjoint addresses

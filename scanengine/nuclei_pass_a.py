@@ -23,8 +23,8 @@ import yaml
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
 PASS_A_RULE = "A-recommended/v2"
-# The split below (B2) is the rule A-recommended/v3: Task 12 records that id under `scale`, together
-# with the per-preset rule. This value stays v2 here, which is what `today` runs.
+# The split (B2) is the rule A-recommended/v3 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
+# under `scale`); this constant stays v2, which is what `today` runs.
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
 PASS_A_EXPOSURE_DIRS = (

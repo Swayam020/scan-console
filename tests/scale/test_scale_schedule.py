@@ -320,7 +320,7 @@ def test_scaled_wall_time_x1000_is_under_two_hours(scaled):
     print(f"\nraw wall {scaled.wall:.1f} s; simulated path = {simulated_s / 60:.1f} min: "
           + ", ".join(f"{n} {s / 60:.1f}" for n, s in parts.items())
           + f"; start-up and engine overhead (raw wall minus the path x {SCALE_FACTOR}) {scaled.wall - simulated_s * SCALE_FACTOR:.1f} s")
-    assert all(s > 0 for s in parts.values())          # a real schedule: every stage made calls
+    assert all(s > 0 for s in parts.values())          # a real schedule: every stage has time (the simulated ones made calls; "rest" is the constant)
     assert simulated_s < TWO_HOURS_S
     # sensitivity: ESTIMATES moved to other plausible values. Printed, NOT asserted.
     cases = {
