@@ -15,7 +15,7 @@ import pytest
 
 from helpers import ECHO, make_scope
 from scanengine.grammar import Ctx, Grammar, Refused
-from scanengine.guard import FRAGILE_REFUSAL, Guard
+from scanengine.guard import AUTO_FRAGILE_REFUSAL, AUTO_MARK, Guard
 from scanengine.intensity import TODAY
 from scanengine.scope import NameMap, Scope
 
@@ -161,7 +161,8 @@ def test_the_constructor_refuses_a_set_that_is_not_frozen(container):
         Scope(s.allow, s.deny, s.fragile, auto_fragile=container([AUTO]))
 
 
-# --- 4. #10's guard check refuses an auto host, with no change to guard.py ------------------------
+# --- 4. #10's guard check refuses an auto host (Z1: no change to its test; Z5: the refusal names
+# the host as auto-fragile, Z1 review minor 4) ---------------------------------------------------
 
 ANY = {"anything": Grammar(positional=lambda value, ctx: value)}     # a grammar that checks nothing
 
@@ -185,7 +186,7 @@ def test_a_real_guard_refuses_a_deep_call_to_a_32_auto_address(tmp_path):
     g = nmap_guard(ctx, tmp_path)
     with pytest.raises(Refused) as exc:
         g.call("nmap", version_scan(ctx, AUTO), "v.log")
-    assert str(exc.value) == FRAGILE_REFUSAL + AUTO
+    assert str(exc.value) == AUTO_FRAGILE_REFUSAL + AUTO + AUTO_MARK
     assert g.call("nmap", version_scan(ctx, GOOD), "v.log") == 0     # a plain host still passes
 
 
@@ -212,7 +213,7 @@ def test_a_real_guard_refuses_a_deep_range_call_that_holds_an_auto_address(tmp_p
     if refused:
         with pytest.raises(Refused) as exc:
             g.call("anything", [target], "a.log")
-        assert str(exc.value) == FRAGILE_REFUSAL + target
+        assert str(exc.value) == AUTO_FRAGILE_REFUSAL + target + AUTO_MARK
     else:
         assert g.call("anything", [target], "a.log") == 0
 
@@ -224,7 +225,7 @@ def test_a_real_guard_refuses_an_auto_address_kept_through_narrowed_and_with_nam
     ctx = ctx_for(tmp_path, scope)
     with pytest.raises(Refused) as exc:
         nmap_guard(ctx, tmp_path).call("nmap", version_scan(ctx, AUTO), "v.log")
-    assert str(exc.value) == FRAGILE_REFUSAL + AUTO
+    assert str(exc.value) == AUTO_FRAGILE_REFUSAL + AUTO + AUTO_MARK
 
 
 def test_a_name_pinned_to_an_auto_address_is_refused(tmp_path):
