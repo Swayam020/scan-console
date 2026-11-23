@@ -135,7 +135,13 @@ class Scope:
         if bad:
             raise ValueError(f"auto_fragile entry {bad[0]!r} is not an IPv4 address")
         auto = tuple(Net(f"{ip}/32") for ip in sorted(self.auto_fragile, key=ip_key))
-        object.__setattr__(self, "_auto_nets", auto)    # derived once: not a field, not compared
+        # derived once, not fields, not compared: the nets every fragile check reads, and the auto
+        # addresses as ints for an O(1) test (Z1 review minor 1: under the classifier-failed fallback
+        # every open-port host is auto, so a scan per call would be O(N) per filter pass). Only
+        # __post_init__ sets them; `replace` re-runs it, so they never fall out of step except
+        # through a deliberate object.__setattr__ (Z1 review minor 2).
+        object.__setattr__(self, "_fragile_nets", self.fragile + auto)
+        object.__setattr__(self, "_auto_ints", frozenset(int(n.network_address) for n in auto))
 
     @classmethod
     def load(cls, config_dir: Path) -> "Scope":
@@ -201,11 +207,12 @@ class Scope:
         """Every network a deep probe may not touch: the site's `scope.fragile`, then each address
         the scanner judged fragile as a /32: the one set `is_fragile` and `overlaps_fragile`
         read."""
-        return self.fragile + self._auto_nets
+        return self._fragile_nets
 
     def is_fragile(self, ip: str) -> bool:
         addr = parse_ipv4(ip)
-        return addr is not None and any(addr in f for f in self.fragile_nets())
+        return addr is not None and (int(addr) in self._auto_ints
+                                     or any(addr in f for f in self.fragile))
 
     def overlaps_fragile(self, net: Net) -> bool:
         """Whether a range holds any fragile address: the guard's check for a range target on a

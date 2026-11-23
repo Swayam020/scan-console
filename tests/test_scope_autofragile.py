@@ -236,3 +236,23 @@ def test_a_name_pinned_to_an_auto_address_is_refused(tmp_path):
             "-o", str(ctx.run_dir / "h.json")]
     with pytest.raises(Refused, match="fragile"):
         g.call("httpx", args, "h.log")
+
+
+# --- Z1 review minor 1: is_fragile's O(1) auto test answers exactly as fragile_nets() does -------
+def test_is_fragile_agrees_with_fragile_nets_on_every_address_of_a_24():
+    base = make_scope(["192.0.2.0/24"], fragile=["192.0.2.128/27"])
+    scope = base.with_auto_fragile(["192.0.2.5", "192.0.2.200", "192.0.2.130"])
+    for n in range(256):
+        ip = f"192.0.2.{n}"
+        addr = ipaddress.IPv4Address(ip)
+        assert scope.is_fragile(ip) == any(addr in net for net in scope.fragile_nets()), ip
+
+
+def test_is_fragile_stays_cheap_with_a_large_auto_set():
+    import time
+    hosts = [f"10.{i // 250}.{i % 250}.1" for i in range(2000)]
+    scope = make_scope(["10.0.0.0/8"]).with_auto_fragile(hosts)
+    start = time.perf_counter()
+    for ip in hosts:
+        assert scope.is_fragile(ip)
+    assert time.perf_counter() - start < 0.5        # O(1) per call: well under 1 ms each
