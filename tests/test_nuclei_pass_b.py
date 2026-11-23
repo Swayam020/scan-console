@@ -494,3 +494,17 @@ def test_today_and_the_fallback_add_no_as_fallback_key(tmp_path):
     for kw in ({"intensity": TODAY}, {"tools": ("nuclei",)}):
         _, result = run_web(tmp_path, {IP_A: ["Zebra"]}, tree=broad_tree(tmp_path), **kw)
         assert "pass_b_as_fallback" not in result.counts, kw
+
+
+def test_as_device_nuclei_skip_is_counted_as_without_tags(tmp_path):
+    """PASSB-3 recorded like PASSB-1's fallback: a service nuclei -as skips is not covered."""
+    def on_b(args):
+        if "-as" in args:
+            (tmp_path / "nuclei").mkdir(exist_ok=True)
+            (tmp_path / "nuclei" / f"{IP_A}-b.log").write_text(
+                "[INF] Skipping automatic scan since no tags were found\n")
+
+    guard, result = run_web(tmp_path, {IP_A: ["Zebra", "Nginx"], IP_B: ["Nginx"]},
+                            tree=broad_tree(tmp_path), on_b=on_b)
+    assert result.counts["pass_b_as_fallback"] == {"zebra": 1}
+    assert result.counts["pass_b_services_without_tags"] == 1
