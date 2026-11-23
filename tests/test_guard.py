@@ -385,10 +385,19 @@ def test_guard_refuses_to_stack_a_second_nmap_limit_if_a_grammar_ever_allowed_on
     assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
 
 
+def with_product_rules(config_dir):
+    """make_ctx's config_dir is the run folder: the ports stage reads rules.yml there and, without
+    it, takes the fail-closed path (Z3), which is not what these tests are about."""
+    import shutil
+    from pathlib import Path
+    shutil.copy(Path(__file__).resolve().parents[1] / "config" / "rules.yml", config_dir / "rules.yml")
+
+
 def test_every_stage_nmap_call_comes_out_of_the_real_guard_with_the_run_limits(ctx, tmp_path):
     """The three stages that call nmap (discover, ports without naabu, versions), as a FakeGuard
     records them: none of them passes a rate or a host group, and each, vetted by a real Guard,
-    leaves with exactly the run's --max-rate and the bounded --max-hostgroup after -T3."""
+    leaves with exactly the run's --max-rate and the bounded --max-hostgroup after -T3. Ports makes
+    two: the top-ports scan and the signature-port extra call (Z3)."""
     from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
     from scanengine.stages import discover, ports, versions
     stage_dir = tmp_path / "stage"
@@ -396,13 +405,14 @@ def test_every_stage_nmap_call_comes_out_of_the_real_guard_with_the_run_limits(c
     (stage_dir / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.2", "mac": "",
                                                        "seen_by": "tcp"}]))
     (stage_dir / "ports.json").write_text(json.dumps({"192.0.2.2": [{"port": 22}]}))
+    with_product_rules(stage_dir)
     xml = nmap_xml(xhost("192.0.2.2", ports=xport(22, "ssh")))
     fake = FakeGuard(stage_dir, {"discover.xml": xml, "ports.xml": xml, "versions.xml": xml})
     discover.run(make_ctx(stage_dir, fake))
     ports.run(make_ctx(stage_dir, fake, profile={"top_ports": 100}, tools=tool_infos("nmap")))
     versions.run(make_ctx(stage_dir, fake))
     calls = [args for tool, args in fake.calls if tool == "nmap"]
-    assert len(calls) == 3
+    assert len(calls) == 4 and sum("ports-extra.xml" in a for a in calls) == 1
     g = rate_guard(ctx, tmp_path, "nmap", _I(50, 10, None, 120))
     for args in calls:
         assert not any(t.startswith(("--max-rate", "--max-hostgroup")) for t in args), args
@@ -998,6 +1008,7 @@ def test_stage_call_sites_pass_exclusive(tmp_path):
             discover.run(make_ctx(run_dir, g, intensity=SCALE))
         else:
             (run_dir / "hosts.json").write_text(hosts)
+            with_product_rules(run_dir)
             ports.run(make_ctx(run_dir, g, profile={"top_ports": 100, "extra_ports": [8080]},
                                intensity=SCALE, tools=tool_infos(*tools)))
             versions.run(make_ctx(run_dir, g, intensity=SCALE))

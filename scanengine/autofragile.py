@@ -10,13 +10,17 @@ Two pure functions, the pipeline's hand-off (Z5) and the ports stage (Z3) call t
   hosts.json / ports.json cannot be read raises AutoFragileError and classifies nothing.
 - extra_ports(): the ports stage's one extra call's list: the profile's extra ports, the site's
   `ports: extra:`, then every port of a built-in signature (27), once each; none for `full` with
-  naabu, which lists every port already. A broken ruleset raises: the list would be short."""
+  naabu, which lists every port already. A broken ruleset raises: the list would be short.
+- extra_ports_or_why(): the same list from the rules files themselves, never raising: on a ruleset
+  that cannot be loaded or checked, (what the ports stage will really scan: the profile's and the
+  site's ports alone, the reason). The ports stage (Z3) and the estimate (Z4) both call it, so the
+  estimate bills exactly the list the stage scans."""
 import json
 from pathlib import Path
 
 from scanengine import inventory
 from scanengine.oui import PRIVATE, vendor
-from scanengine.rules import RuleSet, fragile_hit
+from scanengine.rules import RuleSet, fragile_hit, load_layers
 from scanengine.scope import Scope
 
 
@@ -114,3 +118,20 @@ def extra_ports(profile: dict, ports_extra, ruleset: RuleSet, naabu: bool) -> li
     return list(dict.fromkeys([*(int(p) for p in (profile.get("extra_ports") or [])),
                                *(int(p) for p in (ports_extra or ())),
                                *signature_ports(ruleset)]))
+
+
+def extra_ports_or_why(profile: dict, ports_extra, config_dir: Path, site_rules: Path | None,
+                       naabu: bool) -> tuple[list[int], str | None]:
+    """(extra_ports() over load_layers(config_dir/rules.yml, site_rules), None). When that raises
+    (an unreadable or missing rules file, a broken built-in or site signature), (the profile's
+    extra ports then the site's, once each, or [] for `full` with naabu; "<Error>: <message>"): the
+    list the ports stage really scans then, which fails closed on the reason (Z3)."""
+    try:
+        return extra_ports(profile, ports_extra, load_layers(Path(config_dir) / "rules.yml",
+                                                             site_rules), naabu), None
+    except Exception as exc:            # fail closed, never a crash: the caller records the reason
+        why = f"{type(exc).__name__}: {exc}"
+    if profile.get("top_ports", 100) == "full" and naabu:
+        return [], why
+    return list(dict.fromkeys([*(int(p) for p in (profile.get("extra_ports") or [])),
+                               *(int(p) for p in (ports_extra or ()))])), why

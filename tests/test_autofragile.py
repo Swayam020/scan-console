@@ -579,3 +579,49 @@ def test_a_chip_or_printer_maker_with_web_ports_only_stays_fragile(tmp_path, mak
     """HP Inc. is the printer maker; Realtek, AzureWave, Lite-On and Hon Hai make the NICs and
     modules inside cameras, DVRs and IoT gear: on the embedded not-list they would unmark them."""
     assert one(tmp_path, ports, mac_=mac(maker)) is not None
+
+
+# --- extra_ports_or_why: the one list the ports stage scans and the estimate bills (Z3, Z4) --------
+
+def test_or_why_is_extra_ports_on_a_good_ruleset():
+    site_ports = (8888,)
+    for name in ("quick", "standard", "full"):
+        for naabu in (True, False):
+            got = autofragile.extra_ports_or_why(PROFILES[name], site_ports, CONFIG_RULES.parent,
+                                                 None, naabu)
+            assert got == (extra_ports(PROFILES[name], site_ports, RULES, naabu), None)
+
+
+def test_or_why_names_a_broken_site_file_and_keeps_the_profile_and_site_ports(tmp_path):
+    site = tmp_path / "site-rules.yml"
+    site.write_text(json.dumps({"fragile": [{"id": "printer-ports", "when": {"ports_any": [9100]}}]}))
+    got, why = autofragile.extra_ports_or_why(PROFILES["standard"], (8888, 11434),
+                                              CONFIG_RULES.parent, site, True)
+    assert got == [11434, 7860, 8188, 6274, 6333, 8888]        # what the stage really scans
+    assert why.startswith("AutoFragileError: ") and "printer-ports" in why and "built-in" in why
+
+
+def test_or_why_names_an_unreadable_site_file(tmp_path):
+    site = tmp_path / "site-rules.yml"
+    site.write_text("fragile: [\n")                              # not YAML
+    got, why = autofragile.extra_ports_or_why(PROFILES["quick"], (), CONFIG_RULES.parent, site, False)
+    assert got == [] and why.startswith("ParserError: ")       # the YAML error, by its own name
+
+
+def test_or_why_names_a_missing_rules_file(tmp_path):
+    got, why = autofragile.extra_ports_or_why(PROFILES["quick"], (8888,), tmp_path, None, True)
+    assert got == [8888] and why.startswith("FileNotFoundError: ") and "rules.yml" in why
+
+
+def test_or_why_full_with_naabu_is_empty_good_or_broken(tmp_path):
+    assert autofragile.extra_ports_or_why(PROFILES["full"], (8888,), CONFIG_RULES.parent, None,
+                                          True) == ([], None)
+    got, why = autofragile.extra_ports_or_why(PROFILES["full"], (8888,), corrupt_copy(tmp_path).parent,
+                                              None, True)
+    assert got == [] and why.startswith("AutoFragileError: ")
+
+
+def test_or_why_full_without_naabu_broken_keeps_only_the_site_ports(tmp_path):
+    got, why = autofragile.extra_ports_or_why(PROFILES["full"], (8888,), corrupt_copy(tmp_path).parent,
+                                              None, False)
+    assert got == [8888] and why
