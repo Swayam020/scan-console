@@ -10,7 +10,8 @@ from scanengine.intensity import slots_of
 from scanengine.parsers import parse_nmap
 from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, timeout_reason
+from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
+                              unconfirmed_hosts)
 
 # -sV with the default scripts over every known-open port is the slowest call in a run (audit 8);
 # 90 min is generous next to the plan's own numbers, and past it the run says so instead of sitting
@@ -28,19 +29,26 @@ def sv_argv(hosts: list[str], ports: list[int], out: str) -> list[str]:
 
 
 def run(ctx: StageContext) -> StageResult:
-    ports = json.loads((ctx.run_dir / "ports.json").read_text())
+    raw = json.loads((ctx.run_dir / "ports.json").read_text())
+    ports = confirmed_only(raw)          # R29: no -sV on a port whose confirmation failed
+    unconfirmed = unconfirmed_hosts(raw)
     targets = {ip: [p["port"] for p in ps] for ip, ps in ports.items()
                if ps and not ctx.scope.is_fragile(ip)}
     skipped = sum(1 for ip, ps in ports.items() if ps and ctx.scope.is_fragile(ip))
     if not targets:
         (ctx.run_dir / "versions.json").write_text("{}")
-        return StageResult("done", counts={"probed": 0, "fragile_skipped": skipped})
+        counts = {"probed": 0, "fragile_skipped": skipped}
+        if unconfirmed:
+            counts["unconfirmed_skipped"] = unconfirmed
+        return StageResult("done", counts=counts)
     slots = slots_of(ctx.intensity, "nmap")
     if slots <= 1:
         result = _run_one_call(ctx, targets)
     else:
         result = _run_per_host(ctx, targets, slots)
     result.counts["fragile_skipped"] = skipped
+    if unconfirmed:
+        result.counts["unconfirmed_skipped"] = unconfirmed
     return result
 
 

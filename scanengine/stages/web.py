@@ -75,7 +75,8 @@ from scanengine.nuclei_pass_b import (
 from scanengine.parsers import httpx_pairs, jsonl, nuclei_lines
 from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, timeout_reason, unusable_reason, usable
+from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
+                              unusable_reason, usable)
 
 # 11434 Ollama, 7860 Gradio/Langflow, 8188 ComfyUI, 6274 MCP Inspector, 6333 Qdrant: the AI
 # services AI1 scans for by name, so a port number alone is enough to try HTTP on them (AI2).
@@ -495,7 +496,7 @@ def run(ctx: StageContext) -> StageResult:
                           if not ctx.scope.is_fragile(ip)}
     versions = _read(ctx, "versions.json")
     cands = _candidates(keep(versions) if versions is not None else None,
-                        keep(_read(ctx, "ports.json")))
+                        keep(confirmed_only(_read(ctx, "ports.json"))))    # R29
     # an address the site owns outright keeps today's bare-address URL; an address that is in
     # scope only through a name gets that name's URL and no bare-address probe at all (it would
     # reach the CDN's default page); an address that is both gets both, seen from each side

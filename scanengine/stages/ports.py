@@ -20,6 +20,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
@@ -173,8 +174,8 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]]):
                 reason = timeout_reason(NMAP_TIMEOUT)
             except Stopped:
                 raise
-            except Exception as exc:         # noqa: BLE001 - a refusal is that group's failure
-                if not grouped:
+            except (Refused, OSError) as exc:     # a refusal or a tool that cannot start is that
+                if not grouped:                   # group's failure; a bug still surfaces (F-b)
                     raise
                 reason = f"{type(exc).__name__}: {exc}"
             if reason is None:

@@ -65,7 +65,7 @@ from scanengine.grammar import (TESTSSL_LINE_TOKEN, TESTSSL_MASS_MAX_WAIT, TESTS
                                 mass_line, mass_targets_path)
 from scanengine.parsers import parse_httpx, parse_testssl
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, unusable_reason, usable
+from scanengine.stages import StageContext, StageResult, confirmed_only, unusable_reason, usable
 
 CHECKS = ("--protocols", "--vulnerable")
 TARGET_TIMEOUT = 300        # seconds per target; the guard kills the group past it
@@ -201,7 +201,7 @@ def targets(ctx: StageContext) -> list[tuple[str, int, str, str | None]] | None:
     ppath = ctx.run_dir / "ports.json"
     if vpath.exists() and ppath.exists():
         have = json.loads(vpath.read_text())
-        for ip, plist in json.loads(ppath.read_text()).items():
+        for ip, plist in confirmed_only(json.loads(ppath.read_text())).items():    # R29
             if ip in have:
                 continue
             for p in plist:

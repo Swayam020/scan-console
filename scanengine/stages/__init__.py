@@ -9,6 +9,21 @@ from scanengine.scope import Scope
 from scanengine.tools import ToolInfo
 
 
+def confirmed_only(table: dict | None) -> dict | None:
+    """ports.json as a deep stage may use it (ruling R29): a port the ports stage marked
+    `unconfirmed` (its nmap confirmation group failed, PORTS-FAIL-1) stays in the inventory and the
+    report but gets no version, web, TLS, SMB or SSH probe, because the device may be the one that
+    is struggling; its host stays listed with what is left (possibly nothing). Never mutates."""
+    if table is None:
+        return None
+    return {ip: [p for p in ps if not p.get("unconfirmed")] for ip, ps in table.items()}
+
+
+def unconfirmed_hosts(table: dict | None) -> int:
+    """How many hosts in ports.json have a port that confirmed_only drops."""
+    return sum(1 for ps in (table or {}).values() if any(p.get("unconfirmed") for p in ps))
+
+
 def _noop_counts(_counts: dict) -> None:
     return None
 

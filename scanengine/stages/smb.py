@@ -10,7 +10,8 @@ import subprocess
 
 from scanengine.parsers import parse_nxc_smb
 from scanengine.scope import ip_key
-from scanengine.stages import StageContext, StageResult, timeout_reason, unusable_reason, usable
+from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
+                              unusable_reason, usable)
 
 THREADS = "16"
 # audit 8's list of unbounded calls missed this one, but a hung nxc holds the run just the same:
@@ -25,7 +26,7 @@ def _has_445(ports: list[dict]) -> bool:
 def run(ctx: StageContext) -> StageResult:
     if usable(ctx, "nxc") is None:
         return StageResult("skipped", reason=unusable_reason(ctx, "nxc"))
-    ports = json.loads((ctx.run_dir / "ports.json").read_text())
+    ports = confirmed_only(json.loads((ctx.run_dir / "ports.json").read_text()))   # R29
     with_445 = [ip for ip, ps in ports.items() if _has_445(ps)]
     targets = sorted((ip for ip in with_445 if not ctx.scope.is_fragile(ip)), key=ip_key)
     skipped = len(with_445) - len(targets)

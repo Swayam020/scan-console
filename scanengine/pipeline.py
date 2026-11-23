@@ -21,7 +21,7 @@ from scanengine.estimate import estimate
 from scanengine.intensity import clamp_to_ceiling, slots_of
 from scanengine.run import PROBLEM_STATES, RunState, now_iso
 from scanengine.site import SiteError, scope_sha256
-from scanengine.stages import StageContext, usable
+from scanengine.stages import StageContext, confirmed_only, usable
 
 STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
 # web needs ports only: it takes candidates from versions.json when that stage ran, else from
@@ -99,7 +99,7 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
     stages' own helpers (versions.py:33-35, web.candidate_urls, tls.targets); None when a file is
     missing or unreadable, which falls back to the spec 4 shares."""
     try:
-        ports = _read_json(ctx, "ports.json")
+        ports = confirmed_only(_read_json(ctx, "ports.json"))     # R29: what the stages probe
         if name == "versions" and ports is not None:
             return {"hosts": sum(1 for ip, ps in ports.items()
                                  if ps and not ctx.scope.is_fragile(ip))}
