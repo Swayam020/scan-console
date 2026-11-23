@@ -314,7 +314,8 @@ def _changes(diff) -> dict | None:
     first run with nothing to compare against both mean there is nothing to show."""
     if not isinstance(diff, dict) or diff.get("previous") is None:
         return None
-    return {k: diff.get(k) for k in ("previous", "new", "gone", "changes", "agents")}
+    return {k: diff.get(k) for k in ("previous", "new", "gone", "changes", "agents",
+                                             "versions_unchecked")}
 
 
 def _site_scope(site: Site) -> dict:
@@ -366,6 +367,36 @@ def _stage_times(run: RunState) -> list[dict]:
                      "estimate": duration_text(est), "actual": duration_text(act),
                      "flag": over_twice(est, act)})
     return rows
+
+
+def _scan_gaps(run: RunState) -> dict | None:
+    """The appendix's "What the scan could not check": version calls that failed (versions counts
+    `failed`: ip + reason), port groups whose nmap confirmation failed (ports counts
+    `failed_groups`), and what Pass B did not recognise (web counts `pass_b_unmapped_tech`:
+    name -> services, `pass_b_unmapped_templates`: name -> templates). A key that is absent, or
+    holds anything but the expected list or dict (Pass B's own "not run" word, a run from before the
+    key), gives nothing; None when all four are empty, and the template then prints no section."""
+    def counts(stage: str) -> dict:
+        s = run.stages.get(stage)
+        return s.counts if s is not None and isinstance(s.counts, dict) else {}
+
+    def rows(stage: str, key: str, need: tuple) -> list[dict]:
+        got = counts(stage).get(key)
+        return [r for r in got if isinstance(r, dict) and all(k in r for k in need)] \
+            if isinstance(got, list) else []
+
+    def tally(key: str) -> list[tuple[str, int]]:
+        got = counts("web").get(key)
+        return sorted(((str(k), v) for k, v in got.items() if type(v) is int),
+                      key=lambda kv: (-kv[1], kv[0])) if isinstance(got, dict) else []
+
+    gaps = {"version_hosts": rows("versions", "failed", ("ip", "reason")),
+            "port_groups": [{**g, "hosts": [h for h in g["hosts"] if isinstance(h, str)]
+                             if isinstance(g["hosts"], list) else []}
+                            for g in rows("ports", "failed_groups", ("group", "hosts", "reason"))],
+            "unmapped_tech": tally("pass_b_unmapped_tech"),
+            "unmapped_templates": tally("pass_b_unmapped_templates")}
+    return gaps if any(gaps.values()) else None
 
 
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
@@ -626,7 +657,7 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
                     for f in expanded],
         "method": _method(run, devices, site, notes, analyst_error), "analyst": notes,
         "appendix_inventory": appendix_a, "appendix_versions": appendix_b, "appendix_web": appendix_c,
-        "web_carry": _web_carry(run), "vulns": vulns_ctx,
+        "web_carry": _web_carry(run), "scan_gaps": _scan_gaps(run), "vulns": vulns_ctx,
         "appendix_smb": _appendix_smb(run, devices), "appendix_tls_ssh": _appendix_tls_ssh(run, devices)}
 
 

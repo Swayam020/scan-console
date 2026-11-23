@@ -1,0 +1,60 @@
+"""The report's "What the scan could not check" appendix lines (PORTS-FAIL-1, PARTIAL-1, PASSB-2)."""
+import pytest
+from test_report_context import NOW, SITE, make_site, plant
+
+from scanengine.report import _scan_gaps, build_context, render_html
+from scanengine.run import StageState
+from scanengine.site import load_site
+
+VERSIONS = StageState("partial", reason="x", counts={"failed": [
+    {"ip": "192.0.2.5", "reason": "nmap exited 1"}, {"ip": "192.0.2.6", "reason": "timed out"}]})
+PORTS = StageState("partial", reason="x", counts={"failed_groups": [
+    {"group": 1, "hosts": ["192.0.2.7", "192.0.2.8"], "reason": "nmap exited 2"}]})
+WEB = StageState("done", counts={"pass_b_unmapped_tech": {"Zope": 2, "Acme CMS": 5},
+                                 "pass_b_unmapped_templates": {"odd-template": 1}})
+
+
+def html_for(tmp_path, **stages):
+    make_site(tmp_path)
+    stages = {"discover": StageState("done"), **stages, "analyse": StageState("done")}
+    return render_html(build_context(plant(tmp_path, stages=stages),
+                                     load_site(SITE, root=tmp_path), NOW))
+
+
+def test_the_three_lists_render(tmp_path):
+    page = html_for(tmp_path, versions=VERSIONS, ports=PORTS, web=WEB)
+    section = page.split("What the scan could not check", 1)[1].split("<h", 1)[0]
+    assert "192.0.2.5 (nmap exited 1); 192.0.2.6 (timed out)" in section
+    assert "group 1 (192.0.2.7, 192.0.2.8; nmap exited 2)" in section
+    assert "Acme CMS: 5; Zope: 2" in section and "odd-template: 1" in section
+
+
+def test_nothing_renders_when_every_key_is_absent(tmp_path):
+    assert "could not check" not in html_for(tmp_path, versions=StageState("done"), web=StageState("done"))
+
+
+@pytest.mark.parametrize("web_counts", [
+    {"pass_b_unmapped_tech": "not run", "pass_b_unmapped_templates": "not run"},
+    {"pass_b_unmapped_tech": {}, "pass_b_unmapped_templates": {}},
+    {"pass_b_unmapped_tech": None}])
+def test_not_run_empty_or_odd_web_values_render_nothing(tmp_path, web_counts):
+    assert "could not check" not in html_for(tmp_path, web=StageState("done", counts=web_counts))
+
+
+def test_only_the_keys_present_render():
+    from scanengine.run import RunState
+    run = RunState(id="r", range="r", profile="p", started="x", scanner_ip=None, privileged=False,
+                   stages={"ports": PORTS}, state="partial")
+    gaps = _scan_gaps(run)
+    assert gaps["version_hosts"] == [] and gaps["unmapped_tech"] == [] and gaps["port_groups"]
+
+
+def test_changes_section_names_hosts_whose_versions_were_not_checked(tmp_path):
+    make_site(tmp_path)
+    from test_report_context import run_files
+    files = run_files({"diff.json": {"previous": "20261101_100000", "new": [], "gone": [],
+                                     "changes": [], "agents": None,
+                                     "versions_unchecked": ["192.0.2.5"]}})
+    page = render_html(build_context(plant(tmp_path, artefacts=files),
+                                     load_site(SITE, root=tmp_path), NOW))
+    assert "Version changes not checked" in page and "192.0.2.5" in page

@@ -268,7 +268,7 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",
-                        "exception_problems"}
+                        "exception_problems", "scan_gaps"}
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
@@ -442,7 +442,8 @@ def test_the_changes_since_the_previous_run_are_the_diff_as_written(tmp_path, si
     ctx = build_ctx(tmp_path, site)
     assert ctx["changes"] == {"previous": "20261110_100000", "new": ["192.0.2.9"],
                               "gone": ["192.0.2.4"], "changes": DIFF["changes"],
-                              "agents": {"before": 1, "after": 1}}
+                              "agents": {"before": 1, "after": 1},
+                              "versions_unchecked": None}       # an older diff.json has no such key
 
 
 def test_the_action_list_is_one_row_per_finding_in_finding_order(tmp_path, site):

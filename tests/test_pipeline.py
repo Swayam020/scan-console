@@ -249,3 +249,15 @@ def test_run_records_resolved_intensity(tmp_path):
     assert state.intensity == expected and state.intensity["web_rps"] == 1600
     assert json.loads((run / "run.json").read_text())["intensity"] == expected
     assert RunState.load(run).intensity == expected
+
+
+def test_a_partial_upstream_stage_still_lets_its_dependants_run(tmp_path):
+    """PORTS-FAIL-1 (R27): ports `partial` (failed confirmation groups, naabu's ports kept) must not
+    skip versions/web/tls; a `failed` upstream still does."""
+    run = setup(tmp_path)
+    ran = []
+    registry = {"discover": ok(), "ports": lambda ctx: StageResult("partial", reason="group 1"),
+                "versions": lambda ctx: ran.append("versions") or StageResult("done")}
+    state = run_pipeline(new_state(["discover", "ports", "versions"]), make_ctx(run), {}, registry)
+    assert ran == ["versions"] and state.stages["versions"].state == "done"
+    assert state.stages["ports"].state == "partial"

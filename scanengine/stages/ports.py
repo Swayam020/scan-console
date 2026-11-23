@@ -20,6 +20,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
 from scanengine.scope import ip_key
@@ -93,18 +94,37 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     # merged before the confirmation, so nmap confirms an AI port naabu found no other way (AI1)
     extra_count = None if top == "full" or not extra \
         else _naabu_extra(ctx, ips, extra, privileged, found, wanted)
+    failed_groups: list[dict] = []
     if found:
-        failed, confirmed = _confirm(ctx, found)
+        failed, confirmed, failed_groups = _confirm(ctx, found)
         if failed is not None:
             return failed
     else:
         confirmed = {}
+    # a failed group's hosts keep naabu's open ports, marked unconfirmed (PORTS-FAIL-1)
+    for g in failed_groups:
+        for ip in g["hosts"]:
+            confirmed[ip] = [_unconfirmed(p) for p in found[ip]]
     # every live host stays listed, an empty list when nothing is open, as M1's -Pn scan did
     result = _write({ip: confirmed.get(ip, []) for ip in ips}, ctx.run_dir)
     result.counts |= {"scanner": "naabu+nmap", "unparsed": unparsed}
+    if failed_groups:
+        names = "; ".join(f"group {g['group']} ({len(g['hosts'])} hosts: {g['reason']})"
+                          for g in failed_groups)
+        result = StageResult("partial", result.counts,
+                             f"nmap confirmation failed for {len(failed_groups)} port group(s): "
+                             f"{names}; naabu's open ports kept, unconfirmed")
+        result.counts["failed_groups"] = failed_groups
     if extra_count is not None:
         result.counts["extra_ports"] = extra_count
     return result
+
+
+def _unconfirmed(port: int) -> dict:
+    """A port naabu found and no nmap call confirmed, in the shape a confirmed one has (every
+    reader of ports.json takes the optional keys with .get) plus the mark `unconfirmed`."""
+    return {"port": port, "proto": "tcp", "service": "", "product": "", "version": "",
+            "cpes": [], "scripts": {}, "cert_sha1": None, "unconfirmed": True}
 
 
 def _confirm_argv(ports: list[int], hosts: list[str], out: str) -> list[str]:
@@ -116,43 +136,62 @@ def _confirm_argv(ports: list[int], hosts: list[str], out: str) -> list[str]:
             "--stats-every", "30s", *sorted(hosts, key=ip_key), "-oX", out]
 
 
-def _confirm_calls(ctx: StageContext, found: dict[str, list[int]]) -> list[tuple[list[str], str, str]]:
-    """(argv, log name, xml name) per confirmation call. With one nmap slot (`today`) it is main's
+def _confirm_calls(ctx: StageContext, found: dict[str, list[int]]) -> list[tuple[list[str], str, str, list[str]]]:
+    """(argv, log name, xml name, hosts) per confirmation call. With one nmap slot (`today`) it is main's
     single call over the union of the open ports and every host that has one; with more, one call
     per group of hosts sharing the same port list, so no host is probed on a port naabu did not
     find open on it (ports/<n>.xml, groups in port-list order)."""
     if slots_of(ctx.intensity, "nmap") <= 1:
         union = sorted({p for ps in found.values() for p in ps})
-        return [(_confirm_argv(union, list(found), "ports.xml"), "ports.log", "ports.xml")]
+        return [(_confirm_argv(union, list(found), "ports.xml"), "ports.log", "ports.xml", list(found))]
     (ctx.run_dir / "ports").mkdir(exist_ok=True)
     groups: dict[tuple[int, ...], list[str]] = {}
     for ip, ps in found.items():
         groups.setdefault(tuple(sorted(ps)), []).append(ip)
     return [(_confirm_argv(list(key), groups[key], f"ports/{n}.xml"), f"ports/{n}.log",
-             f"ports/{n}.xml") for n, key in enumerate(sorted(groups))]
+             f"ports/{n}.xml", sorted(groups[key], key=ip_key)) for n, key in enumerate(sorted(groups))]
 
 
 def _confirm(ctx: StageContext, found: dict[str, list[int]]):
     """Run the confirmation calls (concurrently, as many as the nmap slots; the guard's budget
-    keeps one call per address at a time); (a failed StageResult or None, ip -> confirmed ports)."""
+    keeps one call per address at a time); (a failed StageResult or None, ip -> confirmed ports,
+    the failed groups). One call (`today`): its failure fails the stage, as on main. Grouped
+    (scale): a group that times out, exits non-zero or is refused is recorded and the others'
+    results stand (PORTS-FAIL-1); a stop still propagates."""
     calls = _confirm_calls(ctx, found)
+    grouped = slots_of(ctx.intensity, "nmap") > 1
+    failed_groups: list[dict] = []
     pool = ThreadPoolExecutor(max_workers=max(1, min(slots_of(ctx.intensity, "nmap"), len(calls))))
     try:
         futures = [pool.submit(ctx.guard.call, "nmap", argv, log, timeout=NMAP_TIMEOUT)
-                   for argv, log, _ in calls]
-        for future in futures:
+                   for argv, log, _, _ in calls]
+        for n, future in enumerate(futures):
             try:
                 rc = future.result()
+                reason = None if rc == 0 else f"nmap exited {rc}"
             except subprocess.TimeoutExpired:
-                return StageResult("failed", reason=timeout_reason(NMAP_TIMEOUT)), {}
-            if rc != 0:
-                return StageResult("failed", reason=f"nmap exited {rc}"), {}
+                reason = timeout_reason(NMAP_TIMEOUT)
+            except Stopped:
+                raise
+            except Exception as exc:         # noqa: BLE001 - a refusal is that group's failure
+                if not grouped:
+                    raise
+                reason = f"{type(exc).__name__}: {exc}"
+            if reason is None:
+                continue
+            if not grouped:
+                return StageResult("failed", reason=reason), {}, []
+            failed_groups.append({"group": n, "hosts": calls[n][3], "reason": reason})
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     confirmed: dict[str, list[dict]] = {}
-    for _, _, xml in calls:
+    failed = {g["group"] for g in failed_groups}
+    for n, (_, _, xml, _) in enumerate(calls):
+        if n in failed:                      # half-written XML of a failed group is not a result
+            (ctx.run_dir / xml).unlink(missing_ok=True)
+            continue
         confirmed |= {ip: h["ports"] for ip, h in parse_nmap(ctx.run_dir / xml).items()}
-    return None, confirmed
+    return None, confirmed, failed_groups
 
 
 def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged: bool,

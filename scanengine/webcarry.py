@@ -3,7 +3,8 @@ which of the previous run's findings come with them. Pure: reads run folders, st
 
 A service (`scheme://ip:port` that httpx answered) is unchanged when its httpx fingerprint equals
 the one recorded for the same URL in the baseline: the previous finished, same-profile,
-same-range run (diff.previous_run, which never picks an imported or a failed run) with the same
+same-range run (diff.previous_run, which never picks an imported run or one with a failed stage,
+a run whose only problem is partial versions excepted) with the same
 nuclei version and the same template set (templates_identity: the tree's templates-checksum.txt
 hash and the Pass A selected count). The fingerprint
 covers the status, title, Server header, tech list, redirect target, size/word/line counts, the

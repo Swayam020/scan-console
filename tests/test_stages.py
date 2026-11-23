@@ -2219,13 +2219,15 @@ def test_no_host_probed_on_port_naabu_did_not_find(tmp_path):
     assert saved == {"192.0.2.2": [22, 80], "192.0.2.3": [22, 80], "192.0.2.4": [443]}
 
 
-def test_confirm_failure_is_failed_under_scale(tmp_path):
+def test_every_confirm_group_failing_is_partial_under_scale(tmp_path):
+    """PORTS-FAIL-1 (R27) replaced "failed": naabu's data stands. `today` keeps failed (below)."""
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
     ok = confirm_all(tmp_path, GROUPED)
     guard = FakeGuard(tmp_path, handler=lambda t, a, l: ok.handler(t, a, l) if t == "naabu" else 1)
     result = ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100}, intensity=SCALE,
                                 tools=tool_infos("nmap", "naabu")))
-    assert result.state == "failed" and result.reason == "nmap exited 1"
+    assert result.state == "partial" and "nmap exited 1" in result.reason
+    assert len(result.counts["failed_groups"]) == 2          # (22, 80) on two hosts, (443,) on one
 
 
 def test_naabu_rate_by_host_count(tmp_path):
