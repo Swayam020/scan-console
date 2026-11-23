@@ -273,6 +273,10 @@ def assign_roles(devices: list[dict], roles: list[RoleRule]) -> None:
         if plain_role != chosen.role:
             wanted = {n for k in ("ports_all", "ports_any") for n in chosen.when.get(k, [])}
             d["role_confirmed"] = plain_role
+            # `or sorted(marked)`: a defensive fallback that marks every unconfirmed port rather than
+            # none. With today's conditions it is not reached: the confirmed copy can lose a role only
+            # through a ports_all / ports_any port (an unconfirmed port has no product and no vuln
+            # rows), so marked & wanted is never empty; a future port-reading condition would land here.
             d["role_unconfirmed_ports"] = sorted(marked & wanted) or sorted(marked)
 
 
@@ -289,8 +293,14 @@ def _unconfirmed_ports(device: dict, when: dict, critical: bool) -> list[int]:
     if not marked or matches(_plain(device), when, critical):
         return []
     leaned = marked & {n for k in ("ports_all", "ports_any") for n in when.get(k, [])}
-    if "role_in" in when:
+    # the role's ports count only when the confirmed role would fail role_in (tpm3 re-review minor 2).
+    # Caveat (tpm4 review minor 1, NEXT 45): a site rule whose own unconfirmed port moves the
+    # confirmed ports to a third role outside role_in still rests on the role's ports too; the hit
+    # stays marked, but the list names only the rule's own port. No shipped rule can do this.
+    if "role_in" in when and device.get("role_confirmed", device.get("role")) not in when["role_in"]:
         leaned |= set(device.get("role_unconfirmed_ports") or ())
+    # `or sorted(marked)`: defensive, as in assign_roles; not reached with today's conditions (the
+    # confirmed copy fails only on a port condition or on role_in, and each case fills `leaned`)
     return sorted(leaned) or sorted(marked)
 
 

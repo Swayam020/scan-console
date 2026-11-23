@@ -283,3 +283,73 @@ def test_assign_roles_twice_leaves_no_stale_marks():
     dev["ports"] = [{**p, "unconfirmed": False} for p in dev["ports"]]
     assign_roles([dev], rs.roles)
     assert "role_unconfirmed_ports" not in dev and "role_confirmed" not in dev
+
+
+# --- tpm3 re-review minors 1-3 (NEXT 44): the role branch is exact, and the fallbacks are pinned
+def test_an_unrelated_unconfirmed_port_stays_out_of_the_role_mark():
+    """minor 1: unconfirmed 53/88/389/445 make the DC; an unconfirmed 5900 beside them is not one of
+    the role's ports, so only the VNC finding carries it."""
+    dc = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445, True), _p(5900, True)], wazuh=None)
+    found = _roles_and_findings([dc])
+    assert dc["role"] == "domain-controller" and dc["role_unconfirmed_ports"] == [53, 88, 389, 445]
+    assert found["tier0-no-agent"]["unconfirmed_ports"] == [53, 88, 389, 445]
+    assert found["vnc-exposed"]["unconfirmed_ports"] == [5900]
+
+
+def _synthetic(devices, roles, rule_when):
+    from scanengine.rules import Rule, RoleRule, assign_roles
+    assign_roles(devices, [RoleRule(r, w) for r, w in roles])
+    rule = Rule("synthetic", "high", "t", rule_when, "a")
+    return evaluate(devices, [rule])
+
+
+DC_THEN_WINDOWS = [("domain-controller", {"ports_all": [53, 88, 389, 445]}),
+                   ("windows", {"ports_any": [445, 3389]})]
+
+
+def test_role_ports_are_left_out_when_the_confirmed_role_also_passes_role_in():
+    """minor 2: confirmed 445 + unconfirmed 53/88/389 is a DC (windows on confirmed ports alone);
+    a rule on either role plus an unconfirmed 3389 rests on 3389 only, not on the DC's ports."""
+    dev = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445), _p(3389, True)])
+    [f] = _synthetic([dev], DC_THEN_WINDOWS, {"role_in": ["domain-controller", "windows"],
+                                              "ports_any": [3389]})
+    assert dev["role"] == "domain-controller" and dev["role_confirmed"] == "windows"
+    assert f["devices"][0]["unconfirmed_ports"] == [3389]
+
+
+def test_role_ports_count_when_the_confirmed_role_fails_role_in():
+    """minor 2, other side: the same device under a DC-only rule rests on the DC's unconfirmed ports
+    and on its own unconfirmed 3389."""
+    dev = _dev([_p(53, True), _p(88, True), _p(389, True), _p(445), _p(3389, True)])
+    [f] = _synthetic([dev], DC_THEN_WINDOWS, {"role_in": ["domain-controller"], "ports_any": [3389]})
+    assert f["devices"][0]["unconfirmed_ports"] == [53, 88, 389, 3389]
+
+
+def test_the_role_fallback_marks_every_unconfirmed_port_rather_than_none():
+    """minor 3: a role that rests on an unconfirmed port through a non-port condition (here a product
+    on an unconfirmed port, which today's stages never write) marks all unconfirmed ports."""
+    port = {**_p(8443, True), "product": "CyberArk PVWA"}
+    dev = _dev([_p(22), port, _p(5900, True)])
+    [f] = _synthetic([dev], [("pam-vault", {"product_regex": "CyberArk"}), ("linux", {"ports_any": [22]})],
+                     {"role_in": ["pam-vault"]})
+    assert dev["role"] == "pam-vault" and dev["role_confirmed"] == "linux"
+    assert dev["role_unconfirmed_ports"] == [5900, 8443]
+    assert f["devices"][0]["unconfirmed_ports"] == [5900, 8443]
+
+
+def test_the_hit_fallback_marks_every_unconfirmed_port_rather_than_none():
+    """minor 3: a hit that the confirmed copy loses through a non-port condition marks all
+    unconfirmed ports."""
+    port = {**_p(8443, True), "product": "CyberArk PVWA"}
+    dev = _dev([_p(22), port], role="linux")
+    [f] = _synthetic([dev], [("linux", {"ports_any": [22]})], {"product_regex": "CyberArk"})
+    assert f["devices"][0]["unconfirmed_ports"] == [8443]
+
+
+def test_speed_summary_scale_with_client_numbers_names_the_tool_kind():
+    """NEXT 44: the scale branch used raw key names ("web_rps 20"); it now speaks as R30 does."""
+    got = speed_summary(Intensity(preset="scale", web_rps=20, port_rate=100, tls_parallel=4))
+    assert got == "limited: web scanners at most 20 req/s; port scanners at most 100 pps; tls_parallel 4"
+    assert speed_summary(Intensity(preset="scale", versions_parallel=8)) == "limited: versions_parallel 8"
+    assert speed_summary(Intensity(preset="scale", web_rps=5000)) == \
+        f"limited: web scanners at most {SCALE.web_rps} req/s"
