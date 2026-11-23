@@ -253,14 +253,19 @@ def load_layers(default: Path, site: Path | None) -> RuleSet:
 
     Fragile signatures: the defaults, then the site's after them. A site entry that re-uses a
     built-in id, and a `disable` that names one, are errors (fragile_errors): a site adds
-    signatures and never takes one away. A site file that is not a mapping, or a `disable` that is
-    not a list, is one too: whatever it meant cannot be read, so the classifier must not run."""
+    signatures and never takes one away. A site file that is not a mapping, one that is not YAML
+    at all (Z2 review finding 6), or a `disable` that is not a list, is one too: whatever it meant
+    cannot be read, so the classifier must not run. Such a file is the product layer alone, plus
+    that error, as a file that is not a mapping always was."""
     base = load(default)
     if site is None:
         return base
-    site_raw = yaml.safe_load(Path(site).read_text()) or {}
-    if not isinstance(site_raw, dict):        # a list, a string, a number: the layer holds nothing
-        problem = f"site: {Path(site).name}: {NOT_A_MAPPING}"
+    try:
+        site_raw = yaml.safe_load(Path(site).read_text()) or {}
+        problem = None if isinstance(site_raw, dict) else f"site: {Path(site).name}: {NOT_A_MAPPING}"
+    except yaml.YAMLError as exc:             # not YAML: fail closed, never a crash
+        problem = f"site: {Path(site).name}: not YAML: {' '.join(str(exc).split())}"
+    if problem is not None:                   # a list, a string, a number, not YAML: holds nothing
         return RuleSet(roles=list(base.roles), rules=list(base.rules),
                        errors=[*base.errors, problem], fragile=list(base.fragile),
                        fragile_errors=[*base.fragile_errors, problem])

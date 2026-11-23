@@ -605,7 +605,8 @@ def test_or_why_names_an_unreadable_site_file(tmp_path):
     site = tmp_path / "site-rules.yml"
     site.write_text("fragile: [\n")                              # not YAML
     got, why = autofragile.extra_ports_or_why(PROFILES["quick"], (), CONFIG_RULES.parent, site, False)
-    assert got == [] and why.startswith("ParserError: ")       # the YAML error, by its own name
+    # Z2 review finding 6: load_layers makes it a fragile error, so classify and this list refuse it
+    assert got == [] and why.startswith("AutoFragileError: ") and "not YAML" in why
 
 
 def test_or_why_names_a_missing_rules_file(tmp_path):
