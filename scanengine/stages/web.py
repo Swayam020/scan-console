@@ -865,14 +865,13 @@ def run(ctx: StageContext) -> StageResult:
     if per_device:
         b_done = not (failures_a or timeouts_a or timeouts_b or failures_b)
     if b_done:
-        # under a scale fallback every device ran main's -as: its own logs hold the real count
         if per_device and not fallback:
             # a PASSB-3 -as call picks its own tags: the services nuclei skipped are in its own log
             skipped = sum(parse_services_without_tags(
                 (ctx.run_dir / job.log_b).read_text(errors="replace"))
                 for job in jobs if id(job) in as_jobs and (ctx.run_dir / job.log_b).is_file())
             counts["pass_b_services_without_tags"] = without_tags + skipped
-        else:
+        else:   # under a scale fallback every device ran main's -as: its own logs hold the real count
             counts["pass_b_services_without_tags"] = _pass_b_skips(ctx.run_dir)
         if per_device and not fallback:
             counts["pass_b_unmapped_tech"] = dict(sorted(unmapped_tech.items()))

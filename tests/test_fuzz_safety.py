@@ -186,7 +186,9 @@ def test_hosts_of_a_range_are_only_in_scope_addresses(data):
     scope = data.draw(scopes())
     parent = data.draw(st.sampled_from(scope.allow + DOC))
     cidr = data.draw(net_inside(parent).filter(lambda n: n.prefixlen >= 22))
-    exclude = {str(cidr.network_address + 1)}
+    # one address the range really holds (cidr.network_address + 1 overflowed for 255.255.255.255/32: a
+    # test bug Hypothesis found on 23 Nov, the scope code was never reached)
+    exclude = {str(next(iter(cidr.hosts()), cidr.network_address))}
     if not any(cidr.subnet_of(a) for a in scope.allow):
         with pytest.raises(ValueError):
             scope.hosts(str(cidr))
