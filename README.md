@@ -1,8 +1,85 @@
 # scan-console
 
-Deterministic, scope-guarded network scanning, one site (organisation) at a time. No AI.
-Design: `docs/superpowers/specs/2026-11-12-scan-console-design.md`.
-Running a real scan window (checklist, commands in order, two-pass, stop, troubleshooting): `docs/ops/runbook.md`.
+A scope-guarded network scanner for one organisation (a **site**) at a time. It finds the devices on an
+approved network, what they run and what is wrong with them, and writes the answer as a PDF report and
+a web console. Findings are deterministic: every figure in a report is counted from the run's own files.
+An optional analyst assistant explains a run; it never changes the findings.
+
+- Design: `docs/superpowers/specs/2026-11-12-scan-console-design.md`
+- Running a real scan window (checklist, commands in order, stop, troubleshooting): `docs/ops/runbook.md`
+- Contents: [What it does](#what-it-does) · [How a run works](#how-a-run-works) ·
+  [Safety model](#safety-model) · [Profiles](#profiles) · [Quick start](#quick-start) ·
+  [Developing](#developing), then the reference: [Tool installation](#tool-installation) ·
+  [Known vulnerabilities](#known-vulnerabilities-cves) · [Sites and engagements](#sites-and-engagements) ·
+  [Onboarding a new network](#onboarding-a-new-network) · [Keeping run data](#keeping-run-data) ·
+  [How loud a scan is](#how-loud-a-scan-is) · [SIEM fleet coverage](#siem-fleet-coverage) ·
+  [Repeat runs](#repeat-runs-incremental-web)
+
+## What it does
+
+| Area | What you get | Code |
+|---|---|---|
+| Discovery | live hosts by an nmap ping sweep plus ARP (the kernel table and arp-scan) on the scanner's own subnet, which gives MACs and vendors; a ping TTL hint at the OS family | `stages/discover.py` |
+| Ports | open TCP ports (naabu, or nmap when naabu is absent), confirmed by nmap; a site's extra ports | `stages/ports.py` |
+| Services | versions (nmap `-sV`), SMB (NetExec), web (httpx + nuclei templates), TLS (testssl.sh), SSH (ssh-audit) | `stages/` |
+| Inventory | one record per device, merged by MAC or by name plus TLS certificate; device roles from rules | `inventory.py`, `roles.py` |
+| Findings | product rules (`config/rules.yml`) plus a site's own; findings a site has accepted are marked | `rules.py`, `exceptions.py` |
+| Known CVEs | offline match against NVD, Ubuntu OVAL, CISA KEV and FIRST EPSS, each CVE with a confidence tier | `vulns.py`, `vulnkb/` |
+| Change | the difference from the site's previous run; repeat runs skip web services that have not changed | `diff.py`, `webcarry.py` |
+| Report | a PDF in the site's theme, every figure counted from the run | `report.py` |
+| Console | start, watch and read runs in a browser; loopback only, plus an optional read-only LAN view | `app/` |
+| SIEM add-on | optional Wazuh connector: agent coverage and silent agents. Every feature works with `siem: none` | `siem.py`, `coverage.py` |
+| Accuracy | score a run against a ground-truth file, layer by layer (`scan validate`) | `accuracy.py` |
+| Analyst | optional assistant that answers questions about a run and cites the run's own facts | `analyst.py` |
+
+## How a run works
+
+1. **Approval.** `scan run` loads the site and its written engagement. A range, name, profile or time
+   outside the approval, or scope files edited since it was signed, is a one-line refusal (exit 2)
+   before any run folder exists.
+2. **Doctor gate.** A tool a selected stage needs and cannot do without, or a stale CVE knowledge
+   base, stops the run unless `--allow-gaps` is passed; every gap is recorded either way.
+3. **Stages**, in order: `discover` → `ports` → `versions`, `smb`, `web`, `tls`, `ssh` → `wazuh`.
+   Each stage's tool calls go through the guard, which checks scope and injects the rate limits.
+4. **`vulns`**: the offline CVE match against the local knowledge base.
+5. **`analyse`**: inventory → roles → findings → diff, written as JSON in the run folder.
+6. **`analyst`** (optional) and **`report`** (HTML + PDF). Neither can fail the run: the
+   findings from step 5 are the record.
+
+A run folder (`runs/<site>/<run id>/`) holds `run.json`, every tool's raw output, the analysis files
+and the report. The site's `runs/<site>/audit.jsonl` gets one line per tool call the guard allowed or
+refused, each naming its run.
+
+## Safety model
+
+- **No run without a written engagement**: ranges and/or hostnames, profiles, a time window and the
+  approver, bound by a checksum and by a hash of the scope files. Any later edit is a refusal.
+- **Scope is `scope.allow` minus `scope.deny`**; deny always wins. A hostname is scanned only when
+  both `scope.hosts` and the engagement approve it, pinned to the addresses it resolved to.
+- **Every external program goes through `scanengine/guard.py`**: an allow-only argument grammar per
+  tool, rates and limits injected by the guard (an engagement can only lower them), every call in
+  the site's `audit.jsonl`.
+- **Fragile hosts** (`scope.fragile`) get discovery and port listing only: no version, SMB, web, TLS
+  or SSH probe.
+- **The console that can start a scan listens on loopback only.** The LAN view is read-only.
+- **Nothing sensitive is committed**: `runs/` and client site folders are git-ignored, tests and
+  examples use only documentation addresses, and a test fails the build if product config names a client.
+
+## Profiles
+
+| Profile | Stages | Ports | nuclei |
+|---|---|---|---|
+| `quick` | discover, ports, web (httpx only), wazuh | top 100 | no |
+| `standard` | all eight | top 1,000 plus AI-service ports (Ollama, Gradio, ComfyUI, MCP Inspector, Qdrant) | yes |
+| `full` | all eight | every TCP port (the top 1,000 when naabu is absent) | yes |
+
+Defined in `config/profiles.yml`. Rate limits for every profile: [How loud a scan is](#how-loud-a-scan-is);
+stage times on a real network: `docs/ops/runbook.md`.
+
+## Quick start
+
+Python 3.13 and [uv](https://docs.astral.sh/uv/). The console: `uv run scan-console --port 8765`,
+then open port 8765 on this machine's loopback address in a browser.
 
 ```bash
 uv sync
@@ -279,3 +356,25 @@ same names lines up; the MAC test for such a service runs on the address that na
 and a name on an address with no MAC is always rescanned.
 The report says how many services were carried. `scan run --full-web` (the console's "Full web check" box)
 scans every service. Details: `scanengine/webcarry.py`.
+
+## Developing
+
+```bash
+uv sync
+uv run pytest -q -n 4          # the full suite, about 1.5 min on 4 cores
+uv run pytest -m slow tests/scale   # the 1,000-device schedule on fake tools, on request
+```
+
+| Path | What lives there |
+|---|---|
+| `scanengine/` | the engine and the `scan` CLI (`cli.py`); `stages/` holds one module per stage, `vulnkb/` the CVE knowledge base |
+| `app/` | the console (`scan-console`): FastAPI, server-rendered pages |
+| `config/` | product defaults true on any network: profiles, ports, rules, CDN signatures, nuclei tag map |
+| `sites/example/` | the one committed site; real sites live beside it and are git-ignored |
+| `eval/` | the offline evaluation corpus (`scan eval`) |
+| `tests/` | the suite; tests use only documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) and `example.com` |
+| `docs/` | the design spec, plans, the operator runbook, UI decisions |
+
+Changes are written test-first, each one reviewed before it merges, and `main` takes only reviewed,
+full-suite-green merges.
+
