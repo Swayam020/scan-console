@@ -179,4 +179,4 @@ fragile:
   # nmap's top 100, so every profile lists them (tests pin it)
   - id: embedded-unknown-maker
     list_ports: false
-    when: { on_link: true, ports_only: [21, 23, 53, 80, 443, 8000, 8080, 8443], ports_any: [21, 23, 53, 80, 443, 8000, 8080, 8443], vendor_not_regex: '(?i)\b(dell|hewlett packard enterprise|hp inc|lenovo|lcfc|intel corporate|super ?micro|vmware|microsoft|apple|giga-?byte|micro-star|hon hai|liteon|azurewave|realtek|qemu|xensource)\b' }
+    when: { on_link: true, ports_only: [21, 23, 53, 80, 443, 8000, 8080, 8443], ports_any: [21, 23, 53, 80, 443, 8000, 8080, 8443], vendor_not_regex: '(?i)\b(dell|hewlett packard enterprise|lenovo|lcfc|intel corporate|super ?micro|vmware|microsoft|apple|giga-?byte|micro-star|qemu|xensource)\b' }

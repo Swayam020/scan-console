@@ -32,6 +32,8 @@ VENDORS = {
     "asus": "ASUSTek COMPUTER INC.", "bosch": "Bosch Security Systems B.V.", "hpinc": "HP Inc.",
     "gigabyte": "GIGA-BYTE TECHNOLOGY CO.,LTD.", "realtek": "Realtek Semiconductor Corp.",
     "hp": "Hewlett Packard",
+    "azurewave": "AzureWave Technology Inc.", "liteon": "Liteon Technology Corporation",
+    "honhai": "Hon Hai Precision Ind. Co.,Ltd.",
 }
 PREFIX = {key: f"0010{i:02X}" for i, key in enumerate(VENDORS)}
 OUI = {PREFIX[k]: name for k, name in VENDORS.items()}
@@ -206,7 +208,7 @@ def embedded_when():
     return next(s for s in RULES.fragile if s.id == "embedded-unknown-maker").when
 
 
-@pytest.mark.parametrize("maker", ["gigabyte", "realtek", "hpinc", "intel", "microsoft"])
+@pytest.mark.parametrize("maker", ["gigabyte", "intel", "microsoft"])
 def test_a_known_pc_maker_is_on_the_not_list(maker):
     d = {"ports": [{"port": 80, "proto": "tcp"}], "macs": ["m"], "vendor": VENDORS[maker]}
     assert fragile_hit(d, embedded_when()) is None
@@ -219,8 +221,9 @@ def test_a_known_pc_maker_is_on_the_not_list(maker):
 def test_the_not_list_spelling(vendor):
     d = {"ports": [{"port": 80, "proto": "tcp"}], "macs": ["m"], "vendor": vendor}
     hit = fragile_hit(d, embedded_when())
-    if vendor.startswith(("ASUSTek", "Hewlett")):
-        assert hit is not None                      # asustek left the list; hewlett packard never on it
+    if vendor.startswith(("ASUSTek", "Hewlett", "Hon Hai", "Liteon", "AzureWave")):
+        # asustek left the list; hewlett packard never on it; the chip makers left it (re-review 1)
+        assert hit is not None
     else:
         assert hit is None
 
@@ -566,3 +569,13 @@ def test_shipped_signatures_name_no_client():
     text = CONFIG_RULES.read_text(encoding="utf-8").lower()
     for term in ("ed" + "spl", "172" + ".16.", "10" + ".0."):
         assert term not in text, term
+
+
+# --- Z2 re-review 1 (pen fix): makers of embedded chips and printers never leave the not-list's side
+@pytest.mark.parametrize("maker,ports", [("hpinc", [80, 443, 8080]), ("hpinc", [21, 80, 443]),
+                                         ("realtek", [80, 8000]), ("azurewave", [80, 443]),
+                                         ("liteon", [80]), ("honhai", [80, 8080])])
+def test_a_chip_or_printer_maker_with_web_ports_only_stays_fragile(tmp_path, maker, ports):
+    """HP Inc. is the printer maker; Realtek, AzureWave, Lite-On and Hon Hai make the NICs and
+    modules inside cameras, DVRs and IoT gear: on the embedded not-list they would unmark them."""
+    assert one(tmp_path, ports, mac_=mac(maker)) is not None
