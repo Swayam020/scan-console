@@ -453,3 +453,117 @@ def test_share_basis_after_a_partial_ports_stage_counts_only_confirmed_hosts(tmp
                          make_ctx(run, intensity=SCALE, profile={}), {}, reg)
     assert state.stages["tls"].counts["estimate_basis"] == "share"
     assert seen["tls"]["with_open"] == 2          # recorded count is 4; two hosts have no confirmed port
+
+
+# --- Z4: the ports estimate bills the extra call (RZ-4) -------------------------------------------
+from scanengine import autofragile, rules                      # noqa: E402
+from helpers import tool_infos                                  # noqa: E402
+
+# the design's time table: hosts x 27 / rate (naabu_rate or nmap_lone_rate), in seconds
+Z4_CELLS = [(SCALE, 254, True, 6.9), (SCALE, 254, False, 22.9),
+            (SCALE, 1000, True, 27.0), (SCALE, 1000, False, 90.0),
+            (TODAY, 254, True, 22.9), (TODAY, 254, False, 22.9),
+            (TODAY, 1000, True, 90.0), (TODAY, 1000, False, 90.0)]
+
+
+def _real_ruleset():
+    return rules.load_layers(CONFIG / "rules.yml", None)
+
+
+@pytest.mark.parametrize("preset,hosts,naabu,seconds", Z4_CELLS)
+def test_z4_table_cell(preset, hosts, naabu, seconds):
+    n = len(autofragile.extra_ports({"top_ports": 100}, (), _real_ruleset(), naabu))
+    assert n == 27                                  # the length comes from extra_ports, not typed here
+    base = {"hosts": hosts, "ports": 100, "naabu": naabu}
+    added = estimate("ports", {**base, "extra": n}, preset) - estimate("ports", base, preset)
+    assert abs(added - seconds) <= 1                # whole-second ceilings
+
+
+def test_z4_full_with_naabu_bills_nothing():
+    rs = _real_ruleset()
+    assert autofragile.extra_ports({"top_ports": "full"}, (), rs, True) == []
+    base = {"hosts": 254, "ports": "full", "naabu": True}
+    assert estimate("ports", {**base, "extra": 0}, SCALE) == estimate("ports", base, SCALE)
+
+
+def test_z4_full_without_naabu_bills_the_call():
+    n = len(autofragile.extra_ports({"top_ports": "full"}, (), _real_ruleset(), False))
+    assert n == 27
+    base = {"hosts": 1000, "ports": "full", "naabu": False}
+    assert estimate("ports", {**base, "extra": n}, SCALE) - estimate("ports", base, SCALE) in (90, 91)
+
+
+def _ports_counts(run, profile, tools, **kw):
+    reg = {"discover": lambda c: StageResult("done", counts={"targets": 6, "live": 6}),
+           "ports": lambda c: StageResult("done", counts={"hosts": 6, "with_open": 1})}
+    captured = {}
+    orig = pipeline._counts_in
+
+    def spy(name, state, ctx):
+        out = orig(name, state, ctx)
+        if name == "ports":
+            captured.update(out)
+        return out
+    pipeline._counts_in = spy
+    try:
+        run_pipeline(new_state(["discover", "ports"]),
+                     make_ctx(run, intensity=SCALE, profile=profile, tools=tools, **kw), {}, reg)
+    finally:
+        pipeline._counts_in = orig
+    return captured
+
+
+def test_z4_counts_in_takes_the_list_length_from_extra_ports(tmp_path):
+    run = setup(tmp_path)
+    for profile, naabu, ports_extra in [({"top_ports": 100}, True, ()),
+                                        ({"top_ports": 1000, "extra_ports": [11434, 7860]}, True,
+                                         (8080,)),
+                                        ({"top_ports": "full"}, True, ()),
+                                        ({"top_ports": "full"}, False, ())]:
+        tools = tool_infos("nmap", "naabu") if naabu else tool_infos("nmap")
+        got = _ports_counts(run, profile, tools, ports_extra=ports_extra)
+        assert got["extra"] == len(autofragile.extra_ports(profile, ports_extra, _real_ruleset(),
+                                                           naabu))
+        assert "basis" not in got
+    assert _ports_counts(run, {"top_ports": "full"}, tool_infos("nmap", "naabu"))["extra"] == 0
+
+
+def test_z4_broken_ruleset_bills_what_the_stage_scans(tmp_path):
+    run = setup(tmp_path)
+    (run / "rules.yml").write_text("fragile: [this is not a signature]\n")
+    tools = tool_infos("nmap", "naabu")
+    profile = {"top_ports": 1000, "extra_ports": [11434, 7860]}
+    got = _ports_counts(run, profile, tools, ports_extra=(7860, 8080))
+    assert got["extra"] == 3                         # profile + site extras, once each: no signature ports
+    assert got["basis"] == "signature_ports_failed" and got["extra_error"]
+    (run / "rules.yml").unlink()                     # no file at all: the same
+    assert _ports_counts(run, {"top_ports": 100}, tools)["extra"] == 0
+    full = _ports_counts(run, {"top_ports": "full"}, tools)      # full with naabu still bills 0
+    assert full["extra"] == 0
+
+
+def test_z4_failure_reaches_run_json_with_its_error(tmp_path):
+    run = setup(tmp_path)
+    (run / "rules.yml").write_text("fragile: [broken]\n")
+    state = run_pipeline(new_state(["discover", "ports"]),
+                         make_ctx(run, intensity=SCALE, tools=tool_infos("nmap", "naabu")), {},
+                         {"discover": lambda c: StageResult("done", counts={"targets": 6, "live": 6}),
+                          "ports": lambda c: StageResult("done", counts={})})
+    c = state.stages["ports"].counts
+    assert c["estimate_s"] > 0 and c["estimate_basis"] == "signature_ports_failed"
+    assert c["estimate_extra_error"]
+    from app.views import HIDDEN_COUNTS
+    assert "estimate_extra_error" in HIDDEN_COUNTS
+
+
+def test_z4_site_rules_reaching_the_helper(tmp_path):
+    run = setup(tmp_path)
+    tools = tool_infos("nmap", "naabu")
+    bad = tmp_path / "bad.yml"                       # reuses a built-in id: a load error
+    bad.write_text("fragile:\n  - id: printer-ports\n    when: { ports_any: [1] }\n")
+    got = _ports_counts(run, {"top_ports": 100}, tools, site_rules=bad)
+    assert got["basis"] == "signature_ports_failed" and "built-in" in got["extra_error"]
+    good = tmp_path / "good.yml"
+    good.write_text("fragile:\n  - id: site-lab-plc\n    when: { ports_any: [8888] }\n")
+    got = _ports_counts(run, {"top_ports": 100}, tools, site_rules=good)
+    assert got["extra"] == 27 and "basis" not in got

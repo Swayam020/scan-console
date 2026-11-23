@@ -86,7 +86,7 @@ if (run) {
   };
   // run.json keeps these, the page does not print them (app/views.py HIDDEN_COUNTS): the
   // auto_fragile_fallback address list (Z3) shows as auto_fragile_fallback_count instead
-  const HIDDEN_COUNTS = ["auto_fragile_fallback"];
+  const HIDDEN_COUNTS = ["auto_fragile_fallback", "estimate_extra_error"];
   const countsText = (counts) => Object.entries(counts || {})
     .filter(([key, value]) => key !== "estimate_basis" && !HIDDEN_COUNTS.includes(key)
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))
