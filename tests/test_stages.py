@@ -1295,6 +1295,29 @@ def test_no_stage_call_is_left_without_a_timeout():
     assert missing == []
 
 
+def test_no_engine_module_runs_a_vetted_argv_itself():
+    """S9 (final review): Guard.vet returns a runnable argv that holds no slot, so only the guard
+    may start a scan tool. No stage calls `guard.vet(...)`, and no stage or pipeline module starts
+    a process (subprocess.Popen/run/call/check_*, os.system/exec*/spawn*) itself."""
+    import ast
+
+    starters = {"Popen", "run", "call", "check_call", "check_output", "system", "popen",
+                "execv", "execve", "execvp", "execvpe", "execl", "spawnv", "spawnve", "spawnl"}
+    stage_dir = Path(discover.__file__).parent
+    found = []
+    for path in [*sorted(stage_dir.glob("*.py")), stage_dir.parent / "pipeline.py"]:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            owner = node.func.value
+            if node.func.attr == "vet" and isinstance(owner, ast.Attribute) and owner.attr == "guard":
+                found.append(f"{path.name}:{node.lineno} guard.vet")
+            if (node.func.attr in starters and isinstance(owner, ast.Name)
+                    and owner.id in ("subprocess", "os")):
+                found.append(f"{path.name}:{node.lineno} {owner.id}.{node.func.attr}")
+    assert found == []
+
+
 def hangs(tool, others=None, nth=0):
     """A guard handler that raises what the guard raises once it has killed the group, on the
     `nth`th call of `tool` (0 = the first). Any other call goes to `others(tool, args, log)`."""

@@ -763,6 +763,18 @@ def test_multi_host_sV_refused_under_scale(ctx, tmp_path):
     assert argv[-4:] == ["--max-rate", "40", "--max-hostgroup", "64"]
 
 
+def test_m1_guard_slots_and_injected_rates_follow_a_low_web_rps(ctx, tmp_path):
+    low = Intensity(web_rps=10, port_rate=6, preset="scale")
+    g = rate_guard(ctx, tmp_path, "nuclei", low)
+    assert g.budget._slots["nuclei"] == 10 and g.budget._slots["nmap"] == 6
+    assert g.budget._slots["testssl"] == 1                       # S1
+    argv = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert argv[-4:] == ["-rl", "1", "-c", "10"]
+    g = rate_guard(ctx, tmp_path, "nmap", low)
+    argv = g.vet("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.5"])
+    assert argv[-4:] == ["--max-rate", "1", "--max-hostgroup", "64"]
+
+
 def test_naabu_rate_counts_the_call_hosts_under_scale(ctx, tmp_path):
     g = rate_guard(ctx, tmp_path, "naabu", SCALE)
     assert g.vet("naabu", ["-host", "192.0.2.5"])[-2:] == ["-rate", "20"]
@@ -826,8 +838,8 @@ def test_lone_sweep_gets_full_rate_under_scale(ctx, tmp_path):
     g = rate_guard(ctx, tmp_path, "nmap", SCALE)
     assert g.call("nmap", SWEEP, "discover.log", exclusive=True) == 0
     rec = audit_lines(tmp_path)[-1]
-    # min(port_rate 1000, port_device_rate 20 x 256 hosts), not Task 4's share 1000 // 16 = 62
-    assert rec["args"][-4:] == ["--max-rate", "1000", "--max-hostgroup", "64"]
+    # min(port_rate 1000, port_device_rate 20 x 64-host group, ceiling 300 (M2)), not the share 62
+    assert rec["args"][-4:] == ["--max-rate", "300", "--max-hostgroup", "64"]
     assert (rec["slot"], rec["concurrent"]) == (0, 1)
     assert g.call("nmap", SWEEP, "discover2.log") == 0          # not declared lone: the share
     assert audit_lines(tmp_path)[-1]["args"][-4:-2] == ["--max-rate", "62"]
@@ -835,11 +847,15 @@ def test_lone_sweep_gets_full_rate_under_scale(ctx, tmp_path):
 
 def test_lone_sweep_rate_counts_the_hostgroup(ctx, tmp_path):
     """R19: nmap shares --max-rate across one hostgroup of 64 hosts, so a site that lowers
-    port_device_rate to 5 gets 5 x 64 = 320 on a 256-host sweep, not min(1000, 5 x 256)."""
-    low = Intensity(port_device_rate=5, preset="scale")
+    port_device_rate to 4 gets 4 x 64 = 256 on a 256-host sweep, not min(1000, 4 x 256); at 5 the
+    group's 320 is capped at the 300 per-device ceiling (final review M2)."""
+    low = Intensity(port_device_rate=4, preset="scale")
     g = rate_guard(ctx, tmp_path, "nmap", low)
     assert g.call("nmap", SWEEP, "discover.log", exclusive=True) == 0
-    assert audit_lines(tmp_path)[-1]["args"][-4:] == ["--max-rate", "320", "--max-hostgroup", "64"]
+    assert audit_lines(tmp_path)[-1]["args"][-4:] == ["--max-rate", "256", "--max-hostgroup", "64"]
+    g = rate_guard(ctx, tmp_path, "nmap", Intensity(port_device_rate=5, preset="scale"))
+    assert g.call("nmap", SWEEP, "discover2.log", exclusive=True) == 0
+    assert audit_lines(tmp_path)[-1]["args"][-4:] == ["--max-rate", "300", "--max-hostgroup", "64"]
 
 
 def test_exclusive_flag_in_audit(ctx, tmp_path):

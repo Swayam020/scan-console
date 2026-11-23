@@ -62,8 +62,11 @@ def test_estimate_follows_intensity_rate():
     slow = replace(SCALE, port_rate=500)
     fast = estimate("ports", OFFICE["ports"], SCALE)
     assert estimate("ports", OFFICE["ports"], slow) > fast
+    # the no-naabu port scan is one lone nmap call, capped at 300 pps per call (M2): only a rate
+    # below that cap slows it
     nobody = {**OFFICE["ports"], "naabu": False}
-    assert estimate("ports", nobody, slow) > estimate("ports", nobody, SCALE)
+    assert estimate("ports", nobody, slow) == estimate("ports", nobody, SCALE)
+    assert estimate("ports", nobody, replace(SCALE, port_rate=200)) > estimate("ports", nobody, SCALE)
     # the sweep is bound by the per-device cap of its hostgroup (R19): a site that lowers it is slower
     quiet = replace(SCALE, port_device_rate=1)
     assert estimate("discover", {"targets": 5000}, quiet) > estimate("discover", {"targets": 5000},
