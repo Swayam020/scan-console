@@ -1299,7 +1299,7 @@ def test_no_stage_call_is_left_without_a_timeout():
 # vet passed instead of called). Paths are relative to the repo. Only these modules may start a
 # process: the guard (every scan tool), the CLI (host argv checks), hostnet (ip/arp reads), report
 # (Chrome for the PDF), tools (version probes), wazuh (the SIEM ssh), and the console's manager
-# (it starts the engine). Per-function lists inside them: a design question (NEXT 37).
+# (it starts the engine). Per-function lists inside them: a design question (NEXT 39).
 PROCESS_MODULES = {"scanengine/guard.py", "scanengine/cli.py", "scanengine/hostnet.py",
                    "scanengine/report.py", "scanengine/tools.py", "scanengine/wazuh.py",
                    "app/manager.py"}
@@ -1333,15 +1333,28 @@ def _process_and_vet_uses(path: Path, rel: str = "") -> list[str]:
                 root = alias.name.split(".")[0]
                 if root in _STARTERS:
                     aliases[alias.asname or root] = root
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _STARTERS:
-            module = node.module.split(".")[0]
+        elif isinstance(node, ast.ImportFrom):
+            module = (node.module or "").split(".")[0]
             for alias in node.names:
-                if _starts(module, alias.name):
+                if module in _STARTERS and _starts(module, alias.name):
                     found.append(f"{rel}:{node.lineno} from {node.module} import {alias.name}")
+                elif alias.name in _STARTERS:          # a starter module re-exported by another module
+                    aliases[alias.asname or alias.name] = alias.name
     for node in ast.walk(tree):
         if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                 and node.value.id in aliases and _starts(aliases[node.value.id], node.attr)):
             found.append(f"{rel}:{node.lineno} {node.value.id}.{node.attr}")
+        # reached through another module's attribute: hostnet.subprocess.run, x.os.system
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
+                and node.value.attr in _STARTERS and _starts(node.value.attr, node.attr)):
+            found.append(f"{rel}:{node.lineno} ….{node.value.attr}.{node.attr}")
+        # a starter module imported by name at run time: __import__("subprocess"), importlib.import_module
+        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            func = node.func
+            dynamic = ((isinstance(func, ast.Name) and func.id == "__import__")
+                       or (isinstance(func, ast.Attribute) and func.attr == "import_module"))
+            if dynamic and str(node.args[0].value).split(".")[0] in _STARTERS:
+                found.append(f"{rel}:{node.lineno} dynamic import of {node.args[0].value}")
     if rel in PROCESS_MODULES:
         found = []
     if rel not in VET_MODULES:
@@ -1379,6 +1392,10 @@ def test_no_engine_module_runs_a_vetted_argv_itself():
     "import asyncio\nasyncio.create_subprocess_exec('true')\n",
     "from os import execv\n",
     "import multiprocessing\nmultiprocessing.Process(target=print)\n",
+    "from scanengine.hostnet import subprocess\nsubprocess.run(['nmap'])\n",
+    "from scanengine import hostnet\nhostnet.subprocess.run(['nmap'])\n",
+    "__import__('subprocess').run(['nmap'])\n",
+    "import importlib\nimportlib.import_module('subprocess').run(['nmap'])\n",
 ])
 def test_the_s9_check_catches_each_bypass_form(tmp_path, code):
     stage = tmp_path / "somestage.py"
