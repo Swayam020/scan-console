@@ -2167,7 +2167,7 @@ def test_engagement_new_writes_the_scale_preset_by_default(site, capsys):
 
 def test_engagement_new_network_limit_writes_today(site, capsys):
     assert cli.main([*ENG_NEW, "--network-limit"]) == 0
-    assert "limited: network limit (at most 50 req/s, 300 pps)" in capsys.readouterr().err
+    assert "limited: network limit (web scanners at most 50 req/s; port scanners at most 300 pps)" in capsys.readouterr().err
     doc = yaml.safe_load((site.dir / "engagements" / f"{EID}.yml").read_text())
     assert doc["intensity"] == {"preset": "today"}
     assert _resolved(site) == TODAY                    # a scale site is slowed by the approval
@@ -2175,7 +2175,7 @@ def test_engagement_new_network_limit_writes_today(site, capsys):
 
 def test_engagement_new_network_limit_with_the_client_s_numbers(site, capsys):
     assert cli.main([*ENG_NEW, "--network-limit", "--limit-rps", "20", "--limit-pps", "100"]) == 0
-    assert "limited: network limit (at most 20 req/s, 100 pps)" in capsys.readouterr().err
+    assert "limited: network limit (web scanners at most 20 req/s; port scanners at most 100 pps)" in capsys.readouterr().err
     got = _resolved(site)
     assert (got.preset, got.web_rps, got.port_rate) == ("today", 20, 100)
 
@@ -2201,7 +2201,7 @@ def test_an_old_approval_with_no_intensity_still_runs_scale(site):
 def test_the_speed_line_never_says_more_than_the_scan_runs(site, capsys):
     """N-1: a client number above today's value is shown as today's (the lower value wins)."""
     assert cli.main([*ENG_NEW, "--network-limit", "--limit-rps", "500", "--limit-pps", "500"]) == 0
-    assert "limited: network limit (at most 50 req/s, 300 pps)" in capsys.readouterr().err
+    assert "limited: network limit (web scanners at most 50 req/s; port scanners at most 300 pps)" in capsys.readouterr().err
     got = _resolved(site)
     assert (got.web_rps, got.port_rate) == (50, 300)
 
