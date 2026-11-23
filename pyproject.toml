@@ -36,3 +36,6 @@ artifacts = ["scanengine/templates/*", "scanengine/templates/themes/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# `slow` tests (tests/scale: the 1,000-device schedule on fake tools) run on request: pytest -m slow tests/scale
+addopts = "-m 'not slow'"
+markers = ["slow: long synthetic runs, deselected by default (run with -m slow)"]
