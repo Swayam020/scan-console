@@ -6,6 +6,8 @@ Synthetic addresses only (RFC 5737)."""
 import ipaddress
 import subprocess
 
+import pytest
+
 from scanengine import hostnet
 from scanengine.parsers import parse_ip_addr, parse_ip_neigh
 from scanengine.run import local_ips, parse_route_src, scanner_ip_for
@@ -106,9 +108,12 @@ def test_on_macos_the_engines_own_calls_are_answered_without_ip(monkeypatch):
     assert ["route", "-n", "get", "192.0.2.5"] in asked
 
 
-def test_on_macos_an_ip_argv_nobody_translated_answers_nothing(monkeypatch):
-    planted(monkeypatch)
-    assert hostnet.run(["ip", "-6", "rule"], capture_output=True, text=True).stdout == ""
+def test_on_macos_an_ip_argv_nobody_translated_is_refused(monkeypatch):
+    # was "answers nothing"; since the S9 review hostnet refuses any argv but its own ip -4 reads
+    asked = planted(monkeypatch)
+    with pytest.raises(ValueError, match="hostnet"):
+        hostnet.run(["ip", "-6", "rule"], capture_output=True, text=True)
+    assert asked == []
 
 
 def test_on_linux_the_argv_runs_as_it_was_given(monkeypatch):
@@ -117,7 +122,37 @@ def test_on_linux_the_argv_runs_as_it_was_given(monkeypatch):
     assert asked == [["ip", "-4", "neigh"]]
 
 
-def test_a_tool_that_is_not_ip_is_never_translated(monkeypatch):
+def test_a_tool_that_is_not_ip_is_never_run(monkeypatch):
+    # was "passed through unchanged": hostnet is not a door around the guard (S9 review)
     asked = planted(monkeypatch)
-    hostnet.run(["getcap", "/usr/bin/nmap"], capture_output=True, text=True)
-    assert asked == [["getcap", "/usr/bin/nmap"]]
+    with pytest.raises(ValueError, match="hostnet"):
+        hostnet.run(["getcap", "/usr/bin/nmap"], capture_output=True, text=True)
+    assert asked == []
+
+
+# --- review of the S9 check (23 Nov): hostnet.run is an allowed process module, so it runs only the
+# engine's own read-only `ip -4` questions; any other argv (a scan tool, `ip addr add`) is refused
+
+from scanengine import hostnet as _hostnet                            # noqa: E402
+
+
+@pytest.mark.parametrize("argv", [
+    ["nmap", "-sn", "192.0.2.0/24"], ["ip", "addr", "add", "192.0.2.9/24", "dev", "eth0"],
+    ["ip", "-4", "route", "add", "default", "via", "192.0.2.1"],
+    ["ip", "-4", "route", "get", "192.0.2.9; reboot"], ["ip", "-4", "route", "get", "example.com"],
+    ["ip", "-4", "neigh", "flush", "all"], [], ["sh", "-c", "ip -4 neigh"]])
+def test_hostnet_run_refuses_anything_but_its_own_ip_reads(argv, monkeypatch):
+    monkeypatch.setattr(_hostnet.subprocess, "run", lambda *a, **k: pytest.fail("ran " + repr(a)))
+    with pytest.raises(ValueError, match="hostnet"):
+        _hostnet.run(argv, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("argv", [
+    ["ip", "-4", "neigh"], ["ip", "-4", "-o", "addr", "show"], ["ip", "-4", "-o", "addr"],
+    ["ip", "-4", "route", "get", "192.0.2.9"]])
+def test_hostnet_run_runs_the_engine_s_ip_reads(argv, monkeypatch):
+    seen = []
+    monkeypatch.setattr(_hostnet.sys, "platform", "linux")
+    monkeypatch.setattr(_hostnet.subprocess, "run", lambda a, **k: seen.append(a))
+    _hostnet.run(argv, capture_output=True, text=True)
+    assert seen == [argv]

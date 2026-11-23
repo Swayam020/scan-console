@@ -19,9 +19,32 @@ ROUTE_IFACE_RE = re.compile(r"^\s*interface: (\S+)", re.M)
 BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
 
 
+# The only argvs `run` starts: the engine's own read-only `ip -4` questions (discover's neighbours
+# and addresses, run.py's route source and local addresses). hostnet is one of the few modules
+# allowed to start a process (tests/test_stages.py S9 check), so it must not become a way around
+# the guard: a scan tool, a shell or a changing `ip` command (addr add, route add) is refused.
+_IP_READS = (("ip", "-4", "neigh"), ("ip", "-4", "-o", "addr", "show"), ("ip", "-4", "-o", "addr"))
+
+
+def _allowed(argv) -> bool:
+    argv = tuple(argv or ())
+    if argv in _IP_READS:
+        return True
+    if len(argv) == 5 and argv[:4] == ("ip", "-4", "route", "get"):
+        try:
+            ipaddress.IPv4Address(argv[4])
+        except ValueError:
+            return False
+        return True
+    return False
+
+
 def run(argv, **kw):
-    """`subprocess.run`, except that on macOS an `ip …` argv is answered by this module."""
-    if sys.platform != "darwin" or not argv or argv[0] != "ip":
+    """`subprocess.run` of one of the engine's own `ip -4` reads (anything else is refused with
+    ValueError); on macOS the `ip …` argv is answered by this module."""
+    if not _allowed(argv):
+        raise ValueError(f"hostnet runs only the engine's own ip -4 reads, not {list(argv or [])!r}")
+    if sys.platform != "darwin":
         return subprocess.run(argv, **kw)
     return subprocess.CompletedProcess(argv, 0, stdout=_darwin_ip(list(argv[1:])), stderr="")
 
