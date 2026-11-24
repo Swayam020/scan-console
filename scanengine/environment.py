@@ -54,6 +54,10 @@ VIRT_ARGV = ["systemd-detect-virt"]                  # the first thing the host 
 DMI_PRODUCT = "/sys/class/dmi/id/product_name"       # what a hypervisor leaves in its DMI
 DMI_VENDOR = "/sys/class/dmi/id/sys_vendor"          # and the other file it may have said
 DMI_FILES = (DMI_PRODUCT, DMI_VENDOR)
+# what a hypervisor writes in those files (case-insensitive substring); never "Microsoft", which a
+# physical Surface says too: Hyper-V is told apart by its product, "Virtual Machine"
+HYPERVISORS = ("kvm", "qemu", "vmware", "virtualbox", "hyper-v", "virtual machine", "xen", "bochs",
+               "parallels")
 NOT_VIRT = ("", "none")                              # detect-virt's answer for "I cannot place this"
 IP_ARGV = ["ip", "-4", "-o", "addr", "show"]         # stages/discover.py:20-21 runs this same argv
 RESOLV_CONF = "/etc/resolv.conf"
@@ -157,10 +161,12 @@ def _init_fact(probes: Probes, site: Site) -> Fact | None:
 
 
 def _virtualisation_fact(probes: Probes, site: Site) -> Fact | None:
-    """Virtual when `systemd-detect-virt` said so, or when a DMI file the hypervisor wrote said so;
-    **bare-metal only when a DMI file read and said nothing** — a host that answered nothing at all
-    is absent, never "physical", because that is a claim nobody made. The DMI value is the product
-    name the file itself holds (E3 keeps it out of the report; a real vendor can stand there)."""
+    """Virtual when `systemd-detect-virt` said so, or when a DMI value read (product name or vendor)
+    names a hypervisor in HYPERVISORS (product = that value). DMI files that read with values but
+    name no hypervisor are **bare-metal**, keeping the first non-empty value as the product (a
+    physical laptop's own model stands there); files that read and were all empty are bare-metal
+    too. A host that answered nothing at all is absent, never "physical", because that is a claim
+    nobody made (E3 keeps the product out of the report)."""
     answer = (_run(probes, VIRT_ARGV) or "").strip()
     if answer.lower() not in NOT_VIRT:
         return Fact(kind="virtualisation", value={"kind": "virtual", "product": answer},
@@ -173,12 +179,15 @@ def _virtualisation_fact(probes: Probes, site: Site) -> Fact | None:
         read.append(path)
         if text.strip():
             said.append((path, text.strip()))
-    if said:                                # the first file that wrote something down proves it
-        path, product = said[0]
-        return Fact(kind="virtualisation", value={"kind": "virtual", "product": product},
-                    source=f"file:{path}")
-    if read:       # files that read and left the question open: what those two add up to
-        return Fact(kind="virtualisation", value={"kind": "bare-metal"},
+    for path, product in said:              # any value that names a hypervisor proves it
+        if any(name in product.lower() for name in HYPERVISORS):
+            return Fact(kind="virtualisation", value={"kind": "virtual", "product": product},
+                        source=f"file:{path}")
+    if read:       # files that read and named no hypervisor: what those two add up to
+        value = {"kind": "bare-metal"}
+        if said:
+            value["product"] = said[0][1]   # the first value written down, a physical model
+        return Fact(kind="virtualisation", value=value,
                     source=", ".join(f"file:{path}" for path in read))
     return None
 

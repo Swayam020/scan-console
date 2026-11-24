@@ -374,6 +374,54 @@ def test_a_host_that_said_nothing_about_virtualisation_is_never_called_bare_meta
     assert "bare-metal" not in write(site.dir, d).read_text(encoding="utf-8")
 
 
+def dmi_only(product, vendor):
+    """A host with no systemd-detect-virt whose two DMI files hold `product` and `vendor`."""
+    return probed(commands={tuple(VIRT_ARGV): NO_BINARY},
+                  files={DMI_PRODUCT_PATH: product, DMI_VENDOR_PATH: vendor}).probes
+
+
+def test_a_physical_laptop_model_in_dmi_reads_bare_metal_and_keeps_its_product(site):
+    """The real case: a physical laptop's own model is in product_name, its maker in sys_vendor;
+    neither names a hypervisor, so it is bare-metal, with the first value written down kept."""
+    fact = detect(site, dmi_only("OMEN by HP Laptop 16-c0xxx\n", "HP\n"),
+                  now=NOW).facts["virtualisation"]
+    assert fact.value == {"kind": "bare-metal", "product": "OMEN by HP Laptop 16-c0xxx"}
+    assert DMI_PRODUCT_PATH in fact.source and DMI_VENDOR_PATH in fact.source
+
+
+def test_a_physical_surface_is_not_called_virtual_for_saying_microsoft(site):
+    """Hyper-V's vendor is Microsoft too, so "Microsoft" alone proves nothing."""
+    fact = detect(site, dmi_only("Surface Laptop", "Microsoft Corporation"),
+                  now=NOW).facts["virtualisation"]
+    assert fact.value == {"kind": "bare-metal", "product": "Surface Laptop"}
+
+
+@pytest.mark.parametrize("product, vendor", [
+    ("KVM", "Red Hat"),
+    ("Standard PC (Q35 + ICH9, 2009)", "QEMU"),
+    ("VMware Virtual Platform", "VMware, Inc."),
+    ("VirtualBox", "innotek GmbH"),
+    ("Virtual Machine", "Microsoft Corporation"),
+    ("Hyper-V UEFI Release v4.1", "Microsoft Corporation"),
+    ("HVM domU", "Xen"),
+    ("Bochs", "Bochs"),
+    ("Parallels Virtual Platform", "Parallels Software International Inc."),
+    ("kvm", ""),
+])
+def test_each_hypervisor_name_in_dmi_reads_virtual(site, product, vendor):
+    fact = detect(site, dmi_only(product, vendor), now=NOW).facts["virtualisation"]
+    assert fact.value["kind"] == "virtual"
+    assert fact.value["product"] in (product, vendor)
+
+
+def test_a_hypervisor_named_only_in_sys_vendor_still_reads_virtual(site):
+    """Every value read is checked, not only the first: the vendor alone can prove it."""
+    fact = detect(site, dmi_only("Standard PC (i440FX + PIIX, 1996)", "QEMU"),
+                  now=NOW).facts["virtualisation"]
+    assert fact.value == {"kind": "virtual", "product": "QEMU"}
+    assert fact.source == f"file:{DMI_VENDOR_PATH}"
+
+
 def test_privilege_lists_exactly_the_binaries_the_host_capped(site):
     """Root, or getcap's own list of the binaries with `cap_net_raw` effective and permitted, read
     through tools.has_raw_caps — the repo's one reader of getcap, still the only one."""
