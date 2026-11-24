@@ -596,6 +596,12 @@ def test_lan_fragile_keeps_only_networks(tmp_path):
     assert lan_view(snap)["scope"]["fragile"] == ["192.0.2.200/32", "192.0.2.9"]        # IPv4 only, as the engine
 
 
+def test_lan_allow_keeps_only_networks(tmp_path):
+    snap = copy.deepcopy(_snap_of(ui_fixture.plant(tmp_path, "full")[0]))
+    snap["scope"]["allow"] = ["192.0.2.0/24", "fe80::1%zz-planted-x/128", "not a cidr"]
+    assert lan_view(snap)["scope"]["allow"] == ["192.0.2.0/24"]        # the same check as scope.fragile
+
+
 def test_nan_and_infinity_read_as_none(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     body = (run_dir / "vulns.json").read_text().replace('"cvss": 9.8', '"cvss": NaN').replace(

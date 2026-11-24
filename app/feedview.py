@@ -790,7 +790,7 @@ _LAN_EVENT_SHAPES = {
 }
 assert set(_LAN_EVENT_SHAPES) == set(LAN_EVENTS)
 _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
-              "scope": _obj(LAN_SCOPE, allow=STRINGS, fragile=CIDRS),
+              "scope": _obj(LAN_SCOPE, allow=CIDRS, fragile=CIDRS),
               "run": _obj(LAN_RUN), "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
               "totals": _obj(LAN_TOTALS, by_severity=_obj(LAN_BY_SEVERITY))}
 
