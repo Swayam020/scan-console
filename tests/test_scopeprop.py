@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from scanengine import hostnet, scopeprop
-from scanengine.scopeprop import Network, propose, scope_token
+from scanengine.scopeprop import Network, propose
 
 ROUTE = "203.0.113.1 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 0\n    cache\n"
 NEIGH = "192.0.2.1 dev eth0 lladdr 00:00:5e:00:53:01 REACHABLE\n"
@@ -32,15 +32,6 @@ def test_gateway_via_outside_the_network_is_not_used():
     route = "203.0.113.1 via 198.51.100.1 dev eth0 src 192.0.2.10\n"
     (net,) = propose(addr("eth0", "192.0.2.10/24"), route, NEIGH).networks
     assert net.gateway_ip is None
-
-
-def test_token_changes_with_the_gateway():
-    base = dict(cidr="192.0.2.0/24", iface="eth0", scanner_ip="192.0.2.10", gateway_ip="192.0.2.1", address_count=253)
-    a = Network(gateway_mac="00:00:5e:00:53:01", **base)
-    b = Network(gateway_mac="00:00:5e:00:53:02", **base)
-    assert scope_token(a) != scope_token(b)
-    assert scope_token(a) == scope_token(a) and len(scope_token(a)) == 8
-    int(scope_token(a), 16)
 
 
 def test_gateway_and_mac_read():

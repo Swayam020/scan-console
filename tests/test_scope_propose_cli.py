@@ -1,4 +1,5 @@
-"""`scan scope propose` (Z0.1, ONECLICK-1/2/3): show this host's network with its token, write it on request.
+"""`scan scope propose` (Z0.1, ONECLICK-1/2/3/4): show this host's network, write it on request. It shows no
+token: the token is printed only where it is checked, on `scan site authorise`'s screen (ONECLICK-4 (d)).
 
 Writes scope files. Every site is made under tmp_path with `scan site new` from the committed example
 (read-only here), and every host text is injected (`scopeprop.read_host` patched, never `hostnet.run`).
@@ -52,12 +53,9 @@ def sites(tmp_path, monkeypatch):
     return d
 
 
-def tok(n, name="lab") -> str:
-    """The token `scan site authorise` accepts for `n` on the site as its files stand now."""
-    return authorisation.network_token(load_site(name), n)
-
-
-PREVIEW_NOTE = "the token is shown after --write: it commits to the scope files as written"
+def no_token(out: str) -> bool:
+    """Neither a token line nor any token word: propose never shows one, text or JSON."""
+    return "token" not in out
 
 
 def site_new(name="lab") -> Path:
@@ -102,33 +100,32 @@ def test_propose_prints_and_writes_nothing(sites, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert snapshot(sites) == before
-    # ONECLICK-4 (b)(d): a preview shows no token (--write changes what it would commit to)
-    assert "token:" not in out and PREVIEW_NOTE in out
+    assert no_token(out)                          # ONECLICK-4 (d): printed only where it is checked
     assert "192.0.2.0/24" in out and "eth0" in out and "192.0.2.1" in out and MAC1 in out
     assert "253" in out and "discover estimate" in out
     assert "tailscale0 198.51.100.77/32" in out and scopeprop.R_IFACE in out    # the exclusion, why
     assert not (d / authorisation.ACK_FILE).exists()
 
 
-def test_token_is_the_one_site_authorise_accepts(sites, monkeypatch, capsys):
-    """The two commands show one token for one network, an uppercase MAC in the neighbour table too."""
+def test_propose_never_shows_a_token_and_authorise_does(sites, monkeypatch, capsys):
+    """Pen ruling (d): no token in propose's text or JSON, preview or --write; `scan site authorise`
+    shows it on its own screen (every hashed value) and accepts it. An uppercase MAC is one network."""
     site_new()
     for mac in (MAC1, MAC1.upper()):
         host = texts(**A, mac=mac)
-        (n,) = propose(*host).networks
-        capsys.readouterr()
-        assert propose_cli(monkeypatch, host, "--site", "lab", "--json") == 0
-        assert json.loads(capsys.readouterr().out)["token"] is None          # a preview: none
-        assert propose_cli(monkeypatch, host, "--site", "lab", "--write", "--json") == 0
-        doc = json.loads(capsys.readouterr().out)
-        assert doc["token"] == tok(n)
-        assert propose_cli(monkeypatch, host, "--site", "lab", "--write") == 0
-        assert f"token: {tok(n)}" in capsys.readouterr().out
-    assert tok(net(**A, mac=MAC1.upper())) == tok(net(**A))
-    # and `scan site authorise` takes the token propose showed, for the scope propose wrote
-    host = texts(**A, mac=MAC1.upper())
-    assert propose_cli(monkeypatch, host, "--site", "lab", "--write", "--json") == 0
-    shown = json.loads(capsys.readouterr().out)["token"]
+        for more in ((), ("--write",), ("--json",), ("--write", "--json")):
+            capsys.readouterr()
+            assert propose_cli(monkeypatch, host, "--site", "lab", *more) == 0
+            out = capsys.readouterr().out
+            assert no_token(out), more
+            if "--json" in more:
+                assert "token" not in json.loads(out)
+    capsys.readouterr()
+    monkeypatch.setattr(scopeprop, "read_host", lambda *a, **k: texts(**A, mac=MAC1.upper()))
+    assert cli.main(["site", "authorise", "--site", "lab"]) == 2
+    (shown,) = [x.split("token: ")[1] for x in capsys.readouterr().out.splitlines()
+                if x.strip().startswith("token: ")]
+    assert shown == authorisation.network_token(load_site("lab"), net(**A))
     assert cli.main(["site", "authorise", "--site", "lab", "--i-am-authorised", shown]) == 0
     assert authorisation.load_acknowledgement(load_site("lab")) is not None
 
@@ -141,9 +138,7 @@ def test_no_gateway_note_printed(sites, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0 and "192.0.2.0/24" in out
     assert "a move is detected by the address range only" in out and "(why: no-default-route)" in out
-    assert "token:" not in out
-    assert propose_cli(monkeypatch, texts(ip="192.0.2.10", gw=None), "--site", "lab", "--write") == 0
-    assert f"token: {tok(net(ip='192.0.2.10', gw=None))}" in capsys.readouterr().out
+    assert no_token(out)
 
 
 # -- write --------------------------------------------------------------------------------------------
@@ -241,7 +236,7 @@ def test_two_networks_need_remove(sites, monkeypatch, capsys):
     rc = propose_cli(monkeypatch, TWO, "--site", "lab", "--remove", "192.0.2.0/24", "--write")
     out = capsys.readouterr().out
     eth1 = next(n for n in propose(*TWO).networks if n.iface == "eth1")    # no gateway: the route is eth0's
-    assert rc == 0 and f"token: {tok(eth1)}" in out
+    assert rc == 0 and eth1.cidr in out and no_token(out)
     assert [str(n) for n in load_site("lab").scope().allow] == ["198.51.100.0/24"]
 
 
@@ -289,7 +284,6 @@ def test_json_output_shape(sites, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     doc = json.loads(out)                                   # one object, nothing beside it
-    n = net(**A)
     assert doc["site"] == "lab" and doc["written"] is False
     assert doc["networks"] == [{"cidr": "192.0.2.0/24", "iface": "eth0", "scanner_ip": "192.0.2.10",
                                 "gateway_ip": "192.0.2.1", "gateway_mac": MAC1,
@@ -299,14 +293,12 @@ def test_json_output_shape(sites, monkeypatch, capsys):
     assert all(set(e) == {"interface", "reason"} for e in doc["excluded"])
     assert isinstance(doc["notes"], list)
     assert isinstance(doc["discover_estimate_s"], int) and doc["discover_estimate"]
-    assert doc["token"] is None                   # a preview shows none (ONECLICK-4 (b))
     assert set(doc) == {"site", "networks", "removed", "excluded", "notes", "discover_estimate_s",
-                        "discover_estimate", "token", "written", "unchanged", "replaced"}
+                        "discover_estimate", "written", "unchanged", "replaced"}    # no token
     # written, and two networks: no token, and the one-network line among the notes
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--json", "--write") == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["written"] is True and doc["unchanged"] is False
-    assert doc["token"] == tok(n)                 # computed after the write, from the files as written
     assert doc["replaced"] == []                  # the template's own 192.0.2.0/24 was there already
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--json", "--write") == 0
     doc = json.loads(capsys.readouterr().out)
@@ -316,7 +308,7 @@ def test_json_output_shape(sites, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["networks"][0]["gateway_mac"] == MAC1
     assert propose_cli(monkeypatch, TWO, "--site", "lab", "--json") == 0
     doc = json.loads(capsys.readouterr().out)
-    assert doc["token"] is None and ONE_NETWORK in doc["notes"] and len(doc["networks"]) == 2
+    assert ONE_NETWORK in doc["notes"] and len(doc["networks"]) == 2
 
 
 def test_half_read_gateway_shows_no_token(sites, monkeypatch, capsys):
@@ -357,7 +349,7 @@ def test_managed_site_refused(sites, monkeypatch, capsys):
     assert "token:" not in out and "next:" not in out
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--json") == 0
     doc = json.loads(capsys.readouterr().out)
-    assert doc["token"] is None and authorisation.MANAGED in doc["notes"]
+    assert "token" not in doc and authorisation.MANAGED in doc["notes"]
 
 
 def test_refusal_texts_are_the_authorisation_ones():
@@ -374,18 +366,17 @@ def test_template_site_shows_no_token(sites, monkeypatch, capsys):
 
 
 def test_next_line_names_authorise_without_the_token(sites, monkeypatch, capsys):
-    """[S5] the token is shown after --write, but the next step is authorise's own screen
-    (statement, binds, token)."""
+    """[S5] the next step is authorise's own screen (statement, binds, token); propose shows none."""
     site_new()
     capsys.readouterr()
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab") == 0
     out = capsys.readouterr().out
-    assert "token:" not in out and PREVIEW_NOTE in out
+    assert no_token(out)
     assert ("next: scan scope propose --site lab --write, then scan site authorise --site lab\n"
             in out)
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
     out = capsys.readouterr().out
-    assert f"token: {tok(net(**A))}" in out and "next: scan site authorise --site lab\n" in out
+    assert no_token(out) and "next: scan site authorise --site lab\n" in out
     assert "--i-am-authorised" not in out
 
 
@@ -508,3 +499,18 @@ def test_cut_needs_the_template_bytes_exactly(sites, monkeypatch):
     own = (d2 / "scope.fragile").read_bytes()
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab2", "--write") == 0
     assert (d2 / "scope.fragile").read_bytes() == own
+
+
+def test_same_network_on_two_interfaces_noted(sites, monkeypatch, capsys):
+    """Fix round 3: a docked laptop (wired and Wi-Fi on one /24) is proposed once, with the note that
+    names the fix a free run will ask for."""
+    site_new()
+    capsys.readouterr()
+    host = texts(**A, extra=line("wlan0", "192.0.2.30", 24))
+    assert propose_cli(monkeypatch, host, "--site", "lab") == 0
+    out = capsys.readouterr().out
+    assert out.count("network:  ") == 1
+    assert "this machine is on 192.0.2.0/24 twice (eth0, wlan0): disconnect one, then run again" in out
+    alias = texts(**A, extra=line("eth0", "192.0.2.31", 24))        # one interface, two addresses
+    assert propose_cli(monkeypatch, alias, "--site", "lab") == 0
+    assert "twice" not in capsys.readouterr().out

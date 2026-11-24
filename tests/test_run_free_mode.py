@@ -69,6 +69,11 @@ def ack(site, **where):
     return acknowledge(site, n, token=network_token(site, n), now=datetime.now().astimezone())
 
 
+def tmp_path_of(site):
+    """The test's tmp_path from its site folder (tmp_path/sites/<site>)."""
+    return site.dir.parent.parent
+
+
 def free_args(*more):
     return ["run", "--site", SITE, "--profile", "quick", "--no-baseline", *more]
 
@@ -429,6 +434,18 @@ def test_free_run_more_specific_subnet_on_another_interface_refused(acked, monke
     assert "part of 192.0.2.0/24 is on eth1" in err and "not only on eth0" in err
     assert "one network per scan; narrow scope.allow" in err
     assert seen == {}
+
+
+def test_free_run_docked_laptop_names_the_real_fix(acked, monkeypatch, capsys):
+    """Fix round 3: wired and Wi-Fi up on the same /24. Narrowing scope.allow can never make it pass,
+    so the line says to disconnect one; still a refusal."""
+    on_host(monkeypatch, with_iface(texts(**A), "wlan0", "192.0.2.30/24"))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    err = capsys.readouterr().err
+    assert "this machine is on 192.0.2.0/24 twice (eth0, wlan0): disconnect one, then run again" in err
+    assert "narrow scope.allow" not in err
+    assert seen == {} and no_run(tmp_path_of(acked))
 
 
 def test_free_run_overlapping_vpn_interface_refused(acked, monkeypatch, capsys):

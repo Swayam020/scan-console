@@ -107,6 +107,8 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
            ask_route: Callable[[str], str]) -> list[str]:
     """Why part of `allowed` would not leave by `network`'s own link, or []:
 
+    - another interface of this machine is on the very same network (a docked laptop: wired and
+      Wi-Fi), which narrowing cannot fix: `scopeprop.TWICE` says to disconnect one;
     - another interface of this machine (an excluded one too: wg0, docker0) is on a subnet that
       overlaps `allowed`, so some of its addresses are that interface's;
     - the kernel routes the first or the last usable address of `allowed` out of another interface,
@@ -115,7 +117,11 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
     NEXT (not now): a more-specific route covering only a middle slice of `allowed` (neither end)
     is not seen here; finding it needs `ip -4 route show`, which is not on hostnet's allow-list."""
     attached = parse_ip_addr(addr_text)
+    own = attached.get(network.scanner_ip, (None, None))[1]
     for ip, (iface, subnet) in sorted(attached.items(), key=lambda kv: (kv[1][0], kv[0])):
+        if iface != network.iface and subnet == own:
+            # the same network on a second link (a docked laptop): narrowing scope.allow cannot help
+            return [scopeprop.TWICE.format(net=own, ifaces=f"{network.iface}, {iface}")]
         if iface != network.iface and subnet.overlaps(allowed):
             return [f"part of {allowed} is on {iface} ({ip}/{subnet.prefixlen}), not only on "
                     f"{network.iface}: {NARROW}"]

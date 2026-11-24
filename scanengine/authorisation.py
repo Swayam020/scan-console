@@ -159,7 +159,8 @@ def snapshot(site: Site, network: Network) -> Snapshot:
                                  "is fixed") from exc
     resolved, _ = resolve_intensity(site.intensity, note_default=False)
     return Snapshot(cidr=network.cidr, gateway_mac=_mac(network.gateway_mac),
-                    no_gateway_reason=None if network.gateway_ip is not None else network.no_gateway_reason,
+                    # decided by the MAC, as `_entry` reads it back: a MAC, no reason; none, the reason
+                    no_gateway_reason=None if network.gateway_mac is not None else network.no_gateway_reason,
                     deny=_canon(deny), fragile=_canon(fragile),
                     intensity={k: getattr(resolved, k) for k in KEYS}, preset=resolved.preset,
                     statement_sha256=statement_sha256(), version=ACK_VERSION)
@@ -226,6 +227,9 @@ def _entry(raw, where: str) -> AckNetwork:
     mac = raw["gateway_mac"]
     if mac is not None and (not isinstance(mac, str) or not _MAC_RE.fullmatch(mac)):
         raise _bad(where, f"networks: gateway_mac {mac!r} is not a MAC address")
+    if shared_router_mac(mac):
+        raise _bad(where, f"networks: gateway_mac {mac} is a shared router address, which identifies "
+                          "no network")
     reason = raw["no_gateway_reason"]
     if (reason is not None) == (mac is not None) or (reason is not None and reason not in NO_GATEWAY_REASONS):
         raise _bad(where, f"networks: no_gateway_reason {reason!r} must be one of "
@@ -347,18 +351,24 @@ def _previous(site: Site, f: Path) -> tuple[AckNetwork, ...]:
     """The entries a new acknowledgement keeps: none from a file of another version or given under
     another statement (each needs acknowledging again anyway); an edited, unreadable or copied file
     is a refusal, left in place as the evidence it is."""
-    if not f.exists():
-        return ()
-    try:
-        doc = yaml.safe_load(f.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
-        doc = None
-    if isinstance(doc, dict) and type(doc.get("version")) is int and doc["version"] != ACK_VERSION:
+    if not f.exists() or previous_version(site) is not None:
         return ()
     ack = load_acknowledgement(site)
     if ack is None or ack.statement_sha256 != statement_sha256():
         return ()
     return ack.networks
+
+
+def previous_version(site: Site) -> int | None:
+    """The version of the site's file when it is another version's (a new acknowledgement replaces
+    it whole, `_previous`), else None: what `scan site authorise` tells the operator it dropped."""
+    try:
+        doc = yaml.safe_load(ack_path(site).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    if isinstance(doc, dict) and type(doc.get("version")) is int and doc["version"] != ACK_VERSION:
+        return doc["version"]
+    return None
 
 
 def acknowledge(site: Site, network: Network, *, token: str, now: datetime) -> Acknowledgement:
@@ -379,10 +389,17 @@ def acknowledge(site: Site, network: Network, *, token: str, now: datetime) -> A
     if network.gateway_ip is None and network.no_gateway_reason not in NO_GATEWAY_REASONS:
         raise AuthorisationError(f"site {site.name}: {network.cidr} has no gateway and no reason why "
                                  "(not a network scan scope propose read); nothing written")
+    if network.gateway_ip is None and network.gateway_mac is not None:
+        raise AuthorisationError(f"site {site.name}: {network.cidr} has a gateway MAC but no gateway "
+                                 "address (not a network scan scope propose read); nothing written")
     if shared_router_mac(network.gateway_mac):
         raise AuthorisationError(f"site {site.name}: the gateway MAC {network.gateway_mac} is a shared "
                                  "router address, which identifies no network; nothing written")
     snap = snapshot(site, network)          # the one read: hashed here, bound below (ONECLICK-4 (d))
+    if (snap.gateway_mac is None) == (snap.no_gateway_reason is None):
+        # exactly one of the two, as `_entry` requires on reading: never write what load refuses
+        raise AuthorisationError(f"site {site.name}: {snap.cidr} must have a gateway MAC or a reason "
+                                 "for none, not both or neither; nothing written")
     if token != snap.token:
         raise AuthorisationError(f"site {site.name}: {TOKEN_CHANGED}; nothing written")
     allow = load_cidrs(site.dir / "scope.allow")

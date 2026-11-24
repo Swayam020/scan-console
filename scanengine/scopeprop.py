@@ -3,7 +3,6 @@
 `propose` is pure: it takes the texts of three read-only `ip -4` questions and returns what could be
 scanned and why anything else was left out. `read_host` asks them, through `hostnet.run`, which
 refuses every argv but the engine's own `ip -4` reads. Nothing here sends a packet."""
-import hashlib
 import ipaddress
 import re
 from dataclasses import dataclass
@@ -40,7 +39,8 @@ NG_OFF_SUBNET = "gateway-off-subnet"
 NG_SHARED = "shared-router-mac"
 NO_GATEWAY_REASONS = (NG_NO_ROUTE, NG_OTHER_IFACE, NG_NO_VIA, NG_OFF_SUBNET, NG_SHARED)
 # ONECLICK-4 (a), R8 Tier A only (research/notes/R8-shared-router-macs.md): protocol virtual-router
-# MACs, shared by design and never on hardware. Behind one, the "gateway" is any site's VRRP group 1,
+# MACs, reserved by the protocol for its virtual router (R8 rates the Cisco ranges PARTIAL: Cisco does not
+# state they never appear on hardware). Behind one, the "gateway" is any site's VRRP group 1,
 # so it identifies no network: the gateway is not recorded. Tier B (vendor HA OUIs, also on physical
 # ports) and Tier C (locally administered) are NOT matched: they would turn real gateways range-only.
 SHARED_ROUTER_MAC_PREFIXES = (
@@ -51,6 +51,9 @@ SHARED_ROUTER_MAC_PREFIXES = (
     "00:07:b4:0",           # GLBP (0007.b40X.XXYY: group and forwarder; R8's prefix)
 )
 SHARED_ROUTER_NOTE = "answers with a shared router address (VRRP/HSRP/GLBP)"
+# Two up interfaces on one network (a docked laptop: wired and Wi-Fi): a free run cannot tell which link a
+# packet leaves by, and narrowing scope.allow cannot fix that, so the one fix named is the real one.
+TWICE = "this machine is on {net} twice ({ifaces}): disconnect one, then run again"
 _VIA_RE = re.compile(r"\bvia (\d+\.\d+\.\d+\.\d+)")
 _DEV_RE = re.compile(r"\bdev (\S+)")
 _SRC_RE = re.compile(r"\bsrc (\d+\.\d+\.\d+\.\d+)")
@@ -84,13 +87,6 @@ def _is_private(net) -> bool:
     return net.is_private and not net.is_loopback and not net.is_link_local
 
 
-def scope_token(network: Network) -> str:
-    """A changed gateway is a changed token. Not the acknowledgement's token: that one also commits to
-    what the site binds (`authorisation.network_token`, ONECLICK-4 (b))."""
-    text = network.cidr + "\n" + (network.gateway_mac or "")
-    return hashlib.sha256(text.encode()).hexdigest()[:8]
-
-
 def read_host(run=hostnet.run) -> tuple[str, str, str]:
     """(addr, route, neigh) texts; a host without `ip` answers empty, which proposes nothing."""
     def ask(argv):
@@ -110,7 +106,7 @@ def _gateway_mac(neigh_text: str, gateway: str, iface: str) -> str | None:
         f = line.split()
         if (f and f[0] == gateway and "lladdr" in f and f[-1] in GATEWAY_NEIGH_STATES
                 and "dev" in f and f[f.index("dev") + 1] == iface):
-            return f[f.index("lladdr") + 1].lower()     # one case, so scope_token is stable
+            return f[f.index("lladdr") + 1].lower()     # one case, so the token is stable
     return None
 
 
@@ -147,6 +143,11 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
             if net.prefixlen < MAX_PROPOSED_PREFIX:
                 net = ipaddress.ip_network(f"{ip}/{FALLBACK_PREFIX}", strict=False)
             if str(net) in networks:
+                kept = networks[str(net)].iface
+                if kept != iface:                 # the same network on a second interface
+                    note = TWICE.format(net=net, ifaces=f"{kept}, {iface}")
+                    if note not in notes:
+                        notes.append(note)
                 continue
             if net != subnet:
                 notes.append(f"{iface} is on {subnet}, larger than /{MAX_PROPOSED_PREFIX}: "
