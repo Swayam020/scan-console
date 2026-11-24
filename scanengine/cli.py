@@ -548,7 +548,7 @@ def run_scope(site: Site, state: RunState):
             return None, f"run.json auto_fragile entry {ip!r} is not a mapping"
         for key in ("signature", "why"):
             if not isinstance(entry.get(key), str) or not entry[key].strip():
-                return None, f"run.json auto_fragile entry {ip!r} has no string {key!r}"
+                return None, f"run.json auto_fragile entry {ip!r} has no non-blank string {key!r}"
     try:
         return scope.with_auto_fragile(list(recorded)), None
     except (TypeError, ValueError) as exc:            # Scope checks every address on construction

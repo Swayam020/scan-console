@@ -179,7 +179,7 @@ def _check_fragile(item) -> str | None:
     unknown = sorted(set(item) - set(FRAGILE_KEYS), key=str)
     if unknown:
         return f"unknown key {unknown[0]!r}"
-    if not isinstance(item.get("id"), str) or not item["id"]:
+    if not isinstance(item.get("id"), str) or not item["id"].strip():
         return "id is required"
     if "list_ports" in item and type(item["list_ports"]) is not bool:
         return "list_ports must be true or false"
