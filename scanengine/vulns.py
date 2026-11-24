@@ -180,6 +180,12 @@ def _set_aside(run_dir: Path, res: VulnsResult) -> VulnsResult:
     return res
 
 
+# the `vuln_totals` keys the vulns stage records as its counts (NEXT 70 a), in this order. Row
+# counts only, as the headline counts ("N CVEs matched" = rows): never `cves` (distinct ids),
+# which would read as a second, smaller CVE number beside it when one CVE is on many hosts
+STAGE_TOTALS = ("matches", "kev", "not_confirmed", "possible", "ruled_out")
+
+
 def run_vulns(run_dir: Path, devices: list[dict], store_path: Path | None = None) -> VulnsResult:
     res = _lookup(run_dir, devices, store_path)
     return res if res.state == "done" else _set_aside(run_dir, res)
@@ -209,14 +215,17 @@ def _lookup(run_dir: Path, devices: list[dict], store_path: Path | None) -> Vuln
         if store is not None:
             store.close()
     _write(Path(run_dir) / VULNS_JSON, findings, ruled_out, kb)
+    # NEXT 70 (a): the stage's counts are the headline's own (`vuln_totals`, the one count the
+    # report, the console and the feed read), so report §7 and the console's stage table never
+    # show a second CVE arithmetic beside it: confirmed + likely matches, `possible` apart, ruled
+    # out never in a headline figure. Imported here: report_vulns imports this module.
+    from scanengine.report_vulns import vuln_totals
+    totals = vuln_totals([f.to_json() for f in findings], devices,
+                         [r.to_json() for r in ruled_out])
     return VulnsResult("done", counts={
         "services": len(services),
         "services_without_product": ports_without_product(devices),
-        "cves": len(findings),
-        "ruled_out": len(ruled_out),
-        "kev": sum(1 for f in findings if f.kev),
-        "distro": sum(1 for f in findings if f.confidence == "distro"),
-        "banner": sum(1 for f in findings if f.confidence == "banner")})
+        **{k: totals[k] for k in STAGE_TOTALS}})
 
 
 def _load(run_dir: Path):
