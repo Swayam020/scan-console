@@ -334,3 +334,11 @@ def test_split_drops_a_detect_template_the_forced_etags_exclude_or_the_tree_lack
     paths = pass_a_template_paths([], tmp_path)
     assert "http/technologies/tech-detect.yaml" not in paths
     assert "http/technologies/waf-detect.yaml" not in paths        # not in this tree
+
+
+def test_an_empty_split_keeps_the_detect_templates(tmp_path):
+    """Review minor M1: kept empty → the full list, and the split still adds the two detect templates."""
+    tree_with(tmp_path, "http/technologies/tech-detect.yaml", "tech,discovery")
+    tree_with(tmp_path, "http/technologies/waf-detect.yaml", "waf,tech")
+    tree_with(tmp_path, "http/exposures/files/nginx-only.yaml", "exposure,nginx")
+    assert pass_a_template_paths([], tmp_path) == [*pass_a_template_paths(), *PASS_A_DETECT]

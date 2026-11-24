@@ -160,7 +160,7 @@ def pass_a_template_paths(tech: list[str] | None = None,
     kept = [rel for rel in list_pass_a(root)
             if rel in allowlisted or not (product := _tags(root / rel) & product_tags)
             or product & wanted]
-    return (kept + detect_paths(root)) if kept else full   # never a call with no -t
+    return (kept or full) + detect_paths(root)        # never a call with no -t; the split always adds detect
 
 
 def detect_paths(templates_dir: Path) -> list[str]:
