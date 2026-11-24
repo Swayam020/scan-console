@@ -113,6 +113,8 @@ def test_the_context_reads_its_counts_from_totals():
     v = vulns_context(ROWS + [LOW_NOFIX], DEVICES, stage=None, ruled_out=[RULED])
     assert v["totals"] == vuln_totals(ROWS + [LOW_NOFIX], DEVICES, [RULED])
     assert (v["shown"], v["devices"], v["kev"], v["banner"], v["unverified"]) == (4, 2, 1, 1, 1)
+    assert v["tiers"]["confirmed"]["count"] + v["tiers"]["likely"]["count"] == v["totals"]["matches"]
+    assert v["tiers"]["possible"]["count"] == v["totals"]["possible"]
     assert "hidden_nofix" not in v and "hide_low_nofix" not in v
     assert all("hidden_low_nofix" not in h for h in v["hosts"]["rows"])
 

@@ -182,28 +182,28 @@ blocking gap.
 
 ## Known vulnerabilities (CVEs)
 
-After the scan stages, a deterministic `vulns` step matches each service's product, version and
-nmap CPEs against a local knowledge base (NVD, Ubuntu OVAL, CISA KEV, FIRST EPSS) and writes
-`vulns.json`. It makes no network call and works with `siem: none`. The KB lives at
-`$SCAN_VULNKB` (default `~/.local/share/scan-console/vulnkb.sqlite`) and is filled by
-`scan update-kb`, the only command that downloads (it needs both flags above), or copied in with
-`scan import-kb`. With no KB, or an empty one, the step is skipped and the run page and report say
-so. `scan rebuild` and `import-harness` re-run it. Each CVE carries a confidence: `banner` (the
-announced version only: shown as "not confirmed", never raised to critical by a rule), `distro`
-(exact Ubuntu package version) or `authenticated`. Rules can use `vuln_kev`, `vuln_epss_min` and
-`vuln_confidence_in`; a critical rule cannot list `banner`. The report's CVE section has summary
-cards and tables by device, product and CVE. Every no-fix row is counted and shown, and Appendix G
-also lists them (no CVSS shows in the tables as "CVSS unknown"); "distro-patched, unverified"
-matches go to Appendix H and no rule fires on them — Appendix H prints one row per device, port
-and product, listing every CVE id of that group. Both are still counted, by CVE. Every CVE the lookup decided also gets one of four
-tiers — `confirmed` (a distro or authenticated match), `likely` (a banner no distro data answers),
+After the scan stages, a deterministic `vulns` step matches each service's product, version and nmap
+CPEs against a local knowledge base (NVD, Ubuntu OVAL, CISA KEV, FIRST EPSS) and writes
+`vulns.json`. It makes no network call and works with `siem: none`. The KB lives at `$SCAN_VULNKB`
+(default `~/.local/share/scan-console/vulnkb.sqlite`) and is filled by `scan update-kb`, the only
+command that downloads (it needs both flags above), or copied in with `scan import-kb`. With no KB,
+or an empty one, the step is skipped and the run page and report say so. `scan rebuild` and
+`import-harness` re-run it. Each CVE carries a confidence: `banner` (the announced version only:
+shown as "not confirmed", never raised to critical by a rule), `distro` (exact Ubuntu package
+version) or `authenticated`. Rules can use `vuln_kev`, `vuln_epss_min` and `vuln_confidence_in`; a
+critical rule cannot list `banner`. The report's CVE section has summary cards and tables by device,
+product and CVE. Every no-fix row is counted and shown, and Appendix G also lists them (no CVSS
+shows in the tables as "CVSS unknown"); "distro-patched, unverified" matches go to Appendix H and no
+rule fires on them — Appendix H prints one row per device, port and product, listing every CVE id of
+that group. Both are still counted, by CVE. Every CVE the lookup decided also gets one of four tiers
+— `confirmed` (a distro or authenticated match), `likely` (a banner no distro data answers),
 `possible` (a distro-patched, unverified banner) and `ruled_out` — and the last of these is written
 to `vulns.json` under its own `ruled_out` key, one row per CVE with the release and package version
 that decided it, kept out of `vulns` so no rule, finding or risk total can read it as a
 vulnerability. The report's tiles, the console's run and device pages and `scan export-cves` all
-speak those four tiers. The section and `vulns.json` (`{knowledge_base, vulns, ruled_out}`)
-carry a "Knowledge base as of: NVD …, OVAL …, KEV …, EPSS …" line from the KB's feed dates. A
-rebuild whose step is skipped renames an earlier `vulns.json` to `vulns.stale.json`, never read.
+speak those four tiers. The section and `vulns.json` (`{knowledge_base, vulns, ruled_out}`) carry a
+"Knowledge base as of: NVD …, OVAL …, KEV …, EPSS …" line from the KB's feed dates. A rebuild whose
+step is skipped renames an earlier `vulns.json` to `vulns.stale.json`, never read.
 
 ## One-click free run
 
