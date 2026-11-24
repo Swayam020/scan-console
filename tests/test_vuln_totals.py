@@ -105,6 +105,8 @@ def test_not_recorded_ruled_out_is_none_not_zero():
 def test_a_ruled_out_status_row_inside_rows_counts_nowhere():
     t = vuln_totals(ROWS + [dict(RULED)], DEVICES, [])
     assert (t["matches"], t["possible"]) == (3, 1)
+    assert t["ruled_out"] == 1
+    assert vuln_totals(ROWS + [dict(RULED)], DEVICES, None)["ruled_out"] == 1
 
 
 def test_the_context_reads_its_counts_from_totals():

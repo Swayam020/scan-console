@@ -507,6 +507,7 @@ def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_netwo
     # every checked CVE comes first (the 6 rows: 3 distro, 2 banner, 1 unverified, + 1 CVE the
     # distro backport of 0204 rules out) and the counts this sentence always carried follow,
     # unchanged. Task 2 of docs/superpowers/plans/2026-11-16-vuln-tiers.md changed this line.
+    # 4 -> 5 CVEs matched: CVE-0000-0202, the no-fix row, now counts
     assert ("Checked 7 CVEs against the services found: 3 confirmed, 2 likely, "
             "1 possible (distro-patched, unverified), 1 ruled out by distro fixes; "
             "5 CVEs matched on 2 devices (1 known-exploited); 2 from service banners only, "
@@ -559,6 +560,8 @@ def test_2_a_no_fix_row_without_cvss_stays_in_the_main_tables_as_cvss_unknown(tm
     # one service holds both rows now: its highest known CVSS is 0502's (unknown never becomes low,
     # and never outranks a known score)
     assert v["by_device"]["rows"][0]["max_cvss_label"] == "5.0"
+    only = vulns_context([_nofix("CVE-0000-0501", None)], SSH_DEVICES, stage=None)
+    assert only["by_device"]["rows"][0]["max_cvss_label"] == "CVSS unknown"   # no known score at all
     ctx = _ctx(tmp_path)
     ctx["vulns"] = v
     html = report.render_html(ctx)

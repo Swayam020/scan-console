@@ -101,6 +101,7 @@ def vuln_totals(rows: list[dict], devices: list[dict], ruled_out: list[dict] | N
     `band()`. `ruled_out` is None when the run recorded no such key."""
     head = [r for r in rows if tier(r) in ("confirmed", "likely")]
     possible = [r for r in rows if tier(r) == "possible"]
+    by_status = [r for r in rows if tier(r) == "ruled_out"]    # a ruled-out row inside `rows` itself
     by_severity = dict.fromkeys(SEVERITY_BANDS, 0)
     for r in head:
         by_severity[band(r.get("cvss"))] += 1
@@ -111,7 +112,8 @@ def vuln_totals(rows: list[dict], devices: list[dict], ruled_out: list[dict] | N
             "not_confirmed": sum(1 for r in head if r.get("confidence") == "banner"),
             "by_severity": by_severity, "possible": len(possible),
             "possible_kev": sum(1 for r in possible if r.get("kev")),
-            "ruled_out": None if ruled_out is None else len(ruled_out)}
+            "ruled_out": (None if ruled_out is None and not by_status
+                          else len(ruled_out or []) + len(by_status))}
 
 
 def _score(cvss) -> float:

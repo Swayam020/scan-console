@@ -38,10 +38,8 @@ from html import unescape
 from pathlib import Path
 
 import pytest
-import yaml
 from test_web_runs import DONE_ID as RUN_ID, SITE, build, plant_run
 
-from app import web_runs
 from scanengine.report_vulns import TIERS, vulns_context
 from scanengine.run import StageState
 from scanengine.vulnkb.model import RULED_OUT, UNVERIFIED
