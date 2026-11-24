@@ -39,7 +39,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 
 from app.console import Console, console
-from scanengine import auditlog, engagement, tools
+from scanengine import auditlog, authorisation, engagement, tools
 from scanengine.site import NAME_RE, SiteError, hash_files, load_site, scope_sha256
 
 router = APIRouter()
@@ -157,7 +157,7 @@ def scope_page(request: Request, site: str):
     except (SiteError, OSError) as exc:             # a bad site is a panel, not a 500
         site_obj, site_error = None, str(exc)
     context = {"site": site, "error": site_error, "info": None, "files": [], "sha": None,
-               "engagements": [], "tools": _tool_rows(), "audit": _audit_tail(c, site)}
+               "engagements": [], "quickstart": False, "tools": _tool_rows(), "audit": _audit_tail(c, site)}
     if site_obj is not None:
         context["info"] = {"display_name": site_obj.display_name, "timezone": site_obj.timezone,
                            "siem_type": site_obj.siem_type, "siem_host": site_obj.siem_host or "",
@@ -173,4 +173,5 @@ def scope_page(request: Request, site: str):
         except SiteError:                           # gone between the load and the hash
             context["sha"] = None
         context["engagements"] = _engagement_rows(site_obj, datetime.now(timezone.utc))
+        context["quickstart"] = authorisation.site_refusal(site_obj) is None   # not example, not managed
     return c.render(request, "scope.html", context)

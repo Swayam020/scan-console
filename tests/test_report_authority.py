@@ -9,11 +9,14 @@ engagement run is unchanged. Pages that say a scan is refused until `scan engage
 """
 import json
 import re
+import shutil
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.manager import ScanRequest
+from scanengine import acktext
 from scanengine.report import build_context, render_html
 from scanengine.run import RunState
 from scanengine.site import load_site
@@ -142,3 +145,63 @@ def test_the_dashboard_with_no_sites_names_scan_quickstart(tmp_path):
     body = TestClient(create_app(runs_root, sites_root, launcher=None),
                       base_url="http://127.0.0.1:8765").get("/").text
     assert "No sites to show" in body and QUICKSTART in body
+
+
+# -- review fixes (fix round) --------------------------------------------------------------------------
+
+EVIL = {**RECORD, "by_user": "<script>alert(1)</script>", "on_host": "h<img src=x>"}
+
+
+def test_the_date_is_the_records_own_offset():
+    assert "on 2026-11-24 by" in acktext.sentence({**RECORD, "at": "2026-11-24T23:30:00-05:00"})
+
+
+def test_host_derived_fields_are_escaped_on_the_cover(tmp_path):
+    top = cover(free_html(tmp_path, EVIL))
+    assert "<script>alert(1)</script>" not in top and "&lt;script&gt;" in top
+    assert "<img src=x>" not in top
+
+
+def test_host_derived_fields_are_escaped_on_the_run_page(tmp_path, monkeypatch):
+    body = run_page(tmp_path, monkeypatch, EVIL, None)
+    assert "<script>alert(1)</script>" not in body and "<img src=x>" not in body
+    assert "&lt;script&gt;" in body
+
+
+def test_a_record_without_user_or_host_never_reads_none():
+    s = acktext.sentence({"at": AT, "gateway_mac": "aa:00:00:00:00:01"})
+    assert "None" not in s and "by an unrecorded user on an unrecorded host" in s
+
+
+def test_a_run_with_no_engagement_and_no_record_says_so(tmp_path):
+    top = cover(free_html(tmp_path, None))
+    assert "<div><span>Engagement</span><b>no engagement recorded</b></div>" in top
+
+
+def test_the_scope_page_says_an_engagement_run_is_refused(tmp_path):
+    _r, _s, _c, client = scope_build(tmp_path)
+    assert "an engagement run of this site will be refused" in scope_body(client)
+
+
+def test_the_example_site_is_never_told_to_quickstart(tmp_path):
+    _r, _s, _c, client = scope_build(tmp_path, site="example")
+    body = scope_body(client, "/sites/example/scope")
+    assert "scan engagement new" in body and QUICKSTART not in body
+
+
+def test_the_example_site_new_scan_page_has_no_quickstart_hint(tmp_path, monkeypatch):
+    app, _launcher, client = scans_build(tmp_path, monkeypatch)
+    sites = app.state.console.sites_root
+    shutil.copytree(sites / "lab", sites / "example")
+    (sites / "example" / "site.yml").write_text(
+        (sites / "example" / "site.yml").read_text().replace("name: lab", "name: example"))
+    for f in (sites / "example" / "engagements").glob("*.yml"):
+        f.unlink()
+    body = client.get("/scans/new?site=example").text
+    (help_text,) = re.findall(r'<p class="help">This site has no engagements.*?</p>', body, re.S)
+    assert "scan engagement new" in help_text and QUICKSTART not in help_text
+
+
+def test_the_dashboard_names_scan_site_new():
+    body = (Path(__file__).parents[1] / "app/templates/dashboard.html").read_text()
+    assert "scan site new NAME" in body and "scan sites add" not in body

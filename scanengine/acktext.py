@@ -14,8 +14,8 @@ def sentence(record: dict | None) -> str | None:
         when = datetime.fromisoformat(at).date().isoformat()
     except ValueError:
         when = at or "an unrecorded date"
-    text = (f"Authorised by a one-time acknowledgement on {when} by {record.get('by_user')} "
-            f"on {record.get('on_host')} (free/internal use).")
+    text = (f"Authorised by a one-time acknowledgement on {when} by {record.get('by_user') or 'an unrecorded user'} "
+            f"on {record.get('on_host') or 'an unrecorded host'} (free/internal use).")
     if record.get("gateway_mac") is None:
         reason = record.get("no_gateway_reason")
         text += (" The network was recognised by its address range only"

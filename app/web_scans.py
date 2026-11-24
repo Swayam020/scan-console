@@ -22,7 +22,7 @@ from fastapi.responses import RedirectResponse
 from app.console import Console, console
 from app.manager import RunInProgress, ScanRequest
 from app.security import check_token
-from scanengine import doctor, tools, vulns
+from scanengine import authorisation, doctor, tools, vulns
 from scanengine import exceptions as site_exceptions
 from scanengine.engagement import Engagement, EngagementError
 from scanengine.engagement import check as engagement_check, load_engagement
@@ -220,6 +220,7 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
     return c.render(request, "new_scan.html", {
         "sites": loadable, "broken": broken, "site_name": site_name, "site": site,
         "engagements": engagements, "profiles": profiles,
+        "quickstart": site is not None and authorisation.site_refusal(site) is None,
         "stage_options": _stage_options(values["profile"], values["stages"]),
         # the other profiles this page can be re-rendered for (`GET /scans/new?site=…&profile=…`): the
         # form has no script, so a new profile's stages are a page load away, not a live update
