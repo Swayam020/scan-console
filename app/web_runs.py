@@ -32,9 +32,9 @@ from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
 from scanengine import acktext
-from scanengine.run import RUN_ID_RE, check_schema
+from scanengine.run import check_schema
 from scanengine import cli, report, report_vulns, rulestats, vulns
-from scanengine.site import NAME_RE, SiteError, load_site
+from scanengine.site import SiteError, load_site
 from scanengine.sitelock import LockHeld, acquire
 
 router = APIRouter()
@@ -49,8 +49,9 @@ LOG_TAIL_BYTES = 16384            # the same window the manager tails for the st
 
 
 def _run_dir(c: Console, site: str, run_id: str):
-    """runs_root/<site>/<run id> for names that cannot climb or smuggle; anything else is a 404."""
-    if not (NAME_RE.fullmatch(site) and RUN_ID_RE.fullmatch(run_id)):
+    """runs_root/<site>/<run id> for names that cannot climb, smuggle or overflow (rundata.run_name_ok);
+    anything else is a 404."""
+    if not rundata.run_name_ok(site, run_id):
         raise HTTPException(status_code=404, detail=f"no run {site}/{run_id} on record")
     return c.runs_root / site / run_id
 

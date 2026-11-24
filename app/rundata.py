@@ -37,7 +37,7 @@ from scanengine import exceptions as site_exceptions, run, unclassified
 from scanengine.inventory import agent_active
 from scanengine.rules import SEVERITIES
 from scanengine.diff import profiles_comparable
-from scanengine.run import RUN_ID_RE
+from scanengine.run import RUN_ID_RE, run_id_ok
 from scanengine.site import NAME_RE
 
 INVENTORY_FILE, FINDINGS_FILE, DIFF_FILE, WAZUH_FILE = (
@@ -104,9 +104,15 @@ def unreadable_note(rd: RunData) -> str | None:
     return f"unreadable: {', '.join(rd.unreadable)}" if rd.unreadable else None
 
 
+def run_name_ok(site: str, run_id: str) -> bool:
+    """A site and run id that cannot climb, smuggle or overflow a file name."""
+    return bool(NAME_RE.fullmatch(site) and run_id_ok(run_id))     # NEXT 73: no ENAMETOOLONG 500
+
+
 def run_dir_for(runs_root: Path, site: str, run_id: str) -> Path | None:
-    """runs_root/<site>/<run id> for names that cannot climb or smuggle; None for anything else."""
-    if not (NAME_RE.fullmatch(site) and RUN_ID_RE.fullmatch(run_id)):
+    """runs_root/<site>/<run id> for names that cannot climb, smuggle or overflow; None for anything
+    else."""
+    if not run_name_ok(site, run_id):
         return None
     return runs_root / site / run_id
 

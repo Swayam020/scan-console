@@ -517,6 +517,15 @@ def test_run_refuses_a_run_id_that_is_not_a_run_id(site, tmp_path, capsys):
     assert not (tmp_path / "runs").exists()          # refused before anything was created
 
 
+@pytest.mark.parametrize("run_id", ["20261124_120000-" + "1" * 130,          # NEXT 73: over 128
+                                    "\uff12\uff10\uff12\uff16\uff11\uff11\uff12\uff14_120000"])  # fullwidth digits
+def test_run_refuses_a_run_id_the_console_could_not_open(site, tmp_path, capsys, run_id):
+    approve(site)
+    assert cli.main(run_args("--run-id", run_id)) == 2
+    assert "is not a run id" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
 def test_run_refuses_a_run_id_with_a_trailing_newline(site, tmp_path, capsys):
     # the console's manager calls `scan run --run-id` directly: a full match, never `^...$` + "\n"
     approve(site)
