@@ -439,7 +439,11 @@ def test_estimate_basis_stays_out_of_the_words():                  # N5
     counts = {"live": 3, "estimate_s": 60, "estimate_basis": "exact"}
     assert views.counts_text(counts) == "live 3 · estimate 1 min"
     js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
-    assert 'key !== "estimate_basis"' in js
+    # app.js hides it through its HIDDEN_COUNTS list (= scanengine.run.COUNTS_NOT_SHOWN, tied by
+    # tests/test_z0_leftovers.py); the page must still never print the basis
+    hidden = re.search(r"const HIDDEN_COUNTS = \[([^\]]*)\]", js)
+    assert hidden and '"estimate_basis"' in hidden.group(1)
+    assert "!HIDDEN_COUNTS.includes(key)" in js
 
 
 def test_share_basis_after_a_partial_ports_stage_counts_only_confirmed_hosts(tmp_path, monkeypatch):
