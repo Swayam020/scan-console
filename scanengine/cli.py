@@ -574,7 +574,10 @@ def cmd_run(args) -> int:
                          profile_definition=json.loads(json.dumps(profile, default=str)),
                          profile_sha256=profile_sha)
         state.save(run_dir)
-        resolved, notes = resolve_intensity(site.intensity, auth.intensity)
+        # no default-tls_parallel note (NEXT 55 d): it printed on every run whose site sets none, and
+        # run.json's tls counts already say where the value came from (`parallel_source`); a cap or
+        # a ceiling clamp is still said here
+        resolved, notes = resolve_intensity(site.intensity, auth.intensity, note_default=False)
         for note in notes:
             print(f"scan: warning: {note}", file=sys.stderr)
         # the run exists from here, so this one is said to a run that is really starting: the site

@@ -276,3 +276,11 @@ def pass_tree(root, nginx_templates=(NGINX_TEMPLATE,), files=True):
         (root / rel).write_text("id: nginx-detect\ninfo:\n  name: x\n  severity: info\n"
                                 "  tags: tech,nginx\n")
     return root
+
+
+def nuclei_pass_b(args) -> bool:
+    """A nuclei call's pass, from the file it writes (`-jle`): nuclei-pass-b*.jsonl, or a device
+    call's nuclei/<ip>[-<name>]-b.jsonl. Not from -stats: a B1 -t call asks for it too (NEXT 58 e)."""
+    jle = args[args.index("-jle") + 1]
+    name = jle.rsplit("/", 1)[-1]
+    return name.startswith("nuclei-pass-b") or (jle.startswith("nuclei/") and name.endswith("-b.jsonl"))

@@ -23,8 +23,8 @@ log, appended), with only what is left of the tool's ceiling, and not at all whe
 RETRY_FLOOR is left; a timeout is never retried. So the extra call never takes more than one
 ceiling, retry included. A 0 exit whose output cannot be read (a torn naabu line, an nmap XML that
 does not parse) is a failure too, not retried. If it still fails, or the ruleset cannot give the
-list (rules.yml unreadable, a broken built-in or site signature: autofragile raises), every live
-host with none of 22, 445 or 3389 confirmed is recorded in the counts as
+list (rules.yml unreadable, a broken built-in or site signature: autofragile raises), every
+address with none of 22, 445 or 3389 confirmed is recorded in the counts as
 `auto_fragile_fallback: [{ip, reason: "signature ports not listed"}]` (address order; the console
 prints `auto_fragile_fallback_count`) and the stage is partial. This stage cannot widen the scope:
 the hand-off after `ports` reads that field. A guard refusal or a tool that cannot start (Refused,
@@ -88,7 +88,7 @@ def run(ctx: StageContext) -> StageResult:
 
 
 def _fail_closed(run_dir: Path, ips: list[str], result: StageResult, why: str) -> StageResult:
-    """The signature ports were not listed (Z3): every live host with none of SPARING_PORTS
+    """The signature ports were not listed (Z3): every address with none of SPARING_PORTS
     confirmed (an unconfirmed port does not count; a host ports.json leaves out has none) is recorded
     for the hand-off as auto-fragile, and the stage is partial."""
     table = confirmed_only(json.loads((run_dir / "ports.json").read_text()))
@@ -97,7 +97,7 @@ def _fail_closed(run_dir: Path, ips: list[str], result: StageResult, why: str) -
     counts = result.counts | {"auto_fragile_fallback": [{"ip": ip, "reason": FALLBACK_REASON}
                                                         for ip in hosts],
                               "auto_fragile_fallback_count": len(hosts)}
-    reason = (f"{FALLBACK_REASON} ({why}): {len(hosts)} live host(s) with none of "
+    reason = (f"{FALLBACK_REASON} ({why}): {len(hosts)} address(es) with none of "
               f"{', '.join(map(str, SPARING_PORTS))} confirmed are treated as fragile")
     if result.state == "partial" and result.reason:
         reason = f"{result.reason}; {reason}"

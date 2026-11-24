@@ -261,14 +261,19 @@ note("httpx", start, sorted({url_ip(u) for u in urls}), os.path.basename(out), s
 _NUCLEI = '''
 start = time.monotonic()
 urls = values("-u")
-pass_a = "-stats" in ARGS                           # pass A carries -stats; pass B does not
+out = val("-jle")
+# the pass from the file it writes (as tests/helpers.nuclei_pass_b), not from -stats: a B1 -t call
+# asks for -stats too (NEXT 58 e). nuclei-pass-a[-<name>].jsonl / nuclei-pass-b[-<name>].jsonl
+# under today, nuclei/<ip>[-<name>]-a.jsonl / -b.jsonl per device
+name = os.path.basename(out)
+pass_a = (name.startswith("nuclei-pass-a") if name.startswith("nuclei-pass-")
+          else name.endswith("-a.jsonl"))
 per_url = TIMING["nuclei_pass_a_requests_per_url" if pass_a else "nuclei_pass_b_requests_per_url"]
 total = per_url * len(urls)
-if pass_a:
-    print("[INF] Requests: 0/%d" % total, flush=True)       # what the stage's estimate reads
+if "-stats" in ARGS:
+    print("[INF] Requests: 0/%d" % total, flush=True)       # what the stage's counts read
 sim = total / int(val("-rl"))                                # the guard's own injected -rl
 simulate(sim)
-out = val("-jle")
 open(out, "w").close()                                       # no findings: an empty export
 note("nuclei", start, sorted({url_ip(u) for u in urls}), os.path.basename(out), sim)
 '''

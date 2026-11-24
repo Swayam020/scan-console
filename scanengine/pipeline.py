@@ -12,7 +12,7 @@ classified (scanengine/autofragile.py, the ruleset loaded as the ports stage loa
 the ports stage's own fallback (`counts.auto_fragile_fallback`), recorded in run.json
 (`auto_fragile`), put into `ctx.scope` and, through `Guard.widen_scope`, into the guard. Every later
 stage filter, tls's own Ctx, the guard's #10 check, inventory and the report read one of the two.
-It fails closed. If classify raises, every live host with an open port is auto-fragile
+It fails closed. If classify raises, every address with an open port is auto-fragile
 ("classification failed: <reason>") and `ports` is partial. Any other error in the hand-off (a
 widen_scope refusal included) skips every stage after `ports` but wazuh (versions, smb, web, tls,
 ssh, and any probe stage added later) with that reason, and the run is partial. A set already recorded in run.json is applied the same way before the first stage (a
@@ -300,7 +300,7 @@ def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
 
 def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
     """(the classifier's {ip: {signature, why}}, None), or, when loading the ruleset (as
-    autofragile.extra_ports_or_why loads it) or classifying raises, (every live host with an open
+    autofragile.extra_ports_or_why loads it) or classifying raises, (every address with an open
     port in ports.json, unconfirmed ports included, as CLASSIFY_FAILED, the reason). A ports.json
     that cannot be read then raises: the hand-off fails closed on it."""
     try:
@@ -326,7 +326,7 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage) -> str
     try:
         found, why = _classified(ctx, oui_table)
         if why is not None:
-            _partial(stage, f"{why}: {len(found)} live host(s) with an open port are treated as "
+            _partial(stage, f"{why}: {len(found)} address(es) with an open port are treated as "
                             "fragile")
         for item in stage.counts.get("auto_fragile_fallback") or []:
             found.setdefault(item["ip"], {"signature": PORTS_FALLBACK, "why": item["reason"]})

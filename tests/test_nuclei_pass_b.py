@@ -129,7 +129,7 @@ def test_shipped_map_covers_the_seen_tech_and_header_facts_have_no_tag():
 # --- the web stage: Pass B from httpx's tech ------------------------------------------------
 import json                                                                # noqa: E402
 
-from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos  # noqa: E402
+from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos, nuclei_pass_b  # noqa: E402
 from scanengine.intensity import SCALE, TODAY                              # noqa: E402
 from scanengine.stages import web                                          # noqa: E402
 
@@ -144,7 +144,7 @@ def run_web(tmp_path, tech_by_ip, intensity=SCALE, tree=None, tools=("nuclei", "
             (tmp_path / "httpx.json").write_text("".join(json.dumps(
                 {"url": f"http://{ip}:80", "host": ip, "port": "80", "scheme": "http",
                  "tech": tech}) + "\n" for ip, tech in tech_by_ip.items()))
-        elif tool == "nuclei" and "-stats" not in args and on_b:
+        elif tool == "nuclei" and nuclei_pass_b(args) and on_b:
             on_b(args)
         return 0
 
@@ -156,7 +156,7 @@ def run_web(tmp_path, tech_by_ip, intensity=SCALE, tree=None, tools=("nuclei", "
 
 
 def b_calls(guard):
-    return [a for t, a in guard.calls if t == "nuclei" and "-stats" not in a]
+    return [a for t, a in guard.calls if t == "nuclei" and nuclei_pass_b(a)]
 
 
 def test_stage_runs_pass_b_with_the_selected_templates_and_no_as(tmp_path):
@@ -164,7 +164,7 @@ def test_stage_runs_pass_b_with_the_selected_templates_and_no_as(tmp_path):
     (args,) = b_calls(guard)
     assert "-as" not in args
     assert args == ["-u", f"http://{IP_A}:80", "-t", NGINX_TEMPLATE,
-                    "-jle", f"nuclei/{IP_A}-b.jsonl", "-nc"]
+                    "-jle", f"nuclei/{IP_A}-b.jsonl", "-stats", "-si", "30", "-nc"]
     c = result.counts
     assert c["pass_b_rule"] == "B-tech/v3" and c["pass_b_templates_selected"] == 1
     assert c["pass_b_dropped_tags"] == {} and c["pass_b_services_without_tags"] == 0
@@ -225,9 +225,10 @@ def test_no_httpx_falls_back_to_as_under_scale(tmp_path):
 
     guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: []}, tools=("nuclei",), on_b=on_b)
     assert sorted(a[1] for a in b_calls(guard)) == [f"http://{IP_A}:80", f"http://{IP_B}:80"]
-    assert all("-as" in a and "-t" not in a for a in b_calls(guard))
+    assert all("-as" in a and "-t" not in a and "-stats" not in a for a in b_calls(guard))   # R2
     c = result.counts
     assert c["pass_b_fallback"] == "httpx unusable" and c["pass_b_rule"] == "B-as/fallback"
+    assert c["pass_b_total_requests"] == "not available"   # -as calls sent requests: never a false 0
     assert c["pass_b_services_without_tags"] == 1     # read from the -as logs, not a made-up 0
     assert result.state == "done"
 
@@ -248,8 +249,9 @@ def test_unreadable_tag_map_falls_back_and_reports(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "PASS_B_TAGS_FILE", bad)
     guard, result = run_web(tmp_path, {IP_A: ["Nginx"]})
     (args,) = b_calls(guard)
-    assert "-as" in args and "-t" not in args
+    assert "-as" in args and "-t" not in args and "-stats" not in args               # R2
     assert result.counts["pass_b_fallback"].startswith("tag map unreadable: ")
+    assert result.counts["pass_b_total_requests"] == "not available"
     assert result.counts["pass_b_rule"] == "B-as/fallback"
 
 
@@ -265,8 +267,9 @@ def test_empty_tag_map_falls_back(tmp_path, monkeypatch):
 def test_no_templates_dir_falls_back(tmp_path):
     guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, tree=tmp_path / "missing-tree")
     (args,) = b_calls(guard)
-    assert "-as" in args and "-t" not in args
+    assert "-as" in args and "-t" not in args and "-stats" not in args               # R2
     assert result.counts["pass_b_fallback"] == "no templates dir"
+    assert result.counts["pass_b_total_requests"] == "not available"
 
 
 def test_empty_tech_with_httpx_makes_no_pass_b(tmp_path):
@@ -274,6 +277,7 @@ def test_empty_tech_with_httpx_makes_no_pass_b(tmp_path):
     assert b_calls(guard) == []
     assert "pass_b_fallback" not in result.counts
     assert result.counts["pass_b_rule"] == "B-tech/v3"
+    assert result.counts["pass_b_total_requests"] == 0      # no B1 call: nothing sent, a true 0
 
 
 def test_a_failing_pass_b_call_is_not_pass_b_done(tmp_path):
@@ -286,7 +290,7 @@ def test_a_failing_pass_b_call_is_not_pass_b_done(tmp_path):
                 {"url": f"http://{IP_A}:80", "host": IP_A, "port": "80", "scheme": "http",
                  "tech": ["Nginx"]}) + "\n")
             return 0
-        return 0 if "-stats" in args else 2
+        return 2 if nuclei_pass_b(args) else 0
 
     ctx = make_ctx(tmp_path, FakeGuard(tmp_path, handler=handler),
                    scope=make_scope(["192.0.2.0/24"]), profile={"nuclei": True},
@@ -361,7 +365,7 @@ def test_unmapped_keys_say_not_run_until_pass_b_has_run(tmp_path):
                 {"url": f"http://{IP_A}:80", "host": IP_A, "port": "80", "scheme": "http",
                  "tech": ["Odd Thing"]}) + "\n")
             return 0
-        return 0 if "-stats" in args else 2          # pass B fails
+        return 2 if nuclei_pass_b(args) else 0          # pass B fails
 
     guard = FakeGuard(tmp_path, handler=handler)
     ctx = make_ctx(tmp_path, guard, scope=make_scope(["192.0.2.0/24"]), profile={"nuclei": True},
@@ -428,13 +432,17 @@ def broad_tree(tmp_path, tag="zebra", n=PASS_B_TAG_MAX + 1, small=("quokka", 2))
 
 
 def test_unrecognised_over_cap_name_runs_as_for_that_device_only(tmp_path):
+    # the B1 device's log carries its stats line: the -as device's requests are still uncounted,
+    # so the total must say "not available", never the B1 device's count alone
     guard, result = run_web(tmp_path, {IP_A: ["Zebra", "Nginx"], IP_B: ["Nginx"]},
-                            tree=broad_tree(tmp_path))
+                            tree=broad_tree(tmp_path), on_b=_stats_writer(tmp_path, {IP_B: 40}))
     by_ip = {a[1]: a for a in b_calls(guard)}
     assert "-as" in by_ip[f"http://{IP_A}:80"] and "-t" not in by_ip[f"http://{IP_A}:80"]
+    assert "-stats" not in by_ip[f"http://{IP_A}:80"] and "-stats" in by_ip[f"http://{IP_B}:80"]
     assert by_ip[f"http://{IP_B}:80"][2:4] == ["-t", NGINX_TEMPLATE]
     c = result.counts
     assert c["pass_b_as_fallback"] == {"zebra": 1}
+    assert c["pass_b_total_requests"] == "not available"
     assert c["pass_b_templates_selected"] == 1      # only the -t device's list
     assert c["pass_b_services_without_tags"] == 0
     assert c["pass_b_unmapped_tech"] == {"zebra": 1}
@@ -481,7 +489,7 @@ def test_as_fallback_says_not_run_when_pass_b_fails(tmp_path):
                 {"url": f"http://{IP_A}:80", "host": IP_A, "port": "80", "scheme": "http",
                  "tech": ["Zebra"]}) + "\n")
             return 0
-        return 0 if "-stats" in args else 2
+        return 2 if nuclei_pass_b(args) else 0
 
     ctx = make_ctx(tmp_path, FakeGuard(tmp_path, handler=handler),
                    scope=make_scope(["192.0.2.0/24"]), profile={"nuclei": True},
@@ -508,3 +516,37 @@ def test_as_device_nuclei_skip_is_counted_as_without_tags(tmp_path):
                             tree=broad_tree(tmp_path), on_b=on_b)
     assert result.counts["pass_b_as_fallback"] == {"zebra": 1}
     assert result.counts["pass_b_services_without_tags"] == 1
+
+
+
+# --- NEXT 58 e: Pass B's request total, from each B1 -t call's own -stats line -------------------
+def _stats_writer(tmp_path, totals):
+    """on_b: write nuclei's exit stats line into the call's log (nuclei/<ip>-b.log), per address."""
+    def on_b(args):
+        jle = args[args.index("-jle") + 1]
+        ip = jle.rsplit("/", 1)[-1].rsplit("-", 1)[0]
+        if ip in totals:
+            (tmp_path / jle.replace(".jsonl", ".log")).write_text(
+                f"[0:00:09] | Templates: 1 | Hosts: 1 | RPS: 9 | Matched: 0 | Errors: 0 | "
+                f"Requests: {totals[ip]}/{totals[ip]} (100%)\n")
+    return on_b
+
+
+def test_pass_b_total_requests_sums_every_b1_calls_stats_line(tmp_path):
+    _g, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: ["Nginx"]},
+                         on_b=_stats_writer(tmp_path, {IP_A: 40, IP_B: 2}))
+    assert result.counts["pass_b_total_requests"] == 42
+
+
+def test_a_b1_call_without_its_stats_line_leaves_the_total_not_available(tmp_path):
+    _g, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: ["Nginx"]},
+                         on_b=_stats_writer(tmp_path, {IP_A: 40}))
+    assert result.counts["pass_b_total_requests"] == "not available"      # never an undercount
+
+
+def test_today_pass_b_has_no_stats_flag_and_no_total(tmp_path):
+    def on_b(args):          # a stats line in today's own Pass B log: the total must still not read it
+        (tmp_path / web.PASS_B_LOG).write_text("[0:00:09] | Requests: 40/40 (100%)\n")
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, intensity=TODAY, on_b=on_b)
+    assert all("-stats" not in a for a in b_calls(guard))                 # R2: main's -as argv
+    assert result.counts["pass_b_total_requests"] == "not available"
