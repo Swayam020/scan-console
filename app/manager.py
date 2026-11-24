@@ -44,12 +44,28 @@ TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool ma
 KILLED_BY_CONSOLE = "killed by console"        # what a forced kill leaves on the stage under way
 
 
+JUNK_SHOWN = 40                  # at most this many characters of each junk line's repr in a note
+
+
+def _junk_entry(line: str) -> str:
+    """One junk line as a note names it: its repr, or, when that is longer than JUNK_SHOWN, the
+    start of it ending in "…" plus the line's length, so a 5000-character line cannot fill the
+    run.json reason and the audit log. The cut is made on the repr, so escapes count too."""
+    whole = repr(line)
+    if len(whole) <= JUNK_SHOWN:
+        return whole
+    shown = line[:JUNK_SHOWN]
+    while len(repr(shown + "…")) > JUNK_SHOWN:
+        shown = shown[:-1]
+    return f"{shown + '…'!r} ({len(line)} chars)"
+
+
 def _junk_pgids_note(junk: list[str]) -> str:
-    """One sentence naming every tool-pgids line that is not a whole number (audit 18). A line the
+    """One sentence naming every tool-pgids line that names no process group (audit 18). A line the
     guard did not write — a torn append, a hand-edit — names no group this console can kill, so a
     tool may still be scanning: said out loud, never dropped as if the file had said nothing."""
     return ("tool-pgids held " + ("a line" if len(junk) == 1 else f"{len(junk)} lines")
-            + " that is not a process group id: " + ", ".join(repr(line) for line in junk))
+            + " that is not a process group id: " + ", ".join(_junk_entry(line) for line in junk))
 
 
 class RunInProgress(Exception):
@@ -149,13 +165,20 @@ def _proc_argv(pid: int) -> list[str] | None:
 PGID_MAX = 2 ** 31 - 1                                     # the largest pid_t
 
 
-def _is_pgid_line(line: str) -> bool:
-    """A tool-pgids line that can name a process group: ASCII digits ("²" is a digit to isdigit but
-    not to int) whose value is 1 .. PGID_MAX. "0" would mean our own group, and a longer number (two
-    pids joined by a torn append) no pid_t holds. Leading zeros are dropped before the length test,
-    so int() never meets more digits than a pid has (and never the 4300-digit str limit)."""
-    return (line.isascii() and line.isdigit() and len(line.lstrip("0")) <= len(str(PGID_MAX))
-            and 0 < int(line) <= PGID_MAX)
+PGID_DIGITS = len(str(PGID_MAX))                           # 10: no pid_t needs more
+
+
+def _pgid(line: str) -> int | None:
+    """The process group a tool-pgids line names, or None when it names none: ASCII digits only
+    ("²" is a digit to isdigit but not to int), at most PGID_DIGITS characters in all, and a value of
+    1 .. PGID_MAX. "0" would mean our own group; a longer line (two pids joined by a torn append, or
+    one padded with zeros past any pid_t) is no pgid, whatever its value. The length is checked on
+    the whole line before int() runs, and int() parses only the digits left after the leading zeros,
+    so it never meets more than PGID_DIGITS digits (nor Python's 4300-digit limit)."""
+    if not (line.isascii() and line.isdigit()) or len(line) > PGID_DIGITS:
+        return None
+    value = int(line.lstrip("0") or "0")
+    return value if 0 < value <= PGID_MAX else None
 
 
 def _tool_pgids(run_dir: Path) -> list[int]:
@@ -164,7 +187,7 @@ def _tool_pgids(run_dir: Path) -> list[int]:
         lines = (run_dir / "tool-pgids").read_text().split()
     except OSError:
         return []
-    return [int(line) for line in lines if _is_pgid_line(line)]
+    return [pgid for pgid in map(_pgid, lines) if pgid is not None]
 
 
 def _tool_pgid_junk(run_dir: Path) -> list[str]:
@@ -174,7 +197,7 @@ def _tool_pgid_junk(run_dir: Path) -> list[str]:
         lines = (run_dir / "tool-pgids").read_text().split()
     except OSError:
         return []
-    return [line for line in lines if not _is_pgid_line(line)]
+    return [line for line in lines if _pgid(line) is None]
 
 
 def _tool_exes(tools: dict) -> set[str]:
@@ -389,7 +412,10 @@ class ScanManager:
         if state is None or state.state != "running" or self._engine_pid_alive(run_dir):
             return False               # no such run, already over, or an engine still working on it
         kill_tool_groups(run_dir, state.tools)
-        return self._mark_stopped(run_dir, "engine gone, stopped by console")
+        # junk lines are named here too, as on the forced stop: never dropped in silence (audit 18)
+        note = self._report_junk_pgids(run_dir, _tool_pgid_junk(run_dir))
+        reason = "engine gone, stopped by console"
+        return self._mark_stopped(run_dir, f"{reason}; {note}" if note else reason)
 
     def _kill_tool_groups(self, run_dir: Path) -> str:
         """Kill the tool groups the guard recorded, re-reading the list between passes: a guard
@@ -521,8 +547,10 @@ class ScanManager:
             if state.state != "running" or self._engine_pid_alive(run_dir):
                 continue
             kill_tool_groups(run_dir, state.tools)          # before rewriting: they may still run
+            note = self._report_junk_pgids(run_dir, _tool_pgid_junk(run_dir))     # audit 18
             state.state, state.finished = "interrupted", now_iso()
-            self._stop_running_stages(state, "console restarted")
+            self._stop_running_stages(state, f"console restarted; {note}" if note
+                                      else "console restarted")
             state.save(run_dir)
             fixed.append(run_dir.name)
         return fixed

@@ -708,3 +708,15 @@ def test_lan_run_stamps_that_are_strings_still_go_through(lan_client, odd_run):
     lan = _strict(lan_client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
     assert lan["run"]["started"] == "2026-11-24T10:00:00+05:30"
     assert lan["run"]["finished"] == "2026-11-24T10:05:00+05:30"
+
+
+def test_the_lan_run_event_finished_is_a_string_or_none(client, lan_client, odd_run):
+    _rewrite(odd_run, finished=5)
+    lan = _strict(lan_client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
+    run_events = [e for e in lan["events"] if e["type"] == "run"]
+    assert run_events and all(e["finished"] is None for e in run_events)
+    loop = _strict(client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
+    assert [e["finished"] for e in loop["events"] if e["type"] == "run"] == [5]   # the analyst shape as written
+    _rewrite(odd_run, finished="2026-11-24T10:05:00+05:30")
+    lan = _strict(lan_client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
+    assert [e["finished"] for e in lan["events"] if e["type"] == "run"] == ["2026-11-24T10:05:00+05:30"]

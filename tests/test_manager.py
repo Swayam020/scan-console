@@ -927,7 +927,9 @@ def test_status_of_a_run_with_an_odd_start_stamp_has_no_elapsed(runs_root, start
 # -- Task 4b fix round 1: a tool-pgids line that is no pgid never stops recover or a stop ------------
 
 PGID_MAX = 2 ** 31 - 1
-ODD_PGID_LINES = ["²", "1" * 30, "12345671234567", "0", "9" * 5000]     # 14 digits: two pids joined
+# 14 digits: two pids joined; "0"*4301: past int()'s 4300-digit limit; a padded "1" longer than any
+# pid_t (10 digits) is junk too, pinned: a guard writes str(pid), never a 5001-character line
+ODD_PGID_LINES = ["²", "1" * 30, "12345671234567", "0", "9" * 5000, "0" * 4301, "0" * 5000 + "1"]
 GOOD_PGID = 4041
 
 
@@ -1028,7 +1030,7 @@ def test_a_forced_stop_with_odd_tool_pgid_lines_reaches_mark_stopped_and_names_e
     reason = state.stages["discover"].reason
     assert reason.startswith(KILLED_BY_CONSOLE)
     for line in ODD_PGID_LINES:
-        assert repr(line) in reason, line[:20]
+        assert manager_module._junk_entry(line) in reason, line[:20]
     assert "scan: warning:" in capfd.readouterr().err
 
 
@@ -1038,3 +1040,83 @@ def test_kill_tool_groups_skips_a_group_getsid_refuses(runs_root, os_spies, exc)
     plant_pgids(run_dir, 4042, GOOD_PGID)
     os_spies["getsid"].raises[4042] = exc
     assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [GOOD_PGID]
+
+
+# -- Task 4b fix round 2: junk named on every kill path, each entry capped ---------------------------
+
+def _junk_records(runs_root):
+    audit = runs_root / SITE / "audit.jsonl"
+    return [r for r in map(json.loads, audit.read_text().splitlines()) if r.get("result") == "NOTED"] \
+        if audit.is_file() else []
+
+
+def test_a_pgid_line_is_parsed_from_at_most_ten_digits(runs_root):
+    assert manager_module._pgid("0" * 4301) is None              # never meets int()'s digit limit
+    assert manager_module._pgid("0" * 5000 + "1") is None        # longer than any pid_t: junk
+    assert manager_module._pgid("0001") == 1 and manager_module._pgid("2147483647") == PGID_MAX
+    assert manager_module._pgid("2147483648") is None and manager_module._pgid("0000000000") is None
+    assert manager_module._pgid("+12") is None and manager_module._pgid("") is None
+
+
+def test_recover_names_the_junk_lines_in_the_reason_and_the_audit_log(runs_root, os_spies, capfd):
+    run_dir = _odd_pgids_run(runs_root)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert reason.startswith("console restarted; tool-pgids held 7 lines"), reason[:80]
+    noted = _junk_records(runs_root)
+    assert len(noted) == 1 and noted[0]["run"] == RUN_ID and noted[0]["tool"] == "tool-pgids"
+    for line in ODD_PGID_LINES:
+        entry = manager_module._junk_entry(line)
+        assert entry in reason and entry in noted[0]["reason"], line[:20]
+    assert "scan: warning:" in capfd.readouterr().err
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
+
+
+def test_recover_with_a_clean_pgid_list_says_nothing_more(runs_root, os_spies):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text("0\n")
+    plant_pgids(run_dir, GOOD_PGID)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert RunState.load(run_dir).stages["discover"].reason == "console restarted"
+    assert _junk_records(runs_root) == []
+
+
+def test_a_dead_engine_stop_names_the_junk_lines_in_the_reason_and_the_audit_log(runs_root, os_spies,
+                                                                                  capfd):
+    run_dir = _odd_pgids_run(runs_root)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    state = RunState.load(run_dir)
+    assert state.state == "stopped"
+    reason = state.stages["discover"].reason
+    assert reason.startswith("engine gone, stopped by console; tool-pgids held 7 lines"), reason[:80]
+    noted = _junk_records(runs_root)
+    assert len(noted) == 1 and noted[0]["run"] == RUN_ID
+    for line in ODD_PGID_LINES:
+        assert manager_module._junk_entry(line) in reason, line[:20]
+    assert "scan: warning:" in capfd.readouterr().err
+
+
+def test_a_dead_engine_stop_with_a_clean_pgid_list_keeps_its_reason(runs_root, os_spies):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text("0\n")
+    plant_pgids(run_dir, GOOD_PGID)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert RunState.load(run_dir).stages["discover"].reason == "engine gone, stopped by console"
+    assert _junk_records(runs_root) == []
+
+
+def test_each_junk_entry_is_capped_and_carries_its_length(runs_root, os_spies):
+    run_dir = _odd_pgids_run(runs_root)
+    ScanManager(runs_root).recover()
+    assert manager_module._junk_entry("not-a-pid") == "'not-a-pid'"            # short: as it was
+    long_entry = manager_module._junk_entry("0" * 4301)
+    assert long_entry.startswith("'000") and long_entry.endswith("…' (4301 chars)"), long_entry
+    assert len(long_entry) <= 40 + len(" (4301 chars)")
+    odd = manager_module._junk_entry("\x01" * 100)                             # repr escapes: still capped
+    assert len(odd) <= 40 + len(" (100 chars)") and odd.endswith("(100 chars)")
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert len(reason) < 600, len(reason)                    # 7 lines of up to 5001 chars, capped
+    assert "0" * 100 not in reason and "9" * 100 not in reason
+    assert len(_junk_records(runs_root)[0]["reason"]) < 600

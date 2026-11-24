@@ -771,7 +771,7 @@ def _list(item) -> tuple:
 
 _PORTS = _list(_obj(LAN_DIFF_PORT, product=RAW))      # the inventory's ports[].product, as there
 _LAN_EVENT_SHAPES = {
-    "run": _obj(LAN_EVENTS["run"]),
+    "run": _obj(LAN_EVENTS["run"], finished=TEXT),     # a stamp: a string or None, as run.finished
     "sweep": _obj(LAN_EVENTS["sweep"]),
     "device": _obj(LAN_EVENTS["device"], record=_obj(
         LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, fragile=BOOL, vendor=RAW)),
