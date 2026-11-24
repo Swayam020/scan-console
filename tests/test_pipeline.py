@@ -22,6 +22,10 @@ def setup(tmp_path):
     run = tmp_path / "20261112_145000"
     run.mkdir()
     shutil.copy(CONFIG / "rules.yml", run / "rules.yml")   # make_ctx uses run_dir as config_dir
+    # what a ports stage that found no live host leaves: the Z0.2 hand-off after `ports` classifies
+    # from these, so a stub ports stage's run has something to judge (nothing) and goes on
+    (run / "hosts.json").write_text("[]")
+    (run / "ports.json").write_text("{}")
     return run
 
 

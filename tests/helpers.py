@@ -113,6 +113,20 @@ class FakeGuard:
         except Refused as exc:
             self.grammar_refusals.append(f"{tool} {args!r}: {exc}")
 
+    def widen_scope(self, scope: Scope) -> None:
+        """Guard.widen_scope (the Z0.2 hand-off) for the fake: what the grammar is vetted against
+        becomes `scope`, refused (Refused raised, nothing changed) by the real guard's own superset
+        check (`guard.widen_refusal`) against the scope it vets with now."""
+        from scanengine.grammar import Refused
+        from scanengine.guard import widen_refusal
+        current = self.vet_scope or make_scope(*DEFAULT_TEST_SCOPE)
+        if self.vet_names.pairs and self.vet_scope is None:
+            current = current.with_names(self.vet_names)
+        problem = widen_refusal(current, scope)
+        if problem is not None:
+            raise Refused(problem)
+        self.vet_scope = scope
+
     def mass_parallel(self) -> int:
         """What the real Guard injects as testssl-mass MAX_PARALLEL for self.intensity."""
         from scanengine.intensity import DEFAULT_INTENSITY, tls_parallel_of
