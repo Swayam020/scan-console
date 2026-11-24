@@ -273,11 +273,12 @@ def _oui_check(oui_path, now: datetime) -> Check:
     own words rather than in a second version of them — and a table from last quarter still answers,
     from last quarter. Since Z0 a missing table, once any host is on-link, costs the scan its deep
     probes on every live host with an open port (the fragile check fails closed and judges no
-    host; NO_VENDOR_TABLE_RUN says so); it still
-    only annotates, as spec §5 says, until Swayam rules on making it blocking (Z0 final review S3)."""
+    host; NO_VENDOR_TABLE_RUN says so). So a missing
+    table is BLOCKING (Swayam 24 Nov, PEN-RECS-24N-2, DQ3); `scan run --allow-gaps` still starts past
+    it and records it. An old table only annotates: it still names makers."""
     path = Path(oui_path) if oui_path is not None else oui.DEFAULT_OUI
     if not path.is_file():
-        return Check("oui", False, analyse.NO_VENDOR_TABLE_RUN, OUI_FIX, False)
+        return Check("oui", False, analyse.NO_VENDOR_TABLE_RUN, OUI_FIX, True)   # DQ3: blocking
     days = _days_since(_as_moment(path), now)
     if days > OUI_MAX_AGE_DAYS:
         return Check("oui", False, OUI_OLD.format(days=days), OUI_FIX, False)

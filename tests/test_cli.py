@@ -1126,21 +1126,22 @@ def test_doctor_of_a_complete_site_exits_0_and_names_the_descriptor(tmp_path, mo
     assert "[ok ] tool:nmap" in out              # `doctor.render` ran, this host's tools read ok
 
 
-def test_doctor_reports_a_missing_vendor_table_and_still_allows_the_run(tmp_path, monkeypatch,
-                                                                        capsys):
-    """A table that is not there is the analyse step's own sentence and not a second version of it,
-    and it costs a run the roles a maker gives rather than the run (spec §5): rc 0, with the one
-    command that fixes it — the `cmd_update_oui` the product already ships — printed as a fix."""
+def test_doctor_reports_a_missing_vendor_table_and_blocks_the_run(tmp_path, monkeypatch, capsys):
+    """Since Z0 a table that is not there costs the whole run its deep probes once any host is
+    on-link (the fragile check fails closed), so the doctor blocks (Swayam 24 Nov, PEN-RECS-24N-2,
+    DQ3): rc 1, the [MISS] line with the one command that fixes it, and the count saying a run is
+    refused until it is fixed; `scan run --allow-gaps` still starts it and records the gap."""
     site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
     approve(site)
     monkeypatch.setattr(oui, "DEFAULT_OUI", tmp_path / "no-oui" / "oui.csv")
     assert not (tmp_path / "no-oui" / "oui.csv").exists()
     capsys.readouterr()
-    assert cli.main(doctor_args()) == 0
+    assert cli.main(doctor_args()) == 1
     out = capsys.readouterr().out
-    assert said(out, "oui") and said(out, "oui")[0].startswith("[WARN]")
+    assert said(out, "oui") and said(out, "oui")[0].startswith("[MISS]")
     assert "fix: scan update-oui" in out
-    assert "scan run is allowed for this site" in out
+    assert BLOCKED in out
+    assert "scan run is allowed for this site" not in out
 
 
 def test_doctor_prints_a_site_exception_problem_and_still_allows_the_run(tmp_path, monkeypatch,
