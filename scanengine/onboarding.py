@@ -43,7 +43,9 @@ PROPOSED_NOTE = ("# This machine's own network, as scan scope propose found it. 
                  "# propose --write then refuses this file without --replace.\n")
 TEMPLATE_REFUSAL = (f"sites/{TEMPLATE_SITE} is the template: make a site of your own with "
                     f"scan site new")
+MANAGED_REFUSAL = "a managed site: use its engagement"   # D-26 [R:M6]
 NO_NETWORK = "no network to propose: connect this machine to the network you want to scan"
+ONE_NETWORK = "one network per scan for now: drop the others with --remove CIDR"   # ONECLICK-2 F
 
 SITE_YML_NOTE = ("# Site config written by `scan site new`; edit it by hand from here.\n"
                  "# It holds no secrets. Every key this file may carry, and what it does, is\n"
@@ -263,27 +265,34 @@ def _replace_text(f: Path, text: str) -> None:
 def write_proposed_scope(site_dir: Path, cidrs: tuple[str, ...], *, replace: bool) -> None:
     """Write `cidrs` as this site's scope.allow, the way `scan scope propose --write` does.
 
-    Allowed over an allow file that is empty, the template's own copy, or one this command wrote
-    (its first line is PROPOSED_MARK); any other is a person's and is overwritten only with
-    `replace=True`. A scope.deny that is still the template's copy is cut to its comment header (the
-    template's gateway line is a documentation address, not this network's); any other deny is
-    kept as it is, and scope.fragile is never touched. `no_deny_list` is never written (ONECLICK-2 G):
-    an empty deny stays the warning it is. scope.allow is replaced before scope.deny, so a write that
-    stops between the two leaves the template's deny in place: narrower, never wider. The site is
-    then loaded, so a write the engine would refuse is said here."""
+    Refused on the template [R:M10] and on a managed site (any `engagements/*.yml`, D-26 [R:M6]),
+    `replace` or not, and for anything but one network (ONECLICK-2 F). Allowed over an allow file
+    that is empty, the template's own copy, or one this command wrote (its first line is
+    PROPOSED_MARK); any other is a person's and is overwritten only with `replace=True`. A scope.deny
+    or scope.fragile that is still the template's copy is cut to its comment header (the template's
+    gateway and printer lines are documentation addresses, not this network's, and must never be
+    bound into an acknowledgement); any other deny or fragile file is kept as it is. `no_deny_list`
+    is never written (ONECLICK-2 G): an empty deny stays the warning it is. scope.allow is replaced
+    first, so a write that stops after it leaves the template's deny and fragile in place: narrower,
+    never wider. A file that already holds what it would be given is left alone. The site is then
+    loaded, so a write the engine would refuse is said here."""
     d = Path(site_dir)
     refusal = template_refusal(d)
     if refusal:
         raise OnboardingError(refusal)
+    if any((d / "engagements").glob("*.yml")):
+        raise OnboardingError(MANAGED_REFUSAL)
     if not cidrs:
         raise OnboardingError(NO_NETWORK)
+    if len(cidrs) != 1:
+        raise OnboardingError(ONE_NETWORK)
     nets = []
     for c in cidrs:
         try:
             nets.append(str(ipaddress.IPv4Network(c, strict=True)))
         except ValueError as exc:
             raise OnboardingError(f"{c!r} is not a network address: {exc}") from None
-    allow, deny = d / "scope.allow", d / "scope.deny"
+    allow = d / "scope.allow"
     if not replace and not _ours_to_rewrite(allow):
         raise OnboardingError(f"{allow}: not written by scan scope propose (its first line is not "
                               f"{PROPOSED_MARK!r}): a scope someone edited by hand; nothing written. "
@@ -291,7 +300,8 @@ def write_proposed_scope(site_dir: Path, cidrs: tuple[str, ...], *, replace: boo
     text = proposed_allow_text(tuple(nets))
     if not (allow.exists() and allow.read_bytes() == text.encode("utf-8")):
         _replace_text(allow, text)
-    template_deny = TEMPLATE_DIR / "scope.deny"
-    if deny.exists() and template_deny.is_file() and deny.read_bytes() == template_deny.read_bytes():
-        _replace_text(deny, _comment_header(template_deny.read_text(encoding="utf-8")))
+    for fname in ("scope.deny", "scope.fragile"):
+        f, template = d / fname, TEMPLATE_DIR / fname
+        if f.exists() and template.is_file() and f.read_bytes() == template.read_bytes():
+            _replace_text(f, _comment_header(template.read_text(encoding="utf-8")))
     load_site(d.name, root=d.parent)

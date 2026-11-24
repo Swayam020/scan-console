@@ -144,7 +144,7 @@ def test_write_on_fresh_site(sites, monkeypatch, capsys):
     assert allow == onboarding.proposed_allow_text(("192.0.2.0/24",))
     assert allow.startswith(PROPOSED_MARK + "\n") and allow.endswith("\n192.0.2.0/24\n")
     assert (d / "scope.deny").read_text(encoding="utf-8") == header(TEMPLATE_DIR / "scope.deny")
-    assert (d / "scope.fragile").read_bytes() == (TEMPLATE_DIR / "scope.fragile").read_bytes()
+    assert (d / "scope.fragile").read_text(encoding="utf-8") == header(TEMPLATE_DIR / "scope.fragile")
     assert "no_deny_list" not in (d / "site.yml").read_text(encoding="utf-8")       # ONECLICK-2 G
     assert "no_deny_list" not in yaml.safe_load((d / "site.yml").read_text(encoding="utf-8"))
     site = load_site("lab")
@@ -289,10 +289,18 @@ def test_json_output_shape(sites, monkeypatch, capsys):
     assert isinstance(doc["discover_estimate_s"], int) and doc["discover_estimate"]
     assert doc["token"] == authorisation.network_token(n)
     assert set(doc) == {"site", "networks", "removed", "excluded", "notes", "discover_estimate_s",
-                        "discover_estimate", "token", "written"}
+                        "discover_estimate", "token", "written", "unchanged", "replaced"}
     # written, and two networks: no token, and the one-network line among the notes
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--json", "--write") == 0
-    assert json.loads(capsys.readouterr().out)["written"] is True
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["written"] is True and doc["unchanged"] is False
+    assert doc["replaced"] == []                  # the template's own 192.0.2.0/24 was there already
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--json", "--write") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["written"] is False and doc["unchanged"] is True
+    # the MAC is lowercase, however the neighbour table printed it
+    assert propose_cli(monkeypatch, texts(**A, mac=MAC1.upper()), "--site", "lab", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["networks"][0]["gateway_mac"] == MAC1
     assert propose_cli(monkeypatch, TWO, "--site", "lab", "--json") == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["token"] is None and ONE_NETWORK in doc["notes"] and len(doc["networks"]) == 2
@@ -313,3 +321,161 @@ def test_half_read_gateway_shows_no_token(sites, monkeypatch, capsys):
 def test_scope_files_named_are_the_three():
     assert SCOPE_FILES == ("scope.allow", "scope.deny", "scope.fragile")
     assert PROPOSED_MARK == "# written by scan scope propose"
+
+
+# -- fix round 1 ----------------------------------------------------------------------------------------
+
+def test_managed_site_refused(sites, monkeypatch, capsys):
+    """D-26 [R:M6]: a site with any engagement is managed: --write is refused, --replace or not."""
+    d = site_new()
+    (d / "engagements" / "e1.yml").write_text("id: e1\n")
+    before = snapshot(d)
+    capsys.readouterr()
+    for argv in (("--write",), ("--write", "--replace")):
+        rc = propose_cli(monkeypatch, texts(**A), "--site", "lab", *argv)
+        assert rc == 2 and authorisation.MANAGED in capsys.readouterr().err
+    with pytest.raises(OnboardingError, match=onboarding.MANAGED_REFUSAL):
+        write_proposed_scope(d, ("192.0.2.0/24",), replace=True)
+    assert snapshot(d) == before
+    # shown, with the refusal as a note, no token and no next step [S4]
+    rc = propose_cli(monkeypatch, texts(**A), "--site", "lab")
+    out = capsys.readouterr().out
+    assert rc == 0 and f"note:     {authorisation.MANAGED}" in out
+    assert "token:" not in out and "next:" not in out
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--json") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["token"] is None and authorisation.MANAGED in doc["notes"]
+
+
+def test_refusal_texts_are_the_authorisation_ones():
+    assert onboarding.TEMPLATE_REFUSAL == authorisation.TEMPLATE
+    assert onboarding.MANAGED_REFUSAL == authorisation.MANAGED
+
+
+def test_template_site_shows_no_token(sites, monkeypatch, capsys):
+    shutil.copytree(EXAMPLE, sites / "example")
+    capsys.readouterr()
+    assert propose_cli(monkeypatch, texts(**A), "--site", "example") == 0
+    out = capsys.readouterr().out
+    assert authorisation.TEMPLATE in out and "token:" not in out and "next:" not in out
+
+
+def test_next_line_names_authorise_without_the_token(sites, monkeypatch, capsys):
+    """[S5] the token is shown, but the next step is authorise's own screen (statement, binds, token)."""
+    site_new()
+    capsys.readouterr()
+    token = authorisation.network_token(net(**A))
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab") == 0
+    out = capsys.readouterr().out
+    assert f"token: {token}" in out
+    assert ("next: scan scope propose --site lab --write, then scan site authorise --site lab\n"
+            in out)
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
+    out = capsys.readouterr().out
+    assert f"token: {token}" in out and "next: scan site authorise --site lab\n" in out
+    assert "--i-am-authorised" not in out
+
+
+def test_symlinked_allow_is_replaced_not_followed(sites, monkeypatch, tmp_path):
+    d = site_new()
+    outside = tmp_path / "outside.allow"
+    shutil.copyfile(TEMPLATE_DIR / "scope.allow", outside)
+    (d / "scope.allow").unlink()
+    (d / "scope.allow").symlink_to(outside)
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
+    assert outside.read_bytes() == (TEMPLATE_DIR / "scope.allow").read_bytes()
+    assert not (d / "scope.allow").is_symlink() and (d / "scope.allow").is_file()
+    assert (d / "scope.allow").read_text() == onboarding.proposed_allow_text(("192.0.2.0/24",))
+    # a replace that fails leaves both files as they were, and no temporary file
+    allow, deny = (d / "scope.allow").read_bytes(), (d / "scope.deny").read_bytes()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(onboarding.os, "replace", boom)
+    with pytest.raises(OSError):
+        write_proposed_scope(d, ("198.51.100.0/24",), replace=False)
+    assert (d / "scope.allow").read_bytes() == allow and (d / "scope.deny").read_bytes() == deny
+    assert not [p for p in d.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_allow_is_written_before_deny(sites, monkeypatch):
+    """A write that stops after the allow leaves the template deny: narrower, never wider."""
+    d = site_new()
+    real = onboarding._replace_text
+
+    def only_allow(f, text):
+        if f.name == "scope.deny":
+            raise OSError("disk full")
+        real(f, text)
+    monkeypatch.setattr(onboarding, "_replace_text", only_allow)
+    with pytest.raises(OSError):
+        write_proposed_scope(d, ("192.0.2.0/24",), replace=False)
+    assert (d / "scope.allow").read_text() == onboarding.proposed_allow_text(("192.0.2.0/24",))
+    assert (d / "scope.deny").read_bytes() == (TEMPLATE_DIR / "scope.deny").read_bytes()
+
+
+def test_file_mode_kept(sites, monkeypatch):
+    d = site_new()
+    (d / "scope.allow").chmod(0o640)
+    write_proposed_scope(d, ("198.51.100.0/24",), replace=False)
+    assert (d / "scope.allow").stat().st_mode & 0o777 == 0o640
+
+
+def test_writer_takes_one_network_only(sites):
+    """ONECLICK-2 F at the writer as well as at the command."""
+    d = site_new()
+    before = snapshot(d)
+    with pytest.raises(OnboardingError, match="one network per scan"):
+        write_proposed_scope(d, ("192.0.2.0/24", "198.51.100.0/24"), replace=False)
+    with pytest.raises(OnboardingError, match="not a network address"):
+        write_proposed_scope(d, ("192.0.2.5/24",), replace=False)          # host bits set
+    assert snapshot(d) == before
+
+
+def test_edited_mark_line_is_not_the_mark(sites):
+    d = site_new()
+    (d / "scope.allow").write_text(PROPOSED_MARK + " (edited)\n192.0.2.0/24\n")
+    before = snapshot(d)
+    with pytest.raises(OnboardingError, match="--replace"):
+        write_proposed_scope(d, ("192.0.2.0/24",), replace=False)
+    assert snapshot(d) == before
+
+
+def test_template_refused_by_resolved_path(sites, monkeypatch, tmp_path):
+    """A folder of another name that is the template once resolved (never the committed one)."""
+    copy = tmp_path / "tmpl"
+    shutil.copytree(EXAMPLE, copy)
+    monkeypatch.setattr(onboarding, "TEMPLATE_DIR", copy)
+    link = sites / "lab2"
+    link.symlink_to(copy, target_is_directory=True)
+    before = snapshot(copy)
+    with pytest.raises(OnboardingError, match="is the template"):
+        write_proposed_scope(link, ("192.0.2.0/24",), replace=True)
+    assert snapshot(copy) == before
+
+
+def test_template_fragile_cut_other_fragile_kept(sites, monkeypatch, capsys):
+    """Pen ruling: the template's fragile line is a documentation example, never bound into an
+    acknowledgement; a fragile file of the site's own is never touched."""
+    d = site_new()
+    assert (d / "scope.fragile").read_bytes() == (TEMPLATE_DIR / "scope.fragile").read_bytes()
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
+    assert (d / "scope.fragile").read_text() == header(TEMPLATE_DIR / "scope.fragile")
+    assert not load_site("lab").scope().fragile
+    d2 = site_new("lab2")
+    (d2 / "scope.fragile").write_text("# ours\n192.0.2.60/32   # the label printer\n")
+    own = (d2 / "scope.fragile").read_bytes()
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab2", "--write") == 0
+    assert (d2 / "scope.fragile").read_bytes() == own
+
+
+def test_replaced_names_the_old_cidrs(sites, monkeypatch, capsys):
+    d = site_new()
+    (d / "scope.allow").write_text("# ours\n198.51.100.0/24\n")
+    capsys.readouterr()
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write", "--replace") == 0
+    out = capsys.readouterr().out
+    assert "replaced: 198.51.100.0/24" in out and "written:" in out
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
+    out = capsys.readouterr().out
+    assert "unchanged:" in out and "replaced:" not in out and "written:" not in out

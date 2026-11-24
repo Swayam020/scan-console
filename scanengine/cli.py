@@ -42,8 +42,9 @@
                                       the network this machine is on (its own interfaces and
                                       gateway), what was left out and why, the discover estimate
                                       and the token scan site authorise accepts; --write makes it
-                                      scope.allow (refused over a hand-edited one unless --replace,
-                                      and on sites/example); one network per scan for now
+                                      scope.allow (refused over a hand-edited one unless --replace;
+                                      refused on sites/example and on a managed site, one with any
+                                      engagement); one network per scan for now
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
                       --profiles quick,standard --from ISO --to ISO
                       [--ranges A,B] [--hosts H1,H2] [--approved-on YYYY-MM-DD]
@@ -1028,7 +1029,7 @@ def cmd_site_authorise(args) -> int:
     return 0
 
 
-ONE_NETWORK = "one network per scan for now: drop the others with --remove CIDR"   # ONECLICK-2 F
+ONE_NETWORK = onboarding.ONE_NETWORK      # ONECLICK-2 F
 
 
 def _gateway_text(n: scopeprop.Network) -> str:
@@ -1056,29 +1057,43 @@ def cmd_scope_propose(args) -> int:
     notes = list(proposal.notes)
     if len(networks) > 1:
         notes.append(ONE_NETWORK)
-    # the token `scan site authorise` accepts (MAC lowercased), and none for half a read [R2:N4]
+    # the template or a managed site (D-26 [R:M6]) holds no proposed scope and no acknowledgement
+    site_refusal = authorisation.site_refusal(site)
+    if site_refusal:
+        notes.append(site_refusal)
+    # the token `scan site authorise` accepts (MAC lowercased); none for half a read [R2:N4], for
+    # more than one network, or for a site that can never be acknowledged
     token = (authorisation.network_token(networks[0])
-             if len(networks) == 1 and not (networks[0].gateway_ip and not networks[0].gateway_mac)
+             if len(networks) == 1 and not site_refusal
+             and not (networks[0].gateway_ip and not networks[0].gateway_mac)
              else None)
     resolved, _ = resolve_intensity(site.intensity, note_default=False)
     seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)},
                                 resolved)
     estimate_text = estimate.duration_text(seconds) if seconds is not None else "unknown"
 
-    refusal = None
+    refusal, written, unchanged, replaced = None, False, False, []
     if not networks:
         refusal = ("every proposed network was removed: no network to write" if proposal.networks
                    else onboarding.NO_NETWORK)
     elif args.write:
-        refusal = (onboarding.template_refusal(site.dir)
-                   or (ONE_NETWORK if len(networks) > 1 else None))
+        refusal = site_refusal or (ONE_NETWORK if len(networks) > 1 else None)
         if refusal is None:
+            files = [site.dir / f for f in ("scope.allow", "scope.deny", "scope.fragile")]
+            before = [f.read_bytes() if f.exists() else None for f in files]
+            try:
+                old = [str(c) for c in load_cidrs(files[0])]
+            except ValueError:
+                old = []                    # a hand file that does not load: only --replace gets here
             try:
                 onboarding.write_proposed_scope(site.dir, tuple(n.cidr for n in networks),
                                                 replace=args.replace)
             except onboarding.OnboardingError as exc:
                 refusal = str(exc)
-    written = bool(args.write and refusal is None)
+            else:
+                unchanged = before == [f.read_bytes() if f.exists() else None for f in files]
+                written = not unchanged
+                replaced = old if old != [n.cidr for n in networks] else []
 
     if args.json:      # one object on stdout, for the console (UX1) [R:S12]; a refusal goes to stderr
         print(json.dumps({"site": site.name,
@@ -1089,7 +1104,8 @@ def cmd_scope_propose(args) -> int:
                                        for what, why in proposal.excluded],
                           "notes": notes, "discover_estimate_s": seconds,
                           "discover_estimate": estimate_text, "token": token,
-                          "written": written}, indent=1))
+                          "written": written, "unchanged": unchanged, "replaced": replaced},
+                         indent=1))
     else:
         print(f"site {site.name}: the network this machine is on, proposed as its scope.allow")
         for n in networks:
@@ -1106,11 +1122,16 @@ def cmd_scope_propose(args) -> int:
             print(f"  discover estimate: {estimate_text}")
         if token:
             print(f"  token: {token}")
+        if replaced:
+            print(f"replaced: {', '.join(replaced)}")
         if written:
             print(f"written: {site.dir / 'scope.allow'}")
-        if token and refusal is None:
-            print(f"next: {'' if written else f'scan scope propose --site {site.name} --write, then '}"
-                  f"scan site authorise --site {site.name} --i-am-authorised {token}")
+        if unchanged:
+            print(f"unchanged: {site.dir / 'scope.allow'} already holds this proposal")
+        if token and refusal is None:      # its own screen shows the statement and the binds first
+            done = written or unchanged
+            print(f"next: {'' if done else f'scan scope propose --site {site.name} --write, then '}"
+                  f"scan site authorise --site {site.name}")
     return _refused(f"scope propose: {refusal}") if refusal else 0
 
 
