@@ -30,7 +30,8 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app import rundata, views
 from app.console import Console, console
-from scanengine import rules, unclassified
+from scanengine import report, rules, unclassified
+from scanengine.site import SiteError, load_site
 
 router = APIRouter()
 
@@ -109,11 +110,23 @@ def _ports(device: dict) -> list[dict]:
              "product": _text(p, "product")} for p in ports if isinstance(p, dict)]
 
 
-def _block(device: dict, roles: list[rules.RoleRule]) -> dict:
+def _auto(c: Console, site: str, state) -> frozenset:
+    """The addresses this run's scanner judged fragile that the site's own scope.fragile does not
+    list (report.auto_only, as the report's section reads them): their advice says so and never
+    offers scope.fragile. A site that will not load lists nothing, so every auto address counts."""
+    got = state.get("auto_fragile") if isinstance(state, dict) else None
+    try:
+        nets = load_site(site, c.sites_root).scope().fragile
+    except (SiteError, OSError, ValueError):
+        nets = ()
+    return report.auto_only(got, nets)
+
+
+def _block(device: dict, roles: list[rules.RoleRule], auto: frozenset = frozenset()) -> dict:
     """One unclassified device as the page shows it: what it answers for, what is open on it, then
     its own suggestions and the block they paste as. `stub` is empty for a device nothing can be
     suggested for, which the template prints as no block rather than as an empty heading."""
-    suggestions = unclassified.suggest(device, roles)
+    suggestions = unclassified.suggest(device, roles, auto)
     return {"id": device["id"], "ips": _str_list(device, "ips") or [device["id"]],
             "macs": _macs(device), "names": _names(device), "vendor": _text(device, "vendor"),
             "fragile": bool(device.get("fragile")), "ports": _ports(device),
@@ -132,7 +145,8 @@ def unclassified_page(request: Request, site: str, run_id: str):
     rd = _run(c, site, run_id)
     devices = _devices(rd)
     roles = _roles(c, site)
+    auto = _auto(c, site, rd.state)
     return c.render(request, "unclassified.html", {
         "site": site, "run_id": run_id, "run": rd.state, **views.run_notice(rd.state),
-        "rows": [_block(d, roles) for d in unclassified.unknown(devices)],
+        "rows": [_block(d, roles, auto) for d in unclassified.unknown(devices)],
         "total": len(devices)})
