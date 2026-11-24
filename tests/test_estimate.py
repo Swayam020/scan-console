@@ -7,6 +7,7 @@ stage's free-form counts; the run page words both and the report appendix flags 
 its estimate. Counts are office-like and 1,000-device-like (spec 3, 4, 6.7); addresses are RFC 5737.
 """
 import json
+import math
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -581,3 +582,106 @@ def test_z4_site_rules_reaching_the_helper(tmp_path):
     good.write_text("fragile:\n  - id: site-lab-plc\n    when: { ports_any: [8888] }\n")
     got = _ports_counts(run, {"top_ports": 100}, tools, site_rules=good)
     assert got["extra"] == 27 and "basis" not in got
+
+
+# --- NEXT 58 b: web per device, tls per mass call (Task 16: web 74 s est / 254 s, tls 120 / 303) ---
+def test_web_bills_each_device_its_urls_in_series():
+    office = {"services": 14, "web_split": True}
+    assert estimate("web", office, SCALE) == 74                    # the Task 16 miss
+    # three 3-URL devices bound the stage: 3 x 3,700 requests at 50 req/s
+    got = estimate("web", office | {"device_urls": [3, 3, 3, 1, 1, 1, 1, 1]}, SCALE)
+    assert got == 222 and over_twice(got, 254) is False
+
+
+def test_web_device_lanes_take_the_lane_that_frees_first():
+    two = replace(SCALE, web_devices_parallel=2)                   # 2 slots, 50 req/s each
+    # the pool hands units out in address order: 1 and 1 start, the 5 takes the lane that frees
+    # first (after 1), the last 1 the other: 6 URLs on one lane (a sorted, largest-first plan would
+    # say 5; the services formula ceil(8 / 2) = 4)
+    got = estimate("web", {"services": 8, "web_split": True, "device_urls": [1, 1, 5, 1]}, two)
+    assert got == 6 * 3700 // 50
+
+
+def test_web_one_slot_is_one_call_over_every_url():
+    c = {"services": 5, "web_split": False}
+    assert estimate("web", c | {"device_urls": [4, 1]}, TODAY) == estimate("web", c, TODAY)
+
+
+def test_web_device_urls_edge_cases():
+    assert estimate("web", {"services": 0, "web_split": True, "device_urls": []}, SCALE) == 0
+    plain = {"services": 14, "web_split": True}
+    for bad in (["3", 1], [True, 1], [-1, 2], "3,1", None):
+        assert estimate("web", plain | {"device_urls": bad}, SCALE) == 74
+    # quick (httpx only) ignores the devices
+    assert estimate("web", {"services": 14, "nuclei": False, "device_urls": [14]}, SCALE) \
+        == estimate("web", {"services": 14, "nuclei": False}, SCALE)
+
+
+def test_tls_bills_each_mass_call():
+    office = {"targets": 16}
+    assert estimate("tls", office, SCALE) == 120                   # the Task 16 miss
+    # one host with 6 TLS ports: 6 calls, the first two mass (8 and 4 targets), four lone testssl
+    got = estimate("tls", office | {"round_sizes": [8, 4, 1, 1, 1, 1], "named": 0}, SCALE)
+    assert got == 6 * 60 and over_twice(got, 303) is False
+    assert estimate("tls", {"targets": 20, "round_sizes": [20], "named": 0}, SCALE) == 3 * 60
+
+
+def test_tls_name_targets_run_one_at_a_time():
+    assert estimate("tls", {"targets": 5, "round_sizes": [3], "named": 2}, SCALE) == 3 * 60
+    # fewer than 2 plain targets: tls.run's sequential path, one testssl per target
+    assert estimate("tls", {"targets": 2, "round_sizes": [1], "named": 1}, SCALE) == 2 * 60
+    assert estimate("tls", {"targets": 1, "round_sizes": [0], "named": 1}, SCALE) == 60
+
+
+def test_tls_rounds_ignored_when_unusable_or_sequential():
+    seq = replace(SCALE, tls_parallel=1)
+    assert estimate("tls", {"targets": 4, "round_sizes": [4], "named": 0}, seq) == 4 * 60
+    for bad in ({"round_sizes": ["8"], "named": 0}, {"round_sizes": [8]},
+                {"round_sizes": [True], "named": 0}, {"round_sizes": 8, "named": 0}):
+        assert estimate("tls", {"targets": 16} | bad, SCALE) == 120
+
+
+def _seen_inputs(monkeypatch, run, name, intensity):
+    seen = {}
+    real = pipeline.estimate
+    monkeypatch.setattr(pipeline, "estimate", lambda n, cin, inten:
+                        seen.setdefault(n, dict(cin)) and real(n, cin, inten))
+    reg = {"discover": lambda c: StageResult("done", counts={"targets": 3, "live": 3}),
+           "ports": lambda c: StageResult("done", counts={"hosts": 3, "with_open": 3}),
+           name: lambda c: StageResult("done", counts={})}
+    state = run_pipeline(new_state(["discover", "ports", name]),
+                         make_ctx(run, intensity=intensity, profile={"nuclei": True}), {}, reg)
+    return seen[name], state.stages[name].counts
+
+
+WEB = lambda n: {"port": n, "proto": "tcp", "service": "http", "scripts": "", "product": ""}  # noqa: E731
+TLSP = lambda n: {"port": n, "proto": "tcp", "service": "https", "scripts": "", "product": ""}  # noqa: E731
+
+
+def test_pipeline_gives_web_the_url_count_of_each_device(tmp_path, monkeypatch):
+    versions = {"192.0.2.1": {"ports": [WEB(80), WEB(8080), WEB(8081)]},
+                "192.0.2.2": {"ports": [WEB(80)]}}
+    ports = {ip: [{"port": p["port"], "proto": "tcp"} for p in v["ports"]]
+             for ip, v in versions.items()}
+    cin, counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE)
+    assert cin["device_urls"] == [3, 1] and cin["services"] == 4
+    assert all(type(n) is int for n in cin["device_urls"])        # never an address
+    from scanengine import estimate as est
+    per = est.WEB_REQUESTS_PER_SERVICE_SPLIT if cin["web_split"] else est.WEB_REQUESTS_PER_SERVICE_AS
+    assert counts["estimate_s"] == estimate("web", cin, SCALE) == math.ceil(3 * per / 50)
+    assert "device_urls" not in counts                             # only estimate_s is recorded
+
+
+def test_pipeline_gives_tls_its_calls(tmp_path, monkeypatch):
+    versions = {"192.0.2.1": {"ports": [TLSP(443), TLSP(8443)]},
+                "192.0.2.2": {"ports": [TLSP(443)]}}
+    ports = {ip: [{"port": p["port"], "proto": "tcp"} for p in v["ports"]]
+             for ip, v in versions.items()}
+    cin, counts = _seen_inputs(monkeypatch, _planted(_mk(tmp_path, "s"), ports, versions), "tls",
+                               SCALE)
+    assert cin["round_sizes"] == [2, 1] and cin["named"] == 0 and cin["targets"] == 3
+    assert counts["estimate_s"] == 2 * 60                          # was ceil(3 / 8) x 60
+    # today: one mass call over every plain target
+    cin, counts = _seen_inputs(monkeypatch, _planted(_mk(tmp_path, "t"), ports, versions), "tls",
+                               TODAY)
+    assert cin["round_sizes"] == [3] and counts["estimate_s"] == 60
