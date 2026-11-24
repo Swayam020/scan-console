@@ -232,6 +232,9 @@ def _render(request: Request, status_code: int, *, site_name: str, site: Site | 
         # the analyst box only for a site that has one; a site without one skips the stage anyway
         "show_analyst": site is not None and site.analyst is not None,
         "errors": errors, "gaps": gaps, "running": running, "submitted": submitted,
+        # NEXT 70 (b): a retired site.yml key, said here as the CLI says it (`scan: note:`); a note,
+        # never a gap: it stops nothing
+        "notices": list(site.notices) if site is not None else [],
     }, status_code)
 
 

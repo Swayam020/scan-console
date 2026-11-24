@@ -27,6 +27,13 @@
   <ul>{% for g in gaps %}<li>{{ g }}</li>{% endfor %}</ul>
 </div>
 {% endif %}
+{% if notices %}
+{# site.notices (NEXT 70 b): a retired site.yml key, the CLI's `scan: note:` lines; it stops nothing #}
+<div class="notice notice-warn site-notices">
+  <p>Note about this site's settings:</p>
+  <ul>{% for n in notices %}<li>{{ n }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
 {% if running %}
 <div class="notice notice-warn">
   <p>A scan is already running: <a href="{{ running.link }}">{{ running.site }} ·

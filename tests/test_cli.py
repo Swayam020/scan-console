@@ -1314,7 +1314,7 @@ def test_doctor_confirm_without_a_name_to_record_refuses_and_writes_nothing(tmp_
     assert environment.load(site.dir).unconfirmed() == ["os"]
 
 
-def test_doctor_json_prints_one_object_with_the_five_keys_and_no_human_line(tmp_path, monkeypatch,
+def test_doctor_json_prints_one_object_with_the_six_keys_and_no_human_line(tmp_path, monkeypatch,
                                                                             capsys):
     """The console's reading of the same host: one object on stdout and nothing beside it, so it
     parses whole, and the gaps a run would carry under `pre_run_gaps` — never a bare `gaps`, which is
@@ -1326,8 +1326,9 @@ def test_doctor_json_prints_one_object_with_the_five_keys_and_no_human_line(tmp_
     assert cli.main(doctor_args("--json")) == 0
     raw = capsys.readouterr().out
     got = json.loads(raw)                                         # one object, or this line fails
-    assert set(got) == {"site", "detected_at", "descriptor", "checks", "pre_run_gaps"}
+    assert set(got) == {"site", "detected_at", "descriptor", "checks", "pre_run_gaps", "notices"}
     assert got["site"] == SITE and got["checks"] and "gaps" not in got
+    assert got["notices"] == []                                   # NEXT 70 (b): a current site has none
     assert datetime.fromisoformat(got["detected_at"]).tzinfo is not None
     assert got["detected_at"][:10] == planted.detected_at[:10]     # this descriptor's own moment
     assert "virtualisation" in json.dumps(got["descriptor"])       # the facts, each with its source
