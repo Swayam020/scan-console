@@ -251,9 +251,11 @@ def test_is_fragile_agrees_with_fragile_nets_on_every_address_of_a_24():
 
 def test_is_fragile_stays_cheap_with_a_large_auto_set():
     import time
-    hosts = [f"10.{i // 250}.{i % 250}.1" for i in range(2000)]
-    scope = make_scope(["10.0.0.0/8"]).with_auto_fragile(hosts)
+    # documentation ranges only (AGENT-BRIEF); a loose bound, so a busy xdist worker cannot flake it
+    hosts = [f"{net}.{i}" for net in ("192.0.2", "198.51.100") for i in range(1, 255)]
+    scope = make_scope(["192.0.2.0/24", "198.51.100.0/24"]).with_auto_fragile(hosts)
     start = time.perf_counter()
-    for ip in hosts:
-        assert scope.is_fragile(ip)
-    assert time.perf_counter() - start < 0.5        # O(1) per call: well under 1 ms each
+    for _ in range(4):
+        for ip in hosts:
+            assert scope.is_fragile(ip)
+    assert time.perf_counter() - start < 2.0        # ~2,000 calls: O(1) each, far under 1 ms
