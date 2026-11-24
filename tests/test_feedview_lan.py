@@ -33,7 +33,7 @@ LAN_NESTED = {
     "site": {"id", "display_name", "timezone"},
     "engagement": {"id", "from", "to"},
     "scope": {"allow", "fragile"},
-    "run": {"id", "profile", "started", "finished", "stage_order", "state"},
+    "run": {"id", "profile", "started", "finished", "steps", "state"},         # steps, never stage_order
     "knowledge_base": {"line"},
     "totals": LAN_TOTALS,
     "totals.by_severity": LAN_BANDS,
@@ -55,7 +55,7 @@ LAN_NESTED = {
     "events[finding].finding.devices[]": {"id", "name"},
     "events[finding].finding.agents[]": {"id", "name", "ip", "status", "age_days", "scope"},
     "events[diff].diff": {"previous", "new", "gone", "agents", "changes"},
-    "events[diff].diff.agents": set(),          # named by the list, its keys are not: nothing inside
+    "events[diff].diff.agents": {"before", "after"},
     "events[diff].diff.changes[]": {"id", "opened", "closed"},
     "events[diff].diff.changes[].opened[]": {"port", "proto", "product"},
     "events[diff].diff.changes[].closed[]": {"port", "proto", "product"},
@@ -70,6 +70,10 @@ PLAIN_REASON_LITERAL = {
     "fragile": "Not probed, on purpose: this device is marked fragile.",
 }
 RECORDED_WORD = "recorded by an import"
+STAGE_NAMES = {"discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh", "vulns", "analyse"}
+# where a value may still equal a stage's name: the update's area word (the coverage area names
+# ports, smb, web, tls, ssh) and the device's own service name (port 22 is "ssh")
+AREA_OR_DEVICE_WORD = {"events[update].what", "events[update].patch.ports[].service"}
 SEEN_BY = {"tcp", "arp", "tcp+arp", "name"}
 
 
@@ -160,7 +164,7 @@ def test_lan_keys_are_only_the_allow_list(tmp_path):
     assert set(lan) == LAN_TOP and lan["shape"] == "lan" and lan["external"] is None
     assert set(lan["totals"]) == LAN_TOTALS and set(lan["totals"]["by_severity"]) == LAN_BANDS
     assert set(lan["coverage"]) == LAN_AREAS
-    assert next(e for e in lan["events"] if e["type"] == "diff")["diff"]["agents"] == {}
+    assert next(e for e in lan["events"] if e["type"] == "diff")["diff"]["agents"] == {"before": 3, "after": 2}
 
 
 def test_planted_values_never_reach_lan(tmp_path):
@@ -184,7 +188,7 @@ def test_the_analyst_shape_carries_the_plants(tmp_path):
 def test_finding_actions_read_in_client_words(tmp_path):
     lan = lan_view(_planted_snapshot(tmp_path))
     actions = {e["finding"]["rule"]: e["finding"]["action"] for e in lan["events"] if e["type"] == "finding"}
-    assert actions["tls-known-weakness"] == ("Patch or reconfigure the TLS service (the the TLS check finding and CVE "
+    assert actions["tls-known-weakness"] == ("Patch or reconfigure the TLS service (the TLS check finding and CVE "
                                              "are in the appendix); then retest.")
     assert actions["ssh-weak-algorithms"] == ("Remove the failing key-exchange, host-key, cipher and MAC algorithms from "
                                               "the SSH server configuration (the full list is in the report).")
@@ -223,7 +227,11 @@ def test_every_string_is_client_text(tmp_path):
     ("ran Nmap -sV", "ran the scan -sV"),
     ("NUCLEI found it", "the web check found it"),
     ("testssl.sh and TestSSL", "the TLS check and the TLS check"),
-    ("the Wazuh agent", "the the SIEM agent"),
+    ("the Wazuh agent", "the SIEM agent"),
+    ("the testssl.sh finding", "the TLS check finding"),
+    ("THE nmap scan", "the scan scan"),
+    ("nmap", "the scan"),
+    ("bathe nmap", "bathe the scan"),
     ("nxc and netexec", "the Windows check and the Windows check"),
     ("HTTPX probe", "the web check probe"),
     ("Naabu ports", "the port scan ports"),
@@ -351,3 +359,51 @@ def test_lan_snapshot_reads_no_audit_and_no_logs(tmp_path, monkeypatch):
     assert calls == [] and snap["logs"] == {}
     body = json.dumps(snap)
     assert "zz-planted-arg" not in body and "zz-planted-log" not in body
+
+
+# -- the pen's rulings on the first round (24 Nov) ------------------------------------------------
+def _valued(node, path=""):
+    """(path, value) for every string value, the path as _walk_keys spells it."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if path == "" and k == "events":
+                for e in v:
+                    yield from _valued(e, f"events[{e['type']}]")
+            else:
+                yield from _valued(v, "coverage.*" if path == "coverage" else (f"{path}.{k}" if path else k))
+    elif isinstance(node, list):
+        for v in node:
+            yield from _valued(v, f"{path}[]")
+    elif isinstance(node, str):
+        yield path, node
+
+
+def test_no_stage_name_on_lan_and_steps_is_the_count(tmp_path):
+    snap = _planted_snapshot(tmp_path)
+    lan = lan_view(snap)
+    named = {(p, v) for p, v in _valued(lan) if v.lower() in STAGE_NAMES}
+    assert {p for p, _ in named} <= AREA_OR_DEVICE_WORD, named
+    assert not {v for _, v in named} & {"discover", "versions", "wazuh", "analyse", "vulns"}
+    assert "stage_order" not in lan["run"] and lan["run"]["steps"] == len(snap["run"]["stage_order"]) == 10
+    assert snap["run"]["stage_order"][0] == "discover"                  # the analyst shape keeps it
+
+
+def test_steps_is_none_without_a_stage_list():
+    lan = lan_view({"run": {"id": "r", "stage_order": "zz"}, "events": []})
+    assert lan["run"] == {"id": "r", "steps": None}
+
+
+@pytest.mark.parametrize("agents,want", [
+    ({"before": 3, "after": 2}, {"before": 3, "after": 2}),
+    ({"before": "zz-planted-x", "after": [1]}, {"before": None, "after": None}),
+    ({"before": True, "after": 1.5}, {"before": None, "after": None}),
+    ({"before": 1, "after": 0, "zz-extra": 9}, {"before": 1, "after": 0}),
+    (None, None),
+    ("zz-planted-x", None),
+])
+def test_diff_agents_are_two_counts(tmp_path, agents, want):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    diff = json.loads((run_dir / "diff.json").read_text())
+    (run_dir / "diff.json").write_text(json.dumps({**diff, "agents": agents}))
+    lan = lan_view(_snap_of(run_dir))
+    assert next(e for e in lan["events"] if e["type"] == "diff")["diff"]["agents"] == want

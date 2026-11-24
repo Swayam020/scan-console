@@ -598,7 +598,9 @@ LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowl
 LAN_SITE = ("id", "display_name", "timezone")
 LAN_ENGAGEMENT = ("id", "from", "to")
 LAN_SCOPE = ("allow", "fragile")                    # lists of CIDR strings; `deny` is not sent
-LAN_RUN = ("id", "profile", "started", "finished", "stage_order", "state")
+# `stage_order` names stages (machinery words): LAN gets `steps`, its length, in its place (the pen, 24 Nov)
+LAN_RUN = ("id", "profile", "started", "finished", "state")
+LAN_RUN_STEPS = "steps"
 LAN_KNOWLEDGE_BASE = ("line",)
 # P0's vuln_totals keys plus `findings`, spelt out: a key P0 adds reaches LAN only by a change here
 LAN_TOTALS = ("devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed", "by_severity",
@@ -626,7 +628,7 @@ LAN_FINDING = ("rule", "severity", "title", "action", "devices", "agents")
 LAN_FINDING_DEVICE = ("id", "name")
 LAN_FINDING_AGENT = ("id", "name", "ip", "status", "age_days", "scope")
 LAN_DIFF = ("previous", "new", "gone", "agents", "changes")
-LAN_DIFF_AGENTS = ()            # the list names `diff.agents` but none of its keys: sent empty
+LAN_DIFF_AGENTS = ("before", "after")   # active-agent counts, ints only (the pen, 24 Nov)
 LAN_DIFF_CHANGE = ("id", "opened", "closed")
 LAN_DIFF_PORT = ("port", "proto", "product")
 SEEN_BY = ("tcp", "arp", "tcp+arp", "name")         # the engine's own words (scanengine/discover.py:131-132)
@@ -644,8 +646,11 @@ PLAIN_REASON = {
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
 
 # B5: the drafts' TOOL_WORDS (rework/js/model.js:146), in order, plus arp-scan and sslscan. ASCII
-# word boundaries, as the drafts' JS regexes have.
-_TOOL_WORDS = tuple((re.compile(p, re.IGNORECASE | re.ASCII), w) for p, w in (
+# word boundaries, as the drafts' JS regexes have. Each pattern also takes an optional "the " in
+# front of it, so "the testssl.sh finding" reads "the TLS check finding", not "the the ..." (the
+# pen, 24 Nov); the table itself is the drafts' as written.
+_THE = r"(?:\bthe )?"
+_TOOL_WORDS = tuple((re.compile(f"{_THE}(?:{p})", re.IGNORECASE | re.ASCII), w) for p, w in (
     (r"\s*\(see the ssh-audit list in the appendix\)", " (the full list is in the report)"),
     (r"ssh-audit", "the SSH check"),
     (r"\bnmap\b", "the scan"),
@@ -670,7 +675,7 @@ def client_text(s: str) -> str:
 # The copy's shape: SCALAR (a str, number, bool or None; anything else is None), STRINGS (a list
 # keeping only its strings), ("obj", {key: shape}) or ("list", shape) (a list keeping only items
 # of that shape's kind). A value of the wrong kind for its shape is None.
-SCALAR, STRINGS, BOOL, SEEN = "scalar", "strings", "bool", "seen_by"
+SCALAR, STRINGS, BOOL, SEEN, INT = "scalar", "strings", "bool", "seen_by", "int"
 
 
 def _obj(keys: tuple, **sub) -> tuple:
@@ -696,14 +701,14 @@ _LAN_EVENT_SHAPES = {
     "finding": _obj(LAN_EVENTS["finding"], finding=_obj(
         LAN_FINDING, devices=_list(_obj(LAN_FINDING_DEVICE)), agents=_list(_obj(LAN_FINDING_AGENT)))),
     "diff": _obj(LAN_EVENTS["diff"], diff=_obj(
-        LAN_DIFF, new=STRINGS, gone=STRINGS, agents=_obj(LAN_DIFF_AGENTS),
+        LAN_DIFF, new=STRINGS, gone=STRINGS, agents=_obj(LAN_DIFF_AGENTS, before=INT, after=INT),
         changes=_list(_obj(LAN_DIFF_CHANGE, opened=_PORTS, closed=_PORTS)))),
     "done": _obj(LAN_EVENTS["done"]),
 }
 assert set(_LAN_EVENT_SHAPES) == set(LAN_EVENTS)
 _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "scope": _obj(LAN_SCOPE, allow=STRINGS, fragile=STRINGS),
-              "run": _obj(LAN_RUN, stage_order=STRINGS), "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
+              "run": _obj(LAN_RUN), "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
               "totals": _obj(LAN_TOTALS, by_severity=_obj(LAN_BY_SEVERITY))}
 
 
@@ -721,6 +726,8 @@ def _copy(value, shape):
         return value is True
     if shape == SEEN:
         return value if value in SEEN_BY else None
+    if shape == INT:
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
     if shape == STRINGS:
         return [client_text(v) for v in value if isinstance(v, str)] if isinstance(value, list) else None
     kind, inner = shape
@@ -767,6 +774,9 @@ def lan_view(snap: dict) -> dict:
             continue
         shape = _LAN_PARTS.get(key, SCALAR)
         out[key] = _copy(snap[key], shape)
+    if isinstance(out.get("run"), dict):
+        order = snap["run"].get("stage_order")
+        out["run"][LAN_RUN_STEPS] = len(order) if isinstance(order, list) else None
     events = snap.get("events") if isinstance(snap.get("events"), list) else []
     out["events"] = [_copy(e, _LAN_EVENT_SHAPES[e["type"]]) for e in events
                      if isinstance(e, dict) and isinstance(e.get("type"), str) and e["type"] in LAN_EVENTS]
