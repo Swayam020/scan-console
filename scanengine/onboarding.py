@@ -74,7 +74,7 @@ class SiteDraft:
     """What `scan site new` asks a person, and nothing it could work out for itself. The two report
     strings fall back to the display name, the SIEM host and credential file to nothing (right for a
     site with no SIEM, refused for one with a wazuh). What it does not hold is the point:
-    `intensity`, `vulns`, `coverage` and `theme` are left out of the generated file, so a site
+    `intensity`, `coverage` and `theme` are left out of the generated file, so a site
     created today inherits the product's defaults for them rather than this date's values."""
     name: str
     display_name: str

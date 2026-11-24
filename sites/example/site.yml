@@ -23,9 +23,6 @@ report: { org: "Example Org", footer: "Example Org · SOC" }
 #   call (1 = one testssl call per target, as before).
 # An engagement's intensity can only lower these, and the checksum binds it.
 # intensity: { web_rps: 50, web_concurrency: 10, tls_parallel: 4, port_rate: 300 }
-# Optional CVE report option (default shown): Ubuntu "no fix released" CVEs under CVSS 7 leave the
-# report's main CVE tables and are listed (and counted) in Appendix G; false keeps them in place.
-# vulns: { hide_low_nofix: true }
 # Optional fleet-coverage finding (product defaults shown; an unknown key is a load error).
 # ignore_dark_older_than_days: a number leaves agents silent for longer out of the finding.
 # coverage: { dark_agent_severity_inscope: medium, dark_agent_severity_offscope: info,

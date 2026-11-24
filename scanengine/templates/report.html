@@ -155,7 +155,7 @@ annotated is unknown:</p>
 {% elif vulns.status != "done" %}
 <p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
 {% else %}
-<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}{% if vulns.hidden_nofix %} {{ vulns.hidden_nofix | plural("Ubuntu no-fix CVE") }} below CVSS 7 {{ "is" if vulns.hidden_nofix == 1 else "are" }} left out of these tables and listed in Appendix G.{% endif %}</p>
+<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
 {# Every CVE this run's lookup decided, by verdict: Checked is the four tiers added, and a tile's
    strip bands that tile's own count. The two verdicts no table below shows are explained here, in
@@ -248,7 +248,6 @@ annotated is unknown:</p>
 {% endif %}
 {% endfor %}
 {% if h.more %}<p class="quiet">{{ h.more }} more for this host in the CSV export (scan export-cves)</p>{% endif %}
-{% if h.hidden_low_nofix %}<p class="quiet">{{ h.hidden_low_nofix }} no-fix {{ "CVE" if h.hidden_low_nofix == 1 else "CVEs" }} below CVSS 7: see Appendix G</p>{% endif %}
 </div>
 {% endfor %}
 {% if vulns.hosts.more %}<p class="quiet">… and {{ vulns.hosts.more }} more hosts.</p>{% endif %}
@@ -602,8 +601,8 @@ run.json, so the build each tool ran as is not available here.</p>
 {% endif %}
 
 {% if vulns and vulns.appendix_nofix and vulns.appendix_nofix.rows %}
-<h2 class="pb">Appendix G — Ubuntu CVEs with no fix released, CVSS below 7</h2>
-<p class="quiet">Left out of section 2b by the site's <code>vulns.hide_low_nofix</code> option: the packages are affected and Ubuntu has not shipped a fix yet; each is low or medium by CVSS (or has no score).</p>
+<h2 class="pb">Appendix G — Ubuntu CVEs with no fix released</h2>
+<p class="quiet">The packages are affected and Ubuntu has not shipped a fix yet. Every row here is also counted in section 2b and in every total; this list gathers them in one place.</p>
 <table class="grid">
 <thead><tr><th>Device</th><th>Port / product</th><th>CVE</th><th>CVSS</th></tr></thead>
 <tbody>

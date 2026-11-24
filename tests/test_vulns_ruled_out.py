@@ -125,7 +125,7 @@ def _context(store, device="192.0.2.51"):
     """The report's CVE context over this KB's own ruled-out rows and nothing else: the two fixtures'
     CVEs, one service, so the group below is the only thing the context has to say."""
     _, ruled_out = analyse_vulns_all([_ubuntu(device)], store)
-    return vulns_context([], [], stage=None, hide_low_nofix=True,
+    return vulns_context([], [], stage=None,
                          ruled_out=[r.to_json() for r in ruled_out])
 
 
@@ -150,7 +150,7 @@ def test_the_appendix_walk_carries_the_same_two_version_group(store):
     assert group["id"] == "192.0.2.51" and group["port"] == 22
     assert [f["fixed_version"] for f in group["ruled_out"]["fixed"]] == [
         "1:9.9p9-1ubuntu0.4", "1:9.9p9-1ubuntu0.5"]
-    one = vulns_context([], [], stage=None, hide_low_nofix=True, ruled_out=[RULED_OUT_ROW])
+    one = vulns_context([], [], stage=None, ruled_out=[RULED_OUT_ROW])
     assert one["appendix_ruled"]["rows"][0]["ruled_out"]["fixed"] == [
         {"release": "jammy", "fixed_version": "1:9.9p9-1ubuntu0.5", "cves": ["CVE-0000-0204"]}]
 

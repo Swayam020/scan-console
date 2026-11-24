@@ -2,10 +2,9 @@
 
 Presentation only: the rows' confidence and status come from scanengine.vulnkb.model and are
 shown as they are. A banner-confidence row is labelled "not confirmed" everywhere; nothing here
-can raise a row's confidence. "Vulnerable, no fix released" rows are labelled. When the site's
-`vulns.hide_low_nofix` is on (the default), an Ubuntu no-fix row with a known CVSS under 7 is
-left out of the cards and the main tables, counted, and listed in Appendix G instead; one with no
-CVSS stays in the main tables as "CVSS unknown" (unknown never becomes low). "Distro-patched,
+can raise a row's confidence. "Vulnerable, no fix released" rows are labelled. Every no-fix row is counted
+and shown in the cards and the main tables, and Appendix G also lists them in one place; a row with
+no CVSS is "CVSS unknown" (unknown never becomes low). "Distro-patched,
 unverified" rows (a distro-named banner the distro has likely patched) never reach the cards or
 the main tables: they are counted and listed in Appendix H, one row per device, port and product
 with every CVE id of that group, so a banner with 168 matches is one row and not 168 (item G1).
@@ -36,7 +35,6 @@ TABLE_CAP = 25
 # the CVEs-by-host view's rows per host (ONE-LIST #11): the highest first, the rest counted and pointed at the CSV export
 HOST_ROW_CAP = 10
 APPENDIX_CAP = 200
-NOFIX_HIDE_BELOW = 7.0
 SEVERITY_BANDS = ("critical", "high", "medium", "low", "unknown")
 NOTICES = (NVD_NOTICE_TOU, "EPSS data: FIRST.org",
            "Known-exploited flags: CISA Known Exploited Vulnerabilities catalog.")
@@ -95,6 +93,29 @@ def _tier_counts(rows: list[dict]) -> dict:
     return out
 
 
+def vuln_totals(rows: list[dict], devices: list[dict], ruled_out: list[dict] | None) -> dict:
+    """The one count of the CVE section, which the report, the console and the feed all read. The
+    headline is every confirmed and likely row, a no-fix row included; `possible` rows stand apart
+    and are never called a vulnerability; a ruled-out row (by status, or from `ruled_out`) counts in
+    no headline figure. KEV counts rows, not distinct ids. Counted only through `tier()` and
+    `band()`. `ruled_out` is None when the run recorded no such key."""
+    head = [r for r in rows if tier(r) in ("confirmed", "likely")]
+    possible = [r for r in rows if tier(r) == "possible"]
+    by_status = [r for r in rows if tier(r) == "ruled_out"]    # a ruled-out row inside `rows` itself
+    by_severity = dict.fromkeys(SEVERITY_BANDS, 0)
+    for r in head:
+        by_severity[band(r.get("cvss"))] += 1
+    return {"devices_found": len(devices),
+            "devices_matched": len({r.get("device") for r in head}),
+            "matches": len(head), "cves": len({r.get("cve") for r in head}),
+            "kev": sum(1 for r in head if r.get("kev")),
+            "not_confirmed": sum(1 for r in head if r.get("confidence") == "banner"),
+            "by_severity": by_severity, "possible": len(possible),
+            "possible_kev": sum(1 for r in possible if r.get("kev")),
+            "ruled_out": (None if ruled_out is None and not by_status
+                          else len(ruled_out or []) + len(by_status))}
+
+
 def _score(cvss) -> float:
     return float(cvss) if isinstance(cvss, (int, float)) and not isinstance(cvss, bool) else 0.0
 
@@ -109,12 +130,6 @@ CVSS_UNKNOWN = "CVSS unknown"
 
 def _known(cvss) -> bool:
     return isinstance(cvss, (int, float)) and not isinstance(cvss, bool)
-
-
-def hidden(row: dict, hide_low_nofix: bool) -> bool:
-    cvss = row.get("cvss")
-    return (hide_low_nofix and row.get("status") == NOFIX and _known(cvss)
-            and cvss < NOFIX_HIDE_BELOW)
 
 
 def cvss_label(cvss) -> str:
@@ -137,7 +152,7 @@ def _stage_counts(stage) -> dict:
 
 
 def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
-                  hide_low_nofix: bool, kb_as_of: str | None = None,
+                  kb_as_of: str | None = None,
                   ruled_out: list[dict] | None = None) -> dict | None:
     """None for a run from before the vulns step (no stage, no vulns.json): no section at all.
     `UNREADABLE` rows get a section that says the results cannot be read, which is a different fact
@@ -163,11 +178,11 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     product = {(d["id"], p.get("port")): p.get("product") or p.get("service") or "unknown"
                for d in by_id.values() for p in d.get("ports") or []}
     unverified = [r for r in rows if r.get("status") == UNVERIFIED]
-    rest = [r for r in rows if r.get("status") != UNVERIFIED]
-    shown = [r for r in rest if not hidden(r, hide_low_nofix)]
-    low_nofix = [r for r in rest if hidden(r, hide_low_nofix)]
-    # every CVE the lookup decided, the ones a distro backport rules out among them and the rows
-    # Appendix G hides too: only the tiers and the per-host view below count all of them
+    shown = [r for r in rows if tier(r) in ("confirmed", "likely")]
+    nofix = [r for r in shown if r.get("status") == NOFIX]
+    totals = vuln_totals(rows, devices, ruled_out)
+    # every CVE the lookup decided, the ones a distro backport rules out among them: only the
+    # tiers and the per-host view below count all of them
     checked = [*rows, *(ruled_out or [])]
 
     def name(dev_id):
@@ -320,16 +335,9 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
         last."""
         per_host: dict[str, list[dict]] = {}
         every_row: dict[str, list[dict]] = {}       # the host's whole checked set: its counts and KEV badge
-        quiet: dict[str, int] = {}
         for r in checked:
             every_row.setdefault(r.get("device"), []).append(r)
-            # the same noise rule as the tables (ONE-LIST #11): a row Appendix G hides is counted on its
-            # host's block and listed there, never printed in the host's tables
-            if hidden(r, hide_low_nofix):
-                quiet[r.get("device")] = quiet.get(r.get("device"), 0) + 1
-                per_host.setdefault(r.get("device"), [])
-            else:
-                per_host.setdefault(r.get("device"), []).append(r)
+            per_host.setdefault(r.get("device"), []).append(r)
         out = []
         for dev, rs in per_host.items():
             per_port: dict[str, list[dict]] = {}
@@ -346,13 +354,13 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             # a KEV the distro ruled out gives this host no badge: that row is the negative the
             # distro decided, and no KEV count here is a claim that the host is exposed
             more = cap_rows(services)
-            # counts and the KEV badge read the host's whole checked set, as the tier tiles do: a row the
-            # noise rule keeps out of the tables still counts, and a KEV never vanishes from the header
+            # counts read the host's whole checked set, as the tier tiles do; the KEV badge counts
+            # its confirmed and likely rows only, as the headline does
             alls = every_row[dev]
-            kev = sum(1 for r in alls if r.get("kev") and tier(r) != "ruled_out")
+            kev = sum(1 for r in alls if r.get("kev") and tier(r) in ("confirmed", "likely"))
             out.append({"id": dev, "name": name(dev), "kev": kev,
                         "counts": {t: sum(1 for r in alls if tier(r) == t) for t in TIERS},
-                        "services": services, "more": more, "hidden_low_nofix": quiet.get(dev, 0)})
+                        "services": services, "more": more})
         out.sort(key=lambda h: (-h["kev"], -h["counts"]["confirmed"], -h["counts"]["likely"],
                                 -h["counts"]["possible"], addr_key(h["id"])))
         return out
@@ -368,15 +376,13 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
     hosts = hosts_rows()
 
     return {"status": status, "note": stage.reason if stage is not None else None,
-            "total": len(rows), "shown": len(shown), "hidden_nofix": len(low_nofix),
-            "unverified": len(unverified), "kb_as_of": kb_as_of,
+            "total": len(rows), "shown": totals["matches"], "totals": totals,
+            "unverified": totals["possible"], "kb_as_of": kb_as_of,
             # no service had a product string or a CPE to match, so the empty tables below are not
             # a negative finding about the network (audit item 12)
             "nothing_to_match": _stage_counts(stage).get("services") == 0,
-            "devices": len({r.get("device") for r in shown}),
-            "kev": len({r.get("cve") for r in shown if r.get("kev")}),
-            "banner": sum(1 for r in shown if r.get("confidence") == "banner"),
-            "hide_low_nofix": hide_low_nofix, "cards": cards,
+            "devices": totals["devices_matched"], "kev": totals["kev"],
+            "banner": totals["not_confirmed"], "cards": cards,
             # every CVE the lookup decided, with its verdict beside it: the four tiers counted,
             # all four added, and the run's own answer about its `ruled_out` key
             "tiers": _tier_counts(checked), "checked": len(checked),
@@ -386,7 +392,7 @@ def vulns_context(rows: list[dict] | None, devices: list[dict], stage,
             "hosts": _capped(hosts, TABLE_CAP), "appendix_ruled": appendix_ruled(hosts),
             "by_device": _capped(by_device, TABLE_CAP), "by_product": _capped(by_product, TABLE_CAP),
             "by_cve": _capped(by_cve, TABLE_CAP),
-            "appendix_nofix": listed(low_nofix), "appendix_unverified": unverified_groups(unverified),
+            "appendix_nofix": listed(nofix), "appendix_unverified": unverified_groups(unverified),
             "notices": list(NOTICES)}
 
 
@@ -418,6 +424,4 @@ def summary_point(v: dict | None) -> str | None:
         text = f"{lead}; {text}"
     if v.get("unverified"):
         text += f"; {v['unverified']} unverified, see Appendix H"
-    if v["hidden_nofix"]:
-        text += f"; {plural(v['hidden_nofix'], 'Ubuntu no-fix CVE')} below CVSS 7 in Appendix G"
     return text

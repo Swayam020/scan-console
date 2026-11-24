@@ -77,7 +77,7 @@ RULED_LINE = f"1 ruled out: fixed in {RELEASE} {FIXED}"
 NOT_RECORDED = "not recorded (older run)"
 
 # the whole fixture, its figures read off the same function the page is built from
-CTX = vulns_context(ROWS, DEVICES, stage=None, hide_low_nofix=True, ruled_out=[RULED])
+CTX = vulns_context(ROWS, DEVICES, stage=None, ruled_out=[RULED])
 
 
 @pytest.fixture
@@ -89,7 +89,7 @@ def site(tmp_path):
 def _page(tmp_path, site, rows, ruled_out):
     """The standard run's page, its CVE section built from these rows."""
     ctx = trc.build_ctx(tmp_path, site)
-    ctx["vulns"] = vulns_context(rows, DEVICES, stage=None, hide_low_nofix=True,
+    ctx["vulns"] = vulns_context(rows, DEVICES, stage=None,
                                  ruled_out=ruled_out)
     return render_html(ctx)
 
@@ -414,7 +414,7 @@ def test_the_appendix_context_walks_every_host_the_table_caps(tmp_path, site):
     """30 hosts, the last 5 nothing but a decided negative: the table holds 25 and says 5 more, and
     `appendix_ruled` holds all 5 of those groups, in the host table's own order, uncapped."""
     rows, devices, ruled = _thirty_hosts()
-    ctx = vulns_context(rows, devices, stage=None, hide_low_nofix=True, ruled_out=ruled)
+    ctx = vulns_context(rows, devices, stage=None, ruled_out=ruled)
     assert len(ctx["hosts"]["rows"]) == TABLE_CAP and ctx["hosts"]["more"] == 5
     assert [r["id"] for r in ctx["appendix_ruled"]["rows"]] == [f"192.0.2.{n}"
                                                                for n in range(26, 31)]
@@ -508,7 +508,7 @@ def test_the_tier_row_does_not_pin_a_fixed_number_of_columns(tier_page):
             assert "repeat(auto-fit" in rule, f"the tier row pins its columns: {rule}"
 
 
-# --- ONE-LIST #11: the per-host view follows the noise rule and caps its rows -------------------
+# --- ONE-LIST #11: the per-host view caps its rows -------------------
 
 from scanengine.report_vulns import HOST_ROW_CAP          # noqa: E402  (the cap the brief pins: 10)
 from scanengine.vulnkb.model import NOFIX                  # noqa: E402
@@ -528,22 +528,15 @@ def _host(ctx, ip):
     return next(h for h in ctx["hosts"]["rows"] if h["id"] == ip)
 
 
-def test_a_hidden_low_no_fix_cve_leaves_the_per_host_view_and_is_counted_there():
-    ctx = vulns_context(ROWS + [LOW_NOFIX], DEVICES, stage=None, hide_low_nofix=True, ruled_out=[RULED])
-    web = _host(ctx, WEB)
-    assert "CVE-2026-2099" not in [r["cve"] for s in web["services"] for r in s["rows"]]
-    assert web["hidden_low_nofix"] == 1
-
-
-def test_with_the_noise_rule_off_the_no_fix_row_is_back_in_the_per_host_view():
-    ctx = vulns_context(ROWS + [LOW_NOFIX], DEVICES, stage=None, hide_low_nofix=False, ruled_out=[RULED])
+def test_a_low_no_fix_cve_is_in_the_per_host_view():
+    ctx = vulns_context(ROWS + [LOW_NOFIX], DEVICES, stage=None, ruled_out=[RULED])
     web = _host(ctx, WEB)
     assert "CVE-2026-2099" in [r["cve"] for s in web["services"] for r in s["rows"]]
-    assert web["hidden_low_nofix"] == 0
+    assert "hidden_low_nofix" not in web
 
 
 def test_a_host_shows_at_most_the_cap_highest_first_and_counts_the_rest():
-    ctx = vulns_context(_many(HOST_ROW_CAP + 4), DEVICES, stage=None, hide_low_nofix=True, ruled_out=[])
+    ctx = vulns_context(_many(HOST_ROW_CAP + 4), DEVICES, stage=None, ruled_out=[])
     web = _host(ctx, WEB)
     shown = [r for s in web["services"] for r in s["rows"]]
     assert HOST_ROW_CAP == 10 and len(shown) == HOST_ROW_CAP and web["more"] == 4
@@ -551,11 +544,13 @@ def test_a_host_shows_at_most_the_cap_highest_first_and_counts_the_rest():
     assert min(r["cvss"] for r in shown) > max(r["cvss"] for r in _many(4))     # the four lowest went
 
 
-def test_the_page_says_what_the_cap_and_the_noise_rule_left_out(tmp_path, site):
+def test_the_page_says_what_the_cap_left_out(tmp_path, site):
     body = plain(hosts_body(_page(tmp_path, site, _many(HOST_ROW_CAP + 4) + [LOW_NOFIX], [])))
-    assert "4 more for this host in the CSV export (scan export-cves)" in body
-    assert "1 no-fix CVE below CVSS 7: see Appendix G" in body
-    assert "CVE-2026-2099" not in body
+    assert "5 more for this host in the CSV export (scan export-cves)" in body   # 15 rows now: 14 likely + LOW_NOFIX (2099)
+    assert "see Appendix G" not in body
+    # a confirmed row outranks a likely one in the cap's order, so the cap cuts the five lowest
+    # likely rows (3000-3004), never the no-fix row
+    assert "CVE-2026-2099" in body and "CVE-2026-3000" not in body
 
 
 NGINX = "nginx 1.0"
@@ -578,12 +573,12 @@ def _two_service_rows():
 
 def _two_service_page(tmp_path, site, rows):
     ctx = trc.build_ctx(tmp_path, site)
-    ctx["vulns"] = vulns_context(rows, [WEB01_TWO, FILE02], stage=None, hide_low_nofix=True, ruled_out=[])
+    ctx["vulns"] = vulns_context(rows, [WEB01_TWO, FILE02], stage=None, ruled_out=[])
     return render_html(ctx)
 
 
 def test_the_cap_cuts_across_services_and_a_kev_survives_it():
-    ctx = vulns_context(_two_service_rows(), [WEB01_TWO, FILE02], stage=None, hide_low_nofix=True, ruled_out=[])
+    ctx = vulns_context(_two_service_rows(), [WEB01_TWO, FILE02], stage=None, ruled_out=[])
     web = _host(ctx, WEB)
     shown = [(s["port"], r["cve"]) for s in web["services"] for r in s["rows"]]
     assert len(shown) == HOST_ROW_CAP and (443, "CVE-2026-4002") in shown          # the KEV outranks every CVSS 9
@@ -598,9 +593,9 @@ def test_a_service_the_cap_emptied_still_names_its_port_above_its_group_lines(tm
     assert body.index(head) < body.index(f"1 CVE matches {NGINX} upstream — possible, see list")
 
 
-def test_the_host_counts_agree_with_the_tiles_when_the_noise_rule_hides_a_row():
+def test_the_host_counts_agree_with_the_tiles_for_a_low_no_fix_kev_row():
     hidden_kev = _row(80, "CVE-2026-2098", 6.9, kev=True, status=NOFIX, confidence="distro")
-    ctx = vulns_context([hidden_kev], DEVICES, stage=None, hide_low_nofix=True, ruled_out=[])
+    ctx = vulns_context([hidden_kev], DEVICES, stage=None, ruled_out=[])
     web = _host(ctx, WEB)
-    assert web["counts"]["confirmed"] == 1 and web["kev"] == 1 and web["hidden_low_nofix"] == 1
-    assert [r for s in web["services"] for r in s["rows"]] == []
+    assert web["counts"]["confirmed"] == 1 and web["kev"] == 1
+    assert len([r for s in web["services"] for r in s["rows"]]) == 1

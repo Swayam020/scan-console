@@ -414,12 +414,13 @@ def _cve_tables(html):
     return sec[:sec.index("CVEs by host")]
 
 
-def test_the_site_vulns_option_defaults_on_and_is_checked(tmp_path):
-    from scanengine.site import SiteError
-    assert _site(tmp_path / "a").vulns_hide_low_nofix is True
-    assert _site(tmp_path / "b", {"hide_low_nofix": False}).vulns_hide_low_nofix is False
-    for i, (block, says) in enumerate([({"hide_low_nofix": "no"}, "vulns.hide_low_nofix"),
-                                       ({"hide_nofix": True}, "unknown key(s) hide_nofix"),
+def test_the_old_vulns_key_loads_with_a_notice(tmp_path):
+    from scanengine.site import HIDE_LOW_NOFIX_GONE, SiteError
+    assert _site(tmp_path / "a").notices == ()
+    for i, value in enumerate([True, False, "no"]):
+        assert _site(tmp_path / f"b{i}", {"hide_low_nofix": value}).notices == (HIDE_LOW_NOFIX_GONE,)
+    for i, (block, says) in enumerate([({"hide_nofix": True},
+                                        "unknown key(s) hide_nofix (vulns has no settings any more)"),
                                        (["x"], "vulns must be a mapping")]):
         with pytest.raises(SiteError) as exc:
             _site(tmp_path / f"c{i}", block)
@@ -428,12 +429,14 @@ def test_the_site_vulns_option_defaults_on_and_is_checked(tmp_path):
 
 def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_network):
     v = _ctx(tmp_path)["vulns"]
-    assert v["status"] == "done" and v["total"] == 6 and v["shown"] == 4 and v["hidden_nofix"] == 1
+    assert v["status"] == "done" and v["total"] == 6 and v["shown"] == 5 and "hidden_nofix" not in v
     assert v["unverified"] == 1
     c = v["cards"]
-    assert c["worst_device"] == {"id": "192.0.2.21", "name": "192.0.2.21", "cvss_sum": 15.6,
-                                 "count": 2}
-    assert c["top_product"] == {"product": "Acme Widget 1.2.3", "devices": 1, "cves": 2}
+    # 0202, the no-fix row (CVSS 5.0), now counts: 15.6 + 5.0 over 2 + 1 rows
+    assert c["worst_device"] == {"id": "192.0.2.21", "name": "192.0.2.21", "cvss_sum": 20.6,
+                                 "count": 3}
+    # 0202 joins the ssh service: 3 CVEs there against Acme's 2, so ssh is the top product now
+    assert c["top_product"] == {"product": "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5", "devices": 1, "cves": 3}
     assert c["worst_cve"] == {"cve": "CVE-0000-0101", "cvss": 9.8, "epss": 0.91, "kev": True,
                               "confidence": ["banner (not confirmed)"]}
     dev = v["by_device"]
@@ -441,19 +444,16 @@ def test_the_cve_section_cards_and_tables_from_a_synthetic_run(tmp_path, no_netw
     assert dev["more"] == 0
     ssh = dev["rows"][0]
     assert ssh["port"] == 22 and ssh["product"] == "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5"
-    assert ssh["by_severity"] == {"critical": 0, "high": 2, "medium": 0, "low": 0, "unknown": 0}
+    # 0202 (CVSS 5.0, the no-fix row) now counts: one more medium
+    assert ssh["by_severity"] == {"critical": 0, "high": 2, "medium": 1, "low": 0, "unknown": 0}
     assert ssh["max_cvss"] == 8.1 and ssh["kev"] is False
     assert ssh["confidence"] == ["distro", "distro, no fix released"]
     assert [r["product"] for r in v["by_product"]["rows"]] == [
-        "Acme Widget 1.2.3", "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5"]
+        "OpenSSH 9.9p9 Ubuntu 1ubuntu0.5", "Acme Widget 1.2.3"]       # 0202 makes ssh the 3-CVE product
     assert [r["cve"] for r in v["by_cve"]["rows"]] == [
-        "CVE-0000-0101", "CVE-0000-0203", "CVE-0000-0201", "CVE-0000-0102"]
-    assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-0000-0202"]
-
-
-def test_with_the_option_off_no_fix_rows_stay_in_the_main_tables(tmp_path, no_network):
-    v = _ctx(tmp_path, vulns_block={"hide_low_nofix": False})["vulns"]
-    assert v["shown"] == 5 and v["hidden_nofix"] == 0 and v["appendix_nofix"]["rows"] == []
+        "CVE-0000-0101", "CVE-0000-0203", "CVE-0000-0201", "CVE-0000-0102", "CVE-0000-0202"]   # 0202 last: lowest CVSS
+    # Appendix G lists every no-fix row: 0203 (CVSS 7+, no fix) as well as 0202
+    assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-0000-0202", "CVE-0000-0203"]
     assert "CVE-0000-0202" in [r["cve"] for r in v["by_cve"]["rows"]]
 
 
@@ -464,7 +464,7 @@ def test_long_tables_are_capped_with_a_count_of_the_rest():
              "source": "nvd"} for i in range(TABLE_CAP + 7)]
     devices = [{"id": "192.0.2.10", "ips": ["192.0.2.10"], "names": {},
                 "ports": [{"port": 80, "proto": "tcp", "service": "http", "product": "Acme 1"}]}]
-    v = vulns_context(rows, devices, stage=None, hide_low_nofix=True)
+    v = vulns_context(rows, devices, stage=None)
     assert len(v["by_cve"]["rows"]) == TABLE_CAP and v["by_cve"]["more"] == 7
     assert v["total"] == TABLE_CAP + 7
 
@@ -478,9 +478,8 @@ def test_the_page_labels_banner_rows_and_carries_the_notices(tmp_path, no_networ
     assert NVD_NOTICE_TOU in sec and "EPSS data: FIRST.org" in sec
     assert "banner (not confirmed)" in sec and "distro, no fix released" in sec
     assert sec.count("confirmed") == sec.count("not confirmed")      # never shown as confirmed
-    # hidden from the whole section, the per-host view included (ONE-LIST #11: the view follows the
-    # same noise rule as the tables), counted and listed in Appendix G
-    assert "CVE-0000-0101" in sec and "CVE-0000-0202" not in sec
+    # the no-fix row is in the section and also listed in Appendix G
+    assert "CVE-0000-0101" in sec and "CVE-0000-0202" in sec
     appendix = html[html.index("Appendix G"):]
     assert "CVE-0000-0202" in appendix
 
@@ -509,11 +508,11 @@ def test_the_summary_counts_the_cves_and_the_banner_only_ones(tmp_path, no_netwo
     # every checked CVE comes first (the 6 rows: 3 distro, 2 banner, 1 unverified, + 1 CVE the
     # distro backport of 0204 rules out) and the counts this sentence always carried follow,
     # unchanged. Task 2 of docs/superpowers/plans/2026-11-16-vuln-tiers.md changed this line.
+    # 4 -> 5 CVEs matched: CVE-0000-0202, the no-fix row, now counts
     assert ("Checked 7 CVEs against the services found: 3 confirmed, 2 likely, "
             "1 possible (distro-patched, unverified), 1 ruled out by distro fixes; "
-            "4 CVEs matched on 2 devices (1 known-exploited); 2 from service banners only, "
-            "not confirmed; 1 unverified, see Appendix H; "
-            "1 Ubuntu no-fix CVE below CVSS 7 in Appendix G") in points
+            "5 CVEs matched on 2 devices (1 known-exploited); 2 from service banners only, "
+            "not confirmed; 1 unverified, see Appendix H") in points
 
 
 # --- review wave (the reviewer 22:59 IST): five changes ---------------------------------------------------
@@ -553,13 +552,17 @@ def test_2_a_no_fix_row_without_cvss_stays_in_the_main_tables_as_cvss_unknown(tm
     from scanengine import report
     from scanengine.report_vulns import vulns_context
     v = vulns_context([_nofix("CVE-0000-0501", None), _nofix("CVE-0000-0502", 5.0)],
-                      SSH_DEVICES, stage=None, hide_low_nofix=True)
-    assert v["shown"] == 1 and v["hidden_nofix"] == 1
-    assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-0000-0502"]
-    row = v["by_cve"]["rows"][0]
-    assert row["cve"] == "CVE-0000-0501" and row["cvss"] is None
+                      SSH_DEVICES, stage=None)
+    assert v["shown"] == 2 and "hidden_nofix" not in v
+    assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-0000-0501", "CVE-0000-0502"]
+    row = next(r for r in v["by_cve"]["rows"] if r["cve"] == "CVE-0000-0501")   # sorts after 0502 (5.0)
+    assert row["cvss"] is None
     assert row["cvss_label"] == "CVSS unknown"
-    assert v["by_device"]["rows"][0]["max_cvss_label"] == "CVSS unknown"
+    # one service holds both rows now: its highest known CVSS is 0502's (unknown never becomes low,
+    # and never outranks a known score)
+    assert v["by_device"]["rows"][0]["max_cvss_label"] == "5.0"
+    only = vulns_context([_nofix("CVE-0000-0501", None)], SSH_DEVICES, stage=None)
+    assert only["by_device"]["rows"][0]["max_cvss_label"] == "CVSS unknown"   # no known score at all
     ctx = _ctx(tmp_path)
     ctx["vulns"] = v
     html = report.render_html(ctx)

@@ -4,7 +4,7 @@ Why: one Apache 2.4.52 (Ubuntu) banner on two hosts produced 168 rows, one per C
 pages of a 29-page report with the CVE column wrapping. Appendix H now prints one row per
 (device, port, product): a count, the highest CVSS in that group, the KEV ids it carries, and every
 CVE id. The count the summary and section 2b quote (`vulns.unverified`) stays the number of CVE
-rows, and Appendix G (appendix_nofix) is untouched.
+rows. Appendix G lists every no-fix row, which also counts in the totals.
 
 Synthetic data only: RFC 5737 addresses, invented products and CVE ids.
 """
@@ -59,8 +59,8 @@ def site(tmp_path):
     return load_site(trc.SITE, root=tmp_path)
 
 
-def _v(rows, devices, *, hide=True):
-    return vulns_context(rows, devices, stage=None, hide_low_nofix=hide)
+def _v(rows, devices):
+    return vulns_context(rows, devices, stage=None)
 
 
 def _page(tmp_path, site, rows, devices):
@@ -168,8 +168,7 @@ def test_the_cap_now_counts_groups_and_still_says_how_many_are_left_out():
 def test_the_summary_and_section_2b_still_count_cve_rows_not_groups(tmp_path, site):
     v = _v([*THREE, ONE], [_web01(), _file02()])
     assert v["unverified"] == 4
-    point = summary_point({**v, "status": "done", "shown": 0, "devices": 0, "kev": 0, "banner": 0,
-                           "hidden_nofix": 0})
+    point = summary_point({**v, "status": "done", "shown": 0, "devices": 0, "kev": 0, "banner": 0})
     assert "4 unverified, see Appendix H" in point
     sec = _page(tmp_path, site, [*THREE, ONE], [_web01(), _file02()])
     sec = sec[sec.index('id="cves"'):sec.index("3 Exposed services")]
@@ -181,8 +180,8 @@ def test_appendix_g_is_still_one_row_per_cve():
              "epss": None, "confidence": "distro", "status": "vulnerable, no fix released",
              "source": "oval"}
     v = _v([nofix, *THREE], [_file02(), _web01()])
-    assert v["hidden_nofix"] == 1
     assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-2026-3001"]
+    assert v["shown"] == 1       # THREE are unverified (possible): only the no-fix row is a headline row
 
 
 # --- the rendered appendix ----------------------------------------------------------------------
