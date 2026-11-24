@@ -121,6 +121,13 @@ def test_half_written_vulns_reads_not_yet(tmp_path):
     assert FileMemo().read_json(run_dir / "vulns.json") is NOT_YET
 
 
+@pytest.mark.parametrize("kind", ["prevulns", "stopped", "novulns", "imported"])
+def test_devices_found_counts_the_inventory_without_vuln_totals(tmp_path, kind):
+    snap = _snap(tmp_path, ui_fixture.plant(tmp_path, kind)[0])
+    assert snap["totals"]["devices_found"] == 6 and snap["totals"]["matches"] is None
+    assert snap["totals"]["devices_matched"] is None and snap["totals"]["by_severity"] is None
+
+
 def test_missing_inventory_is_none_never_zero(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     (run_dir / "inventory.json").unlink()

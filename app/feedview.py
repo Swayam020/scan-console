@@ -442,8 +442,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         totals.update(vctx["totals"])
     else:
         rows = None                                # no totals: no vuln events either
-    if totals["matches"] is not None and devices is None:
-        totals["devices_found"] = None             # no inventory to count: never 0
+    # devices_found counts the inventory, whatever the vulns step did; None when there is none
+    totals["devices_found"] = len(devices) if devices is not None else None
     totals["findings"] = len(findings) if findings is not None else None
 
     # coverage: the table's words, then any area whose file cannot be read reads "not checked"
