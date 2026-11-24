@@ -6,6 +6,7 @@ string, header or cookie picks the analyst shape on LAN. Every run here is plant
 which comes from the fixture, never from the product. Synthetic data only (RFC 5737 addresses).
 """
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -18,7 +19,7 @@ import ui_fixture
 from app import feedview, security
 from app.main import create_app
 from helpers import plant_run
-from ui_fixture import MUST_GO
+from ui_fixture import LONG_RUN, MUST_GO
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 LAN_BASE = "http://192.0.2.50:8765"
@@ -159,9 +160,6 @@ def test_feed_path_404s(client, path):
                                   "/api/runs/a.b/20261124_120000/feed", "/api/runs/lab/.x/feed"])
 def test_feed_path_404s_on_lan(lan_client, path):
     assert lan_client.get(path).status_code == 404
-
-
-LONG_RUN = "20261124_120000-" + "1" * 240          # RUN_ID_RE allows it; the file name is too long (ENAMETOOLONG)
 
 
 @pytest.mark.parametrize("run", [LONG_RUN, "20261124_120000-" + "1" * 300])
@@ -406,7 +404,7 @@ def _strict(text):
 
 
 @pytest.fixture
-def odd_run(request, base, runs_root):
+def odd_run(base, runs_root):
     """A normal run (THIS_RUN) plus one odd run folder beside it, so a site list with one bad run in it
     is tested, not a list of one."""
     ui_fixture.plant(base, "full")
@@ -445,6 +443,38 @@ def test_non_finite_numbers_in_run_json_read_as_none(client, lan_client, odd_run
         assert snap["run"]["profile"] is None and lan["run"]["profile"] is None
     else:
         assert snap["stages"]["discover"]["counts"] == {"n": None}
+
+
+def test_a_swallowed_status_error_is_logged_by_class_site_and_run(client, lan_client, odd_run, runs_root, caplog):
+    _rewrite(odd_run, stages=[])                             # status raises AttributeError
+    for c in (client, lan_client):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="scan-console.ui"):
+            assert c.get(f"/api/runs/lab/{ODD_RUN}/feed").status_code == 200
+        lines = [r for r in caplog.records if r.name == "scan-console.ui"]
+        assert len(lines) == 1
+        text = lines[0].getMessage()
+        assert "AttributeError" in text and "lab" in text and ODD_RUN in text
+        assert lines[0].exc_info is None and lines[0].exc_text is None          # no traceback, no message text
+        assert "has no attribute" not in text and "items" not in text and str(runs_root) not in text
+        assert "/" not in text
+
+
+NAIVE_EDGES = ("0001-01-01T00:00:00", "9999-12-31T23:59:59")
+
+
+@pytest.mark.parametrize("stamp", NAIVE_EDGES)
+@pytest.mark.parametrize("where", ["finished", "stage-started"])
+def test_a_naive_stamp_at_the_edge_of_time_reads_as_no_time(client, lan_client, odd_run, stamp, where):
+    if where == "finished":
+        _rewrite(odd_run, finished=stamp)
+    else:
+        _rewrite(odd_run, stages={"discover": {"state": "done", "started": stamp, "finished": None}})
+    for c, shape in ((client, "analyst"), (lan_client, "lan")):
+        r = c.get(f"/api/runs/lab/{ODD_RUN}/feed")
+        assert r.status_code == 200, (c, r.status_code)
+        body = _strict(r.text)
+        assert body["shape"] == shape and body["run"]["state"] == "done"
 
 
 def _set_display_name(base, name):

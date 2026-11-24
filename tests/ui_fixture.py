@@ -455,6 +455,8 @@ def plant_audit(root: Path, *, rotated=("this", "other"), live=("this", "other",
 
 # -- the B5 carriers (Task 3) ------------------------------------------------------------------------
 PLANTED_ROOT = "zz-planted-root"
+# a run id RUN_ID_RE allows whose folder name is too long for the filesystem (ENAMETOOLONG)
+LONG_RUN = "20261124_120000-" + "1" * 240
 SCANNER_IP = "198.51.100.77"
 # every string here must be absent from the LAN shape; Task 4's test reads this list too
 MUST_GO = ["zz-planted-root", "zz-planted-tool", "zz-planted-ver", "198.51.100.77", "zz-planted-refused", "zz-planted-gap",

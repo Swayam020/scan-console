@@ -20,6 +20,7 @@ Every answer, errors included, is `Cache-Control: no-store`.
 """
 import hashlib
 import json
+import logging
 import threading
 from collections import OrderedDict
 
@@ -34,6 +35,7 @@ from scanengine.run import RUN_ID_RE
 from scanengine.site import SiteError, load_site
 
 router = APIRouter()
+LOG = logging.getLogger("scan-console.ui")
 
 NO_STORE = {"Cache-Control": "no-store"}
 SINCE_NOT_YET = "since is not supported yet"
@@ -96,7 +98,9 @@ def _status(c: Console, site: str, run_id: str) -> dict | None:
     try:
         status = manager.status(site, run_id)
         return None if status is None else json.loads(json.dumps(status), parse_constant=_no_constant)
-    except STATUS_ERRORS:
+    except STATUS_ERRORS as exc:
+        # the class and the names only: an exception's text can carry a path or run.json content
+        LOG.warning("run status unreadable (%s): site %s run %s", type(exc).__name__, site, run_id)
         return None
 
 

@@ -288,14 +288,16 @@ _NO_COLON = re.compile(r"([+-])(\d{2})(\d{2})$")
 
 
 def _parse(ts) -> datetime | None:
-    """An ISO stamp as an aware datetime. `audit.jsonl` writes `+0530`: a colon goes in first."""
+    """An ISO stamp as an aware datetime, or None. `audit.jsonl` writes `+0530`: a colon goes in
+    first. A naive stamp is this machine's time; one at the edge of time (year 1, year 9999) that
+    cannot be moved into this zone reads as no time, like a stamp that does not parse."""
     if not isinstance(ts, str):
         return None
     try:
         when = datetime.fromisoformat(_NO_COLON.sub(r"\1\2:\3", ts))
-    except ValueError:
+        return when if when.tzinfo else when.astimezone()
+    except (ValueError, OverflowError):
         return None
-    return when if when.tzinfo else when.astimezone()      # a naive stamp is this machine's time
 
 
 def _seconds(start: datetime | None, ts) -> float:
