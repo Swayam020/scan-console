@@ -145,7 +145,7 @@ from scanengine.intensity import (approval_intensity, resolve_intensity, speed_s
                                   tls_parallel_source)
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
-from scanengine.run import (PROBLEM_STATES, RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
+from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             private_mkdir, scanner_ip_for)
 from scanengine.scope import NameMap, host_bits_refusal
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
@@ -517,9 +517,17 @@ def cmd_run(args) -> int:
     finally:
         lock.release()                              # a killed engine drops it with its fd
     for name, s in state.stages.items():
-        print(f"{name:<9} {s.state:<8} {s.reason or ''} {s.counts or ''}")
+        print(stage_line(name, s))
     print(summary(run_dir))
     return exit_code(state)
+
+
+def stage_line(name: str, s) -> str:
+    """One stage as `scan run` prints it when it ends: its counts minus the ones no reader prints
+    (scanengine.run.COUNTS_NOT_SHOWN: the ports fallback's address list, the estimate's basis and
+    fallback reason), so a 1,000-host fallback is a count, not a screen of addresses."""
+    counts = {k: v for k, v in (s.counts or {}).items() if k not in COUNTS_NOT_SHOWN}
+    return f"{name:<9} {s.state:<8} {s.reason or ''} {counts or ''}"
 
 
 def run_scope(site: Site, state: RunState):

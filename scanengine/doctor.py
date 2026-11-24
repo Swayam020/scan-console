@@ -271,8 +271,9 @@ def _oui_check(oui_path, now: datetime) -> Check:
     """The IEEE vendor table (`scan update-oui`'s output, `scanengine/oui.py:5`). Absent, every
     vendor reads unknown and the roles given by maker are not assigned — said in the analyse step's
     own words rather than in a second version of them — and a table from last quarter still answers,
-    from last quarter. Since Z0 a missing table also costs the scan its deep probes on every on-link
-    host with an open port (the fragile check fails closed, NO_VENDOR_TABLE_RUN says so); it still
+    from last quarter. Since Z0 a missing table, once any host is on-link, costs the scan its deep
+    probes on every live host with an open port (the fragile check fails closed and judges no
+    host; NO_VENDOR_TABLE_RUN says so); it still
     only annotates, as spec §5 says, until Swayam rules on making it blocking (Z0 final review S3)."""
     path = Path(oui_path) if oui_path is not None else oui.DEFAULT_OUI
     if not path.is_file():

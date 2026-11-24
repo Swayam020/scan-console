@@ -157,9 +157,9 @@ def test_fallback_counts_say_why(tmp_path):
             "192.0.2.8": {"signature": "classification-failed", "why": "classification failed: X"},
             "192.0.2.6": {"signature": "ports-fallback", "why": "signature ports not listed"}}
     text = method_text(build(tmp_path, auto=auto, devices=AUTO_DEVICES)[1])
-    assert ("2 host(s) were treated as fragile because the check that judges hosts could not run; "
+    assert ("2 address(es) were treated as fragile because the check that judges hosts could not run; "
             "they were not probed for that reason, not because they were found to be devices.") in text
-    assert ("1 host(s) were treated as fragile because the extra port listing the check needs did "
+    assert ("1 address(es) were treated as fragile because the extra port listing the check needs did "
             "not finish; they were not probed for that reason, not because they were found to be "
             "devices.") in text
 

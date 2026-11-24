@@ -84,11 +84,12 @@ if (run) {
     if (minutes < 60) return `${minutes} min`;
     return minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes / 60} h`;
   };
-  // run.json keeps these, the page does not print them (app/views.py HIDDEN_COUNTS): the
+  // run.json keeps these, the page does not print them (scanengine/run.py COUNTS_NOT_SHOWN, the
+  // same tuple app/views.py uses; tests/test_z0_leftovers.py ties the two): the
   // auto_fragile_fallback address list (Z3) shows as auto_fragile_fallback_count instead
-  const HIDDEN_COUNTS = ["auto_fragile_fallback", "estimate_extra_error"];
+  const HIDDEN_COUNTS = ["estimate_basis", "auto_fragile_fallback", "estimate_extra_error"];
   const countsText = (counts) => Object.entries(counts || {})
-    .filter(([key, value]) => key !== "estimate_basis" && !HIDDEN_COUNTS.includes(key)
+    .filter(([key, value]) => !HIDDEN_COUNTS.includes(key)
       && (value || !QUIET_COUNTS.some((end) => key.endsWith(end))))
     .map(([key, value]) => (key in TIME_COUNTS && typeof value === "number")
       ? `${TIME_COUNTS[key]} ${durationText(value)}` : `${key.replace(/_/g, " ")} ${value}`)
