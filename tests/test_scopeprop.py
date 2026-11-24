@@ -159,6 +159,23 @@ def test_gateway_off_the_subnet_note():
     route = "203.0.113.1 via 198.51.100.1 dev eth0 src 192.0.2.10\n"
     (note,) = propose(addr("eth0", "192.0.2.10/24"), route, "").notes
     assert "198.51.100.1 is not on 192.0.2.0/24" in note
+    assert "a move is detected by the address range only" in note
+
+
+def test_gateway_off_this_interface_note_says_the_cost():
+    route = "203.0.113.1 via 198.51.100.1 dev wlan0 src 198.51.100.10\n"
+    (note,) = propose(addr("eth0", "192.0.2.10/24"), route, "").notes
+    assert "does not lead through eth0" in note and "address range only" in note
+
+
+def test_gateway_mac_read_from_its_own_interface_only():
+    route = "203.0.113.1 via 192.0.2.1 dev eth0 src 192.0.2.10\n"
+    neigh = "192.0.2.1 dev wlan0 lladdr 00:00:5e:00:53:99 REACHABLE\n"
+    (net,) = propose(addr("eth0", "192.0.2.10/24"), route, neigh).networks
+    assert net.gateway_ip == "192.0.2.1" and net.gateway_mac is None
+    neigh += "192.0.2.1 dev eth0 lladdr 00:00:5e:00:53:01 STALE\n"
+    (net,) = propose(addr("eth0", "192.0.2.10/24"), route, neigh).networks
+    assert net.gateway_mac == "00:00:5e:00:53:01"
 
 
 def test_two_addresses_in_one_huge_subnet_give_one_note():

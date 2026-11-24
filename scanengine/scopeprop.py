@@ -28,6 +28,8 @@ R_PUBLIC = "public address: external scans use their own path"
 # The gateway's MAC also counts when the entry is static (PERMANENT: anti-spoofing hardening,
 # ONECLICK-3). Host discovery keeps `parsers.NEIGH_LIVE` as it is.
 GATEWAY_NEIGH_STATES = frozenset(NEIGH_LIVE) | {"PERMANENT"}
+# ONECLICK-3 (DQ2): a network with no gateway is allowed; every note that says so says what it costs.
+NO_GATEWAY_COST = "a move is detected by the address range only"
 _VIA_RE = re.compile(r"\bvia (\d+\.\d+\.\d+\.\d+)")
 _DEV_RE = re.compile(r"\bdev (\S+)")
 
@@ -71,10 +73,13 @@ def read_host(run=hostnet.run) -> tuple[str, str, str]:
             ask(["ip", "-4", "neigh"]))
 
 
-def _gateway_mac(neigh_text: str, gateway: str) -> str | None:
+def _gateway_mac(neigh_text: str, gateway: str, iface: str) -> str | None:
+    """The gateway's MAC as the entry on its own interface holds it: the same address can sit
+    behind another interface too (a second network that reuses the range)."""
     for line in neigh_text.splitlines():
         f = line.split()
-        if f and f[0] == gateway and "lladdr" in f and f[-1] in GATEWAY_NEIGH_STATES:
+        if (f and f[0] == gateway and "lladdr" in f and f[-1] in GATEWAY_NEIGH_STATES
+                and "dev" in f and f[f.index("dev") + 1] == iface):
             return f[f.index("lladdr") + 1]
     return None
 
@@ -112,15 +117,15 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                              f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
             gw_ip = gw_mac = None
             if via is None:
-                notes.append(f"no default route: no gateway recorded for {net} "
-                         "(no gateway recorded: a move is detected by the address range only)")
+                why = "no default route"
             elif via_dev != iface:
-                notes.append(f"the default route ({via} on {via_dev}) does not lead through {iface}: "
-                             f"no gateway recorded for {net}")
+                why = f"the default route ({via} on {via_dev}) does not lead through {iface}"
             elif ipaddress.ip_address(via) not in subnet:
-                notes.append(f"the default gateway {via} is not on {subnet}: no gateway recorded for {net}")
+                why = f"the default gateway {via} is not on {subnet}"
             else:
-                gw_ip = via
-                gw_mac = _gateway_mac(neigh_text, via)
+                why, gw_ip = None, via
+                gw_mac = _gateway_mac(neigh_text, via, iface)
+            if why:
+                notes.append(f"{why}: no gateway recorded for {net} ({NO_GATEWAY_COST})")
             networks[str(net)] = Network(str(net), iface, ip, gw_ip, gw_mac, net.num_addresses - 3)
     return Proposal(tuple(networks.values()), tuple(excluded), tuple(notes))
