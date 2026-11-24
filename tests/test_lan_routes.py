@@ -88,14 +88,14 @@ def test_the_lan_list_is_exactly_the_ruling(lan_app):
     assert security.LAN_ROUTE_PATTERNS == RULING
     allowed = {_concrete(r.path) for r in _routes(lan_app)
                if hasattr(r, "methods") and security.lan_allowed(_concrete(r.path))}
-    # Task 4 adds /ui, /api/sites and the feed route, and puts them back in this set.
-    assert allowed == {f"{RUN}/report", f"{RUN}/report.pdf", "/brand/logo", "/favicon.ico"}
+    assert allowed == {"/ui", "/api/sites", "/api/runs/lab/20261124_120000/feed", f"{RUN}/report",
+                       f"{RUN}/report.pdf", "/brand/logo", "/favicon.ico"}
 
 
 def test_allowed_routes_reach_their_handler_and_their_variants_do_not(lan_client):
     for p in ("/ui", "/api/sites", "/api/runs/lab/20261124_120000/feed", f"{RUN}/report", f"{RUN}/report.pdf",
               "/brand/logo", "/favicon.ico"):
-        assert not _mw_404(lan_client.get(p)), p                 # Task 4 routes: until then the handler 404 is JSON, not the middleware's
+        assert not _mw_404(lan_client.get(p)), p                 # the handler answers (a logo-less /brand/logo is its own 404)
         for v in (p + "/", p.replace("/", "//", 1)):
             assert _mw_404(_get(lan_client, v)), v
 
@@ -244,7 +244,9 @@ REFUSED = ("/uix", "/ui/x", "/api/sitesx", "/api/runs/a/b/feed/x",
            "/runs/a/b/reportx", "/runs/a/b/report/x", "/runs/a/b/report.pdf.x",
            "/brand/logo2", "/favicon.ico.bak", "/ui\n", "/brand/logo\n",
            "/static/ui\\analyst/pipeline/main.js", "/static/ui/analyst\x00/pipeline/main.js",
-           "/static/a;b.js", "/static/a b.js", "/static/\u00e9.js")
+           "/static/a;b.js", "/static/a b.js", "/static/\u00e9.js",
+           "/static/.hidden", "/static/fonts/.x.woff2", "/.well-known", "/api/runs/.lab/20261124_120000/feed",
+           "/runs/lab/.20261124_120000/report")
 ALLOWED = ("/ui", "/api/sites", "/api/runs/lab/20261124_120000/feed",
            "/runs/lab/20261124_120000-1/report", "/runs/lab/20261124_120000/report.pdf",
            "/brand/logo", "/favicon.ico", "/static/style.css", "/static/ui/pages/plan.js")

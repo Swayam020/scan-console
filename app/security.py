@@ -72,11 +72,12 @@ def lan_allowed(path: str) -> bool:
     decoded (`%2E` is already `.`), and StaticFiles normalises what it serves, so
     `/static/ui/./analyst/x` would pass the `/static/` lookahead and still serve
     `ui/analyst/x`. Only a path the router and StaticFiles will read exactly as matched gets
-    through. Each segment must also be made of `LAN_SEGMENT` characters only."""
+    through. Each segment must also be made of `LAN_SEGMENT` characters only, and none may start
+    with `.`: a dotfile added under app/static later (`/static/.hidden`) is never LAN-reachable."""
     head, *segments = path.split("/")
     if head or not segments or posixpath.normpath(path) != path:
         return False
-    if any(seg in (".", "..") or not LAN_SEGMENT.fullmatch(seg) for seg in segments):
+    if any(seg.startswith(".") or not LAN_SEGMENT.fullmatch(seg) for seg in segments):
         return False
     return any(route.fullmatch(path) for route in LAN_ROUTES)
 

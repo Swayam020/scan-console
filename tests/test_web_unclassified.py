@@ -289,9 +289,10 @@ def test_the_page_names_its_own_run_link_as_a_label(client):
 
 def test_the_sidebar_keeps_its_three_entries(client):
     """An unknowns page belongs to a run, so it is reached from a run's own row of links and not
-    from the workspace: the sidebar is what it has always been, three entries."""
+    from the workspace: the sidebar is what it has always been, three entries, plus the new console's
+    preview (P1, UI-MOVE)."""
     nav = re.search(r'<nav id="nav".*?</nav>', client.get(UNCLASSIFIED_URL).text, re.S).group(0)
-    assert nav.count("<a ") == 3
+    assert nav.count("<a ") == 4
     assert "Unknowns" not in nav
 
 
