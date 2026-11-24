@@ -479,3 +479,19 @@ def test_replaced_names_the_old_cidrs(sites, monkeypatch, capsys):
     assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
     out = capsys.readouterr().out
     assert "unchanged:" in out and "replaced:" not in out and "written:" not in out
+
+
+def test_cut_needs_the_template_bytes_exactly(sites, monkeypatch):
+    """Only the template's exact bytes are cut: a template file with a line of the site's own, or one
+    that differs only in whitespace, is the site's and is kept."""
+    d = site_new()
+    for fname in ("scope.deny", "scope.fragile"):
+        (d / fname).write_bytes((TEMPLATE_DIR / fname).read_bytes() + b"192.0.2.60/32   # ours\n")
+    kept = {f: (d / f).read_bytes() for f in ("scope.deny", "scope.fragile")}
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
+    assert {f: (d / f).read_bytes() for f in kept} == kept
+    d2 = site_new("lab2")
+    (d2 / "scope.fragile").write_bytes((TEMPLATE_DIR / "scope.fragile").read_bytes().rstrip(b"\n"))
+    own = (d2 / "scope.fragile").read_bytes()
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab2", "--write") == 0
+    assert (d2 / "scope.fragile").read_bytes() == own
