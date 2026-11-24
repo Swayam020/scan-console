@@ -31,12 +31,17 @@
                                       this machine is on now; it scans scope.allow's one CIDR (or
                                       a --range inside it), names refused, for at most 8 h
   scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]
+                  [--run-id ID] [--json]
                                       one command from a fresh machine to a report (Z0.4): the site
                                       (default `local`) made if missing, this machine's network
                                       proposed and written as its scope.allow, the one-time
                                       acknowledgement screen and token when the network is not
                                       acknowledged yet (exit 2 until the token is given back), then
-                                      a free run and the report's path. Never asks per scan
+                                      a free run and the report's path. Never asks per scan.
+                                      --run-id: the run's id, as `scan run --run-id` (the console
+                                      picks it to watch the folder); --json: stdout carries one
+                                      JSON object at exit and nothing else (the console's P3
+                                      contract: docs/superpowers/specs/2026-11-24-quickstart-json.md)
   scan site new NAME [--display-name D] [--timezone T] [--nuclei-templates PATH]
                    [--siem none|wazuh] [--siem-host H] [--credential-file F]
                    [--report-org O] [--report-footer F]
@@ -148,6 +153,7 @@ to apply, or a stored plan that no longer matches this tree under this policy (b
 nothing deleted, the plan kept for the next dry run).
 """
 import argparse
+import contextlib
 import csv
 import io
 import hashlib
@@ -254,8 +260,15 @@ def exit_code(state: RunState) -> int:
     return 0
 
 
+# `scan quickstart --json` collects every refusal line printed while it runs (its own and those of
+# the commands it chains), so the console reads why from the object, not from stderr; None = off
+_REFUSALS: list[str] | None = None
+
+
 def _refused(line: str) -> int:
     print(line, file=sys.stderr)
+    if _REFUSALS is not None:
+        _REFUSALS.append(line)
     return 2
 
 
@@ -1087,19 +1100,27 @@ QUICKSTART_STOPPED = "no acknowledgement written; nothing scanned"
 
 
 def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, label: str,
-                 again: str, scans: bool = False) -> int:
+                 again: str, scans: bool = False, out: dict | None = None) -> int:
     """`scan site authorise`'s screen and write, for `scan quickstart` too: one
     `authorisation.snapshot` read after the scope is written, its `screen` printed, and only that
     snapshot's token acknowledges (ONECLICK-4). 0 = acknowledged; 2 = stopped, nothing written,
     with the exact command to type next (`again`, then `--i-am-authorised TOKEN`). A gateway known
     by address but not yet by MAC gets the retry line and no token [R2:N4]. `scans` says the
-    caller would scan next, so a stop says nothing was scanned either."""
+    caller would scan next, so a stop says nothing was scanned either. `out` (quickstart --json)
+    gets the screen's lines, the values the token hashes, the preset label and, only when this call
+    stops to ask, the token it will check on the next call; and the file when one is written."""
     if network.gateway_ip is not None and network.gateway_mac is None:
         return _refused(f"{label}: {authorisation.GATEWAY_RETRY}")   # no token for half a read
     snap = authorisation.snapshot(site, network)     # one read: what the screen prints is what is hashed
-    for line in authorisation.screen(site, network, snap):
+    lines = authorisation.screen(site, network, snap)
+    for line in lines:
         print(line)
     token_now = snap.token
+    if out is not None:          # the same snapshot as the lines: the object and the screen agree
+        out["screen"] = {"lines": lines, "binds": snap.hashed(), "preset": snap.preset,
+                         "token": None}
+        if token != token_now:   # this call stops and asks: the token the next call checks
+            out["screen"]["token"] = token_now
     if token is None:
         if scans:
             return _refused(f"{label}: {QUICKSTART_STOPPED}; to acknowledge this network and "
@@ -1118,6 +1139,8 @@ def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, l
     if dropped is not None:
         print(f"replaced a version-{dropped} acknowledgement: its networks need acknowledging again")
     print(f"acknowledged: {authorisation.ack_path(site)}")
+    if out is not None:
+        out["acknowledged"] = str(authorisation.ack_path(site))
     return 0
 
 
@@ -1212,18 +1235,19 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                 written = not unchanged
                 replaced = old if old != [n.cidr for n in networks] else []
     args.replaced = replaced                  # what the write took out of scope.allow, for quickstart
+    # the --json object, also kept on args for `scan quickstart --json` (which prints its own)
+    args.proposal = {"site": site.name,
+                     "networks": [{**asdict(n), "gateway_mac": n.gateway_mac and n.gateway_mac.lower()}
+                                  for n in networks],
+                     "removed": [c for c in proposed if c in args.remove],
+                     "excluded": [{"interface": what, "reason": why}
+                                  for what, why in proposal.excluded],
+                     "notes": notes, "discover_estimate_s": seconds,
+                     "discover_estimate": estimate_text,
+                     "written": written, "unchanged": unchanged, "replaced": replaced}
 
     if args.json:      # one object on stdout, for the console (UX1) [R:S12]; a refusal goes to stderr
-        print(json.dumps({"site": site.name,
-                          "networks": [{**asdict(n), "gateway_mac": n.gateway_mac and n.gateway_mac.lower()}
-                                       for n in networks],
-                          "removed": [c for c in proposed if c in args.remove],
-                          "excluded": [{"interface": what, "reason": why}
-                                       for what, why in proposal.excluded],
-                          "notes": notes, "discover_estimate_s": seconds,
-                          "discover_estimate": estimate_text,
-                          "written": written, "unchanged": unchanged, "replaced": replaced},
-                         indent=1))
+        print(json.dumps(args.proposal, indent=1))
     else:
         print(f"site {site.name}: the network this machine is on, proposed as its scope.allow")
         for n in networks:
@@ -1266,7 +1290,55 @@ def _quickstart_line(args, *removed: str) -> str:
     return " ".join(parts)
 
 
+@contextlib.contextmanager
+def _stdout_to_stderr():
+    """Everything written to stdout inside, by Python or by any child process that inherits fd 1,
+    goes to stderr instead, so `scan quickstart --json` can promise one object on stdout and nothing
+    else, whatever the chained commands and the run's tools print."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1)
+    try:
+        os.dup2(2, 1)
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
 def cmd_quickstart(args) -> int:
+    """`scan quickstart`; with `--json`, the same steps with every line they print sent to stderr
+    and one object on stdout at exit (NEXT 68; contract in
+    docs/superpowers/specs/2026-11-24-quickstart-json.md). The object reports, it never decides:
+    the exit code is the gate, and `screen.token` appears only when this call stopped to ask, the
+    token the next call (`--i-am-authorised`) checks against a fresh snapshot (ONECLICK-4 (d)).
+    A ValueError or OSError (main()'s one-line refusals) still gives the object; any other error
+    gives none, and a caller reads no object as a failure."""
+    global _REFUSALS
+    if not args.json:
+        return _quickstart(args, None)
+    out = {"status": "refused", "site": args.site, "profile": args.profile,
+           "site_created": False, "proposal": None, "choices": [], "asked_again": [],
+           "screen": None, "again": None, "acknowledged": None, "widened": None,
+           "run_id": None, "run_dir": None, "report": None}
+    real = sys.stdout
+    _REFUSALS = refusals = []
+    try:
+        with _stdout_to_stderr():
+            try:
+                rc = _quickstart(args, out)
+            except (ValueError, OSError) as exc:
+                rc = _refused(f"scan: {exc}")
+    finally:
+        _REFUSALS = None
+    out.update(rc=rc, refusals=refusals)
+    print(json.dumps(out, indent=1), file=real)
+    return rc
+
+
+def _quickstart(args, out: dict | None) -> int:
     """`scan quickstart` (Z0.4 one path): from a machine with no site to a report, by the commands
     that already exist and no gate of its own (plan Task 6):
 
@@ -1281,11 +1353,20 @@ def cmd_quickstart(args) -> int:
     4. `scan run` in free mode, whose own gate judges the acknowledgement again, runs the doctor
        and re-reads the environment;
     5. the report's path.
-    Not built here (UX1, NEXT): `--json` for the console."""
+    `out` is the --json object (`cmd_quickstart`), filled as the steps go; None prints text only.
+    A `--run-id` is checked before anything is written and passed to `scan run` unchanged."""
+    if args.run_id is not None and not RUN_ID_RE.match(args.run_id):
+        return _refused(f"quickstart: run id {args.run_id!r} is not a run id: 20261112_145000, "
+                        f"or 20261112_145000-2; nothing written")
     if not (sites_dir() / args.site).exists():
         d = _new_site(build_parser().parse_args(["site", "new", args.site]))
         print(f"site {args.site}: created {d}")
+        if out is not None:
+            out["site_created"] = True
     site = load_site(args.site)
+    if args.run_id is not None and (runs_dir() / site.name / args.run_id).exists():
+        return _refused(f"quickstart: run {args.run_id} already exists under "
+                        f"{runs_dir() / site.name}; nothing written")
     host = scopeprop.read_host()          # one read: the proposal, its write and the screen
     proposed = scopeprop.propose(*host).networks
     networks = [n for n in proposed if n.cidr not in args.remove]
@@ -1294,6 +1375,8 @@ def cmd_quickstart(args) -> int:
         argv += ["--remove", cidr]
     propose_args = build_parser().parse_args(argv)
     rc = cmd_scope_propose(propose_args, host_texts=host, show_next=False)
+    if out is not None:
+        out["proposal"] = getattr(propose_args, "proposal", None)
     if rc:
         # ONECLICK-2 F: one line per choice, only when every --remove was a proposed network (an
         # unknown one is propose's own refusal, said alone)
@@ -1303,6 +1386,10 @@ def cmd_quickstart(args) -> int:
                 others = [n.cidr for n in networks if n is not keep]
                 print(f"quickstart: to scan {keep.cidr}, run {_quickstart_line(args, *others)}",
                       file=sys.stderr)
+                if out is not None:   # the console offers these; each --remove is a proposed CIDR
+                    out["choices"].append({"cidr": keep.cidr, "remove": [*args.remove, *others]})
+            if out is not None:
+                out["status"] = "choose"
         return rc
     (network,) = networks                 # propose wrote exactly this one network
     reasons = []                          # why a site acknowledged before is asked again
@@ -1319,9 +1406,13 @@ def cmd_quickstart(args) -> int:
     if problems:
         for reason in reasons:
             print(f"quickstart: asks again: {reason}")
+        if out is not None:
+            out["asked_again"] = list(reasons)
         rc = _acknowledge(site, network, args.i_am_authorised, label="quickstart",
-                          again=_quickstart_line(args), scans=True)
+                          again=_quickstart_line(args), scans=True, out=out)
         if rc:
+            if out is not None and (out["screen"] or {}).get("token"):
+                out["status"], out["again"] = "ask", _quickstart_line(args)
             return rc
     else:
         new = ipaddress.IPv4Network(network.cidr)
@@ -1331,18 +1422,26 @@ def cmd_quickstart(args) -> int:
             # whole or in part; say so once, scan nothing. Quickstart writes one line, so a move
             # between acknowledged networks (nothing replaced lies inside the new one) never stops
             was = ", ".join(map(str, held))
+            if out is not None:
+                out["widened"] = {"was": [str(h) for h in held], "now": str(new)}
             return _refused(f"quickstart: scope.allow held {was} and now holds all of {new}; "
                             f"nothing scanned. Run the same line again to scan {new}; if you "
                             f"narrowed it by hand and want only {was}, put {was} back in "
                             f"scope.allow, delete its first line, then use scan run --site {site.name}")
         if args.i_am_authorised is not None:
             print("already acknowledged: --i-am-authorised not used")
-    run = build_parser().parse_args(["run", "--site", args.site, "--profile", args.profile])
+    argv = ["run", "--site", args.site, "--profile", args.profile]
+    if args.run_id is not None:
+        argv += ["--run-id", args.run_id]
+    run = build_parser().parse_args(argv)
     rc = cmd_run(run)
     run_dir = getattr(run, "run_dir", None)   # set by cmd_run once its run folder exists
     if run_dir is not None:
         html = run_dir / "report.html"
         print(f"report: {html}" if html.is_file() else f"no report in {run_dir}: its run.json says why")
+        if out is not None:       # "ran" = a run folder exists; rc says how the run ended
+            out.update(status="ran", run_id=run_dir.name, run_dir=str(run_dir),
+                       report=str(html) if html.is_file() else None)
     return rc
 
 
@@ -1936,6 +2035,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--remove", action="append", default=[], metavar="CIDR",
                    help="drop a proposed network; repeatable (nobody types a range)")
     q.add_argument("--i-am-authorised", dest="i_am_authorised", metavar="TOKEN")
+    q.add_argument("--run-id", metavar="ID")          # the console picks it, as for scan run
+    q.add_argument("--json", action="store_true")     # one object on stdout at exit (UX1 / P3)
     q.set_defaults(func=cmd_quickstart)
     e = sub.add_parser("engagement")
     esub = e.add_subparsers(dest="engagement_cmd", required=True)
