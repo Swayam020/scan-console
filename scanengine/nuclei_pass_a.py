@@ -10,6 +10,7 @@ the set the reviewer approved on 2026-11-13 as A-recommended/v1 (723 templates o
 nuclei-templates v10.5.2 after -etags). The domain-targets branch once added the x-powered-by
 tech disclosure too; no such file exists in an installed tree, so it never ran, and it was taken
 out again before that branch merged (18 Nov) — the set that runs is v2's, so the id stays v2.
+The split adds PASS_A_DETECT to every call and records A-recommended/v4 (TECHWAF-1, 24 Nov).
 Any rule change makes `webcarry.load_baseline` refuse an existing baseline once, which is the
 point of the bump.
 """
@@ -23,8 +24,9 @@ import yaml
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
 PASS_A_RULE = "A-recommended/v2"
-# The split (B2) is the rule A-recommended/v3 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
-# under `scale`); this constant stays v2, which is what `today` runs.
+# The split (B2) is the rule A-recommended/v4 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
+# under `scale`): v3 plus PASS_A_DETECT (TECHWAF-1, 24 Nov). This constant stays v2, which is what
+# `today` and the scale fallback run: their Pass B is nuclei -as, which already runs both detect templates.
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
 PASS_A_EXPOSURE_DIRS = (
@@ -108,6 +110,16 @@ PASS_A_AI = (
     "http/technologies/litellm-swagger-detect.yaml",
 )
 
+# TECHWAF-1 (Swayam 24 Nov): the two broad detection templates, added to every Pass A call of the
+# split (rule v4) only. Tagged `tech`, they reach a service only through nuclei -as, and the split's
+# Pass B is a -t list picked by tech, so in Task 16 Step 2 neither ran (16 info rows lost against
+# 20 Nov). Not in the full list: under `today`, the scale fallback and a PASSB-3 -as device, Pass B's
+# -as already runs both, so a Pass A copy would run them twice on the same service (review of b1bfe44).
+PASS_A_DETECT = (
+    "http/technologies/tech-detect.yaml",
+    "http/technologies/waf-detect.yaml",
+)
+
 # Vendor/OS tags are not product tags for pass A (they stay in pass-b-tags.yml for Pass B): they would
 # hide generic exposure templates on any service whose tech httpx did not name.
 PASS_A_NOT_PRODUCT_TAGS = frozenset({"apache", "microsoft", "windows"})
@@ -124,7 +136,7 @@ def pass_a_template_paths(tech: list[str] | None = None,
     """The -t values Pass A hands nuclei.
 
     tech None (the `today` preset, or no httpx result): the full set, category dirs plus the
-    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v3): the
+    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v4; v3 + PASS_A_DETECT): the
     selection is split at runtime by each template's tags: an exposure-dir template is "product" when its
     tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows); every other one,
     and every explicit allowlist template whatever its tags (R20), is "generic". Generic always
@@ -148,7 +160,14 @@ def pass_a_template_paths(tech: list[str] | None = None,
     kept = [rel for rel in list_pass_a(root)
             if rel in allowlisted or not (product := _tags(root / rel) & product_tags)
             or product & wanted]
-    return kept or full                               # never a call with no -t
+    return (kept or full) + detect_paths(root)        # never a call with no -t; the split always adds detect
+
+
+def detect_paths(templates_dir: Path) -> list[str]:
+    """PASS_A_DETECT as this tree holds it: a file that is there and carries no forced -etags tag."""
+    root = Path(templates_dir)
+    return [rel for rel in PASS_A_DETECT
+            if (root / rel).is_file() and not _tags(root / rel) & _EXCLUDED_TAGS]
 
 
 def list_pass_a(templates_dir: Path | None) -> list[str]:
