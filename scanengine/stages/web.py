@@ -403,6 +403,14 @@ def _watch_stats(log_path: Path, on_stats: Callable[[int], None], stop: threadin
             return
 
 
+def _text(path: Path) -> str:
+    """A call's log as text, "" when the call wrote none."""
+    try:
+        return path.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
 def _record_pass_a_stats(counts: dict, total: int, n_services: int,
                          report: Callable[[dict], None]) -> None:
     counts["pass_a_total_requests"] = total
@@ -773,10 +781,13 @@ def run(ctx: StageContext) -> StageResult:
                 + ["-jle", job.out_a, "-stats", "-si", "30", "-nc"])
 
     def pass_b_args(job: _Job) -> list[str]:
+        split = per_device and not fallback and id(job) not in as_jobs
         return ([a for url in job.ask for a in ("-u", url)] + job.pin
-                + ([a for path in pass_b[id(job)].paths for a in ("-t", path)]
-                   if per_device and not fallback and id(job) not in as_jobs else ["-as"])
-                + ["-jle", job.out_b, "-nc"])
+                + ([a for path in pass_b[id(job)].paths for a in ("-t", path)] if split else ["-as"])
+                # a -t list call (B1) also asks for -stats, which only prints: nuclei writes its request
+                # total at the interval and once more as it exits, so a short call is counted too
+                # (NEXT 58 e). An -as call (today, R18, PASSB-3) keeps main's argv exactly (R2).
+                + ["-jle", job.out_b] + (["-stats", "-si", "30"] if split else []) + ["-nc"])
 
     def call(args: list[str], log: str) -> int | None:
         """The call's exit code, or None when the guard killed it at NUCLEI_TIMEOUT."""
@@ -796,6 +807,7 @@ def run(ctx: StageContext) -> StageResult:
     timeouts_a: list[_Job] = []
     timeouts_b: list[_Job] = []
     ran_b = threading.Event()
+    ran_b_logs: list[str] = []      # every Pass B call's log, for the stage's request total
     abort = threading.Event()        # a call raised (a refusal, a stop): no device calls again
 
     def run_device(unit: list[_Job]) -> None:
@@ -823,6 +835,9 @@ def run(ctx: StageContext) -> StageResult:
             if per_device and not fallback and id(job) not in pass_b and id(job) not in as_jobs:
                 continue
             ran_b.set()
+            if per_device and not fallback and id(job) not in as_jobs:
+                with lock:
+                    ran_b_logs.append(job.log_b)
             rc = call(pass_b_args(job), job.log_b)
             if job.name is not None:
                 _rename_lines(ctx.run_dir / job.out_b, job.probes)
@@ -870,6 +885,13 @@ def run(ctx: StageContext) -> StageResult:
     if per_device:
         b_done = not (failures_a or timeouts_a or timeouts_b or failures_b)
     if b_done:
+        # Pass B's request total over its -t list calls, each from its own -stats line. An -as call
+        # prints none (R2), so a run with one, or a log without the line, stays "not available"
+        # rather than an undercount.
+        if per_device and not fallback and not as_jobs:
+            b_totals = [first_nuclei_stats(_text(ctx.run_dir / log)) for log in ran_b_logs]
+            counts["pass_b_total_requests"] = ("not available" if any(t is None for t in b_totals)
+                                               else sum(t[1] for t in b_totals))
         if per_device and not fallback:
             # a PASSB-3 -as call picks its own tags: the services nuclei skipped are in its own log
             skipped = sum(parse_services_without_tags(

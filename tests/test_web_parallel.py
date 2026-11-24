@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos
+from helpers import NGINX_TEMPLATE, FakeGuard, make_ctx, make_scope, pass_tree, tool_infos, nuclei_pass_b
 from scanengine.guard import Stopped
 from scanengine.intensity import SCALE, TODAY, Intensity, resolve_intensity
 from scanengine.nuclei_pass_a import pass_a_template_paths
@@ -93,7 +93,7 @@ class Play:
             if wait:
                 self.barrier.wait()
             time.sleep(max([self.hold] + [self.hold_on.get(ip, 0) for ip in ips]))
-            pass_b = "-stats" not in args
+            pass_b = nuclei_pass_b(args)
             out.write_text("".join(json.dumps(
                 {"template-id": "b-check" if pass_b else "a-check",
                  "info": {"severity": "info", "name": "x"}, "host": u, "ip": ip_of(u),
@@ -232,7 +232,7 @@ def test_one_device_timeout_others_complete(tmp_path):
     _guard, result = run_web(tmp_path, play, table=table)
     by_ip = {}
     for a, _l in nuclei_calls(play):
-        by_ip.setdefault(ip_of(urls_of(a)[0]), []).append("-stats" not in a)
+        by_ip.setdefault(ip_of(urls_of(a)[0]), []).append(nuclei_pass_b(a))
     assert by_ip == {"192.0.2.4": [False], "192.0.2.7": [False, True]}
     assert result.counts["timed_out"] == ["192.0.2.4"]
     assert result.state == "failed"
@@ -340,7 +340,7 @@ def pass_a_t(args):
 
 
 def pass_a_calls(play):
-    return {ip_of(urls_of(a)[0]): pass_a_t(a) for a, _log in play.nuclei if "-stats" in a}
+    return {ip_of(urls_of(a)[0]): pass_a_t(a) for a, _log in play.nuclei if not nuclei_pass_b(a)}
 
 
 def test_scale_pass_a_per_job_split(tmp_path):
@@ -390,7 +390,7 @@ def test_today_argv_unchanged(tmp_path):
     """today keeps the one global -t list on every call and v2 with no map digest."""
     play = Play(tmp_path)
     _g, result = run_web(tmp_path, play, table=TWO_DEVICES, intensity=TODAY, tweak=with_products)
-    assert [pass_a_t(a) for a, _l in play.nuclei if "-stats" in a] == [pass_a_template_paths()]
+    assert [pass_a_t(a) for a, _l in play.nuclei if not nuclei_pass_b(a)] == [pass_a_template_paths()]
     assert result.counts["pass_a_rule"] == "A-recommended/v2"
     assert result.counts["pass_a_map_sha256"] is None
 

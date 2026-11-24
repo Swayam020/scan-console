@@ -325,6 +325,8 @@ def test_an_unconfirmed_open_port_counts_for_the_classify_failure_fallback(tmp_p
     table = {GOOD: [port(22)], GOOD2: [port(443, unconfirmed=True)]}
     state = run_pipeline(new_state(ALL), make_ctx(run), {}, registry(seen, ports_writer(table)))
     assert set(state.auto_fragile) == {GOOD, GOOD2}
+    # the count is of addresses, not of live hosts (NEXT 52 minor)
+    assert "2 address(es) with an open port are treated as fragile" in state.stages["ports"].reason
 
 
 def test_a_broken_site_signature_is_a_classify_failure(tmp_path):

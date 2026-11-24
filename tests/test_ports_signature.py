@@ -163,6 +163,8 @@ def test_extra_call_exits_1_twice_is_the_fallback(tmp_path, naabu):
     assert len(extra_calls(guard)) == 2                     # the call and its one retry
     assert_fallback(result)                                 # A, B, C keep 22 / 445 / 3389
     assert result.counts["extra_ports"].startswith("failed:") and "exited 1" in result.counts["extra_ports"]
+    n = result.counts["auto_fragile_fallback_count"]
+    assert f"{n} address(es) with none of " in result.reason       # addresses, not live hosts
 
 
 @pytest.mark.parametrize("naabu", [True, False])

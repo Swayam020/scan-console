@@ -1508,6 +1508,17 @@ def test_a_run_says_once_at_its_start_when_the_site_denies_nothing(tmp_path, mon
     assert recorded_gaps(seen) == [doctor.NO_DENY]          # the run's own record says the same
 
 
+def test_a_run_whose_site_sets_no_tls_parallel_prints_no_note_about_it(tmp_path, monkeypatch, capsys):
+    """NEXT 55 d: the preset's tls_parallel is the normal case, not a warning on every run;
+    run.json's tls counts record where it came from (parallel_source)."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    fresh_kb(monkeypatch)
+    stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 0
+    assert "tls_parallel" not in capsys.readouterr().err
+
+
 def test_a_run_that_declared_it_has_no_deny_list_starts_silent_and_records_nothing(tmp_path,
                                                                                  monkeypatch,
                                                                                  capsys):

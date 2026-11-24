@@ -97,7 +97,7 @@ def _fail_closed(run_dir: Path, ips: list[str], result: StageResult, why: str) -
     counts = result.counts | {"auto_fragile_fallback": [{"ip": ip, "reason": FALLBACK_REASON}
                                                         for ip in hosts],
                               "auto_fragile_fallback_count": len(hosts)}
-    reason = (f"{FALLBACK_REASON} ({why}): {len(hosts)} live host(s) with none of "
+    reason = (f"{FALLBACK_REASON} ({why}): {len(hosts)} address(es) with none of "
               f"{', '.join(map(str, SPARING_PORTS))} confirmed are treated as fragile")
     if result.state == "partial" and result.reason:
         reason = f"{result.reason}; {reason}"

@@ -326,7 +326,7 @@ def _hand_off(state: RunState, ctx: StageContext, oui_table: dict, stage) -> str
     try:
         found, why = _classified(ctx, oui_table)
         if why is not None:
-            _partial(stage, f"{why}: {len(found)} live host(s) with an open port are treated as "
+            _partial(stage, f"{why}: {len(found)} address(es) with an open port are treated as "
                             "fragile")
         for item in stage.counts.get("auto_fragile_fallback") or []:
             found.setdefault(item["ip"], {"signature": PORTS_FALLBACK, "why": item["reason"]})
