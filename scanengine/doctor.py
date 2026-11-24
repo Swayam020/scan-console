@@ -71,7 +71,7 @@ SETCAP = "sudo setcap cap_net_raw,cap_net_admin+eip $(which {name})"
 # and the vulns step's own sentence for the KB (`scanengine/vulns.py:38`) — the two commands the
 # product ships, online and offline, never the updater's raw module invocation, which needs a
 # confirm flag no run page tells anyone about.
-OUI_FIX = "scan update-oui (online) or scan import-oui FILE (offline)"
+OUI_FIX = oui.FIX
 TEMPLATES_FIX = "point site.yml nuclei_templates at a nuclei-templates tree"
 # An absent table is what the analyse step itself says, verbatim, in findings.json's warnings
 # (`scanengine/analyse.py:13-14, 59`): the run loses the roles a maker gives, not the run.

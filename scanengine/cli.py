@@ -121,6 +121,7 @@ import argparse
 import csv
 import io
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -128,6 +129,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -1303,34 +1305,51 @@ def cmd_doctor(args) -> int:
 
 
 def _user_agent() -> str:
-    """The honest product name and version; never a browser's or curl's."""
+    """The honest product name and version; never a browser's or curl's. No metadata, no version."""
     from importlib import metadata
     try:
-        version = metadata.version("scan-console")
+        return f"scan-console/{metadata.version('scan-console')}"
     except metadata.PackageNotFoundError:
-        version = "0.1.0"
-    return f"scan-console/{version}"
+        return "scan-console"
 
 
 def cmd_update_oui(args) -> int:
-    oui.DEFAULT_OUI.parent.mkdir(parents=True, exist_ok=True)
-    tmp = oui.DEFAULT_OUI.with_suffix(".tmp")
+    """Download to a temp file beside the table, then install it through `oui.import_table`: the
+    download passes exactly the checks `scan import-oui` does, and the old table survives any failure."""
+    def fail(what: str) -> int:
+        print(f"scan: update-oui failed: {what}; download oui.csv from {oui.OUI_URL} in a browser "
+              f"and run `scan import-oui FILE`", file=sys.stderr)
+        return 1
     req = urllib.request.Request(oui.OUI_URL, headers={"User-Agent": _user_agent()})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
-            tmp.write_bytes(resp.read())
-    except (urllib.error.URLError, OSError) as e:
-        what = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else f"network error ({e})"
-        print(f"scan: update-oui failed: {what}; download oui.csv from {oui.OUI_URL} in a browser "
-              f"and run `scan import-oui FILE`", file=sys.stderr)
-        tmp.unlink(missing_ok=True)
+            body = resp.read()
+    except urllib.error.HTTPError as e:
+        return fail(f"HTTP {e.code}")
+    except http.client.HTTPException as e:
+        return fail(f"download interrupted ({type(e).__name__})")
+    except OSError as e:           # URLError, timeouts, resets
+        return fail(f"network error ({e})")
+    tmp = None
+    try:
+        oui.DEFAULT_OUI.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=oui.DEFAULT_OUI.parent, prefix=".oui-dl-", suffix=".tmp")
+        tmp = Path(name)
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        n = oui.import_table(tmp)
+    except oui.OuiImportError as e:
+        print(f"scan: update-oui: the download was refused: {e}; or run `scan import-oui FILE`",
+              file=sys.stderr)
         return 1
-    if not tmp.read_text(encoding="utf-8", errors="replace").startswith("Registry,Assignment"):
-        tmp.unlink()
-        print("download did not look like the IEEE OUI csv; kept the old file", file=sys.stderr)
+    except OSError as e:
+        print(f"scan: update-oui: cannot write the table under {oui.DEFAULT_OUI.parent}: "
+              f"{e.strerror or e}", file=sys.stderr)
         return 1
-    os.replace(tmp, oui.DEFAULT_OUI)
-    print(f"{len(oui.load_oui(oui.DEFAULT_OUI))} vendors -> {oui.DEFAULT_OUI}")
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+    print(f"{n} vendors -> {oui.DEFAULT_OUI}")
     return 0
 
 

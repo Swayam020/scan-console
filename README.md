@@ -8,7 +8,7 @@ Running a real scan window (checklist, commands in order, two-pass, stop, troubl
 uv sync
 uv run pytest -q
 uv run scan tools                 # what is installed / privileged
-uv run scan update-oui            # once: IEEE vendor list
+uv run scan update-oui            # once: IEEE vendor list (or `scan import-oui FILE` offline)
 uv run scan site new NAME --display-name D --timezone T --nuclei-templates P --siem none
 uv run scan doctor --site S --detect   # what this host and this site cannot do, before a run costs it
 
@@ -211,7 +211,7 @@ all of it printed before any run folder exists, so nothing is ever half-run. `sc
 (missing, or found but not the program it is named after), a vulnerability knowledge base whose
 feeds are over 30 days old, a missing IEEE vendor table when the run lists `ports` (without it the
 fragile check cannot judge on-link hosts and the whole run would lose its deep probes; `scan
-update-oui` fixes it), and the engagement and scope problems a run refuses on anyway. So a
+update-oui` fixes it, or `scan import-oui FILE` offline), and the engagement and scope problems a run refuses on anyway. So a
 blocking check stops `scan run` — each one's own reason and fix on stderr, exit 2 — unless you pass
 `--allow-gaps`, which starts the run and still records every gap in its `run.json`
 (`pre_run_gaps`) and in the report's method note. Everything else only annotates: no ARP on a routed
