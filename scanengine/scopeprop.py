@@ -30,6 +30,27 @@ R_PUBLIC = "public address: external scans use their own path"
 GATEWAY_NEIGH_STATES = frozenset(NEIGH_LIVE) | {"PERMANENT"}
 # ONECLICK-3 (DQ2): a network with no gateway is allowed; every note that says so says what it costs.
 NO_GATEWAY_COST = "a move is detected by the address range only"
+# ONECLICK-4 (c): why a network has no gateway recorded. An acknowledgement binds it, so a range-only
+# entry matches only a read with the same reason: a full-tunnel VPN (the default route on another
+# interface) never matches an isolated lab acknowledged with no default route, and the reverse.
+NG_NO_ROUTE = "no-default-route"
+NG_OTHER_IFACE = "route-on-other-interface"
+NG_NO_VIA = "route-without-gateway"         # a default route on this interface that names no `via`
+NG_OFF_SUBNET = "gateway-off-subnet"
+NG_SHARED = "shared-router-mac"
+NO_GATEWAY_REASONS = (NG_NO_ROUTE, NG_OTHER_IFACE, NG_NO_VIA, NG_OFF_SUBNET, NG_SHARED)
+# ONECLICK-4 (a), R8 Tier A only (research/notes/R8-shared-router-macs.md): protocol virtual-router
+# MACs, shared by design and never on hardware. Behind one, the "gateway" is any site's VRRP group 1,
+# so it identifies no network: the gateway is not recorded. Tier B (vendor HA OUIs, also on physical
+# ports) and Tier C (locally administered) are NOT matched: they would turn real gateways range-only.
+SHARED_ROUTER_MAC_PREFIXES = (
+    "00:00:5e:00:01:",      # VRRP IPv4 (RFC 5798 7.3), and CARP, which uses the same block
+    "00:00:5e:00:02:",      # VRRP IPv6
+    "00:00:0c:07:ac:",      # HSRP v1 (0000.0c07.acXX)
+    "00:00:0c:9f:f",        # HSRP v2 (0000.0c9f.f000-0c9f.ffff)
+    "00:07:b4:0",           # GLBP (0007.b40X.XXYY: group and forwarder; R8's prefix)
+)
+SHARED_ROUTER_NOTE = "answers with a shared router address (VRRP/HSRP/GLBP)"
 _VIA_RE = re.compile(r"\bvia (\d+\.\d+\.\d+\.\d+)")
 _DEV_RE = re.compile(r"\bdev (\S+)")
 _SRC_RE = re.compile(r"\bsrc (\d+\.\d+\.\d+\.\d+)")
@@ -43,6 +64,8 @@ class Network:
     gateway_ip: str | None
     gateway_mac: str | None
     address_count: int      # usable hosts minus the scanner's own address
+    # why no gateway is recorded (NO_GATEWAY_REASONS) when gateway_ip is None; None when it is known
+    no_gateway_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,12 +75,18 @@ class Proposal:
     notes: tuple[str, ...]
 
 
+def shared_router_mac(mac: str | None) -> bool:
+    """A protocol virtual-router MAC (R8 Tier A): VRRP v4/v6, CARP, HSRP v1/v2, GLBP."""
+    return mac is not None and mac.lower().startswith(SHARED_ROUTER_MAC_PREFIXES)
+
+
 def _is_private(net) -> bool:
     return net.is_private and not net.is_loopback and not net.is_link_local
 
 
 def scope_token(network: Network) -> str:
-    """A changed gateway is a changed token."""
+    """A changed gateway is a changed token. Not the acknowledgement's token: that one also commits to
+    what the site binds (`authorisation.network_token`, ONECLICK-4 (b))."""
     text = network.cidr + "\n" + (network.gateway_mac or "")
     return hashlib.sha256(text.encode()).hexdigest()[:8]
 
@@ -124,19 +153,24 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                              f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
             gw_ip = gw_mac = None
             if via_dev is None:
-                why = "no default route"
+                why, reason = "no default route", NG_NO_ROUTE
             elif via_dev != iface:
                 why = f"the default route ({f'{via} ' if via else ''}on {via_dev}) does not lead through {iface}"
+                reason = NG_OTHER_IFACE
             elif via is None:
-                why = f"the default route on {iface} names no gateway"
+                why, reason = f"the default route on {iface} names no gateway", NG_NO_VIA
             elif ipaddress.ip_address(via) not in subnet:
-                why = f"the default gateway {via} is not on {subnet}"
+                why, reason = f"the default gateway {via} is not on {subnet}", NG_OFF_SUBNET
             else:
-                why, gw_ip = None, via
+                why, reason, gw_ip = None, None, via
                 gw_mac = _gateway_mac(neigh_text, via, iface)
                 if gw_mac is None:
                     notes.append(f"the gateway {via} is not in the neighbour table yet: retry in a moment")
+                elif shared_router_mac(gw_mac):      # ONECLICK-4 (a): no identity, range only
+                    why, reason = f"the gateway {via} {SHARED_ROUTER_NOTE}", NG_SHARED
+                    gw_ip = gw_mac = None
             if why:
                 notes.append(f"{why}: no gateway recorded for {net} ({NO_GATEWAY_COST})")
-            networks[str(net)] = Network(str(net), iface, ip, gw_ip, gw_mac, net.num_addresses - 3)
+            networks[str(net)] = Network(str(net), iface, ip, gw_ip, gw_mac, net.num_addresses - 3,
+                                         reason)
     return Proposal(tuple(networks.values()), tuple(excluded), tuple(notes))

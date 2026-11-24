@@ -18,7 +18,8 @@ import yaml
 
 from scanengine import authorisation, cli, scopeprop
 from scanengine.authorisation import (ACK_FILE, ACK_STATEMENT, ACK_VERSION, AuthorisationError,
-                                      acknowledge, check_ack, load_acknowledgement)
+                                      acknowledge, check_ack, load_acknowledgement, network_token,
+                                      snapshot)
 from scanengine.intensity import KEYS
 from scanengine.onboarding import SiteDraft, new_site
 from scanengine.scopeprop import Network, propose, scope_token
@@ -94,7 +95,7 @@ def reload(site):
 
 
 def ack(site, network):
-    return acknowledge(site, network, token=scope_token(network), now=NOW)
+    return acknowledge(site, network, token=network_token(site, network), now=NOW)
 
 
 def rehash(doc: dict) -> dict:
@@ -121,7 +122,7 @@ def run_cli(monkeypatch, host_texts, *argv):
 def test_statement_is_the_ruling_verbatim():
     assert ACK_STATEMENT == ("I am authorised by the owner of these networks to scan them, and I accept "
                              "that a scan can slow or wake devices on them.")
-    assert ACK_FILE == "authorisation.yml" and ACK_VERSION == 1
+    assert ACK_FILE == "authorisation.yml" and ACK_VERSION == 2
 
 
 def test_acknowledge_round_trip(env):
@@ -204,7 +205,7 @@ def test_no_gateway_network_allowed(env, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 2 and "no gateway recorded: a move is detected by the address range only" in out
     rc = run_cli(monkeypatch, texts(ip="192.0.2.10", gw=None), "--site", "lab",
-                 "--i-am-authorised", scope_token(n))
+                 "--i-am-authorised", network_token(site, n))
     assert rc == 0
     (entry,) = load_acknowledgement(site).networks
     assert entry.gateway_mac is None
@@ -225,13 +226,13 @@ def test_wrong_or_missing_token_writes_nothing(env, monkeypatch, capsys):
     assert rc == 2
     assert ACK_STATEMENT in out and "192.0.2.0/24" in out and "eth0" in out
     assert MAC1 in out and "192.0.2.1" in out and "253" in out
-    assert f"token: {scope_token(n)}" in out
+    assert f"token: {network_token(site, n)}" in out
     rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", WRONG)
     assert rc == 2
     assert "token" in capsys.readouterr().err
     assert sorted(p.name for p in site.dir.iterdir()) == before
     assert audit_lines(runs) == []
-    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", scope_token(n))
+    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", network_token(site, n))
     assert rc == 0 and load_acknowledgement(site) is not None
 
 
@@ -449,7 +450,7 @@ def test_managed_site_refused(env, monkeypatch, capsys):
     assert any("a managed site: use its engagement" in p
                for p in check_ack(load_acknowledgement(site), site, n))
     before = (site.dir / ACK_FILE).read_bytes()
-    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", scope_token(n))
+    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", network_token(site, n))
     assert rc == 2 and "a managed site: use its engagement" in capsys.readouterr().err
     assert (site.dir / ACK_FILE).read_bytes() == before
     assert len(audit_lines(runs)) == 1                       # only the first acknowledgement
@@ -471,7 +472,7 @@ def test_same_cidr_new_gateway_old_token_refused(env, monkeypatch, capsys):
     """[R2:N2] the token a screen showed for one gateway does not acknowledge the same range behind another."""
     sites, _ = env
     site = make_site(sites)
-    old = scope_token(net(**A))
+    old = network_token(site, net(**A))
     with pytest.raises(AuthorisationError, match="token"):
         acknowledge(site, net(**A, mac=MAC2), token=old, now=NOW)
     rc = run_cli(monkeypatch, texts(**A, mac=MAC2), "--site", "lab", "--i-am-authorised", old)
@@ -513,9 +514,9 @@ def test_gateway_mac_unreadable_refuses_with_retry_line(env, monkeypatch, capsys
     unread = net(**A, mac=None)
     assert unread.gateway_ip == "192.0.2.1" and unread.gateway_mac is None
     with pytest.raises(AuthorisationError, match=RETRY):
-        acknowledge(site, unread, token=scope_token(unread), now=NOW)
+        acknowledge(site, unread, token=network_token(site, unread), now=NOW)
     rc = run_cli(monkeypatch, texts(**A, mac=None), "--site", "lab",
-                 "--i-am-authorised", scope_token(unread))
+                 "--i-am-authorised", network_token(site, unread))
     captured = capsys.readouterr()
     assert rc == 2 and RETRY in captured.err
     assert "token:" not in captured.out                  # no token for a gateway half read
@@ -533,7 +534,7 @@ def test_template_site_refused(env, monkeypatch, capsys):
     with pytest.raises(AuthorisationError, match="sites/example is the template"):
         ack(copy, net(**A))
     rc = run_cli(monkeypatch, texts(**A), "--site", "example", "--i-am-authorised",
-                 scope_token(net(**A)))
+                 network_token(copy, net(**A)))
     assert rc == 2 and "sites/example is the template" in capsys.readouterr().err
     assert not (copy.dir / ACK_FILE).exists()
     # and the committed one itself, read in place and never written
@@ -622,20 +623,47 @@ def test_screen_half_read_gateway_has_retry_and_no_token(env):
     site = make_site(sites)
     text = "\n".join(authorisation.screen(site, net(**A, mac=None)))
     assert RETRY in text and "token:" not in text
-    assert f"token: {scope_token(net(**A))}" in "\n".join(authorisation.screen(site, net(**A)))
+    assert f"token: {network_token(site, net(**A))}" in "\n".join(authorisation.screen(site, net(**A)))
 
 
 def test_screen_shows_what_the_acknowledgement_binds(env):
-    """[S5] deny, fragile (named, or counted past five) and the intensity with its values."""
+    """[S5, ONECLICK-4 (d)] every deny and fragile entry (all of them: the screen shows what is hashed),
+    every intensity value with the preset's name, and that auto-fragile devices come at run time."""
     sites, _ = env
     site = make_site(sites, intensity="{preset: today}")
     text = "\n".join(authorisation.screen(site, net(**A)))
-    assert "deny 192.0.2.1/32" in text and "fragile 192.0.2.50/32" in text
-    assert "intensity: today (" in text and "web_rps 50" in text
+    assert "deny:      192.0.2.1/32" in text and "fragile:   192.0.2.50/32" in text
+    assert "web_rps 50" in text and "(the today preset)" in text
     assert all(k in text for k in KEYS)
-    write_scope(site.dir, deny=[f"192.0.2.{i}/32" for i in range(1, 8)], fragile=[])
+    assert authorisation.AUTO_FRAGILE_LINE in text
+    write_scope(site.dir, deny=[f"192.0.2.{i}/32" for i in range(7, 0, -1)], fragile=[])
     text = "\n".join(authorisation.screen(site, net(**A)))
-    assert "deny 7 entries" in text and "fragile none" in text
+    assert "deny:      " + ", ".join(f"192.0.2.{i}/32" for i in range(1, 8)) in text   # address order
+    assert "fragile:   none" in text
+
+
+def test_screen_prints_exactly_what_the_token_hashes(env):
+    """ONECLICK-4 (d): every hashed value is on the screen, and the token printed is the hash of them."""
+    sites, _ = env
+    site = make_site(sites, deny=("192.0.2.9/32", "192.0.2.1/32", "192.0.2.1/32"),
+                     fragile=("192.0.2.50/32",))
+    for n in (net(**A), net(ip="192.0.2.10", gw=None)):
+        snap = snapshot(site, n)
+        lines = authorisation.screen(site, n, snap)
+        text = "\n".join(lines)
+        hashed = snap.hashed()
+        assert set(hashed) == {"cidr", "gateway_mac", "no_gateway_reason", "deny", "fragile", "intensity",
+                               "statement_sha256", "version"}
+        assert f"network:   {hashed['cidr']} " in text
+        assert (hashed["gateway_mac"] or hashed["no_gateway_reason"]) in text
+        assert f"deny:      {', '.join(hashed['deny'])}" in text and hashed["deny"] == ["192.0.2.1/32",
+                                                                                         "192.0.2.9/32"]
+        assert f"fragile:   {', '.join(hashed['fragile'])}" in text
+        assert all(f"{k} {v}" in text for k, v in hashed["intensity"].items())
+        assert hashlib.sha256(ACK_STATEMENT.encode()).hexdigest() == hashed["statement_sha256"]
+        assert ACK_STATEMENT in text and f"acknowledgement version {hashed['version']}" in text
+        want = hashlib.sha256(json.dumps(hashed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:8]
+        assert lines[-1] == f"  token: {want}" == f"  token: {network_token(site, n)}"
 
 
 def test_on_host_compares_the_short_name(env, monkeypatch):
@@ -677,8 +705,8 @@ def test_uppercase_mac_is_one_network(env):
     sites, _ = env
     site = make_site(sites)
     upper = net(**A, mac=MAC1.upper())
-    assert authorisation.network_token(upper) == scope_token(net(**A))
-    acknowledge(site, upper, token=scope_token(net(**A)), now=NOW)
+    assert network_token(site, upper) == network_token(site, net(**A))
+    acknowledge(site, upper, token=network_token(site, net(**A)), now=NOW)
     (entry,) = load_acknowledgement(site).networks
     assert entry.gateway_mac == MAC1
     assert check_ack(load_acknowledgement(site), site, net(**A)) == []
@@ -743,7 +771,7 @@ def test_naive_time_is_refused_and_writes_nothing(env):
     site = make_site(sites)
     n = net(**A)
     with pytest.raises(AuthorisationError, match="UTC offset"):
-        authorisation.acknowledge(site, n, token=authorisation.network_token(n), now=datetime(2026, 11, 24, 12, 0))
+        authorisation.acknowledge(site, n, token=network_token(site, n), now=datetime(2026, 11, 24, 12, 0))
     assert not (site.dir / ACK_FILE).exists()
 
 
@@ -765,5 +793,237 @@ def test_a_non_mac_gateway_value_is_refused_before_writing(env):
     site = make_site(sites)
     n = _dc.replace(net(**A), gateway_mac="not-a-mac")
     with pytest.raises(AuthorisationError, match="not a MAC"):
-        authorisation.acknowledge(site, n, token=authorisation.network_token(n), now=NOW)
+        authorisation.acknowledge(site, n, token=network_token(site, n), now=NOW)
     assert not (site.dir / ACK_FILE).exists()
+
+
+# -- ONECLICK-4 ----------------------------------------------------------------------------------------
+
+VPN_ROUTE = "203.0.113.1 via 198.51.100.1 dev wg0 src 198.51.100.7 uid 0\n"
+VRRP = "00:00:5e:00:01:01"
+
+
+def vpn_net():
+    """192.0.2.0/24 on eth0 while a full-tunnel VPN holds the default route."""
+    (n,) = propose(texts(ip="192.0.2.10", gw=None)[0], VPN_ROUTE, "").networks
+    return n
+
+
+def test_vpn_and_isolated_lab_never_match(env):
+    """(c) a range-only entry matches only a read with the same reason, both ways round."""
+    sites, _ = env
+    lab = net(ip="192.0.2.10", gw=None)
+    assert lab.no_gateway_reason == "no-default-route"
+    assert vpn_net().no_gateway_reason == "route-on-other-interface"
+    site = make_site(sites)
+    a = ack(site, lab)
+    (entry,) = a.networks
+    assert (entry.gateway_mac, entry.no_gateway_reason) == (None, "no-default-route")
+    assert check_ack(a, site, lab) == []
+    assert check_ack(a, site, vpn_net()) == [NOT_ACKED]
+    other = make_site(sites, name="lab2")
+    b = ack(other, vpn_net())
+    assert check_ack(b, other, vpn_net()) == []
+    assert check_ack(b, other, lab) == [NOT_ACKED]
+    # and the two reasons are two entries, neither superseding the other
+    ack(site, vpn_net())
+    assert sorted(e.no_gateway_reason for e in load_acknowledgement(site).networks) == [
+        "no-default-route", "route-on-other-interface"]
+
+
+def test_shared_router_gateway_binds_range_only(env, monkeypatch, capsys):
+    """(a) behind a VRRP address the entry is range-only with its reason, and the screen says so."""
+    sites, _ = env
+    site = make_site(sites)
+    vrrp = net(**A, mac=VRRP)
+    assert (vrrp.gateway_ip, vrrp.gateway_mac, vrrp.no_gateway_reason) == (None, None, "shared-router-mac")
+    rc = run_cli(monkeypatch, texts(**A, mac=VRRP), "--site", "lab")
+    out = capsys.readouterr().out
+    assert rc == 2 and "no gateway recorded: a move is detected by the address range only" in out
+    assert "shared-router-mac" in out
+    a = ack(site, vrrp)
+    assert check_ack(a, site, vrrp) == []
+    assert check_ack(a, site, net(**A)) == [NOT_ACKED]                 # a real gateway now
+    assert check_ack(a, site, net(ip="192.0.2.10", gw=None)) == [NOT_ACKED]
+    # a hand-built Network carrying a shared MAC as its gateway is refused, never bound
+    forged = _dc.replace(net(**A), gateway_mac=VRRP)
+    with pytest.raises(AuthorisationError, match="shared router"):
+        acknowledge(site, forged, token=network_token(site, forged), now=NOW)
+
+
+def test_no_gateway_without_a_reason_refused(env):
+    sites, _ = env
+    site = make_site(sites)
+    bare = _dc.replace(net(ip="192.0.2.10", gw=None), no_gateway_reason=None)
+    with pytest.raises(AuthorisationError, match="no reason"):
+        acknowledge(site, bare, token=network_token(site, bare), now=NOW)
+    assert not (site.dir / ACK_FILE).exists()
+
+
+def test_docked_laptop_still_binds_its_mac(env):
+    """d69b322: wired listed first, the default route through Wi-Fi: the routed interface's gateway
+    MAC is what the acknowledgement binds, and a range-only read of the same range does not pass."""
+    sites, _ = env
+    site = make_site(sites)
+    text = (f"2: eth0    inet 192.0.2.20/24 brd 192.0.2.255 scope global eth0\\       valid_lft forever\n"
+            f"3: wlan0    inet 192.0.2.30/24 brd 192.0.2.255 scope global wlan0\\       valid_lft forever\n")
+    route = "203.0.113.1 via 192.0.2.1 dev wlan0 src 192.0.2.30\n"
+    neigh = f"192.0.2.1 dev wlan0 lladdr {MAC1} REACHABLE\n"
+    (docked,) = propose(text, route, neigh).networks
+    a = ack(site, docked)
+    (entry,) = a.networks
+    assert (entry.gateway_mac, entry.no_gateway_reason) == (MAC1, None)
+    assert check_ack(a, site, docked) == []
+    assert check_ack(a, site, net(ip="192.0.2.30", gw=None)) == [NOT_ACKED]
+
+
+def test_entry_reason_must_agree_with_its_mac(env):
+    sites, _ = env
+    site = make_site(sites)
+    ack(site, net(**A))
+    f = site.dir / ACK_FILE
+    good = yaml.safe_load(f.read_text())
+    for mac, reason in ((MAC1, "no-default-route"), (None, None), (None, "on-a-boat")):
+        doc = yaml.safe_load(yaml.safe_dump(good))
+        doc["networks"][0].update(gateway_mac=mac, no_gateway_reason=reason)
+        f.write_text(yaml.safe_dump(rehash(doc)))
+        with pytest.raises(AuthorisationError, match="no_gateway_reason"):
+            load_acknowledgement(site)
+
+
+def test_version_1_file_is_an_engine_upgrade(env):
+    """A file written before reasons were bound: the run is refused in words that say the engine
+    changed (not that the file was edited), and a new acknowledgement replaces it whole."""
+    sites, _ = env
+    site = make_site(sites)
+    ack(site, net(**A))
+    f = site.dir / ACK_FILE
+    doc = yaml.safe_load(f.read_text())
+    doc["version"] = 1
+    for e in doc["networks"]:
+        del e["no_gateway_reason"]
+    f.write_text(yaml.safe_dump(rehash(doc)))
+    with pytest.raises(AuthorisationError, match="written by an older engine") as caught:
+        load_acknowledgement(site)
+    assert "edited" not in str(caught.value) and "scan site authorise" in str(caught.value)
+    write_scope(site.dir, allow=["198.51.100.0/24"])
+    ack(site, net(**B))                                   # replaced fresh: only the new network
+    assert [e.cidr for e in load_acknowledgement(site).networks] == ["198.51.100.0/24"]
+
+
+@pytest.mark.parametrize("change", ["deny", "fragile", "intensity", "statement"])
+def test_token_commits_to_what_the_screen_showed(env, monkeypatch, capsys, change):
+    """(b) deny, fragile, intensity or the statement changed between the screen and the click: the
+    old token no longer matches, nothing is written, and the line says the screen changed."""
+    sites, runs = env
+    site = make_site(sites)
+    n = net(**A)
+    shown = network_token(site, n)
+    if change == "deny":
+        write_scope(site.dir, deny=["192.0.2.1/32", "192.0.2.9/32"])
+    elif change == "fragile":
+        write_scope(site.dir, fragile=[])
+    elif change == "intensity":
+        set_intensity(site.dir, "{web_rps: 10}")
+    else:
+        monkeypatch.setattr(authorisation, "ACK_STATEMENT", ACK_STATEMENT + " Also.")
+    site = reload(site)
+    assert network_token(site, n) != shown
+    with pytest.raises(AuthorisationError, match="the screen changed"):
+        acknowledge(site, n, token=shown, now=NOW)
+    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", shown)
+    assert rc == 2 and authorisation.TOKEN_CHANGED in capsys.readouterr().err
+    assert not (site.dir / ACK_FILE).exists() and audit_lines(runs) == []
+
+
+def test_token_commits_to_the_version(env, monkeypatch):
+    sites, _ = env
+    site = make_site(sites)
+    shown = network_token(site, net(**A))
+    monkeypatch.setattr(authorisation, "ACK_VERSION", ACK_VERSION + 1)
+    assert network_token(site, net(**A)) != shown
+
+
+def test_token_is_canonical(env):
+    """(d) comments, blank lines, duplicates and order change nothing; the parsed values do."""
+    sites, _ = env
+    a = make_site(sites, name="lab", deny=("192.0.2.1/32", "192.0.2.9/32"))
+    b = make_site(sites, name="lab2", deny=("192.0.2.9/32", "192.0.2.1/32", "192.0.2.1/32"))
+    (b.dir / "scope.deny").write_text((b.dir / "scope.deny").read_text() + "\n# a note\n\n")
+    assert network_token(a, net(**A)) == network_token(b, net(**A))
+    assert snapshot(b, net(**A)).deny == ("192.0.2.1/32", "192.0.2.9/32")
+
+
+def test_bad_scope_line_refuses(env, monkeypatch, capsys):
+    """(d) a deny or fragile line that does not parse refuses: no token, nothing written."""
+    sites, _ = env
+    site = make_site(sites)
+    for fname in ("scope.deny", "scope.fragile"):
+        good = (site.dir / fname).read_text()
+        (site.dir / fname).write_text(good + "192.0.2.7/24\n")
+        with pytest.raises(AuthorisationError, match=fname):
+            snapshot(site, net(**A))
+        rc = run_cli(monkeypatch, texts(**A), "--site", "lab")
+        captured = capsys.readouterr()
+        assert rc == 2 and "token" not in captured.out and fname in captured.err
+        (site.dir / fname).write_text(good)
+    assert not (site.dir / ACK_FILE).exists()
+
+
+def test_acknowledge_binds_the_tuples_it_hashed(env, monkeypatch):
+    """(d) one snapshot: a deny file rewritten right after acknowledge read it is not what is bound."""
+    sites, _ = env
+    site = make_site(sites, deny=("192.0.2.1/32", "192.0.2.2/32"))
+    n = net(**A)
+    shown = network_token(site, n)
+    real = authorisation.load_cidrs
+    reads = []
+
+    def racing(path):
+        got = real(path)
+        if path.name == "scope.deny":
+            reads.append(path)
+            path.write_text("192.0.2.1/32\n")            # someone drops a line mid-acknowledgement
+        return got
+    monkeypatch.setattr(authorisation, "load_cidrs", racing)
+    a = acknowledge(site, n, token=shown, now=NOW)
+    (entry,) = a.networks
+    assert len(reads) == 1
+    assert entry.deny == ("192.0.2.1/32", "192.0.2.2/32")      # what was hashed is what is bound
+    monkeypatch.setattr(authorisation, "load_cidrs", real)
+    assert any("192.0.2.2/32" in p for p in check_ack(load_acknowledgement(site), site, n))
+
+
+def test_raise_line_names_an_engine_upgrade(env):
+    """(d) 6: a preset value that rose with a release reads as such, not as tampering."""
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    a = ack(site, n)
+    (entry,) = a.networks
+    lower = {**entry.intensity, "web_rps": entry.intensity["web_rps"] - 1}
+    a = _dc.replace(a, networks=(_dc.replace(entry, intensity=lower),))
+    (problem,) = check_ack(a, site, n)
+    assert "the engine's default speed after an upgrade" in problem
+
+
+def test_propose_then_authorise_with_the_screens_token(env, monkeypatch, capsys):
+    """End to end: `scope propose --write` shows a token, `site authorise` shows the same one on its
+    own screen and accepts it. The template's documentation deny and fragile lines are cut first."""
+    sites, _ = env
+    new_site(sites, SiteDraft(name="lab", display_name="Lab Org", timezone="UTC", siem_type="none",
+                              nuclei_templates="~/nuclei-templates"), template=EXAMPLE)
+    monkeypatch.setattr(scopeprop, "read_host", lambda *a, **k: texts(**A))
+    capsys.readouterr()
+    assert cli.main(["scope", "propose", "--site", "lab"]) == 0
+    assert "token:" not in capsys.readouterr().out                    # a preview: none
+    assert cli.main(["scope", "propose", "--site", "lab", "--write"]) == 0
+    out = capsys.readouterr().out
+    (shown,) = [x.split("token: ")[1] for x in out.splitlines() if x.strip().startswith("token: ")]
+    assert run_cli(monkeypatch, texts(**A), "--site", "lab") == 2
+    assert f"token: {shown}" in capsys.readouterr().out
+    assert run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", shown) == 0
+    site = load_site("lab", root=sites)
+    (entry,) = load_acknowledgement(site).networks
+    assert entry.deny == () and entry.fragile == ()             # the template's examples were cut
+    assert check_ack(load_acknowledgement(site), site, net(**A)) == []

@@ -66,7 +66,7 @@ def host_never_read(monkeypatch):
 
 def ack(site, **where):
     n = net(**where)
-    return acknowledge(site, n, token=network_token(n), now=datetime.now().astimezone())
+    return acknowledge(site, n, token=network_token(site, n), now=datetime.now().astimezone())
 
 
 def free_args(*more):

@@ -39,14 +39,17 @@
                                       commands in the order that works (spec §8d step 1)
   scan site authorise --site S [--i-am-authorised TOKEN]
                                       the one-time acknowledgement of a free/internal site (D-24a):
-                                      this machine's network as scope.allow names it, its gateway,
-                                      address count, discover estimate and a token; only that token
-                                      writes sites/<site>/authorisation.yml and its audit line.
+                                      this machine's network as scope.allow names it, its gateway
+                                      (or why none), address count, discover estimate, every deny,
+                                      fragile and intensity value it binds, and a token over all of
+                                      them (not a secret); only that token, with nothing changed
+                                      since, writes sites/<site>/authorisation.yml and its audit line.
                                       Refused on sites/example and on a site with any engagement
   scan scope propose --site S [--remove CIDR]… [--write] [--replace] [--json]
                                       the network this machine is on (its own interfaces and
-                                      gateway), what was left out and why, the discover estimate
-                                      and the token scan site authorise accepts; --write makes it
+                                      gateway), what was left out and why, the discover estimate;
+                                      with --write, the token scan site authorise accepts, computed
+                                      from the files as written (a preview shows none); --write makes it
                                       scope.allow (refused over a hand-edited one unless --replace;
                                       refused on sites/example and on a managed site, one with any
                                       engagement); one network per scan for now
@@ -1070,15 +1073,15 @@ def cmd_site_authorise(args) -> int:
                         f"on now ({on}): run scan scope propose --site {site.name} --write")
     if network.gateway_ip is not None and network.gateway_mac is None:
         return _refused(f"site authorise: {authorisation.GATEWAY_RETRY}")   # no token for half a read
-    for line in authorisation.screen(site, network):
+    snap = authorisation.snapshot(site, network)     # one read: what the screen prints is what is hashed
+    for line in authorisation.screen(site, network, snap):
         print(line)
-    token = authorisation.network_token(network)
+    token = snap.token
     if args.i_am_authorised is None:
         return _refused(f"site authorise: nothing written; to acknowledge, run scan site authorise "
                         f"--site {site.name} --i-am-authorised {token}")
     if args.i_am_authorised != token:
-        return _refused(f"site authorise: the token does not match {network.cidr} as this machine "
-                        "sees it now; nothing written")
+        return _refused(f"site authorise: {authorisation.TOKEN_CHANGED}; nothing written")
     authorisation.acknowledge(site, network, token=args.i_am_authorised,
                               now=datetime.now().astimezone())
     print(f"acknowledged: {authorisation.ack_path(site)}")
@@ -1093,14 +1096,15 @@ def _gateway_text(n: scopeprop.Network) -> str:
         return f"{n.gateway_ip} ({n.gateway_mac.lower()})"
     if n.gateway_ip:
         return f"{n.gateway_ip}: {authorisation.GATEWAY_RETRY}"
-    return f"none recorded: {scopeprop.NO_GATEWAY_COST}"     # ONECLICK-3: allowed, and what it costs
+    # ONECLICK-3: allowed, and what it costs; ONECLICK-4 (c): and why
+    return f"none recorded: {scopeprop.NO_GATEWAY_COST} (why: {n.no_gateway_reason})"
 
 
 def cmd_scope_propose(args) -> int:
     """`scan scope propose` (Z0.1): the network this machine is on, read from its own interfaces and
-    gateway, shown with what was left out and why, the discover estimate and the token `scan site
-    authorise` accepts for it; `--write` makes it the site's scope.allow (`onboarding.
-    write_proposed_scope`). Nobody types a range (D-25): `--remove` can only drop a proposed network.
+    gateway, shown with what was left out and why and the discover estimate; `--write` makes it the
+    site's scope.allow (`onboarding.write_proposed_scope`) and then shows the token `scan site
+    authorise` accepts, from the files as written (ONECLICK-4 (b): a preview shows none). Nobody types a range (D-25): `--remove` can only drop a proposed network.
     One network per run for now (ONECLICK-2 F). What it shows is printed here and nowhere else."""
     site = load_site(args.site)
     proposal = scopeprop.propose(*scopeprop.read_host())
@@ -1117,12 +1121,13 @@ def cmd_scope_propose(args) -> int:
     site_refusal = authorisation.site_refusal(site)
     if site_refusal:
         notes.append(site_refusal)
-    # the token `scan site authorise` accepts (MAC lowercased); none for half a read [R2:N4], for
-    # more than one network, or for a site that can never be acknowledged
-    token = (authorisation.network_token(networks[0])
-             if len(networks) == 1 and not site_refusal
-             and not (networks[0].gateway_ip and not networks[0].gateway_mac)
-             else None)
+    # the token `scan site authorise` accepts commits to the deny, fragile and intensity the site
+    # binds (ONECLICK-4 (b)), which --write may change: so it is computed only after a write, from the
+    # files as written, and a preview shows none. None also for half a read [R2:N4], for more than
+    # one network, or for a site that can never be acknowledged.
+    tokenable = (len(networks) == 1 and not site_refusal
+                 and not (networks[0].gateway_ip and not networks[0].gateway_mac))
+    token = None
     resolved, _ = resolve_intensity(site.intensity, note_default=False)
     seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)},
                                 resolved)
@@ -1150,6 +1155,8 @@ def cmd_scope_propose(args) -> int:
                 unchanged = before == [f.read_bytes() if f.exists() else None for f in files]
                 written = not unchanged
                 replaced = old if old != [n.cidr for n in networks] else []
+                if tokenable:              # the site as written: its files, re-read now
+                    token = authorisation.network_token(site, networks[0])
 
     if args.json:      # one object on stdout, for the console (UX1) [R:S12]; a refusal goes to stderr
         print(json.dumps({"site": site.name,
@@ -1178,13 +1185,15 @@ def cmd_scope_propose(args) -> int:
             print(f"  discover estimate: {estimate_text}")
         if token:
             print(f"  token: {token}")
+        elif tokenable and not args.write:
+            print("  note:     the token is shown after --write: it commits to the scope files as written")
         if replaced:
             print(f"replaced: {', '.join(replaced)}")
         if written:
             print(f"written: {site.dir / 'scope.allow'}")
         if unchanged:
             print(f"unchanged: {site.dir / 'scope.allow'} already holds this proposal")
-        if token and refusal is None:      # its own screen shows the statement and the binds first
+        if tokenable and refusal is None:  # its own screen shows the statement and the binds first
             done = written or unchanged
             print(f"next: {'' if done else f'scan scope propose --site {site.name} --write, then '}"
                   f"scan site authorise --site {site.name}")

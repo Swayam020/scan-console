@@ -16,7 +16,7 @@ def addr(iface, cidr, idx=2):
 
 def test_private_subnet_proposed():
     p = propose(addr("eth0", "192.0.2.10/24"), "", "")
-    assert p.networks == (Network("192.0.2.0/24", "eth0", "192.0.2.10", None, None, 253),)
+    assert p.networks == (Network("192.0.2.0/24", "eth0", "192.0.2.10", None, None, 253, "no-default-route"),)
     assert p.excluded == ()
 
 
@@ -288,3 +288,61 @@ def test_the_kernels_source_address_is_the_scanner_ip():
     route = "203.0.113.1 via 192.0.2.1 dev eth0 src 192.0.2.10\n"
     (net,) = propose(text, route, "").networks
     assert net.scanner_ip == "192.0.2.10"
+
+
+# -- ONECLICK-4 (a): shared virtual-router MACs (R8 Tier A only) ------------------------------------
+
+SHARED = ["00:00:5e:00:01:01",     # VRRP IPv4 VRID 1, and CARP vhid 1 (the same block)
+          "00:00:5e:00:01:ff",
+          "00:00:5e:00:02:0a",     # VRRP IPv6
+          "00:00:0c:07:ac:01",     # HSRP v1 group 1
+          "00:00:0c:9f:f0:01",     # HSRP v2, first and last of the block
+          "00:00:0c:9f:ff:ff",
+          "00:07:b4:00:01:01",     # GLBP group 1 forwarder 1 (the documented AVF example)
+          "00:07:b4:03:ff:02",
+          "00:00:5E:00:01:02"]     # capitals: lowercased at the source, still matched
+KEPT = ["00:00:5e:00:53:01",       # the documentation block every other test uses
+        "00:00:5e:00:03:01",       # the IANA OUI, but not a VRRP sub-block
+        "00:00:0c:07:ad:01",       # one past HSRP v1
+        "00:00:0c:9f:ef:01",       # just below HSRP v2
+        "00:07:b4:10:01:01",       # past GLBP's prefix
+        "00:00:0c:12:34:56",       # Cisco hardware
+        "00:09:0f:09:c8:e4",       # Tier B (FortiGate HA): not matched, by ruling
+        "02:00:00:00:00:01"]       # Tier C (locally administered): not matched, by ruling
+
+
+@pytest.mark.parametrize("mac", SHARED)
+def test_shared_router_mac_records_no_gateway(mac):
+    p = propose(addr("eth0", "192.0.2.10/24"), ROUTE, f"192.0.2.1 dev eth0 lladdr {mac} REACHABLE\n")
+    (net,) = p.networks
+    assert (net.gateway_ip, net.gateway_mac, net.no_gateway_reason) == (None, None, "shared-router-mac")
+    assert p.notes == ("the gateway 192.0.2.1 answers with a shared router address (VRRP/HSRP/GLBP): "
+                       "no gateway recorded for 192.0.2.0/24 (a move is detected by the address range only)",)
+
+
+@pytest.mark.parametrize("mac", KEPT)
+def test_near_miss_mac_is_kept(mac):
+    p = propose(addr("eth0", "192.0.2.10/24"), ROUTE, f"192.0.2.1 dev eth0 lladdr {mac} REACHABLE\n")
+    (net,) = p.networks
+    assert (net.gateway_ip, net.gateway_mac, net.no_gateway_reason) == ("192.0.2.1", mac, None)
+    assert p.notes == ()
+
+
+@pytest.mark.parametrize("route, reason", [
+    ("", "no-default-route"),
+    ("203.0.113.1 via 198.51.100.1 dev wg0 src 198.51.100.7 uid 0\n", "route-on-other-interface"),
+    ("203.0.113.1 dev eth0 src 192.0.2.10 uid 0\n", "route-without-gateway"),
+    ("203.0.113.1 via 198.51.100.1 dev eth0 src 192.0.2.10\n", "gateway-off-subnet"),
+    (ROUTE, None),                                     # a gateway with its MAC: no reason
+])
+def test_no_gateway_reason(route, reason):
+    """ONECLICK-4 (c): why no gateway is recorded, one reason per route shape."""
+    (net,) = propose(addr("eth0", "192.0.2.10/24"), route, NEIGH).networks
+    assert net.no_gateway_reason == reason
+    assert reason in scopeprop.NO_GATEWAY_REASONS or (reason is None and net.gateway_mac)
+
+
+def test_half_read_gateway_has_no_reason():
+    """A gateway known by address and not yet in the neighbour table is a retry, not a no-gateway."""
+    (net,) = propose(addr("eth0", "192.0.2.10/24"), ROUTE, "").networks
+    assert net.gateway_ip == "192.0.2.1" and net.no_gateway_reason is None
