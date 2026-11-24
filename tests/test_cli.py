@@ -517,6 +517,14 @@ def test_run_refuses_a_run_id_that_is_not_a_run_id(site, tmp_path, capsys):
     assert not (tmp_path / "runs").exists()          # refused before anything was created
 
 
+def test_run_refuses_a_run_id_with_a_trailing_newline(site, tmp_path, capsys):
+    # the console's manager calls `scan run --run-id` directly: a full match, never `^...$` + "\n"
+    approve(site)
+    assert cli.main(run_args("--run-id", "20261112_145000\n")) == 2
+    assert "is not a run id" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
 def test_run_refuses_a_run_id_that_already_names_a_run(site, tmp_path, monkeypatch, capsys):
     approve(site)
     stub_pipeline(monkeypatch)
