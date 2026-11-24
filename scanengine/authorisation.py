@@ -296,6 +296,9 @@ def acknowledge(site: Site, network: Network, *, token: str, now: datetime) -> A
         raise AuthorisationError(f"site {site.name}: {refusal}")
     if now.tzinfo is None:
         raise AuthorisationError("acknowledge: the time needs a UTC offset")
+    if network.gateway_mac is not None and not _MAC_RE.fullmatch(_mac(network.gateway_mac)):
+        raise AuthorisationError(f"site {site.name}: the gateway MAC {network.gateway_mac!r} is not a MAC; "
+                                 "nothing written")
     if token != network_token(network):
         raise AuthorisationError(f"site {site.name}: the token does not match {network.cidr} as this "
                                  "machine sees it now; nothing written")
@@ -325,7 +328,7 @@ def acknowledge(site: Site, network: Network, *, token: str, now: datetime) -> A
     ack = replace(draft, checksum=ack_checksum(draft))
     doc = {**_payload(ack), "checksum": ack.checksum}
     text = ("# One-time acknowledgement of the networks this site may be scanned on with no engagement\n"
-            "# (D-24a), written by `scan site authorise`. Holds no secrets. Any edit is a refusal.\n"
+            "# (D-24a), written by `scan site authorise`. Holds no secrets, but it names this network's addresses: keep it local. Any edit is a refusal.\n"
             f"# Statement acknowledged: {ACK_STATEMENT}\n"
             + yaml.safe_dump(doc, sort_keys=False))
     tmp = _write(f, text)
@@ -385,7 +388,12 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
         return problems
     # the most specific entry is the one judged; `acknowledge` lets no two same-gateway entries
     # overlap, so more than one match is only a file written before it did
-    entry = max(matched, key=lambda e: ipaddress.IPv4Network(e.cidr).prefixlen)
+    if len(matched) > 1:
+        # `acknowledge` never leaves two same-gateway entries overlapping: only a hand-forged file can
+        problems.append(f"more than one acknowledged entry matches {allowed}: not a file this machine "
+                        f"wrote; {REACK}")
+        return problems
+    (entry,) = matched
     host = socket.gethostname()
     if _short_host(entry.on_host) != _short_host(host):
         problems.append(f"{entry.cidr} was acknowledged on {entry.on_host}, not on this machine "

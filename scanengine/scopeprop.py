@@ -80,7 +80,7 @@ def _gateway_mac(neigh_text: str, gateway: str, iface: str) -> str | None:
         f = line.split()
         if (f and f[0] == gateway and "lladdr" in f and f[-1] in GATEWAY_NEIGH_STATES
                 and "dev" in f and f[f.index("dev") + 1] == iface):
-            return f[f.index("lladdr") + 1]
+            return f[f.index("lladdr") + 1].lower()     # one case, so scope_token is stable
     return None
 
 

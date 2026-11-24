@@ -7,6 +7,7 @@ documentation block 00:00:5e:00:53:xx only; no network, no tool.
 """
 import dataclasses as _dc
 import hashlib
+import ipaddress
 import json
 import shutil
 from datetime import datetime, timedelta, timezone
@@ -638,18 +639,18 @@ def test_screen_shows_what_the_acknowledgement_binds(env):
 
 
 def test_on_host_compares_the_short_name(env, monkeypatch):
-    """[S4] laptop.local and laptop.lan are one machine; the full name is what is stored."""
+    """[S4] scanner-1.example.com and scanner-1.example.net are one machine; the full name is what is stored."""
     sites, _ = env
-    monkeypatch.setattr("socket.gethostname", lambda: "Laptop.local")
+    monkeypatch.setattr("socket.gethostname", lambda: "Scanner-1.example.com")
     site = make_site(sites)
     n = net(**A)
     (entry,) = ack(site, n).networks
-    assert entry.on_host == "Laptop.local"
-    monkeypatch.setattr("socket.gethostname", lambda: "laptop.lan")
+    assert entry.on_host == "Scanner-1.example.com"
+    monkeypatch.setattr("socket.gethostname", lambda: "scanner-1.example.net")
     assert check_ack(load_acknowledgement(site), site, n) == []
-    monkeypatch.setattr("socket.gethostname", lambda: "desktop.local")
+    monkeypatch.setattr("socket.gethostname", lambda: "scanner-2.example.com")
     (problem,) = check_ack(load_acknowledgement(site), site, n)
-    assert "Laptop.local" in problem and "desktop.local" in problem
+    assert "Scanner-1.example.com" in problem and "scanner-2.example.com" in problem
 
 
 def test_two_allow_cidrs_refused_at_acknowledge(env):
@@ -710,7 +711,63 @@ def test_judged_cidr_is_none_when_scope_allow_changes_during_the_check(env, monk
         if Path(path).name == "scope.allow":
             seen.append(path)
             if len(seen) > 2:                     # the check's own read came between: now edited
-                return real(path)[:0] + [__import__("ipaddress").IPv4Network("192.0.2.64/26")]
+                return real(path)[:0] + [ipaddress.IPv4Network("192.0.2.64/26")]
         return real(path)
     monkeypatch.setattr(authorisation, "load_cidrs", flipping)
     assert authorisation.judged_cidr(a, site, n) is None
+
+
+def test_newer_narrower_ack_supersedes_the_older_wider(env, monkeypatch):
+    """The reverse netmask change: /23 acknowledged with no deny, then /24 with a deny line; back on
+    the /23 with the deny dropped must ask again, not pass on the older /23 entry."""
+    monkeypatch.setattr(scopeprop, "_is_private", lambda n: True)
+    sites, _ = env
+    site = make_site(sites, allow=("192.0.2.0/23",), deny=())
+    wide = net(ip="192.0.2.10", prefix=23, gw="192.0.2.1")
+    ack(site, wide)
+    write_scope(site.dir, allow=["192.0.2.0/24"], deny=["192.0.2.5/32"])
+    ack(site, net(**A))
+    assert [e.cidr for e in load_acknowledgement(site).networks] == ["192.0.2.0/24"]
+    write_scope(site.dir, allow=["192.0.2.0/23"], deny=[])
+    assert check_ack(load_acknowledgement(site), site, wide) == [NOT_ACKED]
+
+
+def test_a_one_step_intensity_raise_needs_ack(env):
+    sites, _ = env
+    site = make_site(sites, intensity="{preset: scale, web_rps: 50}")
+    n = net(**A)
+    ack(site, n)
+    set_intensity(site.dir, "{preset: scale, web_rps: 51}")
+    problems = check_ack(load_acknowledgement(site), reload(site), n)
+    assert problems and any("web_rps 51" in p for p in problems)
+
+
+def test_naive_time_is_refused_and_writes_nothing(env):
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    with pytest.raises(AuthorisationError, match="UTC offset"):
+        authorisation.acknowledge(site, n, token=authorisation.network_token(n), now=datetime(2026, 11, 24, 12, 0))
+    assert not (site.dir / ACK_FILE).exists()
+
+
+def test_two_matching_entries_in_a_forged_file_are_refused(env):
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    ack(site, n)
+    a = load_acknowledgement(site)
+    (e,) = a.networks
+    forged = _dc.replace(a, networks=(e, _dc.replace(e, cidr="192.0.2.0/25")))
+    write_scope(site.dir, allow=["192.0.2.0/25"])
+    (problem,) = check_ack(forged, site, n)
+    assert "more than one acknowledged entry" in problem
+
+
+def test_a_non_mac_gateway_value_is_refused_before_writing(env):
+    sites, _ = env
+    site = make_site(sites)
+    n = _dc.replace(net(**A), gateway_mac="not-a-mac")
+    with pytest.raises(AuthorisationError, match="not a MAC"):
+        authorisation.acknowledge(site, n, token=authorisation.network_token(n), now=NOW)
+    assert not (site.dir / ACK_FILE).exists()
