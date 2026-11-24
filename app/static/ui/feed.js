@@ -1,0 +1,234 @@
+// feed.js: the ONE way the UI gets scan data (P1). It folds one finished run's snapshot, the JSON of
+// GET /api/runs/{site}/{run_id}/feed, into the state every page reads. It never plays: `start()`
+// folds every event, sets the clock to the end and emits `reset` once.
+//
+//   const feed = createFeed({ snapshot });
+//   feed.on('reset', (e, state) => …);   // subscribe first …
+//   feed.start();                         // … then start
+//
+// The snapshot has two shapes (snapshot.shape): `analyst` on the loopback console, `lan` on the
+// read-only client console. The LAN shape has no stages, tool names, logs, files or audit lines;
+// there the progress reads "step k of n" from run.steps.
+//
+// Events (every handler gets (event, state)):
+//   reset    the state was rebuilt. Re-draw everything from `state`.
+//   run, stage (analyst only), sweep, device, update, vuln, finding, diff, audit (analyst only)
+//   '*'      every event above
+// state.totals is the snapshot's totals (P0's one count): the UI never counts vuln rows for a total.
+// state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is never read).
+
+import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS } from './catalog.js';
+
+export { SEVERITIES };
+export const SEVERITY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
+export const severityRank = (s) => { const i = SEVERITIES.indexOf(s); return i < 0 ? 99 : i; };
+export const worstSeverity = (list) => list.slice().sort((a, b) => severityRank(a) - severityRank(b))[0] || null;
+
+// Asset classes: a grouping the UI derives from the engine's roles (the engine has no such field).
+export const ASSET_CLASSES = [
+  { id: 'endpoint', label: 'Endpoints', one: 'Endpoint', says: 'Laptops and desktops' },
+  { id: 'server', label: 'Servers', one: 'Server', says: 'Servers, domain controllers and storage' },
+  { id: 'network', label: 'Network devices', one: 'Network device', says: 'Firewalls, switches and access points' },
+  { id: 'iot', label: 'Printers and cameras', one: 'Printer or camera', says: 'Printers, cameras and recorders' },
+  { id: 'internet', label: 'Internet-facing', one: 'Internet-facing service', says: 'Public website and other services reachable from the internet' },
+  { id: 'unknown', label: 'Not identified yet', one: 'Device not identified yet', says: 'Found, but the scan could not tell what it is' },
+];
+const NETWORK_ROLES = ['firewall', 'switch', 'access-point', 'router'];
+const SERVER_ROLES = ['domain-controller', 'pam-vault', 'jump-server', 'linux', 'nas', 'website', 'mail-gateway', 'vpn-gateway'];
+export const ROLE_LABEL = {
+  firewall: 'Firewall', switch: 'Network switch', 'access-point': 'Wi-Fi access point', 'domain-controller': 'Domain controller',
+  'pam-vault': 'Privileged-access vault', 'jump-server': 'Jump server', windows: 'Windows computer', linux: 'Linux server', nas: 'Network storage',
+  printer: 'Printer', camera: 'Camera or recorder', website: 'Public website', 'mail-gateway': 'Mail gateway', 'vpn-gateway': 'VPN gateway', unknown: 'Not identified yet',
+};
+export const AGENT_LABEL = {
+  active: 'Monitoring agent active', disconnected: 'Monitoring agent not reporting', never_connected: 'Monitoring agent never connected',
+  pending: 'Monitoring agent pending', absent: 'No monitoring agent', 'not-checked': 'Monitoring coverage not checked',
+};
+export const END_WORDS = {
+  done: 'Scan complete', partial: 'Scan complete — one or more checks did not finish', stopped: 'Scan stopped',
+  interrupted: 'Scan was interrupted', failed: 'Scan failed', imported: 'Imported scan', unreadable: 'This scan could not be read',
+};
+/** CVE id -> the row's own `title` (the knowledge base's description), filled from the vuln rows. */
+export const cveTitles = new Map();
+export const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
+const WORD_RAN = ['checked', 'partly checked', 'recorded by an import'];
+
+function classOf(rec, service) {
+  if (service === 'external') return 'internet';
+  const role = rec.role || 'unknown';
+  if (NETWORK_ROLES.includes(role)) return 'network';
+  if (SERVER_ROLES.includes(role)) return 'server';
+  if (role === 'windows') return /server/i.test(`${rec.smb?.os || ''} ${rec.wazuh?.os || ''}`) ? 'server' : 'endpoint';
+  if (role === 'printer' || role === 'camera') return 'iot';
+  return 'unknown';
+}
+const bestName = (rec) => rec.names?.netbios || rec.names?.rdp || (rec.names?.tls || [])[0] || '';
+const agentState = (rec) => (!rec.wazuh_checked ? 'not-checked' : rec.wazuh ? rec.wazuh.status : 'absent');
+
+export function createFeed({ snapshot }) {
+  const snap = snapshot || {};
+  const events = Array.isArray(snap.events) ? snap.events : [];
+  const lan = snap.shape === 'lan';
+  const stageCatalog = (!lan && snap.meta?.stages) || Object.fromEntries(Object.entries(STAGE_WORDS).map(([k, plain]) => [k, { plain }]));
+  const lastT = events.reduce((m, e) => (Number(e.t) > m ? Number(e.t) : m), 0);
+  const duration = Math.max(Number(snap.duration) || 0, lastT);   // a run with no `finished` can have events past its duration
+
+  const handlers = new Map();
+  const on = (type, fn) => { if (!handlers.has(type)) handlers.set(type, new Set()); handlers.get(type).add(fn); return () => handlers.get(type).delete(fn); };
+  const call = (fn, a) => { try { fn(a, state); } catch (err) { console.error('feed: a subscriber failed', err); } };
+  const emit = (type, payload) => {
+    for (const fn of handlers.get(type) || []) call(fn, payload);
+    for (const fn of handlers.get('*') || []) call(fn, { type, ...payload });
+  };
+
+  const agentWord = snap.coverage?.agent?.word;
+  const meta = {
+    label: snap.label || '', sample: false, shape: lan ? 'lan' : 'analyst',
+    site: snap.site || { id: '', display_name: '' }, engagement: snap.engagement || {}, scope: snap.scope || { allow: [], fragile: [] },
+    run: snap.run || {}, knowledge_base: snap.knowledge_base || null,
+    siem: WORD_RAN.slice(0, 2).includes(agentWord) ? 'connected' : 'none',      // the SIEM is an optional add-on: unchecked agents mean none
+    services: SERVICES, stages: stageCatalog, severities: SEVERITIES, duration,
+  };
+
+  let state;
+  function view(rec, service, t) {
+    return {
+      id: rec.id, ip: rec.id, service, name: '', label: rec.id, vendor: rec.vendor || '', role: rec.role || 'unknown', role_label: ROLE_LABEL.unknown,
+      role_provisional: true, asset_class: 'unknown', seen_by: rec.seen_by || '', fragile: Boolean(rec.fragile), ports: [], open_ports: 0, products: [], os: '',
+      agent: 'not-checked', agent_label: AGENT_LABEL['not-checked'], web: [], http: [], tls_issues: [], ssh: [], vulns: [], kev: 0, findings: [], worst: null,
+      found_t: t, updated_t: t, record: rec,
+    };
+  }
+  function refresh(v) {                                      // re-derive the view from its raw record
+    const rec = v.record;
+    v.name = bestName(rec); v.label = v.name || v.id; v.vendor = rec.vendor || '';
+    v.role = rec.role || 'unknown'; v.role_label = ROLE_LABEL[v.role] || v.role;
+    v.asset_class = classOf(rec, v.service);
+    v.ports = rec.ports || []; v.open_ports = v.ports.length;
+    v.products = [...new Set(v.ports.map((p) => [p.product, p.version].filter(Boolean).join(' ')).filter(Boolean))];
+    v.os = rec.smb?.os || rec.wazuh?.os || '';
+    v.agent = agentState(rec); v.agent_label = AGENT_LABEL[v.agent] || v.agent;
+    v.web = rec.web || []; v.http = rec.http || []; v.tls_issues = rec.tls_issues || []; v.ssh = rec.ssh || [];
+    v.fragile = Boolean(rec.fragile);
+    return v;
+  }
+  function relink() {                                        // which vulns and findings sit on which device
+    for (const v of state.devices.values()) { v.vulns = []; v.findings = []; }
+    for (const row of state.vulns) { const v = state.devices.get(row.device); if (v) v.vulns.push(row); }
+    for (const f of state.findings) for (const hit of f.devices || []) { const v = state.devices.get(hit.id); if (v) v.findings.push(f); }
+    for (const v of state.devices.values()) { v.kev = v.vulns.filter((r) => r.kev).length; v.worst = worstSeverity(v.findings.map((f) => f.severity)); }
+  }
+  function recount() {                                       // device-side counts only: the vulnerability figures are state.totals
+    const devices = [...state.devices.values()];
+    const by_class = Object.fromEntries(ASSET_CLASSES.map((c) => [c.id, 0]));
+    for (const v of devices) by_class[v.asset_class] += 1;
+    const agents = { active: 0, silent: 0, absent: 0, not_checked: 0 };
+    for (const v of devices.filter((d) => d.service === 'lan')) {
+      if (v.agent === 'active') agents.active += 1; else if (v.agent === 'absent') agents.absent += 1;
+      else if (v.agent === 'not-checked') agents.not_checked += 1; else agents.silent += 1;
+    }
+    const lanDevices = devices.filter((d) => d.service === 'lan');
+    state.counts = {
+      probed: state.sweep.probed, targets: state.sweep.total,
+      devices: devices.length, lan_devices: lanDevices.length, external_devices: devices.length - lanDevices.length,
+      by_class, open_ports: devices.reduce((n, v) => n + v.open_ports, 0),
+      services_identified: devices.reduce((n, v) => n + v.ports.filter((p) => p.product).length, 0),
+      findings: state.findings.length,
+      devices_with_findings: devices.filter((v) => v.findings.length).length,
+      agents,
+    };
+  }
+  function notes() {                                         // plain-language coverage notes, from the snapshot's coverage words
+    const out = [];
+    const rs = state.run.state;
+    if (rs === 'stopped') out.push({ kind: 'stopped', text: 'The scan was stopped before it finished. The results are partial.' });
+    if (rs === 'interrupted') out.push({ kind: 'stopped', text: 'The scan was interrupted before it finished. The results are partial.' });
+    if (rs === 'failed') out.push({ kind: 'failed', text: 'The scan could not finish. The results are partial.' });
+    if (rs === 'unreadable') out.push({ kind: 'failed', text: 'This scan\'s results could not be read.' });
+    for (const [area, c] of Object.entries(state.coverage || {})) {
+      const word = c?.word;
+      if (!word || word === 'checked') continue;
+      const label = AREA_LABELS[area] || area;
+      if (word === 'recorded by an import') { out.push({ kind: 'import', area, text: `${label}: recorded by an import. ${c.reason || 'From an imported scan file, not a scan this console ran.'}` }); continue; }
+      if (area === 'agent' && word === 'not checked in this scan') continue;     // the SIEM is optional: not connected is expected, not a gap
+      out.push({ kind: word === 'partly checked' ? 'partial' : 'not-checked', area, text: `${label}: ${word}.${c.reason ? ` ${c.reason}` : ''}` });
+    }
+    return out;
+  }
+  function phase() {
+    const rs = state.run.state;
+    const total = lan ? Math.max(0, Number(state.run.steps) || 0) : state.stages.length;
+    const running = state.stages.find((s) => s.state === 'running');
+    const finished = state.stages.filter((s) => ['done', 'failed', 'skipped', 'stopped', 'partial'].includes(s.state)).length;
+    if (rs === 'idle') return { text: 'Waiting to start', step: 0, total, live: false };
+    if (rs === 'running' || rs === 'starting') return { text: running ? stageCatalog[running.name]?.plain || running.name : 'Working', step: Math.min(total, finished + 1), total, live: true };
+    return { text: END_WORDS[rs] || 'Scan ended', step: total, total, live: false };
+  }
+
+  function blank() {
+    return {
+      sample: false, clock: 0, duration, progress: 0, shape: meta.shape,
+      run: { ...(snap.run || {}), state: 'idle', finished: null },
+      totals: snap.totals || null, coverage: snap.coverage || {},
+      stages: lan ? [] : (snap.run?.stage_order || []).map((name) => ({ name, state: 'queued', reason: null, counts: {}, started_t: null, finished_t: null, tool: stageCatalog[name]?.tool || '', does: stageCatalog[name]?.does || '', plain: stageCatalog[name]?.plain || name, files: [] })),
+      current_stage: null, sweep: { probed: 0, total: 0 },
+      devices: new Map(), vulns: [], findings: [], diff: null, external: null,
+      logs: [], audit: [], files: [], counts: {}, notes: [], phase: null, last_event: null, audit_note: lan ? null : snap.audit_note || null,
+    };
+  }
+
+  function apply(e) {                                        // fold one recorded event into the state
+    const t = Number(e.t) || 0;
+    switch (e.type) {
+      case 'run': state.run.state = e.state; if (e.finished) state.run.finished = e.finished; break;
+      case 'stage': {
+        const s = state.stages.find((x) => x.name === e.name);
+        if (s) { s.state = e.state; s.reason = e.reason; s.counts = e.counts || {}; if (e.state === 'running') s.started_t = t; else s.finished_t = t; }
+        state.current_stage = state.stages.find((x) => x.state === 'running')?.name || null;
+        break;
+      }
+      case 'sweep': state.sweep = { probed: e.probed, total: e.total }; break;
+      case 'device': {
+        const rec = { names: { netbios: null, rdp: null, tls: [] }, ports: [], role: 'unknown', wazuh: null, wazuh_checked: false, ...structuredClone(e.record) };
+        state.devices.set(e.id, refresh(view(rec, 'lan', t))); break;
+      }
+      case 'update': {
+        const v = state.devices.get(e.id); if (!v) return;
+        const patch = structuredClone(e.patch || {});
+        if ('role_provisional' in patch) { v.role_provisional = patch.role_provisional; delete patch.role_provisional; }
+        Object.assign(v.record, patch); refresh(v); v.updated_t = t; break;
+      }
+      case 'vuln': state.vulns.push({ ...e.row, service: 'lan', t }); if (e.row?.cve && e.row.title) cveTitles.set(e.row.cve, e.row.title); break;
+      case 'finding': state.findings.push({ ...e.finding, service: 'lan', t }); break;
+      case 'diff': state.diff = e.diff; break;
+      case 'audit': state.audit.push({ t, stage: e.stage, ...e.line }); break;
+      default: return;
+    }
+    state.last_event = { t, type: e.type };
+  }
+
+  function rebuild() {                                       // the state at the end of the run, with no events emitted
+    state = blank(); cveTitles.clear();
+    for (const e of events) apply(e);
+    for (const [stage, lines] of Object.entries(snap.logs || {})) {      // analyst only: the tail of each stage's log
+      const s = state.stages.find((x) => x.name === stage), at = s?.finished_t ?? duration;
+      for (const text of lines) state.logs.push({ t: at, stage, stream: 'tool', text: String(text) });
+    }
+    for (const name of snap.files || []) state.files.push({ t: duration, stage: null, name });
+    state.clock = duration; state.progress = 1;
+    relink(); recount(); state.notes = notes(); state.phase = phase();
+    feed.state = state;
+  }
+
+  const feed = {
+    meta, state: null, on,
+    start() { rebuild(); emit('reset', {}); return feed; },
+    devices: () => [...state.devices.values()],
+    device: (id) => state.devices.get(id) || null,
+    findingsFor: (id) => state.findings.filter((f) => (f.devices || []).some((d) => d.id === id)),
+    get duration() { return duration; },
+  };
+  rebuild();
+  return feed;
+}
+

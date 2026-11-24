@@ -1,0 +1,52 @@
+/* shared/tokens.css — the brand tokens every draft uses.
+   These are the scan console's own "navy" theme values (app/static/themes/navy.css, dark set), so a
+   chosen draft drops into the console without a re-skin. The brand is fixed: change layout, motion
+   and composition, not the palette or the typefaces.
+   Every text colour clears WCAG AA (4.5:1) on --bg, --panel and --ear. */
+
+@font-face { font-family: "Sora"; font-weight: 100 800; font-display: swap; src: url(fonts/Sora.woff2) format("woff2"); }
+@font-face { font-family: "DM Sans"; font-weight: 100 1000; font-display: swap; src: url(fonts/DMSans.woff2) format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 100 800; font-display: swap; src: url(fonts/JetBrainsMono.woff2) format("woff2"); }
+
+:root {
+  color-scheme: dark;
+  /* surfaces */
+  --shell: #060E1A; --bg: #0A1628; --panel: #13233A; --ear: #1C2F48; --hover: #1A2D46; --rule: #22354D; --rule-strong: #30465F;
+  /* text */
+  --ink: #EDEDED; --steel: #B4BFCC; --faint: #A3AFBE;
+  /* brand */
+  --navy: #0A1628; --blue: #0070B3; --cyan: #00A0FF; --signal: #33B1FF; --signal-hover: #66C5FF; --signal-ink: #0A1628; --signal-tint: #12344F;
+  /* state */
+  --ok: #34D399; --warn: #FBBF24; --bad: #F87171; --idle: #A3AFBE;
+  --ok-bg: #11352C; --warn-bg: #3A2F14; --bad-bg: #3D1F26; --busy-bg: #12344F; --idle-bg: #1C2F48;
+  /* severity: one colour per level, everywhere (3D, chips, charts). Never colour alone: pair with a word or a shape. */
+  --critical: #FF7A9A; --high: #FF9A66; --medium: #F5C451; --low: #5CB8FF; --info: #A3AFBE; --clean: #34D399;
+  /* log */
+  --log-bg: #060E1A; --log-ink: #DCE3EC; --log-dim: #8C9AAD; --log-border: #1A2A3D;
+  /* type: Sora for headings, DM Sans for text, JetBrains Mono ONLY for addresses, ports, CVE ids, commands and log lines */
+  --head: "Sora", "DM Sans", system-ui, sans-serif;
+  --text: "DM Sans", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --fs-xs: .75rem; --fs-sm: .8125rem; --fs-md: .875rem; --fs-base: 1rem; --fs-lg: 1.0625rem; --fs-xl: 1.25rem; --fs-2xl: 2rem; --fs-stat: 1.75rem;
+  /* rhythm: 4px grid */
+  --s1: .25rem; --s2: .5rem; --s3: .75rem; --s4: 1rem; --s5: 1.5rem; --s6: 2rem; --s7: 3rem;
+  --r: 12px; --r-sm: 8px;
+  --shadow: 0 1px 2px rgb(0 0 0 / .3); --shadow-lg: 0 8px 28px rgb(0 0 0 / .45);
+  /* motion: interface responses stay under 300 ms (Doherty threshold is 400 ms) */
+  --t-fast: 120ms; --t-ui: 220ms; --t-slow: 420ms; --ease: cubic-bezier(.2, .8, .2, 1);
+  /* the smallest pointer target (Fitts's law) */
+  --hit: 44px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 500 var(--fs-base)/1.5 var(--text); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, h4 { font-family: var(--head); font-weight: 600; letter-spacing: -.02em; margin: 0; }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}

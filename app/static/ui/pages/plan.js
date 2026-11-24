@@ -1,0 +1,44 @@
+// pages/plan.js: the ONE Fix-first plan (fix page and the dashboard rail). No DOM, no CSS. Feed + model only.
+// Order (Swayam 24 Nov: "Confirmed first"):
+//   1 confirmed known-exploited   2 confirmed critical/high (findings or confirmed CVEs)
+//   3 not-confirmed known-exploited   4 the rest, by level
+// Ties: level, then confirmed before not confirmed, then devices reached.
+// Item: { key, kind: 'finding'|'vuln', level, kev, sure, title, action, text (what to do), devs: Map(id -> short name), cves: Set, ...(prods, rows) }
+// buildPlan(feed, model) returns the ranked array; the array's `.info` holds the info-level findings (not problems on their own).
+export function buildPlan(feed, model) {
+  const { levelOf, honesty, LEVEL_RANK, fixFor, fixTarget, clientText, nameOf } = model;
+  const rankOf = (l) => LEVEL_RANK[l] ?? 0;
+  const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+    const s = feed.state, byKey = new Map(), info = new Map();
+    for (const f of s.findings) {                                   // rule findings
+      const key = `f:${f.rule || f.title}`, tgt = f.severity === 'info' ? info : byKey;
+      const it = tgt.get(key) || { key, kind: 'finding', level: f.severity, sure: true, kev: /kev/i.test(f.rule || ''), title: clientText(f.title), text: clientText(f.action), devs: new Map(), cves: new Set() };
+      for (const d of f.devices || []) { const dv = feed.device(d.id); it.devs.set(d.id, dv ? nameOf(dv) : d.name || d.id); }
+      tgt.set(key, it);
+    }
+    for (const r of s.vulns) {                                      // CVE matches grouped by the fix that clears them
+      const v = feed.device(r.device); if (!v) continue;
+      const p = v.ports.find((x) => x.port === r.port), prod = p ? [p.product, p.version].filter(Boolean).join(' ') || p.service : '';
+      const text = fixFor(r, prod), key = `v:${fixTarget(r, prod)}`, l = levelOf(r.cvss);   // the fix line is one sentence; a fix groups by the product it applies to
+      const it = byKey.get(key) || { key, kind: 'vuln', level: 'unknown', sure: false, kev: false, title: '', text, devs: new Map(), cves: new Set(), prods: new Set(), rows: [] };
+      if (rankOf(l) > rankOf(it.level)) it.level = l;
+      it.kev ||= !!r.kev; if (honesty(r).confirmed) it.sureAt = rankOf(l) > rankOf(it.sureAt || 'unknown') ? l : (it.sureAt || l); it.devs.set(v.id, nameOf(v)); it.cves.add(r.cve); if (prod) it.prods.add(prod); it.rows.push(r);
+      byKey.set(key, it);
+    }
+    for (const it of byKey.values()) if (it.kind === 'vuln') it.sure = !!it.sureAt && rankOf(it.sureAt) >= rankOf(it.level);   // confirmed only when a confirmed row sits at the group's worst level (review 2)
+    // a "banner only" finding is the same problem as the CVE matches already in the plan: drop it when every device it names is covered
+    const vulnDevs = new Set(); for (const it of byKey.values()) if (it.kind === 'vuln') it.devs.forEach((_, id) => vulnDevs.add(id));
+    for (const [k, it] of [...byKey]) if (it.kind === 'finding' && /banner/i.test(it.key) && it.devs.size && [...it.devs.keys()].every((id) => vulnDevs.has(id))) byKey.delete(k);
+    for (const it of byKey.values()) if (it.kind === 'finding' && /banner/i.test(it.key)) it.sure = false;
+    const items = [...byKey.values()];
+    for (const it of items) if (it.kind === 'vuln') {
+      const pr = [...it.prods], n = it.cves.size;
+      it.title = `${pr.length ? pr.slice(0, 2).join(' and ') + (pr.length > 2 ? ` and ${pr.length - 2} more` : '') : 'Affected software'}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
+    }
+    const tier = (x) => (x.kev && x.sure ? 1 : x.sure && rankOf(x.level) >= 3 ? 2 : x.kev ? 3 : 4);
+    items.sort((a, b) => tier(a) - tier(b) || rankOf(b.level) - rankOf(a.level) || b.sure - a.sure || b.devs.size - a.devs.size);
+
+    for (const it of items) { it.action = it.text; it.devices = it.devs; }
+    items.info = [...info.values()];
+    return items;
+}

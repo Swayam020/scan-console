@@ -1,0 +1,141 @@
+// Vulnerabilities page (build-out, 24 Nov): levels, known-exploited, how sure, top products, then one row per CVE.
+// Totals come from state.totals (the one count, model.totals); the rows below are listed, never counted for a total.
+export function mount(host, feed, ctx) {
+  const { model, ui } = ctx;
+  const { esc, sevMark, kevTag, fmt } = ui;
+  const { LEVELS, LEVEL_LABEL, levelOf, tierOf, honesty, cveInfo, matchingRan, matchingDone } = model;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet'; link.href = new URL('./vulns.css', import.meta.url).href;
+  document.head.appendChild(link);
+
+  const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)', unknown: 'var(--info)' };
+  const LV = [...LEVELS, 'unknown'];
+  const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
+  const TIERS = [
+    { id: 'confirmed', label: 'Confirmed', hint: 'By the installed package version' },
+    { id: 'likely', label: 'Likely', hint: 'From the version a service shows, not confirmed' },
+    { id: 'possible', label: 'Possible', hint: 'The maker may already have fixed it, not confirmed' },
+  ];
+  const f = { lvl: 'all', kev: false, sure: '', prod: '', q: '' };
+
+  host.innerHTML = `<div class="page pg-vulns">
+    <div id="vn-totals"></div>
+    <div class="page-head"><div><h1>Vulnerabilities</h1><p id="vn-sub">Every known vulnerability (CVE) we matched, on every device, with how sure we are.</p></div>
+      <span class="refresh" id="vn-refresh"><span class="live-dot"></span>New results <button class="btn small" id="vn-refresh-btn">Show them</button></span>
+      ${ctx.lan ? '' : `<a class="btn small" href="/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/cves.csv">Download CSV</a>`}</div>
+    <p class="vn-note" id="vn-note" hidden></p>
+    <div class="vn-sum" id="vn-sum"></div>
+    <div class="toolbar"><input class="search" id="vn-q" placeholder="Search a CVE id or a product" aria-label="Search vulnerabilities">
+      <span id="vn-chips" class="vn-chips"></span></div>
+    <section class="panel"><div class="table-wrap"><table class="t"><thead><tr><th>Level</th><th class="vn-idcol">CVE</th><th>What it is, where</th><th class="num hide-sm">CVSS</th><th class="num">Matches</th><th class="num hide-sm">Devices</th><th class="hide-sm">How sure</th><th class="hide-sm"></th></tr></thead><tbody id="vn-rows"></tbody></table></div></section></div>`;
+  const $ = (s) => host.querySelector(s);
+
+  const productOf = (r) => {
+    const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port);
+    return p ? [p.product, p.version].filter(Boolean).join(' ') || p.service || '' : '';
+  };
+  const prodName = (r) => { const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port); return p ? p.product || p.service || '' : ''; };
+
+  function collect() {
+    const rows = feed.state.vulns, byCve = new Map(), prods = new Map();
+    for (const r of rows) {
+      const x = byCve.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set(), prods: new Set(), devs: new Set() };
+      x.n++; x.devs.add(r.device); if (honesty(r).confirmed) x.sure++;
+      const p = productOf(r), pn = prodName(r); if (p) x.where.add(p); if (pn) x.prods.add(pn);
+      byCve.set(r.cve, x);
+      if (pn) prods.set(pn, (prods.get(pn) || 0) + 1);
+    }
+    return { rows, cves: [...byCve.values()], prods: [...prods.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) };
+  }
+
+  function drawSummary(d) {
+    const rows = d.rows, T = model.totals(feed.state), n = T.matches ?? 0;
+    const lvl = Object.fromEntries(LV.map((l) => [l, { n: 0, sure: 0 }]));
+    for (const r of rows) { const o = lvl[levelOf(r.cvss)]; if (tierOf(r) === 'possible') continue; o.n++; if (honesty(r).confirmed) o.sure++; }
+    if (T.byLevel) for (const l of LV) { lvl[l].n = T.byLevel[l] ?? 0; lvl[l].sure = Math.min(lvl[l].sure, lvl[l].n); }   // the level figures are the snapshot's
+    const maxL = Math.max(1, ...LV.map((l) => lvl[l].n));
+    const w = (k) => (100 * k / maxL).toFixed(1);
+    const lvlHTML = LV.filter((l) => lvl[l].n || LEVELS.includes(l)).map((l) => { const o = lvl[l], un = o.n - o.sure;
+      return `<button class="vn-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="vn-lab">${sevMark(l, LV_WORD[l])}</span><span class="vn-bar"><i style="width:${w(o.sure)}%;background:${SEVC[l]}"></i><i class="hatch" style="width:${w(un)}%;--c:${SEVC[l]}"></i></span><b>${fmt(o.n)}</b></button>`; }).join('');
+
+    const kevRows = rows.filter((r) => r.kev), kevCves = d.cves.filter((x) => x.kev).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
+    const kevDevs = new Set(kevRows.map((r) => r.device)).size;
+    const kevHTML = `<div class="vn-big"><span class="n">${fmt(T.kev ?? 0)}</span><span class="l">matches on ${fmt(kevDevs)} device${kevDevs === 1 ? '' : 's'}<small>${fmt(kevCves.length)} different CVE${kevCves.length === 1 ? '' : 's'} on the public CISA list of vulnerabilities known to be exploited</small></span></div>`
+      + (kevCves.length ? `<ul class="vn-kev">${kevCves.slice(0, 4).map((x) => `<li><button class="linkish mono" data-cve="${esc(x.id)}">${esc(x.id)}</button><span class="muted small">${x.n} match${x.n === 1 ? '' : 'es'}</span><span class="mono steel small">CVSS ${Number(x.cvss).toFixed(1)}</span></li>`).join('')}</ul>
+        <button class="btn small" id="vn-kevbtn" aria-pressed="${f.kev}">${f.kev ? 'Showing known exploited only' : 'Show only these'}</button>` : '<p class="steel small">None matched so far.</p>');
+
+    const tier = Object.fromEntries(TIERS.map((t) => [t.id, 0])); for (const r of rows) tier[tierOf(r)]++;
+    if (T.possible != null) tier.possible = T.possible;
+    const tBar = TIERS.map((t) => tier[t.id] ? `<i class="t-${t.id}" style="flex-grow:${tier[t.id]}" title="${t.label}: ${tier[t.id]}"></i>` : '').join('');
+    const tHTML = `<div class="vn-stack" role="img" aria-label="${TIERS.map((t) => `${tier[t.id]} ${t.label.toLowerCase()}`).join(', ')}">${tBar}</div>`
+      + TIERS.map((t) => `<div class="vn-tier"><span class="vn-dot t-${t.id}"></span><span class="vn-lab">${t.label}<small>${t.hint}</small></span><b>${fmt(tier[t.id])}</b></div>`).join('')
+      + (n ? `<p class="vn-foot">${fmt(T.notConfirmed ?? 0)} of ${fmt(n)} matches are not confirmed: shown in the same colour, hatched.</p>` : '');
+
+    const top = d.prods.slice(0, 6), maxP = Math.max(1, ...top.map((p) => p[1]));
+    const pHTML = top.length ? top.map(([p, c]) => `<button class="vn-row pr" data-fp="${esc(p)}" aria-pressed="${f.prod === p}"><span class="vn-lab">${esc(p)}</span><span class="vn-bar"><i style="width:${(100 * c / maxP).toFixed(1)}%;background:var(--signal)"></i></span><b>${fmt(c)}</b></button>`).join('') + '<p class="vn-foot">Matches per product, from the services found.</p>' : '<p class="steel small">No product matched yet.</p>';
+
+    const notRun = !matchingRan(feed.state) && matchingDone(feed.state) && !n;
+    if (notRun) $('#vn-sum').innerHTML = `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${fmt(feed.devices().length)} devices were found, but this scan stopped before they were checked for known vulnerabilities. There are no levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>`;
+    else $('#vn-sum').innerHTML = `
+      <section class="panel"><div class="panel-h"><h2>By level</h2><span class="muted small">matches</span></div><div class="panel-b">${lvlHTML}<p class="vn-foot"><span class="sw"></span>confirmed <span class="sw hatch"></span>not confirmed</p></div></section>
+      <section class="panel vn-kevcard"><div class="panel-h"><h2>Known exploited</h2></div><div class="panel-b">${kevHTML}</div></section>
+      <section class="panel"><div class="panel-h"><h2>How sure we are</h2></div><div class="panel-b">${tHTML}</div></section>
+      <section class="panel"><div class="panel-h"><h2>Top products affected</h2><span class="muted small">select to filter</span></div><div class="panel-b">${pHTML}</div></section>`;
+
+    const note = $('#vn-note');
+    if (!matchingRan(feed.state) && matchingDone(feed.state)) { note.hidden = false; note.textContent = 'The check against known vulnerabilities did not finish for this scan. An empty list here means not checked, not safe.'; }
+    else if (!n && !matchingDone(feed.state)) { note.hidden = false; note.textContent = 'Known vulnerabilities appear here as the scan matches what it found. An empty list is not the same as safe.'; }
+    else note.hidden = true;
+  }
+
+  function drawChips(d) {
+    const chip = (k, label, on) => `<button class="filter" data-f="${k}" aria-pressed="${on}">${label}</button>`;
+    $('#vn-chips').innerHTML = chip('all', 'All levels', f.lvl === 'all') + LEVELS.map((x) => chip(x, LEVEL_LABEL[x], f.lvl === x)).join('')
+      + chip('kev', 'Known exploited', f.kev) + chip('sure', 'Has a confirmed match', f.sure === 'sure') + chip('notc', 'Not confirmed', f.sure === 'notc')
+      + (f.prod ? `<button class="filter" data-fp="" aria-pressed="true">Product: ${esc(f.prod)} <span aria-hidden="true">&times;</span><span class="sr">remove</span></button>` : '');
+  }
+
+  function drawTable(d) {
+    const q = f.q;
+    const list = d.cves.filter((x) => (f.lvl === 'all' || levelOf(x.cvss) === f.lvl) && (!f.kev || x.kev) && (f.sure !== 'sure' || x.sure > 0) && (f.sure !== 'notc' || x.sure === 0) && (!f.prod || x.prods.has(f.prod))
+      && (!q || `${x.id} ${[...x.where].join(' ')} ${cveInfo(x.id)?.title || ''}`.toLowerCase().includes(q))).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
+    $('#vn-rows').innerHTML = list.map((x) => { const ci = cveInfo(x.id), lv = levelOf(x.cvss);
+      return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td><span class="${x.sure ? '' : 'nc'}">${sevMark(lv)}</span></td><td class="mono nowrap vn-idcol">${esc(x.id)}</td><td>${ci.title !== x.id ? `<span class="mono vn-idsm">${esc(x.id)}</span>${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="num hide-sm">${x.devs.size}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE (PATCH-1).">Patch</button></td></tr>`; }).join('')
+      || `<tr><td colspan="8" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? 'The scan stopped before this check: see the panel above.' : 'No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.'}</td></tr>`;
+    if (!d.rows.length) $('#vn-sub').textContent = !matchingRan(feed.state) && matchingDone(feed.state) ? 'Not checked in this scan.' : 'No known vulnerability matched yet. Every one we match will be listed here, with how sure we are.'; else
+    { const T = model.totals(feed.state); $('#vn-sub').textContent = `${fmt(T.matches)} matches (${fmt(T.unique)} different CVEs)${list.length !== d.cves.length ? `, ${fmt(list.length)} CVEs shown` : ''}. Every one is listed, with how sure we are.`; }
+    $('#vn-refresh').classList.remove('on');
+  }
+
+  const drawTotals = () => { $('#vn-totals').innerHTML = ui.totalsBlock(); };
+  function drawAll() { const d = collect(); drawTotals(); drawSummary(d); drawChips(d); drawTable(d); }
+  let tableBusy = false, timer = 0, dirty = false;
+  function drawLive() { const d = collect(); drawTotals(); drawSummary(d); drawChips(d); if (tableBusy) $('#vn-refresh').classList.add('on'); else drawTable(d); }
+  const wrap = $('.table-wrap');
+  wrap.addEventListener('mouseenter', () => { tableBusy = true; });
+  wrap.addEventListener('mouseleave', () => { tableBusy = wrap.contains(document.activeElement); });
+  wrap.addEventListener('focusin', () => { tableBusy = true; });
+  wrap.addEventListener('focusout', () => { tableBusy = false; });
+  const schedule = () => { dirty = true; if (!timer) timer = setTimeout(() => { timer = 0; if (dirty) { dirty = false; drawLive(); } }, 500); };
+
+  host.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b || !host.contains(b)) return;
+    if (b.dataset.f) { const k = b.dataset.f;
+      if (k === 'kev') f.kev = !f.kev; else if (k === 'sure' || k === 'notc') f.sure = f.sure === k ? '' : k; else f.lvl = k; }
+    else if (b.dataset.fl) f.lvl = f.lvl === b.dataset.fl ? 'all' : b.dataset.fl;
+    else if (b.dataset.fp !== undefined) f.prod = b.dataset.fp === f.prod ? '' : b.dataset.fp;
+    else if (b.id === 'vn-kevbtn') f.kev = !f.kev;
+    else if (b.id === 'vn-refresh-btn') { /* redraw below */ }
+    else return;
+    tableBusy = false; drawAll();
+  });
+  $('#vn-q').addEventListener('input', (e) => { f.q = e.target.value.trim().toLowerCase(); tableBusy = false; drawTable(collect()); });
+  $('#vn-rows').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.closest('tr')?.click(); });
+
+  const offs = ['reset', 'device', 'update', 'vuln', 'run'].map((ev) => feed.on(ev, ev === 'reset' ? drawAll : schedule));
+  let lastTick = 0;
+  offs.push(feed.on('tick', () => { const t = performance.now(); if (t - lastTick > 1000 && feed.state.phase.live) { lastTick = t; schedule(); } }));
+  drawAll();
+
+  return { destroy() { clearTimeout(timer); offs.forEach((o) => o()); link.remove(); } };
+}
