@@ -101,11 +101,21 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     # NEXT 70 (a): the headline's own count (vuln_totals): 3 distro rows confirmed + 2 banner rows
     # likely = 5 matches of 5 CVEs; 0101 is the one KEV; the 2 banner rows are not confirmed; 0301
     # (distro-patched, unverified) is possible, apart; 0204 is ruled out
-    assert res.counts == {"services": 3, "services_without_product": 1, "matches": 5, "cves": 5,
+    assert res.counts == {"services": 3, "services_without_product": 1, "matches": 5,
                           "kev": 1, "not_confirmed": 2, "possible": 1,
                           "ruled_out": 1}       # 0204: fixed at exactly this package version
-    assert list(res.counts) == ["services", "services_without_product", "matches", "cves", "kev",
+    assert list(res.counts) == ["services", "services_without_product", "matches", "kev",
                                 "not_confirmed", "possible", "ruled_out"]   # report §7 shows this order
+    # one count: the stage row and the report's own totals, read back from vulns.json, agree
+    from scanengine import vulns as vulns_mod
+    from scanengine.report_vulns import vulns_context
+    totals = vulns_context(vulns_mod.load_vulns(run), inventory.build(run, {}, SCOPE), None, None,
+                           vulns_mod.load_ruled_out(run))["totals"]
+    assert {k: res.counts[k] for k in vulns_mod.STAGE_TOTALS} == {k: totals[k] for k in vulns_mod.STAGE_TOTALS}
+    # as the console's stage table speaks it
+    from app.views import counts_text
+    assert counts_text(res.counts) == ("services 3 · services without product 1 · matches 5 · kev 1 · "
+                                       "not confirmed 2 · possible 1 · ruled out 1")
 
 
 def test_a_missing_kb_skips_the_step_with_a_note_and_creates_nothing(tmp_path, no_network):
@@ -780,3 +790,21 @@ def test_item13_unreadable_rows_attach_no_claim_and_the_report_says_unreadable(t
     sec = html[html.index('id="cves"'):html.index("3 Exposed services")]
     assert "CVE results unreadable: vulns.json" in sec
     assert "not looked up" not in sec
+
+
+def test_the_stage_counts_rows_as_the_headline_does_when_one_cve_is_on_many_hosts():
+    # NEXT 70 review M1: one CVE on three hosts is 3 matches; the stage must not also show "1",
+    # which a reader would take for a second, smaller CVE count beside "3 CVEs matched"
+    from scanengine.report_vulns import summary_point, vuln_totals, vulns_context
+    from scanengine.vulns import STAGE_TOTALS
+    rows = [{"device": f"192.0.2.{i}", "port": 22, "cve": "CVE-0000-0201", "cvss": 7.5, "kev": False,
+             "epss": None, "confidence": "distro", "status": "vulnerable", "source": "nvd"}
+            for i in (10, 11, 12)]
+    devices = [{"id": f"192.0.2.{i}", "ips": [f"192.0.2.{i}"], "names": {},
+                "ports": [{"port": 22, "proto": "tcp", "service": "ssh", "product": "OpenSSH"}]}
+               for i in (10, 11, 12)]
+    stage = {k: vuln_totals(rows, devices, [])[k] for k in STAGE_TOTALS}
+    assert stage == {"matches": 3, "kev": 0, "not_confirmed": 0, "possible": 0, "ruled_out": 0}
+    v = vulns_context(rows, devices, None, None, [])
+    assert v["shown"] == stage["matches"] and "3 CVEs matched" in summary_point(v)
+    assert "cves" not in STAGE_TOTALS
