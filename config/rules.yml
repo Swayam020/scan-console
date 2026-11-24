@@ -138,14 +138,17 @@ rules:
 # list_ports is false. BACnet 47808/udp and IPMI 623/udp: not detectable until UDP exists (RZ-3).
 # Vendor lists: check them against real OUI strings (design open question 5).
 fragile:
+  # Maker terms are checked against the IEEE MA-L names as oui.csv prints them (research R6); a term
+  # that is a substring of other makers' names gets a \b or an anchor. Single quotes: YAML reads \b in
+  # double quotes as a backspace.
   - id: printer-ports
     when: { ports_any: [9100, 515, 631] }
   - id: printer-maker
-    when: { on_link: true, vendor_regex: "(?i)hp inc|hewlett|kyocera|ricoh|canon|epson|brother|lexmark|xerox|konica|sharp|toshiba tec", ports_only: [80, 443] }
+    when: { on_link: true, vendor_regex: '(?i)hp inc|hewlett packard(?! enterprise)|kyocera|ricoh|canon|epson|brother|lexmark|xerox|konica|\bsharp\b|toshiba tec|oki electric|fujifilm business|pantum|zebra technologies', ports_only: [80, 443] }
   - id: camera-ports
     when: { ports_any: [554, 37777] }
   - id: camera-maker
-    when: { on_link: true, vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus|bosch security|samsung techwin|vivotek|mobotix|avigilon|milesight|tiandy|ezviz" }
+    when: { on_link: true, vendor_regex: "(?i)hikvision|dahua|axis communications|hanwha|uniview|aditya infotech|cp plus|bosch security|samsung techwin|vivotek|mobotix|avigilon|milesight|tiandy|ezviz|honeywell video|raysharp" }
   - id: ot-ics-ports                     # Modbus, S7, EtherNet/IP, DNP3, IEC-104, Niagara Fox, FINS, Red Lion, GE SRTP
     when: { ports_any: [502, 102, 44818, 20000, 2404, 1911, 4911, 9600, 789, 18245, 18246] }
   - id: medical-ports                    # DICOM, HL7 MLLP, DICOM alt
@@ -159,7 +162,7 @@ fragile:
   - id: hypervisor-proxmox
     when: { ports_any: [8006] }
   - id: bmc-maker                        # iDRAC, iLO, XClarity, Supermicro IPMI web (RZ-7); server NICs too: accepted
-    when: { on_link: true, vendor_regex: "(?i)dell|hewlett packard enterprise|lenovo|super ?micro", ports_only: [22, 80, 443, 5900] }
+    when: { on_link: true, vendor_regex: '(?i)^dell\b|hewlett packard enterprise|lenovo|super ?micro', ports_only: [22, 80, 443, 5900] }
   - id: power-maker                      # UPS / PDU management cards
     when: { on_link: true, vendor_regex: "(?i)american power conversion|schneider|eaton|vertiv|liebert|cyberpower|raritan" }
   - id: voip-maker                       # phone makers only: PBXs listen on SIP too
@@ -169,7 +172,7 @@ fragile:
   # network, wireless, ONT and ISP/consumer router makers, any ports or none (RZ-6 a), unless
   # Windows RPC or RDP is open (RZ-9: a PC's NIC; 445 alone is no proof, routers share USB storage)
   - id: network-maker
-    when: { on_link: true, vendor_regex: "(?i)cisco|juniper|fortinet|palo alto|aruba|mikrotik|routerboard|ubiquiti|netgear|tp-link|d-link|zyxel|sophos|sonicwall|huawei|zte|fiberhome|nokia|calix|alcatel|ruckus|cambium|mimosa|meraki|ruijie|arista|extreme networks|brocade|allied telesis|h3c|tenda|linksys|watchguard|check point|barracuda|peplink|draytek|edgecore|accton|asustek|arcadyan|sagemcom|technicolor|askey|sercomm|gemtek|humax|avm|netis|zioncom|totolink|mercusys|cudy|procurve|force10", ports_none: [135, 3389] }
+    when: { on_link: true, vendor_regex: '(?i)cisco|juniper|fortinet|palo alto|aruba|mikrotik|routerboard|ubiquiti|netgear|tp-link|d-link|zyxel|sophos|sonicwall|huawei|\bzte\b|aztech electronics|naztec|aztek networks|ztec instruments|fiberhome|nokia|calix|alcatel|ruckus|cambium|mimosa|meraki|ruijie|arista|extreme networks|brocade|allied telesis|h3c|tenda|linksys|watchguard|check point|barracuda|peplink|draytek|edgecore|accton|asustek|arcadyan|sagemcom|technicolor|askey|sercomm|gemtek|humax|\bavm\b|netis|zioncom|totolink|mercusys|cudy|procurve|force10|digisol|smartlink network|syrotech|hillstone|sangfor|edimax|planet technology|trendnet|genexis|teltonika|skyworth', ports_none: [135, 3389] }
   - id: embedded-ttl                     # a router's or a device's TTL family, any ports
     when: { ttl_family: network-device }
   - id: embedded-telnet                  # telnet open and TTL <= 64
@@ -179,4 +182,4 @@ fragile:
   # nmap's top 100, so every profile lists them (tests pin it)
   - id: embedded-unknown-maker
     list_ports: false
-    when: { on_link: true, ports_only: [21, 23, 53, 80, 443, 8000, 8080, 8443], ports_any: [21, 23, 53, 80, 443, 8000, 8080, 8443], vendor_not_regex: '(?i)\b(dell|hewlett packard enterprise|lenovo|lcfc|intel corporate|super ?micro|vmware|microsoft|apple|giga-?byte|micro-star|qemu|xensource)\b' }
+    when: { on_link: true, ports_only: [21, 23, 53, 80, 443, 8000, 8080, 8443], ports_any: [21, 23, 53, 80, 443, 8000, 8080, 8443], vendor_not_regex: '(?i)\b(dell(?!\x27)|hewlett packard enterprise|lenovo|lcfc|intel corporate|super ?micro|vmware|microsoft|apple|giga-?byte|micro-star|qemu|xensource)\b' }
