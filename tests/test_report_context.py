@@ -276,7 +276,7 @@ def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):
     assert ctx["meta"] == {
         "org": ORG, "footer": FOOTER, "title": "Internal Network Scan", "site": SITE,
         "run_id": RUN_ID, "range": RANGE, "profile": PROFILE, "engagement": EID,
-        "scanner_ip": SCANNER,
+        "authorised": None, "scanner_ip": SCANNER,
         "started": "2026-11-12 14:50 IST", "finished": "2026-11-12 15:30 IST",
         "generated": "2026-11-13 14:30 IST",       # NOW, shown in the site's zone
         "privileged": True,

@@ -252,14 +252,27 @@ def test_free_run_scans_the_acknowledged_network(acked, tmp_path, monkeypatch):
     (entry,) = a.networks
     assert saved["authorisation"] == {
         "id": "ack-" + a.checksum[:12], "checksum": a.checksum, "cidr": NETWORK,
-        "gateway_mac": MAC1, "by_user": entry.by_user, "on_host": entry.on_host,
-        "at": entry.at.isoformat()}
+        "gateway_mac": MAC1, "no_gateway_reason": None, "by_user": entry.by_user,
+        "on_host": entry.on_host, "at": entry.at.isoformat()}
     assert saved["authorisation"]["id"].startswith("ack-")
     lines = [r for r in audit_lines(tmp_path) if r.get("event") != "acknowledged"]
     assert len(lines) == 4
     assert all(r["authorisation"] == saved["authorisation"]["id"] and "engagement" not in r
                and r["authorisation_checksum"] == a.checksum and "engagement_checksum" not in r
                and r["site"] == SITE and r["scope_sha256"] == saved["scope_sha256"] for r in lines)
+
+
+def test_free_run_without_a_gateway_records_the_reason_in_run_json(tmp_path, monkeypatch):
+    """A range-only acknowledgement (no gateway MAC) records why none was bound, so the report and
+    the run page can say the network was recognised by its range only."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    on_host(monkeypatch, texts(ip="192.0.2.10", gw=None))
+    ack(site, ip="192.0.2.10", gw=None)
+    seen = stub_pipeline(monkeypatch, lambda ctx: None)
+    assert cli.main(free_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["authorisation"]["gateway_mac"] is None
+    assert saved["authorisation"]["no_gateway_reason"] == "no-default-route"
 
 
 def test_free_run_narrowed_allow_scans_the_allow_not_the_network(acked, monkeypatch):

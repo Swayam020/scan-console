@@ -69,7 +69,8 @@ def from_acknowledgement(ack: Acknowledgement, network: Network, scope: Scope,
     return Authority(kind="acknowledgement", id=aid, checksum=ack.checksum,
                      ranges=(str(allowed),), not_after=now + FREE_RUN_MAX, intensity=None,
                      record={"id": aid, "checksum": ack.checksum, "cidr": entry.cidr,
-                             "gateway_mac": entry.gateway_mac, "by_user": entry.by_user,
+                             "gateway_mac": entry.gateway_mac,
+                             "no_gateway_reason": entry.no_gateway_reason, "by_user": entry.by_user,
                              "on_host": entry.on_host, "at": entry.at.isoformat()})
 
 

@@ -34,7 +34,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from scanengine import (exceptions as site_exceptions, report_vulns, roles as role_rules,
+from scanengine import (acktext, exceptions as site_exceptions, report_vulns, roles as role_rules,
                         unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
@@ -778,6 +778,8 @@ def _context(run: RunState, devices: list, report: dict, diff, wazuh: dict | Non
         "meta": {"org": org, "footer": (site.report_footer or org) if site else org,
                  "title": "Internal Network Scan", "site": run.site or None, "run_id": run.id,
                  "range": run.range, "profile": run.profile, "engagement": run.engagement,
+                 # a free run's cover says who acknowledged the scan; None for an engagement run
+                 "authorised": None if run.engagement else acktext.sentence(run.authorisation),
                  "scanner_ip": run.scanner_ip, "started": _stamp(run.started, site),
                  "finished": _stamp(_finished(run), site), "generated": _stamp(now.isoformat(), site),
                  "privileged": run.privileged,

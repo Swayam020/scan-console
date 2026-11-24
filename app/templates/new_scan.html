@@ -74,7 +74,8 @@
     {% endif %}{% endfor %}
     {% else %}
     <p class="help">This site has no engagements. Approve one with
-      <code>scan engagement new --site {{ site.name }} …</code> and reload this page.</p>
+      <code>scan engagement new --site {{ site.name }} …</code> and reload this page. A free/internal
+      site is scanned from the command line: <code>scan quickstart --site {{ site.name }}</code>.</p>
     {% endif %}
   </section>
 

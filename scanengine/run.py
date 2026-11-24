@@ -119,7 +119,7 @@ class RunState:
     # recorded set before its first stage; an older engine's `load` drops the key.
     auto_fragile: dict | None = None
     # D-24a: what a free run (no engagement) was authorised by, the site's acknowledgement of the
-    # network it ran on: {"id", "checksum", "cidr", "gateway_mac", "by_user", "on_host", "at"}
+    # network it ran on: {"id", "checksum", "cidr", "gateway_mac", "no_gateway_reason", "by_user", "on_host", "at"}
     # (scanengine.authority). None for an engagement run, an import and a run.json older than 1.3.
     authorisation: dict | None = None
 

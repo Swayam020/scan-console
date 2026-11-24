@@ -149,7 +149,7 @@
 <div class="notice notice-warn">
   <p>No sites to show. A site is a folder under <code>{{ sites_root }}</code> with a
     <code>site.yml</code> and its three scope files: add one with <code>scan sites add NAME</code>
-    and approve an engagement{% if not readonly %}, then <a href="/scans/new">start a scan</a>{% endif %}.</p>
+    and approve an engagement (or, for a free/internal site, run <code>scan quickstart</code>){% if not readonly %}, then <a href="/scans/new">start a scan</a>{% endif %}.</p>
 </div>
 {% endfor %}
 {% endblock %}
