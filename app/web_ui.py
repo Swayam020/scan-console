@@ -79,8 +79,10 @@ class LanBodies:
 
 
 # What ScanManager.status can raise on a run.json it was never meant to meet (I3: such a run is a
-# snapshot, never a 500): `"stages": []` (AttributeError), `"started": 5` (TypeError), deep nesting
-# (RecursionError), a 30-digit engine.pid (OverflowError), a file that cannot be read (OSError).
+# snapshot, never a 500): `"stages": []` or `"stages": "x"` (AttributeError), deep nesting
+# (RecursionError), a file that cannot be read (OSError). A start stamp that is not a string and an
+# engine.pid no pid_t holds no longer raise (Task 4b: no elapsed time; a gone engine); TypeError,
+# ValueError and OverflowError stay caught for whatever else run.json may hold.
 STATUS_ERRORS = (AttributeError, TypeError, ValueError, RecursionError, OverflowError, OSError)
 
 
@@ -131,13 +133,21 @@ def sites(request: Request):
             display = name
         base = c.runs_root / name
         try:
-            folders = sorted((f.name for f in base.iterdir()
-                              if RUN_ID_RE.fullmatch(f.name) and f.is_dir() and (f / "run.json").is_file()),
-                             reverse=True) if base.is_dir() else []
+            entries = list(base.iterdir()) if base.is_dir() else []
         except OSError as exc:                  # a runs/<site> folder that cannot be listed: no runs
             # the class and the site only, as _status logs: the exception's text carries the path
             LOG.warning("site runs unlistable (%s): site %s", type(exc).__name__, name)
-            folders = []
+            entries = []
+        folders = []
+        for f in entries:
+            if not RUN_ID_RE.fullmatch(f.name):
+                continue
+            try:
+                if f.is_dir() and (f / "run.json").is_file():
+                    folders.append(f.name)
+            except OSError:                     # one run folder we may not look into: that one only
+                continue
+        folders.sort(reverse=True)
         runs = []
         for run_id in folders:
             status = _status(c, name, run_id)

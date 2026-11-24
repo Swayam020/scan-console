@@ -743,7 +743,8 @@ def _lan_text(s: str) -> str:
     return _cap(client_text(s))
 
 
-# The copy's shape: SCALAR (a str, number, bool or None; anything else is None), STRINGS (a list
+# The copy's shape: SCALAR (a str, number, bool or None; anything else is None), TEXT (a str or
+# None, as /api/sites keeps a run's `started`), STRINGS (a list
 # keeping only its strings), ("obj", {key: shape}) or ("list", shape) (a list keeping only items
 # of that shape's kind). A value of the wrong kind for its shape is None.
 #
@@ -755,6 +756,7 @@ def _lan_text(s: str) -> str:
 # template ids, and every id, state and word) is SCALAR / STRINGS, through client_text. Every
 # string, either kind, is capped at LAN_TEXT_MAX.
 SCALAR, STRINGS, BOOL, SEEN, INT, CIDRS = "scalar", "strings", "bool", "seen_by", "int", "cidrs"
+TEXT = "text"                 # a string only, through client_text; anything else (a 5 in a stamp) is None
 RAW, RAW_STRINGS = "raw", "raw_strings"
 
 
@@ -793,7 +795,8 @@ _LAN_EVENT_SHAPES = {
 assert set(_LAN_EVENT_SHAPES) == set(LAN_EVENTS)
 _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "scope": _obj(LAN_SCOPE, allow=CIDRS, fragile=CIDRS),
-              "run": _obj(LAN_RUN), "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
+              "run": _obj(LAN_RUN, started=TEXT, finished=TEXT),          # stamps: strings or None
+              "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
               "totals": _obj(LAN_TOTALS, by_severity=_obj(LAN_BY_SEVERITY))}
 
 
@@ -843,6 +846,8 @@ def _copy(value, shape):
         return value if value in SEEN_BY else None
     if shape == INT:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
+    if shape == TEXT:
+        return _lan_text(value) if isinstance(value, str) else None
     if shape == STRINGS:
         return [_lan_text(v) for v in value if isinstance(v, str)] if isinstance(value, list) else None
     if shape == CIDRS:

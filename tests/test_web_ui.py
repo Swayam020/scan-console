@@ -613,7 +613,7 @@ def test_the_lan_render_context_has_no_token_key(lan_app, lan_client, planted_fu
     for p in pages:
         r = lan_client.get(p, headers={"accept": "text/html"})
         assert "<html" in r.text.lower(), (p, r.status_code)
-    assert len(seen) >= 2                                   # /ui and at least one error page rendered
+    assert len(seen) == len(pages)                          # /ui and each error page rendered once
     for context in seen:
         assert "token" not in context, context.keys()
     assert lan_app.state.console.token not in "".join(
@@ -661,3 +661,50 @@ def test_an_unlistable_site_folder_lists_the_site_with_no_runs(client, lan_clien
         assert "PermissionError" in text and "lab" in text
         assert lines[0].exc_info is None and lines[0].exc_text is None
         assert "Permission denied" not in text and str(runs_root) not in text and "/" not in text
+
+
+# -- Task 4b fix round 1: one run folder that cannot be looked into; LAN stamps are strings ---------
+
+@pytest.mark.parametrize("check", ["is_dir", "is_file"])
+def test_one_run_folder_that_cannot_be_checked_is_skipped_alone(client, lan_client, base, runs_root,
+                                                                  monkeypatch, caplog, check):
+    ui_fixture.plant(base, "full")
+    odd = plant_run(runs_root / "lab", ODD_RUN, state="done", started="2026-11-24T10:00:00+05:30")
+    target = odd if check == "is_dir" else odd / "run.json"
+    real = getattr(Path, check)
+
+    def refuse(self, *args, **kwargs):
+        if self == target:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, check, refuse)
+    for c in (client, lan_client):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="scan-console.ui"):
+            r = c.get("/api/sites")
+        assert r.status_code == 200, c
+        lab = {s["site"]: s for s in r.json()["sites"]}["lab"]
+        ids = [run["id"] for run in lab["runs"]]
+        assert ui_fixture.THIS_RUN in ids and ODD_RUN not in ids
+        assert lab["latest_run"] == ids[0]
+        assert not [rec for rec in caplog.records
+                    if rec.name == "scan-console.ui" and "unlistable" in rec.getMessage()]
+
+
+@pytest.mark.parametrize("key", ["started", "finished"])
+@pytest.mark.parametrize("value", [5, 1.5, True])
+def test_lan_run_stamps_are_strings_or_none(client, lan_client, odd_run, key, value):
+    _rewrite(odd_run, **{key: value})
+    lan = _strict(lan_client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
+    assert lan["run"][key] is None
+    assert lan["run"]["state"] == "done"
+    loop = _strict(client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
+    assert loop["run"][key] == value                         # the analyst shape keeps what run.json says
+
+
+def test_lan_run_stamps_that_are_strings_still_go_through(lan_client, odd_run):
+    _rewrite(odd_run, finished="2026-11-24T10:05:00+05:30")
+    lan = _strict(lan_client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
+    assert lan["run"]["started"] == "2026-11-24T10:00:00+05:30"
+    assert lan["run"]["finished"] == "2026-11-24T10:05:00+05:30"

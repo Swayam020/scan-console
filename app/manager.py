@@ -146,23 +146,35 @@ def _proc_argv(pid: int) -> list[str] | None:
     return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part] or None
 
 
+PGID_MAX = 2 ** 31 - 1                                     # the largest pid_t
+
+
+def _is_pgid_line(line: str) -> bool:
+    """A tool-pgids line that can name a process group: ASCII digits ("²" is a digit to isdigit but
+    not to int) whose value is 1 .. PGID_MAX. "0" would mean our own group, and a longer number (two
+    pids joined by a torn append) no pid_t holds. Leading zeros are dropped before the length test,
+    so int() never meets more digits than a pid has (and never the 4300-digit str limit)."""
+    return (line.isascii() and line.isdigit() and len(line.lstrip("0")) <= len(str(PGID_MAX))
+            and 0 < int(line) <= PGID_MAX)
+
+
 def _tool_pgids(run_dir: Path) -> list[int]:
     """The pgids the guard recorded, one per line; a tool started in its own session."""
     try:
         lines = (run_dir / "tool-pgids").read_text().split()
     except OSError:
         return []
-    return [int(line) for line in lines if line.isdigit()]
+    return [int(line) for line in lines if _is_pgid_line(line)]
 
 
 def _tool_pgid_junk(run_dir: Path) -> list[str]:
-    """The lines of tool-pgids that are not a whole number at all (audit 18): a torn append or a
+    """The lines of tool-pgids that name no process group at all (audit 18): a torn append or a
     hand-edit names no group to kill, so it is handed back to be reported, never filtered away."""
     try:
         lines = (run_dir / "tool-pgids").read_text().split()
     except OSError:
         return []
-    return [line for line in lines if not line.isdigit()]
+    return [line for line in lines if not _is_pgid_line(line)]
 
 
 def _tool_exes(tools: dict) -> set[str]:
@@ -204,9 +216,10 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
             continue
         try:
             # a group that is gone (ProcessLookupError), not ours (PermissionError) or a machine
-            # without procfs (FileNotFoundError) is an OSError of some kind: all of them a skip
+            # without procfs (FileNotFoundError) is an OSError of some kind, and a number the
+            # kernel call refuses outright is an OverflowError or ValueError: all of them a skip
             ours = _session_id(pgid) == pgid and _is_run_tool(pgid, exes)
-        except OSError:
+        except (OSError, OverflowError, ValueError):
             ours = False
         if not ours:
             LOG.warning("pgid %d is no longer a scan tool; not killed", pgid)

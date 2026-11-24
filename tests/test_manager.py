@@ -922,3 +922,119 @@ def test_status_of_a_run_with_an_odd_start_stamp_has_no_elapsed(runs_root, start
     (run_dir / "run.json").write_text(json.dumps(raw))
     status = ScanManager(runs_root, clock=lambda: CLOCK).status(SITE, RUN_ID)
     assert status["state"] == "done" and status["elapsed_s"] is None
+
+
+# -- Task 4b fix round 1: a tool-pgids line that is no pgid never stops recover or a stop ------------
+
+PGID_MAX = 2 ** 31 - 1
+ODD_PGID_LINES = ["²", "1" * 30, "12345671234567", "0", "9" * 5000]     # 14 digits: two pids joined
+GOOD_PGID = 4041
+
+
+class SidSpy:
+    """os.getsid as the real one answers for a pid no pid_t holds (OverflowError), and otherwise
+    from a table: no real process is ever asked."""
+
+    def __init__(self, leaders=(), raises=None):
+        self.leaders, self.raises, self.calls = set(leaders), dict(raises or {}), []
+
+    def __call__(self, pid):
+        self.calls.append(pid)
+        if pid > PGID_MAX:
+            raise OverflowError("signed integer is greater than maximum")
+        if pid in self.raises:
+            raise self.raises[pid]
+        return pid if pid in self.leaders else 1
+
+
+@pytest.fixture
+def os_spies(monkeypatch, kill_spy):
+    """os.kill, os.killpg and os.getsid replaced: the real ones are never reached (os.kill only for
+    os.getpid()), and /proc says GOOD_PGID runs the run's nmap."""
+    killpg_calls: list[tuple[int, int]] = []
+    sid = SidSpy(leaders={GOOD_PGID})
+    monkeypatch.setattr(manager_module.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
+    monkeypatch.setattr(manager_module.os, "getsid", sid)
+    monkeypatch.setattr(manager_module, "_proc_exe",
+                        lambda pid: "/usr/bin/nmap" if pid == GOOD_PGID else None)
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)
+    return {"kill": kill_spy, "killpg": killpg_calls, "getsid": sid}
+
+
+def _odd_pgids_run(runs_root, pid="0"):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    (run_dir / "tool-pgids").write_text("".join(f"{line}\n" for line in [*ODD_PGID_LINES, str(GOOD_PGID)]))
+    return run_dir
+
+
+def test_tool_pgids_keeps_only_whole_pgids_and_the_rest_is_junk(runs_root):
+    run_dir = _odd_pgids_run(runs_root)
+    assert manager_module._tool_pgids(run_dir) == [GOOD_PGID]
+    assert manager_module._tool_pgid_junk(run_dir) == ODD_PGID_LINES
+    (run_dir / "tool-pgids").write_text(f"{PGID_MAX}\n{PGID_MAX + 1}\n0001\n")
+    assert manager_module._tool_pgids(run_dir) == [PGID_MAX, 1]      # leading zeros: the same pid
+    assert manager_module._tool_pgid_junk(run_dir) == [str(PGID_MAX + 1)]
+
+
+def test_recover_does_not_raise_on_odd_tool_pgid_lines(runs_root, os_spies):
+    run_dir = _odd_pgids_run(runs_root)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]       # the good group is still killed
+    assert os_spies["getsid"].calls == [GOOD_PGID]                   # no odd line reaches the kernel
+    assert os_spies["kill"].calls == []
+    assert RunState.load(run_dir).state == "interrupted"
+
+
+def test_stop_of_a_dead_engine_does_not_raise_on_odd_tool_pgid_lines(runs_root, os_spies):
+    run_dir = _odd_pgids_run(runs_root)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
+    assert RunState.load(run_dir).state == "stopped"
+
+
+class _StubbornChild:
+    """The active run's engine as stop() sees it: it ignores SIGINT until the session is killed.
+    No process stands behind it, and its pid is one os_spies never lets reach the kernel."""
+    pid = 4040
+
+    def __init__(self):
+        self.dead = False
+
+    def poll(self):
+        return 0 if self.dead else None
+
+    def wait(self, timeout=None):
+        self.dead = True
+        return 0
+
+    def kill(self):
+        self.dead = True
+
+
+def test_a_forced_stop_with_odd_tool_pgid_lines_reaches_mark_stopped_and_names_each(runs_root, os_spies,
+                                                                                   capfd):
+    run_dir = _odd_pgids_run(runs_root)
+    manager = ScanManager(runs_root, stop_grace=0.1)
+    child = _StubbornChild()
+    manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
+    assert manager.stop(SITE, RUN_ID) is True
+    assert os_spies["kill"].calls == [(child.pid, signal.SIGINT)]
+    assert (child.pid, signal.SIGKILL) in os_spies["killpg"]          # the engine's own session
+    assert (GOOD_PGID, signal.SIGKILL) in os_spies["killpg"]          # and the one real tool group
+    state = RunState.load(run_dir)
+    assert state.state == "stopped"
+    reason = state.stages["discover"].reason
+    assert reason.startswith(KILLED_BY_CONSOLE)
+    for line in ODD_PGID_LINES:
+        assert repr(line) in reason, line[:20]
+    assert "scan: warning:" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("exc", [OverflowError("too big"), ValueError("bad"), PermissionError(1, "no")])
+def test_kill_tool_groups_skips_a_group_getsid_refuses(runs_root, os_spies, exc):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4042, GOOD_PGID)
+    os_spies["getsid"].raises[4042] = exc
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [GOOD_PGID]
