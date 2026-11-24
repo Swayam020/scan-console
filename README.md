@@ -216,8 +216,10 @@ uv run scan quickstart                                    # stops at the screen 
 uv run scan quickstart --i-am-authorised TOKEN            # acknowledges that screen once, then scans
 ```
 
+The second command scans at once. Before it, on any real network, do the runbook's [Before the window](docs/ops/runbook.md#before-the-window) steps (the window logged first, the scan checklist): quickstart replaces none of them.
+
 `scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]`
-chains the commands below and adds no gate of its own (`scanengine/cli.py:1269-1344`):
+chains the commands below and adds no gate of its own (`scanengine/cli.py:1269-1346`):
 
 1. **The site.** `sites/local/` (or `--site NAME`) is made if it is missing, by `scan site new`'s
    own code with its defaults: display name = the name, this host's timezone (UTC with a note when
@@ -251,14 +253,14 @@ wrote (`:267`; quickstart shows the screen again, `scanengine/cli.py:1309-1314`)
 again:** another scan of the same network, a move back to a network acknowledged before (each is kept
 in the list), an added deny or fragile entry, a lower intensity, another profile
 (`scanengine/cli.py:1315-1339`). A `--i-am-authorised` given for a network already acknowledged is
-not used (`:1336-1337`). A site with any engagement is a managed site and is refused
+not used (`:1338-1339`). A site with any engagement is a managed site and is refused
 (`scanengine/authorisation.py:105-111`).
 
 **8 h.** A free run's guard starts no tool after 8 h (`scanengine/authority.py:29`, `:70`;
 `scanengine/cli.py:575`).
 
 **An empty `scope.deny` is normal here.** The template's example deny and fragile lines are cut when
-the scope is written (`scanengine/onboarding.py:337`) and quickstart adds none: the scanner knows
+the scope is written (`scanengine/onboarding.py:338`) and quickstart adds none: the scanner knows
 nothing about the network yet. Every run still prints the empty-deny warning
 (`scanengine/cli.py:568`, `scanengine/doctor.py:138`); quickstart never sets `no_deny_list:`. The
 fragile devices are found by the run itself: after `ports`, Z0 marks them fragile for every later

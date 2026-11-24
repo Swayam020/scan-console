@@ -23,7 +23,7 @@ from scanengine.authorisation import Acknowledgement, AuthorisationError
 from scanengine.intensity import Intensity
 from scanengine.parsers import parse_ip_addr
 from scanengine.scope import Scope
-from scanengine.scopeprop import Network
+from scanengine.scopeprop import Network, same_network_links
 from scanengine.site import Site
 
 FREE_RUN_MAX = timedelta(hours=8)          # ONECLICK-1: the guard stops a free run after this
@@ -119,6 +119,9 @@ def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
     is not seen here; finding it needs `ip -4 route show`, which is not on hostnet's allow-list."""
     attached = parse_ip_addr(addr_text)
     own = attached.get(network.scanner_ip, (None, None))[1]
+    twins = same_network_links(addr_text, own, network.iface) if own is not None else []
+    if twins:       # the same network on a second link, even with the very same address on both
+        return [scopeprop.TWICE.format(net=own, ifaces=f"{network.iface}, {twins[0]}")]
     for ip, (iface, subnet) in sorted(attached.items(), key=lambda kv: (kv[1][0], kv[0])):
         if iface != network.iface and subnet == own:
             # the same network on a second link (a docked laptop): narrowing scope.allow cannot help

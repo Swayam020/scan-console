@@ -327,7 +327,8 @@ def write_proposed_scope(site_dir: Path, cidrs: tuple[str, ...], *, replace: boo
     if not replace and not _ours_to_rewrite(allow):
         raise OnboardingError(f"{allow}: not written by scan scope propose (its first line is not "
                               f"{PROPOSED_MARK!r}): a scope someone edited by hand; nothing written. "
-                              f"Pass --replace to overwrite it")
+                              f"To overwrite it, run scan scope propose --site {d.name} --write --replace; to keep it, "
+                              f"scan it with scan run --site {d.name}")
     text = proposed_allow_text(tuple(nets))
     if not (allow.exists() and allow.read_bytes() == text.encode("utf-8")):
         _replace_text(allow, text)

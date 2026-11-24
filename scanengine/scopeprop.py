@@ -115,6 +115,23 @@ def _route_via(route_text: str) -> tuple[str | None, str | None]:
     return (via.group(1) if via else None, dev.group(1) if dev else None)
 
 
+def same_network_links(addr_text: str, subnet, iface: str) -> list[str]:
+    """The other interfaces whose own address line is on exactly `subnet`, read from the raw `ip -4 -o
+    addr` lines: `parse_ip_addr` keeps one interface per address, so one address on two links
+    (wired and Wi-Fi given the same lease) would otherwise show only the first."""
+    others = []
+    for line in addr_text.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[2] == "inet" and fields[1] != iface:
+            try:
+                net = ipaddress.IPv4Interface(fields[3]).network
+            except ValueError:
+                continue
+            if net == subnet and fields[1] not in others:
+                others.append(fields[1])
+    return others
+
+
 def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
     via, via_dev = _route_via(route_text)
     networks: dict[str, Network] = {}
@@ -149,6 +166,10 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                     if note not in notes:
                         notes.append(note)
                 continue
+            for twin in same_network_links(addr_text, subnet, iface):   # one address on two links
+                note = TWICE.format(net=net, ifaces=f"{iface}, {twin}")
+                if note not in notes:
+                    notes.append(note)
             if net != subnet:
                 notes.append(f"{iface} is on {subnet}, larger than /{MAX_PROPOSED_PREFIX}: "
                              f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
