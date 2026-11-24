@@ -480,6 +480,7 @@ def test_method_reports_stages_tools_fragile_hosts_and_the_site_scope(tmp_path, 
              "counts": {"devices": 3, "findings": 3, "rule_errors": 1}}],
         "tools": TOOL_VERSIONS,
         "fragile_devices": 1,
+        "auto_fragile": None,    # Z7: this run never classified (before schema 1.2)
         "site_scope": {"allow": ["192.0.2.0/29"], "deny": ["192.0.2.1/32"],
                        "fragile": ["192.0.2.7/32"]},
         "retention": DEFAULT_RETENTION_LINE,
