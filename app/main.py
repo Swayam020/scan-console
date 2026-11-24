@@ -130,6 +130,9 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     if readonly:
         app.add_middleware(BasicPassword, password=lan_password)
     app.add_middleware(LocalOnly, port=port, lan_addr=lan_addr)
+    if not readonly:                               # the analyst bundle: never mounted on LAN
+        app.mount("/static/ui/analyst", StaticFiles(directory=APP_DIR / "static_analyst"),
+                  name="static_analyst")
     app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
     app.include_router(scans_router)               # Task 4: GET /scans/new and POST /scans
     app.include_router(runs_router)                # Task 5: /runs, the run page, its status, Stop

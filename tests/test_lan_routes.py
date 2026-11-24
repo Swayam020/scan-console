@@ -6,6 +6,8 @@ This file keeps its own literal copy of the ruling and never imports the constan
 Synthetic data only (RFC 5737 addresses); no real network, no listening socket.
 """
 import asyncio
+from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +20,7 @@ from helpers import plant_run
 RULING = (r"^/ui$", r"^/api/sites$", r"^/api/runs/[^/]+/[^/]+/feed$", r"^/runs/[^/]+/[^/]+/report$",
           r"^/runs/[^/]+/[^/]+/report\.pdf$", r"^/brand/logo$", r"^/favicon\.ico$", r"^/static/(?!ui/analyst/).+$")
 RUN = "/runs/lab/20261124_120000"
+APP_DIR = Path(__file__).resolve().parents[1] / "app"
 BASE = "http://192.0.2.50:8765"
 CONCRETE = {"{site}": "lab", "{run_id}": "20261124_120000", "{device_id}": "192.0.2.10", "{name}": "run.json"}
 
@@ -183,14 +186,13 @@ def planted_static(lan_app, tmp_path):
     return lan_app
 
 
-def _raw_get(app, raw: str):
+def _raw_get(app, raw: str, root_path: str = ""):
     """One GET straight into the ASGI app, with no client in between: httpx would remove the dot
     segments itself (`/static/ui/./x` goes out as `/static/ui/x`), so the request the middleware
     sees would not be the one under test. `path` is the decoded form, as a server gives it."""
-    from urllib.parse import unquote
     out = []
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
-             "scheme": "http", "path": unquote(raw), "raw_path": raw.encode(), "root_path": "",
+             "scheme": "http", "path": unquote(raw), "raw_path": raw.encode(), "root_path": root_path,
              "query_string": b"", "server": ("192.0.2.50", 8765), "client": ("192.0.2.60", 50000),
              "headers": [(b"host", b"192.0.2.50:8765"), (b"authorization", b"Basic eDpwdw==")]}
 
@@ -227,3 +229,65 @@ def test_the_planted_static_tree_is_really_served(planted_static):
 def test_a_dot_or_empty_segment_gets_the_middleware_404(planted_static, raw):
     status, ctype, body = _raw_get(planted_static, raw)
     assert (status, body) == (404, b"not found") and ctype.startswith("text/plain"), (raw, status, body)
+
+
+@pytest.mark.parametrize("path", ["/runs/lab/20261124_120000/files/run.json",
+                                  "/static/runs/lab/20261124_120000/files/run.json"])
+def test_a_non_empty_root_path_gets_the_middleware_404(lan_app, path):
+    """With root_path="/static" the router strips it, so a path the /static pattern lets through
+    would reach /runs/.../files/run.json. Any root_path at all is refused on LAN."""
+    status, ctype, body = _raw_get(lan_app, path, root_path="/static")
+    assert (status, body) == (404, b"not found") and ctype.startswith("text/plain"), (status, body)
+
+
+REFUSED = ("/uix", "/ui/x", "/api/sitesx", "/api/runs/a/b/feed/x",
+           "/runs/a/b/reportx", "/runs/a/b/report/x", "/runs/a/b/report.pdf.x",
+           "/brand/logo2", "/favicon.ico.bak", "/ui\n", "/brand/logo\n",
+           "/static/ui\\analyst/pipeline/main.js", "/static/ui/analyst\x00/pipeline/main.js",
+           "/static/a;b.js", "/static/a b.js", "/static/\u00e9.js")
+ALLOWED = ("/ui", "/api/sites", "/api/runs/lab/20261124_120000/feed",
+           "/runs/lab/20261124_120000-1/report", "/runs/lab/20261124_120000/report.pdf",
+           "/brand/logo", "/favicon.ico", "/static/style.css", "/static/ui/pages/plan.js")
+
+
+@pytest.mark.parametrize("path", REFUSED)
+def test_lan_allowed_refuses(path):
+    """A literal table: a prefix test or `re.match` instead of `fullmatch` lets these through."""
+    assert security.lan_allowed(path) is False
+
+
+@pytest.mark.parametrize("path", ALLOWED)
+def test_lan_allowed_allows(path):
+    assert security.lan_allowed(path) is True
+
+
+def _static_dirs(app):
+    for route in _routes(app):
+        static = getattr(route, "_base_app", None)
+        if hasattr(static, "all_directories"):
+            yield from (Path(d).resolve() for d in [static.directory, *static.all_directories] if d)
+
+
+def test_the_lan_app_never_mounts_the_analyst_bundle(lan_app):
+    analyst = (APP_DIR / "static_analyst").resolve()
+    dirs = list(_static_dirs(lan_app))
+    assert dirs, "the /static mount should be found"
+    assert not any(d == analyst or d in analyst.parents for d in dirs), dirs
+
+
+def test_nothing_analyst_only_sits_under_the_lan_served_static():
+    assert (APP_DIR / "static_analyst").is_dir()
+    assert not (APP_DIR / "static" / "ui" / "analyst").exists()
+
+
+def test_loopback_serves_the_analyst_bundle_from_its_own_mount(client):
+    r = client.get("/static/ui/analyst/README")
+    readme = (APP_DIR / "static_analyst" / "README").read_bytes()
+    assert (r.status_code, r.content) == (200, readme)
+
+
+@pytest.mark.parametrize("path", ["/static/ui/analyst/README", "/static/UI/analyst/README"])
+def test_lan_never_serves_the_analyst_bundle(lan_app, path):
+    status, _ctype, body = _raw_get(lan_app, path)
+    readme = (APP_DIR / "static_analyst" / "README").read_bytes()
+    assert status == 404 and readme not in body, (status, body)

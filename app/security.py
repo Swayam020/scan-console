@@ -58,6 +58,10 @@ LAN_ROUTE_PATTERNS: tuple[str, ...] = (
     r"^/static/(?!ui/analyst/).+$",
 )
 LAN_ROUTES = tuple(re.compile(p) for p in LAN_ROUTE_PATTERNS)
+# Every segment of a LAN path is made of these characters only. Site names (NAME_RE), run ids
+# (RUN_ID_RE) and every file under app/static fit; a backslash, NUL, newline, `;`, space or
+# non-ASCII letter never reaches a pattern, the router or StaticFiles.
+LAN_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def lan_allowed(path: str) -> bool:
@@ -68,8 +72,11 @@ def lan_allowed(path: str) -> bool:
     decoded (`%2E` is already `.`), and StaticFiles normalises what it serves, so
     `/static/ui/./analyst/x` would pass the `/static/` lookahead and still serve
     `ui/analyst/x`. Only a path the router and StaticFiles will read exactly as matched gets
-    through."""
-    if any(seg in ("", ".", "..") for seg in path.split("/")[1:]) or posixpath.normpath(path) != path:
+    through. Each segment must also be made of `LAN_SEGMENT` characters only."""
+    head, *segments = path.split("/")
+    if head or not segments or posixpath.normpath(path) != path:
+        return False
+    if any(seg in (".", "..") or not LAN_SEGMENT.fullmatch(seg) for seg in segments):
         return False
     return any(route.fullmatch(path) for route in LAN_ROUTES)
 
@@ -163,7 +170,9 @@ class ReadOnlyLan:
     The checks run in this order, and the order is the contract: the scope type (only `http` and
     `lifespan` pass; a websocket is closed with 1008, anything else dropped), then the method (not
     GET or HEAD → 403, even on a path that does not exist), then `/` (a bare 303 to `/ui`), then the
-    allow-list (→ the plain 404)."""
+    allow-list (→ the plain 404). A request with a non-empty `root_path` also gets the plain 404:
+    the router strips the root path before it matches, so the path the list checked would not be
+    the path that is served."""
 
     def __init__(self, app, enabled: bool = False):
         self.app = app
@@ -184,7 +193,7 @@ class ReadOnlyLan:
         if path == "/":
             await Response(status_code=303, headers={"Location": "/ui"})(scope, receive, send)
             return
-        if not lan_allowed(path):
+        if scope.get("root_path") or not lan_allowed(path):
             await _refuse(scope, receive, send, 404, NOT_FOUND)
             return
         await self.app(scope, receive, send)
