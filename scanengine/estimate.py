@@ -16,7 +16,8 @@ counts_in keys (the pipeline builds them from the upstream stages' recorded coun
   discover: targets            ports: hosts, ports ("full" or a number), naabu (bool), extra (count of
                                the extra call's ports, autofragile.extra_ports; absent = 0)
   versions / tls: with_open    web: with_open, web_split (bool)
-  web (exact, optional): device_urls, the URL count of each device in address order (ints only)
+  web (exact, optional): device_urls, the URLs each device's unit probes (bare + one per name),
+                         in address order (ints only)
   tls (exact, optional): round_sizes, the plain targets of each testssl-mass call; named, the
                          count of name targets (each its own testssl, one after another)
 Where a stage's own input count is not recorded before it runs (version targets, web services, TLS
@@ -64,6 +65,12 @@ HTTPX_S_PER_URL = 28 / 91
 # tls: spec 4 "about 1 min each"; spec 6.7 "36 min at 8" for 290 targets = one round of
 # `tls_parallel` targets per minute. A round is that many targets at once.
 TLS_S_PER_ROUND = 60
+# ... the exact path (pipeline._exact_inputs gives the calls tls.run makes) uses what the office run
+# 20261124_103821 measured instead (NEXT 72 b) [J]: its two mass calls under `scale` (8 and 4
+# targets, parallel 8) took about 77 s and 70 s, one wave each; its four lone testssl calls took
+# 23, 22, 26 and 67 s (35 s on average). A name target and the sequential path are lone calls.
+TLS_S_PER_MASS_WAVE = 75
+TLS_S_PER_LONE = 35
 
 
 def _int(counts: dict, key: str) -> int | None:
@@ -130,7 +137,8 @@ def _web(c: dict, i: Intensity) -> int | None:
         # unit per device, one nuclei call over its URLs at nuclei_rl (rate-bound: its URLs cost in
         # sum), the units in address order on a pool of `slots` threads; one slot is one call over
         # every URL. So the stage lasts as long as its busiest lane: each device goes to the lane
-        # that frees first, as the pool hands them out (not largest first). Name URLs are not counted.
+        # that frees first, as the pool hands them out (not largest first). A device's count holds its
+        # name URLs too (pipeline._exact_inputs).
         if slots <= 1:
             return math.ceil(sum(devices) * requests / nuclei_rl(i))
         lanes = [0] * slots
@@ -156,16 +164,19 @@ def _tls(c: dict, i: Intensity) -> int | None:
         return None
     parallel = tls_parallel_of(i)
     rounds, named = c.get("round_sizes"), _int(c, "named")
-    if parallel > 1 and named is not None and isinstance(rounds, list) and all(
+    if named is not None and isinstance(rounds, list) and all(
             isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in rounds):
         # NEXT 58 b (Task 16: 120 s estimated, 303 s taken): tls.run never puts a host twice in one
         # mass call, so under `scale` a host with 6 TLS ports is 6 calls, one after another; a call
-        # of one target is a plain testssl, and each name target is its own testssl after them.
-        # A mass call is ceil(its targets / tls_parallel) rounds. The sequential retry of a target
-        # the batch timed out on is not modelled: the estimate cannot know a timeout in advance.
-        # Fewer than 2 plain targets (tls.run's sequential path) is the same sum: 0 or 1 per call.
-        waves = sum(n if n < 2 else math.ceil(n / parallel) for n in rounds)
-        return (waves + named) * TLS_S_PER_ROUND
+        # of one target is a lone testssl, and each name target is its own testssl after them.
+        # A mass call is ceil(its targets / tls_parallel) waves. tls.run takes the sequential path
+        # (every target a lone call) with parallel 1 or fewer than 2 plain targets. The sequential
+        # retry of a target the batch timed out on is not modelled: a timeout is not known ahead.
+        if parallel <= 1 or sum(rounds) < 2:
+            return (sum(rounds) + named) * TLS_S_PER_LONE
+        waves = sum(math.ceil(n / parallel) for n in rounds if n >= 2)
+        lone = sum(n for n in rounds if n < 2) + named
+        return waves * TLS_S_PER_MASS_WAVE + lone * TLS_S_PER_LONE
     return math.ceil(targets / parallel) * TLS_S_PER_ROUND
 
 

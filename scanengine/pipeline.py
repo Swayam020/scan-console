@@ -149,12 +149,17 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
             keep = lambda t: {ip: v for ip, v in t.items()   # noqa: E731
                               if not ctx.scope.is_fragile(ip)}
             versions = _read_json(ctx, "versions.json")
-            # what web.run selects (web._candidates, read only), name-run URLs not counted (deferred)
+            # what web.run selects (web._candidates, read only)
             cands = web._candidates(keep(versions) if versions is not None else None, keep(ports))
-            # the URL count of each device, in address order (web.run's per-device units): ints only
+            # the URLs each device's unit probes, in address order (web.run's per-device units),
+            # ints only: web.run probes an address's URLs bare when the site owns it or no name
+            # points at it, and once more for each name that resolved to it (NEXT 72 a). Every name
+            # URL is billed as if httpx confirms it; one it does not confirm is never called.
             per_device: dict[str, int] = {}
             for ip, _url in cands:
-                per_device[ip] = per_device.get(ip, 0) + 1
+                names = len(ctx.scope.name_addresses.names_for(ip))
+                bare = 1 if ctx.scope.in_site(ip) or not names else 0
+                per_device[ip] = per_device.get(ip, 0) + bare + names
             return {"services": len(cands), "device_urls": list(per_device.values())}
         if name == "tls":
             from scanengine.stages import tls

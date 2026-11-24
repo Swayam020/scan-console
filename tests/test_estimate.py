@@ -16,7 +16,7 @@ import pytest
 
 from helpers import make_ctx
 from scanengine import pipeline
-from scanengine.estimate import estimate, over_twice
+from scanengine.estimate import TLS_S_PER_LONE, TLS_S_PER_MASS_WAVE, estimate, over_twice
 from scanengine.intensity import SCALE, TODAY
 from scanengine.pipeline import run_pipeline
 from scanengine.run import RunState, StageState
@@ -432,7 +432,7 @@ def test_exact_tls_count(tmp_path):
                    {"192.0.2.1": {"ports": [{"port": 443, "proto": "tcp", "service": "https",
                                              "scripts": "", "product": ""}]}})
     got = _stage_counts(run, "tls", 1)
-    assert got["estimate_basis"] == "exact" and got["estimate_s"] == 60   # 1 target, 1 round
+    assert got["estimate_basis"] == "exact" and got["estimate_s"] == TLS_S_PER_LONE   # 1 target: a lone testssl
 
 
 def test_estimate_basis_stays_out_of_the_words():                  # N5
@@ -622,26 +622,31 @@ def test_tls_bills_each_mass_call():
     assert estimate("tls", office, SCALE) == 120                   # the Task 16 miss
     # one host with 6 TLS ports: 6 calls, the first two mass (8 and 4 targets), four lone testssl
     got = estimate("tls", office | {"round_sizes": [8, 4, 1, 1, 1, 1], "named": 0}, SCALE)
-    assert got == 6 * 60 and over_twice(got, 303) is False
-    assert estimate("tls", {"targets": 20, "round_sizes": [20], "named": 0}, SCALE) == 3 * 60
+    assert got == 2 * TLS_S_PER_MASS_WAVE + 4 * TLS_S_PER_LONE == 290       # 303 s taken
+    assert over_twice(got, 303) is False
+    assert estimate("tls", {"targets": 20, "round_sizes": [20], "named": 0}, SCALE) \
+        == 3 * TLS_S_PER_MASS_WAVE                                    # ceil(20 / 8) waves
 
 
 def test_tls_name_targets_run_one_at_a_time():
-    assert estimate("tls", {"targets": 5, "round_sizes": [3], "named": 2}, SCALE) == 3 * 60
+    assert estimate("tls", {"targets": 5, "round_sizes": [3], "named": 2}, SCALE) \
+        == TLS_S_PER_MASS_WAVE + 2 * TLS_S_PER_LONE
     # fewer than 2 plain targets: tls.run's sequential path, one testssl per target
-    assert estimate("tls", {"targets": 2, "round_sizes": [1], "named": 1}, SCALE) == 2 * 60
-    assert estimate("tls", {"targets": 1, "round_sizes": [0], "named": 1}, SCALE) == 60
+    assert estimate("tls", {"targets": 2, "round_sizes": [1], "named": 1}, SCALE) == 2 * TLS_S_PER_LONE
+    assert estimate("tls", {"targets": 1, "round_sizes": [0], "named": 1}, SCALE) == TLS_S_PER_LONE
 
 
 def test_tls_rounds_ignored_when_unusable_or_sequential():
     seq = replace(SCALE, tls_parallel=1)
-    assert estimate("tls", {"targets": 4, "round_sizes": [4], "named": 0}, seq) == 4 * 60
+    # parallel 1: tls.run's sequential path, every target a lone testssl
+    assert estimate("tls", {"targets": 4, "round_sizes": [4], "named": 0}, seq) == 4 * TLS_S_PER_LONE
+    assert estimate("tls", {"targets": 4}, seq) == 4 * 60          # the share-basis formula
     for bad in ({"round_sizes": ["8"], "named": 0}, {"round_sizes": [8]},
                 {"round_sizes": [True], "named": 0}, {"round_sizes": 8, "named": 0}):
         assert estimate("tls", {"targets": 16} | bad, SCALE) == 120
 
 
-def _seen_inputs(monkeypatch, run, name, intensity):
+def _seen_inputs(monkeypatch, run, name, intensity, names=()):
     seen = {}
     real = pipeline.estimate
 
@@ -653,7 +658,8 @@ def _seen_inputs(monkeypatch, run, name, intensity):
            "ports": lambda c: StageResult("done", counts={"hosts": 3, "with_open": 3}),
            name: lambda c: StageResult("done", counts={})}
     state = run_pipeline(new_state(["discover", "ports", name]),
-                         make_ctx(run, intensity=intensity, profile={"nuclei": True}), {}, reg)
+                         make_ctx(run, intensity=intensity, profile={"nuclei": True}, names=names),
+                         {}, reg)
     return seen[name], state.stages[name].counts
 
 
@@ -683,11 +689,11 @@ def test_pipeline_gives_tls_its_calls(tmp_path, monkeypatch):
     cin, counts = _seen_inputs(monkeypatch, _planted(_mk(tmp_path, "s"), ports, versions), "tls",
                                SCALE)
     assert cin["round_sizes"] == [2, 1] and cin["named"] == 0 and cin["targets"] == 3
-    assert counts["estimate_s"] == 2 * 60                          # was ceil(3 / 8) x 60
+    assert counts["estimate_s"] == TLS_S_PER_MASS_WAVE + TLS_S_PER_LONE    # was ceil(3 / 8) x 60
     # today: one mass call over every plain target
     cin, counts = _seen_inputs(monkeypatch, _planted(_mk(tmp_path, "t"), ports, versions), "tls",
                                TODAY)
-    assert cin["round_sizes"] == [3] and counts["estimate_s"] == 60
+    assert cin["round_sizes"] == [3] and counts["estimate_s"] == TLS_S_PER_MASS_WAVE
 
 
 def test_pipeline_tls_leaves_out_skipped_starttls_and_bills_names_alone(tmp_path, monkeypatch):
@@ -702,12 +708,30 @@ def test_pipeline_tls_leaves_out_skipped_starttls_and_bills_names_alone(tmp_path
     cin, counts = _seen_inputs(monkeypatch, run, "tls", SCALE)
     # the nntp port is skipped before any call; the two names never join a mass call
     assert cin["round_sizes"] == [2] and cin["named"] == 2 and cin["targets"] == 5
-    assert counts["estimate_s"] == (1 + 2) * 60
+    names_after = TLS_S_PER_MASS_WAVE + 2 * TLS_S_PER_LONE
+    assert counts["estimate_s"] == names_after
     cin, counts = _seen_inputs(monkeypatch, _planted(_mk(tmp_path, "t"), {}), "tls", TODAY)
-    assert cin["round_sizes"] == [2] and cin["named"] == 2 and counts["estimate_s"] == 3 * 60
+    assert cin["round_sizes"] == [2] and cin["named"] == 2 and counts["estimate_s"] == names_after
 
 
 def test_today_bills_each_name_target_alone():
     # today (tls_parallel 4) also runs its names one at a time after the mass call
-    assert estimate("tls", {"targets": 6, "round_sizes": [4], "named": 2}, TODAY) == 3 * 60
+    assert estimate("tls", {"targets": 6, "round_sizes": [4], "named": 2}, TODAY) \
+        == TLS_S_PER_MASS_WAVE + 2 * TLS_S_PER_LONE
     assert estimate("tls", {"targets": 6}, TODAY) == 2 * 60          # the formula without the split
+
+
+def test_pipeline_bills_a_devices_name_urls_too(tmp_path, monkeypatch):     # NEXT 72 a
+    # 192.0.2.2 is the site's and two names point at it: its 2 URLs bare, then once per name (6);
+    # 198.51.100.7 is in scope only through one name: no bare probe, its 1 URL once (1)
+    versions = {"192.0.2.2": {"ports": [WEB(80), WEB(8080)]},
+                "198.51.100.7": {"ports": [WEB(80)]}}
+    ports = {ip: [{"port": p["port"], "proto": "tcp"} for p in v["ports"]]
+             for ip, v in versions.items()}
+    names = (("www.example.com", ("192.0.2.2",)),
+             ("app.example.com", ("192.0.2.2", "198.51.100.7")))
+    cin, counts = _seen_inputs(monkeypatch, _planted(tmp_path, ports, versions), "web", SCALE,
+                               names=names)
+    assert cin["device_urls"] == [6, 1] and cin["services"] == 3
+    assert all(type(n) is int for n in cin["device_urls"])
+    assert counts["estimate_s"] == estimate("web", cin, SCALE)
