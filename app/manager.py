@@ -8,11 +8,12 @@ whole process group, the engine's and every tool group the guard recorded, re-re
 until a pass finds no new group. A run whose engine is already gone is stopped rather than refused:
 `kill_tool_groups` reaches the groups the guard left behind, but kills a group only once its leader
 is checked to be one of this run's tools still, because a pid written down minutes ago may be some
-unrelated program's by now. A line of that list that is not a whole number names no group this
-console can kill — a torn append, a hand-edit — so it is reported (stderr, the site's audit log, and
-the reason written into run.json), never dropped as if the file had said nothing. Everything it
-reports comes from run.json, so a run outlives this process: `recover()` fixes up what a crashed
-console left behind, and `status()` reports a dead engine's run as interrupted without rewriting it.
+unrelated program's by now. A line of that list that is not 1 to 10 ASCII digits worth 1 .. 2**31-1
+— a torn append, two pids run together, a hand-edit, bytes that are not text — names no group this
+console can kill, so it is reported (stderr, the site's audit log, and the reason written into
+run.json), never dropped as if the file had said nothing. Everything it reports comes from
+run.json, so a run outlives this process: `recover()` fixes up what a crashed console left behind,
+and `status()` reports a dead engine's run as interrupted without rewriting it.
 
 The launcher is the seam the tests use: pass any callable that takes (argv, log_path, env) and
 returns a Popen, and the manager never touches the real CLI."""
@@ -45,6 +46,7 @@ KILLED_BY_CONSOLE = "killed by console"        # what a forced kill leaves on th
 
 
 JUNK_SHOWN = 40                  # at most this many characters of each junk line's repr in a note
+JUNK_NAMED = 20                  # at most this many junk lines named in a note; the rest are counted
 
 
 def _junk_entry(line: str) -> str:
@@ -61,11 +63,14 @@ def _junk_entry(line: str) -> str:
 
 
 def _junk_pgids_note(junk: list[str]) -> str:
-    """One sentence naming every tool-pgids line that names no process group (audit 18). A line the
-    guard did not write — a torn append, a hand-edit — names no group this console can kill, so a
-    tool may still be scanning: said out loud, never dropped as if the file had said nothing."""
+    """One sentence counting every tool-pgids line that names no process group (audit 18) and
+    naming the first JUNK_NAMED of them ("…, and N more"), so its size is bounded. A line the guard
+    did not write — a torn append, a hand-edit — names no group this console can kill, so a tool may
+    still be scanning: said out loud, never dropped as if the file had said nothing."""
+    named = ", ".join(_junk_entry(line) for line in junk[:JUNK_NAMED])
+    more = f", and {len(junk) - JUNK_NAMED} more" if len(junk) > JUNK_NAMED else ""
     return ("tool-pgids held " + ("a line" if len(junk) == 1 else f"{len(junk)} lines")
-            + " that is not a process group id: " + ", ".join(_junk_entry(line) for line in junk))
+            + " that is not a process group id: " + named + more)
 
 
 class RunInProgress(Exception):
@@ -181,23 +186,26 @@ def _pgid(line: str) -> int | None:
     return value if 0 < value <= PGID_MAX else None
 
 
-def _tool_pgids(run_dir: Path) -> list[int]:
-    """The pgids the guard recorded, one per line; a tool started in its own session."""
+def _tool_pgid_lines(run_dir: Path) -> list[str]:
+    """tool-pgids, one entry per line, [] when it cannot be read. Read as ASCII with every other
+    byte replaced (U+FFFD), never in the locale's strict encoding: a byte that is not text makes its
+    own line junk, and cannot raise out of a kill or stop the lines beside it from parsing."""
     try:
-        lines = (run_dir / "tool-pgids").read_text().split()
+        return (run_dir / "tool-pgids").read_bytes().decode("ascii", "replace").split()
     except OSError:
         return []
-    return [pgid for pgid in map(_pgid, lines) if pgid is not None]
+
+
+def _tool_pgids(run_dir: Path) -> list[int]:
+    """The pgids the guard recorded, one per line; a tool started in its own session."""
+    return [pgid for pgid in map(_pgid, _tool_pgid_lines(run_dir)) if pgid is not None]
 
 
 def _tool_pgid_junk(run_dir: Path) -> list[str]:
-    """The lines of tool-pgids that name no process group at all (audit 18): a torn append or a
-    hand-edit names no group to kill, so it is handed back to be reported, never filtered away."""
-    try:
-        lines = (run_dir / "tool-pgids").read_text().split()
-    except OSError:
-        return []
-    return [line for line in lines if _pgid(line) is None]
+    """The distinct lines of tool-pgids that name no process group at all (audit 18), in file
+    order: a torn append or a hand-edit names no group to kill, so it is handed back to be reported,
+    never filtered away."""
+    return list(dict.fromkeys(line for line in _tool_pgid_lines(run_dir) if _pgid(line) is None))
 
 
 def _tool_exes(tools: dict) -> set[str]:
@@ -430,18 +438,17 @@ class ScanManager:
         state = self._load(run_dir)
         tools = state.tools if state is not None else {}
         seen: set[int] = set()
-        junk: list[str] = []
+        junk: dict[str, None] = {}                         # an ordered set: O(1) per line
         for _ in range(TOOL_KILL_PASSES):
             for line in _tool_pgid_junk(run_dir):
-                if line not in junk:                       # the same torn line on every pass
-                    junk.append(line)
+                junk.setdefault(line)                      # the same torn line on every pass
             fresh = [pgid for pgid in _tool_pgids(run_dir) if pgid not in seen]
             if not fresh:
                 break
             kill_tool_groups(run_dir, tools, skip=seen)   # checked kill; a group it skips is left alone
             seen.update(fresh)
             time.sleep(0.05)                     # let a tool starting now record itself
-        return self._report_junk_pgids(run_dir, junk)
+        return self._report_junk_pgids(run_dir, list(junk))
 
     def _report_junk_pgids(self, run_dir: Path, junk: list[str]) -> str:
         """Say the one sentence in the two places a person looks — this process's stderr, as it
@@ -450,7 +457,10 @@ class ScanManager:
         if not junk:
             return ""
         note = _junk_pgids_note(junk)
-        print(f"scan: warning: {run_dir.parent.name}/{run_dir.name}: {note}", file=sys.stderr)
+        try:
+            print(f"scan: warning: {run_dir.parent.name}/{run_dir.name}: {note}", file=sys.stderr)
+        except (OSError, ValueError):   # a closed or broken stderr: the audit log is still written
+            pass
         record = {"ts": now_iso(), "run": run_dir.name, "result": "NOTED", "tool": "tool-pgids",
                   "reason": note}
         try:

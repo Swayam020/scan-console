@@ -9,8 +9,10 @@ dict carries run.json's own keys (`state`, `stages`, the id under `id`) plus ela
 current_stage, and a history() row is that same shape for its run, flat or nested under "run" —
 `row_fields` reads either.
 """
+import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -933,6 +935,12 @@ ODD_PGID_LINES = ["²", "1" * 30, "12345671234567", "0", "9" * 5000, "0" * 4301,
 GOOD_PGID = 4041
 
 
+def as_read(line: str) -> str:
+    """A line as the manager reads tool-pgids back (ASCII, every other byte U+FFFD; fix round 3):
+    "²", written as UTF-8, is read as two replacement characters, and is junk either way."""
+    return line.encode().decode("ascii", "replace")
+
+
 class SidSpy:
     """os.getsid as the real one answers for a pid no pid_t holds (OverflowError), and otherwise
     from a table: no real process is ever asked."""
@@ -974,7 +982,7 @@ def _odd_pgids_run(runs_root, pid="0"):
 def test_tool_pgids_keeps_only_whole_pgids_and_the_rest_is_junk(runs_root):
     run_dir = _odd_pgids_run(runs_root)
     assert manager_module._tool_pgids(run_dir) == [GOOD_PGID]
-    assert manager_module._tool_pgid_junk(run_dir) == ODD_PGID_LINES
+    assert manager_module._tool_pgid_junk(run_dir) == [as_read(line) for line in ODD_PGID_LINES]
     (run_dir / "tool-pgids").write_text(f"{PGID_MAX}\n{PGID_MAX + 1}\n0001\n")
     assert manager_module._tool_pgids(run_dir) == [PGID_MAX, 1]      # leading zeros: the same pid
     assert manager_module._tool_pgid_junk(run_dir) == [str(PGID_MAX + 1)]
@@ -1030,7 +1038,7 @@ def test_a_forced_stop_with_odd_tool_pgid_lines_reaches_mark_stopped_and_names_e
     reason = state.stages["discover"].reason
     assert reason.startswith(KILLED_BY_CONSOLE)
     for line in ODD_PGID_LINES:
-        assert manager_module._junk_entry(line) in reason, line[:20]
+        assert manager_module._junk_entry(as_read(line)) in reason, line[:20]
     assert "scan: warning:" in capfd.readouterr().err
 
 
@@ -1066,7 +1074,7 @@ def test_recover_names_the_junk_lines_in_the_reason_and_the_audit_log(runs_root,
     noted = _junk_records(runs_root)
     assert len(noted) == 1 and noted[0]["run"] == RUN_ID and noted[0]["tool"] == "tool-pgids"
     for line in ODD_PGID_LINES:
-        entry = manager_module._junk_entry(line)
+        entry = manager_module._junk_entry(as_read(line))
         assert entry in reason and entry in noted[0]["reason"], line[:20]
     assert "scan: warning:" in capfd.readouterr().err
     assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
@@ -1093,7 +1101,7 @@ def test_a_dead_engine_stop_names_the_junk_lines_in_the_reason_and_the_audit_log
     noted = _junk_records(runs_root)
     assert len(noted) == 1 and noted[0]["run"] == RUN_ID
     for line in ODD_PGID_LINES:
-        assert manager_module._junk_entry(line) in reason, line[:20]
+        assert manager_module._junk_entry(as_read(line)) in reason, line[:20]
     assert "scan: warning:" in capfd.readouterr().err
 
 
@@ -1120,3 +1128,111 @@ def test_each_junk_entry_is_capped_and_carries_its_length(runs_root, os_spies):
     assert len(reason) < 600, len(reason)                    # 7 lines of up to 5001 chars, capped
     assert "0" * 100 not in reason and "9" * 100 not in reason
     assert len(_junk_records(runs_root)[0]["reason"]) < 600
+
+
+# -- Task 4b fix round 3: bytes that are not text, a note of bounded size, a stderr that cannot be written
+
+BAD_BYTES = {"ff-fe-80": b"\xff\xfe\x80", "latin-1": b"caf\xe9", "surrogate": b"\xed\xa0\x80"}
+
+
+def _bytes_pgids_run(runs_root, bad: bytes):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "tool-pgids").write_bytes(bad + b"\n" + str(GOOD_PGID).encode() + b"\n")
+    return run_dir
+
+
+def test_tool_pgid_bytes_that_are_not_ascii_are_junk_and_the_rest_still_parse(runs_root):
+    for bad in BAD_BYTES.values():
+        run_dir = _bytes_pgids_run(runs_root, bad)
+        assert manager_module._tool_pgids(run_dir) == [GOOD_PGID]
+        junk = manager_module._tool_pgid_junk(run_dir)
+        assert len(junk) == 1 and "�" in junk[0], junk
+        shutil.rmtree(run_dir)
+
+
+@pytest.mark.parametrize("bad", list(BAD_BYTES.values()), ids=list(BAD_BYTES))
+def test_recover_with_undecodable_tool_pgids_still_kills_and_reports(runs_root, os_spies, bad):
+    run_dir = _bytes_pgids_run(runs_root, bad)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
+    state = RunState.load(run_dir)
+    assert state.state == "interrupted"
+    assert state.stages["discover"].reason.startswith("console restarted; tool-pgids held a line")
+
+
+@pytest.mark.parametrize("bad", list(BAD_BYTES.values()), ids=list(BAD_BYTES))
+def test_a_dead_engine_stop_with_undecodable_tool_pgids_still_kills_and_reports(runs_root, os_spies, bad):
+    run_dir = _bytes_pgids_run(runs_root, bad)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
+    state = RunState.load(run_dir)
+    assert state.state == "stopped"
+    assert state.stages["discover"].reason.startswith("engine gone, stopped by console; tool-pgids held a line")
+
+
+@pytest.mark.parametrize("bad", list(BAD_BYTES.values()), ids=list(BAD_BYTES))
+def test_a_forced_stop_with_undecodable_tool_pgids_still_kills_and_marks_stopped(runs_root, os_spies, bad):
+    run_dir = _bytes_pgids_run(runs_root, bad)
+    manager = ScanManager(runs_root, stop_grace=0.1)
+    child = _StubbornChild()
+    manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
+    assert manager.stop(SITE, RUN_ID) is True
+    assert (child.pid, signal.SIGKILL) in os_spies["killpg"]
+    assert (GOOD_PGID, signal.SIGKILL) in os_spies["killpg"]
+    state = RunState.load(run_dir)
+    assert state.state == "stopped"
+    assert state.stages["discover"].reason.startswith(f"{KILLED_BY_CONSOLE}; tool-pgids held a line")
+
+
+MANY_JUNK = 20_000
+
+
+def _many_junk_run(runs_root, lines):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "tool-pgids").write_text("".join(f"{line}\n" for line in [*lines, str(GOOD_PGID)]))
+    return run_dir
+
+
+def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs_root, os_spies):
+    run_dir = _many_junk_run(runs_root, [f"torn{i}" for i in range(MANY_JUNK)])
+    manager = ScanManager(runs_root, stop_grace=0.1)
+    child = _StubbornChild()
+    manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
+    began = time.monotonic()
+    assert manager.stop(SITE, RUN_ID) is True
+    assert time.monotonic() - began < 3.0                  # was 8 s: the junk list was O(n²)
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert f"tool-pgids held {MANY_JUNK} lines" in reason
+    assert reason.endswith(f"and {MANY_JUNK - manager_module.JUNK_NAMED} more"), reason[-60:]
+    assert "'torn0'" in reason and f"'torn{manager_module.JUNK_NAMED}'" not in reason
+    assert len(reason) < 1500, len(reason)
+    noted = _junk_records(runs_root)
+    assert len(noted) == 1 and len(noted[0]["reason"]) < 1500
+
+
+def test_recover_over_20000_junk_lines_keeps_its_note_short(runs_root, os_spies):
+    run_dir = _many_junk_run(runs_root, [f"torn{i}" for i in range(MANY_JUNK)])
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert len(reason) < 1500 and reason.endswith("more"), len(reason)
+
+
+def test_a_line_torn_the_same_way_many_times_is_named_once(runs_root, os_spies):
+    run_dir = _many_junk_run(runs_root, ["torn"] * MANY_JUNK)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert reason == "console restarted; tool-pgids held a line that is not a process group id: 'torn'"
+
+
+def test_a_stderr_that_cannot_be_written_does_not_stop_the_report(runs_root, monkeypatch):
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(manager_module.sys, "stderr", closed)
+    run_dir = plant_run(runs_root, RUN_ID, state="running")
+    note = ScanManager(runs_root)._report_junk_pgids(run_dir, ["torn"])
+    assert note.endswith("'torn'")
+    assert len(_junk_records(runs_root)) == 1                # the audit log is still written
