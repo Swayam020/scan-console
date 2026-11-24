@@ -532,8 +532,8 @@ def _authorisation_check(site: Site, now: datetime, host) -> Check | None:
         auth, problems = authority.free_authority(site, site.scope(), now, read_host=host)
     except (ValueError, OSError) as exc:                # a scope file the loader refuses
         return Check("authorisation", False, str(exc), fix, True)
-    if problems:
-        return Check("authorisation", False, "; ".join(problems), fix, True)
+    if problems or auth is None:
+        return Check("authorisation", False, "; ".join(problems) or "not judged", fix, True)
     r = auth.record
     return Check("authorisation", True,
                  f"acknowledged {r['cidr']} (gateway {r['gateway_mac'] or 'none recorded'}) by "

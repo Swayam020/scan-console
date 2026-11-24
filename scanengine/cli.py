@@ -313,6 +313,7 @@ def install_stop_handler(guard) -> None:
 
 
 FREE_NO_NAMES = "free mode scans the detected network only; names need an engagement"
+FREE_NOT_JUDGED = "free run refused: its acknowledgement could not be judged"
 
 
 def cmd_run(args) -> int:
@@ -371,6 +372,8 @@ def cmd_run(args) -> int:
             print(problem, file=sys.stderr)
         if problems:
             return 2
+        if auth is None:                            # no authority and no reason: still a refusal
+            return _refused(FREE_NOT_JUDGED)
         (judged,) = auth.ranges
         if target_range is None:
             target_range = judged                   # the run's one range is the judged CIDR [R:M1]

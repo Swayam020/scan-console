@@ -18,14 +18,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from scanengine import authorisation, scopeprop
+from scanengine import authorisation, hostnet, scopeprop
 from scanengine.authorisation import Acknowledgement, AuthorisationError
 from scanengine.intensity import Intensity
+from scanengine.parsers import parse_ip_addr
 from scanengine.scope import Scope
 from scanengine.scopeprop import Network
 from scanengine.site import Site
 
 FREE_RUN_MAX = timedelta(hours=8)          # ONECLICK-1: the guard stops a free run after this
+NARROW = "one network per scan; narrow scope.allow"
 NO_AUTHORITY = ("no engagement and no acknowledgement: run scan quickstart --site {site} "
                 "(free/internal) or pass --engagement ID")
 
@@ -71,14 +73,75 @@ def from_acknowledgement(ack: Acknowledgement, network: Network, scope: Scope,
                              "on_host": entry.on_host, "at": entry.at.isoformat()})
 
 
+def route_get(ip: str, run=hostnet.run) -> str:
+    """The kernel's answer to `ip -4 route get IP` (already on hostnet's allow-list); "" when it
+    cannot be asked, which `_route_via` reads as no interface: a refusal, never a pass."""
+    try:
+        return run(["ip", "-4", "route", "get", ip], capture_output=True, text=True).stdout or ""
+    except OSError:
+        return ""
+
+
+def _probe_ends(allowed: ipaddress.IPv4Network, own: set[str]) -> list[str]:
+    """The first and the last usable address of `allowed` that is not this machine's own (an own
+    address answers `local … dev lo`): the two ends whose route is asked."""
+    if allowed.num_addresses > 2:
+        lo, hi = allowed.network_address + 1, allowed.broadcast_address - 1
+    else:                                             # a /31 or /32: every address is usable
+        lo, hi = allowed.network_address, allowed.broadcast_address
+    ends = []
+    ip = lo
+    while ip <= hi and str(ip) in own:
+        ip += 1
+    if ip <= hi:
+        ends.append(str(ip))
+    ip = hi
+    while ip >= lo and str(ip) in own:
+        ip -= 1
+    if ip >= lo and str(ip) not in ends:
+        ends.append(str(ip))
+    return ends
+
+
+def _leaks(allowed: ipaddress.IPv4Network, network: Network, addr_text: str,
+           ask_route: Callable[[str], str]) -> list[str]:
+    """Why part of `allowed` would not leave by `network`'s own link, or []:
+
+    - another interface of this machine (an excluded one too: wg0, docker0) is on a subnet that
+      overlaps `allowed`, so some of its addresses are that interface's;
+    - the kernel routes the first or the last usable address of `allowed` out of another interface,
+      or through a gateway (`via`) rather than on the link itself.
+
+    NEXT (not now): a more-specific route covering only a middle slice of `allowed` (neither end)
+    is not seen here; finding it needs `ip -4 route show`, which is not on hostnet's allow-list."""
+    attached = parse_ip_addr(addr_text)
+    for ip, (iface, subnet) in sorted(attached.items(), key=lambda kv: (kv[1][0], kv[0])):
+        if iface != network.iface and subnet.overlaps(allowed):
+            return [f"part of {allowed} is on {iface} ({ip}/{subnet.prefixlen}), not only on "
+                    f"{network.iface}: {NARROW}"]
+    for ip in _probe_ends(allowed, set(attached)):
+        via, dev = scopeprop._route_via(ask_route(ip))
+        if dev is None:
+            return [f"the kernel gave no route for {ip} in {allowed}: {NARROW}"]
+        if dev != network.iface:
+            return [f"part of {allowed} is routed through {dev}, not {network.iface}: {NARROW}"]
+        if via is not None:
+            return [f"part of {allowed} is routed through the gateway {via} on {dev}, not on "
+                    f"{network.iface}'s own link: {NARROW}"]
+    return []
+
+
 def attached_network(scope: Scope, site: Site,
-                     read_host: Callable[[], tuple[str, str, str]] | None = None
+                     read_host: Callable[[], tuple[str, str, str]] | None = None,
+                     ask_route: Callable[[str], str] | None = None
                      ) -> tuple[Network | None, list[str]]:
-    """The network this machine is on now that holds scope.allow's one CIDR [R:M8], or why none."""
+    """The network this machine is on now that holds scope.allow's one CIDR [R:M8], and through
+    whose own link every part of it leaves (review S1), or why none."""
     if len(scope.allow) != 1:
         return None, [authorisation.one_network_line(site, len(scope.allow))]
     (allowed,) = scope.allow
-    proposal = scopeprop.propose(*(read_host or scopeprop.read_host)())
+    addr_text, route_text, neigh_text = (read_host or scopeprop.read_host)()
+    proposal = scopeprop.propose(addr_text, route_text, neigh_text)
     holding = [n for n in proposal.networks if allowed.subnet_of(ipaddress.IPv4Network(n.cidr))]
     if not holding:
         on = ", ".join(n.cidr for n in proposal.networks) or "no network it could scan"
@@ -87,14 +150,21 @@ def attached_network(scope: Scope, site: Site,
     if len(holding) > 1:                              # nested subnets on two interfaces: fail closed
         return None, [f"scope.allow's {allowed} is on more than one of this machine's networks "
                       f"({', '.join(n.cidr for n in holding)}): one network per scan for now"]
-    return holding[0], []
+    (network,) = holding
+    # route_get is looked up now, so a test's patch of `authority.route_get` is the one asked
+    leaks = _leaks(allowed, network, addr_text, ask_route or route_get)
+    if leaks:
+        return None, leaks
+    return network, []
 
 
 def free_authority(site: Site, scope: Scope, now: datetime,
-                   read_host: Callable[[], tuple[str, str, str]] | None = None
+                   read_host: Callable[[], tuple[str, str, str]] | None = None,
+                   ask_route: Callable[[str], str] | None = None
                    ) -> tuple[Authority | None, list[str]]:
     """A free run's authority, or every line that stops it (None, problems). `scope` is the run's
-    own Scope; `read_host` the three `ip -4` texts (default `scopeprop.read_host`, looked up now)."""
+    own Scope; `read_host` the three `ip -4` texts (default `scopeprop.read_host`, looked up now);
+    `ask_route` one `ip -4 route get IP` answer (default `route_get`, looked up now)."""
     refusal = authorisation.site_refusal(site)
     if refusal:
         return None, [refusal]                       # the template, or a managed site [R:M6]
@@ -104,7 +174,7 @@ def free_authority(site: Site, scope: Scope, now: datetime,
         return None, [str(exc)]
     if ack is None:
         return None, [NO_AUTHORITY.format(site=site.name)]
-    network, problems = attached_network(scope, site, read_host)
+    network, problems = attached_network(scope, site, read_host, ask_route)
     if network is None:
         return None, problems
     problems = authorisation.check_ack(ack, site, network, scope)
