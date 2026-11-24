@@ -65,3 +65,17 @@ def test_an_address_the_site_lists_itself_is_the_sites_not_auto(tmp_path):
     (run_dir / "run.json").write_text(json.dumps(state))
     block = _block(client.get(UNCLASSIFIED_URL).text, "192.0.2.50")
     assert AUTO_NOTE not in block
+
+
+def test_a_site_that_will_not_load_still_renders_and_counts_every_auto_address(tmp_path):
+    # no site list to subtract, so the auto address is the scanner's: the safe side
+    runs_root, sites_root, client = build(tmp_path)
+    d = make_site(sites_root)
+    (d / "site.yml").write_text("name: [unclosed\n", encoding="utf-8")
+    run_dir = plant(runs_root, RUN_ID, devices=DEVICES)
+    state = json.loads((run_dir / "run.json").read_text())
+    state["auto_fragile"] = {"192.0.2.31": {"signature": "camera-maker", "why": "vendor"}}
+    (run_dir / "run.json").write_text(json.dumps(state))
+    resp = client.get(UNCLASSIFIED_URL)
+    assert resp.status_code == 200
+    assert AUTO_NOTE in _block(resp.text, UNKNOWN_CAM["id"])
