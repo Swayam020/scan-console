@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 from app import web_scans
 from app.main import create_app
 from app.manager import ScanRequest
-from scanengine import hostscope
+from scanengine import oui, hostscope
 from scanengine import tools
 from scanengine.doctor import INSTALL          # the doctor's own fix line, the words the page must show
 from scanengine.engagement import new_engagement
@@ -161,6 +161,10 @@ def build(tmp_path, monkeypatch, *, baseline_site=False, missing=()):
     monkeypatch.delenv("SCAN_SITES_DIR", raising=False)
     monkeypatch.setattr(tools, "inventory", lambda search=None, probe=False: host_infos(missing))
     monkeypatch.setattr("app.web_scans.local_ips", lambda: set())
+    # a vendor table of its own, never this machine's: a missing one blocks the gate (DQ3)
+    table = tmp_path / "oui.csv"
+    table.write_text('RegId,Assigned,Name\n00-11-22,"MA-L",Lab Org\n', encoding="utf-8")
+    monkeypatch.setattr(oui, "DEFAULT_OUI", table)
     make_site(sites_root)
     (sites_root / BROKEN).mkdir()
     (sites_root / BROKEN / "scope.allow").write_text("203.0.113.0/24\n")   # no site.yml: broken
