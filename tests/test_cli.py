@@ -18,7 +18,7 @@ import pytest
 import yaml
 
 from helpers import nmap_xml, plant_run, tool_infos, xhost, xport, xscript
-from scanengine import cli, doctor, engagement, environment, oui, tools, webcarry
+from scanengine import analyse, cli, doctor, engagement, environment, oui, tools, webcarry
 from scanengine.engagement import load_engagement, new_engagement
 from scanengine.environment import ENV_FILE, Probes
 from scanengine.nuclei_pass_a import PASS_A_RULE
@@ -2211,3 +2211,21 @@ def test_a_non_ascii_digit_limit_is_refused_in_one_line(site, capsys):
     assert cli.main([*ENG_NEW, "--network-limit", "--limit-rps", "\u00b2"]) == 2
     err = capsys.readouterr().err
     assert "positive whole number" in err and len(err.strip().splitlines()) == 1
+
+
+def test_run_without_a_vendor_table_is_refused_and_allow_gaps_records_it(tmp_path, monkeypatch,
+                                                                         capsys):
+    """DQ3 (PEN-RECS-24N-2): a run that lists `ports` and has no vendor table would lose every deep
+    probe once any host is on-link, so `scan run` refuses (exit 2) before any run folder; with
+    --allow-gaps it starts and the gap is recorded as one the operator overrode."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    fresh_kb(monkeypatch)
+    monkeypatch.setattr(oui, "DEFAULT_OUI", tmp_path / "no-oui" / "oui.csv")
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(run_args()) == 2
+    assert "scan update-oui" in capsys.readouterr().err
+    assert not seen
+    assert cli.main(run_args("--allow-gaps")) == 0
+    gaps = recorded_gaps(seen)
+    assert f"started despite: {analyse.NO_VENDOR_TABLE_RUN}" in gaps

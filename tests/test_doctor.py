@@ -1133,3 +1133,14 @@ def test_a_site_with_no_exceptions_file_is_not_a_gap(site, tmp_path):
     assert failing(checks) == []
     assert gap_lines(checks) == []
 
+
+
+def test_a_missing_vendor_table_blocks_only_a_run_that_lists_ports(tmp_path):
+    """DQ3: the fragile hand-off runs only after `ports`, so a discover-only run loses nothing to a
+    missing table and is not stopped by it (it still says so); a selection nobody knows blocks."""
+    from scanengine.doctor import _oui_check
+    missing = tmp_path / "no-oui" / "oui.csv"
+    assert _oui_check(missing, NOW, DISCOVER).blocking is False
+    assert _oui_check(missing, NOW, DISCOVER).ok is False
+    assert _oui_check(missing, NOW, STANDARD).blocking is True
+    assert _oui_check(missing, NOW, None).blocking is True
