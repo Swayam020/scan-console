@@ -16,6 +16,17 @@ STAGE_STATES = ("queued", "running", "done", "skipped", "partial", "failed", "st
 # and the caller's exit code is a failure.
 PROBLEM_STATES = ("failed", "partial")
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}(-\d+)?$")
+# RUN_ID_RE has no length limit and its \d takes any Unicode digit, so it accepts names no folder can
+# have (over 255 bytes: ENAMETOOLONG) or that only a hand-typed id would hold. A NEW run id, from
+# `scan run --run-id` or `quickstart --run-id`, and every console route take only `run_id_ok` ids:
+# ASCII and at most RUN_ID_MAX characters (NEXT 73). The engine's own ids are a stamp plus "-<n>".
+# RUN_ID_RE stays as it is for reading folders that already exist (purge, history, diff).
+RUN_ID_MAX = 128
+
+
+def run_id_ok(run_id: str) -> bool:
+    """A run id a new run may take and a console route may look up."""
+    return run_id.isascii() and len(run_id) <= RUN_ID_MAX and bool(RUN_ID_RE.fullmatch(run_id))
 # The run states whose artefacts are all there, so a reader may treat the run as finished: `done`,
 # `partial` (it finished, naming the scan stage that failed) and `imported` (a harness run
 # `scan import-harness` recorded whole). The engine owns the tuple because a keep rule inside it

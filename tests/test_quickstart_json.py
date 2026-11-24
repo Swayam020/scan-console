@@ -114,7 +114,8 @@ def test_a_changed_network_asks_again_with_the_reason(fresh, monkeypatch, capsys
 def test_bad_run_id_refuses_before_anything_is_written(fresh, monkeypatch, capsys):
     on_host(monkeypatch, texts(**A))
     called = run_calls(monkeypatch)
-    for bad in ("../x", "20261124_12000", "20261124_120000-x", "20261124_120000\n"):
+    for bad in ("../x", "20261124_12000", "20261124_120000-x", "20261124_120000\n",
+                "20261124_120000-" + "1" * 130, "\uff12" * 8 + "_120000"):     # NEXT 73
         rc, doc, _ = quick_json(capsys, "--run-id", bad)
         assert rc == 2 and doc["status"] == "refused" and "is not a run id" in doc["refusals"][0]
         assert doc["proposal"] is None and doc["screen"] is None

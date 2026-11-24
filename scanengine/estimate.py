@@ -64,11 +64,14 @@ WEB_REQUESTS_PER_SERVICE_AS = 2726 + round((24 * 60 + 26) * 50 / 19)
 HTTPX_S_PER_URL = 28 / 91
 # tls: spec 4 "about 1 min each"; spec 6.7 "36 min at 8" for 290 targets = one round of
 # `tls_parallel` targets per minute. A round is that many targets at once.
-TLS_S_PER_ROUND = 60
+TLS_S_PER_ROUND = 60                    # the spec's planning figure: the share path only, reached when
+                                        # no TLS input is known (tls.targets None, so the stage skips)
 # ... the exact path (pipeline._exact_inputs gives the calls tls.run makes) uses what the office run
 # 20261124_103821 measured instead (NEXT 72 b) [J]: its two mass calls under `scale` (8 and 4
 # targets, parallel 8) took about 77 s and 70 s, one wave each; its four lone testssl calls took
 # 23, 22, 26 and 67 s (35 s on average). A name target and the sequential path are lone calls.
+# In-sample and one wave each: a call over more targets than tls_parallel refills its slots as
+# children finish, so ceil(n / parallel) x 75 s is likely high there. Re-measure on a multi-wave run.
 TLS_S_PER_MASS_WAVE = 75
 TLS_S_PER_LONE = 35
 
@@ -128,7 +131,9 @@ def _web(c: dict, i: Intensity) -> int | None:
     if (services := _share(c, "services", WEB_SERVICES_PER_OPEN_HOST)) is None:
         return None
     if not c.get("nuclei", True):                 # quick: httpx only, no nuclei calls
-        return math.ceil(services * HTTPX_S_PER_URL)
+        # httpx probes the name URLs too (web.run calls it once per name): bill them when known
+        devices = _device_urls(c)
+        return math.ceil((services if devices is None else sum(devices)) * HTTPX_S_PER_URL)
     slots = slots_of(i, "nuclei")
     split = bool(c.get("web_split", slots > 1)) and slots > 1
     requests = WEB_REQUESTS_PER_SERVICE_SPLIT if split else WEB_REQUESTS_PER_SERVICE_AS

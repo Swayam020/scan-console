@@ -735,3 +735,10 @@ def test_pipeline_bills_a_devices_name_urls_too(tmp_path, monkeypatch):     # NE
     assert cin["device_urls"] == [6, 1] and cin["services"] == 3
     assert all(type(n) is int for n in cin["device_urls"])
     assert counts["estimate_s"] == estimate("web", cin, SCALE)
+
+
+def test_quick_bills_the_name_urls_httpx_probes():                  # NEXT 72 review should-fix 2
+    c = {"services": 2, "nuclei": False}
+    assert estimate("web", c | {"device_urls": [6]}, SCALE) == math.ceil(6 * 28 / 91)
+    assert estimate("web", c | {"device_urls": [6]}, SCALE) > estimate("web", c, SCALE)
+    assert estimate("web", c | {"device_urls": "6"}, SCALE) == estimate("web", c, SCALE)

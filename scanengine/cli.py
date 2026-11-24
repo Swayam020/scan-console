@@ -186,7 +186,7 @@ from scanengine.intensity import (approval_intensity, resolve_intensity, speed_s
                                   tls_parallel_source)
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
-from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
+from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, run_id_ok, StageState, local_ips, new_run_dir, now_iso,
                             private_mkdir, scanner_ip_for)
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
@@ -364,7 +364,7 @@ def cmd_run(args) -> int:
         _refused(problem)
     if outside:
         return 2
-    if args.run_id is not None and not RUN_ID_RE.fullmatch(args.run_id):
+    if args.run_id is not None and not run_id_ok(args.run_id):
         return _refused(f"run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2 for a second run in the same second")
     names, problems = hostscope.split_hosts(",".join(args.target_names or []))
@@ -1358,7 +1358,7 @@ def _quickstart(args, out: dict | None) -> int:
     5. the report's path.
     `out` is the --json object (`cmd_quickstart`), filled as the steps go; None prints text only.
     A `--run-id` is checked before anything is written and passed to `scan run` unchanged."""
-    if args.run_id is not None and not RUN_ID_RE.fullmatch(args.run_id):
+    if args.run_id is not None and not run_id_ok(args.run_id):
         return _refused(f"quickstart: run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2; nothing written")
     # minor 1 (review): before the site is made, so "nothing written" holds for a new site too
