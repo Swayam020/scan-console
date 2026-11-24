@@ -61,6 +61,14 @@ refused, each naming its run.
   the site's `audit.jsonl`.
 - **Fragile hosts** (`scope.fragile`) get discovery and port listing only: no version, SMB, web, TLS
   or SSH probe.
+- **The scanner also finds fragile hosts itself** (auto-fragile): right after port listing and
+  before any deep probe, a host that matches a built-in or site signature (its open ports, its ping
+  reply and, for a host on the local network, its network card's maker) is treated as
+  `scope.fragile` for that run and recorded in `run.json` with the signature and the facts that
+  fired. It fails closed: if it cannot judge (a broken signature, or no vendor table while a host is
+  on the local network), every live host with an open port is treated as fragile and the run is
+  partial; if even that cannot be put in place, no probe stage after port listing runs. It never
+  rewrites `scope.fragile`.
 - **The console that can start a scan listens on loopback only.** The LAN view is read-only.
 - **Nothing sensitive is committed**: `runs/` and client site folders are git-ignored, tests and
   examples use only documentation addresses, and a test fails the build if product config names a client.
