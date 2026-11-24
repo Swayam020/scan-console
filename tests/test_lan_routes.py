@@ -1,0 +1,164 @@
+"""The LAN instance is the client view (UI-MOVE-2 a, UI-MOVE-3): an allow-list of routes, GET and
+HEAD only, no websockets, and `/` is a bare 303 to `/ui`. Everything else is the middleware's own
+plain 404, before any handler runs.
+
+This file keeps its own literal copy of the ruling and never imports the constants it checks.
+Synthetic data only (RFC 5737 addresses); no real network, no listening socket.
+"""
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from app import security
+from app.main import create_app
+from helpers import plant_run
+
+RULING = (r"^/ui$", r"^/api/sites$", r"^/api/runs/[^/]+/[^/]+/feed$", r"^/runs/[^/]+/[^/]+/report$",
+          r"^/runs/[^/]+/[^/]+/report\.pdf$", r"^/brand/logo$", r"^/favicon\.ico$", r"^/static/(?!ui/analyst/).+$")
+RUN = "/runs/lab/20261124_120000"
+BASE = "http://192.0.2.50:8765"
+CONCRETE = {"{site}": "lab", "{run_id}": "20261124_120000", "{device_id}": "192.0.2.10", "{name}": "run.json"}
+
+
+def _concrete(path: str) -> str:
+    for placeholder, value in CONCRETE.items():
+        path = path.replace(placeholder, value)
+    return path
+
+
+def _routes(app):
+    """Every route the app serves, flattened. FastAPI 0.16x keeps an included router as one
+    `_IncludedRouter` entry in `app.routes` (no `.path`), so walk into it; none of ours has a
+    prefix, which is asserted, so each route's own `.path` is the path it answers."""
+    def walk(routes):
+        for route in routes:
+            inner = getattr(route, "original_router", None)
+            if inner is not None:
+                assert route.include_context.prefix == ""
+                yield from walk(inner.routes)
+            else:
+                yield route
+    return list(walk(app.routes))
+
+
+def _get(client, path):
+    """GET this exact path. httpx reads a relative `//ui` as a network-path reference and merges
+    it with the base URL into `/` (the request never carries `//ui`), so a path that starts with
+    `/` goes out as an absolute URL, which keeps every slash."""
+    return client.get(f"{BASE}{path}" if path.startswith("/") else path)
+
+
+def _mw_404(r):
+    return r.status_code == 404 and r.text == "not found" and r.headers["content-type"].startswith("text/plain")
+
+
+def _roots(tmp_path):
+    runs, sites = tmp_path / "runs", tmp_path / "sites"
+    sites.mkdir()
+    plant_run(runs / "lab", "20261124_120000",
+              files={"report.html": "<!doctype html><title>Report</title><p>synthetic report</p>"})
+    return runs, sites
+
+
+@pytest.fixture
+def lan_app(tmp_path):
+    runs, sites = _roots(tmp_path)
+    return create_app(runs, sites, lan_addr="192.0.2.50", lan_password="pw", port=8765)
+
+
+@pytest.fixture
+def lan_client(lan_app):
+    c = TestClient(lan_app, base_url=BASE)
+    c.auth = ("x", "pw")
+    return c
+
+
+@pytest.fixture
+def client(tmp_path):
+    runs, sites = _roots(tmp_path)
+    return TestClient(create_app(runs, sites, port=8765), base_url="http://127.0.0.1:8765")
+
+
+def test_the_lan_list_is_exactly_the_ruling(lan_app):
+    assert security.LAN_ROUTE_PATTERNS == RULING
+    allowed = {_concrete(r.path) for r in _routes(lan_app)
+               if hasattr(r, "methods") and security.lan_allowed(_concrete(r.path))}
+    # Task 4 adds /ui, /api/sites and the feed route, and puts them back in this set.
+    assert allowed == {f"{RUN}/report", f"{RUN}/report.pdf", "/brand/logo", "/favicon.ico"}
+
+
+def test_allowed_routes_reach_their_handler_and_their_variants_do_not(lan_client):
+    for p in ("/ui", "/api/sites", "/api/runs/lab/20261124_120000/feed", f"{RUN}/report", f"{RUN}/report.pdf",
+              "/brand/logo", "/favicon.ico"):
+        assert not _mw_404(lan_client.get(p)), p                 # Task 4 routes: until then the handler 404 is JSON, not the middleware's
+        for v in (p + "/", p.replace("/", "//", 1)):
+            assert _mw_404(_get(lan_client, v)), v
+
+
+def test_the_report_itself_is_served_on_lan(lan_client):
+    r = lan_client.get(f"{RUN}/report")
+    assert r.status_code == 200 and "synthetic report" in r.text
+
+
+def test_every_unlisted_route_gets_the_middleware_404(lan_client, lan_app):
+    for route in _routes(lan_app):
+        p = _concrete(route.path)
+        if p == "/" or security.lan_allowed(p):
+            continue
+        for v in (p, p + "/", p.replace("/", "//", 1), p.replace("/", "%2F")):
+            assert _mw_404(_get(lan_client, v)), v
+
+
+def test_an_encoded_slash_cannot_reach_a_closed_route(lan_client):
+    assert _mw_404(lan_client.get(f"{RUN}%2Ffiles/report"))
+
+
+def test_static_analyst_files_are_closed_on_lan(lan_client):
+    assert _mw_404(lan_client.get("/static/ui/analyst/pipeline/main.js"))
+
+
+def test_lan_root_is_a_bare_303_to_ui(lan_client):
+    for method in ("GET", "HEAD"):
+        r = lan_client.request(method, "/", follow_redirects=False)
+        assert (r.status_code, r.headers["location"], r.content) == (303, "/ui", b"") and "set-cookie" not in r.headers
+
+
+def test_every_other_method_on_lan_is_403_first(lan_client):
+    for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"):
+        for p in ("/", "/ui", "/nope", f"{RUN}/report"):
+            r = lan_client.request(method, p)
+            assert (r.status_code, r.text) == (403, "this console is read-only"), (method, p)
+
+
+def test_a_lan_websocket_is_refused(lan_client):
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with lan_client.websocket_connect("/ui"):
+            pass
+    assert exc.value.code == 1008
+
+
+def test_loopback_is_unchanged(client):
+    assert client.get("/").status_code == 200 and client.get("/runs").status_code == 200
+
+
+def test_only_lifespan_and_http_scopes_reach_the_app():
+    """Lifespan passes through untouched; a websocket is closed with 1008 and an unknown scope type
+    is dropped, neither reaching the app."""
+    seen, sent = [], []
+
+    async def inner(scope, receive, send):
+        seen.append(scope["type"])
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        sent.append(message)
+
+    mw = security.ReadOnlyLan(inner, enabled=True)
+    for scope in ({"type": "lifespan"}, {"type": "websocket", "path": "/ui"}, {"type": "made-up"}):
+        asyncio.run(mw(scope, receive, send))
+    assert seen == ["lifespan"]
+    assert [(m["type"], m.get("code")) for m in sent] == [("websocket.close", 1008)]
