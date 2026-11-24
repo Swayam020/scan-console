@@ -102,9 +102,12 @@ def arp_to_ip_neigh(text: str) -> str:
             continue
         addr, mac, iface, rest = entry.groups()
         mac = ":".join(octet.zfill(2) for octet in mac.lower().split(":"))
-        if mac == BROADCAST_MAC or "permanent" in rest.split():
+        if mac == BROADCAST_MAC or ipaddress.ip_address(addr).is_multicast:
             continue
-        lines.append(f"{addr} dev {iface} lladdr {mac} STALE")
+        # BSD `permanent` (own addresses, `arp -s` statics): kept as PERMANENT, which host discovery
+        # never reads (parsers.NEIGH_LIVE) and the gateway lookup does (ONECLICK-3)
+        state = "PERMANENT" if "permanent" in rest.split() else "STALE"
+        lines.append(f"{addr} dev {iface} lladdr {mac} {state}")
     return "".join(f"{line}\n" for line in lines)
 
 

@@ -56,7 +56,9 @@ def test_gateway_and_mac_read():
     assert net.gateway_mac is None
 
 
-@pytest.mark.parametrize("iface", ["tailscale0", "utun3", "docker0", "bridge100", "vmnet8"])
+@pytest.mark.parametrize("iface", ["tailscale0", "utun3", "docker0", "bridge100", "vmnet8", "lxdbr0", "incusbr0",
+                                   "mpqemubr0", "cilium_host", "weave", "kube-bridge", "vxlan.calico",
+                                   "nerdctl0", "vnet0", "ham0", "wt0", "proton0"])
 def test_vpn_container_and_vm_interfaces_excluded(iface):
     p = propose(addr(iface, "192.0.2.10/24"), "", "")
     assert p.networks == ()
@@ -132,10 +134,12 @@ def test_read_host_survives_a_missing_ip():
 
 
 def test_gateway_kept_for_a_narrowed_network():
-    route = "203.0.113.1 via 192.0.0.1 dev eth0 src 192.0.5.77\n"
+    # a gateway inside the /16 but outside the narrowed /24 cannot be a documentation address:
+    # 192.0.0.1 is IANA special-purpose (RFC 6890), never an office address
+    route = "203.0.113.1 via 192.0.0.1 dev eth0 src 192.0.2.77\n"
     neigh = "192.0.0.1 dev eth0 lladdr 00:00:5e:00:53:01 REACHABLE\n"
-    (net,) = propose_private(addr("eth0", "192.0.5.77/16"), route, neigh).networks
-    assert net.cidr == "192.0.5.0/24"
+    (net,) = propose_private(addr("eth0", "192.0.2.77/16"), route, neigh).networks
+    assert net.cidr == "192.0.2.0/24"
     assert (net.gateway_ip, net.gateway_mac) == ("192.0.0.1", "00:00:5e:00:53:01")
 
 
@@ -224,3 +228,38 @@ def test_permanent_entry_for_another_address_changes_nothing():
     base = propose(addr("eth0", "192.0.2.10/24"), ROUTE, NEIGH)
     other = NEIGH + "192.0.2.9 dev eth0 lladdr 00:00:5e:00:53:09 PERMANENT\n"
     assert propose(addr("eth0", "192.0.2.10/24"), ROUTE, other) == base
+
+
+def test_full_tunnel_vpn_route_with_no_via_is_named_not_called_missing():
+    route = "203.0.113.1 dev wg0 table 51820 src 198.51.100.9 uid 0\n"
+    (note,) = propose(addr("eth0", "192.0.2.10/24"), route, "").notes
+    assert "on wg0) does not lead through eth0" in note and "no default route" not in note
+
+
+def test_a_route_on_this_interface_with_no_gateway_says_so():
+    route = "203.0.113.1 dev eth0 src 192.0.2.10 uid 0\n"
+    (note,) = propose(addr("eth0", "192.0.2.10/24"), route, "").notes
+    assert note.startswith("the default route on eth0 names no gateway")
+
+
+def test_a_known_gateway_with_no_mac_yet_gets_the_retry_note():
+    route = "203.0.113.1 via 192.0.2.1 dev eth0 src 192.0.2.10\n"
+    (note,) = propose(addr("eth0", "192.0.2.10/24"), route, "").notes
+    assert note == "the gateway 192.0.2.1 is not in the neighbour table yet: retry in a moment"
+
+
+def test_macos_host_read_end_to_end_binds_the_gateway_mac(monkeypatch):
+    import test_hostnet as th
+    monkeypatch.setattr(th, "ROUTE", th.ROUTE + "    gateway: 192.0.2.1\n")
+    th.planted(monkeypatch)
+    net = next(n for n in propose(*scopeprop.read_host()).networks if n.iface == "en0")
+    assert (net.gateway_ip, net.gateway_mac) == ("192.0.2.1", "00:00:5e:00:53:0a")
+
+
+def test_macos_static_arp_gateway_is_read(monkeypatch):
+    import test_hostnet as th
+    monkeypatch.setattr(th, "ROUTE", th.ROUTE + "    gateway: 192.0.2.1\n")
+    monkeypatch.setattr(th, "ARP", "? (192.0.2.1) at 0:0:5e:0:53:a on en0 permanent [ethernet]\n")
+    th.planted(monkeypatch)
+    net = next(n for n in propose(*scopeprop.read_host()).networks if n.iface == "en0")
+    assert net.gateway_mac == "00:00:5e:00:53:0a"

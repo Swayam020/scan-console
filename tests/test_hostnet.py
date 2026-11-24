@@ -60,9 +60,19 @@ def test_arp_becomes_the_lines_parse_ip_neigh_reads_with_padded_macs():
         "192.0.2.1": "00:00:5e:00:53:0a", "192.0.2.9": "00:00:5e:00:53:c8"}
 
 
-def test_incomplete_permanent_and_broadcast_entries_are_not_neighbours():
+def test_incomplete_and_broadcast_entries_dropped_permanent_kept_as_permanent():
     text = hostnet.arp_to_ip_neigh(ARP)
-    assert [line.split()[0] for line in text.splitlines()] == ["192.0.2.1", "192.0.2.9"]
+    assert [line.split()[0] for line in text.splitlines()] == ["192.0.2.1", "192.0.2.9", "192.0.2.83"]
+    assert text.splitlines()[-1].endswith(" PERMANENT")
+    assert "192.0.2.83" not in parse_ip_neigh(text, {"192.0.2.83"})   # discovery never reads it
+
+
+def test_on_macos_the_route_shim_carries_the_gateway_and_asks_nothing_new(monkeypatch):
+    monkeypatch.setitem(globals(), "ROUTE", ROUTE + "    gateway: 192.0.2.1\n")
+    asked = planted(monkeypatch)
+    out = hostnet.run(["ip", "-4", "route", "get", "203.0.113.1"], capture_output=True, text=True).stdout
+    assert out == "203.0.113.1 via 192.0.2.1 dev en0 src 192.0.2.83\n"
+    assert asked == [["route", "-n", "get", "203.0.113.1"], ["ifconfig"]]
 
 
 def test_the_route_line_carries_the_named_interfaces_first_address():

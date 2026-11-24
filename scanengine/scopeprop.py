@@ -116,15 +116,19 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
                 notes.append(f"{iface} is on {subnet}, larger than /{MAX_PROPOSED_PREFIX}: "
                              f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
             gw_ip = gw_mac = None
-            if via is None:
+            if via_dev is None:
                 why = "no default route"
             elif via_dev != iface:
-                why = f"the default route ({via} on {via_dev}) does not lead through {iface}"
+                why = f"the default route ({f'{via} ' if via else ''}on {via_dev}) does not lead through {iface}"
+            elif via is None:
+                why = f"the default route on {iface} names no gateway"
             elif ipaddress.ip_address(via) not in subnet:
                 why = f"the default gateway {via} is not on {subnet}"
             else:
                 why, gw_ip = None, via
                 gw_mac = _gateway_mac(neigh_text, via, iface)
+                if gw_mac is None:
+                    notes.append(f"the gateway {via} is not in the neighbour table yet: retry in a moment")
             if why:
                 notes.append(f"{why}: no gateway recorded for {net} ({NO_GATEWAY_COST})")
             networks[str(net)] = Network(str(net), iface, ip, gw_ip, gw_mac, net.num_addresses - 3)
