@@ -325,6 +325,8 @@ def test_odd_ips_and_empty_seen_by(tmp_path):
 def test_imported_coverage_reads_recorded_files(tmp_path):
     cov = _snap(tmp_path, ui_fixture.plant(tmp_path, "imported")[0])["coverage"]
     words = {a: c["word"] for a, c in cov.items()}
-    assert {a for a, w in words.items() if w == "checked"} == {"devices", "ports", "services", "findings", "vulns"}
-    assert {a for a, w in words.items() if w != "checked"} == {"smb", "web", "tls", "ssh", "agent"}
+    # an area the import recorded never reads like one this console scanned (the pen, 24 Nov)
+    assert {a for a, w in words.items() if w == "recorded by an import"} == {"devices", "ports", "services", "findings"}
+    assert {a for a, w in words.items() if w == "checked"} == {"vulns"}       # that step ran
+    assert {a for a, w in words.items() if w == "not checked in this scan"} == {"smb", "web", "tls", "ssh", "agent"}
     assert cov["devices"]["state"] == "recorded" and cov["vulns"]["state"] == "done"

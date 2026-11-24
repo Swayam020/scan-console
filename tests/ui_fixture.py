@@ -6,7 +6,10 @@ writes (`inventory.json`, `vulns.json`, `findings.json`, `diff.json`, run.json t
 `helpers.plant_run`). `plant(root, kind)` makes `<root>/sites/lab` (a real site and engagement) and
 `<root>/runs/lab/<run id>`, and returns the run folder and the loaded Site. No real data.
 
-`plants=True` (the B5 carrier strings, Task 3) is not written here yet.
+`plants=True` (Task 3) writes the B5 carrier strings into the run's own files, under a runs root
+`<root>/zz-planted-root/runs`: every `MUST_GO` string reaches the analyst shape or sits in a file it
+reads, and none may reach the LAN shape. `smb.os` and a `web[]` item carry `zz-planted-*` strings
+the LAN list keeps (they are the device's own words).
 """
 import json
 from datetime import date, datetime, timezone
@@ -449,23 +452,104 @@ def plant_audit(root: Path, *, rotated=("this", "other"), live=("this", "other",
     return site_dir
 
 
+# -- the B5 carriers (Task 3) ------------------------------------------------------------------------
+PLANTED_ROOT = "zz-planted-root"
+SCANNER_IP = "198.51.100.77"
+# every string here must be absent from the LAN shape; Task 4's test reads this list too
+MUST_GO = ["zz-planted-root", "zz-planted-tool", "zz-planted-ver", "198.51.100.77", "zz-planted-refused", "zz-planted-gap",
+           "zz-planted-profile", "zz-planted-fragile", "zz-planted-arg", "zz-planted-target", "zz-planted-log", "zz-planted-file",
+           "testssl", "ssh-audit"]
+TLS_ACTION = ("Patch or reconfigure the TLS service (the testssl.sh finding and CVE are in the appendix); "
+              "then retest.")                                               # config/rules.yml:63
+SSH_ACTION = ("Remove the failing key-exchange, host-key, cipher and MAC algorithms from the SSH server "
+              "configuration (see the ssh-audit list in the appendix).")      # config/rules.yml:103
+SITE_SSH_ACTION = "Run ssh-audit again once the server is changed."
+PLANTED_RUN = {
+    "tools": {"zz-planted-tool": {"path": "/zz-planted-root/bin/zz-planted-tool", "version": "zz-planted-ver",
+                                  "privileged": True}},
+    "scanner_ip": SCANNER_IP,
+    "targets_refused": [{"name": "zz-planted-refused.example.com", "reason": "zz-planted-refused"}],
+    "pre_run_gaps": ["zz-planted-gap"],
+    "profile_definition": {"zz-planted-profile": 1},
+    "auto_fragile": {"192.0.2.250": {"signature": "zz-planted-fragile", "why": "zz-planted-fragile"}},
+}
+
+
+def _planted_bodies(bodies: dict) -> dict:
+    """The run's files with the carriers in them: copies, the module's records stay as they are."""
+    devices = json.loads(json.dumps(bodies["inventory.json"]))
+    for d in devices:
+        d["zz-planted-extra"] = "zz-planted-tool"                  # a key no list names
+        if d["id"] == "192.0.2.10":
+            d["smb"]["os"] = "zz-planted-smb"
+        if d["id"] == "192.0.2.20":
+            d["web"] = ["zz-planted-web"]
+    findings = json.loads(json.dumps(bodies["findings.json"]))
+    findings["findings"] += [
+        {"rule": "tls-known-weakness", "severity": "high", "title": "TLS service has a known vulnerability",
+         "action": TLS_ACTION, "devices": [{"id": "192.0.2.110", "name": "NPI8A2F01"}]},
+        {"rule": "ssh-weak-algorithms", "severity": "low", "title": "SSH offers weak algorithms",
+         "action": SSH_ACTION, "unconfirmed_ports": ["zz-planted-tool"],
+         "devices": [{"id": "192.0.2.21", "name": "erp", "unconfirmed_ports": ["zz-planted-tool"]}]},
+        # a site rule's own wording (rules layer): a bare tool name, outside the appendix phrase
+        {"rule": "site-ssh-recheck", "severity": "low", "title": "Re-check SSH after the change",
+         "action": SITE_SSH_ACTION, "devices": [{"id": "192.0.2.20", "name": "intranet"}]},
+        {"rule": "agents-not-reporting", "severity": "medium", "title": "SIEM agents not reporting",
+         "action": "Bring the agents back.", "devices": [], "count": 1,
+         "ignored_older_than_days": {"days": 30, "agents": ["zz-planted-tool"]},
+         "agents": [{"id": "007", "name": "laptop-07", "ip": "192.0.2.77", "status": "disconnected",
+                     "age_days": 3, "scope": "in scope", "last_keepalive": "zz-planted-ver"}]}]
+    diff = {**bodies["diff.json"], "agents": {"before": 3, "after": 2}, "versions_unchecked": ["zz-planted-tool"]}
+    hosts = [{**h, "zz-planted-extra": "zz-planted-tool"} for h in bodies["hosts.json"]]
+    return {**bodies, "inventory.json": devices, "findings.json": findings, "diff.json": diff, "hosts.json": hosts}
+
+
+def _planted_stages(stages: dict) -> dict:
+    """A tool's failure, an exception and the ports stage's own auto-fragile fallback, as the
+    pipeline records them (scanengine/pipeline.py:74, :313)."""
+    out = {**stages}
+    out["ssh"] = _stage("ssh", "failed", "zz-planted-tool failed")
+    out["tls"] = _stage("tls", "partial", "OSError: /zz-planted-root/x")
+    out["ports"] = _stage("ports", counts={"auto_fragile_fallback": [{"ip": "192.0.2.250", "reason": "zz-planted-fragile"}]})
+    return out
+
+
+def _plant_carrier_files(root: Path, run_dir: Path) -> None:
+    """A guard line with a planted argv and target, and stage logs (one of them a planted file name)."""
+    auditlog.append(Path(root) / "runs" / SITE / auditlog.AUDIT,
+                    {**audit_record("this", 9), "tool": "zz-planted-tool", "args": ["-sn", "zz-planted-arg"],
+                     "targets": ["zz-planted-target"]})
+    (run_dir / "discover.log").write_text("zz-planted-log: discover finished\n", encoding="utf-8")
+    (run_dir / "tls").mkdir(exist_ok=True)
+    (run_dir / "tls" / "zz-planted-file.log").write_text("zz-planted-log: testssl.sh done\n", encoding="utf-8")
+
+
 def plant(root: Path, kind: str, *, audit: bool = True, plants: bool = False) -> tuple[Path, Site]:
-    """One run of `kind` (see KINDS) under `root`; returns (run folder, the site)."""
-    if plants:
-        raise NotImplementedError("plants=True (the B5 carriers) is Task 3's")
+    """One run of `kind` (see KINDS) under `root`; returns (run folder, the site). `plants=True` puts
+    the B5 carriers in and moves the whole tree under `<root>/zz-planted-root`."""
     state, finished, stages, files = _spec(kind)
+    if plants:
+        root = Path(root) / PLANTED_ROOT
+        stages = _planted_stages(stages) if stages else stages
+        if state == "done" and stages:
+            state = "partial"                     # a failed scan stage makes the run partial
     site = make_site(root)
     site_dir = Path(root) / "runs" / SITE
     bodies = {"hosts.json": HOSTS, "inventory.json": DEVICES, "vulns.json": VULNS_JSON, "findings.json": FINDINGS,
               "diff.json": DIFF}
+    extra = {"stages": stages, "scanner_ip": "192.0.2.39", "privileged": True}
+    if plants:
+        bodies = _planted_bodies(bodies)
+        extra.update(PLANTED_RUN)
     run_dir = plant_run(site_dir, THIS_RUN, files={n: json.dumps(bodies[n]) for n in (("hosts.json", *files) if files else files)},
                         state=state, profile="standard", started=STARTED, finished=finished,
-                        engagement=EID, extra={"stages": stages, "scanner_ip": "192.0.2.39",
-                                               "privileged": True})
+                        engagement=EID, extra=extra)
     if kind == "unreadable":
         (run_dir / "run.json").write_text('{"oops')
     if audit:
         plant_audit(root, rotated=(), live=("this", "other", "this", "this"))
+    if plants:
+        _plant_carrier_files(root, run_dir)
     return run_dir, site
 
 

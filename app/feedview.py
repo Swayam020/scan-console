@@ -10,8 +10,8 @@ decides them. A number that was not checked is `None`, never 0.
 
 Stage files are not written atomically: a JSON decode error means "not yet". `FileMemo` keeps the
 last good parse of a file keyed on (path, mtime, size) and returns `NOT_YET` when there never was
-one, and the site's `audit.jsonl` is tailed by byte offset, filtered on the run id. Task 3's
-`lan_view` makes the client's filtered copy of this shape; nothing here is sent to a client as is.
+one, and the site's `audit.jsonl` is tailed by byte offset, filtered on the run id. `lan_view`
+(below) makes the client's copy of this shape; nothing else here is sent to a client as is.
 """
 import json
 import re
@@ -83,6 +83,8 @@ STAGE_CATALOG = {'discover': {'plain': 'Finding devices on the network',
 # -- coverage words (spec §5.4) -------------------------------------------------------------------
 CHECKED, BEING, WAITING, PARTLY, NOT_CHECKED = (
     "checked", "being checked", "waiting", "partly checked", "not checked in this scan")
+# an area an import recorded (a file, no stage this console ran): never read as "checked" (the pen, 24 Nov)
+RECORDED = "recorded by an import"
 AREA_STAGE = {"devices": "discover", "ports": "ports", "services": "versions", "smb": "smb",
               "web": "web", "tls": "tls", "ssh": "ssh", "agent": "wazuh", "vulns": "vulns",
               "findings": "analyse"}
@@ -470,14 +472,15 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                 coverage[area] = {"word": NOT_CHECKED, "reason": _problem(name, files[name]),
                                   "state": "missing" if files[name] is None else "unreadable"}
         if state == "imported":
-            # an import records files, not stages: an area with no stage record reads checked when
-            # its file is there to read (a recorded stage, the vulns step, keeps its own state)
+            # an import records files, not stages: an area with no stage record reads "recorded by an
+            # import" when its file is there to read, never "checked" (no step of this console ran
+            # it); a recorded stage, the vulns step, keeps its own state
             has_ports = any(isinstance(d.get("ports"), list) and d["ports"] for d in devices or [])
             recorded = {"devices": bool(devices), "ports": has_ports, "services": has_ports,
                         "findings": findings is not None}
             for area, ok in recorded.items():
                 if ok and AREA_STAGE[area] not in stages:
-                    coverage[area] = {"word": CHECKED, "reason": None, "state": "recorded"}
+                    coverage[area] = {"word": RECORDED, "reason": None, "state": "recorded"}
         if totals["matches"] is None and coverage["vulns"]["word"] == CHECKED:
             coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
                                  "reason": "the vulnerability results cannot be read"}
@@ -583,3 +586,191 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE}
+
+
+# -- the LAN shape (I6, N2, B4, B5) -----------------------------------------------------------------
+# What a client on the LAN receives: an allow-list copy of the analyst snapshot, built new at every
+# depth (the snapshot's events hold the memo's own objects). A key, event type or area these lists
+# do not name is not copied, so it is not sent; nothing is ever deleted from a deny list. Each list
+# is global-constraints.md "LAN feed shape", verbatim.
+LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
+           "duration", "events", "totals", "coverage", "shape")
+LAN_SITE = ("id", "display_name", "timezone")
+LAN_ENGAGEMENT = ("id", "from", "to")
+LAN_SCOPE = ("allow", "fragile")                    # lists of CIDR strings; `deny` is not sent
+LAN_RUN = ("id", "profile", "started", "finished", "stage_order", "state")
+LAN_KNOWLEDGE_BASE = ("line",)
+# P0's vuln_totals keys plus `findings`, spelt out: a key P0 adds reaches LAN only by a change here
+LAN_TOTALS = ("devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed", "by_severity",
+              "possible", "possible_kev", "ruled_out", "findings")
+LAN_BY_SEVERITY = ("critical", "high", "medium", "low", "unknown")       # SEVERITY_BANDS
+LAN_COVERAGE_AREAS = ("devices", "ports", "services", "smb", "web", "tls", "ssh", "agent", "vulns",
+                      "findings")
+LAN_COVERAGE = ("word", "reason")                   # the analyst-only `state` is not sent
+LAN_EVENTS = {"run": ("t", "type", "state", "finished"), "sweep": ("t", "type", "probed", "total"),
+              "device": ("t", "type", "id", "record"), "update": ("t", "type", "id", "what", "port", "patch"),
+              "vuln": ("t", "type", "row"), "finding": ("t", "type", "finding"), "diff": ("t", "type", "diff"),
+              "done": ("t", "type")}
+LAN_RECORD = ("id", "ips", "macs", "vendor", "seen_by", "fragile", "service")
+LAN_PATCH = ("role", "role_provisional", "ports", "names", "smb", "smb_signing", "http", "web", "tls_issues",
+             "ssh", "wazuh", "wazuh_checked")
+LAN_PORT = ("port", "proto", "service", "product", "version")
+LAN_NAMES = ("netbios", "rdp", "tls")
+LAN_SMB = ("name", "domain", "os", "dc", "signing", "smbv1", "null_auth")
+LAN_HTTP = ("port", "url", "status_code", "title", "webserver")
+LAN_TLS_ISSUE = ("port", "id", "kind", "severity", "finding", "cve")
+LAN_SSH = ("port", "fail")
+LAN_WAZUH = ("name", "os", "status", "last_keepalive")
+LAN_ROW = ("device", "port", "cve", "cvss", "kev", "epss", "confidence", "status", "source", "title")
+LAN_FINDING = ("rule", "severity", "title", "action", "devices", "agents")
+LAN_FINDING_DEVICE = ("id", "name")
+LAN_FINDING_AGENT = ("id", "name", "ip", "status", "age_days", "scope")
+LAN_DIFF = ("previous", "new", "gone", "agents", "changes")
+LAN_DIFF_AGENTS = ()            # the list names `diff.agents` but none of its keys: sent empty
+LAN_DIFF_CHANGE = ("id", "opened", "closed")
+LAN_DIFF_PORT = ("port", "proto", "product")
+SEEN_BY = ("tcp", "arp", "tcp+arp", "name")         # the engine's own words (scanengine/discover.py:131-132)
+
+# N2: one sentence per state, never the stage's own reason (that names tools, paths, exceptions)
+PLAIN_REASON = {
+    "partial": "Part of the network could not be checked in this step.",
+    "failed": "This step could not finish.",
+    "stopped": "The scan was stopped before this step finished.",
+    "skipped": "This step did not run in this scan.",
+    "not checked": "This step did not run in this scan.",    # any other state that reads "not checked"
+    "recorded": "From an imported scan file, not a scan this console ran.",
+    "fragile": "Not probed, on purpose: this device is marked fragile.",
+}
+_STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
+
+# B5: the drafts' TOOL_WORDS (rework/js/model.js:146), in order, plus arp-scan and sslscan. ASCII
+# word boundaries, as the drafts' JS regexes have.
+_TOOL_WORDS = tuple((re.compile(p, re.IGNORECASE | re.ASCII), w) for p, w in (
+    (r"\s*\(see the ssh-audit list in the appendix\)", " (the full list is in the report)"),
+    (r"ssh-audit", "the SSH check"),
+    (r"\bnmap\b", "the scan"),
+    (r"\bnuclei\b", "the web check"),
+    (r"\btestssl(\.sh)?\b", "the TLS check"),
+    (r"\bwazuh\b", "the SIEM"),
+    (r"\bnxc\b|NetExec", "the Windows check"),
+    (r"\bhttpx\b", "the web check"),
+    (r"\bnaabu\b", "the port scan"),
+    (r"\barp-scan\b", "the network check"),
+    (r"\bsslscan\b", "the TLS check")))
+
+
+def client_text(s: str) -> str:
+    """Engine text in client words: each tool name becomes what it checks."""
+    out = s if isinstance(s, str) else ("" if s is None else str(s))
+    for pattern, words in _TOOL_WORDS:
+        out = pattern.sub(words, out)
+    return out
+
+
+# The copy's shape: SCALAR (a str, number, bool or None; anything else is None), STRINGS (a list
+# keeping only its strings), ("obj", {key: shape}) or ("list", shape) (a list keeping only items
+# of that shape's kind). A value of the wrong kind for its shape is None.
+SCALAR, STRINGS, BOOL, SEEN = "scalar", "strings", "bool", "seen_by"
+
+
+def _obj(keys: tuple, **sub) -> tuple:
+    assert set(sub) <= set(keys), set(sub) - set(keys)        # a shape names only listed keys
+    return ("obj", {k: sub.get(k, SCALAR) for k in keys})
+
+
+def _list(item) -> tuple:
+    return ("list", item)
+
+
+_PORTS = _list(_obj(LAN_DIFF_PORT))
+_LAN_EVENT_SHAPES = {
+    "run": _obj(LAN_EVENTS["run"]),
+    "sweep": _obj(LAN_EVENTS["sweep"]),
+    "device": _obj(LAN_EVENTS["device"], record=_obj(
+        LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, fragile=BOOL)),
+    "update": _obj(LAN_EVENTS["update"], patch=_obj(
+        LAN_PATCH, ports=_list(_obj(LAN_PORT)), names=_obj(LAN_NAMES, tls=STRINGS), smb=_obj(LAN_SMB),
+        http=_list(_obj(LAN_HTTP)), web=STRINGS, tls_issues=_list(_obj(LAN_TLS_ISSUE)),
+        ssh=_list(_obj(LAN_SSH, fail=STRINGS)), wazuh=_obj(LAN_WAZUH))),
+    "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW)),
+    "finding": _obj(LAN_EVENTS["finding"], finding=_obj(
+        LAN_FINDING, devices=_list(_obj(LAN_FINDING_DEVICE)), agents=_list(_obj(LAN_FINDING_AGENT)))),
+    "diff": _obj(LAN_EVENTS["diff"], diff=_obj(
+        LAN_DIFF, new=STRINGS, gone=STRINGS, agents=_obj(LAN_DIFF_AGENTS),
+        changes=_list(_obj(LAN_DIFF_CHANGE, opened=_PORTS, closed=_PORTS)))),
+    "done": _obj(LAN_EVENTS["done"]),
+}
+assert set(_LAN_EVENT_SHAPES) == set(LAN_EVENTS)
+_LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
+              "scope": _obj(LAN_SCOPE, allow=STRINGS, fragile=STRINGS),
+              "run": _obj(LAN_RUN, stage_order=STRINGS), "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
+              "totals": _obj(LAN_TOTALS, by_severity=_obj(LAN_BY_SEVERITY))}
+
+
+def _scalar(value):
+    if isinstance(value, str):
+        return client_text(value)
+    return value if value is None or isinstance(value, (bool, int, float)) else None
+
+
+def _copy(value, shape):
+    """A new object holding only what `shape` names, every string in client words."""
+    if shape == SCALAR:
+        return _scalar(value)
+    if shape == BOOL:
+        return value is True
+    if shape == SEEN:
+        return value if value in SEEN_BY else None
+    if shape == STRINGS:
+        return [client_text(v) for v in value if isinstance(v, str)] if isinstance(value, list) else None
+    kind, inner = shape
+    if kind == "obj":
+        if not isinstance(value, dict):
+            return None
+        return {k: _copy(value[k], sub) for k, sub in inner.items() if k in value}
+    if not isinstance(value, list):                 # kind == "list"
+        return None
+    wanted = dict if isinstance(inner, tuple) and inner[0] == "obj" else list
+    return [_copy(v, inner) for v in value if isinstance(v, wanted)]
+
+
+def _lan_coverage(coverage) -> dict:
+    """Per area `{word, reason}`: the analyst's word, the reason a plain sentence chosen by the
+    analyst-only `state`; a word this console does not use, or a missing area, reads not checked."""
+    coverage = coverage if isinstance(coverage, dict) else {}
+    out = {}
+    for area in LAN_COVERAGE_AREAS:
+        entry = coverage.get(area)
+        entry = entry if isinstance(entry, dict) else {}
+        word, state = entry.get("word"), entry.get("state")
+        if word in (CHECKED, BEING, WAITING):
+            reason = None
+        elif word == RECORDED:
+            reason = PLAIN_REASON["recorded"]
+        elif word in (PARTLY, NOT_CHECKED):
+            reason = PLAIN_REASON[state if state in _STAGE_REASONS else "not checked"]
+        else:
+            word, reason = NOT_CHECKED, PLAIN_REASON["not checked"]
+        out[area] = {"word": client_text(word), "reason": reason}
+    return out
+
+
+def lan_view(snap: dict) -> dict:
+    """The client's copy of `snapshot(...)`: only what the LAN lists name, at every depth, as new
+    dicts and lists (`snap` is never changed); every string in client words; coverage reasons
+    from PLAIN_REASON; no stages, logs, files or guard lines; `shape: "lan"`."""
+    out = {}
+    for key in LAN_TOP:
+        if key in ("events", "coverage", "shape", "external"):
+            continue
+        if key not in snap:
+            continue
+        shape = _LAN_PARTS.get(key, SCALAR)
+        out[key] = _copy(snap[key], shape)
+    events = snap.get("events") if isinstance(snap.get("events"), list) else []
+    out["events"] = [_copy(e, _LAN_EVENT_SHAPES[e["type"]]) for e in events
+                     if isinstance(e, dict) and isinstance(e.get("type"), str) and e["type"] in LAN_EVENTS]
+    out["coverage"] = _lan_coverage(snap.get("coverage"))
+    out["external"] = None                          # P1: no external view
+    out["shape"] = "lan"
+    return {k: out[k] for k in LAN_TOP if k in out}
