@@ -61,7 +61,7 @@ def test_full_run_counts_the_four_tiers(tmp_path):
     assert list(t["by_severity"]) == list(SEVERITY_BANDS)
 
 
-@pytest.mark.parametrize("kind", ["prevulns", "stopped", "stopped_unanalysed"])
+@pytest.mark.parametrize("kind", ["prevulns", "stopped_unanalysed"])
 def test_no_lookup_reads_not_checked(tmp_path, kind):
     snap = _snap(tmp_path, ui_fixture.plant(tmp_path, kind)[0])
     assert snap["coverage"]["vulns"]["word"] == "not checked in this scan" and snap["totals"]["matches"] is None
@@ -121,7 +121,7 @@ def test_half_written_vulns_reads_not_yet(tmp_path):
     assert FileMemo().read_json(run_dir / "vulns.json") is NOT_YET
 
 
-@pytest.mark.parametrize("kind", ["prevulns", "stopped", "stopped_unanalysed", "novulns"])
+@pytest.mark.parametrize("kind", ["prevulns", "stopped_unanalysed", "novulns"])
 def test_devices_found_counts_the_inventory_without_vuln_totals(tmp_path, kind):
     snap = _snap(tmp_path, ui_fixture.plant(tmp_path, kind)[0])
     assert snap["totals"]["devices_found"] == 6 and snap["totals"]["matches"] is None
@@ -256,14 +256,16 @@ def test_imported_run_as_the_engine_writes_it_keeps_its_updates(tmp_path):
     assert len([e for e in _snap(tmp_path / "b", ui_fixture.plant(tmp_path / "b", "full")[0])["events"]
                 if e["type"] == "update"]) == 31
     assert len([e for e in snap["events"] if e["type"] == "vuln"]) == 4
-    assert snap["coverage"]["vulns"]["word"] == "checked" and snap["coverage"]["ports"]["word"] == "not checked in this scan"
+    assert snap["coverage"]["vulns"]["word"] == "checked" and snap["coverage"]["ports"]["state"] == "recorded"
 
 
 def test_engine_shaped_stop_has_findings_and_stopped_stages(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "stopped")
     snap = _snap(tmp_path, run_dir)
     assert snap["totals"]["findings"] == 3 and snap["coverage"]["findings"]["word"] == "checked"
-    assert snap["coverage"]["agent"]["state"] == "stopped" and snap["coverage"]["vulns"]["state"] == "stopped"
+    assert snap["coverage"]["agent"]["state"] == "stopped" and snap["coverage"]["vulns"]["word"] == "checked"
+    assert snap["totals"]["matches"] == 3                          # the vulns step ran after the Stop
+    assert not [e for e in snap["events"] if e["type"] == "stage" and e["name"] == "wazuh" and e["state"] == "running"]
 
 
 def test_a_queued_stage_has_no_final_event(tmp_path):
@@ -303,3 +305,26 @@ def test_unloadable_site_scope_is_unknown_not_empty(tmp_path):
     (tmp_path / "sites" / "lab" / "site.yml").write_text("{ not a site")
     snap = _snap(tmp_path, run_dir)
     assert snap["scope"] is None and snap["site"]["display_name"] == "lab" and snap["engagement"]["from"] is None
+
+
+def test_odd_ips_and_empty_seen_by(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    inv[0]["ips"] = 5
+    inv[1]["ips"] = True
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    hosts = json.loads((run_dir / "hosts.json").read_text())
+    hosts[2]["seen_by"] = ""
+    (run_dir / "hosts.json").write_text(json.dumps(hosts))
+    snap = _snap(tmp_path, run_dir)
+    assert snap is not None
+    seen = {e["id"]: e["record"]["seen_by"] for e in snap["events"] if e["type"] == "device"}
+    assert seen[hosts[2]["ip"]] is None and seen["192.0.2.1"] == "tcp+arp"
+
+
+def test_imported_coverage_reads_recorded_files(tmp_path):
+    cov = _snap(tmp_path, ui_fixture.plant(tmp_path, "imported")[0])["coverage"]
+    words = {a: c["word"] for a, c in cov.items()}
+    assert {a for a, w in words.items() if w == "checked"} == {"devices", "ports", "services", "findings", "vulns"}
+    assert {a for a, w in words.items() if w != "checked"} == {"smb", "web", "tls", "ssh", "agent"}
+    assert cov["devices"]["state"] == "recorded" and cov["vulns"]["state"] == "done"

@@ -469,6 +469,15 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             if coverage[area]["word"] in (CHECKED, PARTLY) and not _usable(files[name]):
                 coverage[area] = {"word": NOT_CHECKED, "reason": _problem(name, files[name]),
                                   "state": "missing" if files[name] is None else "unreadable"}
+        if state == "imported":
+            # an import records files, not stages: an area with no stage record reads checked when
+            # its file is there to read (a recorded stage, the vulns step, keeps its own state)
+            has_ports = any(isinstance(d.get("ports"), list) and d["ports"] for d in devices or [])
+            recorded = {"devices": bool(devices), "ports": has_ports, "services": has_ports,
+                        "findings": findings is not None}
+            for area, ok in recorded.items():
+                if ok and AREA_STAGE[area] not in stages:
+                    coverage[area] = {"word": CHECKED, "reason": None, "state": "recorded"}
         if totals["matches"] is None and coverage["vulns"]["word"] == CHECKED:
             coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
                                  "reason": "the vulnerability results cannot be read"}
@@ -504,7 +513,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         events.append({"t": at("discover"), "type": "device", "id": did, "record": {
             "id": did, "ips": d.get("ips") or [], "macs": d.get("macs") or [],
             "vendor": d.get("vendor") or "", "fragile": fragile, "service": "lan",
-            "seen_by": seen_by.get(next((i for i in (did, *(d.get("ips") or [])) if isinstance(i, str) and i in seen_by), None))}})
+            "seen_by": (seen_by.get(next((i for i in (did, *_lst(d.get("ips"))) if isinstance(i, str)
+                               and i in seen_by), None)) or None)}})
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
         probed = not fragile                        # a fragile host got no version, web or TLS probe
         wanted = (

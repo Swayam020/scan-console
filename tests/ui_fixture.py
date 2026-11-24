@@ -376,11 +376,11 @@ def _spec(kind: str):
     if kind == "partial":
         return "partial", FINISHED, _stages(tls=_stage("tls", "partial", "2 hosts did not answer")), \
             (inv, vul, fin)
-    if kind == "stopped":     # as the pipeline leaves a Stop: later stages `stopped`, analyse still runs
+    if kind == "stopped":     # as the pipeline leaves a Stop: later scan stages `stopped`, vulns and analyse still run
         why = "run stopped before this stage"
-        return "stopped", FINISHED, _stages(
-            wazuh=_stage("wazuh", "stopped", why, upto=82),
-            vulns=_stage("vulns", "stopped", why, upto=86)), (inv, fin)
+        never = {"state": "stopped", "reason": why, "started": None, "finished": None,
+                 "progress": None, "counts": {}}          # stopped before it ran: no stamps
+        return "stopped", FINISHED, _stages(wazuh=never), (inv, vul, fin)   # the vulns step still ran
     if kind == "stopped_unanalysed":     # the brief's table: vulns stopped, analyse queued, inventory only
         return "stopped", _stamp(88), _stages(
             vulns=_stage("vulns", "stopped", "stopped by the operator", upto=88),
