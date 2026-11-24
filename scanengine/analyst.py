@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from scanengine.run import COUNTS_NOT_SHOWN
 from scanengine import coverage as cov
 from scanengine import rules
 from scanengine.report import build_context
@@ -100,8 +101,9 @@ def build_facts(run_dir: Path, site: Site | None, now: datetime) -> dict:
     fleet = ctx["fleet"]          # the whole register, beside this scan; None = not checked
     facts.append(_fact("K:siem_fleet", "kpi", {"value": None if fleet is None else {
         k: fleet[k] for k in ("registered", "active", "not_reporting", "seen_online")}}))
-    for st in ctx["method"]["stages"]:
-        facts.append(_fact(f"S:{st['name']}", "stage", st))
+    for st in ctx["method"]["stages"]:     # minus the counts no reader prints (an address list)
+        shown = {k: v for k, v in (st.get("counts") or {}).items() if k not in COUNTS_NOT_SHOWN}
+        facts.append(_fact(f"S:{st['name']}", "stage", {**st, "counts": shown if isinstance(st.get("counts"), dict) else st.get("counts")}))
     for n, gap in enumerate(_gaps(ctx, devices), 1):
         facts.append(_fact(f"G:{n}", "gap", {"gap": gap}))
     for s in ctx["services"]:
