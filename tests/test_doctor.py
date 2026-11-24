@@ -477,7 +477,8 @@ def test_an_absent_vendor_table_says_what_the_run_would_say(site, tmp_path):
     got = failing(checks)
     assert len(got) == 1                    # a table that is not there is one gap, not two
     assert got[0].id == "oui"
-    assert got[0].detail == analyse.NO_VENDOR_TABLE
+    assert got[0].detail == analyse.NO_VENDOR_TABLE_RUN   # says what it costs the scan (Z0 S3)
+    assert "treated as fragile" in got[0].detail
     assert got[0].fix == OUI_FIX
     assert got[0].blocking is False
     assert blocking(checks) == []
