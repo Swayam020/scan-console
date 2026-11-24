@@ -40,6 +40,19 @@ cap, at most 300: final review M2) (nmap_lone_rate) instead of its share; its AL
 to at most port_rate (naabu clamps by its own rule), so the flag can make a call faster but never
 the run louder.
 
+A fragile host (scope.fragile) gets discovery and port listing only (ONE-LIST #10, rulings R10-1 …
+R10-7). The stages skip fragile hosts themselves and count them (`fragile_skipped`); the guard is
+the backstop, so a stage that loses its filter cannot send a deep probe either. Right after the
+grammar (`_vet_args`, so `vet`, `call`, the exclusive NMAP-1 path and the re-vet after a slot all
+pass it), a call `grammar.probe_depth` calls deep has its addresses taken by `_call_ips`, the
+budget's own helper, so the two never disagree about what a call touches. A deep call is refused
+(audited, that call only: no Stop) when an address is fragile, naming every fragile address it
+holds; when a range target overlaps a fragile network; or when a target gives no IPv4 address to
+check at all (fail closed). A name call is judged by its pin, the one address its traffic goes to:
+the grammar already refuses a fragile pin, and a plain pin of a name that also resolves to a fragile
+address is allowed (R10-2). A refusal here in a real run is a stage bug: with today's stages it
+never fires.
+
 The one external process that does not start through `call` is the SIEM's ssh session
 (scanengine/wazuh.py): it needs the script on stdin, the SSH_ASKPASS environment and its stdout
 back, which `call` (stdin closed, output to a log) does not carry. It still never starts around the
@@ -62,16 +75,17 @@ from urllib.parse import urlsplit
 from scanengine.auditlog import append
 from scanengine.budget import FAMILY, Budget, Slot
 from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
-                                call_names, vet_siem_ssh)
+                                call_names, probe_depth, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
-from scanengine.scope import parse_ipv4
+from scanengine.scope import Net, parse_ipv4
 
 WINDOW_ENDED = "engagement window ended"
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
 SLOTTED = ("nuclei", "nmap", "testssl", "naabu")   # the families slots_of sizes; others get 1 slot
+FRAGILE_REFUSAL = "fragile (scope.fragile): only discovery and port listing may touch "
 
 
 def siem_ssh_argv(args: list[str], siem_host: str | None) -> list[str]:
@@ -135,6 +149,7 @@ class Guard:
         if not self.tool_paths.get(tool):
             raise Refused(f"tool {tool!r} is not installed")
         final, targets = grammar.vet(list(args), self.ctx)
+        self._refuse_deep_on_fragile(tool, final, targets)
         names = call_names(args, self.ctx)
         if tool == "nuclei":
             final = self._nuclei_limits(final, targets)
@@ -145,6 +160,29 @@ class Guard:
         elif tool == "nmap":
             final = self._nmap_limits(final, targets, exclusive)
         return final, targets, names
+
+    def _refuse_deep_on_fragile(self, tool: str, final: list[str], targets: list[str]) -> None:
+        """Refused for a deep call (grammar.probe_depth) that touches a fragile host: any of its
+        addresses (`_call_ips`) fragile, a range target overlapping a fragile network, or a target
+        that gives no IPv4 address to check. A shallow call passes as it always did."""
+        if probe_depth(tool, final) == "shallow":
+            return
+        hosts = sorted(_call_ips(final, targets))
+        if not hosts:       # a backstop: grammar.vet already refuses a call with no target
+            raise Refused(f"a {tool} call is a deep probe and names no address to check against "
+                          "scope.fragile")
+        nets = {host: _host_or_range(host) for host in hosts}
+        unread = [host for host, net in nets.items() if net is None]
+        if unread:
+            raise Refused(f"target {unread[0]!r} gives no IPv4 address: a {tool} call is a deep "
+                          "probe, so every address it touches is checked against scope.fragile")
+        scope = self.ctx.scope       # an address asks is_fragile, the one test every reader shares
+        touched = [host for host, net in nets.items()
+                   if (scope.is_fragile(host) if parse_ipv4(host) is not None
+                       else scope.overlaps_fragile(net))]
+        if touched:
+            touched.sort(key=lambda host: (nets[host].network_address, nets[host].prefixlen))
+            raise Refused(FRAGILE_REFUSAL + ", ".join(touched))
 
     def _audit_allowed(self, tool: str, final: list[str], targets: list[str],
                        names: tuple[str, ...], slot: Slot | None = None,
@@ -423,15 +461,34 @@ class Guard:
 def _call_ips(final: list[str], targets: list[str]) -> frozenset[str]:
     """The addresses a vetted call sends to, for the budget's per-IP ledger: each target's host (a
     URL's, an ip:port's, each of a comma list's). A testssl name target counts as the address its
-    `--ip` pins it to; any other target that is no address counts as itself."""
+    `--ip` pins it to; any other target that is no address counts as itself. An address pin is
+    always counted too, since testssl sends to it (review of #10, I-1: the grammar refuses a pin on
+    a call naming no host, and this keeps the fragile check and the ledger right regardless)."""
     pin = final[final.index("--ip") + 1] if "--ip" in final else None
-    ips = set()
+    pinned = pin if pin is not None and parse_ipv4(pin) is not None else None
+    ips = {pinned} if pinned is not None else set()
     for target in targets:
         hosts = [urlsplit(target).hostname or ""] if "://" in target else \
             [part.partition(":")[0] for part in target.split(",")]
         for host in hosts:
             ips.add(pin if parse_ipv4(host) is None and pin not in (None, "one") else host)
     return frozenset(ips)
+
+
+def _host_or_range(host: str) -> Net | None:
+    """One `_call_ips` entry as a network: a literal IPv4 as its /32, a range written as a network
+    address (`a.b.c.d/n`, no host bits: never widened into addresses nobody wrote), else None."""
+    addr = parse_ipv4(host)
+    if addr is not None:
+        return Net(f"{addr}/32")
+    base, sep, prefix = host.partition("/")
+    if not sep or parse_ipv4(base) is None or not prefix.isascii() or not prefix.isdigit() \
+            or len(prefix) > 2:
+        return None
+    try:
+        return Net(f"{base}/{int(prefix)}", strict=True)
+    except ValueError:
+        return None
 
 
 def _kill_group(proc: subprocess.Popen, grace: float = 5.0) -> None:

@@ -145,15 +145,16 @@ def test_an_allowed_name_call_audits_the_name(tmp_path):
 
 def test_stop_kills_tool_and_its_children(ctx, tmp_path):
     script = tmp_path / "sleeper.sh"
-    script.write_text('#!/bin/sh\nsleep "$1" &\nwait\n')
+    script.write_text('#!/bin/sh\nsleep "$2" &\nwait\n')
     script.chmod(0o755)
-    g = make_guard(ctx, tmp_path, {"sleeper": str(script)},
-                   {"sleeper": Grammar(positional=int_between(1, 60))})
+    # `-s SECONDS IP`: a call's target is an address (an unknown tool is a deep probe, and a deep
+    # probe whose target gives no IPv4 is refused: ONE-LIST #10, R10-5)
+    g = make_guard(ctx, tmp_path, {"sleeper": str(script)}, {"sleeper": SLEEPER_GRAMMAR})
     outcome = {}
 
     def worker():
         try:
-            g.call("sleeper", ["30"], "sleep.log")
+            g.call("sleeper", ["-s", "30", "192.0.2.5"], "sleep.log")
         except Stopped:
             outcome["stopped"] = True
 
@@ -203,10 +204,11 @@ def test_sigint_in_the_main_thread_stops_the_tool_without_deadlock(ctx, tmp_path
         raise Hung("SIGINT did not stop the call within 20 s (deadlock)")
 
     script = tmp_path / "sleeper.sh"
-    script.write_text('#!/bin/sh\nsleep "$1" &\nwait\n')
+    script.write_text('#!/bin/sh\nsleep "$2" &\nwait\n')
     script.chmod(0o755)
-    g = make_guard(ctx, tmp_path, {"sleeper": str(script)},
-                   {"sleeper": Grammar(positional=int_between(1, 60))})
+    # `-s SECONDS IP`: a call's target is an address (an unknown tool is a deep probe, and a deep
+    # probe whose target gives no IPv4 is refused: ONE-LIST #10, R10-5)
+    g = make_guard(ctx, tmp_path, {"sleeper": str(script)}, {"sleeper": SLEEPER_GRAMMAR})
     old_int, old_alrm = signal.getsignal(signal.SIGINT), signal.signal(signal.SIGALRM, alarm)
     try:
         install_stop_handler(g)
@@ -214,7 +216,7 @@ def test_sigint_in_the_main_thread_stops_the_tool_without_deadlock(ctx, tmp_path
         signal.alarm(20)
         started = time.time()
         with pytest.raises(Stopped):
-            g.call("sleeper", ["30"], "sleep.log")
+            g.call("sleeper", ["-s", "30", "192.0.2.5"], "sleep.log")
         assert time.time() - started < 15
     finally:
         signal.alarm(0)
@@ -612,7 +614,7 @@ MOVED = "the call's addresses changed while it waited for its slot"
 
 @pytest.mark.parametrize("rewrite,reason", [
     ("198.51.100.5:443", "198.51.100.5"),          # out of scope: the grammar refuses the line
-    ("192.0.2.200:443", MOVED),                    # fragile: an address the slot does not hold
+    ("192.0.2.200:443", "fragile (scope.fragile)"),  # fragile: the guard's own check (ONE-LIST #10)
     ("192.0.2.6:443", MOVED),                      # in scope, but another device
     ("--protocols 192.0.2.5:443", "not the canonical"),   # the same IP, a line testssl must not get
 ])
