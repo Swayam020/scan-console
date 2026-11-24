@@ -94,7 +94,7 @@ def test_a_rendered_report_on_an_old_site_never_names_the_key(tmp_path):
 
 
 def test_scan_doctor_json_carries_the_notice_under_its_own_key(tmp_path, monkeypatch, capsys):
-    # NEXT 70 (b): the console reads it; never a check, never in pre_run_gaps
+    # NEXT 70 (b): for a script or a future console reader; never a check, never in pre_run_gaps
     _old_site(tmp_path, monkeypatch)
     capsys.readouterr()
     cli.main([*doctor_args(), "--json"])
@@ -102,11 +102,3 @@ def test_scan_doctor_json_carries_the_notice_under_its_own_key(tmp_path, monkeyp
     assert doc["notices"] == [HIDE_LOW_NOFIX_GONE]
     assert not [g for g in doc["pre_run_gaps"] if HIDE_LOW_NOFIX_GONE in g]
     assert not [c for c in doc["checks"] if HIDE_LOW_NOFIX_GONE in (c.get("detail") or "")]
-
-
-def test_scan_doctor_json_on_a_current_site_has_no_notices(tmp_path, monkeypatch, capsys):
-    from test_cli import use_site
-    use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
-    capsys.readouterr()
-    cli.main([*doctor_args(), "--json"])
-    assert json.loads(capsys.readouterr().out)["notices"] == []

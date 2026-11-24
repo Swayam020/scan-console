@@ -642,7 +642,6 @@ def test_the_gaps_box_starts_the_run_anyway_and_passes_the_flag(tmp_path, monkey
     assert "--allow-gaps" not in launcher.argvs[0]
 
 
-
 def test_the_new_scan_page_says_a_retired_site_key_does_nothing(tmp_path, monkeypatch):
     # NEXT 70 (b): the console says what `scan doctor` prints as `scan: note:`, as a note, not a gap
     import yaml
@@ -656,3 +655,23 @@ def test_the_new_scan_page_says_a_retired_site_key_does_nothing(tmp_path, monkey
     html = client.get("/scans/new", params={"site": SITE}).text
     assert "site-notices" in html and HIDE_LOW_NOFIX_GONE in html
     assert "Before this scan can start:" not in html          # it stops nothing
+
+
+def test_a_refused_post_still_shows_the_site_note_outside_the_cannot_start_box(tmp_path,
+                                                                               monkeypatch):
+    # NEXT 70 (f): a POST refused for another reason (no stage) still says the retired key's note,
+    # in its own box, never as one of the reasons the scan cannot start
+    import yaml
+    from scanengine.site import HIDE_LOW_NOFIX_GONE
+    app, _, client = build(tmp_path, monkeypatch)
+    yml = tmp_path / "sites" / SITE / "site.yml"
+    cfg = yaml.safe_load(yml.read_text())
+    cfg["vulns"] = {"hide_low_nofix": True}
+    yml.write_text(yaml.safe_dump(cfg))
+    resp = post(client, app, stages=None)
+    assert resp.status_code == 400
+    html = resp.text
+    assert "site-notices" in html and HIDE_LOW_NOFIX_GONE in html
+    start = html.index("This scan cannot start:")
+    refused = html[start:html.index("</div>", start)]          # the refusal box, up to its end
+    assert HIDE_LOW_NOFIX_GONE not in refused and "site-notices" not in refused

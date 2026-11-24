@@ -1316,9 +1316,9 @@ def test_doctor_confirm_without_a_name_to_record_refuses_and_writes_nothing(tmp_
 
 def test_doctor_json_prints_one_object_with_the_six_keys_and_no_human_line(tmp_path, monkeypatch,
                                                                             capsys):
-    """The console's reading of the same host: one object on stdout and nothing beside it, so it
-    parses whole, and the gaps a run would carry under `pre_run_gaps` — never a bare `gaps`, which is
-    the analyst's word."""
+    """For a script or a future console reader (the console runs the doctor in-process): one
+    object on stdout and nothing beside it, so it parses whole, and the gaps a run would carry under
+    `pre_run_gaps` — never a bare `gaps`, which is the analyst's word."""
     site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
     approve(site)
     planted = environment.load(site.dir)

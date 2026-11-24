@@ -1757,9 +1757,10 @@ def cmd_doctor(args) -> int:
                                host=scopeprop.read_host)
     blocked = doctor.blocking(checks)
     if args.json:
-        # The console's reading of the same host: one object on stdout and nothing beside it, so it
-        # parses whole. The gaps a run would carry are under constraint 7's name and never the
-        # analyst's bare `gaps` (`scanengine/report.py`: `NOTE_KEYS`).
+        # For a script or a future console reader (the console runs the doctor in-process,
+        # app/web_scans.py): one object on stdout and nothing beside it, so it parses whole. The
+        # gaps a run would carry are under constraint 7's name and never the analyst's bare `gaps`
+        # (`scanengine/report.py`: `NOTE_KEYS`).
         print(json.dumps({"site": site.name, "detected_at": d.detected_at if d else None,
                           "descriptor": asdict(d) if d else None,
                           "checks": [asdict(c) for c in checks],
