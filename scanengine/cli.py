@@ -1078,6 +1078,10 @@ def cmd_site_new(args) -> int:
     return 0
 
 
+TOKEN_MISMATCH = "the token does not match: the screen changed"   # TOKEN_CHANGED's first half
+QUICKSTART_STOPPED = "no acknowledgement written; nothing scanned"
+
+
 def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, label: str,
                  again: str, scans: bool = False) -> int:
     """`scan site authorise`'s screen and write, for `scan quickstart` too: one
@@ -1094,13 +1098,13 @@ def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, l
     token_now = snap.token
     if token is None:
         if scans:
-            return _refused(f"{label}: nothing written or scanned; to acknowledge this network and "
+            return _refused(f"{label}: {QUICKSTART_STOPPED}; to acknowledge this network and "
                             f"scan it, run {again} --i-am-authorised {token_now}")
         return _refused(f"{label}: nothing written; to acknowledge, run {again} "
                         f"--i-am-authorised {token_now}")
     if token != token_now:
-        if scans:
-            return _refused(f"{label}: {authorisation.TOKEN_CHANGED}; nothing written or scanned. "
+        if scans:       # one instruction: the caller's own line, not TOKEN_CHANGED's
+            return _refused(f"{label}: {TOKEN_MISMATCH}; {QUICKSTART_STOPPED}. "
                             f"To acknowledge the screen above, run {again} --i-am-authorised "
                             f"{token_now}")
         return _refused(f"{label}: {authorisation.TOKEN_CHANGED}; nothing written")
@@ -1203,6 +1207,7 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                 unchanged = before == [f.read_bytes() if f.exists() else None for f in files]
                 written = not unchanged
                 replaced = old if old != [n.cidr for n in networks] else []
+    args.replaced = replaced                  # what the write took out of scope.allow, for quickstart
 
     if args.json:      # one object on stdout, for the console (UX1) [R:S12]; a refusal goes to stderr
         print(json.dumps({"site": site.name,
@@ -1263,10 +1268,11 @@ def cmd_quickstart(args) -> int:
 
     1. the site, made by `scan site new`'s own half with every default when it does not exist;
     2. `scan scope propose --write` from one read of this host (`--replace` never implied, so a
-       hand-edited scope.allow stops here); the template's example deny and fragile lines are cut
+       scope.allow whose first line is not PROPOSED_MARK stops here); the template's example deny and fragile lines are cut
        there, and nothing is added to them (QA-ZERO-KNOW-1);
     3. acknowledged, and `check_ack` finds nothing changed: straight on, never asked per scan
-       (D-24a). Otherwise `scan site authorise`'s screen from one snapshot taken after the write,
+       (D-24a), unless the write undid a hand narrowing (every CIDR it replaced lies strictly inside
+       the new network): then one stop, so the widening is seen (pen ruling). Otherwise `scan site authorise`'s screen from one snapshot taken after the write,
        and exit 2 with the exact line to type unless `--i-am-authorised` is that snapshot's token;
     4. `scan run` in free mode, whose own gate judges the acknowledgement again, runs the doctor
        and re-reads the environment;
@@ -1277,29 +1283,54 @@ def cmd_quickstart(args) -> int:
         print(f"site {args.site}: created {d}")
     site = load_site(args.site)
     host = scopeprop.read_host()          # one read: the proposal, its write and the screen
-    networks = [n for n in scopeprop.propose(*host).networks if n.cidr not in args.remove]
+    proposed = scopeprop.propose(*host).networks
+    networks = [n for n in proposed if n.cidr not in args.remove]
     argv = ["scope", "propose", "--site", args.site, "--write"]
     for cidr in args.remove:
         argv += ["--remove", cidr]
-    rc = cmd_scope_propose(build_parser().parse_args(argv), host_texts=host, show_next=False)
+    propose_args = build_parser().parse_args(argv)
+    rc = cmd_scope_propose(propose_args, host_texts=host, show_next=False)
     if rc:
-        if len(networks) > 1 and authorisation.site_refusal(site) is None:   # ONECLICK-2 F
+        # ONECLICK-2 F: one line per choice, only when every --remove was a proposed network (an
+        # unknown one is propose's own refusal, said alone)
+        known = set(args.remove) <= {n.cidr for n in proposed}
+        if len(networks) > 1 and known and authorisation.site_refusal(site) is None:
             for keep in networks:
                 others = [n.cidr for n in networks if n is not keep]
                 print(f"quickstart: to scan {keep.cidr}, run {_quickstart_line(args, *others)}",
                       file=sys.stderr)
         return rc
     (network,) = networks                 # propose wrote exactly this one network
-    ack = authorisation.load_acknowledgement(site)
+    reasons = []                          # why a site acknowledged before is asked again
+    try:
+        ack = authorisation.load_acknowledgement(site)
+    except authorisation.AuthorisationError as exc:
+        if authorisation.previous_version(site) is None:
+            raise                         # edited, unreadable, copied: a refusal, as in scan run
+        ack, reasons = None, [str(exc)]   # another engine's file: replaced whole by a new one
     problems = authorisation.check_ack(ack, site, network)
+    if ack is not None:
+        # the half read is _acknowledge's own refusal line, never a reason to ask
+        reasons += [p for p in problems if p != authorisation.GATEWAY_RETRY]
     if problems:
-        if ack is not None:               # why a site acknowledged before is asked again
-            for problem in problems:
-                print(f"quickstart: asks again: {problem}")
+        for reason in reasons:
+            print(f"quickstart: asks again: {reason}")
         rc = _acknowledge(site, network, args.i_am_authorised, label="quickstart",
                           again=_quickstart_line(args), scans=True)
         if rc:
             return rc
+    else:
+        new = ipaddress.IPv4Network(network.cidr)
+        held = [ipaddress.IPv4Network(c) for c in getattr(propose_args, "replaced", [])]
+        if held and all(h.subnet_of(new) and h != new for h in held):
+            # pen ruling: the write undid a hand narrowing; say so once, scan nothing
+            was = ", ".join(map(str, held))
+            return _refused(f"quickstart: scope.allow held {was} and now holds all of {new}; "
+                            f"nothing scanned. Run the same line again to scan {new}; to scan "
+                            f"only {was}, put {was} back in scope.allow, delete its first line, "
+                            f"then use scan run --site {site.name}")
+        if args.i_am_authorised is not None:
+            print("already acknowledged: --i-am-authorised not used")
     run = build_parser().parse_args(["run", "--site", args.site, "--profile", args.profile])
     rc = cmd_run(run)
     run_dir = getattr(run, "run_dir", None)   # set by cmd_run once its run folder exists

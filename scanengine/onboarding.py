@@ -193,11 +193,15 @@ def new_site(root: Path, draft: SiteDraft, *, template: Path | None = None) -> P
 
 
 def host_timezone(localtime: Path | None = None) -> tuple[str, str | None]:
-    """This host's timezone, read from where /etc/localtime points (`.../zoneinfo/Area/City`), and
-    None; or UTC and a note saying so when the link names no zone this host knows."""
+    """This host's timezone, read from where /etc/localtime points (`.../zoneinfo/Area/City`, a
+    leading `posix/` or `right/` subtree dropped), and None; or UTC and a note saying so when the
+    link names no zone this host knows. A /etc/localtime that is a copied file, not a link, names
+    no zone: it stays UTC with the note (the operator sets site.yml's timezone)."""
     link = Path(localtime) if localtime is not None else LOCALTIME
     target = str(link.resolve())
     name = target.split("zoneinfo/", 1)[1] if "zoneinfo/" in target else ""
+    for tree in ("posix/", "right/"):
+        name = name.removeprefix(tree)
     if name:
         try:
             ZoneInfo(name)

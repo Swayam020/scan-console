@@ -207,42 +207,48 @@ uv run scan quickstart --i-am-authorised TOKEN            # acknowledges that sc
 ```
 
 `scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]`
-chains the commands below and adds no gate of its own (`scanengine/cli.py:1260-1309`):
+chains the commands below and adds no gate of its own (`scanengine/cli.py:1265-1340`):
 
 1. **The site.** `sites/local/` (or `--site NAME`) is made if it is missing, by `scan site new`'s
    own code with its defaults: display name = the name, this host's timezone (UTC with a note when
    `/etc/localtime` names none), `~/nuclei-templates`, `--siem none` (`scanengine/cli.py:1050-1066`,
-   `scanengine/onboarding.py:195-208`). `scan site new` takes the same defaults when a flag is left out.
+   `scanengine/onboarding.py:195-212`). `scan site new` takes the same defaults when a flag is left out.
 2. **The scope.** This machine's own network is proposed from its interfaces and gateway and written
-   as `scope.allow` (`scan scope propose --write`, one read of the host: `scanengine/cli.py:1279-1284`).
-   A `scope.allow` edited by hand stops it (`--replace` is never implied, `scanengine/onboarding.py:323`).
-   Two attached networks stop it with one line per choice, naming `--remove` (`scanengine/cli.py:1286-1290`).
+   as `scope.allow` (`scan scope propose --write`, one read of the host: `scanengine/cli.py:1285-1292`).
+   `--replace` is never implied: a `scope.allow` whose first line is no longer `# written by scan scope
+   propose` stops it (`scanengine/onboarding.py:327`); one that keeps that line is rewritten to this
+   machine's whole network (and quickstart then stops once, so you see it: `scanengine/cli.py:1322-1331`).
+   Two attached networks stop it with one line per choice, naming `--remove` (`scanengine/cli.py:1293-1302`).
 3. **The acknowledgement, once.** A network not yet acknowledged gets the `scan site authorise`
    screen: the statement, the network, its gateway, address count and discover estimate, every
    deny, fragile and intensity value it binds, and the token over all of them
-   (`scanengine/authorisation.py:547-571`). The run stops there, exit 2, nothing written or scanned,
-   printing the exact line to type: `scan quickstart --site local --i-am-authorised TOKEN`
-   (`scanengine/cli.py:1095-1098`). The token is taken after the scope is written, from one read;
-   a token for another screen (a deny line changed since) is refused, nothing written or scanned,
-   and the new screen's token printed (`scanengine/cli.py:1101-1105`). A gateway known by address but
-   not yet in the neighbour table gets "retry in a moment" and no token (`scanengine/cli.py:1089-1090`).
+   (`scanengine/authorisation.py:547-571`). The run stops there, exit 2, no acknowledgement written,
+   nothing scanned, printing the exact line to type: `scan quickstart --site local --i-am-authorised
+   TOKEN` (`scanengine/cli.py:1099-1102`). The token is taken after the scope is written, from one
+   read; a token for another screen (a deny line changed since) is refused, no acknowledgement
+   written, nothing scanned, and the new screen's token printed with the line to type
+   (`scanengine/cli.py:1105-1109`). A gateway known by address but not yet in the neighbour table
+   gets "retry in a moment" and no token (`scanengine/cli.py:1093-1094`).
 4. **The run.** `scan run --site local --profile standard` with no engagement: its own gate judges
    the acknowledgement again, runs the doctor and re-reads the environment; then the report's path
-   is printed (`scanengine/cli.py:1303-1308`).
+   is printed (`scanengine/cli.py:1334-1339`).
 
 **What asks again** (`check_ack`, `scanengine/authorisation.py:473-534`): another network, or the
 same range behind another gateway (`:460-470`); a changed statement (`:489`); an acknowledgement
 written on another machine (`:514`); a deny or fragile entry removed since (`:521`, `:524`); an
-intensity value above the acknowledged one (`:529`); an engine that writes another file version
-(`:267`). **What never asks again:** another scan of the same network, an added deny or fragile
-entry, a lower intensity, another profile (`scanengine/cli.py:1294-1301`). A site with any engagement is a
-managed site and is refused (`scanengine/authorisation.py:105-111`).
+intensity value above the acknowledged one (`:529`); an acknowledgement file another engine version
+wrote (`:267`; quickstart shows the screen again, `scanengine/cli.py:1305-1310`). **What never asks
+again:** another scan of the same network, a move back to a network acknowledged before (each is kept
+in the list), an added deny or fragile entry, a lower intensity, another profile
+(`scanengine/cli.py:1311-1333`). A `--i-am-authorised` given for a network already acknowledged is
+not used (`:1332-1333`). A site with any engagement is a managed site and is refused
+(`scanengine/authorisation.py:105-111`).
 
 **8 h.** A free run's guard starts no tool after 8 h (`scanengine/authority.py:29`, `:70`;
 `scanengine/cli.py:571`).
 
 **An empty `scope.deny` is normal here.** The template's example deny and fragile lines are cut when
-the scope is written (`scanengine/onboarding.py:333`) and quickstart adds none: the scanner knows
+the scope is written (`scanengine/onboarding.py:337`) and quickstart adds none: the scanner knows
 nothing about the network yet. Every run still prints the empty-deny warning
 (`scanengine/cli.py:564`, `scanengine/doctor.py:138`); quickstart never sets `no_deny_list:`. The
 fragile devices are found by the run itself: after `ports`, Z0 marks them fragile for every later
