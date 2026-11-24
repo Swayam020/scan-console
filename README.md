@@ -94,6 +94,7 @@ uv sync
 uv run pytest -q
 uv run scan tools                 # what is installed / privileged
 uv run scan update-oui            # once: IEEE vendor list (or `scan import-oui FILE` offline)
+uv run scan quickstart             # free/internal: this machine's network, acknowledged once, scanned
 uv run scan site new NAME --display-name D --timezone T --nuclei-templates P --siem none
 uv run scan doctor --site S --detect   # what this host and this site cannot do, before a run costs it
 
@@ -205,6 +206,68 @@ speak those four tiers. The section and `vulns.json` (`{knowledge_base, vulns, r
 carry a "Knowledge base as of: NVD …, OVAL …, KEV …, EPSS …" line from the KB's feed dates. A
 rebuild whose step is skipped renames an earlier `vulns.json` to `vulns.stale.json`, never read.
 
+## One-click free run
+
+For a free/internal user on a network nobody has described: one command, no range typed, no scope
+file edited, no engagement form.
+
+```bash
+uv run scan quickstart                                    # stops at the screen and prints its token
+uv run scan quickstart --i-am-authorised TOKEN            # acknowledges that screen once, then scans
+```
+
+The second command scans at once. Before it, on any real network, do the runbook's [Before the window](docs/ops/runbook.md#before-the-window) steps (the window logged first, the scan checklist): quickstart replaces none of them.
+
+`scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]`
+chains the commands below and adds no gate of its own (`scanengine/cli.py:1269-1346`):
+
+1. **The site.** `sites/local/` (or `--site NAME`) is made if it is missing, by `scan site new`'s
+   own code with its defaults: display name = the name, this host's timezone (UTC with a note when
+   `/etc/localtime` names none), `~/nuclei-templates`, `--siem none` (`scanengine/cli.py:1054-1070`,
+   `scanengine/onboarding.py:195-212`). `scan site new` takes the same defaults when a flag is left out.
+2. **The scope.** This machine's own network is proposed from its interfaces and gateway and written
+   as `scope.allow` (`scan scope propose --write`, one read of the host: `scanengine/cli.py:1289-1296`).
+   `--replace` is never implied: a `scope.allow` whose first line is no longer `# written by scan scope
+   propose` stops it (`scanengine/onboarding.py:327`); one that keeps that line is rewritten to this
+   machine's whole network (and quickstart then stops once, so you see it: `scanengine/cli.py:1326-1337`).
+   Two attached networks stop it with one line per choice, naming `--remove` (`scanengine/cli.py:1297-1306`).
+3. **The acknowledgement, once.** A network not yet acknowledged gets the `scan site authorise`
+   screen: the statement, the network, its gateway, address count and discover estimate, every
+   deny, fragile and intensity value it binds, and the token over all of them
+   (`scanengine/authorisation.py:547-571`). The run stops there, exit 2, no acknowledgement written,
+   nothing scanned, printing the exact line to type: `scan quickstart --site local --i-am-authorised
+   TOKEN` (`scanengine/cli.py:1103-1106`). The token is taken after the scope is written, from one
+   read; a token for another screen (a deny line changed since) is refused, no acknowledgement
+   written, nothing scanned, and the new screen's token printed with the line to type
+   (`scanengine/cli.py:1109-1113`). A gateway known by address but not yet in the neighbour table
+   gets "retry in a moment" and no token (`scanengine/cli.py:1097-1098`).
+4. **The run.** `scan run --site local --profile standard` with no engagement: its own gate judges
+   the acknowledgement again, runs the doctor and re-reads the environment; then the report's path
+   is printed (`scanengine/cli.py:1340-1345`).
+
+**What asks again** (`check_ack`, `scanengine/authorisation.py:473-534`): another network, or the
+same range behind another gateway (`:460-470`); a changed statement (`:489`); an acknowledgement
+written on another machine (`:514`); a deny or fragile entry removed since (`:521`, `:524`); an
+intensity value above the acknowledged one (`:529`); an acknowledgement file another engine version
+wrote (`:267`; quickstart shows the screen again, `scanengine/cli.py:1309-1314`). **What never asks
+again:** another scan of the same network, a move back to a network acknowledged before (each is kept
+in the list), an added deny or fragile entry, a lower intensity, another profile
+(`scanengine/cli.py:1315-1339`). A `--i-am-authorised` given for a network already acknowledged is
+not used (`:1338-1339`). A site with any engagement is a managed site and is refused
+(`scanengine/authorisation.py:105-111`).
+
+**8 h.** A free run's guard starts no tool after 8 h (`scanengine/authority.py:29`, `:70`;
+`scanengine/cli.py:575`).
+
+**An empty `scope.deny` is normal here.** The template's example deny and fragile lines are cut when
+the scope is written (`scanengine/onboarding.py:338`) and quickstart adds none: the scanner knows
+nothing about the network yet. Every run still prints the empty-deny warning
+(`scanengine/cli.py:568`, `scanengine/doctor.py:138`); quickstart never sets `no_deny_list:`. The
+fragile devices are found by the run itself: after `ports`, Z0 marks them fragile for every later
+stage (`scanengine/pipeline.py:225`, `:301`), and the screen says they are not part of the
+acknowledgement (`scanengine/authorisation.py:62`). Not built yet: `scan quickstart --json` for
+the console's button (UX1).
+
 ## Sites and engagements
 
 A **site** (`sites/<site>/`, git-ignored except `sites/example/`; `SCAN_SITES_DIR` moves them) is
@@ -267,7 +330,9 @@ order that works:
 1. `scan site new NAME --display-name D --timezone T --nuclei-templates P --siem none|wazuh` —
    `sites/NAME/` made from the committed example: the three scope files copied, a generated
    `site.yml`, a `rules.yml` holding no role (the example's one role is the example's), an empty
-   `engagements/`. It prints the folder, then these commands in this order.
+   `engagements/`. Every flag but NAME has a default (the name, this host's timezone,
+   `~/nuclei-templates`, `none`). It prints the folder, then `scan quickstart --site NAME` for a
+   free/internal site (above), then, for a managed client, these commands in this order.
 2. Edit the three scope files — `scope.allow`, `scope.deny`, `scope.fragile` — by hand, never from
    the UI. The copied example allows `192.0.2.0/24` and nothing else, and an approval hashes these
    three files, so write the scope before the engagement that binds it, not after.

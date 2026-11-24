@@ -17,6 +17,7 @@ INET_RE = re.compile(r"^\s+inet (\d+\.\d+\.\d+\.\d+) (?:--> \S+ )?netmask 0x([0-
 # `? (192.0.2.1) at 0:0:5e:0:53:a on en0 ifscope [ethernet]`; `(incomplete)` is not an address
 ARP_RE = re.compile(r"^\S+ \((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on (\S+)(.*)$")
 ROUTE_IFACE_RE = re.compile(r"^\s*interface: (\S+)", re.M)
+ROUTE_GATEWAY_RE = re.compile(r"^\s*gateway: (\d+\.\d+\.\d+\.\d+)", re.M)
 BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
 
 
@@ -53,8 +54,10 @@ def run(argv, **kw):
 def _darwin_ip(args: list[str]) -> str:
     words = [a for a in args if not a.startswith("-")]
     if words[:2] == ["route", "get"] and len(words) == 3:
-        iface = ROUTE_IFACE_RE.search(_out(["route", "-n", "get", words[2]]))
-        return route_src_line(words[2], iface.group(1), _out(["ifconfig"])) if iface else ""
+        route = _out(["route", "-n", "get", words[2]])
+        iface, gw = ROUTE_IFACE_RE.search(route), ROUTE_GATEWAY_RE.search(route)
+        return route_src_line(words[2], iface.group(1), _out(["ifconfig"]),
+                              gw.group(1) if gw else None) if iface else ""
     if words[:1] == ["addr"]:
         return ifconfig_to_ip_addr(_out(["ifconfig"]))
     if words[:1] == ["neigh"]:
@@ -99,16 +102,21 @@ def arp_to_ip_neigh(text: str) -> str:
             continue
         addr, mac, iface, rest = entry.groups()
         mac = ":".join(octet.zfill(2) for octet in mac.lower().split(":"))
-        if mac == BROADCAST_MAC or "permanent" in rest.split():
+        if mac == BROADCAST_MAC or ipaddress.ip_address(addr).is_multicast:
             continue
-        lines.append(f"{addr} dev {iface} lladdr {mac} STALE")
+        # BSD `permanent` (own addresses, `arp -s` statics): kept as PERMANENT, which host discovery
+        # never reads (parsers.NEIGH_LIVE) and the gateway lookup does (ONECLICK-3)
+        state = "PERMANENT" if "permanent" in rest.split() else "STALE"
+        lines.append(f"{addr} dev {iface} lladdr {mac} {state}")
     return "".join(f"{line}\n" for line in lines)
 
 
-def route_src_line(target: str, iface: str, ifconfig_text: str) -> str:
+def route_src_line(target: str, iface: str, ifconfig_text: str, gateway: str | None = None) -> str:
     """The `TARGET dev IFACE src ADDR` line `ip -4 route get` prints, from the interface macOS
     `route -n get` named: that interface's address on the target's own subnet when it has one (an
-    interface may carry aliases), else its first address; nothing when it has none."""
+    interface may carry aliases), else its first address; nothing when it has none. A `gateway:`
+    in the same `route` output is printed as `via GATEWAY`, as `ip` does."""
+    via = f" via {gateway}" if gateway else ""
     first = None
     for line in ifconfig_to_ip_addr(ifconfig_text).splitlines():
         fields = line.split()
@@ -116,9 +124,9 @@ def route_src_line(target: str, iface: str, ifconfig_text: str) -> str:
             continue
         mine = ipaddress.IPv4Interface(fields[3])
         if _in_network(target, mine.network):
-            return f"{target} dev {iface} src {mine.ip}\n"
+            return f"{target}{via} dev {iface} src {mine.ip}\n"
         first = first or mine
-    return f"{target} dev {iface} src {first.ip}\n" if first else ""
+    return f"{target}{via} dev {iface} src {first.ip}\n" if first else ""
 
 
 def _in_network(target: str, network: ipaddress.IPv4Network) -> bool:

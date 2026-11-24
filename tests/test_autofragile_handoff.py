@@ -243,7 +243,7 @@ def test_the_hand_off_widens_ctx_scope_and_the_guard_before_versions(tmp_path):
     assert counts["auto_fragile_count"] == 1 and isinstance(counts["auto_fragile_s"], float)
     assert state.stages["ports"].state == "done" and state.state == "done"
     saved = json.loads((run / "run.json").read_text())
-    assert saved["auto_fragile"] == state.auto_fragile and saved["schema_version"] == "1.2"
+    assert saved["auto_fragile"] == state.auto_fragile and saved["schema_version"] == "1.3"
 
 
 def test_the_inventory_marks_the_auto_host_fragile(tmp_path):
@@ -424,8 +424,8 @@ def test_a_recorded_set_that_cannot_be_applied_skips_the_deep_stages(tmp_path):
 
 # --- 5. run.json 1.2 -------------------------------------------------------------------------------
 
-def test_run_schema_is_1_2():
-    assert RUN_SCHEMA == "1.2"
+def test_run_schema_is_1_3():
+    assert RUN_SCHEMA == "1.3"          # 1.2 added auto_fragile; 1.3 authorisation (D-24a)
 
 
 @pytest.mark.parametrize("value", [None, {}, {PRINTER: {"signature": "printer-ports",
@@ -436,7 +436,7 @@ def test_auto_fragile_round_trips(tmp_path, value):
     st.auto_fragile = value
     st.save(tmp_path)
     raw = json.loads((tmp_path / "run.json").read_text())
-    assert raw["schema_version"] == "1.2" and raw["auto_fragile"] == value
+    assert raw["schema_version"] == "1.3" and raw["auto_fragile"] == value
     assert RunState.load(tmp_path).auto_fragile == value
 
 

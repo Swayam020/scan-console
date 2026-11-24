@@ -41,6 +41,11 @@ def test_parse_nmap_skips_a_host_whose_ipv4_is_not_an_address(tmp_path):
     assert hosts["192.0.2.5"]["ports"][0]["port"] == 22
 
 
+def test_parse_ip_neigh_never_reads_a_permanent_entry():
+    # ONECLICK-3: only the one-click gateway lookup accepts PERMANENT; host discovery does not
+    assert parse_ip_neigh("192.0.2.5 dev wlo1 lladdr aa:bb:cc:dd:ee:01 PERMANENT\n", {"192.0.2.5"}) == {}
+
+
 def test_parse_ip_neigh_keeps_live_wanted_only():
     text = ("192.0.2.5 dev wlo1 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n"
             "192.0.2.6 dev wlo1 lladdr aa:bb:cc:dd:ee:02 STALE\n"

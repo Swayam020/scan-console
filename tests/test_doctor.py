@@ -956,7 +956,8 @@ def test_a_site_with_no_approval_at_all_says_the_run_will_refuse(tmp_path):
     got = named(checks, "engagement")
     assert len(got) == 1 and got[0].ok is False
     assert got[0].detail == NO_ENGAGEMENT
-    assert got[0].fix == f"scan engagement new --site {lab.name} … (after editing scope.*)"
+    assert got[0].fix == (f"scan quickstart --site {lab.name} (free/internal), or "
+                          f"scan engagement new --site {lab.name} … (after editing scope.*)")
     assert got[0].blocking is True
     assert [c.detail for c in blocking(checks)] == [NO_ENGAGEMENT]
 

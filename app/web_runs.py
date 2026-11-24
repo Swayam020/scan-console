@@ -31,6 +31,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
+from scanengine import acktext
 from scanengine.run import RUN_ID_RE, check_schema
 from scanengine import cli, report, report_vulns, rulestats, vulns
 from scanengine.site import NAME_RE, SiteError, load_site
@@ -366,6 +367,7 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
             "site": site, "run_id": run_id, "run": status, "state": "starting",
             "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
             "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
+            "authorised": None,
             "summary": "", "artefacts": [], "failed": [], "unreadable": None, "vulns": None,
             "cves_csv": False, "targets": [], "targets_refused": [],
         })
@@ -384,6 +386,8 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
         "site": site, "run_id": run_id, "run": status, "state": status["state"],
         "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
         "current": status.get("current_stage"), "log_tail": tail,
+        # a free run's one-line authority (the report cover words it the same way); None otherwise
+        "authorised": None if status.get("engagement") else acktext.sentence(status.get("authorisation")),
         "summary": _summary(status), "artefacts": artefacts,
         # the scan stages that failed, which a `partial` run has to name (audit item 1), and the
         # artefacts this run wrote that this console cannot read (audit item 6)

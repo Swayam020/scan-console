@@ -32,8 +32,9 @@
       <h1><span class="mono">{{ run_id }}</span>
         <span class="chip chip-{{ light(state) }}"><span class="light light-{{ light(state) }}" aria-hidden="true"></span>{{ run_label(state) }}</span></h1>
       {% if run.range %}
-      <p class="lede">{{ site }} · {{ run.range }} on the <strong>{{ run.profile }}</strong> profile, engagement
-        {{ run.engagement or "none" }}.</p>
+      <p class="lede">{{ site }} · {{ run.range }} on the <strong>{{ run.profile }}</strong> profile{% if authorised %}.
+        {{ authorised }}{% else %}, engagement
+        {{ run.engagement or "none" }}.{% endif %}</p>
       {% else %}
       <p class="lede">{{ site }}</p>
       {% endif %}
@@ -136,7 +137,7 @@
       <span class="s mono">{{ run.range or "–" }}</span></div>
     <div class="stat"><span class="k">Scanner</span>
       <span class="v mono">{{ run.scanner_ip or "–" }}</span>
-      <span class="s">{{ run.engagement or "no engagement" }}</span></div>
+      <span class="s">{{ "free/internal use" if authorised else (run.engagement or "no engagement") }}</span></div>
   </section>
 
   <section class="panel">
@@ -214,7 +215,8 @@
           <dt>Site</dt><dd>{{ site }}</dd>
           <dt>Range</dt><dd class="mono">{{ run.range }}</dd>
           <dt>Profile</dt><dd>{{ run.profile }}</dd>
-          <dt>Engagement</dt><dd>{{ run.engagement or "–" }}</dd>
+          {% if authorised %}<dt>Authorisation</dt><dd>{{ authorised }}</dd>
+          {% else %}<dt>Engagement</dt><dd>{{ run.engagement or "–" }}</dd>{% endif %}
           <dt>Scanner IP</dt><dd class="mono">{{ run.scanner_ip or "–" }}</dd>
           <dt>Started</dt><dd title="{{ run.started|exact }}">{{ run.started|when }}</dd>
           <dt>Elapsed</dt><dd class="elapsed">{{ elapsed }}</dd>

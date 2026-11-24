@@ -64,7 +64,7 @@ class RunInProgress(Exception):
 class ScanRequest:
     """What the New-scan form posts, in the order the engine's `run` command takes it."""
     site: str
-    engagement: str
+    engagement: str | None   # None: a free run, no --engagement (the engine reads the site's acknowledgement)
     range: str
     profile: str
     stages: list[str]
@@ -270,7 +270,9 @@ class ScanManager:
                 n += 1
                 run_id = f"{base}-{n}"
             argv = [self.python, "-m", "scanengine.cli", "run",
-                    "--site", req.site, "--engagement", req.engagement]
+                    "--site", req.site]
+            if req.engagement is not None:             # "" is still passed, and the engine refuses it
+                argv += ["--engagement", req.engagement]
             if req.range:
                 argv += ["--range", req.range]
             argv += ["--profile", req.profile, "--stages", ",".join(req.stages),

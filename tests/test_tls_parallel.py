@@ -552,7 +552,8 @@ def test_q2_cli_hands_the_resolved_source_to_the_stage_context():
         kw = {k.arg: k.value for k in call.keywords}
         assert "tls_parallel_source" in kw
         src = ast.unparse(kw["tls_parallel_source"])
-        assert "tls_parallel_source(site.intensity, eng.intensity)" in src or src == "parallel_source"
+        # the authority's intensity (an engagement's, or None for a free run): the one resolve_intensity reads
+        assert "tls_parallel_source(site.intensity, auth.intensity)" in src or src == "parallel_source"
 
 
 def test_one_port_named_http_by_nmap_and_https_by_httpx_is_one_target(tmp_path):

@@ -48,7 +48,7 @@
     <div><span>Run</span><b>{{ meta.run_id }}</b></div>
     <div><span>Range scanned</span><b>{{ meta.range }}</b></div>
     <div><span>Profile</span><b>{{ meta.profile }}</b></div>
-    <div><span>Engagement</span><b>{{ meta.engagement or "no engagement recorded" }}</b></div>
+    <div><span>{{ "Authorisation" if meta.authorised else "Engagement" }}</span><b>{{ meta.authorised or meta.engagement or "no engagement recorded" }}</b></div>
     <div><span>Scanner address</span><b>{{ meta.scanner_ip }}</b></div>
     <div><span>Run window</span><b>{{ meta.started }} to {{ meta.finished }}{% if meta.privileged %} (privileged){% endif %}</b></div>
     <div><span>Site folder</span><b>{{ meta.site or "no site recorded for this run" }}</b></div>

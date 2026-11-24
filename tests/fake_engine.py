@@ -38,7 +38,7 @@ def parse(argv):
     p = argparse.ArgumentParser(prog="fake engine")
     p.add_argument("cmd")                                       # "run", the manager's argv[3]
     p.add_argument("--site", required=True)
-    p.add_argument("--engagement", required=True)
+    p.add_argument("--engagement")                              # absent: a free run (D-24a)
     p.add_argument("--range", required=True)
     p.add_argument("--profile", required=True)
     p.add_argument("--stages", required=True)

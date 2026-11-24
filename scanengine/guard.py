@@ -22,10 +22,11 @@ by its ceiling. No caller can pass those flags; the grammar has none of them, an
 a call whose argv still carries a copy. nmap keeps the grammar's forced -T3; the guard's two limits
 follow it.
 
-The guard also holds the engagement's approved end (`not_after`): no tool starts once it has passed,
-and a call's timeout is capped at the seconds left in the window, so a run cannot keep sending
-packets past the time the client approved. A tool killed for that reason stops the run exactly as a
-user's Stop does, with "engagement window ended" as the reason the stage and the audit give.
+The guard also holds the run's authorised end (`not_after`): the engagement's approved end, or for a
+free run the acknowledgement's 8 h limit (`authority.FREE_RUN_MAX`). No tool starts once it has
+passed, and a call's timeout is capped at the seconds left in the window, so a run cannot keep sending
+packets past the time it was authorised for. A tool killed for that reason stops the run exactly as a
+user's Stop does, with "authorised window ended" as the reason the stage and the audit give.
 
 The guard holds every call to its tool family's concurrency budget (scanengine/budget.py): a call
 waits for a slot, and for no running call of its family to name one of its IPs, before its tool
@@ -90,7 +91,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
 
-WINDOW_ENDED = "engagement window ended"
+WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
 SLOTTED = ("nuclei", "nmap", "testssl", "naabu")   # the families slots_of sizes; others get 1 slot
@@ -144,7 +145,8 @@ class Stopped(Exception):
 
 
 class WindowEnded(Stopped):
-    """The approved engagement window closed under the run: the same stop, differently explained."""
+    """The authorised window (an engagement's approved end, or a free run's 8 h) closed under the
+    run: the same stop, differently explained."""
 
     stage_reason = WINDOW_ENDED
 
