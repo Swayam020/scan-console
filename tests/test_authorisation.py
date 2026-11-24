@@ -694,3 +694,23 @@ def test_judged_cidr_is_the_allow_that_passed(env):
     write_scope(site.dir, allow=["192.0.2.0/26"])
     assert authorisation.judged_cidr(load_acknowledgement(site), site, n) == "192.0.2.0/26"
     assert authorisation.judged_cidr(load_acknowledgement(site), site, net(**A, mac=MAC2)) is None
+
+
+def test_judged_cidr_is_none_when_scope_allow_changes_during_the_check(env, monkeypatch):
+    """The CIDR handed to the run is the one the check judged: an edit between the two reads is None."""
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    ack(site, n)
+    write_scope(site.dir, allow=["192.0.2.0/26"])
+    a = load_acknowledgement(site)
+    real, seen = authorisation.load_cidrs, []
+
+    def flipping(path):
+        if Path(path).name == "scope.allow":
+            seen.append(path)
+            if len(seen) > 2:                     # the check's own read came between: now edited
+                return real(path)[:0] + [__import__("ipaddress").IPv4Network("192.0.2.64/26")]
+        return real(path)
+    monkeypatch.setattr(authorisation, "load_cidrs", flipping)
+    assert authorisation.judged_cidr(a, site, n) is None

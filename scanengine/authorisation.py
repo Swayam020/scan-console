@@ -411,10 +411,12 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
 def judged_cidr(ack: Acknowledgement | None, site: Site, network: Network) -> str | None:
     """scope.allow's one CIDR when `check_ack` passes it on `network`, else None: the range a free
     run may scan, from the same read the check judged [R:S2]."""
+    before = load_cidrs(site.dir / "scope.allow")
     if check_ack(ack, site, network):
         return None
-    (allowed,) = load_cidrs(site.dir / "scope.allow")
-    return str(allowed)
+    after = load_cidrs(site.dir / "scope.allow")
+    # the file read after the check must be the one the check judged: an edit in between is None
+    return str(after[0]) if len(after) == 1 and list(before) == list(after) else None
 
 
 # -- the screen -------------------------------------------------------------------------------------
