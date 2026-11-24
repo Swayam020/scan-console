@@ -591,14 +591,16 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert args_a[:2] == ["-u", "http://192.0.2.2:80"]
     t_vals = [args_a[i + 1] for i, a in enumerate(args_a) if a == "-t"]
     # only what the tree really holds rides the call: this miniature holds five category dirs
-    # and four allowlisted files, so the other 50 allowlisted paths are dropped and counted
+    # and five allowlisted files (tech-detect since TECHWAF-1), so the other 51 allowlisted paths are
+    # dropped and counted
     assert t_vals == [
         "http/exposures/files", "http/exposures/configs", "http/exposures/tokens",
         "http/exposures/logs", "http/exposures/backups",
         "http/exposures/apis/swagger-api.yaml",
         "http/misconfiguration/http-missing-security-headers.yaml",
         "http/misconfiguration/proxy/open-proxy-external.yaml",
-        "http/misconfiguration/webdav-enabled.yaml"]
+        "http/misconfiguration/webdav-enabled.yaml",
+        "http/technologies/tech-detect.yaml"]
     assert t_vals[:5] == list(PASS_A_EXPOSURE_DIRS)
     assert "http/technologies" not in t_vals and "http/exposed-panels" not in t_vals
     assert "ssl" not in t_vals and "http/exposures" not in t_vals
@@ -613,9 +615,9 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert result.state == "done"
     assert result.counts["urls"] == 1
     assert result.counts["findings"] == 2
-    assert result.counts["pass_a_rule"] == "A-recommended/v2"
-    assert result.counts["pass_a_templates_selected"] == 10
-    assert result.counts["pass_a_missing"] == 50        # 59 allowlisted, 9 held by this tree
+    assert result.counts["pass_a_rule"] == "A-recommended/v4"
+    assert result.counts["pass_a_templates_selected"] == 11
+    assert result.counts["pass_a_missing"] == 51        # 61 allowlisted, 10 held by this tree
     assert result.counts["pass_a_total_requests"] == 230
     assert result.counts["pass_a_requests_per_service"] == 230
     assert result.counts["pass_b_total_requests"] == "not available"

@@ -7,6 +7,7 @@ from helpers import FIXTURES
 from scanengine.nuclei_pass_a import (
     PASS_A_AI,
     PASS_A_API_DOCS,
+    PASS_A_DETECT,
     PASS_A_EXPOSURE_DIRS,
     PASS_A_GENERIC_MISCONFIG,
     PASS_A_RULE,
@@ -42,11 +43,12 @@ FIXTURE_SELECTED = [
     MISSING_HEADER_TEMPLATE,
     "http/misconfiguration/proxy/open-proxy-external.yaml",
     "http/misconfiguration/webdav-enabled.yaml",
+    "http/technologies/tech-detect.yaml",      # TECHWAF-1 (24 Nov): back in, always generic
 ]
 
 
 def test_pass_a_rule_is_versioned_a_recommended():
-    assert PASS_A_RULE == "A-recommended/v2"
+    assert PASS_A_RULE == "A-recommended/v4"
     assert PASS_A_EXPOSURE_DIRS == (
         "http/exposures/files",
         "http/exposures/configs",
@@ -84,7 +86,7 @@ def test_the_tech_disclosure_path_is_no_longer_allowlisted():
 def test_list_pass_a_pins_count_and_paths_on_the_fixture_tree():
     selected = list_pass_a(FIXTURE_TREE)
     assert selected == FIXTURE_SELECTED
-    assert len(selected) == 10
+    assert len(selected) == 11
 
 
 def test_list_pass_a_drops_excluded_tags_and_product_or_tech_paths():
@@ -93,7 +95,6 @@ def test_list_pass_a_drops_excluded_tags_and_product_or_tech_paths():
     assert "http/exposures/apis/grafana-api.yaml" not in selected
     assert "http/misconfiguration/laravel-debug.yaml" not in selected
     assert "http/misconfiguration/wordpress/wp-debug.yaml" not in selected
-    assert "http/technologies/tech-detect.yaml" not in selected
     assert "http/exposed-panels/phpmyadmin-panel.yaml" not in selected
     assert "ssl/expired-cert.yaml" not in selected
 
@@ -102,7 +103,7 @@ def test_pass_a_template_paths_are_dirs_plus_allowlists_not_whole_trees():
     paths = pass_a_template_paths()
     assert paths[:5] == list(PASS_A_EXPOSURE_DIRS)
     assert set(paths[5:]) == (set(PASS_A_API_DOCS) | set(PASS_A_GENERIC_MISCONFIG)
-                              | set(PASS_A_AI))
+                              | set(PASS_A_AI) | set(PASS_A_DETECT))
     assert "http/exposures" not in paths
     assert "http/misconfiguration" not in paths
     assert "http/technologies" not in paths
@@ -141,7 +142,8 @@ def test_pass_a_template_paths_include_the_ai_templates():
     paths = pass_a_template_paths()
     for rel in PASS_A_AI:
         assert rel in paths
-    assert len(paths) == (5 + len(PASS_A_API_DOCS) + len(PASS_A_GENERIC_MISCONFIG) + len(PASS_A_AI))
+    assert len(paths) == (5 + len(PASS_A_API_DOCS) + len(PASS_A_GENERIC_MISCONFIG) + len(PASS_A_AI)
+                          + len(PASS_A_DETECT))
 
 
 def test_list_pass_a_selects_the_ai_templates_and_drops_a_default_login_one(tmp_path):
@@ -220,7 +222,8 @@ PHP = "http/exposures/tokens/php-token.yaml"
 
 def test_none_tech_returns_full_list():
     """Today's list, exactly: dirs then the allowlists, in the order main hands them to nuclei."""
-    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+    full = [*PASS_A_EXPOSURE_DIRS, *PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI,
+            *PASS_A_DETECT]
     assert pass_a_template_paths() == full
     assert pass_a_template_paths(None) == full
     assert pass_a_template_paths(None, FIXTURE_TREE) == full
@@ -228,9 +231,9 @@ def test_none_tech_returns_full_list():
 
 def test_golden_argv_under_today_is_mains_list():
     argv = [a for path in pass_a_template_paths(None) for a in ("-t", path)]
-    assert argv[0::2] == ["-t"] * 59
+    assert argv[0::2] == ["-t"] * 61
     assert argv[1:10:2] == list(PASS_A_EXPOSURE_DIRS)
-    assert argv[1::2][5:] == [*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
+    assert argv[1::2][5:] == [*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI, *PASS_A_DETECT]
 
 
 def test_generic_always_included(tmp_path):
@@ -309,3 +312,29 @@ def test_an_empty_split_returns_the_full_list_never_no_t(tmp_path):
     tree_with(tmp_path, "http/exposures/logs/nginx-access-log.yaml", "exposure,nginx")
     assert pass_a_template_paths([], tmp_path) == pass_a_template_paths()
     assert pass_a_template_paths([], tmp_path, tag_map={"nginx": ["nginx"]}) == pass_a_template_paths()
+
+
+# --- TECHWAF-1 (Swayam 24 Nov): tech-detect and waf-detect back in the generic set -------------------
+# Task 16 Step 2 lost their info rows: tagged `tech`, they fell out of Pass A at the B2 split and
+# Pass B picks by detected tech, so they never ran. Swayam's call 3: a lost item goes back in.
+
+def test_pass_a_detect_is_tech_and_waf_detect():
+    assert PASS_A_DETECT == ("http/technologies/tech-detect.yaml",
+                             "http/technologies/waf-detect.yaml")
+
+
+def test_tech_and_waf_detect_run_on_every_service_whatever_httpx_saw(tmp_path):
+    tree_with(tmp_path, "http/technologies/tech-detect.yaml", "tech,discovery")
+    tree_with(tmp_path, "http/technologies/waf-detect.yaml", "waf,tech,misc,discovery")
+    tree_with(tmp_path, "http/exposures/files/nginx-leak.yaml", "exposure,nginx")
+    both = sorted(PASS_A_DETECT)
+    assert pass_a_template_paths([], tmp_path) == both
+    assert set(both) <= set(pass_a_template_paths(["lighttpd"], tmp_path))
+    assert set(both) <= set(pass_a_template_paths(["Nginx"], tmp_path))
+    assert list_pass_a(tmp_path) == sorted([*both, "http/exposures/files/nginx-leak.yaml"])
+
+
+def test_a_detect_template_the_forced_etags_would_exclude_still_goes(tmp_path):
+    tree_with(tmp_path, "http/technologies/tech-detect.yaml", "tech,intrusive")
+    tree_with(tmp_path, "http/technologies/waf-detect.yaml", "waf,tech")
+    assert list_pass_a(tmp_path) == ["http/technologies/waf-detect.yaml"]

@@ -345,7 +345,7 @@ def pass_a_calls(play):
 
 def test_scale_pass_a_per_job_split(tmp_path):
     """scale: every call's Pass A -t list is pass_a_template_paths for that call's own tech; the
-    run says A-recommended/v3, the digest of the map it split with, and the union it selected."""
+    run says A-recommended/v5, the digest of the map it split with, and the union it selected."""
     from scanengine.nuclei_pass_b import load_tag_map, tag_map_sha256
     tag_map = load_tag_map()[0]
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
@@ -356,7 +356,7 @@ def test_scale_pass_a_per_job_split(tmp_path):
     assert calls["192.0.2.7"] == pass_a_template_paths(["Python"], tree, tag_map=tag_map)
     assert calls["192.0.2.4"] != calls["192.0.2.7"]
     counts = result.counts
-    assert counts["pass_a_rule"] == "A-recommended/v3"
+    assert counts["pass_a_rule"] == "A-recommended/v5"
     assert counts["pass_a_map_sha256"] == tag_map_sha256(tag_map)
     assert counts["pass_a_templates_selected"] == len(set(calls["192.0.2.4"]) | set(calls["192.0.2.7"]))
     assert result.state == "done"
@@ -368,7 +368,7 @@ def test_scale_fallback_uses_full_pass_a_and_v2(tmp_path, monkeypatch):
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
     _g, result = run_web(tmp_path, play, table=TWO_DEVICES, tweak=with_products)
     assert all(t == [p for p in pass_a_template_paths()] for t in pass_a_calls(play).values())
-    assert result.counts["pass_a_rule"] == "A-recommended/v2"
+    assert result.counts["pass_a_rule"] == "A-recommended/v4"
     assert result.counts["pass_a_map_sha256"] is None
     assert result.counts["pass_b_fallback"]
 
@@ -391,7 +391,7 @@ def test_today_argv_unchanged(tmp_path):
     play = Play(tmp_path)
     _g, result = run_web(tmp_path, play, table=TWO_DEVICES, intensity=TODAY, tweak=with_products)
     assert [pass_a_t(a) for a, _l in play.nuclei if "-stats" in a] == [pass_a_template_paths()]
-    assert result.counts["pass_a_rule"] == "A-recommended/v2"
+    assert result.counts["pass_a_rule"] == "A-recommended/v4"
     assert result.counts["pass_a_map_sha256"] is None
 
 
