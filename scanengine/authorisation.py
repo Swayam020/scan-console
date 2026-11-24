@@ -13,11 +13,11 @@ The file carries a `checksum:` over everything it says, the `engagement.engageme
 an edit is a refusal, not a widening. It is a checksum, not a signature: it catches an edit, not
 someone who re-hashes one. `on_host` catches a file copied from another machine.
 """
-import getpass
 import hashlib
 import ipaddress
 import json
 import os
+import pwd
 import re
 import socket
 import tempfile
@@ -48,6 +48,8 @@ NO_GATEWAY_LINE = f"no gateway recorded: {NO_GATEWAY_COST}"
 REACK = "acknowledge again (scan site authorise)"
 _MAC_RE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2})+")
 _ENTRY_KEYS = {"cidr", "gateway_mac", "deny", "fragile", "intensity", "at", "by_user", "on_host"}
+_TOP_KEYS = {"site", "version", "statement_sha256", "networks", "checksum"}
+BIND_LIST_MAX = 5            # the screen names up to this many deny / fragile entries, else counts
 
 
 class AuthorisationError(ValueError):
@@ -95,6 +97,18 @@ def site_refusal(site: Site) -> str | None:
 
 def _mac(value: str | None) -> str | None:
     return None if value is None else value.lower()
+
+
+def network_token(network: Network) -> str:
+    """The token for `network` with its MAC lowercased: the one the screen shows and the one
+    `acknowledge` accepts, whatever case the neighbour table printed it in (scopeprop's sources
+    already print lowercase, so this is `scope_token` as `scan scope propose` shows it)."""
+    return scope_token(replace(network, gateway_mac=_mac(network.gateway_mac)))
+
+
+def _short_host(name: str) -> str:
+    """The host part a copied-file check compares: `laptop.local` and `laptop.lan` are one machine."""
+    return name.split(".")[0].lower()
 
 
 def _payload(ack: Acknowledgement) -> dict:
@@ -168,6 +182,9 @@ def _parse(where: str, doc, *, check_version: bool = True) -> Acknowledgement:
     """The document as an Acknowledgement, every field checked; `checksum` is the one it carries."""
     if not isinstance(doc, dict):
         raise _bad(where, "not a mapping")
+    unknown = set(doc) - _TOP_KEYS
+    if unknown:
+        raise _bad(where, f"unknown key(s) {sorted(map(str, unknown))}")
     version = doc.get("version")
     if type(version) is not int:
         raise _bad(where, "version: not a whole number")
@@ -209,8 +226,20 @@ def load_acknowledgement(site: Site) -> Acknowledgement | None:
 
 # -- writing ----------------------------------------------------------------------------------------
 
+def _uid() -> int:
+    return os.getuid()
+
+
 def _this_user() -> str:
-    return os.environ.get("SUDO_USER") or getpass.getuser()
+    """Who is acknowledging: the login of the real uid, never an environment variable it could set
+    for itself. SUDO_USER is believed only under root, where sudo set it (and only root can forge it)."""
+    uid = _uid()
+    try:
+        real = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        real = str(uid)
+    sudo = os.environ.get("SUDO_USER")
+    return sudo if uid == 0 and sudo else real
 
 
 def _resolved_intensity(site: Site) -> dict:
@@ -259,14 +288,15 @@ def _previous(site: Site, f: Path) -> tuple[AckNetwork, ...]:
 
 def acknowledge(site: Site, network: Network, *, token: str, now: datetime) -> Acknowledgement:
     """Acknowledge `network` for `site`, bound to its gateway MAC and to the deny, fragile and
-    intensity in force now; every other acknowledged network is kept as it was. Nothing is written
-    unless every check passes."""
+    intensity in force now. It supersedes every older entry behind the same gateway whose range
+    overlaps it; every other acknowledged network is kept as it was. Nothing is written unless every
+    check passes."""
     refusal = site_refusal(site)
     if refusal:
         raise AuthorisationError(f"site {site.name}: {refusal}")
     if now.tzinfo is None:
         raise AuthorisationError("acknowledge: the time needs a UTC offset")
-    if token != scope_token(network):
+    if token != network_token(network):
         raise AuthorisationError(f"site {site.name}: the token does not match {network.cidr} as this "
                                  "machine sees it now; nothing written")
     allow = load_cidrs(site.dir / "scope.allow")
@@ -283,7 +313,11 @@ def acknowledge(site: Site, network: Network, *, token: str, now: datetime) -> A
                        fragile=tuple(str(n) for n in load_cidrs(site.dir / "scope.fragile")),
                        intensity=_resolved_intensity(site), at=stamp, by_user=_this_user(),
                        on_host=socket.gethostname())
-    kept = [e for e in _previous(site, f) if (e.cidr, e.gateway_mac) != (entry.cidr, entry.gateway_mac)]
+    # the newest acknowledgement of a range supersedes every older one behind the same gateway that
+    # overlaps it (a netmask change): an older entry's looser deny can never outlive a newer one
+    new_net = ipaddress.IPv4Network(entry.cidr)
+    kept = [e for e in _previous(site, f)
+            if e.gateway_mac != entry.gateway_mac or not ipaddress.IPv4Network(e.cidr).overlaps(new_net)]
     networks = sorted([*kept, entry],
                       key=lambda e: (ipaddress.IPv4Network(e.cidr), e.gateway_mac or ""))
     draft = Acknowledgement(site=site.name, networks=tuple(networks), statement_sha256=statement_sha256(),
@@ -316,7 +350,10 @@ def _covered(text: str, nets) -> bool:
 
 
 def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list[str]:
-    """What stops a free run of `site` on `network` (this host's network as read now): empty = OK."""
+    """What stops a free run of `site` on `network` (this host's network as read now): empty = OK.
+
+    What it judges is scope.allow's one CIDR, not `network.cidr`: Task 4 takes that judged CIDR
+    (`judged_cidr`) for the run's ranges / target_range, so the run scans exactly what passed here."""
     problems: list[str] = []
     refusal = site_refusal(site)
     if refusal:
@@ -346,10 +383,11 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
     if not matched:
         problems.append(NOT_ACKNOWLEDGED)
         return problems
-    # the most specific entry is the one judged: entries only overlap when a netmask changed
+    # the most specific entry is the one judged; `acknowledge` lets no two same-gateway entries
+    # overlap, so more than one match is only a file written before it did
     entry = max(matched, key=lambda e: ipaddress.IPv4Network(e.cidr).prefixlen)
     host = socket.gethostname()
-    if entry.on_host != host:
+    if _short_host(entry.on_host) != _short_host(host):
         problems.append(f"{entry.cidr} was acknowledged on {entry.on_host}, not on this machine "
                         f"({host}): a copied file; {REACK}")
     deny = load_cidrs(site.dir / "scope.deny")
@@ -370,19 +408,44 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
     return problems
 
 
+def judged_cidr(ack: Acknowledgement | None, site: Site, network: Network) -> str | None:
+    """scope.allow's one CIDR when `check_ack` passes it on `network`, else None: the range a free
+    run may scan, from the same read the check judged [R:S2]."""
+    if check_ack(ack, site, network):
+        return None
+    (allowed,) = load_cidrs(site.dir / "scope.allow")
+    return str(allowed)
+
+
 # -- the screen -------------------------------------------------------------------------------------
+
+def _binds(label: str, nets) -> str:
+    if not nets:
+        return f"{label} none"
+    if len(nets) > BIND_LIST_MAX:
+        return f"{label} {len(nets)} entries"
+    return f"{label} " + ", ".join(str(n) for n in nets)
+
 
 def screen(site: Site, network: Network) -> list[str]:
     """What the operator sees before acknowledging (Z0.1 [R:M3], [R:S8]): the statement, the network,
-    its gateway, its size, the discover estimate and the token."""
+    its gateway, its size, the discover estimate, what the acknowledgement binds (deny, fragile,
+    intensity) and the token. A gateway known by address but not yet in the neighbour table gets the
+    retry line and no token [R2:N4]: a token for half a read would acknowledge the wrong network."""
     resolved, _ = resolve_intensity(site.intensity, note_default=False)
     seconds = estimate("discover", {"targets": network.address_count}, resolved)
-    gateway = (f"{network.gateway_ip} ({network.gateway_mac})" if network.gateway_mac
-               else f"{network.gateway_ip} (MAC not read)" if network.gateway_ip else NO_GATEWAY_LINE)
-    return [f"site {site.name}: acknowledge this network once, for every scan of it without an engagement",
-            f"  statement: {ACK_STATEMENT}",
-            f"  network:   {network.cidr} on {network.iface} (this machine {network.scanner_ip})",
-            f"  gateway:   {gateway}",
-            f"  addresses: {network.address_count}",
-            f"  discover estimate: {duration_text(seconds) if seconds is not None else 'unknown'}",
-            f"  token: {scope_token(network)}"]
+    half_read = network.gateway_ip is not None and network.gateway_mac is None
+    gateway = (f"{network.gateway_ip} ({_mac(network.gateway_mac)})" if network.gateway_mac
+               else f"{network.gateway_ip}: {GATEWAY_RETRY}" if half_read else NO_GATEWAY_LINE)
+    deny = load_cidrs(site.dir / "scope.deny")
+    fragile = load_cidrs(site.dir / "scope.fragile")
+    speeds = ", ".join(f"{k} {getattr(resolved, k)}" for k in KEYS)
+    lines = [f"site {site.name}: acknowledge this network once, for every scan of it without an engagement",
+             f"  statement: {ACK_STATEMENT}",
+             f"  network:   {network.cidr} on {network.iface} (this machine {network.scanner_ip})",
+             f"  gateway:   {gateway}",
+             f"  addresses: {network.address_count}",
+             f"  discover estimate: {duration_text(seconds) if seconds is not None else 'unknown'}",
+             f"  binds:     {_binds('deny', deny)}; {_binds('fragile', fragile)}",
+             f"  intensity: {resolved.preset} ({speeds})"]
+    return lines if half_read else [*lines, f"  token: {network_token(network)}"]

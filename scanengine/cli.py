@@ -1009,7 +1009,7 @@ def cmd_site_authorise(args) -> int:
         return _refused(f"site authorise: {authorisation.GATEWAY_RETRY}")   # no token for half a read
     for line in authorisation.screen(site, network):
         print(line)
-    token = scopeprop.scope_token(network)
+    token = authorisation.network_token(network)
     if args.i_am_authorised is None:
         return _refused(f"site authorise: nothing written; to acknowledge, run scan site authorise "
                         f"--site {site.name} --i-am-authorised {token}")

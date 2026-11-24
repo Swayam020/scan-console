@@ -5,6 +5,7 @@ committed example (read-only here), every host text is injected (`scopeprop.read
 `hostnet.run`), and the audit log goes to a tmp SCAN_RUNS_DIR. RFC 5737 addresses and MACs from the
 documentation block 00:00:5e:00:53:xx only; no network, no tool.
 """
+import dataclasses as _dc
 import hashlib
 import json
 import shutil
@@ -59,6 +60,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SCAN_SITES_DIR", str(sites))
     monkeypatch.setenv("SCAN_RUNS_DIR", str(runs))
     monkeypatch.setenv("SUDO_USER", "operator")
+    monkeypatch.setattr(authorisation, "_uid", lambda: 0)        # under sudo: SUDO_USER is believed
     monkeypatch.setattr("socket.gethostname", lambda: HOST)
     return sites, runs
 
@@ -92,6 +94,15 @@ def reload(site):
 
 def ack(site, network):
     return acknowledge(site, network, token=scope_token(network), now=NOW)
+
+
+def rehash(doc: dict) -> dict:
+    """A hand edit with the checksum recomputed the way the file's own is (the engagement scheme over
+    everything but `checksum`), so the refusal that fires is the parse's, not the checksum's."""
+    body = {k: v for k, v in doc.items() if k != "checksum"}
+    body["checksum"] = hashlib.sha256(json.dumps({k: v for k, v in body.items()}, sort_keys=True,
+                                                 separators=(",", ":")).encode()).hexdigest()
+    return body
 
 
 def audit_lines(runs: Path, name="lab"):
@@ -158,13 +169,28 @@ def test_absent_acknowledgement_is_none(env):
     assert load_acknowledgement(make_site(sites)) is None
 
 
-def test_by_user_falls_back_to_getuser(env, monkeypatch):
+def test_by_user_is_the_real_login_not_the_environment(env, monkeypatch):
+    """[S2] SUDO_USER is believed only under root; anyone else is the login of their real uid."""
     sites, _ = env
-    monkeypatch.delenv("SUDO_USER")
-    monkeypatch.setattr("getpass.getuser", lambda: "plainuser")
+    logins = {0: "root", 1000: "plainuser"}
+
+    def getpwuid(uid):
+        if uid not in logins:
+            raise KeyError(uid)
+        return _dc.make_dataclass("Pw", ["pw_name"])(logins[uid])
+    monkeypatch.setattr("pwd.getpwuid", getpwuid)
     site = make_site(sites)
-    (entry,) = ack(site, net(**A)).networks
-    assert entry.by_user == "plainuser"
+    for uid, sudo, want in ((1000, "operator", "plainuser"),     # a forged SUDO_USER is ignored
+                            (0, "operator", "operator"),          # sudo set it, as root
+                            (0, None, "root"),
+                            (4242, None, "4242")):                # a uid with no login: the number
+        monkeypatch.setattr(authorisation, "_uid", lambda uid=uid: uid)
+        if sudo:
+            monkeypatch.setenv("SUDO_USER", sudo)
+        else:
+            monkeypatch.delenv("SUDO_USER", raising=False)
+        (entry,) = ack(site, net(**A)).networks
+        assert entry.by_user == want, (uid, sudo)
 
 
 def test_no_gateway_network_allowed(env, monkeypatch, capsys):
@@ -229,17 +255,29 @@ def test_edited_file_refused(env):
     with pytest.raises(AuthorisationError):
         load_acknowledgement(site)
     # a re-hashed edit still has to parse: a malformed entry is a refusal, never a traceback
-    doc = yaml.safe_load(good)
-    doc["networks"][0]["intensity"] = {"web_rps": "fast"}
-    doc["checksum"] = "0" * 64
-    f.write_text(yaml.safe_dump(doc))
-    with pytest.raises(AuthorisationError):
-        load_acknowledgement(site)
+    assert load_ok(f, yaml.safe_load(good), site)                  # rehash() reproduces the real one
+    for edit, match in ((lambda d: d["networks"][0].update(intensity={"web_rps": "fast"}), "intensity"),
+                        (lambda d: d["networks"][0].pop("by_user"), "exactly"),
+                        (lambda d: d["networks"][0].update(note="x"), "exactly"),
+                        (lambda d: d["networks"][0].update(at="2026-11-24T10:30:00"), "UTC offset"),
+                        (lambda d: d.update(comment="x"), "unknown key"),
+                        (lambda d: d["networks"][0].update(gateway_mac=7), "gateway_mac"),
+                        (lambda d: d["networks"][0].update(deny=["192.0.2.1/24"]), "deny")):
+        doc = yaml.safe_load(good)
+        edit(doc)
+        f.write_text(yaml.safe_dump(rehash(doc)))
+        with pytest.raises(AuthorisationError, match=match):
+            load_acknowledgement(site)
     # and acknowledging over an edited file is refused, the evidence kept
     f.write_text(good.replace("192.0.2.1/32", "192.0.2.2/32"))
     with pytest.raises(AuthorisationError, match="edited"):
         ack(site, net(**A))
     assert "192.0.2.2/32" in f.read_text()
+
+
+def load_ok(f: Path, doc: dict, site) -> bool:
+    f.write_text(yaml.safe_dump(rehash(doc)))
+    return load_acknowledgement(site) is not None
 
 
 def test_other_site_or_other_host_refused(env, monkeypatch):
@@ -518,3 +556,141 @@ def test_audit_line_written(env, monkeypatch):
     write_scope(site.dir, allow=["198.51.100.0/24"])
     ack(site, net(**B))
     assert [x["cidr"] for x in audit_lines(runs)] == ["192.0.2.0/24", "198.51.100.0/24"]
+def test_no_acknowledgement_or_other_site_is_a_problem(env):
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    assert check_ack(None, site, n) == [NOT_ACKED]
+    a = ack(site, n)
+    assert any("lab2" in p for p in check_ack(_dc.replace(a, site="lab2"), site, n))
+
+
+def test_narrowed_deny_or_deny_moved_to_fragile_is_widening(env):
+    sites, _ = env
+    site = make_site(sites, deny=("192.0.2.0/30",), fragile=())
+    n = net(**A)
+    a = ack(site, n)
+    write_scope(site.dir, deny=["192.0.2.0/31"])
+    assert any("192.0.2.0/30" in p and "deny" in p for p in check_ack(a, site, n))
+    write_scope(site.dir, deny=[], fragile=["192.0.2.0/30"])
+    assert any("192.0.2.0/30" in p and "deny" in p for p in check_ack(a, site, n))
+
+
+def test_allow_wider_than_the_entry_or_the_attached_network(env, monkeypatch):
+    monkeypatch.setattr(scopeprop, "_is_private", lambda n: True)
+    sites, _ = env
+    site = make_site(sites)
+    a = ack(site, net(**A))                                        # entry 192.0.2.0/24
+    n23 = net(ip="192.0.2.10", prefix=23, gw="192.0.2.1")
+    write_scope(site.dir, allow=["192.0.2.0/23"])
+    assert check_ack(a, site, n23) == [NOT_ACKED]                  # wider than the entry
+    a = ack(site, n23)                                             # entry 192.0.2.0/23
+    assert any("not on this machine's network" in p for p in check_ack(a, site, net(**A)))
+
+
+def test_audit_failure_leaves_no_acknowledgement(env, monkeypatch):
+    sites, _ = env
+    site = make_site(sites)
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(authorisation.auditlog, "append", boom)
+    with pytest.raises(OSError):
+        ack(site, net(**A))
+    assert not (site.dir / ACK_FILE).exists()
+    assert not list(site.dir.glob(f".{ACK_FILE}.*"))
+
+
+def test_newer_overlapping_ack_supersedes_the_older(env, monkeypatch):
+    """A netmask change: /24 acknowledged, then /23 with one more deny line, then back on /24 with
+    that line dropped. The newest acknowledgement's deny binds: a widening."""
+    monkeypatch.setattr(scopeprop, "_is_private", lambda n: True)
+    sites, _ = env
+    site = make_site(sites, allow=("192.0.2.0/24",), deny=("192.0.2.1/32",))
+    ack(site, net(**A))
+    write_scope(site.dir, allow=["192.0.2.0/23"], deny=["192.0.2.1/32", "192.0.2.5/32"])
+    ack(site, net(ip="192.0.2.10", prefix=23, gw="192.0.2.1"))
+    assert [e.cidr for e in load_acknowledgement(site).networks] == ["192.0.2.0/23"]
+    write_scope(site.dir, allow=["192.0.2.0/24"], deny=["192.0.2.1/32"])
+    problems = check_ack(load_acknowledgement(site), site, net(**A))
+    assert len(problems) == 1 and "192.0.2.5/32" in problems[0]
+
+
+def test_screen_half_read_gateway_has_retry_and_no_token(env):
+    """[S3] the screen itself never offers a token for a gateway missing from the neighbour table."""
+    sites, _ = env
+    site = make_site(sites)
+    text = "\n".join(authorisation.screen(site, net(**A, mac=None)))
+    assert RETRY in text and "token:" not in text
+    assert f"token: {scope_token(net(**A))}" in "\n".join(authorisation.screen(site, net(**A)))
+
+
+def test_screen_shows_what_the_acknowledgement_binds(env):
+    """[S5] deny, fragile (named, or counted past five) and the intensity with its values."""
+    sites, _ = env
+    site = make_site(sites, intensity="{preset: today}")
+    text = "\n".join(authorisation.screen(site, net(**A)))
+    assert "deny 192.0.2.1/32" in text and "fragile 192.0.2.50/32" in text
+    assert "intensity: today (" in text and "web_rps 50" in text
+    assert all(k in text for k in KEYS)
+    write_scope(site.dir, deny=[f"192.0.2.{i}/32" for i in range(1, 8)], fragile=[])
+    text = "\n".join(authorisation.screen(site, net(**A)))
+    assert "deny 7 entries" in text and "fragile none" in text
+
+
+def test_on_host_compares_the_short_name(env, monkeypatch):
+    """[S4] laptop.local and laptop.lan are one machine; the full name is what is stored."""
+    sites, _ = env
+    monkeypatch.setattr("socket.gethostname", lambda: "Laptop.local")
+    site = make_site(sites)
+    n = net(**A)
+    (entry,) = ack(site, n).networks
+    assert entry.on_host == "Laptop.local"
+    monkeypatch.setattr("socket.gethostname", lambda: "laptop.lan")
+    assert check_ack(load_acknowledgement(site), site, n) == []
+    monkeypatch.setattr("socket.gethostname", lambda: "desktop.local")
+    (problem,) = check_ack(load_acknowledgement(site), site, n)
+    assert "Laptop.local" in problem and "desktop.local" in problem
+
+
+def test_two_allow_cidrs_refused_at_acknowledge(env):
+    sites, _ = env
+    site = make_site(sites, allow=("192.0.2.0/24", "198.51.100.0/24"))
+    with pytest.raises(AuthorisationError, match="scope.allow must hold exactly"):
+        ack(site, net(**A))
+    assert not (site.dir / ACK_FILE).exists()
+
+
+def test_no_token_printed_on_a_managed_or_template_site(env, monkeypatch, capsys):
+    sites, _ = env
+    site = make_site(sites)
+    (site.dir / "engagements" / "e1.yml").write_text("id: e1\n")
+    shutil.copytree(EXAMPLE, sites / "example")
+    for name in ("lab", "example"):
+        rc = run_cli(monkeypatch, texts(**A), "--site", name)
+        captured = capsys.readouterr()
+        assert rc == 2 and "token" not in captured.out + captured.err
+
+
+def test_uppercase_mac_is_one_network(env):
+    """[m6] a MAC printed in capitals is the same gateway: the same token, the same entry."""
+    sites, _ = env
+    site = make_site(sites)
+    upper = net(**A, mac=MAC1.upper())
+    assert authorisation.network_token(upper) == scope_token(net(**A))
+    acknowledge(site, upper, token=scope_token(net(**A)), now=NOW)
+    (entry,) = load_acknowledgement(site).networks
+    assert entry.gateway_mac == MAC1
+    assert check_ack(load_acknowledgement(site), site, net(**A)) == []
+    assert check_ack(load_acknowledgement(site), site, upper) == []
+
+
+def test_judged_cidr_is_the_allow_that_passed(env):
+    """[S1] what Task 4 scans: scope.allow's CIDR when the check passes, None when it does not."""
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    assert authorisation.judged_cidr(None, site, n) is None
+    ack(site, n)
+    write_scope(site.dir, allow=["192.0.2.0/26"])
+    assert authorisation.judged_cidr(load_acknowledgement(site), site, n) == "192.0.2.0/26"
+    assert authorisation.judged_cidr(load_acknowledgement(site), site, net(**A, mac=MAC2)) is None
