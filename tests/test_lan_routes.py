@@ -162,3 +162,68 @@ def test_only_lifespan_and_http_scopes_reach_the_app():
         asyncio.run(mw(scope, receive, send))
     assert seen == ["lifespan"]
     assert [(m["type"], m.get("code")) for m in sent] == [("websocket.close", 1008)]
+
+
+DOT_PATHS = ("/static/ui/./analyst/pipeline/main.js", "/static/ui//analyst/pipeline/main.js",
+             "/static/./ui/analyst/pipeline/main.js", "/static/ui/%2E/analyst/pipeline/main.js",
+             "/static/ui/x/../analyst/pipeline/main.js", "/static/../app.js", "/ui/.")
+
+
+@pytest.fixture
+def planted_static(lan_app, tmp_path):
+    """Point the app's /static mount at a tree that holds an analyst file, so a path that slipped
+    past the allow-list would really be served (no such file exists in app/static yet)."""
+    root = tmp_path / "static"
+    (root / "ui" / "analyst" / "pipeline").mkdir(parents=True)
+    (root / "ui" / "analyst" / "pipeline" / "main.js").write_text("ANALYST-ONLY", encoding="utf-8")
+    (root / "ui" / "client.js").write_text("CLIENT", encoding="utf-8")
+    mount = next(r for r in _routes(lan_app) if getattr(r, "path", None) == "/static")
+    static = mount._base_app
+    static.directory, static.all_directories = str(root), [str(root)]
+    return lan_app
+
+
+def _raw_get(app, raw: str):
+    """One GET straight into the ASGI app, with no client in between: httpx would remove the dot
+    segments itself (`/static/ui/./x` goes out as `/static/ui/x`), so the request the middleware
+    sees would not be the one under test. `path` is the decoded form, as a server gives it."""
+    from urllib.parse import unquote
+    out = []
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+             "scheme": "http", "path": unquote(raw), "raw_path": raw.encode(), "root_path": "",
+             "query_string": b"", "server": ("192.0.2.50", 8765), "client": ("192.0.2.60", 50000),
+             "headers": [(b"host", b"192.0.2.50:8765"), (b"authorization", b"Basic eDpwdw==")]}
+
+    async def main():
+        sent_body = asyncio.Event()
+        received = []
+
+        async def receive():               # the request once, then no disconnect until the end
+            if not received:
+                received.append(1)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await sent_body.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            out.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                sent_body.set()
+
+        await app(scope, receive, send)
+
+    asyncio.run(main())
+    start = next(m for m in out if m["type"] == "http.response.start")
+    headers = {k.decode().lower(): v.decode() for k, v in start["headers"]}
+    body = b"".join(m.get("body", b"") for m in out if m["type"] == "http.response.body")
+    return start["status"], headers.get("content-type", ""), body
+
+
+def test_the_planted_static_tree_is_really_served(planted_static):
+    assert _raw_get(planted_static, "/static/ui/client.js")[::2] == (200, b"CLIENT")
+
+
+@pytest.mark.parametrize("raw", DOT_PATHS)
+def test_a_dot_or_empty_segment_gets_the_middleware_404(planted_static, raw):
+    status, ctype, body = _raw_get(planted_static, raw)
+    assert (status, body) == (404, b"not found") and ctype.startswith("text/plain"), (raw, status, body)

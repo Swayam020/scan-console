@@ -18,6 +18,7 @@ runs it, and that has to be enforced, not assumed.
 """
 import base64
 import ipaddress
+import posixpath
 import re
 import secrets
 import stat
@@ -60,7 +61,16 @@ LAN_ROUTES = tuple(re.compile(p) for p in LAN_ROUTE_PATTERNS)
 
 
 def lan_allowed(path: str) -> bool:
-    """Whether the LAN instance may pass this path on to the app: a whole-path match, as given."""
+    """Whether the LAN instance may pass this path on to the app: a whole-path match, as given.
+
+    A path that is not already in normal form is refused before any pattern is tried: an empty,
+    `.` or `..` segment, or anything `posixpath.normpath` would rewrite. `scope["path"]` is
+    decoded (`%2E` is already `.`), and StaticFiles normalises what it serves, so
+    `/static/ui/./analyst/x` would pass the `/static/` lookahead and still serve
+    `ui/analyst/x`. Only a path the router and StaticFiles will read exactly as matched gets
+    through."""
+    if any(seg in ("", ".", "..") for seg in path.split("/")[1:]) or posixpath.normpath(path) != path:
+        return False
     return any(route.fullmatch(path) for route in LAN_ROUTES)
 
 
