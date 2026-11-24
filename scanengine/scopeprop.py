@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 
 from . import hostnet
-from .parsers import parse_ip_addr, parse_ip_neigh
+from .parsers import NEIGH_LIVE, parse_ip_addr
 
 # A documentation address: the kernel answers with the default route; nothing is sent.
 ROUTE_PROBE = "203.0.113.1"
@@ -17,13 +17,17 @@ MAX_PROPOSED_PREFIX = 22     # an attached subnet larger than /22 is narrowed (O
 FALLBACK_PREFIX = 24
 EXCLUDED_IFACE_PREFIXES = ("lo", "tailscale", "wg", "tun", "tap", "utun", "ppp", "ipsec", "gpd", "cscotun",
                            "nordlynx", "zt", "docker", "br-", "bridge", "virbr", "vmnet", "vboxnet", "veth",
-                           "cni", "podman", "lxc", "cali", "flannel", "awdl", "llw")
+                           "cni", "podman", "lxc", "cali", "flannel", "awdl", "llw", "lxdbr", "incusbr", "mpqemubr",
+                           "cilium", "weave", "kube-", "vxlan", "nerdctl", "vnet", "ham", "wt", "proton")
 
 R_IFACE = "vpn, container or virtual-machine interface"
 R_SINGLE = "single address"
 R_LOCAL = "loopback or link-local address"
 R_PUBLIC = "public address: external scans use their own path"
 
+# The gateway's MAC also counts when the entry is static (PERMANENT: anti-spoofing hardening,
+# ONECLICK-3). Host discovery keeps `parsers.NEIGH_LIVE` as it is.
+GATEWAY_NEIGH_STATES = frozenset(NEIGH_LIVE) | {"PERMANENT"}
 _VIA_RE = re.compile(r"\bvia (\d+\.\d+\.\d+\.\d+)")
 _DEV_RE = re.compile(r"\bdev (\S+)")
 
@@ -67,6 +71,14 @@ def read_host(run=hostnet.run) -> tuple[str, str, str]:
             ask(["ip", "-4", "neigh"]))
 
 
+def _gateway_mac(neigh_text: str, gateway: str) -> str | None:
+    for line in neigh_text.splitlines():
+        f = line.split()
+        if f and f[0] == gateway and "lladdr" in f and f[-1] in GATEWAY_NEIGH_STATES:
+            return f[f.index("lladdr") + 1]
+    return None
+
+
 def _route_via(route_text: str) -> tuple[str | None, str | None]:
     via, dev = _VIA_RE.search(route_text), _DEV_RE.search(route_text)
     return (via.group(1) if via else None, dev.group(1) if dev else None)
@@ -79,7 +91,9 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
     notes: list[str] = []
     for ip, (iface, subnet) in parse_ip_addr(addr_text).items():
         label = f"{iface} {ip}/{subnet.prefixlen}"
-        if iface.startswith(EXCLUDED_IFACE_PREFIXES):
+        if iface.startswith("lo"):
+            excluded.append((label, R_LOCAL))
+        elif iface.startswith(EXCLUDED_IFACE_PREFIXES):
             excluded.append((label, R_IFACE))
         elif subnet.prefixlen >= 31:
             excluded.append((label, R_SINGLE))
@@ -91,17 +105,22 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
             net = subnet
             if net.prefixlen < MAX_PROPOSED_PREFIX:
                 net = ipaddress.ip_network(f"{ip}/{FALLBACK_PREFIX}", strict=False)
-                notes.append(f"{iface} is on {subnet}, larger than /{MAX_PROPOSED_PREFIX}: "
-                             f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
             if str(net) in networks:
                 continue
+            if net != subnet:
+                notes.append(f"{iface} is on {subnet}, larger than /{MAX_PROPOSED_PREFIX}: "
+                             f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
             gw_ip = gw_mac = None
-            if via is not None:
-                if via_dev == iface and ipaddress.ip_address(via) in net:
-                    gw_ip = via
-                    gw_mac = parse_ip_neigh(neigh_text, {via}).get(via)
-                else:
-                    notes.append(f"the default route ({via} on {via_dev}) does not lead through {iface}: "
-                                 f"no gateway recorded for {net}")
+            if via is None:
+                notes.append(f"no default route: no gateway recorded for {net} "
+                         "(no gateway recorded: a move is detected by the address range only)")
+            elif via_dev != iface:
+                notes.append(f"the default route ({via} on {via_dev}) does not lead through {iface}: "
+                             f"no gateway recorded for {net}")
+            elif ipaddress.ip_address(via) not in subnet:
+                notes.append(f"the default gateway {via} is not on {subnet}: no gateway recorded for {net}")
+            else:
+                gw_ip = via
+                gw_mac = _gateway_mac(neigh_text, via)
             networks[str(net)] = Network(str(net), iface, ip, gw_ip, gw_mac, net.num_addresses - 3)
     return Proposal(tuple(networks.values()), tuple(excluded), tuple(notes))

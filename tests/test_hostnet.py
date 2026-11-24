@@ -71,6 +71,16 @@ def test_the_route_line_carries_the_named_interfaces_first_address():
     assert hostnet.route_src_line("192.0.2.5", "en9", IFCONFIG) == ""     # never guess an address
 
 
+def test_a_route_gateway_is_printed_as_via_and_the_source_still_reads():
+    route = ROUTE + "    gateway: 192.0.2.1\n"
+    gw = hostnet.ROUTE_GATEWAY_RE.search(route).group(1)
+    line = hostnet.route_src_line("203.0.113.1", "en0", IFCONFIG, gw)
+    assert line == "203.0.113.1 via 192.0.2.1 dev en0 src 192.0.2.83\n"
+    assert parse_route_src(line) == "192.0.2.83"
+    assert hostnet.route_src_line("203.0.113.1", "en0", IFCONFIG) == "203.0.113.1 dev en0 src 192.0.2.83\n"
+    assert hostnet.ROUTE_GATEWAY_RE.search(ROUTE) is None
+
+
 def test_an_alias_on_the_targets_own_subnet_is_the_source_not_the_first_address():
     aliased = IFCONFIG.replace("\tinet 192.0.2.83 netmask 0xffffff00 broadcast 192.0.2.255\n",
                                "\tinet 192.0.2.83 netmask 0xffffff00 broadcast 192.0.2.255\n"
