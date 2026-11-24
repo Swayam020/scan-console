@@ -61,6 +61,14 @@ refused, each naming its run.
   the site's `audit.jsonl`.
 - **Fragile hosts** (`scope.fragile`) get discovery and port listing only: no version, SMB, web, TLS
   or SSH probe.
+- **The scanner also finds fragile hosts itself** (auto-fragile): right after port listing and
+  before any deep probe, a host that matches a built-in or site signature (its open ports, its ping
+  reply and, for a host on the local network, its network card's maker) is treated as
+  `scope.fragile` for that run and recorded in `run.json` with the signature and the facts that
+  fired. It fails closed: if it cannot judge (a broken signature, or no vendor table while a host is
+  on the local network), every live host with an open port is treated as fragile and the run is
+  partial; if even that cannot be put in place, no probe stage after port listing runs. It never
+  rewrites `scope.fragile`.
 - **The console that can start a scan listens on loopback only.** The LAN view is read-only.
 - **Nothing sensitive is committed**: `runs/` and client site folders are git-ignored, tests and
   examples use only documentation addresses, and a test fails the build if product config names a client.
@@ -85,7 +93,7 @@ then open port 8765 on this machine's loopback address in a browser.
 uv sync
 uv run pytest -q
 uv run scan tools                 # what is installed / privileged
-uv run scan update-oui            # once: IEEE vendor list
+uv run scan update-oui            # once: IEEE vendor list (or `scan import-oui FILE` offline)
 uv run scan quickstart             # free/internal: this machine's network, acknowledged once, scanned
 uv run scan site new NAME --display-name D --timezone T --nuclei-templates P --siem none
 uv run scan doctor --site S --detect   # what this host and this site cannot do, before a run costs it
@@ -166,7 +174,9 @@ Two knowledge sources are dated as the tools are, and each age check prints the 
 command for it: the IEEE vendor table (`scan update-oui`, once, then when the doctor says it is old
 — without a table every vendor reads "Unknown" and no maker-based role fires) and the vulnerability
 knowledge base (`scan update-kb`, the only command that downloads, or `scan import-kb` for a KB
-copied in offline). With no KB the `vulns` step is skipped and the run page and report say so; one
+copied in offline). `scan update-oui` also has an offline twin: if the IEEE server refuses the
+download, fetch oui.csv in a browser and run `scan import-oui FILE`, which refuses a file that is not
+the full MA-L registry and leaves the old table in place. With no KB the `vulns` step is skipped and the run page and report say so; one
 whose feeds are over 30 days old answers a question wrongly rather than not at all, and is a
 blocking gap.
 
@@ -207,50 +217,50 @@ uv run scan quickstart --i-am-authorised TOKEN            # acknowledges that sc
 ```
 
 `scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]`
-chains the commands below and adds no gate of its own (`scanengine/cli.py:1265-1340`):
+chains the commands below and adds no gate of its own (`scanengine/cli.py:1269-1344`):
 
 1. **The site.** `sites/local/` (or `--site NAME`) is made if it is missing, by `scan site new`'s
    own code with its defaults: display name = the name, this host's timezone (UTC with a note when
-   `/etc/localtime` names none), `~/nuclei-templates`, `--siem none` (`scanengine/cli.py:1050-1066`,
+   `/etc/localtime` names none), `~/nuclei-templates`, `--siem none` (`scanengine/cli.py:1054-1070`,
    `scanengine/onboarding.py:195-212`). `scan site new` takes the same defaults when a flag is left out.
 2. **The scope.** This machine's own network is proposed from its interfaces and gateway and written
-   as `scope.allow` (`scan scope propose --write`, one read of the host: `scanengine/cli.py:1285-1292`).
+   as `scope.allow` (`scan scope propose --write`, one read of the host: `scanengine/cli.py:1289-1296`).
    `--replace` is never implied: a `scope.allow` whose first line is no longer `# written by scan scope
    propose` stops it (`scanengine/onboarding.py:327`); one that keeps that line is rewritten to this
-   machine's whole network (and quickstart then stops once, so you see it: `scanengine/cli.py:1322-1333`).
-   Two attached networks stop it with one line per choice, naming `--remove` (`scanengine/cli.py:1293-1302`).
+   machine's whole network (and quickstart then stops once, so you see it: `scanengine/cli.py:1326-1337`).
+   Two attached networks stop it with one line per choice, naming `--remove` (`scanengine/cli.py:1297-1306`).
 3. **The acknowledgement, once.** A network not yet acknowledged gets the `scan site authorise`
    screen: the statement, the network, its gateway, address count and discover estimate, every
    deny, fragile and intensity value it binds, and the token over all of them
    (`scanengine/authorisation.py:547-571`). The run stops there, exit 2, no acknowledgement written,
    nothing scanned, printing the exact line to type: `scan quickstart --site local --i-am-authorised
-   TOKEN` (`scanengine/cli.py:1099-1102`). The token is taken after the scope is written, from one
+   TOKEN` (`scanengine/cli.py:1103-1106`). The token is taken after the scope is written, from one
    read; a token for another screen (a deny line changed since) is refused, no acknowledgement
    written, nothing scanned, and the new screen's token printed with the line to type
-   (`scanengine/cli.py:1105-1109`). A gateway known by address but not yet in the neighbour table
-   gets "retry in a moment" and no token (`scanengine/cli.py:1093-1094`).
+   (`scanengine/cli.py:1109-1113`). A gateway known by address but not yet in the neighbour table
+   gets "retry in a moment" and no token (`scanengine/cli.py:1097-1098`).
 4. **The run.** `scan run --site local --profile standard` with no engagement: its own gate judges
    the acknowledgement again, runs the doctor and re-reads the environment; then the report's path
-   is printed (`scanengine/cli.py:1336-1341`).
+   is printed (`scanengine/cli.py:1340-1345`).
 
 **What asks again** (`check_ack`, `scanengine/authorisation.py:473-534`): another network, or the
 same range behind another gateway (`:460-470`); a changed statement (`:489`); an acknowledgement
 written on another machine (`:514`); a deny or fragile entry removed since (`:521`, `:524`); an
 intensity value above the acknowledged one (`:529`); an acknowledgement file another engine version
-wrote (`:267`; quickstart shows the screen again, `scanengine/cli.py:1305-1310`). **What never asks
+wrote (`:267`; quickstart shows the screen again, `scanengine/cli.py:1309-1314`). **What never asks
 again:** another scan of the same network, a move back to a network acknowledged before (each is kept
 in the list), an added deny or fragile entry, a lower intensity, another profile
-(`scanengine/cli.py:1311-1335`). A `--i-am-authorised` given for a network already acknowledged is
-not used (`:1332-1333`). A site with any engagement is a managed site and is refused
+(`scanengine/cli.py:1315-1339`). A `--i-am-authorised` given for a network already acknowledged is
+not used (`:1336-1337`). A site with any engagement is a managed site and is refused
 (`scanengine/authorisation.py:105-111`).
 
 **8 h.** A free run's guard starts no tool after 8 h (`scanengine/authority.py:29`, `:70`;
-`scanengine/cli.py:571`).
+`scanengine/cli.py:575`).
 
 **An empty `scope.deny` is normal here.** The template's example deny and fragile lines are cut when
 the scope is written (`scanengine/onboarding.py:337`) and quickstart adds none: the scanner knows
 nothing about the network yet. Every run still prints the empty-deny warning
-(`scanengine/cli.py:564`, `scanengine/doctor.py:138`); quickstart never sets `no_deny_list:`. The
+(`scanengine/cli.py:568`, `scanengine/doctor.py:138`); quickstart never sets `no_deny_list:`. The
 fragile devices are found by the run itself: after `ports`, Z0 marks them fragile for every later
 stage (`scanengine/pipeline.py:225`, `:301`), and the screen says they are not part of the
 acknowledgement (`scanengine/authorisation.py:62`). Not built yet: `scan quickstart --json` for
@@ -349,7 +359,7 @@ all of it printed before any run folder exists, so nothing is ever half-run. `sc
 (missing, or found but not the program it is named after), a vulnerability knowledge base whose
 feeds are over 30 days old, a missing IEEE vendor table when the run lists `ports` (without it the
 fragile check cannot judge on-link hosts and the whole run would lose its deep probes; `scan
-update-oui` fixes it), and the engagement and scope problems a run refuses on anyway. So a
+update-oui` fixes it, or `scan import-oui FILE` offline), and the engagement and scope problems a run refuses on anyway. So a
 blocking check stops `scan run` — each one's own reason and fix on stderr, exit 2 — unless you pass
 `--allow-gaps`, which starts the run and still records every gap in its `run.json`
 (`pre_run_gaps`) and in the report's method note. Everything else only annotates: no ARP on a routed

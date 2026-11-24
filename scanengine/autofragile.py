@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 
 from scanengine import inventory
-from scanengine.oui import PRIVATE, vendor
+from scanengine.oui import FIX, PRIVATE, vendor
 from scanengine.rules import RuleSet, fragile_hit, load_layers
 from scanengine.scope import Scope
 
@@ -39,11 +39,11 @@ def _check_oui(macs: set[str], oui_table: dict | None) -> None:
     have no maker in any table, so they do not count."""
     if macs and not oui_table:
         raise AutoFragileError("no OUI table, and on-link hosts exist: their makers are unknown "
-                               "(run `scan update-oui`)")
+                               f"(run {FIX})")
     real = [m for m in macs if vendor(m, oui_table or {}) not in (PRIVATE, "")]
     if len(real) >= TRUNCATED_AT and all(vendor(m, oui_table) == UNKNOWN_VENDOR for m in real):
         raise AutoFragileError(f"the OUI table names the maker of none of {len(real)} on-link MACs: "
-                               "truncated or wrong (run `scan update-oui`)")
+                               f"truncated or wrong (run {FIX})")
 
 
 def _check_ruleset(ruleset: RuleSet) -> None:

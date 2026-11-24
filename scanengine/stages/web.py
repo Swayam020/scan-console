@@ -53,6 +53,7 @@ from scanengine import webcarry
 from scanengine.intensity import slots_of
 
 from scanengine.nuclei_pass_a import (
+    PASS_A_DETECT,
     PASS_A_RULE,
     first_nuclei_stats,
     list_pass_a,
@@ -526,7 +527,7 @@ def run(ctx: StageContext) -> StageResult:
     pb_rule = (PASS_B_AS_RULE if not per_device else
                PASS_B_FALLBACK_RULE if fallback else PASS_B_RULE)
     pb_sha = tag_map_sha256(tag_map) if pb_rule == PASS_B_RULE else None
-    # Pass A likewise (R21): main's list under today and the fallback (v2), split by tech under scale
+    # Pass A likewise (R21): main's list under today and the fallback (v2), split by tech under scale (v4)
     split_a = per_device and not fallback
     pa_rule = webcarry.PASS_A_SPLIT_RULE if split_a else PASS_A_RULE
     pa_sha = tag_map_sha256(tag_map) if split_a else None
@@ -665,7 +666,7 @@ def run(ctx: StageContext) -> StageResult:
         private_mkdir(ctx.run_dir / DEVICE_DIR, exist_ok=True)
 
     # Pass A's paths: one global list (today, and the scale fallback: main's full set), or under
-    # the split (A-recommended/v3) one list per call from the tech httpx saw on its URLs
+    # the split (A-recommended/v4) one list per call from the tech httpx saw on its URLs
     full_paths = pass_a_template_paths()
     if split_a:     # a call is never left with no -t: an empty selection is main's full set
         paths_of = {id(job): pass_a_template_paths(
@@ -717,6 +718,10 @@ def run(ctx: StageContext) -> StageResult:
                     as_devices.setdefault(n, set()).add(job.ip)
             elif picked.paths:
                 pass_b[id(job)] = picked
+        # TECHWAF-1: a PASSB-3 -as call already runs the detect templates, so its Pass A drops them
+        for key in as_jobs:
+            args_of[key] = [a for p in args_of[key][1::2] if p not in PASS_A_DETECT
+                            for a in ("-t", p)]
         counts["pass_b_templates_selected"] = sum(len(p.paths) for p in pass_b.values())
         counts["pass_b_dropped_tags"] = dict(sorted(dropped_tags.items()))
         # a service is one -u of one call (a name service asks its pinned address, which is httpx's key)

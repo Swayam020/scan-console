@@ -6,6 +6,7 @@ from pathlib import Path
 from scanengine import coverage as cov
 from scanengine import cdn, inventory, rulestats, rules, vulns
 from scanengine.diff import diff, failed_version_hosts, previous_run
+from scanengine.oui import FIX
 from scanengine.run import check_schema
 from scanengine.scope import Scope
 
@@ -13,12 +14,12 @@ from scanengine.scope import Scope
 # Without the IEEE table every vendor reads unknown, so a role given by vendor (a camera by its
 # maker) cannot be given: said in the findings, never left for the reader to infer.
 NO_VENDOR_TABLE = ("IEEE vendor table missing: every vendor reads unknown and roles given by vendor "
-                   "(e.g. cameras by maker) were not assigned; run `scan update-oui` and rebuild")
+                   "(e.g. cameras by maker) were not assigned; run " + FIX + " and rebuild")
 # what the same gap costs a scan (Z0: the fragile check needs vendors for on-link hosts, and fails
 # closed without them), for the doctor's line before a run (Z0 final review S3)
 NO_VENDOR_TABLE_RUN = ("IEEE vendor table missing: if any host is on the local network the fragile "
                        "check cannot run, so every live host with an open port is treated as fragile "
-                       "and gets no version, web, TLS, SMB or SSH probe; run `scan update-oui` before "
+                       "and gets no version, web, TLS, SMB or SSH probe; run " + FIX + " before "
                        "the scan")
 
 

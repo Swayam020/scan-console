@@ -7,6 +7,7 @@ from helpers import FIXTURES
 from scanengine.nuclei_pass_a import (
     PASS_A_AI,
     PASS_A_API_DOCS,
+    PASS_A_DETECT,
     PASS_A_EXPOSURE_DIRS,
     PASS_A_GENERIC_MISCONFIG,
     PASS_A_RULE,
@@ -309,3 +310,35 @@ def test_an_empty_split_returns_the_full_list_never_no_t(tmp_path):
     tree_with(tmp_path, "http/exposures/logs/nginx-access-log.yaml", "exposure,nginx")
     assert pass_a_template_paths([], tmp_path) == pass_a_template_paths()
     assert pass_a_template_paths([], tmp_path, tag_map={"nginx": ["nginx"]}) == pass_a_template_paths()
+
+
+# --- TECHWAF-1 (Swayam 24 Nov): the detect templates join every split call, not the full list --------
+
+def test_pass_a_detect_is_tech_and_waf_detect():
+    assert PASS_A_DETECT == ("http/technologies/tech-detect.yaml",
+                             "http/technologies/waf-detect.yaml")
+    assert not set(PASS_A_DETECT) & set(pass_a_template_paths())     # today's list is unchanged
+
+
+def test_split_adds_both_to_every_call_whatever_httpx_saw(tmp_path):
+    tree_with(tmp_path, "http/technologies/tech-detect.yaml", "tech,discovery")
+    tree_with(tmp_path, "http/technologies/waf-detect.yaml", "waf,tech,misc,discovery")
+    tree_with(tmp_path, "http/exposures/files/keep-file.yaml", "exposure")
+    for tech in ([], ["lighttpd"], ["Nginx"]):
+        assert set(PASS_A_DETECT) <= set(pass_a_template_paths(tech, tmp_path))
+
+
+def test_split_drops_a_detect_template_the_forced_etags_exclude_or_the_tree_lacks(tmp_path):
+    tree_with(tmp_path, "http/technologies/tech-detect.yaml", "tech,intrusive")
+    tree_with(tmp_path, "http/exposures/files/keep-file.yaml", "exposure")
+    paths = pass_a_template_paths([], tmp_path)
+    assert "http/technologies/tech-detect.yaml" not in paths
+    assert "http/technologies/waf-detect.yaml" not in paths        # not in this tree
+
+
+def test_an_empty_split_keeps_the_detect_templates(tmp_path):
+    """Review minor M1: kept empty → the full list, and the split still adds the two detect templates."""
+    tree_with(tmp_path, "http/technologies/tech-detect.yaml", "tech,discovery")
+    tree_with(tmp_path, "http/technologies/waf-detect.yaml", "waf,tech")
+    tree_with(tmp_path, "http/exposures/files/nginx-only.yaml", "exposure,nginx")
+    assert pass_a_template_paths([], tmp_path) == [*pass_a_template_paths(), *PASS_A_DETECT]

@@ -74,7 +74,7 @@ CAPS_IDS = {f"caps:{n}" for n in tools.RAW_TOOLS}
 # The two fix lines the knowledge checks can give: the command `cmd_update_oui` implements
 # (`scanengine/cli.py:507-517`), and the one move at the site file itself, since the web stage reads
 # whichever tree the site points at.
-OUI_FIX = "scan update-oui"
+OUI_FIX = "scan update-oui (online) or scan import-oui FILE (offline)"
 TEMPLATES_FIX = "point site.yml nuclei_templates at a nuclei-templates tree"
 # The two probes of Task 6, each behind `--probe`, neither ever stopping a run: the honest "not
 # checked" of a site that declares no SIEM (spec §8b `:337-339`), and the sense the pipeline

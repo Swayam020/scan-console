@@ -37,7 +37,7 @@ from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_
 from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
 from scanengine.run import RunState
 
-PASS_A_SPLIT_RULE = "A-recommended/v3"  # scale's Pass A, split per service by httpx tech (B2)
+PASS_A_SPLIT_RULE = "A-recommended/v4"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
 SERVICES_JSON = "web-services.json"     # this run's per-service record, written every nuclei run
 CARRIED_JSONL = "nuclei-carried.jsonl"  # the baseline lines carried into this run, tagged
 MAX_AGE = timedelta(days=7)
@@ -259,7 +259,7 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     web = state.stages.get("web")
     if web is None or web.state != "done" or "findings" not in (web.counts or {}):
         return None, f"run {prev.name} did not run nuclei"
-    # v2 (main's list) and v3 (split per service by tech) cover different templates per service,
+    # v2 (main's list) and v4 (split per service by tech, + PASS_A_DETECT; v3 before 24 Nov) cover different templates per service,
     # so the baseline's rule must be this run's own, never the module constant
     if (web.counts or {}).get("pass_a_rule") != pass_a_rule:
         return None, f"run {prev.name} used another Pass A rule"
@@ -278,7 +278,7 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
     if before != nuclei_version:
         return None, f"run {prev.name} used another nuclei version"
     then = {k: (web.counts or {}).get(k) for k in ("pass_a_templates_selected", "templates_sha256")}
-    if "pass_a_tree_selected" in (web.counts or {}):    # v3 records the union of its per-call picks
+    if "pass_a_tree_selected" in (web.counts or {}):    # v3/v4 record the union of their per-call picks
         then["pass_a_templates_selected"] = web.counts["pass_a_tree_selected"]    # beside the tree's count
     if templates is None or not templates.get("templates_sha256") or not then["templates_sha256"]:
         return None, f"nuclei template set not recorded for run {prev.name} or this run"
