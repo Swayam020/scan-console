@@ -98,9 +98,14 @@ def test_the_vulns_step_writes_vulns_json_from_the_kb(tmp_path, no_network):
     assert res.state == "done" and res.reason is None
     assert rows(run) == EXPECTED
     # 9100 has neither product string nor CPE: matched nothing, and counted as what it was
-    assert res.counts == {"services": 3, "services_without_product": 1, "cves": 6,
-                          "ruled_out": 1,       # 0204: fixed at exactly this package version
-                          "kev": 1, "distro": 3, "banner": 3}
+    # NEXT 70 (a): the headline's own count (vuln_totals): 3 distro rows confirmed + 2 banner rows
+    # likely = 5 matches of 5 CVEs; 0101 is the one KEV; the 2 banner rows are not confirmed; 0301
+    # (distro-patched, unverified) is possible, apart; 0204 is ruled out
+    assert res.counts == {"services": 3, "services_without_product": 1, "matches": 5, "cves": 5,
+                          "kev": 1, "not_confirmed": 2, "possible": 1,
+                          "ruled_out": 1}       # 0204: fixed at exactly this package version
+    assert list(res.counts) == ["services", "services_without_product", "matches", "cves", "kev",
+                                "not_confirmed", "possible", "ruled_out"]   # report §7 shows this order
 
 
 def test_a_missing_kb_skips_the_step_with_a_note_and_creates_nothing(tmp_path, no_network):
@@ -165,7 +170,7 @@ def _pipeline(tmp_path, kb, stages=("vulns", "analyse")):
 def test_the_pipeline_runs_vulns_before_analyse_and_analyse_sees_them(tmp_path, no_network):
     run, state = _pipeline(tmp_path, build_store(tmp_path / "kb.sqlite"))
     v = state.stages["vulns"]
-    assert v.state == "done" and v.counts["cves"] == 6
+    assert v.state == "done" and v.counts["matches"] == 5 and v.counts["possible"] == 1
     assert state.stages["analyse"].state == "done"
     assert list(state.stages) == ["discover", "vulns", "analyse"]
     assert v.finished <= state.stages["analyse"].started
@@ -478,6 +483,10 @@ def test_the_page_labels_banner_rows_and_carries_the_notices(tmp_path, no_networ
     assert NVD_NOTICE_TOU in sec and "EPSS data: FIRST.org" in sec
     assert "banner (not confirmed)" in sec and "distro, no fix released" in sec
     assert sec.count("confirmed") == sec.count("not confirmed")      # never shown as confirmed
+    # NEXT 70 (c): a label holds a comma itself, so a row's labels are joined with "; ", never
+    # read as "distro, distro, no fix released"
+    assert "distro; distro, no fix released" in sec
+    assert "distro, distro, no fix released" not in html
     # the no-fix row is in the section and also listed in Appendix G
     assert "CVE-0000-0101" in sec and "CVE-0000-0202" in sec
     appendix = html[html.index("Appendix G"):]
