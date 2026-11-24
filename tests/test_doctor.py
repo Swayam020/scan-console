@@ -329,20 +329,20 @@ def test_a_missing_tool_a_selected_stage_needs_blocks(site, tmp_path):
     assert blocking(checks) == got
 
 
-def test_the_same_missing_tool_only_annotates_when_no_selected_stage_needs_it(site):
+def test_the_same_missing_tool_only_annotates_when_no_selected_stage_needs_it(site, tmp_path):
     """A run of the web stages never starts nmap, so a missing nmap cannot stop it (E1)."""
-    checks = check_site(site, now=NOW, selected=WEB, tools_infos=inventory(missing=("nmap",)))
+    checks = check_site(site, now=NOW, oui_path=plant_oui(tmp_path / "oui.csv"), selected=WEB, tools_infos=inventory(missing=("nmap",)))
     got = one(checks, "tool:nmap")
     assert got.ok is False and got.blocking is False
     assert (got.detail, got.fix) == (NOT_FOUND, INSTALL)
     assert blocking(checks) == []
 
 
-def test_a_binary_that_failed_its_identity_check_is_quoted_and_blocks(site):
+def test_a_binary_that_failed_its_identity_check_is_quoted_and_blocks(site, tmp_path):
     """Found on PATH is not enough: the guard runs whatever PATH order found, and a name proves
     nothing about what the binary is (tools.py:133-141), so a rejected one stops the run."""
     infos = inventory(rejected=("nmap",))
-    checks = check_site(site, now=NOW, selected=DISCOVER, tools_infos=infos)
+    checks = check_site(site, now=NOW, oui_path=plant_oui(tmp_path / "oui.csv"), selected=DISCOVER, tools_infos=infos)
     got = one(checks, "tool:nmap")
     assert got.ok is False and got.blocking is True
     assert got.detail == REJECTED           # tools.py:155's own words, unchanged
@@ -370,10 +370,10 @@ def test_the_doctor_checks_the_inventory_it_was_handed_and_runs_nothing_itself(s
 
 # --- raw sockets ------------------------------------------------------------------
 
-def test_a_raw_tool_without_raw_sockets_warns_and_names_the_setcap_step(site):
+def test_a_raw_tool_without_raw_sockets_warns_and_names_the_setcap_step(site, tmp_path):
     """Found, capped nowhere: SYN and UDP fall back, and the fix is the step the operator runs by
     hand (spec §5) — the app never calls sudo, so this can only ever annotate."""
-    checks = check_site(site, now=NOW, selected=STANDARD, tools_infos=inventory(privileged=()))
+    checks = check_site(site, now=NOW, oui_path=plant_oui(tmp_path / "oui.csv"), selected=STANDARD, tools_infos=inventory(privileged=()))
     got = one(checks, "caps:nmap")
     assert (got.ok, got.blocking) == (False, False)
     assert got.detail == NO_RAW
@@ -480,8 +480,10 @@ def test_an_absent_vendor_table_says_what_the_run_would_say(site, tmp_path):
     assert got[0].detail == analyse.NO_VENDOR_TABLE_RUN   # says what it costs the scan (Z0 S3)
     assert "treated as fragile" in got[0].detail
     assert got[0].fix == OUI_FIX
-    assert got[0].blocking is False
-    assert blocking(checks) == []
+    # PEN-RECS-24N-2 (DQ3): blocking, because with any on-link host the whole run would lose its
+    # deep probes; `scan run --allow-gaps` still starts past it and records it
+    assert got[0].blocking is True
+    assert blocking(checks) == got
 
 
 def test_a_vendor_table_planted_91_days_old_names_its_age(site, tmp_path):
@@ -1131,3 +1133,14 @@ def test_a_site_with_no_exceptions_file_is_not_a_gap(site, tmp_path):
     assert failing(checks) == []
     assert gap_lines(checks) == []
 
+
+
+def test_a_missing_vendor_table_blocks_only_a_run_that_lists_ports(tmp_path):
+    """DQ3: the fragile hand-off runs only after `ports`, so a discover-only run loses nothing to a
+    missing table and is not stopped by it (it still says so); a selection nobody knows blocks."""
+    from scanengine.doctor import _oui_check
+    missing = tmp_path / "no-oui" / "oui.csv"
+    assert _oui_check(missing, NOW, DISCOVER).blocking is False
+    assert _oui_check(missing, NOW, DISCOVER).ok is False
+    assert _oui_check(missing, NOW, STANDARD).blocking is True
+    assert _oui_check(missing, NOW, None).blocking is True

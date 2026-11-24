@@ -205,13 +205,15 @@ edited after the approval, a range with nothing in it that is in scope, a run id
 all of it printed before any run folder exists, so nothing is ever half-run. `scan doctor` answers
 **exit 1** when a check blocks a run and 0 when none does.
 
-**Blocking** is three things and nothing else: a tool a stage this run selected has no way around
+**Blocking** is four things and nothing else: a tool a stage this run selected has no way around
 (missing, or found but not the program it is named after), a vulnerability knowledge base whose
-feeds are over 30 days old, and the engagement and scope problems a run refuses on anyway. So a
+feeds are over 30 days old, a missing IEEE vendor table when the run lists `ports` (without it the
+fragile check cannot judge on-link hosts and the whole run would lose its deep probes; `scan
+update-oui` fixes it), and the engagement and scope problems a run refuses on anyway. So a
 blocking check stops `scan run` — each one's own reason and fix on stderr, exit 2 — unless you pass
 `--allow-gaps`, which starts the run and still records every gap in its `run.json`
 (`pre_run_gaps`) and in the report's method note. Everything else only annotates: no ARP on a routed
-subnet, no root and no capabilities, no vendor table, no analyst endpoint, a site with no
+subnet, no root and no capabilities, a vendor table over 90 days old, no analyst endpoint, a site with no
 exceptions file.
 
 ## Keeping run data

@@ -108,3 +108,19 @@ def test_a_large_network_stays_within_the_request_budget(tmp_path, site):
     pack = facts_of(tmp_path, site, over={"inventory.json": big,
                                          "findings.json": {"findings": findings, "rule_errors": []}})
     assert len(json.dumps(pack["facts"], separators=(",", ":"))) < 400_000
+
+
+def test_a_stage_fact_never_carries_the_counts_no_reader_prints(tmp_path, site):
+    """NEXT 54 (Z0 leftover review): the ports fallback's address list, the estimate's basis and
+    its fallback reason stay out of the model's facts, as they stay out of the report and the
+    console (scanengine.run.COUNTS_NOT_SHOWN); the fallback's count still goes in."""
+    from test_report_context import STAGES
+    stages = dict(STAGES)
+    stages["ports"] = StageState("partial", counts={
+        "open": 6, "auto_fragile_fallback": [{"ip": "192.0.2.9", "reason": "extra port call failed"}],
+        "auto_fragile_fallback_count": 1, "estimate_basis": "exact", "estimate_extra_error": "e"})
+    pack = facts_of(tmp_path, site, stages=stages)
+    ports = next(f for f in pack["facts"] if f["id"] == "S:ports")
+    text = json.dumps(ports)
+    assert "auto_fragile_fallback_count" in text and "192.0.2.9" not in text
+    assert "estimate_basis" not in text and "estimate_extra_error" not in text

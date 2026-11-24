@@ -267,17 +267,22 @@ def _stamp(value) -> datetime | None:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def _oui_check(oui_path, now: datetime) -> Check:
+def _oui_check(oui_path, now: datetime, selected=None) -> Check:
     """The IEEE vendor table (`scan update-oui`'s output, `scanengine/oui.py:5`). Absent, every
     vendor reads unknown and the roles given by maker are not assigned — said in the analyse step's
     own words rather than in a second version of them — and a table from last quarter still answers,
     from last quarter. Since Z0 a missing table, once any host is on-link, costs the scan its deep
     probes on every live host with an open port (the fragile check fails closed and judges no
-    host; NO_VENDOR_TABLE_RUN says so); it still
-    only annotates, as spec §5 says, until Swayam rules on making it blocking (Z0 final review S3)."""
+    host; NO_VENDOR_TABLE_RUN says so). So a missing
+    table is BLOCKING (Swayam 24 Nov, PEN-RECS-24N-2, DQ3); `scan run --allow-gaps` still starts past
+    it and records it. An old table only annotates: it still names makers."""
     path = Path(oui_path) if oui_path is not None else oui.DEFAULT_OUI
     if not path.is_file():
-        return Check("oui", False, analyse.NO_VENDOR_TABLE_RUN, OUI_FIX, False)
+        # DQ3: blocking when the run lists ports (the fragile hand-off runs only after `ports`);
+        # a run without it loses nothing to a missing table, the way a tool blocks only for a
+        # stage that needs it (E1). `selected` None = not known: block (fail closed)
+        needs = selected is None or "ports" in selected
+        return Check("oui", False, analyse.NO_VENDOR_TABLE_RUN, OUI_FIX, needs)
     days = _days_since(_as_moment(path), now)
     if days > OUI_MAX_AGE_DAYS:
         return Check("oui", False, OUI_OLD.format(days=days), OUI_FIX, False)
@@ -588,7 +593,8 @@ def check_site(site: Site, *, now: datetime, selected, tools_infos: dict | None 
     probes = [c for c in (_siem_check(site, siem_agents), _analyst_check(site, analyst_probe))
               if c is not None]
     return (_tool_checks(infos, selected) + _caps_checks(infos)
-            + [_oui_check(oui_path, now), _templates_check(site, now), _kb_check(kb_meta, now)]
+            + [_oui_check(oui_path, now, selected), _templates_check(site, now),
+               _kb_check(kb_meta, now)]
             + probes + [_env_check(site, now, descriptor)] + _engagement_checks(site, now)
             + [_scope_check(site)] + _exception_checks(exceptions))
 
