@@ -47,6 +47,12 @@ MANAGED_REFUSAL = "a managed site: use its engagement"   # D-26 [R:M6]
 NO_NETWORK = "no network to propose: connect this machine to the network you want to scan"
 ONE_NETWORK = "one network per scan for now: drop the others with --remove CIDR"   # ONECLICK-2 F
 
+# `scan site new` and `scan quickstart` defaults (Z0.4): what a free/internal user is never asked
+LOCALTIME = Path("/etc/localtime")      # a link into a zoneinfo tree on Linux and macOS
+FALLBACK_TIMEZONE = "UTC"
+DEFAULT_NUCLEI_TEMPLATES = "~/nuclei-templates"     # kept as written: site.yml expands `~` on load
+DEFAULT_SIEM = "none"                   # SIEM access is an optional add-on (siem: none works)
+
 SITE_YML_NOTE = ("# Site config written by `scan site new`; edit it by hand from here.\n"
                  "# It holds no secrets. Every key this file may carry, and what it does, is\n"
                  "# described in sites/example/site.yml.\n")
@@ -186,10 +192,28 @@ def new_site(root: Path, draft: SiteDraft, *, template: Path | None = None) -> P
     return d
 
 
+def host_timezone(localtime: Path | None = None) -> tuple[str, str | None]:
+    """This host's timezone, read from where /etc/localtime points (`.../zoneinfo/Area/City`), and
+    None; or UTC and a note saying so when the link names no zone this host knows."""
+    link = Path(localtime) if localtime is not None else LOCALTIME
+    target = str(link.resolve())
+    name = target.split("zoneinfo/", 1)[1] if "zoneinfo/" in target else ""
+    if name:
+        try:
+            ZoneInfo(name)
+            return name, None
+        except (KeyError, ValueError, ZoneInfoNotFoundError):
+            pass
+    return FALLBACK_TIMEZONE, (f"this host's timezone could not be read from {link}: "
+                               f"{FALLBACK_TIMEZONE} is used; change it in site.yml")
+
+
 def next_steps(site_dir: Path) -> list[str]:
     """What to do with a site that has just been created, in the order that works.
 
-    The scope file first, and not as a courtesy: `scan engagement new` binds the three scope files'
+    The free/internal path first (Z0.4): `scan quickstart` proposes this machine's own network,
+    shows it with the token and scans once that token is given back. Then the managed path, and
+    there the scope file first, and not as a courtesy: `scan engagement new` binds the three scope files'
     hash (`scanengine/engagement.py:254`) and refuses a range outside `scope.allow`, so an approval
     written over the copied example range is refused once that file is edited, and a run inside the
     range it bound is refused once the range has been replaced. The addresses named are read back
@@ -199,7 +223,10 @@ def next_steps(site_dir: Path) -> list[str]:
     edit = f"edit sites/{name}/scope.allow, scope.deny and scope.fragile"
     copied = (f"the copied example allows {allowed} only" if allowed
               else "the copied example allows nothing yet")
-    return [f"{edit}: {copied}",
+    return [f"scan quickstart --site {name}   (free/internal: proposes this machine's network, "
+            f"shows it with a token, scans once you give the token back)",
+            "or, for a managed client with a signed engagement:",
+            f"{edit}: {copied}",
             f"scan doctor --site {name} --detect",
             f"scan engagement new --site {name} --id ID --approver-name N --approver-role R "
             f"--approver-email E --ranges {allowed or 'CIDR'} --profiles quick --from ISO --to ISO",

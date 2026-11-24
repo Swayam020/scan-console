@@ -30,13 +30,22 @@
                                       acknowledgement (scan site authorise) of the one network
                                       this machine is on now; it scans scope.allow's one CIDR (or
                                       a --range inside it), names refused, for at most 8 h
-  scan site new NAME --display-name D --timezone T --nuclei-templates PATH
-                   --siem none|wazuh [--siem-host H] [--credential-file F]
+  scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]
+                                      one command from a fresh machine to a report (Z0.4): the site
+                                      (default `local`) made if missing, this machine's network
+                                      proposed and written as its scope.allow, the one-time
+                                      acknowledgement screen and token when the network is not
+                                      acknowledged yet (exit 2 until the token is given back), then
+                                      a free run and the report's path. Never asks per scan
+  scan site new NAME [--display-name D] [--timezone T] [--nuclei-templates PATH]
+                   [--siem none|wazuh] [--siem-host H] [--credential-file F]
                    [--report-org O] [--report-footer F]
                                       a site folder that loads, made from the one site this repo
                                       commits: the three scope files copied, a generated site.yml,
                                       a rules.yml stub and an empty engagements/, then the next
-                                      commands in the order that works (spec §8d step 1)
+                                      commands in the order that works (spec §8d step 1). Defaults:
+                                      the name, this host's timezone (UTC when unreadable),
+                                      ~/nuclei-templates, --siem none
   scan site authorise --site S [--i-am-authorised TOKEN]
                                       the one-time acknowledgement of a free/internal site (D-24a):
                                       this machine's network as scope.allow names it, its gateway
@@ -499,6 +508,7 @@ def cmd_run(args) -> int:
             if run_dir.exists():
                 return _refused(f"run {args.run_id} already exists under {site_runs}")
             private_mkdir(run_dir)                      # a racing same-id start raises and exits 2
+        args.run_dir = run_dir                      # where `scan quickstart` finds the report
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
         profile_sha = engagement.profile_digest(profile)     # D-23: the profile as run, on every audit line
         # what authorised the run, on every audit line: the engagement and its checksum, or a free
@@ -1037,19 +1047,69 @@ def cmd_eval(args) -> int:
     return 1 if diffs or problems else 0
 
 
+def _new_site(args) -> Path:
+    """The site folder `scan site new`'s flags describe, every flag left out given its default
+    (Z0.4): the display name is the name, the timezone this host's (UTC, with a note, when it
+    cannot be read), the templates `~/nuclei-templates`, no SIEM. `scan quickstart` makes its site
+    through here too."""
+    timezone = args.timezone
+    if timezone is None:
+        timezone, note = onboarding.host_timezone()
+        if note:
+            print(f"note: {note}")
+    draft = onboarding.SiteDraft(name=args.name, display_name=args.display_name or args.name,
+                                 timezone=timezone, siem_type=args.siem or onboarding.DEFAULT_SIEM,
+                                 nuclei_templates=(args.nuclei_templates
+                                                   or onboarding.DEFAULT_NUCLEI_TEMPLATES),
+                                 siem_host=args.siem_host, credential_file=args.credential_file,
+                                 report_org=args.report_org, report_footer=args.report_footer)
+    return onboarding.new_site(sites_dir(), draft)     # where sites live, read at call time
+
+
 def cmd_site_new(args) -> int:
     """`scan site new` (spec §8d step 1): the draft these flags carry, written as a site folder made
     from the committed example, then the commands that finish the job — printed in the order that
-    works, so nobody writes an engagement over a scope they are about to rewrite."""
-    draft = onboarding.SiteDraft(name=args.name, display_name=args.display_name,
-                                 timezone=args.timezone, siem_type=args.siem,
-                                 nuclei_templates=args.nuclei_templates,
-                                 siem_host=args.siem_host, credential_file=args.credential_file,
-                                 report_org=args.report_org, report_footer=args.report_footer)
-    d = onboarding.new_site(sites_dir(), draft)     # where sites live, read at call time
+    works: `scan quickstart` for a free/internal site first, then the managed path, where nobody
+    writes an engagement over a scope they are about to rewrite."""
+    d = _new_site(args)
     print(d)
     for line in onboarding.next_steps(d):
         print(line)
+    return 0
+
+
+def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, label: str,
+                 again: str, scans: bool = False) -> int:
+    """`scan site authorise`'s screen and write, for `scan quickstart` too: one
+    `authorisation.snapshot` read after the scope is written, its `screen` printed, and only that
+    snapshot's token acknowledges (ONECLICK-4). 0 = acknowledged; 2 = stopped, nothing written,
+    with the exact command to type next (`again`, then `--i-am-authorised TOKEN`). A gateway known
+    by address but not yet by MAC gets the retry line and no token [R2:N4]. `scans` says the
+    caller would scan next, so a stop says nothing was scanned either."""
+    if network.gateway_ip is not None and network.gateway_mac is None:
+        return _refused(f"{label}: {authorisation.GATEWAY_RETRY}")   # no token for half a read
+    snap = authorisation.snapshot(site, network)     # one read: what the screen prints is what is hashed
+    for line in authorisation.screen(site, network, snap):
+        print(line)
+    token_now = snap.token
+    if token is None:
+        if scans:
+            return _refused(f"{label}: nothing written or scanned; to acknowledge this network and "
+                            f"scan it, run {again} --i-am-authorised {token_now}")
+        return _refused(f"{label}: nothing written; to acknowledge, run {again} "
+                        f"--i-am-authorised {token_now}")
+    if token != token_now:
+        if scans:
+            return _refused(f"{label}: {authorisation.TOKEN_CHANGED}; nothing written or scanned. "
+                            f"To acknowledge the screen above, run {again} --i-am-authorised "
+                            f"{token_now}")
+        return _refused(f"{label}: {authorisation.TOKEN_CHANGED}; nothing written")
+    dropped = authorisation.previous_version(site)    # another version's file is replaced whole
+    # `acknowledge` takes its own snapshot and refuses unless it hashes to this same token
+    authorisation.acknowledge(site, network, token=token, now=datetime.now().astimezone())
+    if dropped is not None:
+        print(f"replaced a version-{dropped} acknowledgement: its networks need acknowledging again")
+    print(f"acknowledged: {authorisation.ack_path(site)}")
     return 0
 
 
@@ -1071,24 +1131,8 @@ def cmd_site_authorise(args) -> int:
         on = ", ".join(n.cidr for n in proposal.networks) or "no network it could scan"
         return _refused(f"site authorise: scope.allow's {allow[0]} is not a network this machine is "
                         f"on now ({on}): run scan scope propose --site {site.name} --write")
-    if network.gateway_ip is not None and network.gateway_mac is None:
-        return _refused(f"site authorise: {authorisation.GATEWAY_RETRY}")   # no token for half a read
-    snap = authorisation.snapshot(site, network)     # one read: what the screen prints is what is hashed
-    for line in authorisation.screen(site, network, snap):
-        print(line)
-    token = snap.token
-    if args.i_am_authorised is None:
-        return _refused(f"site authorise: nothing written; to acknowledge, run scan site authorise "
-                        f"--site {site.name} --i-am-authorised {token}")
-    if args.i_am_authorised != token:
-        return _refused(f"site authorise: {authorisation.TOKEN_CHANGED}; nothing written")
-    dropped = authorisation.previous_version(site)    # another version's file is replaced whole
-    authorisation.acknowledge(site, network, token=args.i_am_authorised,
-                              now=datetime.now().astimezone())
-    if dropped is not None:
-        print(f"replaced a version-{dropped} acknowledgement: its networks need acknowledging again")
-    print(f"acknowledged: {authorisation.ack_path(site)}")
-    return 0
+    return _acknowledge(site, network, args.i_am_authorised, label="site authorise",
+                        again=f"scan site authorise --site {site.name}")
 
 
 ONE_NETWORK = onboarding.ONE_NETWORK      # ONECLICK-2 F
@@ -1103,15 +1147,18 @@ def _gateway_text(n: scopeprop.Network) -> str:
     return f"none recorded: {scopeprop.NO_GATEWAY_COST} (why: {n.no_gateway_reason})"
 
 
-def cmd_scope_propose(args) -> int:
+def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
+                      show_next: bool = True) -> int:
     """`scan scope propose` (Z0.1): the network this machine is on, read from its own interfaces and
     gateway, shown with what was left out and why and the discover estimate; `--write` makes it the
     site's scope.allow (`onboarding.write_proposed_scope`). It shows no token: the token is printed
     only where it is checked (ONECLICK-4 (d), pen ruling), on `scan site authorise`'s own screen, which
     shows every value it hashes; the `next:` line points there. Nobody types a range (D-25): `--remove` can only drop a proposed network.
-    One network per run for now (ONECLICK-2 F). What it shows is printed here and nowhere else."""
+    One network per run for now (ONECLICK-2 F). What it shows is printed here and nowhere else.
+    `host_texts` is a caller's own read of this host (`scan quickstart` reads it once for the
+    proposal and its screen); `show_next=False` leaves the `next:` line to that caller."""
     site = load_site(args.site)
-    proposal = scopeprop.propose(*scopeprop.read_host())
+    proposal = scopeprop.propose(*(host_texts if host_texts is not None else scopeprop.read_host()))
     proposed = [n.cidr for n in proposal.networks]
     for cidr in args.remove:
         if cidr not in proposed:
@@ -1188,11 +1235,78 @@ def cmd_scope_propose(args) -> int:
             print(f"written: {site.dir / 'scope.allow'}")
         if unchanged:
             print(f"unchanged: {site.dir / 'scope.allow'} already holds this proposal")
-        if authorisable and refusal is None:   # its screen shows the statement, binds and token
+        if authorisable and refusal is None and show_next:   # its screen shows the binds and token
             done = written or unchanged
             print(f"next: {'' if done else f'scan scope propose --site {site.name} --write, then '}"
                   f"scan site authorise --site {site.name}")
     return _refused(f"scope propose: {refusal}") if refusal else 0
+
+
+QUICKSTART_SITE = "local"             # Z0.4: the site a machine that has none scans as
+QUICKSTART_PROFILE = "standard"
+
+
+def _quickstart_line(args, *removed: str) -> str:
+    """The exact `scan quickstart` line that repeats this one (its site, a profile other than the
+    default, every --remove, plus `removed`), for a stop to print as what to type next."""
+    parts = ["scan", "quickstart", "--site", args.site]
+    if args.profile != QUICKSTART_PROFILE:
+        parts += ["--profile", args.profile]
+    for cidr in [*args.remove, *removed]:
+        parts += ["--remove", cidr]
+    return " ".join(parts)
+
+
+def cmd_quickstart(args) -> int:
+    """`scan quickstart` (Z0.4 one path): from a machine with no site to a report, by the commands
+    that already exist and no gate of its own (plan Task 6):
+
+    1. the site, made by `scan site new`'s own half with every default when it does not exist;
+    2. `scan scope propose --write` from one read of this host (`--replace` never implied, so a
+       hand-edited scope.allow stops here); the template's example deny and fragile lines are cut
+       there, and nothing is added to them (QA-ZERO-KNOW-1);
+    3. acknowledged, and `check_ack` finds nothing changed: straight on, never asked per scan
+       (D-24a). Otherwise `scan site authorise`'s screen from one snapshot taken after the write,
+       and exit 2 with the exact line to type unless `--i-am-authorised` is that snapshot's token;
+    4. `scan run` in free mode, whose own gate judges the acknowledgement again, runs the doctor
+       and re-reads the environment;
+    5. the report's path.
+    Not built here (UX1, NEXT): `--json` for the console."""
+    if not (sites_dir() / args.site).exists():
+        d = _new_site(build_parser().parse_args(["site", "new", args.site]))
+        print(f"site {args.site}: created {d}")
+    site = load_site(args.site)
+    host = scopeprop.read_host()          # one read: the proposal, its write and the screen
+    networks = [n for n in scopeprop.propose(*host).networks if n.cidr not in args.remove]
+    argv = ["scope", "propose", "--site", args.site, "--write"]
+    for cidr in args.remove:
+        argv += ["--remove", cidr]
+    rc = cmd_scope_propose(build_parser().parse_args(argv), host_texts=host, show_next=False)
+    if rc:
+        if len(networks) > 1 and authorisation.site_refusal(site) is None:   # ONECLICK-2 F
+            for keep in networks:
+                others = [n.cidr for n in networks if n is not keep]
+                print(f"quickstart: to scan {keep.cidr}, run {_quickstart_line(args, *others)}",
+                      file=sys.stderr)
+        return rc
+    (network,) = networks                 # propose wrote exactly this one network
+    ack = authorisation.load_acknowledgement(site)
+    problems = authorisation.check_ack(ack, site, network)
+    if problems:
+        if ack is not None:               # why a site acknowledged before is asked again
+            for problem in problems:
+                print(f"quickstart: asks again: {problem}")
+        rc = _acknowledge(site, network, args.i_am_authorised, label="quickstart",
+                          again=_quickstart_line(args), scans=True)
+        if rc:
+            return rc
+    run = build_parser().parse_args(["run", "--site", args.site, "--profile", args.profile])
+    rc = cmd_run(run)
+    run_dir = getattr(run, "run_dir", None)   # set by cmd_run once its run folder exists
+    if run_dir is not None:
+        html = run_dir / "report.html"
+        print(f"report: {html}" if html.is_file() else f"no report in {run_dir}: its run.json says why")
+    return rc
 
 
 def cmd_engagement_new(args) -> int:
@@ -1678,7 +1792,9 @@ def _kb_store(args):
     return args
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The one parser every `scan` argv goes through; `scan quickstart` builds the argv of the
+    commands it chains with it too, so each gets exactly the defaults a typed command gets."""
     p = argparse.ArgumentParser(prog="scan", description="Deterministic, scope-guarded network scan engine")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
@@ -1706,10 +1822,11 @@ def main(argv: list[str] | None = None) -> int:
     ssub = s.add_subparsers(dest="site_cmd", required=True)
     sn = ssub.add_parser("new")
     sn.add_argument("name")                              # the folder, and site.yml's `name:`
-    sn.add_argument("--display-name", required=True)
-    sn.add_argument("--timezone", required=True)         # checked against this host's zoneinfo
-    sn.add_argument("--nuclei-templates", required=True)   # site.yml requires it, so ask
-    sn.add_argument("--siem", required=True)             # none | wazuh
+    # each has a default (Z0.4): the name, this host's timezone, ~/nuclei-templates, no SIEM
+    sn.add_argument("--display-name")
+    sn.add_argument("--timezone")                        # checked against this host's zoneinfo
+    sn.add_argument("--nuclei-templates")
+    sn.add_argument("--siem")                            # none | wazuh
     sn.add_argument("--siem-host")                       # with --credential-file, for a wazuh site
     sn.add_argument("--credential-file")
     sn.add_argument("--report-org")                      # each defaults to --display-name
@@ -1730,6 +1847,14 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--replace", action="store_true")     # over a scope.allow edited by hand
     sp.add_argument("--json", action="store_true")        # one object, for the console
     sp.set_defaults(func=cmd_scope_propose)
+    # Z0.4: one command from a fresh machine to a report, through the commands above and `run`
+    q = sub.add_parser("quickstart")
+    q.add_argument("--site", default=QUICKSTART_SITE)
+    q.add_argument("--profile", choices=("quick", "standard", "full"), default=QUICKSTART_PROFILE)
+    q.add_argument("--remove", action="append", default=[], metavar="CIDR",
+                   help="drop a proposed network; repeatable (nobody types a range)")
+    q.add_argument("--i-am-authorised", dest="i_am_authorised", metavar="TOKEN")
+    q.set_defaults(func=cmd_quickstart)
     e = sub.add_parser("engagement")
     esub = e.add_subparsers(dest="engagement_cmd", required=True)
     n = esub.add_parser("new")
@@ -1847,7 +1972,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.choices["update-kb"].set_defaults(func=lambda a: kb.run_update(_kb_store(a)))
     sub.choices["export-kb"].set_defaults(func=lambda a: kb.run_bundle("export", _kb_store(a)))
     sub.choices["import-kb"].set_defaults(func=lambda a: kb.run_bundle("import", _kb_store(a)))
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         return args.func(args)
     except (ValueError, OSError) as exc:        # bad site, scope line or engagement, unreadable

@@ -170,3 +170,19 @@ def test_every_address_in_the_readme_and_the_corpus_is_a_documentation_range():
     bad = [f"{path.relative_to(REPO)}: {a}" for path in [README, *eval_files()]
            for a in outside_doc(path.read_text(encoding="utf-8"))]
     assert bad == [], "addresses outside the three documentation ranges: " + ", ".join(sorted(bad))
+
+
+# --- the one-click free run (Z0.4, plan Task 6) -------------------------------------------------
+
+ONE_CLICK = "## One-click free run"
+
+
+def test_readme_one_click_section_says_what_the_command_does():
+    """The section a free/internal user reads: the one command, the one-time acknowledgement and
+    its token, what asks again, the 8 h limit, and that an empty deny list is not a fault."""
+    body = section(ONE_CLICK)
+    assert body, "no One-click free run section"
+    for want in ("scan quickstart", "--i-am-authorised", "--remove", "8 h", "once",
+                 "scope.deny", "no_deny_list", "fragile"):
+        assert want in body, f"the one-click section never mentions {want!r}"
+    assert "scan quickstart" in command_block()

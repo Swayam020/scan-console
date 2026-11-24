@@ -23,7 +23,8 @@ RUNBOOK = REPO / "docs" / "ops" / "runbook.md"
 README = REPO / "README.md"
 ENGINE = REPO / "scanengine"
 SECTIONS = ("Prerequisites", "Before the window", "After the window", "Standard run",
-            "Two-pass run", "Speed", "Scoring", "Stop", "Purge", "Troubleshooting", "Time estimates")
+            "Two-pass run", "Speed", "Scoring", "Stop", "Purge", "Troubleshooting", "Time estimates",
+            "Free run")
 
 
 class _Parsed(Exception):
