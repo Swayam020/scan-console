@@ -361,10 +361,10 @@ def cmd_run(args) -> int:
     # function refuses the console's form, so both say it in the same words.
     outside = engagement.stage_problems(profiles, args.profile, selected)
     for problem in outside:
-        print(problem, file=sys.stderr)
+        _refused(problem)
     if outside:
         return 2
-    if args.run_id is not None and not RUN_ID_RE.match(args.run_id):
+    if args.run_id is not None and not RUN_ID_RE.fullmatch(args.run_id):
         return _refused(f"run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2 for a second run in the same second")
     names, problems = hostscope.split_hosts(",".join(args.target_names or []))
@@ -398,7 +398,7 @@ def cmd_run(args) -> int:
         now = datetime.now().astimezone()
         auth, problems = authority.free_authority(site, scope, now)
         for problem in problems:
-            print(problem, file=sys.stderr)
+            _refused(problem)
         if problems:
             return 2
         if auth is None:                            # no authority and no reason: still a refusal
@@ -451,7 +451,7 @@ def cmd_run(args) -> int:
                                                      current_sha256=scope_hash, host=name)
                          if p not in problems]
         for problem in problems:
-            print(problem, file=sys.stderr)
+            _refused(problem)
         if problems:
             return 2
         auth = authority.from_engagement(eng, approval_hash)
@@ -467,7 +467,7 @@ def cmd_run(args) -> int:
         named = resolve_targets(names, scope, resolve=resolver, patterns=site.host_patterns(),
                                 exclude=mine)
         for refusal in named.refused_names:
-            print(f"scan: target {refusal['name']} refused: {refusal['reason']}", file=sys.stderr)
+            _refused(f"scan: target {refusal['name']} refused: {refusal['reason']}")
         if not named.ok:
             return 2
         scope = scope.with_names(named.name_map())
@@ -498,7 +498,7 @@ def cmd_run(args) -> int:
     stopped = doctor.blocking(checks)
     if stopped and not args.allow_gaps:
         for check in stopped:
-            print(f"scan: {check.detail}\nscan: fix: {check.fix}", file=sys.stderr)
+            _refused(f"scan: {check.detail}\nscan: fix: {check.fix}")
         return 2
     # from here the run starts, so every gap it stores is one it started despite or one that stops
     # nothing: one list off these checks, `gap_lines`'s own marked shape, so a blocking detail is
@@ -1303,6 +1303,7 @@ def _stdout_to_stderr():
         with contextlib.redirect_stdout(sys.stderr):
             yield
     finally:
+        sys.stdout.flush()
         sys.stderr.flush()
         os.dup2(saved, 1)
         os.close(saved)
@@ -1355,18 +1356,19 @@ def _quickstart(args, out: dict | None) -> int:
     5. the report's path.
     `out` is the --json object (`cmd_quickstart`), filled as the steps go; None prints text only.
     A `--run-id` is checked before anything is written and passed to `scan run` unchanged."""
-    if args.run_id is not None and not RUN_ID_RE.match(args.run_id):
+    if args.run_id is not None and not RUN_ID_RE.fullmatch(args.run_id):
         return _refused(f"quickstart: run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2; nothing written")
+    # minor 1 (review): before the site is made, so "nothing written" holds for a new site too
+    if args.run_id is not None and (runs_dir() / args.site / args.run_id).exists():
+        return _refused(f"quickstart: run {args.run_id} already exists under "
+                        f"{runs_dir() / args.site}; nothing written")
     if not (sites_dir() / args.site).exists():
         d = _new_site(build_parser().parse_args(["site", "new", args.site]))
         print(f"site {args.site}: created {d}")
         if out is not None:
             out["site_created"] = True
     site = load_site(args.site)
-    if args.run_id is not None and (runs_dir() / site.name / args.run_id).exists():
-        return _refused(f"quickstart: run {args.run_id} already exists under "
-                        f"{runs_dir() / site.name}; nothing written")
     host = scopeprop.read_host()          # one read: the proposal, its write and the screen
     proposed = scopeprop.propose(*host).networks
     networks = [n for n in proposed if n.cidr not in args.remove]
@@ -1422,7 +1424,8 @@ def _quickstart(args, out: dict | None) -> int:
             # whole or in part; say so once, scan nothing. Quickstart writes one line, so a move
             # between acknowledged networks (nothing replaced lies inside the new one) never stops
             was = ", ".join(map(str, held))
-            if out is not None:
+            if out is not None:   # its own status: a console shows was -> now and waits for a click
+                out["status"] = "widened"
                 out["widened"] = {"was": [str(h) for h in held], "now": str(new)}
             return _refused(f"quickstart: scope.allow held {was} and now holds all of {new}; "
                             f"nothing scanned. Run the same line again to scan {new}; if you "
@@ -1434,14 +1437,17 @@ def _quickstart(args, out: dict | None) -> int:
     if args.run_id is not None:
         argv += ["--run-id", args.run_id]
     run = build_parser().parse_args(argv)
-    rc = cmd_run(run)
-    run_dir = getattr(run, "run_dir", None)   # set by cmd_run once its run folder exists
+    try:
+        rc = cmd_run(run)
+    finally:     # review S-2: a run folder that exists is reported even when cmd_run raises
+        run_dir = getattr(run, "run_dir", None)   # set by cmd_run once its run folder exists
+        if run_dir is not None and out is not None:   # "ran" = a run folder exists; rc says how
+            html = run_dir / "report.html"
+            out.update(status="ran", run_id=run_dir.name, run_dir=str(run_dir),
+                       report=str(html) if html.is_file() else None)
     if run_dir is not None:
         html = run_dir / "report.html"
         print(f"report: {html}" if html.is_file() else f"no report in {run_dir}: its run.json says why")
-        if out is not None:       # "ran" = a run folder exists; rc says how the run ended
-            out.update(status="ran", run_id=run_dir.name, run_dir=str(run_dir),
-                       report=str(html) if html.is_file() else None)
     return rc
 
 

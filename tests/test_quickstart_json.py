@@ -9,6 +9,7 @@ tmp_path, every host text injected, stand-in stages that send nothing. RFC 5737 
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -113,7 +114,7 @@ def test_a_changed_network_asks_again_with_the_reason(fresh, monkeypatch, capsys
 def test_bad_run_id_refuses_before_anything_is_written(fresh, monkeypatch, capsys):
     on_host(monkeypatch, texts(**A))
     called = run_calls(monkeypatch)
-    for bad in ("../x", "20261124_12000", "20261124_120000-x"):
+    for bad in ("../x", "20261124_12000", "20261124_120000-x", "20261124_120000\n"):
         rc, doc, _ = quick_json(capsys, "--run-id", bad)
         assert rc == 2 and doc["status"] == "refused" and "is not a run id" in doc["refusals"][0]
         assert doc["proposal"] is None and doc["screen"] is None
@@ -166,8 +167,9 @@ def test_undone_narrowing_reports_what_was_widened(fresh, monkeypatch, capsys):
     allow = site_dir(fresh) / "scope.allow"
     allow.write_text(allow.read_text().replace(NET_A, "192.0.2.0/26"))
     rc, doc, _ = quick_json(capsys)
-    assert rc == 2 and doc["status"] == "refused"
+    assert rc == 2 and doc["status"] == "widened"         # its own status: never retried blindly
     assert doc["widened"] == {"was": ["192.0.2.0/26"], "now": NET_A}
+    assert doc["run_id"] is None
     assert len(runs) == 1
 
 
@@ -209,10 +211,11 @@ def test_child_processes_writing_to_fd_1_land_on_stderr(capfd):
     with cli._stdout_to_stderr():
         print("from python")
         subprocess.run([sys.executable, "-c", "print('from a child')"], check=True)
-    print("after")
+    print("after", flush=True)
+    subprocess.run([sys.executable, "-c", "print('child after')"], check=True)  # fd 1 is back
     out, err = capfd.readouterr()
-    assert out == "after\n"
-    assert "from python" in err and "from a child" in err
+    assert out == "after\nchild after\n"
+    assert "from python" in err and "from a child" in err and "after" not in err
 
 
 def test_text_mode_is_unchanged_and_prints_no_object(fresh, monkeypatch, capsys):
@@ -222,3 +225,77 @@ def test_text_mode_is_unchanged_and_prints_no_object(fresh, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "token:" in out and not out.lstrip().startswith("{")
     assert cli._REFUSALS is None
+
+
+# -- fix round (xhigh review of 9f6e0c3) --------------------------------------------------------
+
+def test_a_doctor_block_after_the_click_is_a_refusal_with_its_reason(fresh, monkeypatch, capsys):
+    # M-1: cmd_run's own refusals (doctor, free gate, stages) reach the object, not only stderr
+    on_host(monkeypatch, texts(**A))
+    runs = quiet_network(monkeypatch)
+    rc, doc, _ = quick_json(capsys)
+    token = doc["screen"]["token"]
+    gap = SimpleNamespace(detail="tool x is missing", fix="install x")
+    monkeypatch.setattr(cli.doctor, "blocking", lambda checks: [gap])
+    rc, doc, err = quick_json(capsys, "--run-id", RUN_ID, "--i-am-authorised", token)
+    assert rc == 2 and doc["status"] == "refused" and doc["run_id"] is None
+    assert doc["refusals"] == ["scan: tool x is missing\nscan: fix: install x"]
+    assert "scan: tool x is missing\nscan: fix: install x\n" in err   # stderr bytes as before
+    assert doc["acknowledged"] is not None                 # the click's acknowledgement stands
+    assert runs == [] and run_folders(fresh) == []
+
+
+def test_a_free_gate_refusal_reaches_the_object(fresh, monkeypatch, capsys):
+    runs = quiet_network(monkeypatch)
+    acknowledged_and_run(fresh, monkeypatch, capsys)
+    monkeypatch.setattr(cli.authority, "free_authority",
+                        lambda site, scope, now: (None, ["free run refused: a stand-in reason"]))
+    rc, doc, _ = quick_json(capsys)
+    assert rc == 2 and doc["status"] == "refused"
+    assert doc["refusals"] == ["free run refused: a stand-in reason"] and len(runs) == 1
+
+
+def test_an_error_after_the_run_folder_exists_still_names_the_run(fresh, monkeypatch, capsys):
+    # S-2: a folder on disk is reported as the run it is, with rc 2, never as a plain refusal
+    runs = quiet_network(monkeypatch)
+    acknowledged_and_run(fresh, monkeypatch, capsys)
+
+    def fail(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(cli.baseline, "append_start", fail)
+    rc, doc, _ = quick_json(capsys, "--run-id", RUN_ID)
+    assert rc == 2 and doc["status"] == "ran" and doc["run_id"] == RUN_ID
+    assert doc["run_dir"] == str(fresh / "runs" / SITE / RUN_ID) and doc["report"] is None
+    assert doc["refusals"][-1] == "scan: disk full"
+    assert (fresh / "runs" / SITE / RUN_ID).is_dir() and len(runs) == 1
+
+
+def test_choices_after_an_earlier_remove_keep_it(fresh, monkeypatch, capsys):
+    # S-3: three networks, one removed: each choice's remove is from networks + removed
+    addr, route, neigh = texts(ip="192.0.2.10", prefix=25)
+    three = (addr
+             + "3: eth1    inet 192.0.2.200/25 brd 192.0.2.255 scope global eth1\\"
+               "       valid_lft forever\n"
+             + "4: eth2    inet 198.51.100.10/24 brd 198.51.100.255 scope global eth2\\"
+               "       valid_lft forever\n", route, neigh)
+    on_host(monkeypatch, three)
+    rc, doc, _ = quick_json(capsys)
+    assert {n["cidr"] for n in doc["proposal"]["networks"]} == {"192.0.2.0/25", "192.0.2.128/25",
+                                                                 NET_B}
+    rc, doc, _ = quick_json(capsys, "--remove", NET_B)
+    assert rc == 2 and doc["status"] == "choose" and doc["proposal"]["removed"] == [NET_B]
+    left = [n["cidr"] for n in doc["proposal"]["networks"]]
+    assert sorted(left) == ["192.0.2.0/25", "192.0.2.128/25"]
+    assert doc["choices"] == [{"cidr": c, "remove": [NET_B, *[o for o in left if o != c]]}
+                              for c in left]
+    allowed = set(left) | set(doc["proposal"]["removed"])
+    assert all(set(c["remove"]) <= allowed for c in doc["choices"])
+
+
+def test_an_existing_run_id_on_a_fresh_machine_makes_no_site(fresh, monkeypatch, capsys):
+    # minor 1: the check comes before the site is made
+    on_host(monkeypatch, texts(**A))
+    (fresh / "runs" / SITE / RUN_ID).mkdir(parents=True)
+    rc, doc, _ = quick_json(capsys, "--run-id", RUN_ID)
+    assert rc == 2 and doc["status"] == "refused" and "already exists" in doc["refusals"][0]
+    assert doc["site_created"] is False and not site_dir(fresh).exists()
