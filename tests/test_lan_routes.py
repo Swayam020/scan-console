@@ -118,6 +118,15 @@ def test_an_encoded_slash_cannot_reach_a_closed_route(lan_client):
     assert _mw_404(lan_client.get(f"{RUN}%2Ffiles/report"))
 
 
+LONG_RUN = "20261124_120000-" + "1" * 240      # RUN_ID_RE allows it; the file name is too long (ENAMETOOLONG)
+
+
+@pytest.mark.parametrize("path", [f"/runs/lab/{LONG_RUN}/report", f"/runs/lab/{LONG_RUN}/report.pdf",
+                                  f"/api/runs/lab/{LONG_RUN}/feed"])
+def test_a_segment_too_long_for_the_filesystem_gets_the_middleware_404(lan_client, path):
+    assert _mw_404(lan_client.get(path)), path
+
+
 def test_static_analyst_files_are_closed_on_lan(lan_client):
     assert _mw_404(lan_client.get("/static/ui/analyst/pipeline/main.js"))
 
@@ -246,10 +255,13 @@ REFUSED = ("/uix", "/ui/x", "/api/sitesx", "/api/runs/a/b/feed/x",
            "/static/ui\\analyst/pipeline/main.js", "/static/ui/analyst\x00/pipeline/main.js",
            "/static/a;b.js", "/static/a b.js", "/static/\u00e9.js",
            "/static/.hidden", "/static/fonts/.x.woff2", "/.well-known", "/api/runs/.lab/20261124_120000/feed",
-           "/runs/lab/.20261124_120000/report")
+           "/runs/lab/.20261124_120000/report",
+           "/static/" + "a" * 129, "/api/runs/lab/20261124_120000-" + "1" * 240 + "/feed",
+           "/runs/lab/20261124_120000-" + "1" * 240 + "/report", "/runs/lab/20261124_120000-" + "1" * 240 + "/report.pdf")
 ALLOWED = ("/ui", "/api/sites", "/api/runs/lab/20261124_120000/feed",
            "/runs/lab/20261124_120000-1/report", "/runs/lab/20261124_120000/report.pdf",
-           "/brand/logo", "/favicon.ico", "/static/style.css", "/static/ui/pages/plan.js")
+           "/brand/logo", "/favicon.ico", "/static/style.css", "/static/ui/pages/plan.js",
+           "/static/" + "a" * 128)                                        # the longest segment the LAN takes
 
 
 @pytest.mark.parametrize("path", REFUSED)

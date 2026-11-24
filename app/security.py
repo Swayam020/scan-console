@@ -62,6 +62,10 @@ LAN_ROUTES = tuple(re.compile(p) for p in LAN_ROUTE_PATTERNS)
 # (RUN_ID_RE) and every file under app/static fit; a backslash, NUL, newline, `;`, space or
 # non-ASCII letter never reaches a pattern, the router or StaticFiles.
 LAN_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+# ... and is at most this long: a site name is at most 41 characters (NAME_RE) and the longest file
+# under app/static far shorter, while a run id (RUN_ID_RE) has no limit of its own, so a 256-character
+# one would reach the filesystem as ENAMETOOLONG (a 500) on the feed and the report routes.
+LAN_SEGMENT_MAX = 128
 
 
 def lan_allowed(path: str) -> bool:
@@ -73,11 +77,13 @@ def lan_allowed(path: str) -> bool:
     `/static/ui/./analyst/x` would pass the `/static/` lookahead and still serve
     `ui/analyst/x`. Only a path the router and StaticFiles will read exactly as matched gets
     through. Each segment must also be made of `LAN_SEGMENT` characters only, and none may start
-    with `.`: a dotfile added under app/static later (`/static/.hidden`) is never LAN-reachable."""
+    with `.`: a dotfile added under app/static later (`/static/.hidden`) is never LAN-reachable.
+    No segment may be longer than `LAN_SEGMENT_MAX`."""
     head, *segments = path.split("/")
     if head or not segments or posixpath.normpath(path) != path:
         return False
-    if any(seg.startswith(".") or not LAN_SEGMENT.fullmatch(seg) for seg in segments):
+    if any(len(seg) > LAN_SEGMENT_MAX or seg.startswith(".") or not LAN_SEGMENT.fullmatch(seg)
+           for seg in segments):
         return False
     return any(route.fullmatch(path) for route in LAN_ROUTES)
 

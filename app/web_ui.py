@@ -76,12 +76,28 @@ class LanBodies:
         return made
 
 
+# What ScanManager.status can raise on a run.json it was never meant to meet (I3: such a run is a
+# snapshot, never a 500): `"stages": []` (AttributeError), `"started": 5` (TypeError), deep nesting
+# (RecursionError), a 30-digit engine.pid (OverflowError), a file that cannot be read (OSError).
+STATUS_ERRORS = (AttributeError, TypeError, ValueError, RecursionError, OverflowError, OSError)
+
+
+def _no_constant(_name):
+    return None
+
+
 def _status(c: Console, site: str, run_id: str) -> dict | None:
     """The run's state as `ScanManager.status` reports it (a dead engine's `running` reads
-    `interrupted`). A console with no manager asks a fresh one: it has no child, launches nothing
-    and writes nothing, so its answer is what run.json and the engine's pid file say."""
+    `interrupted`), or None, which the feed and the site list read as `unreadable`, when status
+    cannot read the run.json at all. NaN and Infinity (RunState.save writes them) become None, so
+    every body is strict JSON. A console with no manager asks a fresh one: it has no child, launches
+    nothing and writes nothing, so its answer is what run.json and the engine's pid file say."""
     manager = c.manager if c.manager is not None else ScanManager(c.runs_root)
-    return manager.status(site, run_id)
+    try:
+        status = manager.status(site, run_id)
+        return None if status is None else json.loads(json.dumps(status), parse_constant=_no_constant)
+    except STATUS_ERRORS:
+        return None
 
 
 def _no_such_run() -> HTTPException:
@@ -137,8 +153,11 @@ def feed(request: Request, site: str, run_id: str):
         raise HTTPException(status_code=400, detail=SINCE_NOT_YET, headers=NO_STORE)
     c = console(request)
     run_dir = run_dir_for(c.runs_root, site, run_id)
-    if run_dir is None or not run_dir.is_dir() or not (run_dir / "run.json").is_file():
-        raise _no_such_run()
+    try:
+        if run_dir is None or not run_dir.is_dir() or not (run_dir / "run.json").is_file():
+            raise _no_such_run()
+    except OSError:                             # e.g. ENAMETOOLONG: RUN_ID_RE has no length limit
+        raise _no_such_run() from None
     snap = feedview.snapshot(c.runs_root, site, run_id, _status(c, site, run_id),
                              lan=c.readonly, sites_root=c.sites_root)
     if snap is None:

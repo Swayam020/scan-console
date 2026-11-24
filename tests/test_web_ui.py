@@ -9,6 +9,8 @@ import json
 import re
 from pathlib import Path
 
+import yaml
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -157,6 +159,16 @@ def test_feed_path_404s(client, path):
                                   "/api/runs/a.b/20261124_120000/feed", "/api/runs/lab/.x/feed"])
 def test_feed_path_404s_on_lan(lan_client, path):
     assert lan_client.get(path).status_code == 404
+
+
+LONG_RUN = "20261124_120000-" + "1" * 240          # RUN_ID_RE allows it; the file name is too long (ENAMETOOLONG)
+
+
+@pytest.mark.parametrize("run", [LONG_RUN, "20261124_120000-" + "1" * 300])
+def test_a_run_id_too_long_for_the_filesystem_is_404(client, base, run):
+    ui_fixture.plant(base, "full")
+    r = client.get(f"/api/runs/lab/{run}/feed")
+    assert (r.status_code, r.json()) == (404, {"detail": "no such run"})
 
 
 def test_folder_without_run_json_is_404(client, runs_root):
@@ -353,6 +365,108 @@ def test_api_sites_display_name_is_the_sites_own(client, planted_full, base):
     assert shown == ui_fixture.load_site("lab", base / "sites").display_name
 
 
+# -- odd run.json files: a snapshot or a row, never a 500 --------------------------------------------
+
+NAN, INF = float("nan"), float("inf")
+ODD_RUN = "20261124_100000"
+
+
+def _odd_stages_counts(run_dir):
+    _rewrite(run_dir, stages={"discover": {"state": "done", "counts": {"n": NAN}}})
+
+
+def _rewrite(run_dir, **keys):
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw.update(keys)
+    (run_dir / "run.json").write_text(json.dumps(raw))          # allow_nan: as RunState.save writes NaN
+
+
+def _deep(run_dir):
+    (run_dir / "run.json").write_text("[" * 200000)
+
+
+def _running_with_a_huge_pid(run_dir):
+    _rewrite(run_dir, state="running")
+    (run_dir / "engine.pid").write_text("1" * 30)
+
+
+# ScanManager.status raises on each of these (AttributeError, TypeError, RecursionError, OverflowError)
+CRASHING = {"stages-list": lambda d: _rewrite(d, stages=[]), "stages-str": lambda d: _rewrite(d, stages="x"),
+            "started-int": lambda d: _rewrite(d, started=5), "started-dict": lambda d: _rewrite(d, started={"a": 1}),
+            "deep-nesting": _deep, "huge-pid": _running_with_a_huge_pid}
+# ... and on these the snapshot holds non-finite floats
+NON_FINITE = {"privileged-nan": lambda d: _rewrite(d, privileged=NAN), "counts-nan": _odd_stages_counts,
+              "profile-inf": lambda d: _rewrite(d, profile=INF)}
+
+
+def _strict(text):
+    def refuse(c):
+        raise AssertionError(f"non-finite {c} in the body")
+    return json.loads(text, parse_constant=refuse)
+
+
+@pytest.fixture
+def odd_run(request, base, runs_root):
+    """A normal run (THIS_RUN) plus one odd run folder beside it, so a site list with one bad run in it
+    is tested, not a list of one."""
+    ui_fixture.plant(base, "full")
+    run_dir = plant_run(runs_root / "lab", ODD_RUN, state="done", started="2026-11-24T10:00:00+05:30")
+    return run_dir
+
+
+@pytest.mark.parametrize("make", list(CRASHING.values()), ids=list(CRASHING))
+def test_a_run_json_status_cannot_read_is_unreadable_not_500(client, lan_client, odd_run, make):
+    make(odd_run)
+    for c, shape in ((client, "analyst"), (lan_client, "lan")):
+        r = c.get(f"/api/runs/lab/{ODD_RUN}/feed")
+        body = _strict(r.text)
+        assert (r.status_code, body["run"]["state"], body["shape"]) == (200, "unreadable", shape)
+        sites = c.get("/api/sites")
+        assert sites.status_code == 200
+        runs = {run["id"]: run for run in _strict(sites.text)["sites"][0]["runs"]}
+        assert runs[ODD_RUN] == {"id": ODD_RUN, "state": "unreadable", "started": None}
+        assert runs[ui_fixture.THIS_RUN]["state"] == "done"              # one odd run takes nothing else down
+
+
+@pytest.mark.parametrize("make", list(NON_FINITE.values()), ids=list(NON_FINITE))
+def test_non_finite_numbers_in_run_json_read_as_none(client, lan_client, odd_run, make):
+    make(odd_run)
+    for c, shape in ((client, "analyst"), (lan_client, "lan")):
+        r = c.get(f"/api/runs/lab/{ODD_RUN}/feed")
+        assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
+        body = _strict(r.text)
+        assert body["shape"] == shape and body["run"]["state"] == "done"
+        assert c.get("/api/sites").status_code == 200
+    snap = _strict(client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
+    lan = _strict(lan_client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
+    if make is NON_FINITE["privileged-nan"]:
+        assert snap["run"]["privileged"] is None
+    elif make is NON_FINITE["profile-inf"]:
+        assert snap["run"]["profile"] is None and lan["run"]["profile"] is None
+    else:
+        assert snap["stages"]["discover"]["counts"] == {"n": None}
+
+
+def _set_display_name(base, name):
+    path = base / "sites" / "lab" / "site.yml"
+    cfg = yaml.safe_load(path.read_text())
+    cfg["display_name"] = name
+    path.write_text(yaml.safe_dump(cfg))
+
+
+def test_lan_sites_carry_client_words_and_loopback_the_raw_ones(client, lan_client, base, runs_root):
+    ui_fixture.plant(base, "full")
+    _set_display_name(base, "nmap lab")
+    plant_run(runs_root / "lab", ODD_RUN, state="wazuh", started="nmap at 10:00")
+    lan = lan_client.get("/api/sites").json()["sites"][0]
+    loop = client.get("/api/sites").json()["sites"][0]
+    assert (loop["display_name"], loop["runs"][0]["state"], loop["runs"][0]["started"]) == \
+        ("nmap lab", "wazuh", "nmap at 10:00")
+    assert (lan["display_name"], lan["runs"][0]["state"], lan["runs"][0]["started"]) == \
+        ("the scan lab", "the SIEM", "the scan at 10:00")
+    assert lan["site"] == "lab" and lan["runs"][0]["id"] == ODD_RUN                     # identifiers stay as named
+
+
 # -- error pages on LAN -------------------------------------------------------------------------------
 
 def _nav_links(html: str) -> list[str]:
@@ -379,27 +493,39 @@ def test_loopback_nav_offers_the_new_console(client):
 
 # -- what a LAN body may carry ------------------------------------------------------------------------
 
-def test_planted_strings_in_no_lan_body(lan_client, lan_app, planted_full_with_plants):
+def _seen(r) -> str:
+    """What a LAN client receives: the status line's headers and the body."""
+    return "\n".join(f"{k}: {v}" for k, v in r.headers.multi_items()) + "\n\n" + r.text
+
+
+def test_planted_strings_in_no_lan_body(lan_client, lan_app, runs_root, planted_full_with_plants):
     token = lan_app.state.console.token
-    bodies = []
+    (runs_root / "lab" / "20261124_130000").mkdir()                       # a run-id folder with no run.json
+    seen = []
     for route in _routes(lan_app):
         if not hasattr(route, "path") or route.path in EXEMPT \
                 or not security.lan_allowed(_concrete(route.path, run=planted_full_with_plants)):
             continue
         for accept in ("application/json", "text/html"):
-            bodies.append(lan_client.get(_concrete(route.path, run=planted_full_with_plants), headers={"accept": accept}).text)
-    assert any('"shape":"lan"' in b for b in bodies)        # the feed was really among them
-    for p in ("/api/runs/lab/not-a-run/feed", "/api/runs/nosite/20261124_120000/feed", "/nope"):
+            seen.append(_seen(lan_client.get(_concrete(route.path, run=planted_full_with_plants), headers={"accept": accept})))
+    assert any('"shape":"lan"' in b for b in seen)          # the feed was really among them
+    errors = {"/api/runs/lab/not-a-run/feed": 404, "/api/runs/nosite/20261124_120000/feed": 404, "/nope": 404,
+              "/api/runs/lab/20261124_130000/feed": 404, "/api/runs/lab/20261124_999999/feed": 404,
+              "/api/runs/lab/..%2F..%2Fetc/feed": 404, "/static/nope.css": 404,
+              f"/api/runs/lab/{planted_full_with_plants}/feed?since=1": 400}
+    for p, code in errors.items():
         for accept in ("application/json", "text/html"):
-            bodies.append(lan_client.get(p, headers={"accept": accept}).text)      # error.html renders `detail`
+            r = lan_client.get(p, headers={"accept": accept})              # error.html renders `detail`
+            assert r.status_code == code, (p, accept, r.status_code)
+            seen.append(_seen(r))
     static = _lan_static_files()
     assert static
     for rel in static:
         r = lan_client.get("/static/" + rel)
         assert r.status_code == 200, rel
-        bodies.append(r.text)
+        seen.append(_seen(r))
     for s in [*MUST_GO, token]:
-        assert all(s not in b for b in bodies), s
+        assert all(s not in b for b in seen), s
 
 
 def test_a_lan_get_writes_nothing(lan_client, runs_root, planted_full):
