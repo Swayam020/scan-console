@@ -215,7 +215,9 @@ uv run scan quickstart                                    # stops at the screen 
 uv run scan quickstart --i-am-authorised TOKEN            # acknowledges that screen once, then scans
 ```
 
-The second command scans at once. Before it, on any real network, do the runbook's [Before the window](docs/ops/runbook.md#before-the-window) steps (the window logged first, the scan checklist): quickstart replaces none of them.
+The second command scans at once. Before it, on any real network, do the runbook's
+[Before the window](docs/ops/runbook.md#before-the-window) steps (the window logged first, the scan checklist):
+quickstart replaces none of them.
 
 `scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]`
 chains the commands below and adds no gate of its own (`scanengine/cli.py:1269-1346`):

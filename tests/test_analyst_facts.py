@@ -124,3 +124,16 @@ def test_a_stage_fact_never_carries_the_counts_no_reader_prints(tmp_path, site):
     text = json.dumps(ports)
     assert "auto_fragile_fallback_count" in text and "192.0.2.9" not in text
     assert "estimate_basis" not in text and "estimate_extra_error" not in text
+
+
+def test_a_stage_whose_counts_are_not_a_dict_passes_them_through_unchanged(tmp_path, site):
+    """scanengine/analyst.py:106: only a dict of counts is filtered; counts that are a list or
+    None (an older or hand-edited run.json) go into the stage fact exactly as recorded."""
+    from test_report_context import STAGES
+    stages = dict(STAGES)
+    as_list = ["open", "estimate_basis", "192.0.2.9"]
+    stages["ports"] = StageState("partial", counts=as_list)
+    stages["web"] = StageState("done", counts=None)
+    index = facts_of(tmp_path, site, stages=stages)["index"]
+    assert index["S:ports"]["data"]["counts"] == as_list     # the list, nothing taken out of it
+    assert index["S:web"]["data"]["counts"] is None           # None stays None, not {}

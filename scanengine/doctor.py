@@ -279,8 +279,9 @@ def _oui_check(oui_path, now: datetime, selected=None) -> Check:
     from last quarter. Since Z0 a missing table, once any host is on-link, costs the scan its deep
     probes on every live host with an open port (the fragile check fails closed and judges no
     host; NO_VENDOR_TABLE_RUN says so). So a missing
-    table is BLOCKING (Swayam 24 Nov, PEN-RECS-24N-2, DQ3); `scan run --allow-gaps` still starts past
-    it and records it. An old table only annotates: it still names makers."""
+    table is BLOCKING only when the run lists ports, or the selection is unknown (Swayam 24 Nov,
+    PEN-RECS-24N-2, DQ3); otherwise it is reported and blocks nothing. `scan run --allow-gaps`
+    still starts past it and records it. An old table only annotates: it still names makers."""
     path = Path(oui_path) if oui_path is not None else oui.DEFAULT_OUI
     if not path.is_file():
         # DQ3: blocking when the run lists ports (the fragile hand-off runs only after `ports`);
