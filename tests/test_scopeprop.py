@@ -263,3 +263,10 @@ def test_macos_static_arp_gateway_is_read(monkeypatch):
     th.planted(monkeypatch)
     net = next(n for n in propose(*scopeprop.read_host()).networks if n.iface == "en0")
     assert net.gateway_mac == "00:00:5e:00:53:0a"
+
+
+def test_gateway_mac_is_lowercased_at_the_source():
+    route = "203.0.113.1 via 192.0.2.1 dev eth0 src 192.0.2.10\n"
+    neigh = "192.0.2.1 dev eth0 lladdr 00:00:5E:00:53:01 REACHABLE\n"
+    (net,) = propose(addr("eth0", "192.0.2.10/24"), route, neigh).networks
+    assert net.gateway_mac == "00:00:5e:00:53:01"

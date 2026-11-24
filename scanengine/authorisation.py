@@ -386,8 +386,6 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
     if not matched:
         problems.append(NOT_ACKNOWLEDGED)
         return problems
-    # the most specific entry is the one judged; `acknowledge` lets no two same-gateway entries
-    # overlap, so more than one match is only a file written before it did
     if len(matched) > 1:
         # `acknowledge` never leaves two same-gateway entries overlapping: only a hand-forged file can
         problems.append(f"more than one acknowledged entry matches {allowed}: not a file this machine "
