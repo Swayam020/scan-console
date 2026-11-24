@@ -32,6 +32,12 @@
                                       commits: the three scope files copied, a generated site.yml,
                                       a rules.yml stub and an empty engagements/, then the next
                                       commands in the order that works (spec §8d step 1)
+  scan site authorise --site S [--i-am-authorised TOKEN]
+                                      the one-time acknowledgement of a free/internal site (D-24a):
+                                      this machine's network as scope.allow names it, its gateway,
+                                      address count, discover estimate and a token; only that token
+                                      writes sites/<site>/authorisation.yml and its audit line.
+                                      Refused on sites/example and on a site with any engagement
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
                       --profiles quick,standard --from ISO --to ISO
                       [--ranges A,B] [--hosts H1,H2] [--approved-on YYYY-MM-DD]
@@ -133,10 +139,10 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import (accuracy, analyst, baseline, cdn, doctor, engagement, engineversion, environment,
-                        evalcorpus,
+from scanengine import (accuracy, analyst, authorisation, baseline, cdn, doctor, engagement, engineversion,
+                        environment, evalcorpus,
                         hostscope, inventory, onboarding, oui, purge, purge_delete, report,
-                        report_vulns, resolve, rulestats, siem, tools, vulns)
+                        report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
@@ -147,7 +153,7 @@ from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, StageState, local_ips, new_run_dir, now_iso,
                             private_mkdir, scanner_ip_for)
-from scanengine.scope import NameMap, host_bits_refusal
+from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
 from scanengine.sitelock import LockHeld, acquire
@@ -981,6 +987,41 @@ def cmd_site_new(args) -> int:
     return 0
 
 
+def cmd_site_authorise(args) -> int:
+    """`scan site authorise` (D-24a): show this host's network as the site's scope.allow names it,
+    the statement and the token; only `--i-am-authorised TOKEN` with that token writes the site's
+    one acknowledgement of it. Every refusal is one line and exit 2, with nothing written."""
+    site = load_site(args.site)
+    refusal = authorisation.site_refusal(site)
+    if refusal:
+        return _refused(f"site authorise: {refusal}")
+    allow = load_cidrs(site.dir / "scope.allow")
+    if len(allow) != 1:
+        return _refused(f"site authorise: scope.allow holds {len(allow)} networks; acknowledge one "
+                        f"network: run scan scope propose --site {site.name} --write")
+    proposal = scopeprop.propose(*scopeprop.read_host())
+    network = next((n for n in proposal.networks if n.cidr == str(allow[0])), None)
+    if network is None:
+        on = ", ".join(n.cidr for n in proposal.networks) or "no network it could scan"
+        return _refused(f"site authorise: scope.allow's {allow[0]} is not a network this machine is "
+                        f"on now ({on}): run scan scope propose --site {site.name} --write")
+    if network.gateway_ip is not None and network.gateway_mac is None:
+        return _refused(f"site authorise: {authorisation.GATEWAY_RETRY}")   # no token for half a read
+    for line in authorisation.screen(site, network):
+        print(line)
+    token = scopeprop.scope_token(network)
+    if args.i_am_authorised is None:
+        return _refused(f"site authorise: nothing written; to acknowledge, run scan site authorise "
+                        f"--site {site.name} --i-am-authorised {token}")
+    if args.i_am_authorised != token:
+        return _refused(f"site authorise: the token does not match {network.cidr} as this machine "
+                        "sees it now; nothing written")
+    authorisation.acknowledge(site, network, token=args.i_am_authorised,
+                              now=datetime.now().astimezone())
+    print(f"acknowledged: {authorisation.ack_path(site)}")
+    return 0
+
+
 def cmd_engagement_new(args) -> int:
     site = load_site(args.site)
     approved_on = date.fromisoformat(args.approved_on) if args.approved_on \
@@ -1497,6 +1538,10 @@ def main(argv: list[str] | None = None) -> int:
     sn.add_argument("--report-org")                      # each defaults to --display-name
     sn.add_argument("--report-footer")
     sn.set_defaults(func=cmd_site_new)
+    sa = ssub.add_parser("authorise")
+    sa.add_argument("--site", required=True)
+    sa.add_argument("--i-am-authorised", dest="i_am_authorised", metavar="TOKEN")
+    sa.set_defaults(func=cmd_site_authorise)
     e = sub.add_parser("engagement")
     esub = e.add_subparsers(dest="engagement_cmd", required=True)
     n = esub.add_parser("new")

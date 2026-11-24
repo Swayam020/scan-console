@@ -1,0 +1,520 @@
+"""The per-site acknowledgement (D-24a, ONECLICK-2/3): `scanengine.authorisation` and `scan site authorise`.
+
+Gate code: whether a scan may run without a signed engagement. Every site is made under tmp_path from the
+committed example (read-only here), every host text is injected (`scopeprop.read_host` patched, never
+`hostnet.run`), and the audit log goes to a tmp SCAN_RUNS_DIR. RFC 5737 addresses and MACs from the
+documentation block 00:00:5e:00:53:xx only; no network, no tool.
+"""
+import hashlib
+import json
+import shutil
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scanengine import authorisation, cli, scopeprop
+from scanengine.authorisation import (ACK_FILE, ACK_STATEMENT, ACK_VERSION, AuthorisationError,
+                                      acknowledge, check_ack, load_acknowledgement)
+from scanengine.intensity import KEYS
+from scanengine.onboarding import SiteDraft, new_site
+from scanengine.scopeprop import Network, propose, scope_token
+from scanengine.site import load_site
+
+REPO = Path(__file__).resolve().parents[1]
+EXAMPLE = REPO / "sites" / "example"
+NOW = datetime(2026, 11, 24, 10, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+MAC1 = "00:00:5e:00:53:01"
+MAC2 = "00:00:5e:00:53:02"
+HOST = "scanner-1.example.com"
+NOT_ACKED = ("this network is not acknowledged (or its gateway changed): "
+             "run scan quickstart or scan site authorise")
+WRONG = "0" * 8                          # a token no network here hashes to
+RETRY = "gateway not in the neighbour table yet: retry in a moment"
+
+
+def texts(ip="192.0.2.10", prefix=24, gw="192.0.2.1", mac=MAC1, iface="eth0"):
+    """The three `ip -4` answers for a host on one network; gw None = no default route, mac None =
+    the gateway is not in the neighbour table."""
+    addr = f"2: {iface}    inet {ip}/{prefix} brd 255.255.255.255 scope global {iface}\\       valid_lft forever\n"
+    route = f"203.0.113.1 via {gw} dev {iface} src {ip} uid 0\n    cache\n" if gw else ""
+    neigh = f"{gw} dev {iface} lladdr {mac} REACHABLE\n" if gw and mac else ""
+    return addr, route, neigh
+
+
+def net(**kw) -> Network:
+    (n,) = propose(*texts(**kw)).networks
+    return n
+
+
+A = dict(ip="192.0.2.10", gw="192.0.2.1")            # network A: 192.0.2.0/24
+B = dict(ip="198.51.100.10", gw="198.51.100.1")      # network B: 198.51.100.0/24
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    sites, runs = tmp_path / "sites", tmp_path / "runs"
+    sites.mkdir()
+    monkeypatch.setenv("SCAN_SITES_DIR", str(sites))
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(runs))
+    monkeypatch.setenv("SUDO_USER", "operator")
+    monkeypatch.setattr("socket.gethostname", lambda: HOST)
+    return sites, runs
+
+
+def make_site(sites: Path, name="lab", allow=("192.0.2.0/24",), deny=("192.0.2.1/32",),
+              fragile=("192.0.2.50/32",), intensity: str | None = None):
+    new_site(sites, SiteDraft(name=name, display_name="Lab Org", timezone="UTC", siem_type="none",
+                              nuclei_templates="~/nuclei-templates"), template=EXAMPLE)
+    write_scope(sites / name, allow=allow, deny=deny, fragile=fragile)
+    if intensity is not None:
+        set_intensity(sites / name, intensity)
+    return load_site(name, root=sites)
+
+
+def write_scope(d: Path, *, allow=None, deny=None, fragile=None):
+    for fname, lines in (("scope.allow", allow), ("scope.deny", deny), ("scope.fragile", fragile)):
+        if lines is not None:
+            (d / fname).write_text("# test scope\n" + "".join(f"{x}\n" for x in lines))
+
+
+def set_intensity(d: Path, block: str | None):
+    f = d / "site.yml"
+    text = "".join(line for line in f.read_text().splitlines(keepends=True)
+                   if not line.startswith("intensity:"))
+    f.write_text(text + (f"intensity: {block}\n" if block else ""))
+
+
+def reload(site):
+    return load_site(site.name, root=site.dir.parent)
+
+
+def ack(site, network):
+    return acknowledge(site, network, token=scope_token(network), now=NOW)
+
+
+def audit_lines(runs: Path, name="lab"):
+    f = runs / name / "audit.jsonl"
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def run_cli(monkeypatch, host_texts, *argv):
+    monkeypatch.setattr(scopeprop, "read_host", lambda *a, **k: host_texts)
+    return cli.main(["site", "authorise", *argv])
+
+
+# -- acknowledge / load -----------------------------------------------------------------------------
+
+def test_statement_is_the_ruling_verbatim():
+    assert ACK_STATEMENT == ("I am authorised by the owner of these networks to scan them, and I accept "
+                             "that a scan can slow or wake devices on them.")
+    assert ACK_FILE == "authorisation.yml" and ACK_VERSION == 1
+
+
+def test_acknowledge_round_trip(env):
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    got = ack(site, n)
+    assert (site.dir / ACK_FILE).is_file()
+    loaded = load_acknowledgement(site)
+    assert loaded == got
+    assert loaded.site == "lab" and loaded.version == ACK_VERSION
+    assert loaded.statement_sha256 == hashlib.sha256(ACK_STATEMENT.encode()).hexdigest()
+    (entry,) = loaded.networks
+    assert entry.cidr == "192.0.2.0/24" and entry.gateway_mac == MAC1
+    assert entry.deny == ("192.0.2.1/32",) and entry.fragile == ("192.0.2.50/32",)
+    assert set(entry.intensity) == set(KEYS)                  # never preset / preset_explicit
+    assert all(isinstance(v, int) for v in entry.intensity.values())
+    assert entry.at == NOW and entry.by_user == "operator" and entry.on_host == HOST
+    assert len(loaded.checksum) == 64
+    assert check_ack(loaded, site, n) == []
+
+
+def test_all_digit_mac_round_trips_and_unquoted_is_refused(env):
+    """YAML 1.1 reads an unquoted 10:22:33:44:55:59 as a base-60 int: the file is written by
+    safe_dump (which quotes it), and a hand-written unquoted one is a refusal, never an int MAC."""
+    sites, _ = env
+    site = make_site(sites)
+    digits = "10:22:33:44:55:59"
+    n = net(**A, mac=digits)
+    assert n.gateway_mac == digits
+    ack(site, n)
+    (entry,) = load_acknowledgement(site).networks
+    assert entry.gateway_mac == digits
+    assert check_ack(load_acknowledgement(site), site, n) == []
+    f = site.dir / ACK_FILE
+    text = f.read_text()
+    assert f"'{digits}'" in text or f'"{digits}"' in text
+    f.write_text(text.replace(f"'{digits}'", digits).replace(f'"{digits}"', digits))
+    assert isinstance(yaml.safe_load(f.read_text())["networks"][0]["gateway_mac"], int)
+    with pytest.raises(AuthorisationError, match="gateway_mac"):
+        load_acknowledgement(site)
+
+
+def test_absent_acknowledgement_is_none(env):
+    sites, _ = env
+    assert load_acknowledgement(make_site(sites)) is None
+
+
+def test_by_user_falls_back_to_getuser(env, monkeypatch):
+    sites, _ = env
+    monkeypatch.delenv("SUDO_USER")
+    monkeypatch.setattr("getpass.getuser", lambda: "plainuser")
+    site = make_site(sites)
+    (entry,) = ack(site, net(**A)).networks
+    assert entry.by_user == "plainuser"
+
+
+def test_no_gateway_network_allowed(env, monkeypatch, capsys):
+    """ONECLICK-3 DQ2: no readable gateway binds MAC None; the screen says what that costs."""
+    sites, _ = env
+    site = make_site(sites)
+    n = net(ip="192.0.2.10", gw=None)
+    assert n.gateway_ip is None and n.gateway_mac is None
+    rc = run_cli(monkeypatch, texts(ip="192.0.2.10", gw=None), "--site", "lab")
+    out = capsys.readouterr().out
+    assert rc == 2 and "no gateway recorded: a move is detected by the address range only" in out
+    rc = run_cli(monkeypatch, texts(ip="192.0.2.10", gw=None), "--site", "lab",
+                 "--i-am-authorised", scope_token(n))
+    assert rc == 0
+    (entry,) = load_acknowledgement(site).networks
+    assert entry.gateway_mac is None
+    assert check_ack(load_acknowledgement(site), site, n) == []
+    # the same range later seen behind a gateway is a different network (its MAC differs from None)
+    assert NOT_ACKED in check_ack(load_acknowledgement(site), site, net(**A))
+
+
+def test_wrong_or_missing_token_writes_nothing(env, monkeypatch, capsys):
+    sites, runs = env
+    site = make_site(sites)
+    n = net(**A)
+    before = sorted(p.name for p in site.dir.iterdir())
+    with pytest.raises(AuthorisationError, match="token"):
+        acknowledge(site, n, token=WRONG, now=NOW)
+    rc = run_cli(monkeypatch, texts(**A), "--site", "lab")           # no flag: the screen, exit 2
+    out = capsys.readouterr().out
+    assert rc == 2
+    assert ACK_STATEMENT in out and "192.0.2.0/24" in out and "eth0" in out
+    assert MAC1 in out and "192.0.2.1" in out and "253" in out
+    assert f"token: {scope_token(n)}" in out
+    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", WRONG)
+    assert rc == 2
+    assert "token" in capsys.readouterr().err
+    assert sorted(p.name for p in site.dir.iterdir()) == before
+    assert audit_lines(runs) == []
+    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", scope_token(n))
+    assert rc == 0 and load_acknowledgement(site) is not None
+
+
+def test_edited_file_refused(env):
+    sites, _ = env
+    site = make_site(sites)
+    ack(site, net(**A))
+    f = site.dir / ACK_FILE
+    good = f.read_text()
+    f.write_text(good.replace("192.0.2.1/32", "192.0.2.2/32"))
+    with pytest.raises(AuthorisationError, match="edited"):
+        load_acknowledgement(site)
+    doc = yaml.safe_load(good)
+    del doc["checksum"]
+    f.write_text(yaml.safe_dump(doc))
+    with pytest.raises(AuthorisationError, match="edited"):
+        load_acknowledgement(site)
+    f.write_text("networks: [unclosed\n")
+    with pytest.raises(AuthorisationError):
+        load_acknowledgement(site)
+    f.write_text("- just a list\n")
+    with pytest.raises(AuthorisationError):
+        load_acknowledgement(site)
+    # a re-hashed edit still has to parse: a malformed entry is a refusal, never a traceback
+    doc = yaml.safe_load(good)
+    doc["networks"][0]["intensity"] = {"web_rps": "fast"}
+    doc["checksum"] = "0" * 64
+    f.write_text(yaml.safe_dump(doc))
+    with pytest.raises(AuthorisationError):
+        load_acknowledgement(site)
+    # and acknowledging over an edited file is refused, the evidence kept
+    f.write_text(good.replace("192.0.2.1/32", "192.0.2.2/32"))
+    with pytest.raises(AuthorisationError, match="edited"):
+        ack(site, net(**A))
+    assert "192.0.2.2/32" in f.read_text()
+
+
+def test_other_site_or_other_host_refused(env, monkeypatch):
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    ack(site, n)
+    other = make_site(sites, name="lab2")
+    shutil.copyfile(site.dir / ACK_FILE, other.dir / ACK_FILE)
+    with pytest.raises(AuthorisationError, match="lab"):
+        load_acknowledgement(other)
+    monkeypatch.setattr("socket.gethostname", lambda: "scanner-2.example.com")
+    problems = check_ack(load_acknowledgement(site), site, n)
+    assert len(problems) == 1 and HOST in problems[0] and "scanner-2.example.com" in problems[0]
+    ack(site, n)                                   # acknowledged again here: the entry is replaced
+    (entry,) = load_acknowledgement(site).networks
+    assert entry.on_host == "scanner-2.example.com"
+    assert check_ack(load_acknowledgement(site), site, n) == []
+
+
+def test_version_or_statement_change_needs_new_ack(env, monkeypatch):
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    ack(site, n)
+    # a file of another version, re-hashed so only the version is wrong
+    f = site.dir / ACK_FILE
+    doc = yaml.safe_load(f.read_text())
+    doc["version"] = ACK_VERSION + 1
+    doc["checksum"] = authorisation.ack_checksum(authorisation._parse(str(f), doc, check_version=False))
+    f.write_text(yaml.safe_dump(doc, sort_keys=False))
+    with pytest.raises(AuthorisationError, match="version"):
+        load_acknowledgement(site)
+    ack(site, n)                                    # a new acknowledgement replaces it
+    assert load_acknowledgement(site).version == ACK_VERSION
+    assert check_ack(load_acknowledgement(site), site, n) == []
+    # the statement changes: the acknowledgement given under the old one no longer counts
+    monkeypatch.setattr(authorisation, "ACK_STATEMENT", ACK_STATEMENT + " And more.")
+    problems = check_ack(load_acknowledgement(site), site, n)
+    assert len(problems) == 1 and "statement" in problems[0]
+    # a new network acknowledged under the new statement does not carry A across with it
+    write_scope(site.dir, allow=["198.51.100.0/24"])
+    ack(site, net(**B))
+    assert [e.cidr for e in load_acknowledgement(site).networks] == ["198.51.100.0/24"]
+    write_scope(site.dir, allow=["192.0.2.0/24"])
+    assert NOT_ACKED in check_ack(load_acknowledgement(site), site, n)
+    ack(site, n)
+    assert check_ack(load_acknowledgement(site), site, n) == []
+
+
+def test_new_network_or_new_gateway_needs_ack(env):
+    sites, _ = env
+    site = make_site(sites)
+    ack(site, net(**A))
+    a = load_acknowledgement(site)
+    assert check_ack(a, site, net(**A, mac=MAC2)) == [NOT_ACKED]           # same range, other gateway
+    write_scope(site.dir, allow=["198.51.100.0/24"])
+    assert check_ack(a, site, net(**B)) == [NOT_ACKED]                      # another network
+
+
+def test_two_known_networks_both_pass(env):
+    sites, _ = env
+    site = make_site(sites)
+    ack(site, net(**A))
+    write_scope(site.dir, allow=["198.51.100.0/24"])
+    ack(site, net(**B))
+    a = load_acknowledgement(site)
+    assert sorted(e.cidr for e in a.networks) == ["192.0.2.0/24", "198.51.100.0/24"]
+    for _ in range(2):                      # moving between them never re-asks
+        write_scope(site.dir, allow=["192.0.2.0/24"])
+        assert check_ack(a, site, net(**A)) == []
+        write_scope(site.dir, allow=["198.51.100.0/24"])
+        assert check_ack(a, site, net(**B)) == []
+
+
+def test_reack_same_network_replaces_not_duplicates(env):
+    sites, _ = env
+    site = make_site(sites)
+    ack(site, net(**A))
+    ack(site, net(**A, mac=MAC2))                     # same range, another gateway: a second entry
+    ack(site, net(**A))                                # the first one again: replaced in place
+    a = load_acknowledgement(site)
+    assert sorted((e.cidr, e.gateway_mac) for e in a.networks) == [("192.0.2.0/24", MAC1),
+                                                                   ("192.0.2.0/24", MAC2)]
+
+
+def test_removed_deny_or_fragile_is_widening(env):
+    sites, _ = env
+    site = make_site(sites, deny=("192.0.2.1/32", "192.0.2.2/32"))
+    n = net(**A)
+    ack(site, n)
+    a = load_acknowledgement(site)
+    write_scope(site.dir, deny=["192.0.2.1/32"])
+    problems = check_ack(a, site, n)
+    assert len(problems) == 1 and "192.0.2.2/32" in problems[0] and "deny" in problems[0]
+    write_scope(site.dir, deny=["192.0.2.1/32", "192.0.2.2/32"], fragile=[])
+    problems = check_ack(a, site, n)
+    assert len(problems) == 1 and "192.0.2.50/32" in problems[0] and "fragile" in problems[0]
+    # a wider entry that still covers every acknowledged one is not a widening
+    write_scope(site.dir, deny=["192.0.2.0/30"], fragile=["192.0.2.48/29"])
+    assert check_ack(a, site, n) == []
+
+
+def test_added_deny_or_fragile_and_lower_intensity_ok(env):
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    ack(site, n)
+    a = load_acknowledgement(site)
+    write_scope(site.dir, deny=["192.0.2.1/32", "192.0.2.9/32"],
+                fragile=["192.0.2.50/32", "192.0.2.51/32"])
+    assert check_ack(a, reload(site), n) == []
+    set_intensity(site.dir, "{web_rps: 10, port_rate: 100}")
+    assert check_ack(a, reload(site), n) == []
+
+
+def test_intensity_is_judged_key_by_key(env):
+    """ONECLICK-2 D as the plan words it: any one KEYS value above the entry's is a raise. The today
+    preset is quieter as a whole but its per-device port rate (300, one device at a time) is above
+    scale's (20, sixteen at once), so scale -> today asks again on that one key (design question)."""
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    a = ack(site, n)
+    set_intensity(site.dir, "{preset: today}")
+    (problem,) = check_ack(a, reload(site), n)
+    assert "port_device_rate 300" in problem and "20" in problem
+
+
+def test_raised_intensity_needs_ack(env):
+    sites, _ = env
+    site = make_site(sites, intensity="{preset: today}")
+    n = net(**A)
+    ack(site, n)
+    a = load_acknowledgement(site)
+    (entry,) = a.networks
+    assert entry.intensity["web_rps"] == 50
+    set_intensity(site.dir, None)                         # back to the scale default: a raise
+    problems = check_ack(a, reload(site), n)
+    assert problems and all("intensity" in p for p in problems)
+    assert any("web_rps 800" in p and "50" in p for p in problems)
+    ack(reload(site), n)                                   # a new acknowledgement takes the raise
+    assert check_ack(load_acknowledgement(site), reload(site), n) == []
+
+
+def test_intensity_key_missing_from_entry_is_a_problem(env):
+    """An entry written before a key existed bounds nothing for it: ask again, never assume."""
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    a = ack(site, n)
+    (entry,) = a.networks
+    shorter = {k: v for k, v in entry.intensity.items() if k != "tls_parallel"}
+    import dataclasses
+    a = dataclasses.replace(a, networks=(dataclasses.replace(entry, intensity=shorter),))
+    problems = check_ack(a, site, n)
+    assert len(problems) == 1 and "tls_parallel" in problems[0]
+
+
+def test_managed_site_refused(env, monkeypatch, capsys):
+    sites, runs = env
+    site = make_site(sites)
+    n = net(**A)
+    ack(site, n)
+    (site.dir / "engagements" / "e1.yml").write_text("id: e1\n")
+    with pytest.raises(AuthorisationError, match="a managed site: use its engagement"):
+        ack(site, n)
+    assert any("a managed site: use its engagement" in p
+               for p in check_ack(load_acknowledgement(site), site, n))
+    before = (site.dir / ACK_FILE).read_bytes()
+    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", scope_token(n))
+    assert rc == 2 and "a managed site: use its engagement" in capsys.readouterr().err
+    assert (site.dir / ACK_FILE).read_bytes() == before
+    assert len(audit_lines(runs)) == 1                       # only the first acknowledgement
+
+
+def test_ack_of_other_network_does_not_rebaseline_deny(env):
+    """[R2:N1] ack A, drop one of A's deny lines, ack B, back on A: a widening, not a new baseline."""
+    sites, _ = env
+    site = make_site(sites, deny=("192.0.2.1/32", "198.51.100.1/32"))
+    ack(site, net(**A))
+    write_scope(site.dir, allow=["198.51.100.0/24"], deny=["198.51.100.1/32"])
+    ack(site, net(**B))
+    write_scope(site.dir, allow=["192.0.2.0/24"])
+    problems = check_ack(load_acknowledgement(site), site, net(**A))
+    assert len(problems) == 1 and "192.0.2.1/32" in problems[0]
+
+
+def test_same_cidr_new_gateway_old_token_refused(env, monkeypatch, capsys):
+    """[R2:N2] the token a screen showed for one gateway does not acknowledge the same range behind another."""
+    sites, _ = env
+    site = make_site(sites)
+    old = scope_token(net(**A))
+    with pytest.raises(AuthorisationError, match="token"):
+        acknowledge(site, net(**A, mac=MAC2), token=old, now=NOW)
+    rc = run_cli(monkeypatch, texts(**A, mac=MAC2), "--site", "lab", "--i-am-authorised", old)
+    assert rc == 2
+    assert not (site.dir / ACK_FILE).exists()
+
+
+def test_narrowed_allow_inside_acknowledged_network_ok(env):
+    """[R2:N3] a hand-narrowed allow inside an acknowledged network is narrowing."""
+    sites, _ = env
+    site = make_site(sites)
+    n = net(**A)
+    ack(site, n)
+    write_scope(site.dir, allow=["192.0.2.0/26"])
+    assert check_ack(load_acknowledgement(site), site, n) == []
+    write_scope(site.dir, allow=["192.0.2.0/26", "192.0.2.128/26"])           # two lines: refused
+    assert any("one network" in p for p in check_ack(load_acknowledgement(site), site, n))
+    write_scope(site.dir, allow=[])
+    assert check_ack(load_acknowledgement(site), site, n)
+    # acknowledging needs the allow file to hold exactly the network shown
+    write_scope(site.dir, allow=["192.0.2.0/26"])
+    with pytest.raises(AuthorisationError, match="scope.allow"):
+        ack(site, n)
+
+
+def test_allow_not_on_the_network_checked_is_a_problem(env):
+    sites, _ = env
+    site = make_site(sites)
+    ack(site, net(**A))
+    # the allow file still names A, but the machine is now on B with A's gateway MAC
+    problems = check_ack(load_acknowledgement(site), site, net(**B))
+    assert any("192.0.2.0/24" in p and "198.51.100.0/24" in p for p in problems)
+
+
+def test_gateway_mac_unreadable_refuses_with_retry_line(env, monkeypatch, capsys):
+    """[R2:N4] a gateway known by address but missing from the neighbour table: retry, not 'changed'."""
+    sites, runs = env
+    site = make_site(sites)
+    unread = net(**A, mac=None)
+    assert unread.gateway_ip == "192.0.2.1" and unread.gateway_mac is None
+    with pytest.raises(AuthorisationError, match=RETRY):
+        acknowledge(site, unread, token=scope_token(unread), now=NOW)
+    rc = run_cli(monkeypatch, texts(**A, mac=None), "--site", "lab",
+                 "--i-am-authorised", scope_token(unread))
+    captured = capsys.readouterr()
+    assert rc == 2 and RETRY in captured.err
+    assert "token:" not in captured.out                  # no token for a gateway half read
+    assert not (site.dir / ACK_FILE).exists() and audit_lines(runs) == []
+    ack(site, net(**A))
+    problems = check_ack(load_acknowledgement(site), site, unread)
+    assert problems == [RETRY]
+
+
+def test_template_site_refused(env, monkeypatch, capsys):
+    sites, _ = env
+    # a folder named like the template, anywhere
+    shutil.copytree(EXAMPLE, sites / "example")
+    copy = load_site("example", root=sites)
+    with pytest.raises(AuthorisationError, match="sites/example is the template"):
+        ack(copy, net(**A))
+    rc = run_cli(monkeypatch, texts(**A), "--site", "example", "--i-am-authorised",
+                 scope_token(net(**A)))
+    assert rc == 2 and "sites/example is the template" in capsys.readouterr().err
+    assert not (copy.dir / ACK_FILE).exists()
+    # and the committed one itself, read in place and never written
+    real = load_site("example", root=REPO / "sites")
+    with pytest.raises(AuthorisationError, match="template"):
+        ack(real, net(**A))
+    assert not (EXAMPLE / ACK_FILE).exists()
+
+
+def test_audit_line_written(env, monkeypatch):
+    sites, runs = env
+    site = make_site(sites)
+    n = net(**A)
+    a = ack(site, n)
+    (line,) = audit_lines(runs)
+    assert line["event"] == "acknowledged"
+    assert {k: line[k] for k in ("site", "cidr", "gateway_mac", "by_user", "on_host",
+                                 "statement_sha256", "checksum")} == {
+        "site": "lab", "cidr": "192.0.2.0/24", "gateway_mac": MAC1, "by_user": "operator",
+        "on_host": HOST, "statement_sha256": a.statement_sha256, "checksum": a.checksum}
+    write_scope(site.dir, allow=["198.51.100.0/24"])
+    ack(site, net(**B))
+    assert [x["cidr"] for x in audit_lines(runs)] == ["192.0.2.0/24", "198.51.100.0/24"]
