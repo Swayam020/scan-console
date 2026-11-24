@@ -6,7 +6,7 @@ import json
 import pytest
 import yaml
 
-from scanengine import cli, doctor
+from scanengine import cli, doctor, report
 from scanengine.site import HIDE_LOW_NOFIX_GONE, SiteError, load_site
 from test_cli import (DOCTOR_INFOS, SITE, approve, doctor_args, fresh_kb, run_args, stub_pipeline,
                       use_site)
@@ -85,3 +85,9 @@ def test_scan_doctor_prints_the_notice(tmp_path, monkeypatch, capsys):
     cap = capsys.readouterr()
     assert f"scan: note: {HIDE_LOW_NOFIX_GONE}" in cap.err
     assert "hide_low_nofix" not in cap.out
+
+
+def test_a_rendered_report_on_an_old_site_never_names_the_key(tmp_path):
+    from test_m5b_integration import _ctx
+    html = report.render_html(_ctx(tmp_path, vulns_block={"hide_low_nofix": True}))
+    assert "hide_low_nofix" not in html

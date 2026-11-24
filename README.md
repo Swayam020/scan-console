@@ -194,8 +194,8 @@ announced version only: shown as "not confirmed", never raised to critical by a 
 `vuln_confidence_in`; a critical rule cannot list `banner`. The report's CVE section has summary
 cards and tables by device, product and CVE. Every no-fix row is counted and shown, and Appendix G
 also lists them (no CVSS shows in the tables as "CVSS unknown"); "distro-patched, unverified"
-matches go to Appendix H and no rule fires on them — Appendix H prints one row per device, port and product, listing every CVE id of
-that group. Both are still counted, by CVE. Every CVE the lookup decided also gets one of four
+matches go to Appendix H and no rule fires on them — Appendix H prints one row per device, port
+and product, listing every CVE id of that group. Both are still counted, by CVE. Every CVE the lookup decided also gets one of four
 tiers — `confirmed` (a distro or authenticated match), `likely` (a banner no distro data answers),
 `possible` (a distro-patched, unverified banner) and `ruled_out` — and the last of these is written
 to `vulns.json` under its own `ruled_out` key, one row per CVE with the release and package version

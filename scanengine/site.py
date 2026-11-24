@@ -442,6 +442,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
 
 # `vulns.hide_low_nofix` is retired: every CVE match is counted and listed. A site.yml written
 # before that still carries it, so it loads (whatever the value) and the CLI says it does nothing.
+RETIRED_VULNS_KEY = "hide_low_nofix"
 HIDE_LOW_NOFIX_GONE = ("vulns.hide_low_nofix no longer does anything: every CVE match is counted "
                        "and listed (remove the vulns: block from site.yml)")
 
@@ -470,11 +471,11 @@ def _vulns(block, f) -> tuple[str, ...]:
         return ()
     if not isinstance(block, dict):
         raise SiteError(f"{f}: vulns must be a mapping")
-    unknown = sorted(str(k) for k in block if k != "hide_low_nofix")
+    unknown = sorted(str(k) for k in block if k != RETIRED_VULNS_KEY)
     if unknown:
         raise SiteError(f"{f}: vulns: unknown key(s) {', '.join(unknown)} "
-                        f"(vulns has no settings any more)")
-    return (HIDE_LOW_NOFIX_GONE,) if "hide_low_nofix" in block else ()
+                        "(vulns has no settings any more)")
+    return (HIDE_LOW_NOFIX_GONE,) if RETIRED_VULNS_KEY in block else ()
 
 
 PORTS_KEYS = ("extra",)
