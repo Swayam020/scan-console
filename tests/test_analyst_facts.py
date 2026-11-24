@@ -126,14 +126,18 @@ def test_a_stage_fact_never_carries_the_counts_no_reader_prints(tmp_path, site):
     assert "estimate_basis" not in text and "estimate_extra_error" not in text
 
 
-def test_a_stage_whose_counts_are_not_a_dict_passes_them_through_unchanged(tmp_path, site):
-    """scanengine/analyst.py:106: only a dict of counts is filtered; counts that are a list or
-    None (an older or hand-edited run.json) go into the stage fact exactly as recorded."""
+def test_a_stage_whose_counts_are_not_a_dict_becomes_none_and_a_dict_is_still_filtered(tmp_path,
+                                                                                       site):
+    """scanengine/analyst.py:107 (VM ruling): counts that are not a dict (a list, None: an older or
+    hand-edited run.json) become None in the stage fact, never passed through, so an address list
+    cannot reach the analyst's prompt that way; a dict is still filtered by COUNTS_NOT_SHOWN."""
     from test_report_context import STAGES
     stages = dict(STAGES)
-    as_list = ["open", "estimate_basis", "192.0.2.9"]
-    stages["ports"] = StageState("partial", counts=as_list)
+    stages["ports"] = StageState("partial", counts=["open", "estimate_basis", "192.0.2.9"])
     stages["web"] = StageState("done", counts=None)
+    stages["discover"] = StageState("done", counts={"live": 3, "estimate_basis": "exact"})
     index = facts_of(tmp_path, site, stages=stages)["index"]
-    assert index["S:ports"]["data"]["counts"] == as_list     # the list, nothing taken out of it
-    assert index["S:web"]["data"]["counts"] is None           # None stays None, not {}
+    assert index["S:ports"]["data"]["counts"] is None          # the list is dropped, not shown
+    assert "192.0.2.9" not in json.dumps(index["S:ports"])
+    assert index["S:web"]["data"]["counts"] is None             # None stays None, not {}
+    assert index["S:discover"]["data"]["counts"] == {"live": 3}  # a dict: filtered as before

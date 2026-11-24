@@ -396,6 +396,12 @@ def test_a_physical_surface_is_not_called_virtual_for_saying_microsoft(site):
     assert fact.value == {"kind": "bare-metal", "product": "Surface Laptop"}
 
 
+def test_a_physical_pixelbook_is_not_called_virtual_for_saying_google(site):
+    """Google Compute Engine's vendor is Google too, so "Google" alone proves nothing."""
+    fact = detect(site, dmi_only("Pixelbook", "Google"), now=NOW).facts["virtualisation"]
+    assert fact.value == {"kind": "bare-metal", "product": "Pixelbook"}
+
+
 @pytest.mark.parametrize("product, vendor", [
     ("KVM", "Red Hat"),
     ("Standard PC (Q35 + ICH9, 2009)", "QEMU"),
@@ -407,6 +413,11 @@ def test_a_physical_surface_is_not_called_virtual_for_saying_microsoft(site):
     ("Bochs", "Bochs"),
     ("Parallels Virtual Platform", "Parallels Software International Inc."),
     ("kvm", ""),
+    ("m5.large", "Amazon EC2"),
+    ("Google Compute Engine", "Google"),
+    ("OpenStack Nova", "OpenStack Foundation"),
+    ("BHYVE", "FreeBSD"),
+    ("RHEV Hypervisor", "Red Hat"),
 ])
 def test_each_hypervisor_name_in_dmi_reads_virtual(site, product, vendor):
     fact = detect(site, dmi_only(product, vendor), now=NOW).facts["virtualisation"]

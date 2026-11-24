@@ -54,10 +54,12 @@ VIRT_ARGV = ["systemd-detect-virt"]                  # the first thing the host 
 DMI_PRODUCT = "/sys/class/dmi/id/product_name"       # what a hypervisor leaves in its DMI
 DMI_VENDOR = "/sys/class/dmi/id/sys_vendor"          # and the other file it may have said
 DMI_FILES = (DMI_PRODUCT, DMI_VENDOR)
-# what a hypervisor writes in those files (case-insensitive substring); never "Microsoft", which a
-# physical Surface says too: Hyper-V is told apart by its product, "Virtual Machine"
+# what a hypervisor or cloud writes in those files (case-insensitive substring); never "Microsoft",
+# which a physical Surface says too: Hyper-V is told apart by its product, "Virtual Machine". Clouds
+# by their full names only: never bare "google" (a physical Chromebook/Pixelbook's sys_vendor),
+# never bare "amazon", never "red hat" (a vendor of physical-server software too)
 HYPERVISORS = ("kvm", "qemu", "vmware", "virtualbox", "hyper-v", "virtual machine", "xen", "bochs",
-               "parallels")
+               "parallels", "amazon ec2", "google compute engine", "openstack", "bhyve", "rhev")
 NOT_VIRT = ("", "none")                              # detect-virt's answer for "I cannot place this"
 IP_ARGV = ["ip", "-4", "-o", "addr", "show"]         # stages/discover.py:20-21 runs this same argv
 RESOLV_CONF = "/etc/resolv.conf"
