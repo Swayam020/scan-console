@@ -66,7 +66,7 @@ def site(tmp_path):
 
 
 def _v(rows, devices, ruled_out=None):
-    return vulns_context(rows, devices, stage=None, hide_low_nofix=True, ruled_out=ruled_out)
+    return vulns_context(rows, devices, stage=None, ruled_out=ruled_out)
 
 
 def _main():
@@ -131,11 +131,12 @@ def test_hosts_carry_their_services_rows_and_groups_exactly():
     assert v["hosts"]["more"] == 0
     assert [(h["id"], h["name"], h["kev"], h["counts"]) for h in v["hosts"]["rows"]] == [
         # the KEV-carrying host first, whatever the CVSSs of the other one
-        (WEB, "WEB01", 2, {"confirmed": 1, "likely": 1, "possible": 1, "ruled_out": 0}),
+        # the KEV badge counts confirmed and likely rows: the possible KEV row (2003) no longer gives it
+        (WEB, "WEB01", 1, {"confirmed": 1, "likely": 1, "possible": 1, "ruled_out": 0}),
         (FILE, "FILE02", 0, {"confirmed": 1, "likely": 0, "possible": 0, "ruled_out": 1})]
-    # ONE-LIST #11 adds the per-host cap count and the hidden no-fix count, both 0 here
-    assert set(v["hosts"]["rows"][0]) == {"id", "name", "kev", "counts", "services", "more", "hidden_low_nofix"}
-    assert (v["hosts"]["rows"][0]["more"], v["hosts"]["rows"][0]["hidden_low_nofix"]) == (0, 0)
+    # ONE-LIST #11 adds the per-host cap count, 0 here
+    assert set(v["hosts"]["rows"][0]) == {"id", "name", "kev", "counts", "services", "more"}
+    assert v["hosts"]["rows"][0]["more"] == 0
     web = _host(v, WEB)["services"]
     assert len(web) == 1
     assert set(web[0]) == {"port", "product", "rows", "possible", "ruled_out"}
@@ -181,7 +182,8 @@ def test_a_service_also_holds_a_group_for_rows_the_main_rows_are_not():
     only_unverified = _v([POSSIBLE], [WEB01])
     web = _host(only_unverified, WEB)["services"][0]
     assert web["rows"] == [] and web["ruled_out"] is None
-    assert web["possible"]["count"] == 1 and _host(only_unverified, WEB)["kev"] == 1
+    # the host's KEV badge counts confirmed and likely rows only: a possible KEV gives none
+    assert web["possible"]["count"] == 1 and _host(only_unverified, WEB)["kev"] == 0
     only_ruled = _v([_row(FILE, 22, "CVE-2026-4010", 5.0, confidence="distro")],
                     [FILE02], ruled_out=[RULED])
     ssh = _host(only_ruled, FILE)["services"][0]
@@ -243,11 +245,11 @@ def test_a_recorded_empty_list_is_the_run_that_ruled_nothing_out():
 
 # --- hidden rows and the summary sentence -----------------------------------------------------------
 
-def test_a_hidden_low_no_fix_row_still_counts_as_confirmed():
-    """Appendix G keeps it out of the cards and the main tables; the tiers still counted it."""
+def test_a_low_no_fix_row_is_shown_and_counted():
+    """A low no-fix row is in the cards, the main tables and the tiers alike (Appendix G only lists it)."""
     nofix = _row(FILE, 22, "CVE-2026-6001", 5.0, confidence="distro", status=NOFIX)
     v = _v([CONF, nofix], DEVICES, ruled_out=[])
-    assert v["hidden_nofix"] == 1
+    assert v["shown"] == 2 and "hidden_nofix" not in v
     assert v["tiers"]["confirmed"]["count"] == 2
     assert v["tiers"]["confirmed"]["by_severity"]["medium"] == 1
     assert v["checked"] == 2
@@ -272,8 +274,8 @@ def test_the_summary_of_an_unrecorded_run_says_nothing_about_zero():
 
 # --- the unchanged old keys, and the wiring through build_context -----------------------------------
 
-OLD_KEYS = {"status", "note", "total", "shown", "hidden_nofix", "unverified", "kb_as_of",
-            "nothing_to_match", "devices", "kev", "banner", "hide_low_nofix", "cards",
+OLD_KEYS = {"status", "note", "total", "shown", "unverified", "kb_as_of",
+            "nothing_to_match", "devices", "kev", "banner", "totals", "cards",
             "by_device", "by_product", "by_cve", "appendix_nofix", "appendix_unverified",
             "notices"}
 
@@ -282,8 +284,8 @@ def test_every_key_the_context_returned_before_is_still_returned():
     v = _main()
     assert OLD_KEYS <= set(v)
     assert {"tiers", "checked", "ruled_out_recorded", "hosts", "appendix_ruled"} <= set(v)
-    assert (v["devices"], v["kev"], v["banner"], v["unverified"], v["hidden_nofix"]) == \
-        (2, 1, 1, 1, 0)
+    assert "totals" in v and "hidden_nofix" not in v and "hide_low_nofix" not in v
+    assert (v["devices"], v["kev"], v["banner"], v["unverified"]) == (2, 1, 1, 1)
 
 
 def _ctx(tmp_path, site, doc):

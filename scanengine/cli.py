@@ -865,9 +865,8 @@ def cmd_analyst(args) -> int:
         lock.release()
 
 
-# `scan export-cves`: one CSV row per CVE the lookup decided, the `ruled_out` ones and the ones
-# `hide_low_nofix` keeps out of the report's tables alike, because the point of the file is that
-# nothing the lookup decided is missing from it. The verdict beside each row is the one
+# `scan export-cves`: one CSV row per CVE the lookup decided, the `ruled_out` ones included, because the point of the file is
+# that nothing the lookup decided is missing from it. The verdict beside each row is the one
 # `report_vulns` already works out for the report (`tier`, `band`), so the export invents no
 # arithmetic of its own. `cves_csv` is the one builder behind the command and the console's
 # `/cves.csv` download (`app/web_runs.py`), so the two cannot give one run two answers.

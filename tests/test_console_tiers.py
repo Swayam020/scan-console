@@ -250,7 +250,7 @@ def test_the_tiles_are_the_contexts_figures_and_the_page_counts_nothing_again(tm
     """The five figures are the ones `vulns_context` returns for this run's own rows, so the run
     page, the report and a later export cannot each invent their own arithmetic."""
     body = _get(tmp_path, monkeypatch, RUN_URL).text
-    v = vulns_context(ROWS, DEVICES, StageState(state="done", counts={}), True,
+    v = vulns_context(ROWS, DEVICES, StageState(state="done", counts={}),
                       kb_as_of=None, ruled_out=RULED_OUT)
     got = _figures(body)
     assert {t: int(got[t]) for t in TIERS} == {t: v["tiers"][t]["count"] for t in TIERS}
@@ -275,39 +275,6 @@ def test_a_run_that_looked_nothing_up_keeps_the_not_looked_up_sentence(tmp_path,
     body = _get(tmp_path, monkeypatch, RUN_URL, stages=SKIPPED, with_doc=False).text
     assert "not looked up" in body and SKIPPED_REASON in body
     assert "data-tier" not in body
-
-
-# --- the site's own policy, and a vulns.json this console cannot read -----------------------------
-
-def _run_page_context(tmp_path, monkeypatch, site_vulns: dict | None):
-    """The fixture run under a site whose `vulns:` block is `site_vulns` (None: no block at all), as
-    `app/web_runs.py` builds it for the run page."""
-    for name in ("runs", "sites"):
-        root = tmp_path / name
-        if root.exists():
-            shutil.rmtree(root)
-    app, _launcher, _client = build(tmp_path, monkeypatch)
-    _plant(tmp_path / "runs")
-    cfg = yaml.safe_load((tmp_path / "sites" / SITE / "site.yml").read_text(encoding="utf-8"))
-    if site_vulns is not None:
-        cfg["vulns"] = site_vulns
-        (tmp_path / "sites" / SITE / "site.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
-    return web_runs._vulns(app.state.console, SITE, RUN_ID,
-                           {"stages": {"vulns": {"state": "done", "counts": {}}}})
-
-
-@pytest.mark.parametrize("site_vulns,expected", [({"hide_low_nofix": False}, False),
-                                                 ({"hide_low_nofix": True}, True),
-                                                 (None, True)])
-def test_the_run_pages_context_carries_the_sites_hide_low_nofix(tmp_path, monkeypatch,
-                                                                site_vulns, expected):
-    """`vulns: {hide_low_nofix: false}` in site.yml reaches the context the run page builds, the way
-    `scan report` passes it (review #4): the tables that context builds — the ones these tiles do not
-    read, and the first page ever to print `shown` will — cannot then describe the other policy than
-    the report's. No key is the product's own on."""
-    v = _run_page_context(tmp_path, monkeypatch, site_vulns)
-    assert v["hide_low_nofix"] is expected
-    assert v["tiers"]["confirmed"]["count"] == 3 and v["checked"] == 7   # the tiles, unchanged
 
 
 # --- a device's own page -------------------------------------------------------------------------

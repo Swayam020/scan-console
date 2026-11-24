@@ -7,8 +7,8 @@ Two ways out of one run folder, one set of rows behind both:
   the style of that page's `/report.pdf` route.
 
 One row per **checked** CVE: `vulns.json`'s own rows and its `ruled_out` rows alike, because the
-point of the file is that nothing the lookup decided is missing from it — including the ones
-`hide_low_nofix` keeps out of the report's tables. Columns, in this order:
+point of the file is that nothing the lookup decided is missing from it — the `ruled_out` rows
+and every no-fix row. Columns, in this order:
 
     ip,hostname,port,product,cve,cvss,severity,kev,epss,tier,status,release,fixed_version
 

@@ -170,22 +170,14 @@ def _vulns(c: Console, site: str, run_id: str, status: dict) -> dict | None:
     """The run's CVE tiers exactly as `scanengine.report_vulns.vulns_context` computes them for
     the report, so the run page, the report and a later export cannot each invent their own
     arithmetic — the page counts nothing a second time. None for a run with no vulns step of its
-    own: no section, not an empty one. The site's own `vulns.hide_low_nofix` is passed, exactly as
-    `scanengine/report.py` passes it, because these tiles read none of the tables that flag decides
-    and the first page to print `shown` must not be describing the other policy than the PDF's; a
-    site that will not load keeps the product default, as it does for every other site fact here."""
+    own: no section, not an empty one."""
     row = (status.get("stages") or {}).get("vulns")
     if row is None:
         return None
     run_dir = _run_dir(c, site, run_id)
     rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
-    try:
-        loaded = load_site(site, c.sites_root)
-    except (SiteError, OSError):             # no site folder, or a site.yml nobody can read
-        loaded = None
     return report_vulns.vulns_context(
         vulns.load_vulns(run_dir), rd.devices if rd is not None else [], _StageRow(row),
-        loaded.vulns_hide_low_nofix if loaded else True,
         (vulns.load_kb_as_of(run_dir) or {}).get("line"),
         # None is the run whose vulns.json holds no `ruled_out` key: "not recorded", which is not
         # "none ruled out"
