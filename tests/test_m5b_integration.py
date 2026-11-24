@@ -414,12 +414,13 @@ def _cve_tables(html):
     return sec[:sec.index("CVEs by host")]
 
 
-def test_the_site_vulns_option_defaults_on_and_is_checked(tmp_path):
-    from scanengine.site import SiteError
-    assert _site(tmp_path / "a").vulns_hide_low_nofix is True
-    assert _site(tmp_path / "b", {"hide_low_nofix": False}).vulns_hide_low_nofix is False
-    for i, (block, says) in enumerate([({"hide_low_nofix": "no"}, "vulns.hide_low_nofix"),
-                                       ({"hide_nofix": True}, "unknown key(s) hide_nofix"),
+def test_the_old_vulns_key_loads_with_a_notice(tmp_path):
+    from scanengine.site import HIDE_LOW_NOFIX_GONE, SiteError
+    assert _site(tmp_path / "a").notices == ()
+    for i, value in enumerate([True, False, "no"]):
+        assert _site(tmp_path / f"b{i}", {"hide_low_nofix": value}).notices == (HIDE_LOW_NOFIX_GONE,)
+    for i, (block, says) in enumerate([({"hide_nofix": True},
+                                        "unknown key(s) hide_nofix (vulns has no settings any more)"),
                                        (["x"], "vulns must be a mapping")]):
         with pytest.raises(SiteError) as exc:
             _site(tmp_path / f"c{i}", block)

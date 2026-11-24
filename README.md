@@ -192,10 +192,9 @@ so. `scan rebuild` and `import-harness` re-run it. Each CVE carries a confidence
 announced version only: shown as "not confirmed", never raised to critical by a rule), `distro`
 (exact Ubuntu package version) or `authenticated`. Rules can use `vuln_kev`, `vuln_epss_min` and
 `vuln_confidence_in`; a critical rule cannot list `banner`. The report's CVE section has summary
-cards and tables by device, product and CVE. `vulns.hide_low_nofix` in site.yml (on by default)
-moves Ubuntu "no fix released" CVEs with a known CVSS under 7 to Appendix G (no CVSS stays in the
-tables as "CVSS unknown"); "distro-patched, unverified" matches go to Appendix H and no rule
-fires on them — Appendix H prints one row per device, port and product, listing every CVE id of
+cards and tables by device, product and CVE. Every no-fix row is counted and shown, and Appendix G
+also lists them (no CVSS shows in the tables as "CVSS unknown"); "distro-patched, unverified"
+matches go to Appendix H and no rule fires on them — Appendix H prints one row per device, port and product, listing every CVE id of
 that group. Both are still counted, by CVE. Every CVE the lookup decided also gets one of four
 tiers — `confirmed` (a distro or authenticated match), `likely` (a banner no distro data answers),
 `possible` (a distro-patched, unverified banner) and `ruled_out` — and the last of these is written

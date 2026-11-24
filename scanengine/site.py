@@ -230,9 +230,8 @@ class Site:
     report_marking: str = REPORT_TEXT_DEFAULTS["marking"]
     report_cover_kicker: str = REPORT_TEXT_DEFAULTS["cover_kicker"]
     report_cover_note: str = REPORT_TEXT_DEFAULTS["cover_note"]
-    # site.yml vulns.hide_low_nofix: Ubuntu "no fix released" CVEs under CVSS 7 leave the report's
-    # main CVE tables (still counted, listed in an appendix); on unless a site turns it off
-    vulns_hide_low_nofix: bool = True
+    # lines the CLI prints as `scan: note: ...` (a retired key in site.yml); never a doctor check
+    notices: tuple[str, ...] = ()
     # site.yml `coverage:` (the fleet-coverage finding); the product defaults when absent
     coverage: CoverageConfig = CoverageConfig()
     # site.yml `ports: extra:`, preset names looked up, sorted and deduped; () for a site with no
@@ -404,7 +403,7 @@ def load_site(name: str, root: Path | None = None) -> Site:
         intensity = parse_intensity(cfg.get("intensity"), f, required=True)
     except ValueError as exc:
         raise SiteError(str(exc)) from exc
-    hide_low_nofix = _vulns(cfg.get("vulns"), f)
+    notices = _vulns(cfg.get("vulns"), f)
     extra_ports = _ports(cfg.get("ports"), f)
     no_deny_list = _no_deny_list(cfg.get("no_deny_list"), f)
     try:
@@ -437,11 +436,14 @@ def load_site(name: str, root: Path | None = None) -> Site:
                 theme=theme, report_marking=report_text["marking"],
                 report_cover_kicker=report_text["cover_kicker"],
                 report_cover_note=report_text["cover_note"],
-                vulns_hide_low_nofix=hide_low_nofix, coverage=coverage, retention=retention,
+                notices=notices, coverage=coverage, retention=retention,
                 extra_ports=extra_ports, no_deny_list=no_deny_list)
 
 
-VULNS_KEYS = ("hide_low_nofix",)
+# `vulns.hide_low_nofix` is retired: every CVE match is counted and listed. A site.yml written
+# before that still carries it, so it loads (whatever the value) and the CLI says it does nothing.
+HIDE_LOW_NOFIX_GONE = ("vulns.hide_low_nofix no longer does anything: every CVE match is counted "
+                       "and listed (remove the vulns: block from site.yml)")
 
 
 def _no_deny_list(value, f) -> str | None:
@@ -461,20 +463,18 @@ def _no_deny_list(value, f) -> str | None:
     return value.strip()
 
 
-def _vulns(block, f) -> bool:
-    """site.yml `vulns:` read by hand with its own unknown-key check; null or absent = defaults."""
+def _vulns(block, f) -> tuple[str, ...]:
+    """site.yml `vulns:` has no settings any more; the retired `hide_low_nofix` still loads, with a
+    notice. Null or absent = no notice. Any other key is a load error."""
     if block is None:
-        return True
+        return ()
     if not isinstance(block, dict):
         raise SiteError(f"{f}: vulns must be a mapping")
-    unknown = sorted(str(k) for k in block if k not in VULNS_KEYS)
+    unknown = sorted(str(k) for k in block if k != "hide_low_nofix")
     if unknown:
         raise SiteError(f"{f}: vulns: unknown key(s) {', '.join(unknown)} "
-                        f"(known: {', '.join(VULNS_KEYS)})")
-    value = block.get("hide_low_nofix", True)
-    if type(value) is not bool:
-        raise SiteError(f"{f}: vulns.hide_low_nofix must be true or false")
-    return value
+                        f"(vulns has no settings any more)")
+    return (HIDE_LOW_NOFIX_GONE,) if "hide_low_nofix" in block else ()
 
 
 PORTS_KEYS = ("extra",)

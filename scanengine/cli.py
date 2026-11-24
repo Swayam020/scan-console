@@ -487,6 +487,8 @@ def cmd_run(args) -> int:
         for check in stopped:
             print(f"scan: {check.detail}\nscan: fix: {check.fix}", file=sys.stderr)
         return 2
+    for line in site.notices:                       # never a doctor check: that would reach the report
+        print(f"scan: note: {line}", file=sys.stderr)
     # from here the run starts, so every gap it stores is one it started despite or one that stops
     # nothing: one list off these checks, `gap_lines`'s own marked shape, so a blocking detail is
     # recorded once, as `started despite: <its reason>`, and never also plain beside itself
@@ -868,8 +870,9 @@ def cmd_analyst(args) -> int:
 # `scan export-cves`: one CSV row per CVE the lookup decided, the `ruled_out` ones included,
 # because the point of the file is that nothing the lookup decided is missing from it. The
 # verdict beside each row is the one `report_vulns` already works out for the report (`tier`,
-# `band`), so the export invents no arithmetic of its own. `cves_csv` is the one builder behind the command and the console's
-# `/cves.csv` download (`app/web_runs.py`), so the two cannot give one run two answers.
+# `band`), so the export invents no arithmetic of its own. `cves_csv` is the one builder behind the
+# command and the console's `/cves.csv` download (`app/web_runs.py`), so the two cannot give one run
+# two answers.
 CVES_CSV_COLUMNS = ("ip", "hostname", "port", "product", "cve", "cvss", "severity", "kev",
                     "epss", "tier", "status", "release", "fixed_version")
 FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")   # a value a spreadsheet would run (OWASP)
@@ -1658,6 +1661,8 @@ def cmd_doctor(args) -> int:
                           "pre_run_gaps": doctor.gap_lines(checks)}, indent=1))
         return 1 if blocked else 0
     print(doctor.render(checks, site))
+    for line in site.notices:
+        print(f"scan: note: {line}", file=sys.stderr)
     print(f"descriptor: {site.dir / environment.ENV_FILE}")
     if not blocked:
         print("scan run is allowed for this site")

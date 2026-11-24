@@ -136,7 +136,7 @@ def test_a_retention_block_that_is_not_a_mapping_is_refused(tmp_path, block):
 
 @pytest.mark.parametrize("value", ['"yes"', "1", "90"])
 def test_trash_must_be_a_real_bool(tmp_path, value):
-    """`yes` and 1 are not true/false here, the same strict rule as vulns.hide_low_nofix."""
+    """`yes` and 1 are not true/false here, the same strict rule as other site bools."""
     import yaml
     block = yaml.safe_load(f"trash: {value}")
     with pytest.raises(SiteError) as exc:
