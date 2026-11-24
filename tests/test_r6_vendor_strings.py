@@ -116,3 +116,40 @@ def test_a_maker_the_old_terms_caught_by_accident_stays_fragile(vendor, ports):
 @pytest.mark.parametrize("vendor", ["Dell Inc.", "Dell EMC", "Dell Technologies"])
 def test_dell_itself_is_still_excluded_from_the_embedded_row(vendor):
     assert fragile_hit(device(vendor, (80, 443)), WHEN["embedded-unknown-maker"]) is None
+
+
+# R6 re-review minor 1: every IEEE org the OLD bare terms (zte, avm, dell, hewlett, sharp) matched
+# (research/sources/R6-oui-vendor-strings.txt; the zte list is cut at 12 of 13 there), each either
+# still fragile on ports its old row fired on, or dropped ON PURPOSE (another maker's name, not
+# fragile gear, one OUI each; R6 note + review). A later term change that drops one of the kept
+# makers, or an org added to neither list, fails here.
+STILL_FRAGILE = {
+    "zte corporation": (22, 7547), "Aztech Electronics Pte Ltd": (22, 7547),
+    "ZTEC Instruments, Inc.": (22, 7547), "Naztec, Inc.": (22, 7547),
+    "Aztek Networks, Inc.": (22, 7547),
+    "AVM Audiovisuelles Marketing und Computersysteme GmbH": (22, 7547), "AVM GmbH": (22, 7547),
+    "AVM ELECTRONICS PTE LTD": (22, 7547),
+    "Dell Inc.": (22, 5900), "Dell EMC": (22, 5900), "Dell Technologies": (22, 5900),
+    "Dell": (22, 5900), "Italdata Ingegneria dell'Idea S.p.A.": (80, 443),
+    "Hewlett Packard Enterprise": (80, 443), "Hewlett Packard": (80, 443),
+    "SHARP Corporation": (80, 443), "SHARP CORPORATION": (80, 443),
+    "SHARP Corporation.": (80, 443), "Zhuhai Raysharp Technology Co.,Ltd": (80, 443),
+    "NewSharp Technology(SuZhou)Co,Ltd": (80, 443), "HISHARP": (80, 443),
+}
+DROPPED_ON_PURPOSE = {
+    "Shenztech Ltd", "PRIZOR VIZTECH LIMITED", "Kaztek Systems",
+    "Hella Sonnen- und Wetterschutztechnik GmbH", "Aztek, Inc.", "Aztech Associates Inc.",
+    "AZTEQ Mobile", "Navman New Zealand", "Modelleisenbahn GmbH", "DellKing Industrial Co., Ltd",
+}
+OLD_TERMS = ("zte", "avm", "dell", "hewlett", "sharp")
+
+
+def test_every_old_match_is_kept_or_dropped_on_purpose():
+    orgs = set(STILL_FRAGILE) | DROPPED_ON_PURPOSE
+    assert not set(STILL_FRAGILE) & DROPPED_ON_PURPOSE
+    assert all(any(t in o.lower() for t in OLD_TERMS) for o in orgs)
+
+
+@pytest.mark.parametrize("vendor,ports", sorted(STILL_FRAGILE.items()))
+def test_an_old_match_that_is_fragile_gear_stays_fragile(vendor, ports):
+    assert first(vendor, ports) is not None
