@@ -13,7 +13,9 @@ last good parse of a file keyed on (path, mtime, size) and returns `NOT_YET` whe
 one, and the site's `audit.jsonl` is tailed by byte offset, filtered on the run id. `lan_view`
 (below) makes the client's copy of this shape; nothing else here is sent to a client as is.
 """
+import ipaddress
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -133,6 +135,11 @@ def coverage_words(run_state: str, stages: dict[str, dict]) -> dict[str, dict]:
 
 
 # -- reading files that may still be written --------------------------------------------------------
+def _no_constant(_name):
+    """json's NaN, Infinity and -Infinity, read as None."""
+    return None
+
+
 class _NotYet:
     """A stage file the run wrote that cannot be parsed (yet), with no earlier good read to show."""
 
@@ -178,7 +185,8 @@ class FileMemo:
             if hit is not None and hit[0] == key:
                 return hit[1]
             try:
-                value = json.loads(path.read_text(encoding="utf-8"))
+                # NaN / Infinity read as None: a non-finite float is not JSON a browser can parse
+                value = json.loads(path.read_text(encoding="utf-8"), parse_constant=_no_constant)
                 self._good[path] = value
             except (OSError, ValueError, RecursionError):      # RecursionError: absurdly nested JSON
                 value = self._good.get(path, NOT_YET)
@@ -206,7 +214,8 @@ class FileMemo:
                                 break                   # end of file or a line still being written
                             state.offset += len(raw)
                             try:
-                                record = json.loads(raw.decode("utf-8", "replace"))
+                                record = json.loads(raw.decode("utf-8", "replace"),
+                                                    parse_constant=_no_constant)
                             except (ValueError, RecursionError):
                                 continue
                             if isinstance(record, dict) and record.get("run") == run_id:
@@ -370,6 +379,19 @@ def _plain(value) -> bool:
     return isinstance(value, (str, int)) and not isinstance(value, bool)
 
 
+def _http_rows(value) -> list:
+    """The device's httpx rows, `status_code` filled from the engine's `status` (an int only) when
+    the row has none (scanengine/inventory.py:262). New dicts: the memo's rows stay as read."""
+    out = []
+    for row in _lst(value):
+        if isinstance(row, dict) and "status_code" not in row:
+            code = row.get("status")
+            row = {**row, "status_code": code if isinstance(code, int) and not isinstance(code, bool)
+                   else None}
+        out.append(row)
+    return out
+
+
 def _lst(value) -> list:
     return value if isinstance(value, list) else []
 
@@ -529,7 +551,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             ("smb", "smb", probed and (d.get("smb") is not None or d.get("smb_signing") is not None),
              {"smb": d.get("smb"), "smb_signing": d.get("smb_signing")}),
             ("web", "web", probed and bool(d.get("http") or d.get("web")),
-             {"http": d.get("http") or [], "web": d.get("web") or []}),
+             {"http": _http_rows(d.get("http")), "web": d.get("web") or []}),
             ("tls", "tls", probed and bool(d.get("tls_issues")),
              {"tls_issues": d.get("tls_issues")}),
             ("ssh", "ssh", probed and bool(d.get("ssh")), {"ssh": d.get("ssh")}),
@@ -640,17 +662,22 @@ PLAIN_REASON = {
     "stopped": "The scan was stopped before this step finished.",
     "skipped": "This step did not run in this scan.",
     "not checked": "This step did not run in this scan.",    # any other state that reads "not checked"
+    "missing": "This step's results could not be read.",     # a done step whose file is missing
+    "unreadable": "This step's results could not be read.",  # ... or cannot be parsed
     "recorded": "From an imported scan file, not a scan this console ran.",
     "fragile": "Not probed, on purpose: this device is marked fragile.",
 }
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
+_FILE_REASONS = ("missing", "unreadable")
 
 # B5: the drafts' TOOL_WORDS (rework/js/model.js:146), in order, plus arp-scan and sslscan. ASCII
-# word boundaries, as the drafts' JS regexes have. Each pattern also takes an optional "the " in
-# front of it, so "the testssl.sh finding" reads "the TLS check finding", not "the the ..." (the
-# pen, 24 Nov); the table itself is the drafts' as written.
-_THE = r"(?:\bthe )?"
-_TOOL_WORDS = tuple((re.compile(f"{_THE}(?:{p})", re.IGNORECASE | re.ASCII), w) for p, w in (
+# word boundaries, as the drafts' JS regexes have. Each tool-name pattern also takes an optional
+# "the " in front of it, kept as written ("The nmap scan" -> "The scan scan"), so "the testssl.sh
+# finding" reads "the TLS check finding", not "the the ..." (the pen, 24 Nov). Pattern 1 starts
+# with its own `\s*` and takes none. The table itself is the drafts' as written.
+_THE = r"(?:\b(?P<lead>the) )?"
+LAN_TEXT_MAX = 1000                                         # a longer LAN string: 999 characters + "…"
+_TOOL_TABLE = (
     (r"\s*\(see the ssh-audit list in the appendix\)", " (the full list is in the report)"),
     (r"ssh-audit", "the SSH check"),
     (r"\bnmap\b", "the scan"),
@@ -661,21 +688,60 @@ _TOOL_WORDS = tuple((re.compile(f"{_THE}(?:{p})", re.IGNORECASE | re.ASCII), w) 
     (r"\bhttpx\b", "the web check"),
     (r"\bnaabu\b", "the port scan"),
     (r"\barp-scan\b", "the network check"),
-    (r"\bsslscan\b", "the TLS check")))
+    (r"\bsslscan\b", "the TLS check"))
+# the literal each pattern needs (lower case): a pattern is tried only when one is in the text, so
+# client_text stays linear (pattern 1's leading `\s*` would otherwise be retried from every space
+# of a long run). A regex cannot match without its literal, so the table means exactly what it did.
+_TOOL_KEYS = (("(see the ssh-audit list in the appendix)",), ("ssh-audit",), ("nmap",), ("nuclei",),
+              ("testssl",), ("wazuh",), ("nxc", "netexec"), ("httpx",), ("naabu",), ("arp-scan",),
+              ("sslscan",))
+_TOOL_WORDS = tuple((re.compile(p if i == 0 else f"{_THE}(?:{p})", re.IGNORECASE | re.ASCII), w)
+                    for i, (p, w) in enumerate(_TOOL_TABLE))
+assert len(_TOOL_KEYS) == len(_TOOL_WORDS)
+
+
+def _keep_the(words: str):
+    """The replacement, with a consumed "the " given back as it was written ("The scan ...")."""
+    def sub(m: re.Match) -> str:
+        lead = m.groupdict().get("lead")
+        return words if lead is None else lead + words[3:]       # every such replacement starts "the "
+    return sub
+
+
+_TOOL_SUBS = tuple((pattern, _keep_the(words)) for pattern, words in _TOOL_WORDS)
 
 
 def client_text(s: str) -> str:
-    """Engine text in client words: each tool name becomes what it checks."""
+    """Engine text in client words: each tool name becomes what it checks. Linear in the text: a
+    pattern runs only when its literal is there (_TOOL_KEYS)."""
     out = s if isinstance(s, str) else ("" if s is None else str(s))
-    for pattern, words in _TOOL_WORDS:
-        out = pattern.sub(words, out)
+    low = out.lower()
+    for (pattern, sub), keys in zip(_TOOL_SUBS, _TOOL_KEYS):
+        if any(k in low for k in keys):
+            new = pattern.sub(sub, out)
+            if new != out:
+                out, low = new, new.lower()
     return out
+
+
+def _lan_text(s: str) -> str:
+    """A LAN string value: client words, then at most LAN_TEXT_MAX characters."""
+    return _cap(client_text(s))
 
 
 # The copy's shape: SCALAR (a str, number, bool or None; anything else is None), STRINGS (a list
 # keeping only its strings), ("obj", {key: shape}) or ("list", shape) (a list keeping only items
 # of that shape's kind). A value of the wrong kind for its shape is None.
-SCALAR, STRINGS, BOOL, SEEN, INT = "scalar", "strings", "bool", "seen_by", "int"
+#
+# Client words go by who wrote the text (UI-P1-B5-REV, the pen, 24 Nov): text a device or the
+# client reported (names, vendor, products, versions, services, http titles/urls/servers, smb
+# values, the SIEM agent's name and os, CVE titles) is RAW / RAW_STRINGS, sent as written so
+# "wazuh.example.org" stays a device's name; every other string (what the engine or a tool wrote:
+# finding titles and actions, the KB line, testssl ids and findings, ssh-audit's fail list, web
+# template ids, and every id, state and word) is SCALAR / STRINGS, through client_text. Every
+# string, either kind, is capped at LAN_TEXT_MAX.
+SCALAR, STRINGS, BOOL, SEEN, INT, CIDRS = "scalar", "strings", "bool", "seen_by", "int", "cidrs"
+RAW, RAW_STRINGS = "raw", "raw_strings"
 
 
 def _obj(keys: tuple, **sub) -> tuple:
@@ -687,19 +753,24 @@ def _list(item) -> tuple:
     return ("list", item)
 
 
-_PORTS = _list(_obj(LAN_DIFF_PORT))
+_PORTS = _list(_obj(LAN_DIFF_PORT, product=RAW))      # the inventory's ports[].product, as there
 _LAN_EVENT_SHAPES = {
     "run": _obj(LAN_EVENTS["run"]),
     "sweep": _obj(LAN_EVENTS["sweep"]),
     "device": _obj(LAN_EVENTS["device"], record=_obj(
-        LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, fragile=BOOL)),
+        LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, fragile=BOOL, vendor=RAW)),
     "update": _obj(LAN_EVENTS["update"], patch=_obj(
-        LAN_PATCH, ports=_list(_obj(LAN_PORT)), names=_obj(LAN_NAMES, tls=STRINGS), smb=_obj(LAN_SMB),
-        http=_list(_obj(LAN_HTTP)), web=STRINGS, tls_issues=_list(_obj(LAN_TLS_ISSUE)),
-        ssh=_list(_obj(LAN_SSH, fail=STRINGS)), wazuh=_obj(LAN_WAZUH))),
-    "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW)),
+        LAN_PATCH,
+        ports=_list(_obj(LAN_PORT, service=RAW, product=RAW, version=RAW)),
+        names=_obj(LAN_NAMES, netbios=RAW, rdp=RAW, tls=RAW_STRINGS),
+        smb=_obj(LAN_SMB, **dict.fromkeys(LAN_SMB, RAW)),
+        http=_list(_obj(LAN_HTTP, url=RAW, title=RAW, webserver=RAW)),
+        web=STRINGS, tls_issues=_list(_obj(LAN_TLS_ISSUE)),
+        ssh=_list(_obj(LAN_SSH, fail=STRINGS)), wazuh=_obj(LAN_WAZUH, name=RAW, os=RAW))),
+    "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW, title=RAW)),
     "finding": _obj(LAN_EVENTS["finding"], finding=_obj(
-        LAN_FINDING, devices=_list(_obj(LAN_FINDING_DEVICE)), agents=_list(_obj(LAN_FINDING_AGENT)))),
+        LAN_FINDING, devices=_list(_obj(LAN_FINDING_DEVICE, name=RAW)),
+        agents=_list(_obj(LAN_FINDING_AGENT, name=RAW)))),
     "diff": _obj(LAN_EVENTS["diff"], diff=_obj(
         LAN_DIFF, new=STRINGS, gone=STRINGS, agents=_obj(LAN_DIFF_AGENTS, before=INT, after=INT),
         changes=_list(_obj(LAN_DIFF_CHANGE, opened=_PORTS, closed=_PORTS)))),
@@ -707,21 +778,37 @@ _LAN_EVENT_SHAPES = {
 }
 assert set(_LAN_EVENT_SHAPES) == set(LAN_EVENTS)
 _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
-              "scope": _obj(LAN_SCOPE, allow=STRINGS, fragile=STRINGS),
+              "scope": _obj(LAN_SCOPE, allow=STRINGS, fragile=CIDRS),
               "run": _obj(LAN_RUN), "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
               "totals": _obj(LAN_TOTALS, by_severity=_obj(LAN_BY_SEVERITY))}
 
 
-def _scalar(value):
+def _network(value) -> bool:
+    try:
+        ipaddress.ip_network(value, strict=False)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _cap(s: str) -> str:
+    return s if len(s) <= LAN_TEXT_MAX else s[:LAN_TEXT_MAX - 1] + "…"
+
+
+def _scalar(value, raw: bool = False):
     if isinstance(value, str):
-        return client_text(value)
+        return _cap(value) if raw else _lan_text(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     return value if value is None or isinstance(value, (bool, int, float)) else None
 
 
 def _copy(value, shape):
     """A new object holding only what `shape` names, every string in client words."""
-    if shape == SCALAR:
-        return _scalar(value)
+    if shape in (SCALAR, RAW):
+        return _scalar(value, raw=shape == RAW)
+    if shape == RAW_STRINGS:
+        return [_cap(v) for v in value if isinstance(v, str)] if isinstance(value, list) else None
     if shape == BOOL:
         return value is True
     if shape == SEEN:
@@ -729,7 +816,10 @@ def _copy(value, shape):
     if shape == INT:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
     if shape == STRINGS:
-        return [client_text(v) for v in value if isinstance(v, str)] if isinstance(value, list) else None
+        return [_lan_text(v) for v in value if isinstance(v, str)] if isinstance(value, list) else None
+    if shape == CIDRS:
+        return [_lan_text(v) for v in value if isinstance(v, str) and _network(v)] \
+            if isinstance(value, list) else None
     kind, inner = shape
     if kind == "obj":
         if not isinstance(value, dict):
@@ -741,7 +831,21 @@ def _copy(value, shape):
     return [_copy(v, inner) for v in value if isinstance(v, wanted)]
 
 
-def _lan_coverage(coverage) -> dict:
+def _not_checked_reason(run_state, state) -> str:
+    """The sentence for an area that reads not (or partly) checked. A run in a state the coverage
+    table does not know (unreadable, failed, ...) gave every area its own state: that one decides.
+    Otherwise the area's: a step still `running` in a run no longer live was stopped; a done step
+    whose file is missing or unreadable could not be read."""
+    if run_state not in TABLE_STATES:
+        return PLAIN_REASON[run_state if run_state in _STAGE_REASONS else "not checked"]
+    if state == "running":
+        return PLAIN_REASON["stopped"]
+    if state in _STAGE_REASONS or state in _FILE_REASONS:
+        return PLAIN_REASON[state]
+    return PLAIN_REASON["not checked"]
+
+
+def _lan_coverage(coverage, run_state) -> dict:
     """Per area `{word, reason}`: the analyst's word, the reason a plain sentence chosen by the
     analyst-only `state`; a word this console does not use, or a missing area, reads not checked."""
     coverage = coverage if isinstance(coverage, dict) else {}
@@ -755,7 +859,7 @@ def _lan_coverage(coverage) -> dict:
         elif word == RECORDED:
             reason = PLAIN_REASON["recorded"]
         elif word in (PARTLY, NOT_CHECKED):
-            reason = PLAIN_REASON[state if state in _STAGE_REASONS else "not checked"]
+            reason = _not_checked_reason(run_state, state)
         else:
             word, reason = NOT_CHECKED, PLAIN_REASON["not checked"]
         out[area] = {"word": client_text(word), "reason": reason}
@@ -780,7 +884,8 @@ def lan_view(snap: dict) -> dict:
     events = snap.get("events") if isinstance(snap.get("events"), list) else []
     out["events"] = [_copy(e, _LAN_EVENT_SHAPES[e["type"]]) for e in events
                      if isinstance(e, dict) and isinstance(e.get("type"), str) and e["type"] in LAN_EVENTS]
-    out["coverage"] = _lan_coverage(snap.get("coverage"))
+    run = snap.get("run") if isinstance(snap.get("run"), dict) else {}
+    out["coverage"] = _lan_coverage(snap.get("coverage"), run.get("state"))
     out["external"] = None                          # P1: no external view
     out["shape"] = "lan"
     return {k: out[k] for k in LAN_TOP if k in out}

@@ -6,7 +6,9 @@ here. `MUST_GO` comes from the fixture, which plants every carrier into the run'
 """
 import copy
 import json
+import math
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -66,6 +68,8 @@ PLAIN_REASON_LITERAL = {
     "stopped": "The scan was stopped before this step finished.",
     "skipped": "This step did not run in this scan.",
     "not checked": "This step did not run in this scan.",
+    "missing": "This step's results could not be read.",
+    "unreadable": "This step's results could not be read.",
     "recorded": "From an imported scan file, not a scan this console ran.",
     "fragile": "Not probed, on purpose: this device is marked fragile.",
 }
@@ -75,6 +79,15 @@ STAGE_NAMES = {"discover", "ports", "versions", "smb", "web", "tls", "ssh", "waz
 # ports, smb, web, tls, ssh) and the device's own service name (port 22 is "ssh")
 AREA_OR_DEVICE_WORD = {"events[update].what", "events[update].patch.ports[].service"}
 SEEN_BY = {"tcp", "arp", "tcp+arp", "name"}
+# UI-P1-B5-REV (the pen, 24 Nov): text a device or the client reported goes to LAN as written
+RAW_PATHS = {f"{_P}.ports[].service", f"{_P}.ports[].product", f"{_P}.ports[].version",
+             f"{_P}.names.netbios", f"{_P}.names.rdp", f"{_P}.names.tls[]",
+             *(f"{_P}.smb.{k}" for k in ("name", "domain", "os", "dc", "signing", "smbv1", "null_auth")),
+             f"{_P}.http[].url", f"{_P}.http[].title", f"{_P}.http[].webserver",
+             f"{_P}.wazuh.name", f"{_P}.wazuh.os", "events[device].record.vendor", "events[vuln].row.title",
+             "events[finding].finding.devices[].name", "events[finding].finding.agents[].name",
+             "events[diff].diff.changes[].opened[].product", "events[diff].diff.changes[].closed[].product"}
+KIND_RUNS = ["planted", *ui_fixture.KINDS]
 
 
 def _status(run_dir):
@@ -103,27 +116,37 @@ def _snapshot_with_stage(tmp_path, stage, state, *, reason=None):
     return _snap_of(run_dir)
 
 
-def _walk_keys(node, path=""):
-    """Every dict sits at a path the list names and holds only that path's keys; at least one of
-    each kind of event was seen so the walk is not vacuous."""
+def _walk_keys(node, path="", seen=None):
+    """Every dict sits at a path the list names and holds only that path's keys. `seen` collects
+    each path a non-empty dict was found at, so a caller can show the walk was not vacuous."""
+    seen = set() if seen is None else seen
     if isinstance(node, dict):
         allowed = LAN_TOP if path == "" else LAN_NESTED.get(path)
         assert allowed is not None, f"a dict at {path!r}, which the list does not name"
         assert set(node) <= allowed, (path, set(node) - allowed)
+        if node and path:
+            seen.add(path)
         for k, v in node.items():
             if path == "" and k == "events":
                 for e in v:
                     assert isinstance(e, dict) and e.get("type") in LAN_EVENTS, e
-                    _walk_keys(e, f"events[{e['type']}]")
+                    _walk_keys(e, f"events[{e['type']}]", seen)
             elif path == "coverage":
-                _walk_keys(v, "coverage.*")
+                _walk_keys(v, "coverage.*", seen)
             else:
-                _walk_keys(v, f"{path}.{k}" if path else k)
+                _walk_keys(v, f"{path}.{k}" if path else k, seen)
     elif isinstance(node, list):
         for item in node:
-            _walk_keys(item, f"{path}[]")
+            _walk_keys(item, f"{path}[]", seen)
     else:
         assert node is None or isinstance(node, (str, int, float, bool)), (path, node)
+    return seen
+
+
+def _kind_snapshot(tmp_path, kind):
+    if kind == "planted":
+        return _planted_snapshot(tmp_path)
+    return _snap_of(ui_fixture.plant(tmp_path, kind)[0])
 
 
 def _containers(node, out=None):
@@ -155,9 +178,16 @@ def test_the_literal_totals_are_p0s_keys():
     assert LAN_TOTALS == {*vuln_totals([], [], None), "findings"} and LAN_BANDS == set(SEVERITY_BANDS)
 
 
-def test_lan_keys_are_only_the_allow_list(tmp_path):
-    lan = lan_view(_planted_snapshot(tmp_path))
-    _walk_keys(lan)
+@pytest.mark.parametrize("kind", KIND_RUNS)
+def test_lan_keys_are_only_the_allow_list(tmp_path, kind):
+    lan = lan_view(_kind_snapshot(tmp_path, kind))
+    seen = _walk_keys(lan)
+    assert set(lan) == LAN_TOP
+    if kind != "planted":
+        assert lan["shape"] == "lan" and set(lan["coverage"]) == LAN_AREAS
+        return
+    # the planted run reaches every listed path but a sweep (a finished run records none)
+    assert set(LAN_NESTED) - {"events[sweep]"} - seen == set()
     types = {e["type"] for e in lan["events"]}
     assert types <= set(LAN_EVENTS) and "stages" not in lan
     assert types == {"run", "device", "update", "vuln", "finding", "diff", "done"}      # the walk saw them all
@@ -195,8 +225,9 @@ def test_finding_actions_read_in_client_words(tmp_path):
     assert actions["site-ssh-recheck"] == "Run the SSH check again once the server is changed."
 
 
-def test_an_unknown_key_at_any_depth_is_dropped(tmp_path):
-    snap = copy.deepcopy(_planted_snapshot(tmp_path))
+@pytest.mark.parametrize("kind", KIND_RUNS)
+def test_an_unknown_key_at_any_depth_is_dropped(tmp_path, kind):
+    snap = copy.deepcopy(_kind_snapshot(tmp_path, kind))
     for d in _containers(snap):
         if isinstance(d, dict):
             d["zz-extra-key"] = "zz-extra-value"
@@ -215,9 +246,39 @@ def test_never_on_lan(tmp_path):
     assert "deny" not in lan["scope"] and set(lan["knowledge_base"]) == {"line"}
 
 
-def test_every_string_is_client_text(tmp_path):
+def test_every_engine_string_is_client_text(tmp_path):
     lan = lan_view(_planted_snapshot(tmp_path))
-    assert all(client_text(s) == s for s in _strings(lan))
+    engine = [(p, v) for p, v in _valued(lan) if p not in RAW_PATHS]
+    assert engine and all(client_text(v) == v for _, v in engine)
+
+
+def test_device_words_reach_lan_as_written(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    dc = next(d for d in inv if d["id"] == "192.0.2.10")
+    dc["names"]["tls"] = ["wazuh.example.org"]
+    dc["smb"]["name"] = "nmap-box.example.org"
+    web = next(d for d in inv if d["id"] == "192.0.2.20")
+    web["http"][0]["title"] = "Wazuh"
+    web["ports"][1]["product"] = "nginx (nmap-proxied)"
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    lan = lan_view(_snap_of(run_dir))
+    patches = [e["patch"] for e in lan["events"] if e["type"] == "update"]
+    assert {"wazuh.example.org"} <= {n for p in patches if p.get("names") for n in p["names"]["tls"]}
+    assert "nmap-box.example.org" in {p["smb"]["name"] for p in patches if p.get("smb")}
+    assert "Wazuh" in {h["title"] for p in patches for h in p.get("http") or []}
+    assert "nginx (nmap-proxied)" in {q.get("product") for p in patches for q in p.get("ports") or []}
+
+
+def test_engine_words_on_a_device_are_rewritten(tmp_path):
+    lan = lan_view(_planted_snapshot(tmp_path))
+    patches = [e["patch"] for e in lan["events"] if e["type"] == "update"]
+    issues = {i["id"]: i["finding"] for p in patches for i in p.get("tls_issues") or []}
+    assert issues["BREACH"] == "the TLS check: potentially VULNERABLE"
+    fails = {f for p in patches for a in p.get("ssh") or [] for f in a["fail"]}
+    assert "the SSH check: kex curve weak" in fails
+    webs = {w for p in patches for w in p.get("web") or []}
+    assert webs == {"zz-planted-web", "the SIEM-panel"}
 
 
 # -- client words ---------------------------------------------------------------------------------
@@ -229,7 +290,9 @@ def test_every_string_is_client_text(tmp_path):
     ("testssl.sh and TestSSL", "the TLS check and the TLS check"),
     ("the Wazuh agent", "the SIEM agent"),
     ("the testssl.sh finding", "the TLS check finding"),
-    ("THE nmap scan", "the scan scan"),
+    ("THE nmap scan", "THE scan scan"),
+    ("The nmap scan", "The scan scan"),
+    ("The (see the ssh-audit list in the appendix)", "The (the full list is in the report)"),
     ("nmap", "the scan"),
     ("bathe nmap", "bathe the scan"),
     ("nxc and netexec", "the Windows check and the Windows check"),
@@ -271,11 +334,33 @@ def test_plain_reason_is_the_literal_list():
 
 
 def test_any_other_not_checked_state_reads_did_not_run(tmp_path):
+    lan = lan_view(_snap_of(ui_fixture.plant(tmp_path, "stopped_unanalysed")[0]))   # analyse queued, never ran
+    assert lan["coverage"]["findings"] == {"word": "not checked in this scan",
+                                           "reason": "This step did not run in this scan."}
+    assert lan["coverage"]["vulns"]["reason"] == PLAIN_REASON_LITERAL["stopped"]
+
+
+def test_a_done_step_with_a_missing_file_could_not_be_read(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     (run_dir / "findings.json").unlink()
     lan = lan_view(_snap_of(run_dir))
     assert lan["coverage"]["findings"] == {"word": "not checked in this scan",
-                                           "reason": "This step did not run in this scan."}
+                                           "reason": "This step's results could not be read."}
+
+
+def test_a_done_step_with_an_unreadable_file_could_not_be_read(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    (run_dir / "vulns.json").write_text('{"vulns": [', encoding="utf-8")       # cut mid-write, no earlier read
+    lan = lan_view(_snap_of(run_dir))
+    assert lan["coverage"]["vulns"] == {"word": "not checked in this scan",
+                                        "reason": "This step's results could not be read."}
+
+
+def test_an_interrupted_runs_running_step_was_stopped(tmp_path):
+    snap = _snap_of(ui_fixture.plant(tmp_path, "interrupted")[0])
+    assert snap["run"]["state"] == "interrupted" and snap["coverage"]["ports"]["state"] == "running"
+    assert lan_view(snap)["coverage"]["ports"] == {"word": "not checked in this scan",
+                                                   "reason": "The scan was stopped before this step finished."}
 
 
 @pytest.mark.parametrize("kind", ["failed", "unreadable"])
@@ -332,8 +417,9 @@ def test_scope_none_stays_none(tmp_path):
     assert snap["scope"] is None and lan_view(snap)["scope"] is None
 
 
-def test_lan_view_is_a_copy(tmp_path):
-    snap = _planted_snapshot(tmp_path); before = json.dumps(snap, sort_keys=True)
+@pytest.mark.parametrize("kind", KIND_RUNS)
+def test_lan_view_is_a_copy(tmp_path, kind):
+    snap = _kind_snapshot(tmp_path, kind); before = json.dumps(snap, sort_keys=True)
     lan = lan_view(snap)
     assert json.dumps(snap, sort_keys=True) == before
     mine = {id(c) for c in _containers(snap)}
@@ -407,3 +493,64 @@ def test_diff_agents_are_two_counts(tmp_path, agents, want):
     (run_dir / "diff.json").write_text(json.dumps({**diff, "agents": agents}))
     lan = lan_view(_snap_of(run_dir))
     assert next(e for e in lan["events"] if e["type"] == "diff")["diff"]["agents"] == want
+
+
+# -- fix round 1 (24 Nov) -------------------------------------------------------------------------
+def test_client_text_is_linear_in_a_long_run_of_spaces():
+    text = " " * 100_000
+    began = time.perf_counter()
+    assert client_text(text) == text
+    assert time.perf_counter() - began < 0.1
+
+
+def test_a_long_string_is_fast_and_capped_on_lan(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    dev = next(d for d in inv if d["id"] == "192.0.2.20")
+    dev["names"]["tls"] = [" " * 100_000]
+    dev["web"] = [" " * 100_000]                                 # an engine-words field too
+    dev["http"][0]["title"] = "x" * 5000
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    snap = _snap_of(run_dir)
+    began = time.perf_counter()
+    lan = lan_view(snap)
+    assert time.perf_counter() - began < 0.1
+    patches = [e["patch"] for e in lan["events"] if e["type"] == "update" and e["id"] == "192.0.2.20"]
+    title = next(h["title"] for p in patches for h in p.get("http") or [] if h["title"].startswith("x"))
+    assert len(title) == 1000 and title == "x" * 999 + "…"
+    tls = next(p["names"]["tls"][0] for p in patches if p.get("names"))
+    assert len(tls) == 1000 and tls.endswith("…")
+    assert all(len(v) <= 1000 for v in _strings(lan))
+
+
+def test_http_status_reaches_lan_as_status_code(tmp_path):
+    snap = _snap_of(ui_fixture.plant(tmp_path, "full")[0])
+    lan = lan_view(snap)
+    rows = [h for e in lan["events"] if e["type"] == "update" for h in e["patch"].get("http") or []]
+    assert rows and {h["status_code"] for h in rows} == {200, 301}
+    raw = json.loads((tmp_path / "runs" / "lab" / ui_fixture.THIS_RUN / "inventory.json").read_text())
+    assert all("status_code" not in h for d in raw for h in d["http"])        # the engine's own shape
+
+
+def test_lan_fragile_keeps_only_networks(tmp_path):
+    snap = copy.deepcopy(_snap_of(ui_fixture.plant(tmp_path, "full")[0]))
+    snap["scope"]["fragile"] = ["192.0.2.200/32", "192.0.2.9", "zz-planted-x", "300.1.1.1/32", 5, None, "2001:db8::/32"]
+    assert lan_view(snap)["scope"]["fragile"] == ["192.0.2.200/32", "192.0.2.9", "2001:db8::/32"]
+
+
+def test_nan_and_infinity_read_as_none(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    body = (run_dir / "vulns.json").read_text().replace('"cvss": 9.8', '"cvss": NaN').replace(
+        '"epss": 0.31', '"epss": Infinity')
+    (run_dir / "vulns.json").write_text(body)
+    inv = (run_dir / "inventory.json").read_text().replace('"last_keepalive": 1794889894', '"last_keepalive": -Infinity', 1)
+    (run_dir / "inventory.json").write_text(inv)
+    snap = _snap_of(run_dir)
+    json.dumps(snap, allow_nan=False); json.dumps(lan_view(snap), allow_nan=False)
+    row = next(e["row"] for e in snap["events"] if e["type"] == "vuln" and e["row"]["cve"] == "CVE-2026-2001")
+    assert row["cvss"] is None and row["epss"] is None
+
+
+def test_a_non_finite_float_never_reaches_lan():
+    lan = lan_view({"duration": math.nan, "events": [{"t": math.inf, "type": "done"}]})
+    assert lan["duration"] is None and lan["events"] == [{"t": None, "type": "done"}]

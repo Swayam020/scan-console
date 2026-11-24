@@ -56,7 +56,7 @@ DEVICES = [{'id': '192.0.2.1',
             'title': 'GlobalProtect Portal',
             'webserver': '',
             'tech': [],
-            'status_code': 200}],
+            'status': 200}],
   'tls_issues': [],
   'ssh': [{'port': 22, 'banner': 'SSH-2.0-OpenSSH', 'fail': []}],
   'fragile': False,
@@ -164,13 +164,13 @@ DEVICES = [{'id': '192.0.2.1',
             'title': '301 Moved Permanently',
             'webserver': 'nginx/1.18.0 (Ubuntu)',
             'tech': ['Nginx:1.18.0', 'Ubuntu'],
-            'status_code': 301},
+            'status': 301},
            {'port': 443,
             'url': 'https://192.0.2.20:443',
             'title': 'Example Org intranet',
             'webserver': 'nginx/1.18.0 (Ubuntu)',
             'tech': ['Nginx:1.18.0', 'Ubuntu'],
-            'status_code': 200}],
+            'status': 200}],
   'tls_issues': [],
   'ssh': [{'port': 22, 'banner': 'SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1', 'fail': []}],
   'fragile': False,
@@ -215,13 +215,13 @@ DEVICES = [{'id': '192.0.2.1',
             'title': 'ERP sign in',
             'webserver': 'Apache-Coyote/1.1',
             'tech': ['Apache Tomcat:9.0.30', 'Java'],
-            'status_code': 200},
+            'status': 200},
            {'port': 8443,
             'url': 'https://192.0.2.21:8443',
             'title': 'ERP sign in',
             'webserver': 'Apache-Coyote/1.1',
             'tech': ['Apache Tomcat:9.0.30', 'Java'],
-            'status_code': 200}],
+            'status': 200}],
   'tls_issues': [],
   'ssh': [{'port': 22,
            'banner': 'SSH-2.0-OpenSSH_7.4',
@@ -259,7 +259,7 @@ DEVICES = [{'id': '192.0.2.1',
             'title': 'HP LaserJet M507',
             'webserver': 'HP HTTP Server',
             'tech': [],
-            'status_code': 200}],
+            'status': 200}],
   'tls_issues': [{'port': 443,
                   'id': 'TLS1',
                   'kind': 'protocol',
@@ -298,6 +298,7 @@ MERGE_EVIDENCE = "192.0.2.21 merged with 192.0.2.22: same MAC address"     # inv
 for _d in DEVICES:
     if _d["id"] == "192.0.2.21":
         _d["evidence"] = [MERGE_EVIDENCE]
+# httpx rows as inventory.py:262 writes them: `status`, which the feed sends as `status_code`
 HOSTS = [{"ip": d["id"], "mac": (d["macs"] or [""])[0], "seen_by": "tcp+arp"} for d in DEVICES]  # discover's hosts.json
 
 for _d in DEVICES:      # the engine's ssh record also carries the software, the warning count and its CVEs
@@ -483,7 +484,13 @@ def _planted_bodies(bodies: dict) -> dict:
         if d["id"] == "192.0.2.10":
             d["smb"]["os"] = "zz-planted-smb"
         if d["id"] == "192.0.2.20":
-            d["web"] = ["zz-planted-web"]
+            d["web"] = ["zz-planted-web", "wazuh-panel"]          # a template id: engine words
+        if d["id"] == "192.0.2.110":                              # testssl's own words
+            d["tls_issues"].append({"port": 443, "id": "BREACH", "kind": "vulnerability",
+                                    "severity": "MEDIUM", "finding": "testssl.sh: potentially VULNERABLE",
+                                    "cve": "CVE-2013-3587"})
+        if d["id"] == "192.0.2.21":                               # ssh-audit's own words
+            d["ssh"][0]["fail"] = [*d["ssh"][0]["fail"], "ssh-audit: kex curve weak"]
     findings = json.loads(json.dumps(bodies["findings.json"]))
     findings["findings"] += [
         {"rule": "tls-known-weakness", "severity": "high", "title": "TLS service has a known vulnerability",
@@ -499,7 +506,8 @@ def _planted_bodies(bodies: dict) -> dict:
          "ignored_older_than_days": {"days": 30, "agents": ["zz-planted-tool"]},
          "agents": [{"id": "007", "name": "laptop-07", "ip": "192.0.2.77", "status": "disconnected",
                      "age_days": 3, "scope": "in scope", "last_keepalive": "zz-planted-ver"}]}]
-    diff = {**bodies["diff.json"], "agents": {"before": 3, "after": 2}, "versions_unchecked": ["zz-planted-tool"]}
+    diff = {**bodies["diff.json"], "agents": {"before": 3, "after": 2}, "versions_unchecked": ["zz-planted-tool"],
+            "changes": [{"device": "192.0.2.21", "opened": [8080], "closed": [8009], "versions": []}]}
     hosts = [{**h, "zz-planted-extra": "zz-planted-tool"} for h in bodies["hosts.json"]]
     return {**bodies, "inventory.json": devices, "findings.json": findings, "diff.json": diff, "hosts.json": hosts}
 
@@ -508,7 +516,7 @@ def _planted_stages(stages: dict) -> dict:
     """A tool's failure, an exception and the ports stage's own auto-fragile fallback, as the
     pipeline records them (scanengine/pipeline.py:74, :313)."""
     out = {**stages}
-    out["ssh"] = _stage("ssh", "failed", "zz-planted-tool failed")
+    out["ssh"] = _stage("ssh", "partial", "zz-planted-tool failed")        # partial: its area is shown
     out["tls"] = _stage("tls", "partial", "OSError: /zz-planted-root/x")
     out["ports"] = _stage("ports", counts={"auto_fragile_fallback": [{"ip": "192.0.2.250", "reason": "zz-planted-fragile"}]})
     return out
