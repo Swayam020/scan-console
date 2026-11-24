@@ -18,6 +18,7 @@ import json
 import math
 import re
 import sqlite3
+import string
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -681,7 +682,8 @@ _FILE_REASONS = ("missing", "unreadable")
 # word boundaries, as the drafts' JS regexes have. Each tool-name pattern also takes an optional
 # "the " in front of it, kept as written ("The nmap scan" -> "The scan scan"), so "the testssl.sh
 # finding" reads "the TLS check finding", not "the the ..." (the pen, 24 Nov). Pattern 1 starts
-# with its own `\s*` and takes none. The table itself is the drafts' as written.
+# with its own `\s*` and takes none. The patterns and replacements are the drafts'; pattern 1 adds
+# `(?<!\s)`, which matches the same text (see its note).
 _THE = r"(?:\b(?P<lead>the) )?"
 LAN_TEXT_MAX = 1000                                         # a longer LAN string: 999 characters + "…"
 _TOOL_TABLE = (
@@ -802,7 +804,7 @@ def _network(value) -> bool:
     return True
 
 
-_WORD_TAIL = re.compile(r"\w+\Z", re.ASCII)
+_WORD_CHARS = string.ascii_letters + string.digits + "_"       # ASCII \w, as the patterns' \b
 
 
 def _cap(s: str) -> str:
@@ -812,8 +814,10 @@ def _cap(s: str) -> str:
     if len(s) <= LAN_TEXT_MAX:
         return s
     cut = s[:LAN_TEXT_MAX - 1]
-    if _WORD_TAIL.search(s[LAN_TEXT_MAX - 1]) and (tail := _WORD_TAIL.search(cut)) and tail.start() > 0:
-        cut = cut[:tail.start()]
+    if s[LAN_TEXT_MAX - 1] in _WORD_CHARS:           # the first character cut off is mid-word ...
+        head = cut.rstrip(_WORD_CHARS)                # ... so drop that word's start (linear)
+        if head:
+            cut = head
     return cut + "…"
 
 

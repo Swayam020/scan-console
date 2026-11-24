@@ -711,3 +711,51 @@ def test_status_code_is_an_int_or_none(tmp_path, row, want):
     rows = [h for e in lan["events"] if e["type"] == "update" and e["id"] == "192.0.2.20"
             for h in e["patch"].get("http") or []]
     assert [h.get("status_code") for h in rows] == [want]
+
+
+# -- fix round 3 (24 Nov) -------------------------------------------------------------------------
+SLOW_CAP = "x" * 998 + "-x" + "y" * 100          # a word character at index 999: the back-off runs
+
+
+def test_the_cap_back_off_is_linear(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    dev = next(d for d in inv if d["id"] == "192.0.2.20")
+    dev["names"]["tls"] = [SLOW_CAP] * 200
+    dev["http"] = [{"port": 80, "url": SLOW_CAP, "title": SLOW_CAP, "webserver": SLOW_CAP, "status": 200}] * 50
+    dev["web"] = [SLOW_CAP] * 50
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    snap = _snap_of(run_dir)
+    began = time.perf_counter()
+    lan = lan_view(snap)
+    assert time.perf_counter() - began < 0.1
+    want = "x" * 998 + "-…"                       # the cut already ends on a boundary: nothing backed off
+    patches = [e["patch"] for e in lan["events"] if e["type"] == "update" and e["id"] == "192.0.2.20"]
+    assert next(p["names"]["tls"] for p in patches if p.get("names")) == [want] * 200
+    rows = next(p["http"] for p in patches if p.get("http"))
+    assert {(h["url"], h["title"], h["webserver"]) for h in rows} == {(want, want, want)} and len(rows) == 50
+
+
+def test_the_cap_keeps_a_whole_word_before_the_cut():
+    assert feedview._cap("x" * 995 + " abc" + " more" * 5) == "x" * 995 + " abc…"      # index 999 is a space
+
+
+def test_an_overlong_number_in_an_audit_line_reads_none(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full", audit=False)
+    line = {**ui_fixture.audit_record("this"), "elapsed": "ZZ"}
+    (tmp_path / "runs" / "lab" / "audit.jsonl").write_text(json.dumps(line).replace('"ZZ"', "1e999") + "\n")
+    snap = _snap_of(run_dir)
+    lines = [e["line"] for e in snap["events"] if e["type"] == "audit"]
+    assert len(lines) == 1 and "elapsed" in lines[0] and lines[0]["elapsed"] is None
+    json.dumps(snap, allow_nan=False)
+
+
+def test_a_bool_status_gives_no_status_code_on_the_analyst_shape(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    dev = next(d for d in inv if d["id"] == "192.0.2.20")
+    dev["http"] = [{"port": 80, "url": "http://192.0.2.20:80", "title": "t", "webserver": "w", "status": True}]
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    rows = [h for e in _snap_of(run_dir)["events"] if e["type"] == "update" and e["id"] == "192.0.2.20"
+            for h in e["patch"].get("http") or []]
+    assert len(rows) == 1 and rows[0]["status_code"] is None and rows[0]["status"] is True
