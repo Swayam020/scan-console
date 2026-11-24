@@ -79,7 +79,7 @@ export function mount(el, feed, ctx) {
   let selected = null, hovered = null, geo = null, W = 0, H = 0;
   const landQ = []; let landTimer = 0, landStart = 0;
   const cueQ = []; const cued = new Set(); let cueBusy = false;
-  const isPinned = (r) => r.id === '198.51.100.11' || r.id === selected || r.level === 'critical';
+  const isPinned = (r) => r.id === selected || r.level === 'critical';
   const shortName = (v) => { const n = M.nameOf(v); if (n === v.ip) return n; const first = n.split('.')[0]; return n.includes('.') && first.length >= 3 && !/^\d+$/.test(first) ? first : n; };
   // 'not-checked' (model.deviceStatus): matching never ran and the device has no rows: never "nothing found"
   const isUnchecked = (r) => r.status === 'not-checked' && r.level === 'none';
@@ -179,7 +179,7 @@ export function mount(el, feed, ctx) {
     for (const r of placed) (byTray[trayOf(r)] || byTray.none).push(r);
     // shared label priority (model.labelRank); the selected device and DC02 stay first so they are always named
     const lr = new Map(); for (const r of placed) { const v = feed.device(r.id); lr.set(r.id, v ? M.labelRank(v, feed.state) : 0); }
-    const imp = (r) => (r.id === selected ? 1e9 : 0) + (r.id === '198.51.100.11' ? 5e8 : 0) + lr.get(r.id);
+    const imp = (r) => (r.id === selected ? 1e9 : 0) + lr.get(r.id);
     for (const t of TRAYS) byTray[t].sort((a, b) => imp(b) - imp(a) || a.short.localeCompare(b.short));
 
     let sx, sw, top = narrow ? 8 : 40;
@@ -253,7 +253,7 @@ export function mount(el, feed, ctx) {
       const list = byTray[t], c = cfg[t];
       const items = []; let row = 0, x = 0, rows = 0, i = 0;
       const chips = [], dots = [];
-      const forced = list.filter((r) => r.id === selected || r.id === '198.51.100.11');
+      const forced = list.filter((r) => r.id === selected);
       let chipRows = Math.max(c.chipRows, forced.length ? 1 : 0);
       // chips
       if (chipRows > 0) {
@@ -389,8 +389,9 @@ export function mount(el, feed, ctx) {
   function renderBg(g) {
     const s = feed.state, live = s.phase.live, ended = !live && s.run.state !== 'idle';
     const prog = Math.max(0, Math.min(1, s.progress));
-    const stopped = s.run.state === 'stopped', partial = s.run.state === 'partial';
-    const endWord = stopped ? 'Stopped' : partial ? 'Finished, partly' : 'Done';
+    const rs = s.run.state, partial = rs === 'partial';
+    const stopped = ['stopped', 'interrupted', 'failed', 'imported'].includes(rs);   // a run that did not finish on its own: the gate fills to the share checked
+    const endWord = { stopped: 'Stopped', partial: 'Finished, partly', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Not read' }[rs] || 'Done';
     const nFragile = [...recs.values()].filter((r) => r.status === 'fragile').length, nChecked = g.placed - nFragile;
     const cloudWord = cloudWordOf();
     const fillP = M.barShare(s);   // one rule for every gate and bar (js/model.js): a stopped run fills only to the share checked

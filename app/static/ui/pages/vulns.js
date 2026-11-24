@@ -37,7 +37,9 @@ export function mount(host, feed, ctx) {
   const prodName = (r) => { const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port); return p ? p.product || p.service || '' : ''; };
 
   function collect() {
-    const rows = feed.state.vulns, byCve = new Map(), prods = new Map();
+    // possible-tier rows (the distribution has most likely patched them) never count next to the headline: they are listed apart
+    const all = feed.state.vulns, rows = all.filter((r) => tierOf(r) !== 'possible'), byCve = new Map(), prods = new Map(), poss = new Map();
+    for (const r of all) if (tierOf(r) === 'possible') { const x = poss.get(r.cve) || { id: r.cve, where: new Set(), devs: new Set() }; x.devs.add(r.device); const p = productOf(r); if (p) x.where.add(p); poss.set(r.cve, x); }
     for (const r of rows) {
       const x = byCve.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set(), prods: new Set(), devs: new Set() };
       x.n++; x.devs.add(r.device); if (honesty(r).confirmed) x.sure++;
@@ -45,7 +47,7 @@ export function mount(host, feed, ctx) {
       byCve.set(r.cve, x);
       if (pn) prods.set(pn, (prods.get(pn) || 0) + 1);
     }
-    return { rows, cves: [...byCve.values()], prods: [...prods.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) };
+    return { rows, possible: [...poss.values()], cves: [...byCve.values()], prods: [...prods.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) };
   }
 
   function drawSummary(d) {
@@ -60,7 +62,7 @@ export function mount(host, feed, ctx) {
 
     const kevRows = rows.filter((r) => r.kev), kevCves = d.cves.filter((x) => x.kev).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
     const kevDevs = new Set(kevRows.map((r) => r.device)).size;
-    const kevHTML = `<div class="vn-big"><span class="n">${fmt(T.kev ?? 0)}</span><span class="l">matches on ${fmt(kevDevs)} device${kevDevs === 1 ? '' : 's'}<small>${fmt(kevCves.length)} different CVE${kevCves.length === 1 ? '' : 's'} on the public CISA list of vulnerabilities known to be exploited</small></span></div>`
+    const kevHTML = `<div class="vn-big"><span class="n">${fmt(T.kev ?? 0)}</span><span class="l">matches on ${fmt(kevDevs)} device${kevDevs === 1 ? '' : 's'}<small>${fmt(kevCves.length)} different CVE${kevCves.length === 1 ? '' : 's'} on the public CISA list of vulnerabilities known to be exploited</small>${T.possibleKev ? `<small class="possible">${fmt(T.possibleKev)} more possible: the distribution has most likely patched these</small>` : ''}</span></div>`
       + (kevCves.length ? `<ul class="vn-kev">${kevCves.slice(0, 4).map((x) => `<li><button class="linkish mono" data-cve="${esc(x.id)}">${esc(x.id)}</button><span class="muted small">${x.n} match${x.n === 1 ? '' : 'es'}</span><span class="mono steel small">CVSS ${Number(x.cvss).toFixed(1)}</span></li>`).join('')}</ul>
         <button class="btn small" id="vn-kevbtn" aria-pressed="${f.kev}">${f.kev ? 'Showing known exploited only' : 'Show only these'}</button>` : '<p class="steel small">None matched so far.</p>');
 
@@ -95,12 +97,18 @@ export function mount(host, feed, ctx) {
       + (f.prod ? `<button class="filter" data-fp="" aria-pressed="true">Product: ${esc(f.prod)} <span aria-hidden="true">&times;</span><span class="sr">remove</span></button>` : '');
   }
 
+  // possible-tier CVEs: the tier word instead of a level, no count, no Patch button
+  const possibleRows = (d, q) => (f.lvl !== 'all' || f.kev || f.sure || f.prod ? '' : d.possible.filter((x) => !q || `${x.id} ${[...x.where].join(' ')}`.toLowerCase().includes(q)).map((x) => {
+    const ci = cveInfo(x.id);
+    return `<tr class="click vn-poss" data-cve="${esc(x.id)}" tabindex="0"><td><span class="conf">Possible</span></td><td class="mono nowrap vn-idcol">${esc(x.id)}</td><td>${ci.title !== x.id ? `<span class="mono vn-idsm">${esc(x.id)}</span>${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} <span class="muted small">the distribution has most likely patched this</span></td><td class="num hide-sm mono">—</td><td class="num">—</td><td class="num hide-sm">${x.devs.size}</td><td class="hide-sm"><span class="conf">Possible</span></td><td class="hide-sm"></td></tr>`; }).join(''));
+
   function drawTable(d) {
     const q = f.q;
     const list = d.cves.filter((x) => (f.lvl === 'all' || levelOf(x.cvss) === f.lvl) && (!f.kev || x.kev) && (f.sure !== 'sure' || x.sure > 0) && (f.sure !== 'notc' || x.sure === 0) && (!f.prod || x.prods.has(f.prod))
       && (!q || `${x.id} ${[...x.where].join(' ')} ${cveInfo(x.id)?.title || ''}`.toLowerCase().includes(q))).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
     $('#vn-rows').innerHTML = list.map((x) => { const ci = cveInfo(x.id), lv = levelOf(x.cvss);
       return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td><span class="${x.sure ? '' : 'nc'}">${sevMark(lv)}</span></td><td class="mono nowrap vn-idcol">${esc(x.id)}</td><td>${ci.title !== x.id ? `<span class="mono vn-idsm">${esc(x.id)}</span>${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="num hide-sm">${x.devs.size}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE (PATCH-1).">Patch</button></td></tr>`; }).join('')
+      + possibleRows(d, q)
       || `<tr><td colspan="8" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? 'The scan stopped before this check: see the panel above.' : 'No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.'}</td></tr>`;
     if (!d.rows.length) $('#vn-sub').textContent = !matchingRan(feed.state) && matchingDone(feed.state) ? 'Not checked in this scan.' : 'No known vulnerability matched yet. Every one we match will be listed here, with how sure we are.'; else
     { const T = model.totals(feed.state); $('#vn-sub').textContent = `${fmt(T.matches)} matches (${fmt(T.unique)} different CVEs)${list.length !== d.cves.length ? `, ${fmt(list.length)} CVEs shown` : ''}. Every one is listed, with how sure we are.`; }

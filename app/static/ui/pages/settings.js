@@ -42,8 +42,8 @@ export function mount(host, feed, ctx) {
           ${fragile.length > SHOW ? `<button class="btn small ghost" data-more>${showAll ? 'Show fewer' : `Show all ${fmt(fragile.length)}`}</button> ` : ''}
           <button class="btn small soon" data-soon="Adds a device to the never-probe list. You can only add; the scanner's own entries stay.">${svgIcon('lock')}Add a device</button></div></section>
         <section class="panel"><div class="panel-h"><h2>Scanning</h2></div><div class="panel-b">
-          <div class="form-row"><label>Simple scan</label><div>One click on safe defaults <span class="muted">· the button at the top of every page</span></div></div>
-          <div class="form-row"><label>Scan speed</label><div>Automatic <span class="muted">· adapts to your network. Speed controls live only in the analyst portal.</span>${ctx.lan ? '' : ' <a class="linkish" href="#/analyst">Analyst portal</a>'}</div></div>
+          ${ctx.lan ? '' : '<div class="form-row"><label>Simple scan</label><div>One click on safe defaults <span class="muted">· the button at the top of every page</span></div></div>'}
+          <div class="form-row"><label>Scan speed</label><div>Automatic <span class="muted">· adapts to your network.${ctx.lan ? '' : ' Speed controls live only in the analyst portal.'}</span>${ctx.lan ? '' : ' <a class="linkish" href="#/analyst">Analyst portal</a>'}</div></div>
           <div class="form-row"><label>Fragile devices</label><div>Left alone, on purpose</div></div></div></section>
         <section class="panel"><div class="panel-h"><h2>SIEM connection</h2><span class="chip">Optional add-on</span></div><div class="panel-b">
           <div class="form-row"><label>Status</label><div><span class="st-dot ${siemOn ? 'on' : ''}"></span>${siemOn ? 'Connected, read-only' : 'None'}</div></div>

@@ -23,7 +23,10 @@ const VERSION = 'flow-2d';
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a run can be shown in
 
 // ---------- which run: /api/sites, then the feed ----------
-const getJSON = async (url) => { const r = await fetch(url, { headers: { Accept: 'application/json' } }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
+const getJSON = async (url) => {                     // a stalled request gives up after 12 s: the page says so instead of waiting forever
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 12000);
+  try { const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctl.signal }); if (!r.ok) throw new Error(String(r.status)); return await r.json(); } finally { clearTimeout(timer); }
+};
 const boot = { sites: [], site: null, run: null, snapshot: null, problem: '' };
 try {
   const body = await getJSON('/api/sites');
@@ -65,7 +68,7 @@ function totalsHTML(s) {
   const num = (n) => (n == null || !checked ? NC : `<span class="n">${fmt(n)}</span>`);
   const sub = (txt) => (checked ? `<small>${txt}</small>` : '<small>not checked in this scan</small>');
   const devNum = t.devices == null ? NC : `<span class="n">${fmt(t.devices)}</span>`;
-  const devSub = t.devices == null ? 'not checked in this scan' : `${fmt(t.ports)} open ports`;
+  const devSub = t.devices == null ? 'not checked in this scan' : t.ports == null ? '— open ports: not checked in this scan' : `${fmt(t.ports)} open ports`;
   const possible = t.possible ? `<small class="possible">${fmt(t.possible)} possible: the distribution has most likely patched these</small>` : '';
   return `
   <div class="tot">${devNum}<span class="l">devices found<small>${devSub}</small></span></div>
@@ -103,13 +106,23 @@ function renderNav() {
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
-  if (!boot.snapshot) { $('#status-text').innerHTML = `<span class="live-dot"></span>${boot.problem ? 'Could not load' : 'No finished scans yet'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
+  if (!boot.snapshot) { $('#status-text').innerHTML = `<span class="live-dot"></span>${boot.problem ? 'Could not load' : noRun() ? 'No finished scans yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
   $('#status-text').innerHTML = `<span class="live-dot"></span>${esc(clientPhase(s))}`;
   const rs = s.run.state, ph = s.phase;
   $('#status-pct').textContent = !done ? (ph.total ? `step ${ph.step} of ${ph.total}` : `${Math.round(s.progress * 100)}%`)
-    : ['done', 'imported'].includes(rs) ? 'Report ready' : ['stopped', 'partial', 'interrupted'].includes(rs) ? 'Partial report' : 'No report';   // a stopped run's report covers only what was checked
+    : report.html === null ? '' : !report.html ? 'No report yet' : ['done', 'imported'].includes(rs) ? 'Report ready' : 'Partial report';   // the word follows the report file (HEAD probe), never the run state
   $('#status-bar').style.width = `${model.barShare(s) * 100}%`;   // a stopped run fills only to the share checked
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
+}
+// Whether the shown run has a report and a PDF: asked of the real routes with HEAD (null = not asked yet). One probe for the top bar and Reports.
+const report = { html: null, pdf: null };
+const runBase = () => `/runs/${encodeURIComponent(boot.site?.site || '')}/${encodeURIComponent(boot.run?.id || '')}`;
+async function probeReport() {
+  if (!boot.snapshot) return;
+  for (const [k, path] of [['html', '/report'], ['pdf', '/report.pdf']]) {
+    try { report[k] = (await fetch(runBase() + path, { method: 'HEAD' })).ok; } catch { report[k] = false; }
+  }
+  updateStatus(); window.dispatchEvent(new CustomEvent('report-probed'));
 }
 let toastTimer;
 function toast(html) { const t = $('#toast'); t.innerHTML = html; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3400); }
@@ -162,7 +175,7 @@ function openDevice(id) {
         <button class="btn small ghost" data-soon="Opens this device's page in the report.">Show in the report</button></div>
       ${v.ports.length ? `<h3>Open ports and services (${v.ports.length})</h3><table class="t"><tbody>${v.ports.map((p) => `<tr><td class="mono">${p.port}</td><td>${esc(p.service)}</td><td class="steel">${esc([p.product, p.version].filter(Boolean).join(' ') || '—')}</td></tr>`).join('')}</tbody></table>` : ''}
       ${fnd.length ? `<h3>Findings (${fnd.length})</h3><ul class="cve-list">${fnd.map((f) => `<li><div class="row">${sevMark(f.severity)}<b style="font-size:var(--fs-sm)">${esc(clientText(f.title))}</b></div><p>${esc(clientText(f.action))}</p></li>`).join('')}</ul>` : ''}
-      ${st === 'done' ? `<h3>Known vulnerabilities (${rows.length})</h3>${rows.length ? `<ul class="cve-list" data-more="${rows.length > 6 ? 1 : 0}">${rows.map((r, i) => { const ci = cveInfo(r.cve); return `<li ${i >= 6 ? 'class="extra" hidden' : ''}><div class="row">${sevMark(levelOf(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button><span class="muted mono">CVSS ${Number(r.cvss).toFixed(1)}</span>${r.kev ? kevTag() : ''}</div>${ci ? `<p>${esc(ci.title)}</p>` : ''}<div class="row">${conf(r)}<span class="muted" style="font-size:var(--fs-xs)">· ${esc(productOf(v, r))} on port <span class="mono">${r.port}</span></span></div></li>`; }).join('')}</ul>${rows.length > 6 ? `<button class="btn small ghost" id="show-all">Show all ${rows.length} known vulnerabilities</button>` : ''}` : '<p class="steel">No known vulnerability matched the versions we saw. That does not mean the device is safe: we cannot see inside it.</p>'}` : ''}
+      ${st === 'done' ? `<h3>Known vulnerabilities (${rows.length})</h3>${rows.length ? `<ul class="cve-list" data-more="${rows.length > 6 ? 1 : 0}">${rows.map((r, i) => { const ci = cveInfo(r.cve); return `<li ${i >= 6 ? 'class="extra" hidden' : ''}><div class="row">${sevMark(levelOf(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button><span class="muted mono">CVSS ${Number(r.cvss).toFixed(1)}</span>${r.kev ? kevTag() : ''}</div>${ci.title !== r.cve ? `<p>${esc(ci.title)}</p>` : ''}<div class="row">${conf(r)}<span class="muted" style="font-size:var(--fs-xs)">· ${esc(productOf(v, r))} on port <span class="mono">${r.port}</span></span></div></li>`; }).join('')}</ul>${rows.length > 6 ? `<button class="btn small ghost" id="show-all">Show all ${rows.length} known vulnerabilities</button>` : ''}` : '<p class="steel">No known vulnerability matched the versions we saw. That does not mean the device is safe: we cannot see inside it.</p>'}` : ''}
     </div>`);
   $('#drawer').setAttribute('data-testid', 'device-detail');
   $('#show-all')?.addEventListener('click', (e) => { $('#drawer').querySelectorAll('.extra').forEach((li) => { li.hidden = false; }); e.target.remove(); });
@@ -177,7 +190,7 @@ function openCve(id) {
       <div class="steel" style="font-size:var(--fs-sm)">CVSS ${Number(r0.cvss).toFixed(1)}</div></div>
       <button class="close" aria-label="Close">×</button></div>
     <div class="drawer-b">
-      <p style="margin-top:0">${esc(clientText(ci.title))}</p><h3>What to do</h3><p class="steel" style="margin:0">${esc(fixFor(r0, (() => { const v = feed.device(r0.device); return v ? productOf(v, r0) : ''; })()))}</p>
+      ${ci.title !== id ? `<p style="margin-top:0">${esc(clientText(ci.title))}</p>` : ''}<h3>What to do</h3><p class="steel" style="margin:0">${esc(fixFor(r0, (() => { const v = feed.device(r0.device); return v ? productOf(v, r0) : ''; })()))}</p>
       ${r0.kev ? '<p class="steel">On the CISA list of vulnerabilities known to be exploited. That is a fact about the flaw, not proof that this network was attacked.</p>' : ''}
       <h3>Devices with this vulnerability (${rows.length})</h3>
       <table class="t"><tbody>${rows.map((r) => { const v = feed.device(r.device); return v ? `<tr class="click" data-dev="${esc(v.id)}"><td class="name">${esc(nameOf(v))}</td><td class="mono steel">${esc(v.ip)}</td><td>${conf(r)}</td></tr>` : ''; }).join('')}</tbody></table>
@@ -281,7 +294,7 @@ const PAGES = {
   analyst: () => `<div class="page page-analyst">${head('Analyst portal', 'The deep view of a run, for the team that runs the scans. Clients never see this.')}
       <div id="ahost" class="ahost" data-testid="analyst-host"></div></div>`,
 };
-const fmtTime = (iso) => { try { return new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); } catch { return iso || ''; } };
+const fmtTime = (iso) => { if (!iso || Number.isNaN(new Date(iso).getTime())) return '—'; try { return new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); } catch { return iso || ''; } };
 const fmtWindow = () => { const e = feed.meta.engagement; return e.from ? `${fmtTime(e.from)} to ${fmtTime(e.to)} IST` : 'Not set'; };
 
 // ---------- tables ----------
@@ -300,7 +313,7 @@ function wireTable(kind) {
       const m = new Map();
       for (const r of s.vulns) { const x = m.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set() }; x.n++; if (honesty(r).confirmed) x.sure++; const v = feed.device(r.device); if (v) x.where.add(productOf(v, r)); m.set(r.cve, x); }
       const list = [...m.values()].filter((x) => (f === 'all' || levelOf(x.cvss) === f || (f === 'kev' && x.kev)) && (!q || `${x.id} ${[...x.where].join(' ')}`.toLowerCase().includes(q))).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
-      rows.innerHTML = list.map((x) => { const ci = cveInfo(x.id); return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td>${sevMark(levelOf(x.cvss))}</td><td class="mono nowrap">${esc(x.id)}</td><td>${ci ? `${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE (PATCH-1).">Patch</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="steel">No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.</td></tr>';
+      rows.innerHTML = list.map((x) => { const ci = cveInfo(x.id); return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td>${sevMark(levelOf(x.cvss))}</td><td class="mono nowrap">${esc(x.id)}</td><td>${ci.title !== x.id ? `${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE (PATCH-1).">Patch</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="steel">No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.</td></tr>';
     }
     $('#refresh')?.classList.remove('on');
   };
@@ -350,16 +363,27 @@ function seedFeed() {
 }
 feed.on('reset', () => { updateStatus(); if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw(); });
 
+// The runs of the shown site, each a link that loads it (?run=): the run picker of the Reports page and of the no-scan page.
+const RUN_WORD = { unreadable: 'could not be read', imported: 'imported', interrupted: 'interrupted' };
+const runList = () => { const runs = boot.site?.runs || [];
+  return runs.length ? `<ul class="run-pick" aria-label="Scans of this site">${runs.map((r) => `<li><a href="?site=${encodeURIComponent(boot.site.site)}&run=${encodeURIComponent(r.id)}#/reports"${r.id === boot.run?.id ? ' aria-current="true"' : ''}><span class="mono">${esc(r.id)}</span></a> <span class="muted">${esc(RUN_WORD[r.state] || r.state)}</span> <span class="muted">${esc(fmtTime(r.started))}</span></li>`).join('')}</ul>` : ''; };
+const noRun = () => !(boot.site?.runs || []).length;       // no run folder at all, as against runs that cannot be shown
+const noScansHTML = () => {
+  const unread = (boot.site?.runs || []).some((r) => r.state === 'unreadable');
+  const title = boot.problem ? 'This scan could not be shown' : noRun() ? 'No finished scans yet' : 'No finished scan to show';
+  const text = boot.problem ? esc(boot.problem) : noRun() ? 'When a scan has finished, its results appear here.' : unread ? 'The run of this site could not be read. Pick a run below to open it anyway.' : 'The runs of this site have not finished. Pick one below to open it.';
+  return `<div class="page"><div class="page-head"><div><h1>${title}</h1><p>${text}</p></div></div>${runList()}</div>`;
+};
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast,
-  ui: { head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
+const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast, report, probeReport, runs: boot.site?.runs || [],
+  ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------
 let renderSeq = 0;
 async function render() {
   viz?.destroy?.(); viz = null; tableDraw = null; ledger?.destroy(); ledger = null;
   route = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/')[0];
-  if (!PAGES[route]) route = 'dashboard';
+  if (!PAGES[route] || (LAN && route === 'analyst')) route = 'dashboard';   // the LAN console has no analyst page
   renderNav();
   if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
   $('#main').innerHTML = PAGES[route]();
@@ -397,16 +421,15 @@ async function render() {
       if (mod.mount && $('#main').isConnected) {
         const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host);
         viz = mod.mount(host, feed, PAGE_CTX);
-        updateStatus(); document.title = `${NAV.find((n) => n.id === route).label} · Scan Console`; return;
+        updateStatus(); document.title = `${NAV.find((n) => n.id === route)?.label || 'Dashboard'} · Scan Console`; return;
       }
     } catch (err) { console.warn('page module failed, inline page kept', route, err); }
   }
   if (route === 'devices' || route === 'vulns') tableDraw = wireTable(route);
   updateStatus();
-  document.title = `${NAV.find((n) => n.id === route).label} · Scan Console`;
+  document.title = `${NAV.find((n) => n.id === route)?.label || 'Dashboard'} · Scan Console`;
 }
 
-const noScansHTML = () => `<div class="page"><div class="page-head"><div><h1>${boot.problem ? 'This scan could not be shown' : 'No finished scans yet'}</h1><p>${boot.problem ? esc(boot.problem) : 'When a scan has finished, its results appear here.'}</p></div></div></div>`;
 function wireTop() {
   $('#site-name').textContent = boot.site?.display_name || boot.site?.site || 'Site';
   const sel = $('#site');
@@ -431,4 +454,5 @@ window.addEventListener('hashchange', () => { closeDrawer(); render(); });
 wireTop();
 feed.start();
 await render();
+probeReport();
 window.__draft.ready = true;

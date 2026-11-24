@@ -58,7 +58,7 @@ export function deviceStatus(v, state) {
 /** Bar fill for a run that ENDED stopped or partly: the share of probed devices actually checked (same count as the
  *  "not checked" words: not-checked with nothing found). Live or fully done runs use the feed's progress. */
 export function barShare(state) {
-  if (!['stopped', 'partial'].includes(state.run.state) || state.phase.live) return Math.max(0, Math.min(1, state.progress));
+  if (!['stopped', 'partial', 'interrupted', 'failed', 'imported', 'unreadable'].includes(state.run.state) || state.phase.live) return Math.max(0, Math.min(1, state.progress));
   const probed = [...state.devices.values()].filter((v) => !v.fragile);
   if (!probed.length) return 0;
   const unchecked = probed.filter((v) => deviceStatus(v, state) === 'not-checked' && deviceMark(v).level === 'none').length;
@@ -84,12 +84,14 @@ export const levelCounts = (rows) => { const c = { critical: 0, high: 0, medium:
 
 /** The totals strip: the snapshot's one count (state.totals). A value the run did not check is null: the UI shows "—".
  *  devices and ports are the devices' own (not vulnerability counts). */
+/** Did the run check the open ports? (coverage.ports.word) */
+export const portsChecked = (state) => ['checked', 'partly checked', 'recorded by an import'].includes(state.coverage?.ports?.word);
 export function totals(state) {
   const T = state.totals || {}, bs = T.by_severity || null;
   const devices = [...state.devices.values()];
   return {
     devices: T.devices_found ?? null,
-    ports: devices.reduce((n, v) => n + v.open_ports, 0),
+    ports: portsChecked(state) ? devices.reduce((n, v) => n + v.open_ports, 0) : null,   // an area the run did not check is null, never 0
     matches: T.matches ?? null,
     unique: T.cves ?? null,
     devicesWithCve: T.devices_matched ?? null,
@@ -98,6 +100,7 @@ export function totals(state) {
     notConfirmed: T.not_confirmed ?? null,
     possible: T.possible ?? null,
     possibleKev: T.possible_kev ?? null,
+    ruledOut: T.ruled_out ?? null,
     findings: T.findings ?? null,
   };
 }
@@ -151,9 +154,11 @@ export function clientPhase(state) {
   return 'Checking devices for known vulnerabilities';
 }
 /** Engine text shown to a client, with tool names turned into plain words (BRIEF §3.4). */
-const J = (...p) => p.join('');                       // the tool names are never written whole in a file the LAN can fetch
-const TOOL_WORDS = [[new RegExp('\\s*\\(see the ' + J('ssh', '-audit') + ' list in the appendix\\)', 'gi'), ' (the full list is in the report)'], [new RegExp(J('ssh', '-audit'), 'gi'), 'the SSH check'], [new RegExp('\\b' + J('nm', 'ap') + '\\b', 'gi'), 'the scan'], [new RegExp('\\b' + J('nu', 'clei') + '\\b', 'gi'), 'the web check'], [new RegExp('\\b' + J('test', 'ssl') + '(\\.sh)?\\b', 'gi'), 'the TLS check'], [/\bwazuh\b/gi, 'the SIEM'], [new RegExp('\\b' + J('n', 'xc') + '\\b|Net' + 'Exec', 'gi'), 'the Windows check'], [new RegExp('\\b' + J('http', 'x') + '\\b', 'gi'), 'the web check'], [new RegExp('\\b' + J('na', 'abu') + '\\b', 'gi'), 'the port scan'], [new RegExp('\\b' + J('arp', '-scan') + '\\b', 'gi'), 'the network check'], [new RegExp('\\b' + J('ssl', 'scan') + '\\b', 'gi'), 'the TLS check']];
-export const clientText = (s) => TOOL_WORDS.reduce((t, [re, w]) => t.replace(re, w), String(s ?? ''));
+/** Engine text shown to a client. On LAN the server's client_text has already run, so this is the identity there. On the
+ *  loopback console the analyst bundle's toolwords.js (never served to the LAN) turns tool names into plain words. */
+const ON_LAN = document.querySelector('meta[name="scan-shape"]')?.content === 'lan';
+export let clientText = (s) => String(s ?? '');
+if (!ON_LAN) { try { clientText = (await import('/static/ui/analyst/toolwords.js')).clientText; } catch { /* keep the identity */ } }
 /** What to do about one row: the one fixed line (the product is the group the fix applies to, see fixTarget). */
 export const FIX_LINE = 'Update the affected product to a version that fixes this CVE.';
 export const fixFor = (_row, _product) => FIX_LINE;

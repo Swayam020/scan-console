@@ -347,3 +347,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .tot .l small.possible { display: block; margin-top: 4px; color: var(--steel); }
 .coverage .imp { border-left: 3px solid var(--signal); padding-left: var(--s2); font-style: italic; }
 .coverage .imp b { color: var(--signal); }
+.run-pick { list-style: none; margin: var(--s4) 0 0; padding: 0; display: grid; gap: var(--s2); }
+.run-pick li { display: flex; gap: var(--s3); align-items: baseline; flex-wrap: wrap; }
+.pg-reports .part.imp { border-left: 3px solid var(--signal); padding-left: var(--s2); font-style: italic; }
+.pg-reports .part.imp h3 { color: var(--signal); }

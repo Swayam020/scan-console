@@ -39,5 +39,7 @@
 <div class="toast" id="toast" role="status"></div>
 <div class="tip" id="tip" role="tooltip"></div>
 <script type="module" src="/static/ui/frame.js"></script>
+<script>/* watchdog: if the frame is not ready after 15 s (a stalled request, a failed module), say so instead of waiting forever */
+setTimeout(function () { if (!(window.__draft && window.__draft.ready)) { var m = document.getElementById('main'); if (m) m.textContent = 'The console could not load this page. Reload to try again.'; } }, 15000);</script>
 </body>
 </html>
