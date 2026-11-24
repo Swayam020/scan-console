@@ -88,7 +88,9 @@ Two knowledge sources are dated as the tools are, and each age check prints the 
 command for it: the IEEE vendor table (`scan update-oui`, once, then when the doctor says it is old
 — without a table every vendor reads "Unknown" and no maker-based role fires) and the vulnerability
 knowledge base (`scan update-kb`, the only command that downloads, or `scan import-kb` for a KB
-copied in offline). With no KB the `vulns` step is skipped and the run page and report say so; one
+copied in offline). `scan update-oui` also has an offline twin: if the IEEE server refuses the
+download, fetch oui.csv in a browser and run `scan import-oui FILE`, which refuses a file that is not
+the full MA-L registry and leaves the old table in place. With no KB the `vulns` step is skipped and the run page and report say so; one
 whose feeds are over 30 days old answers a question wrongly rather than not at all, and is a
 blocking gap.
 
