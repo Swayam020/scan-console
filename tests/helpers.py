@@ -266,6 +266,11 @@ def pass_tree(root, nginx_templates=(NGINX_TEMPLATE,), files=True):
             (root / rel).write_text("id: x\ninfo:\n  name: x\n  severity: info\n  tags: misconfig\n")
         else:
             (root / rel).mkdir(parents=True, exist_ok=True)
+    if files:           # TECHWAF-1: the split adds these two to every call (not in the full list)
+        from scanengine.nuclei_pass_a import PASS_A_DETECT
+        for rel in PASS_A_DETECT:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("id: x\ninfo:\n  name: x\n  severity: info\n  tags: tech,discovery\n")
     for rel in nginx_templates:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text("id: nginx-detect\ninfo:\n  name: x\n  severity: info\n"

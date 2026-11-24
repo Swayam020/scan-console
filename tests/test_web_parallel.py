@@ -345,7 +345,7 @@ def pass_a_calls(play):
 
 def test_scale_pass_a_per_job_split(tmp_path):
     """scale: every call's Pass A -t list is pass_a_template_paths for that call's own tech; the
-    run says A-recommended/v5, the digest of the map it split with, and the union it selected."""
+    run says A-recommended/v4, the digest of the map it split with, and the union it selected."""
     from scanengine.nuclei_pass_b import load_tag_map, tag_map_sha256
     tag_map = load_tag_map()[0]
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
@@ -356,7 +356,7 @@ def test_scale_pass_a_per_job_split(tmp_path):
     assert calls["192.0.2.7"] == pass_a_template_paths(["Python"], tree, tag_map=tag_map)
     assert calls["192.0.2.4"] != calls["192.0.2.7"]
     counts = result.counts
-    assert counts["pass_a_rule"] == "A-recommended/v5"
+    assert counts["pass_a_rule"] == "A-recommended/v4"
     assert counts["pass_a_map_sha256"] == tag_map_sha256(tag_map)
     assert counts["pass_a_templates_selected"] == len(set(calls["192.0.2.4"]) | set(calls["192.0.2.7"]))
     assert result.state == "done"
@@ -368,7 +368,7 @@ def test_scale_fallback_uses_full_pass_a_and_v2(tmp_path, monkeypatch):
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
     _g, result = run_web(tmp_path, play, table=TWO_DEVICES, tweak=with_products)
     assert all(t == [p for p in pass_a_template_paths()] for t in pass_a_calls(play).values())
-    assert result.counts["pass_a_rule"] == "A-recommended/v4"
+    assert result.counts["pass_a_rule"] == "A-recommended/v2"
     assert result.counts["pass_a_map_sha256"] is None
     assert result.counts["pass_b_fallback"]
 
@@ -391,7 +391,7 @@ def test_today_argv_unchanged(tmp_path):
     play = Play(tmp_path)
     _g, result = run_web(tmp_path, play, table=TWO_DEVICES, intensity=TODAY, tweak=with_products)
     assert [pass_a_t(a) for a, _l in play.nuclei if "-stats" in a] == [pass_a_template_paths()]
-    assert result.counts["pass_a_rule"] == "A-recommended/v4"
+    assert result.counts["pass_a_rule"] == "A-recommended/v2"
     assert result.counts["pass_a_map_sha256"] is None
 
 
@@ -457,3 +457,44 @@ def test_name_on_two_addresses_findings_not_doubled(tmp_path):
     keys = [(o["template-id"], o["matched-at"], o["ip"]) for o in merged]
     assert len(keys) == len(set(keys)) and result.counts["findings"] == len(keys)
     assert result.counts.get("shared", 0) <= 1
+
+
+# --- TECHWAF-1 (Swayam 24 Nov): tech-detect and waf-detect on every split Pass A call, never twice ----
+
+def test_scale_split_runs_the_detect_templates_on_every_call(tmp_path):
+    from scanengine.nuclei_pass_a import PASS_A_DETECT
+    play = Play(tmp_path, tech_by_ip=TWO_TECH)
+    _g, result = run_web(tmp_path, play, table=TWO_DEVICES, tweak=with_products)
+    calls = pass_a_calls(play)
+    assert calls and all(set(PASS_A_DETECT) <= set(t) for t in calls.values())
+    assert result.counts["pass_a_rule"] == "A-recommended/v4"
+
+
+def test_today_and_the_fallback_leave_them_to_pass_b_as(tmp_path, monkeypatch):
+    """Their Pass B is nuclei -as, which runs both detect templates itself: no second copy."""
+    from scanengine.nuclei_pass_a import PASS_A_DETECT
+    play = Play(tmp_path, tech_by_ip=TWO_TECH)
+    run_web(tmp_path, play, table=TWO_DEVICES, intensity=TODAY, tweak=with_products)
+    assert all(not set(PASS_A_DETECT) & set(t) for t in pass_a_calls(play).values())
+    monkeypatch.setattr(web, "load_tag_map", lambda path=None: ({}, "tag map unreadable: test"))
+    play2 = Play(tmp_path / "fb", tech_by_ip=TWO_TECH)
+    (tmp_path / "fb").mkdir()
+    run_web(tmp_path / "fb", play2, table=TWO_DEVICES, tweak=with_products)
+    assert all(not set(PASS_A_DETECT) & set(t) for t in pass_a_calls(play2).values())
+
+
+def test_a_passb3_as_device_drops_them_from_its_pass_a(tmp_path, monkeypatch):
+    """PASSB-3: an unrecognised name over the cap gets -as as its Pass B, so its Pass A drops the two."""
+    from scanengine.nuclei_pass_a import PASS_A_DETECT
+    monkeypatch.setattr(web, "PASS_B_TAG_MAX", 0)
+
+    def zebra(tree):
+        with_products(tree)
+        (tree / "http" / "zebra-x.yaml").write_text("id: z\ninfo:\n  name: z\n  severity: info\n  tags: zebra\n")
+
+    play = Play(tmp_path, tech_by_ip={"192.0.2.4": ["Nginx"], "192.0.2.7": ["Zebra"]})
+    _g, result = run_web(tmp_path, play, table=TWO_DEVICES, tweak=zebra)
+    calls = pass_a_calls(play)
+    assert set(PASS_A_DETECT) <= set(calls["192.0.2.4"])
+    assert not set(PASS_A_DETECT) & set(calls["192.0.2.7"])
+    assert result.counts["pass_b_as_fallback"]
