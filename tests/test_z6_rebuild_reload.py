@@ -69,6 +69,8 @@ def test_a_run_with_no_set_rebuilds_as_before(site, tmp_path, monkeypatch, capsy
     ({AUTO: "printer"}, AUTO),                               # an entry that is not a mapping
     ({AUTO: {"why": "TCP 9100 open"}}, "signature"),         # an entry with no signature
     ({AUTO: {"signature": "printer-port", "why": 7}}, "why"),
+    ({AUTO: {"signature": "", "why": "TCP 9100 open"}}, "signature"),   # empty: says nothing
+    ({AUTO: {"signature": "printer-port", "why": "  "}}, "why"),
     ([AUTO], "not a mapping"),                               # the set itself is not a mapping
     ("192.0.2.10", "not a mapping"),
 ])

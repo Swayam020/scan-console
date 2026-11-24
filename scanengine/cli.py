@@ -533,7 +533,7 @@ def run_scope(site: Site, state: RunState):
     scope.deny is this site's as it reads NOW, so an address denied since the run stays out.
     Then the hosts the run's scanner judged fragile (run.json `auto_fragile`, Z0.2), so a rebuild
     keeps their inventory flag. A recorded set that cannot be applied whole (not a mapping, an
-    entry that is not a strict IPv4 address or has no string `signature` and `why`) is an error:
+    entry that is not a strict IPv4 address or has no non-blank string `signature` and `why`) is an error:
     a rebuild that dropped it would report those hosts as ordinary ones (fail closed)."""
     scope = site.scope().narrowed(state.ranges) if state.ranges is not None else site.scope()
     if state.targets:
@@ -547,7 +547,7 @@ def run_scope(site: Site, state: RunState):
         if not isinstance(entry, dict):
             return None, f"run.json auto_fragile entry {ip!r} is not a mapping"
         for key in ("signature", "why"):
-            if not isinstance(entry.get(key), str):
+            if not isinstance(entry.get(key), str) or not entry[key].strip():
                 return None, f"run.json auto_fragile entry {ip!r} has no string {key!r}"
     try:
         return scope.with_auto_fragile(list(recorded)), None
