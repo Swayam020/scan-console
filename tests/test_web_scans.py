@@ -640,3 +640,19 @@ def test_the_gaps_box_starts_the_run_anyway_and_passes_the_flag(tmp_path, monkey
     assert INSTALL not in client.get(f"/scans/new?site={SITE}").text     # nothing to warn about
     assert post(client, app).status_code == 303
     assert "--allow-gaps" not in launcher.argvs[0]
+
+
+
+def test_the_new_scan_page_says_a_retired_site_key_does_nothing(tmp_path, monkeypatch):
+    # NEXT 70 (b): the console says what `scan doctor` prints as `scan: note:`, as a note, not a gap
+    import yaml
+    from scanengine.site import HIDE_LOW_NOFIX_GONE
+    app, _, client = build(tmp_path, monkeypatch)
+    assert "site-notices" not in client.get("/scans/new", params={"site": SITE}).text
+    yml = tmp_path / "sites" / SITE / "site.yml"
+    cfg = yaml.safe_load(yml.read_text())
+    cfg["vulns"] = {"hide_low_nofix": True}
+    yml.write_text(yaml.safe_dump(cfg))
+    html = client.get("/scans/new", params={"site": SITE}).text
+    assert "site-notices" in html and HIDE_LOW_NOFIX_GONE in html
+    assert "Before this scan can start:" not in html          # it stops nothing

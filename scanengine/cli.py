@@ -1763,7 +1763,10 @@ def cmd_doctor(args) -> int:
         print(json.dumps({"site": site.name, "detected_at": d.detected_at if d else None,
                           "descriptor": asdict(d) if d else None,
                           "checks": [asdict(c) for c in checks],
-                          "pre_run_gaps": doctor.gap_lines(checks)}, indent=1))
+                          "pre_run_gaps": doctor.gap_lines(checks),
+                          # NEXT 70 (b): what the CLI prints as `scan: note:` (a retired site.yml
+                          # key), its own key: never a check and never in pre_run_gaps (the report)
+                          "notices": list(site.notices)}, indent=1))
         return 1 if blocked else 0
     print(doctor.render(checks, site))
     for line in site.notices:
