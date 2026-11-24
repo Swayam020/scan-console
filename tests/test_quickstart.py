@@ -228,7 +228,7 @@ def test_quickstart_two_networks_names_remove(fresh, monkeypatch, capsys):
     assert f"scan quickstart --site {SITE} --remove {NET_B}" in out.err
     assert called == [] and runs == [] and not (site_dir(fresh) / ACK_FILE).exists()
 
-    assert cli.main(["quickstart", "--remove", "203.0.113.0/24"]) == 2   # not in the proposal
+    assert cli.main(["quickstart", "--remove", "192.0.2.0/25"]) == 2   # not in the proposal
     err = capsys.readouterr().err
     assert "is not in the proposal" in err and "quickstart: to scan" not in err
     assert called == []
@@ -374,12 +374,25 @@ def test_quickstart_undoing_a_hand_narrowing_stops_once(fresh, monkeypatch, caps
     assert cli.main(["quickstart"]) == 2
     err = capsys.readouterr().err
     assert (f"scope.allow held 192.0.2.0/26 and now holds all of {NET_A}; nothing scanned. Run the "
-            f"same line again to scan {NET_A}; to scan only 192.0.2.0/26, put 192.0.2.0/26 back in "
-            f"scope.allow, delete its first line, then use scan run --site {SITE}") in err
+            f"same line again to scan {NET_A}; if you narrowed it by hand and want only 192.0.2.0/26, put "
+            f"192.0.2.0/26 back in scope.allow, delete its first line, then use scan run --site "
+            f"{SITE}") in err
     assert [str(n) for n in load_cidrs(allow)] == [NET_A]   # the write happened
     assert called == [] and len(runs) == 1
     assert cli.main(["quickstart"]) == 0                    # the same line again scans
     assert len(called) == 1 and len(runs) == 2 and runs[1].target_range == NET_A
+
+
+def test_quickstart_partly_undoing_a_narrowing_stops_too(fresh, monkeypatch, capsys):
+    # a marked allow edited to one narrowed slice plus another line: any undone narrowing stops
+    runs = quiet_network(monkeypatch)
+    acknowledged_and_run(fresh, monkeypatch, capsys)
+    allow = site_dir(fresh) / "scope.allow"
+    allow.write_text(allow.read_text().replace(NET_A, "192.0.2.0/26\n198.51.100.0/28"))
+    called = run_calls(monkeypatch)
+    assert cli.main(["quickstart"]) == 2
+    assert "now holds all of" in capsys.readouterr().err
+    assert called == [] and len(runs) == 1
 
 
 def test_quickstart_move_between_acknowledged_networks_never_stops(fresh, monkeypatch, capsys):
@@ -425,6 +438,20 @@ def test_quickstart_after_an_engine_version_change_asks_again(fresh, monkeypatch
     assert cli.main(["quickstart", "--i-am-authorised", token]) == 0
     assert "replaced a version-1 acknowledgement" in capsys.readouterr().out
     assert len(runs) == 2
+
+
+def test_quickstart_edited_acknowledgement_of_this_version_still_refuses(fresh, monkeypatch,
+                                                                         capsys):
+    # only another engine version's file becomes an ask; an edited one stays a refusal
+    runs = quiet_network(monkeypatch)
+    acknowledged_and_run(fresh, monkeypatch, capsys)
+    f = site_dir(fresh) / ACK_FILE
+    f.write_text(f.read_text().replace("by_user: ", "by_user: x", 1))
+    called = run_calls(monkeypatch)
+    assert cli.main(["quickstart"]) == 2
+    out = capsys.readouterr()
+    assert "edited after it was acknowledged" in out.err and "token:" not in out.out
+    assert called == [] and len(runs) == 1
 
 
 def test_quickstart_token_given_on_an_acknowledged_network_is_not_used(fresh, monkeypatch,

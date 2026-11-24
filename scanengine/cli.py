@@ -1322,13 +1322,15 @@ def cmd_quickstart(args) -> int:
     else:
         new = ipaddress.IPv4Network(network.cidr)
         held = [ipaddress.IPv4Network(c) for c in getattr(propose_args, "replaced", [])]
-        if held and all(h.subnet_of(new) and h != new for h in held):
-            # pen ruling: the write undid a hand narrowing; say so once, scan nothing
+        if any(h.subnet_of(new) and h != new for h in held):
+            # pen ruling: the write undid a narrowing (by hand, or an earlier smaller netmask), in
+            # whole or in part; say so once, scan nothing. Quickstart writes one line, so a move
+            # between acknowledged networks (nothing replaced lies inside the new one) never stops
             was = ", ".join(map(str, held))
             return _refused(f"quickstart: scope.allow held {was} and now holds all of {new}; "
-                            f"nothing scanned. Run the same line again to scan {new}; to scan "
-                            f"only {was}, put {was} back in scope.allow, delete its first line, "
-                            f"then use scan run --site {site.name}")
+                            f"nothing scanned. Run the same line again to scan {new}; if you "
+                            f"narrowed it by hand and want only {was}, put {was} back in "
+                            f"scope.allow, delete its first line, then use scan run --site {site.name}")
         if args.i_am_authorised is not None:
             print("already acknowledged: --i-am-authorised not used")
     run = build_parser().parse_args(["run", "--site", args.site, "--profile", args.profile])

@@ -217,7 +217,7 @@ chains the commands below and adds no gate of its own (`scanengine/cli.py:1265-1
    as `scope.allow` (`scan scope propose --write`, one read of the host: `scanengine/cli.py:1285-1292`).
    `--replace` is never implied: a `scope.allow` whose first line is no longer `# written by scan scope
    propose` stops it (`scanengine/onboarding.py:327`); one that keeps that line is rewritten to this
-   machine's whole network (and quickstart then stops once, so you see it: `scanengine/cli.py:1322-1331`).
+   machine's whole network (and quickstart then stops once, so you see it: `scanengine/cli.py:1322-1333`).
    Two attached networks stop it with one line per choice, naming `--remove` (`scanengine/cli.py:1293-1302`).
 3. **The acknowledgement, once.** A network not yet acknowledged gets the `scan site authorise`
    screen: the statement, the network, its gateway, address count and discover estimate, every
@@ -231,7 +231,7 @@ chains the commands below and adds no gate of its own (`scanengine/cli.py:1265-1
    gets "retry in a moment" and no token (`scanengine/cli.py:1093-1094`).
 4. **The run.** `scan run --site local --profile standard` with no engagement: its own gate judges
    the acknowledgement again, runs the doctor and re-reads the environment; then the report's path
-   is printed (`scanengine/cli.py:1334-1339`).
+   is printed (`scanengine/cli.py:1336-1341`).
 
 **What asks again** (`check_ack`, `scanengine/authorisation.py:473-534`): another network, or the
 same range behind another gateway (`:460-470`); a changed statement (`:489`); an acknowledgement
@@ -240,7 +240,7 @@ intensity value above the acknowledged one (`:529`); an acknowledgement file ano
 wrote (`:267`; quickstart shows the screen again, `scanengine/cli.py:1305-1310`). **What never asks
 again:** another scan of the same network, a move back to a network acknowledged before (each is kept
 in the list), an added deny or fragile entry, a lower intensity, another profile
-(`scanengine/cli.py:1311-1333`). A `--i-am-authorised` given for a network already acknowledged is
+(`scanengine/cli.py:1311-1335`). A `--i-am-authorised` given for a network already acknowledged is
 not used (`:1332-1333`). A site with any engagement is a managed site and is refused
 (`scanengine/authorisation.py:105-111`).
 
