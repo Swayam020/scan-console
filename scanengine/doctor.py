@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scanengine import analyse, engagement, environment, oui, tools
+from scanengine import analyse, authorisation, authority, engagement, environment, oui, tools
 from scanengine.site import SCOPE_FILES, Site
 from scanengine.vulnkb.update import ALL_FEEDS
 from scanengine.vulns import GET_A_KB
@@ -121,6 +121,11 @@ CONFIRM_FIX = "scan doctor --site {site} --confirm {kind}"
 # the approval hashes the three scope files (`scanengine/engagement.py:254`).
 NO_ENGAGEMENT = "no engagement: scan run will refuse"
 NEW_ENGAGEMENT_FIX = "scan engagement new --site {site} … (after editing scope.*)"
+# A site with no approval at all may still be a free/internal one (D-24a): the one-time
+# acknowledgement comes first, the engagement for a managed client after it.
+NO_ENGAGEMENT_FIX = "scan quickstart --site {site} (free/internal), or " + NEW_ENGAGEMENT_FIX
+# The acknowledgement a free run is authorised by, judged against this host now (`check_ack`).
+AUTHORISATION_FIX = "scan quickstart --site {site}, or scan site authorise --site {site}"
 # A scope of nothing is the one scope problem the loader cannot refuse on: comments parse to no nets
 # (`scanengine/scope.py:37-39`), so `allows` answers False for every address and a run would scan
 # nothing at all. The fix names the folder, since it is usually one of the three files, not one.
@@ -505,8 +510,35 @@ def _engagement_checks(site: Site, now: datetime) -> list[Check]:
     files = sorted(site.engagements_dir().glob("*.yml"))
     if not files:
         return [Check("engagement", False, NO_ENGAGEMENT,
-                      NEW_ENGAGEMENT_FIX.format(site=site.name), True)]
+                      NO_ENGAGEMENT_FIX.format(site=site.name), True)]
     return [_engagement_check(site, f.stem, now) for f in files]
+
+
+def _authorisation_check(site: Site, now: datetime, host) -> Check | None:
+    """The acknowledgement a free run of this site would be authorised by, judged as `scan run`
+    judges it (`authority.free_authority`): against this host's network now, read by `host` (the
+    three `ip -4` texts). None for a site with no acknowledgement file: nothing to judge, and the
+    host is not asked. Blocking, because it is the very problem a free run refuses on."""
+    if not authorisation.ack_path(site).exists():
+        return None
+    refusal = authorisation.site_refusal(site)
+    if refusal:
+        # a managed site (or the template) is never run free: its file is not used, which stops
+        # nothing an engagement run does, so it is a warning and no host is asked
+        return Check("authorisation", False, f"{refusal}: {authorisation.ACK_FILE} is not used",
+                     "", False)
+    fix = AUTHORISATION_FIX.format(site=site.name)
+    try:
+        auth, problems = authority.free_authority(site, site.scope(), now, read_host=host)
+    except (ValueError, OSError) as exc:                # a scope file the loader refuses
+        return Check("authorisation", False, str(exc), fix, True)
+    if problems:
+        return Check("authorisation", False, "; ".join(problems), fix, True)
+    r = auth.record
+    return Check("authorisation", True,
+                 f"acknowledged {r['cidr']} (gateway {r['gateway_mac'] or 'none recorded'}) by "
+                 f"{r['by_user']} on {r['on_host']} at {r['at']}; a free run scans {auth.ranges[0]}",
+                 "", False)
 
 
 def _scope_check(site: Site) -> Check:
@@ -573,7 +605,7 @@ def _exception_checks(exceptions) -> list[Check]:
 
 def check_site(site: Site, *, now: datetime, selected, tools_infos: dict | None = None,
                oui_path=None, kb_meta=None, siem_agents=None, analyst_probe=None,
-               descriptor=None, exceptions=None) -> list[Check]:
+               descriptor=None, exceptions=None, host=None) -> list[Check]:
     """Every check for this site on this host, in the order a reader fixes them: the tools a stage
     calls, then raw sockets, then the knowledge a run leans on, then the two probes, then this site's
     own folder — the descriptor, the approvals, the scope files, the exceptions, in that order,
@@ -588,14 +620,24 @@ def check_site(site: Site, *, now: datetime, selected, tools_infos: dict | None 
     there, so a table, a tree or a KB that is *not* there is their answer, not their silence, and the
     site-folder checks read the folder, so they say something on every call — a descriptor a caller
     has already read may be handed over, but none being handed in means none read, not none asked
-    about."""
+    about. `host` is the one host reader: given (the CLI's `scan doctor`), a site holding an
+    acknowledgement gets one `authorisation` row judged against this host's network now, in place of
+    the bare no-engagement row (D-24a); not given, no host is asked and the rows are today's."""
     infos = tools_infos if tools_infos is not None else tools.inventory(probe=True)
     probes = [c for c in (_siem_check(site, siem_agents), _analyst_check(site, analyst_probe))
               if c is not None]
+    approvals = _engagement_checks(site, now)
+    ack = _authorisation_check(site, now, host) if host is not None else None
+    if ack is not None:
+        # a site a free run may use: the acknowledgement's row is its one approval row, in place of
+        # the bare no-engagement one; a managed site's warning sits beside its engagements
+        if ack.ok or ack.blocking:
+            approvals = [c for c in approvals if c.id != "engagement"]
+        approvals = [*approvals, ack]
     return (_tool_checks(infos, selected) + _caps_checks(infos)
             + [_oui_check(oui_path, now, selected), _templates_check(site, now),
                _kb_check(kb_meta, now)]
-            + probes + [_env_check(site, now, descriptor)] + _engagement_checks(site, now)
+            + probes + [_env_check(site, now, descriptor)] + approvals
             + [_scope_check(site)] + _exception_checks(exceptions))
 
 
@@ -605,7 +647,7 @@ def blocking(checks) -> list[Check]:
     return [c for c in checks if not c.ok and c.blocking]
 
 
-def for_run(checks, engagement_id: str | None = None) -> list[Check]:
+def for_run(checks, engagement_id: str | None = None, *, free_run: bool = False) -> list[Check]:
     """The checks one run is gated on, read out of everything `check_site` reported: every check
     except an approval of this site's that the run is not using.
 
@@ -616,10 +658,20 @@ def for_run(checks, engagement_id: str | None = None) -> list[Check]:
     approval beside it is therefore another engagement's problem, and to refuse on it would be to
     refuse a run for a file it never read. The bare `engagement` id — a site with no approval at all
     — names no id and stays. Both readers of the gate take their lines off this one list, so a page
-    and a child process can never disagree about what a run is refused for."""
+    and a child process can never disagree about what a run is refused for.
+
+    `free_run=True` is a run with no engagement (D-24a): its authority was judged by `scan run`
+    itself (`authority.free_authority`) before this, so every `engagement` and `engagement:<id>`
+    check is dropped, the bare one too [R:S3, R2:N6]. An engagement run (an id given) drops the
+    `authorisation` row: it is not using the acknowledgement. `None` with no `free_run` keeps
+    today's meaning."""
     kept = []
     for c in checks:
         cid, sep, rest = c.id.partition(":")       # `engagement:<id>`, or one of the bare ids
+        if cid == "engagement" and free_run:
+            continue
+        if cid == "authorisation" and engagement_id is not None and not free_run:
+            continue
         if cid != "engagement" or not sep or rest == engagement_id:
             kept.append(c)
     return kept

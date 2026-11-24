@@ -30,7 +30,7 @@ import yaml
 from scanengine import auditlog, onboarding
 from scanengine.estimate import duration_text, estimate
 from scanengine.intensity import KEYS, resolve_intensity
-from scanengine.scope import load_cidrs
+from scanengine.scope import Scope, load_cidrs
 from scanengine.scopeprop import NO_GATEWAY_COST, Network, scope_token
 from scanengine.site import Site
 
@@ -352,11 +352,28 @@ def _covered(text: str, nets) -> bool:
     return any(n.subnet_of(c) for c in nets)
 
 
-def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list[str]:
+def one_network_line(site: Site, count: int) -> str:
+    return (f"scope.allow holds {count} networks: one network per scan for now "
+            f"(scan scope propose --site {site.name} --write)")
+
+
+def matching_entries(ack: Acknowledgement, allowed: ipaddress.IPv4Network,
+                     network: Network) -> list[AckNetwork]:
+    """The acknowledged entries a free run of `allowed` behind `network`'s gateway answers to: the
+    entry's range holds the allow CIDR (narrowing passes [R2:N3]) and its MAC is the gateway's now."""
+    mac = _mac(network.gateway_mac)
+    return [e for e in ack.networks
+            if allowed.subnet_of(ipaddress.IPv4Network(e.cidr)) and e.gateway_mac == mac]
+
+
+def check_ack(ack: Acknowledgement | None, site: Site, network: Network,
+              scope: Scope | None = None) -> list[str]:
     """What stops a free run of `site` on `network` (this host's network as read now): empty = OK.
 
-    What it judges is scope.allow's one CIDR, not `network.cidr`: Task 4 takes that judged CIDR
-    (`judged_cidr`) for the run's ranges / target_range, so the run scans exactly what passed here."""
+    What it judges is scope.allow's one CIDR, not `network.cidr`. `scope` is the run's own Scope (the
+    object `cmd_run` loads once and hands the guard): given, its allow, deny and fragile are judged
+    and the files are not read again, so the run's ranges (`authority.from_acknowledgement`, from
+    that same object) are exactly what passed here [R:S2]. None reads the three files now."""
     problems: list[str] = []
     refusal = site_refusal(site)
     if refusal:
@@ -368,10 +385,9 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
     if ack.statement_sha256 != statement_sha256():
         problems.append(f"the acknowledgement statement has changed since this site was acknowledged: "
                         f"{REACK}")
-    allow = load_cidrs(site.dir / "scope.allow")
+    allow = list(scope.allow) if scope is not None else load_cidrs(site.dir / "scope.allow")
     if len(allow) != 1:
-        problems.append(f"scope.allow holds {len(allow)} networks: one network per scan for now "
-                        f"(scan scope propose --site {site.name} --write)")
+        problems.append(one_network_line(site, len(allow)))
         return problems
     (allowed,) = allow
     attached = ipaddress.IPv4Network(network.cidr)
@@ -380,9 +396,7 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
     if network.gateway_ip is not None and network.gateway_mac is None:
         problems.append(GATEWAY_RETRY)                           # [R2:N4]: not "changed"
         return problems
-    mac = _mac(network.gateway_mac)
-    matched = [e for e in ack.networks
-               if allowed.subnet_of(ipaddress.IPv4Network(e.cidr)) and e.gateway_mac == mac]
+    matched = matching_entries(ack, allowed, network)
     if not matched:
         problems.append(NOT_ACKNOWLEDGED)
         return problems
@@ -396,8 +410,8 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
     if _short_host(entry.on_host) != _short_host(host):
         problems.append(f"{entry.cidr} was acknowledged on {entry.on_host}, not on this machine "
                         f"({host}): a copied file; {REACK}")
-    deny = load_cidrs(site.dir / "scope.deny")
-    fragile = load_cidrs(site.dir / "scope.fragile")
+    deny = scope.deny if scope is not None else load_cidrs(site.dir / "scope.deny")
+    fragile = scope.fragile if scope is not None else load_cidrs(site.dir / "scope.fragile")
     problems += [f"{d} was in scope.deny when {entry.cidr} was acknowledged and is not denied now: "
                  f"a widening needs a new acknowledgement; {REACK}"
                  for d in entry.deny if not _covered(d, deny)]
@@ -412,17 +426,6 @@ def check_ack(ack: Acknowledgement | None, site: Site, network: Network) -> list
             problems.append(f"intensity {key} {now[key]} is above the acknowledged {entry.intensity[key]}: "
                             f"a raise needs a new acknowledgement; {REACK}")
     return problems
-
-
-def judged_cidr(ack: Acknowledgement | None, site: Site, network: Network) -> str | None:
-    """scope.allow's one CIDR when `check_ack` passes it on `network`, else None: the range a free
-    run may scan, from the same read the check judged [R:S2]."""
-    before = load_cidrs(site.dir / "scope.allow")
-    if check_ack(ack, site, network):
-        return None
-    after = load_cidrs(site.dir / "scope.allow")
-    # the file read after the check must be the one the check judged: an edit in between is None
-    return str(after[0]) if len(after) == 1 and list(before) == list(after) else None
 
 
 # -- the screen -------------------------------------------------------------------------------------

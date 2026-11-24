@@ -29,7 +29,7 @@ COMPLETE = ("done", "partial", "imported")
 # report's): an address list (Z3's ports fallback; its _count is shown instead), the estimate's basis
 # and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
 COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error")
-RUN_SCHEMA = "1.2"   # 1.1: `intensity` added; 1.2: `auto_fragile` added
+RUN_SCHEMA = "1.3"   # 1.1: `intensity` added; 1.2: `auto_fragile` added; 1.3: `authorisation` added
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -118,6 +118,10 @@ class RunState:
     # run.json older than schema 1.2); {} = classified and none found. run_pipeline applies a
     # recorded set before its first stage; an older engine's `load` drops the key.
     auto_fragile: dict | None = None
+    # D-24a: what a free run (no engagement) was authorised by, the site's acknowledgement of the
+    # network it ran on: {"id", "checksum", "cidr", "gateway_mac", "by_user", "on_host", "at"}
+    # (scanengine.authority). None for an engagement run, an import and a run.json older than 1.3.
+    authorisation: dict | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"

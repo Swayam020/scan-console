@@ -856,7 +856,7 @@ def test_a_run_from_a_newer_major_engine_is_refused_in_one_line(tmp_path, capsys
     assert cli.main([command, str(run)]) == 2
     err = capsys.readouterr().err
     assert err.startswith("scan:") and "Traceback" not in err and len(err.strip().splitlines()) == 1
-    assert str(run / "run.json") in err and "2.0" in err and "1.2" in err, err
+    assert str(run / "run.json") in err and "2.0" in err and "1.3" in err, err
 
 
 def test_summary_without_analysis_says_so(tmp_path):

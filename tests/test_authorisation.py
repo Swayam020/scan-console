@@ -685,36 +685,32 @@ def test_uppercase_mac_is_one_network(env):
     assert check_ack(load_acknowledgement(site), site, upper) == []
 
 
-def test_judged_cidr_is_the_allow_that_passed(env):
-    """[S1] what Task 4 scans: scope.allow's CIDR when the check passes, None when it does not."""
-    sites, _ = env
-    site = make_site(sites)
-    n = net(**A)
-    assert authorisation.judged_cidr(None, site, n) is None
-    ack(site, n)
-    write_scope(site.dir, allow=["192.0.2.0/26"])
-    assert authorisation.judged_cidr(load_acknowledgement(site), site, n) == "192.0.2.0/26"
-    assert authorisation.judged_cidr(load_acknowledgement(site), site, net(**A, mac=MAC2)) is None
-
-
-def test_judged_cidr_is_none_when_scope_allow_changes_during_the_check(env, monkeypatch):
-    """The CIDR handed to the run is the one the check judged: an edit between the two reads is None."""
+def test_check_ack_with_a_scope_judges_that_scope_not_the_files(env, monkeypatch):
+    """[R:S2, Task 3 re-review should-2] Task 4 hands check_ack the one Scope the run loads: its
+    allow, deny and fragile are what is judged, and the files are not read again."""
+    from scanengine.scope import Scope
     sites, _ = env
     site = make_site(sites)
     n = net(**A)
     ack(site, n)
-    write_scope(site.dir, allow=["192.0.2.0/26"])
     a = load_acknowledgement(site)
-    real, seen = authorisation.load_cidrs, []
+    scope = Scope.load(site.dir)
+    write_scope(site.dir, allow=["192.0.2.0/23"], deny=[], fragile=[])     # edited after the load
+    assert check_ack(a, site, n, scope) == []                    # the loaded Scope is what passed
+    assert check_ack(a, site, n)                                 # the files as they read now do not
+    narrowed = _dc.replace(scope, allow=(ipaddress.IPv4Network("192.0.2.0/26"),))
+    assert check_ack(a, site, n, narrowed) == []                 # narrowing [R2:N3]
+    no_deny = _dc.replace(scope, deny=())
+    assert any("192.0.2.1/32" in p and "deny" in p for p in check_ack(a, site, n, no_deny))
+    no_fragile = _dc.replace(scope, fragile=())
+    assert any("192.0.2.50/32" in p and "fragile" in p for p in check_ack(a, site, n, no_fragile))
+    two = _dc.replace(scope, allow=scope.allow * 2)
+    assert any("one network" in p for p in check_ack(a, site, n, two))
 
-    def flipping(path):
-        if Path(path).name == "scope.allow":
-            seen.append(path)
-            if len(seen) > 2:                     # the check's own read came between: now edited
-                return real(path)[:0] + [ipaddress.IPv4Network("192.0.2.64/26")]
-        return real(path)
-    monkeypatch.setattr(authorisation, "load_cidrs", flipping)
-    assert authorisation.judged_cidr(a, site, n) is None
+    def no_read(path):
+        raise AssertionError(f"check_ack read {path} although it was given a Scope")
+    monkeypatch.setattr(authorisation, "load_cidrs", no_read)
+    assert check_ack(a, site, n, scope) == []
 
 
 def test_newer_narrower_ack_supersedes_the_older_wider(env, monkeypatch):

@@ -1,0 +1,373 @@
+"""A free run (D-24a, ONECLICK-1/2/3): `scan run --site S --profile P` with no `--engagement` takes its
+authority from the site's acknowledgement of the network this machine is on now, through one
+`Authority` value; `--engagement ID` keeps today's path.
+
+Gate code. Every site is made under tmp_path, every host text is injected (`scopeprop.read_host`
+patched, never `hostnet.run`), the pipeline is the recorder `test_cli` uses, so no tool runs. RFC 5737
+addresses, MACs from 00:00:5e:00:53:xx and example.com only; no network.
+"""
+import ipaddress
+import json
+from datetime import datetime, timedelta
+
+import pytest
+
+from scanengine import authority, cli, doctor, scopeprop
+from scanengine.authorisation import ACK_FILE, acknowledge, load_acknowledgement, network_token
+from scanengine.grammar import Refused
+from scanengine.run import RUN_SCHEMA
+from test_authorisation import MAC1, MAC2, NOT_ACKED, RETRY, net, texts
+from test_cli import (COVERS, DOCTOR_INFOS, EID, SITE, approve, audit_lines, run_args, said,
+                      stub_pipeline, use_site)
+
+A = dict(ip="192.0.2.10", gw="192.0.2.1")            # the network the site acknowledged: 192.0.2.0/24
+B = dict(ip="198.51.100.10", gw="198.51.100.1")      # another office
+NETWORK = "192.0.2.0/24"
+NO_AUTHORITY = (f"no engagement and no acknowledgement: run scan quickstart --site {SITE} "
+                "(free/internal) or pass --engagement ID")
+NAMES_REFUSED = "free mode scans the detected network only; names need an engagement"
+
+
+def on_host(monkeypatch, host_texts):
+    """This machine's three `ip -4` answers, as `scopeprop.read_host` would give them."""
+    monkeypatch.setattr(scopeprop, "read_host", lambda *a, **k: host_texts)
+
+
+def host_never_read(monkeypatch):
+    def refuse(*a, **k):
+        raise AssertionError("the engagement path read this host's interfaces")
+    monkeypatch.setattr(scopeprop, "read_host", refuse)
+
+
+def ack(site, **where):
+    n = net(**where)
+    return acknowledge(site, n, token=network_token(n), now=datetime.now().astimezone())
+
+
+def free_args(*more):
+    return ["run", "--site", SITE, "--profile", "quick", "--no-baseline", *more]
+
+
+def no_run(tmp_path) -> bool:
+    """No run folder exists: the site's runs dir holds at most its audit log (the ack's own line)."""
+    site_runs = tmp_path / "runs" / SITE
+    return not site_runs.exists() or {p.name for p in site_runs.iterdir()} <= {"audit.jsonl", ".lock"}
+
+
+@pytest.fixture
+def acked(tmp_path, monkeypatch):
+    """A site (scope.allow 192.0.2.0/24, deny .250, fragile .50) acknowledged on network A, with
+    this machine on network A now."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    on_host(monkeypatch, texts(**A))
+    ack(site, **A)
+    return site
+
+
+# -- the refusals -----------------------------------------------------------------------------------
+
+def test_free_run_without_ack_refused(tmp_path, monkeypatch, capsys):
+    use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    on_host(monkeypatch, texts(**A))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    err = capsys.readouterr().err
+    assert NO_AUTHORITY in err and "Traceback" not in err
+    assert seen == {} and not (tmp_path / "runs").exists()
+
+
+def test_free_run_network_not_attached_refused(acked, tmp_path, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**B))                       # the machine moved to another office
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    err = capsys.readouterr().err
+    assert f"scope.allow's {NETWORK} is not on a network this machine is on now" in err
+    assert "198.51.100.0/24" in err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_no_usable_interface_refused(acked, tmp_path, monkeypatch, capsys):
+    on_host(monkeypatch, ("", "", ""))                     # a host with no `ip`, or no address
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    assert "no network it could scan" in capsys.readouterr().err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_gateway_changed_refused(acked, tmp_path, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A, mac=MAC2))             # same range, another gateway [R:M4]
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    assert NOT_ACKED in capsys.readouterr().err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_gateway_unreadable_refused_with_retry(acked, tmp_path, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A, mac=None))             # the gateway not in the neighbour table yet
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    err = capsys.readouterr().err
+    assert RETRY in err and NOT_ACKED not in err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_removed_deny_refused(acked, tmp_path, monkeypatch, capsys):
+    (acked.dir / "scope.deny").write_text("# nothing denied now\n")
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    err = capsys.readouterr().err
+    assert "192.0.2.250/32 was in scope.deny" in err and "widening" in err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_removed_fragile_refused(acked, tmp_path, monkeypatch, capsys):
+    (acked.dir / "scope.fragile").write_text("# nothing fragile now\n")
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    assert "192.0.2.50/32 was in scope.fragile" in capsys.readouterr().err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_raised_intensity_refused(tmp_path, monkeypatch, capsys):
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    on_host(monkeypatch, texts(**A))
+    f = site.dir / "site.yml"
+    plain = f.read_text()
+    f.write_text(plain + "intensity: {preset: today}\n")
+    ack(cli.load_site(SITE), **A)                          # acknowledged at today's speeds
+    f.write_text(plain)                                    # back to the scale default: ONECLICK-2 D
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    assert "a raise needs a new acknowledgement" in capsys.readouterr().err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_two_allow_networks_refused(acked, tmp_path, monkeypatch, capsys):
+    (acked.dir / "scope.allow").write_text("192.0.2.0/25\n192.0.2.128/25\n")
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    assert "one network per scan for now" in capsys.readouterr().err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_edited_acknowledgement_refused(acked, tmp_path, monkeypatch, capsys):
+    f = acked.dir / ACK_FILE
+    f.write_text(f.read_text().replace("192.0.2.0/24", "192.0.2.0/23", 1))
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    err = capsys.readouterr().err
+    assert "edited after it was acknowledged" in err and "Traceback" not in err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_target_names_refused(acked, tmp_path, monkeypatch, capsys):
+    host_never_read(monkeypatch)                           # refused before the host is asked anything
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args("--target", "app.example.com")) == 2
+    assert NAMES_REFUSED in capsys.readouterr().err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_range_outside_the_judged_network_refused(acked, tmp_path, monkeypatch, capsys):
+    (acked.dir / "scope.allow").write_text("192.0.2.0/26\n")      # hand-narrowed [R2:N3]
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args("--range", "192.0.2.128/29")) == 2
+    assert "--range 192.0.2.128/29 is not inside the acknowledged 192.0.2.0/26" in \
+        capsys.readouterr().err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_on_managed_site_refused(acked, tmp_path, monkeypatch, capsys):
+    approve(acked)                                         # D-26: any engagement makes it managed
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    assert "a managed site: use its engagement" in capsys.readouterr().err
+    assert seen == {} and no_run(tmp_path)
+
+
+def test_free_run_on_managed_site_without_ack_says_managed(tmp_path, monkeypatch, capsys):
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    host_never_read(monkeypatch)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 2
+    err = capsys.readouterr().err
+    assert "a managed site: use its engagement" in err and NO_AUTHORITY not in err
+    assert seen == {} and not (tmp_path / "runs").exists()
+
+
+# -- the run ----------------------------------------------------------------------------------------
+
+def test_free_run_scans_the_acknowledged_network(acked, tmp_path, monkeypatch):
+    def calls(ctx):
+        ctx.guard.vet("nmap", ["-Pn", "-p", "22", "192.0.2.2"])         # inside: allowed
+        with pytest.raises(Refused, match="not an in-scope"):
+            ctx.guard.vet("nmap", ["-Pn", "-p", "22", "198.51.100.5"])  # outside the network
+        with pytest.raises(Refused, match="not an in-scope"):
+            ctx.guard.vet("nmap", ["-Pn", "-p", "22", "192.0.2.250"])   # denied
+        with pytest.raises(Refused, match="fragile"):                    # fragile: no version probe
+            ctx.guard.vet("nmap", ["-sV", "-Pn", "-n", "-p", "22", "192.0.2.50"])
+
+    seen = stub_pipeline(monkeypatch, calls)
+    assert cli.main(free_args()) == 0
+    ctx = seen["ctx"]
+    assert ctx.target_range == NETWORK and ctx.run_label == NETWORK
+    assert ctx.scope.limit == (ipaddress.IPv4Network(NETWORK),)
+    assert ctx.guard.ctx.scope is ctx.scope                # the guard vets against the narrowed scope
+    saved = json.loads((ctx.run_dir / "run.json").read_text())
+    a = load_acknowledgement(acked)
+    assert saved["schema_version"] == RUN_SCHEMA == "1.3"
+    assert saved["engagement"] is None and saved["engagement_checksum"] is None
+    assert saved["range"] == NETWORK and saved["ranges"] == [NETWORK]
+    (entry,) = a.networks
+    assert saved["authorisation"] == {
+        "id": "ack-" + a.checksum[:12], "checksum": a.checksum, "cidr": NETWORK,
+        "gateway_mac": MAC1, "by_user": entry.by_user, "on_host": entry.on_host,
+        "at": entry.at.isoformat()}
+    assert saved["authorisation"]["id"].startswith("ack-")
+    lines = [r for r in audit_lines(tmp_path) if r.get("event") != "acknowledged"]
+    assert len(lines) == 4
+    assert all(r["authorisation"] == saved["authorisation"]["id"] and "engagement" not in r
+               and r["site"] == SITE and r["scope_sha256"] == saved["scope_sha256"] for r in lines)
+
+
+def test_free_run_narrowed_allow_scans_the_allow_not_the_network(acked, monkeypatch):
+    """A hand-narrowed allow inside the acknowledged network is narrowing [R2:N3]: the run scans
+    the allow CIDR check_ack judged, not the attached network's."""
+    (acked.dir / "scope.allow").write_text("192.0.2.0/26\n")
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 0
+    ctx = seen["ctx"]
+    assert ctx.target_range == "192.0.2.0/26"
+    assert ctx.scope.limit == (ipaddress.IPv4Network("192.0.2.0/26"),)
+    assert not ctx.scope.allows("192.0.2.70")
+
+
+def test_free_run_range_inside_the_network_is_scanned(acked, monkeypatch):
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args("--range", "192.0.2.0/29")) == 0
+    ctx = seen["ctx"]
+    assert ctx.target_range == "192.0.2.0/29"
+    assert ctx.scope.limit == (ipaddress.IPv4Network(NETWORK),)      # the authority's range, as ever
+
+
+def test_free_run_ranges_come_from_the_scope_check_ack_judged(acked, monkeypatch):
+    """One read: the Scope cmd_run loads is the one check_ack judges and the one the guard gets,
+    so an allow file rewritten after it was loaded changes nothing in this run [R:S2]."""
+    real = authority.authorisation.check_ack
+    judged = []
+
+    def check_then_edit(ack, site, network, scope=None):
+        judged.append(scope)
+        problems = real(ack, site, network, scope)
+        (acked.dir / "scope.allow").write_text("192.0.2.0/23\n")       # widened behind the check
+        return problems
+
+    monkeypatch.setattr(authority.authorisation, "check_ack", check_then_edit)
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 0
+    ctx = seen["ctx"]
+    assert judged and judged[0] is not None
+    assert ctx.target_range == NETWORK and ctx.scope.allow == judged[0].allow
+    assert ctx.scope.limit == (ipaddress.IPv4Network(NETWORK),)
+
+
+def test_free_run_guard_not_after_is_eight_hours(acked, monkeypatch):
+    assert authority.FREE_RUN_MAX == timedelta(hours=8)                # ONECLICK-1
+    seen = stub_pipeline(monkeypatch)
+    before = datetime.now().astimezone()
+    assert cli.main(free_args()) == 0
+    after = datetime.now().astimezone()
+    not_after = seen["ctx"].guard.not_after
+    assert not_after.tzinfo is not None
+    assert before + timedelta(hours=8) <= not_after <= after + timedelta(hours=8)
+
+
+def test_free_run_intensity_is_the_sites_own(acked, monkeypatch):
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 0
+    entry, = load_acknowledgement(acked).networks
+    assert {k: getattr(seen["ctx"].intensity, k) for k in entry.intensity} == entry.intensity
+
+
+def test_engagement_run_unchanged(tmp_path, monkeypatch):
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    approve(site)
+    host_never_read(monkeypatch)                           # the engagement path never asks the host
+    seen = stub_pipeline(monkeypatch, lambda ctx: ctx.guard.vet("nmap", ["-Pn", "-p", "22", "192.0.2.2"]))
+    assert cli.main(run_args()) == 0
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert saved["schema_version"] == "1.3"
+    assert saved["engagement"] == EID and saved["engagement_checksum"]
+    assert saved["ranges"] == [COVERS] and saved["authorisation"] is None
+    assert seen["ctx"].scope.limit == (ipaddress.IPv4Network(COVERS),)
+    (line,) = audit_lines(tmp_path)
+    assert line["engagement"] == EID and "authorisation" not in line
+
+
+def test_engagement_run_still_needs_a_target(tmp_path, monkeypatch, capsys):
+    use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    assert cli.main(["run", "--site", SITE, "--engagement", EID, "--profile", "quick"]) == 2
+    assert "a run needs a target: pass --range CIDR, --target NAME, or both" in capsys.readouterr().err
+
+
+# -- the doctor -------------------------------------------------------------------------------------
+
+def test_doctor_free_run_has_no_engagement_block():
+    ok = doctor.Check("tool:nmap", True, "found", "", False)
+    bare = doctor.Check("engagement", False, doctor.NO_ENGAGEMENT, "fix", True)
+    one = doctor.Check("engagement:2026-11-lab", False, "expired", "fix", True)
+    row = doctor.Check("authorisation", True, "acknowledged", "", False)
+    checks = [ok, bare, one, row]
+    assert doctor.for_run(checks, None, free_run=True) == [ok, row]
+    assert doctor.for_run(checks, None) == [ok, bare, row]                 # None keeps today's meaning
+    assert doctor.for_run(checks, "2026-11-lab") == [ok, bare, one]        # an engagement run: no ack row
+
+
+def test_doctor_free_run_starts_on_a_site_with_no_engagement(acked, monkeypatch):
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 0                       # the NO_ENGAGEMENT row stopped nothing
+    saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
+    assert not any(doctor.NO_ENGAGEMENT in g for g in saved["pre_run_gaps"])
+
+
+def test_doctor_authorisation_row(acked, monkeypatch, capsys):
+    capsys.readouterr()
+    assert cli.main(["doctor", "--site", SITE]) == 0
+    out = capsys.readouterr().out
+    (row,) = said(out, "authorisation")
+    assert row.startswith("[ok ]") and NETWORK in row and MAC1 in row
+    assert said(out, "engagement") == []                   # one row: the acknowledgement's
+    assert "scan run is allowed for this site" in out
+    on_host(monkeypatch, texts(**A, mac=MAC2))             # judged against the host now
+    assert cli.main(["doctor", "--site", SITE]) == 1
+    out = capsys.readouterr().out
+    (row,) = said(out, "authorisation")
+    assert row.startswith("[MISS]") and NOT_ACKED in row
+
+
+def test_doctor_no_engagement_fix_names_quickstart_first(tmp_path, monkeypatch, capsys):
+    use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS)
+    host_never_read(monkeypatch)                           # no acknowledgement: the host is not asked
+    capsys.readouterr()
+    assert cli.main(["doctor", "--site", SITE]) == 1
+    out = capsys.readouterr().out
+    (row,) = said(out, "engagement")
+    assert doctor.NO_ENGAGEMENT in row and said(out, "authorisation") == []
+    fix = out[out.index(row) + len(row):].splitlines()[1].strip()
+    assert fix.startswith(f"fix: scan quickstart --site {SITE}")
+    assert fix.index("scan quickstart") < fix.index("scan engagement new")
+
+
+def test_doctor_managed_site_with_an_old_ack_warns_only(acked, monkeypatch, capsys):
+    """A site acknowledged and then given an engagement is managed (D-26): its acknowledgement is
+    never used, the doctor says so as a warning, and its engagement runs are not blocked by it."""
+    approve(acked)
+    host_never_read(monkeypatch)
+    capsys.readouterr()
+    assert cli.main(["doctor", "--site", SITE]) == 0
+    out = capsys.readouterr().out
+    (row,) = said(out, "authorisation")
+    assert row.startswith("[WARN]") and "a managed site" in row and ACK_FILE in row
+    assert said(out, f"engagement:{EID}")[0].startswith("[ok ]")
+    assert "scan run is allowed for this site" in out

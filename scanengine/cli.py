@@ -25,6 +25,11 @@
                                       A site with no `env.json`, or one older than the doctor would
                                       trust, gets it re-read from this host first (the step
                                       `scan doctor --detect` takes).
+  scan run --site S --profile quick|standard|full [--range CIDR] [...]
+                                      no --engagement: a free run (D-24a), authorised by the site's
+                                      acknowledgement (scan site authorise) of the one network
+                                      this machine is on now; it scans scope.allow's one CIDR (or
+                                      a --range inside it), names refused, for at most 8 h
   scan site new NAME --display-name D --timezone T --nuclei-templates PATH
                    --siem none|wazuh [--siem-host H] [--credential-file F]
                    [--report-org O] [--report-footer F]
@@ -132,6 +137,7 @@ import argparse
 import csv
 import io
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -146,7 +152,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import (accuracy, analyst, authorisation, baseline, cdn, doctor, engagement, engineversion,
+from scanengine import (accuracy, analyst, authorisation, authority, baseline, cdn, doctor, engagement, engineversion,
                         environment, estimate, evalcorpus,
                         hostscope, inventory, onboarding, oui, purge, purge_delete, report,
                         report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
@@ -306,6 +312,9 @@ def install_stop_handler(guard) -> None:
         signal.signal(sig, stop_now)
 
 
+FREE_NO_NAMES = "free mode scans the detected network only; names need an engagement"
+
+
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
     # a bad profile file is one refusal line and exit 2 (ProfileError is a ValueError, so main's
@@ -331,7 +340,12 @@ def cmd_run(args) -> int:
     names, problems = hostscope.split_hosts(",".join(args.target_names or []))
     if problems:
         return _refused("--target: " + "; ".join(problems))
-    if args.range is None and not names:
+    # no --engagement is a free run (D-24a): its authority is the site's acknowledgement of the one
+    # network this machine is on now, judged below, and it scans that network only, never a name
+    free = args.engagement is None
+    if free and names:
+        return _refused(FREE_NO_NAMES)
+    if not free and args.range is None and not names:
         return _refused("a run needs a target: pass --range CIDR, --target NAME, or both")
     if args.range is not None:
         # a range is a network: `192.0.2.5/28` is 192.0.2.0/28 to a loose reader, a block of 16
@@ -340,46 +354,80 @@ def cmd_run(args) -> int:
         refusal = host_bits_refusal(args.range, "--range")
         if refusal:
             return _refused(refusal)
+    # the run's one Scope: a free run's acknowledgement is judged against this object, its ranges
+    # are taken from it, and the guard is handed it (narrowed below), so nothing between the check
+    # and the run can widen what is scanned [R:S2]
     scope = site.scope()
     mine = local_ips()
+    target_range = args.range
+    if free:
+        # the acknowledgement gate (D-24a): the site holds one, the allow file's one network is
+        # attached to this machine now [R:M8], and `check_ack` finds nothing widened since (gateway,
+        # deny, fragile, intensity, statement, host). Every problem is printed; nothing below runs
+        # until there are none.
+        now = datetime.now().astimezone()
+        auth, problems = authority.free_authority(site, scope, now)
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        if problems:
+            return 2
+        (judged,) = auth.ranges
+        if target_range is None:
+            target_range = judged                   # the run's one range is the judged CIDR [R:M1]
+        else:
+            try:
+                inside = ipaddress.IPv4Network(target_range).subnet_of(ipaddress.IPv4Network(judged))
+            except ValueError as exc:
+                return _refused(f"--range: {exc}")
+            if not inside:
+                return _refused(f"--range {target_range} is not inside the acknowledged {judged}")
     targets = []
-    if args.range is not None:
+    if target_range is not None:
         try:
-            targets = scope.hosts(args.range, exclude=mine)
+            targets = scope.hosts(target_range, exclude=mine)
         except ValueError as exc:
             return _refused(str(exc))
         if not targets:
             return _refused("no in-scope addresses in that range")
-    # the engagement gate (spec §8b): the approval, the window, the range, the profile and the
-    # scope hash. Every problem is printed; nothing below runs until there are none.
-    eng = engagement.load_engagement(site, args.engagement)
-    approval_hash = engagement.engagement_checksum(eng)   # which approval, not just which id
-    now = datetime.now().astimezone()
-    # the scope files are hashed once, here: the gate, run.json and every audit line then carry this
-    # one value, so an edit between the gate and the run folder cannot record a hash that was never
-    # compared to the approval (audit 2). None = a scope file cannot be read at all, and check()
-    # reads them itself so the refusal can name the missing file.
-    try:
-        scope_hash = scope_sha256(site.dir)
-    except SiteError:
-        scope_hash = None
-    problems = engagement.check(eng, site, args.range, args.profile, now=now,
-                                current_sha256=scope_hash)
-    for name in names:
-        # a name is gated the way a range is: this approval must carry it, and the site's own
-        # scope.hosts must still allow it as that file reads now. The other problems repeat per
-        # name, so they are collected once.
-        problems += [p for p in engagement.check(eng, site, args.range, args.profile, now=now,
-                                                 current_sha256=scope_hash, host=name)
-                     if p not in problems]
-    for problem in problems:
-        print(problem, file=sys.stderr)
-    if problems:
-        return 2
-    # the approval narrows the scope from here on: the guard and the stages see the engagement's
-    # ranges only, so a host inside scope.allow but never approved can no longer be scanned. An
-    # approval of names and no range leaves NO site address in scope.
-    scope = scope.narrowed(eng.ranges)
+    if free:
+        # a record, not a gate here: the acknowledgement binds deny and fragile itself
+        try:
+            scope_hash = scope_sha256(site.dir)
+        except SiteError:
+            scope_hash = None
+    else:
+        # the engagement gate (spec §8b): the approval, the window, the range, the profile and the
+        # scope hash. Every problem is printed; nothing below runs until there are none.
+        eng = engagement.load_engagement(site, args.engagement)
+        approval_hash = engagement.engagement_checksum(eng)   # which approval, not just which id
+        now = datetime.now().astimezone()
+        # the scope files are hashed once, here: the gate, run.json and every audit line then carry this
+        # one value, so an edit between the gate and the run folder cannot record a hash that was never
+        # compared to the approval (audit 2). None = a scope file cannot be read at all, and check()
+        # reads them itself so the refusal can name the missing file.
+        try:
+            scope_hash = scope_sha256(site.dir)
+        except SiteError:
+            scope_hash = None
+        problems = engagement.check(eng, site, args.range, args.profile, now=now,
+                                    current_sha256=scope_hash)
+        for name in names:
+            # a name is gated the way a range is: this approval must carry it, and the site's own
+            # scope.hosts must still allow it as that file reads now. The other problems repeat per
+            # name, so they are collected once.
+            problems += [p for p in engagement.check(eng, site, args.range, args.profile, now=now,
+                                                     current_sha256=scope_hash, host=name)
+                         if p not in problems]
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        if problems:
+            return 2
+        auth = authority.from_engagement(eng, approval_hash)
+    # the authority narrows the scope from here on: the guard and the stages see its ranges only
+    # (an engagement's approved ranges, or a free run's one judged network), so a host inside
+    # scope.allow but never approved can no longer be scanned. An approval of names and no range
+    # leaves NO site address in scope.
+    scope = scope.narrowed(auth.ranges)
     # the one time this run asks what its names resolve to, before the run folder exists: what came
     # back is the run's, and run.json records it, so nothing later has to resolve anything again.
     named = None
@@ -391,7 +439,7 @@ def cmd_run(args) -> int:
         if not named.ok:
             return 2
         scope = scope.with_names(named.name_map())
-    label = resolve.run_target_label(args.range, names)
+    label = resolve.run_target_label(target_range, names)
     window = baseline.path(site.baseline_file)
     if site.baseline_file is not None and not args.no_baseline and \
             (not window.parent.is_dir() or not os.access(window.parent, os.W_OK)):
@@ -414,7 +462,7 @@ def cmd_run(args) -> int:
     checks = doctor.for_run(doctor.check_site(site, now=now, selected=selected,
                                               tools_infos=infos, kb_meta=_kb_rows(),
                                               exceptions=site_exceptions.problem_lines(site.dir)),
-                            eng.id)
+                            None if free else auth.id, free_run=free)
     stopped = doctor.blocking(checks)
     if stopped and not args.allow_gaps:
         for check in stopped:
@@ -447,8 +495,11 @@ def cmd_run(args) -> int:
             private_mkdir(run_dir)                      # a racing same-id start raises and exits 2
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")   # how a caller stops this engine
         profile_sha = engagement.profile_digest(profile)     # D-23: the profile as run, on every audit line
-        audit_extra = {"site": site.name, "engagement": eng.id,
-                       "engagement_checksum": approval_hash, "scope_sha256": scope_hash,
+        # what authorised the run, on every audit line: the engagement and its checksum, or a free
+        # run's acknowledgement in their place (D-24a)
+        by = ({"authorisation": auth.id, "authorisation_checksum": auth.checksum} if free
+              else {"engagement": auth.id, "engagement_checksum": auth.checksum})
+        audit_extra = {"site": site.name, **by, "scope_sha256": scope_hash,
                        "profile_sha256": profile_sha}
         if named is not None:
             # which name answered to which address, on every audit line; not `targets`, the key the
@@ -462,9 +513,11 @@ def cmd_run(args) -> int:
                          privileged=infos["nmap"].privileged,
                          stages={s: StageState() for s in STAGE_ORDER if s in selected}
                          | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
-                         site=site.name, engagement=eng.id, scope_sha256=scope_hash,
-                         engagement_checksum=approval_hash,
-                         ranges=list(eng.ranges),
+                         site=site.name, engagement=None if free else auth.id,
+                         scope_sha256=scope_hash,
+                         engagement_checksum=None if free else auth.checksum,
+                         ranges=list(auth.ranges),
+                         authorisation=auth.record if free else None,
                          full_web=args.full_web,
                          pre_run_gaps=gaps,
                          # what built this run, for the report: found tools only, version included;
@@ -486,7 +539,7 @@ def cmd_run(args) -> int:
                          profile_definition=json.loads(json.dumps(profile, default=str)),
                          profile_sha256=profile_sha)
         state.save(run_dir)
-        resolved, notes = resolve_intensity(site.intensity, eng.intensity)
+        resolved, notes = resolve_intensity(site.intensity, auth.intensity)
         for note in notes:
             print(f"scan: warning: {note}", file=sys.stderr)
         # the run exists from here, so this one is said to a run that is really starting: the site
@@ -499,17 +552,17 @@ def cmd_run(args) -> int:
                       site_runs / "audit.jsonl",
                       tools.paths(infos),
                       audit_extra=audit_extra,
-                      intensity=resolved, not_after=eng.end,
+                      intensity=resolved, not_after=auth.not_after,
                       # the one ssh destination this run may reach: the site's SIEM (GUARD-W)
                       siem_host=site.siem_host)
-        ctx = StageContext(run_dir=run_dir, target_range=args.range or "", scope=scope, guard=guard,
+        ctx = StageContext(run_dir=run_dir, target_range=target_range or "", scope=scope, guard=guard,
                            profile=profile, local_ips=mine, read_neigh=discover.read_neigh,
                            read_addrs=discover.read_addrs,
                            started=state.started, scanner_ip=state.scanner_ip, config_dir=CONFIG,
                            siem=siem.for_site(site, guard=guard) if "wazuh" in selected else None,
                            site_rules=site.rules_file(), tools=infos,
                            site=site, analyst=not args.no_analyst, intensity=resolved,
-                           tls_parallel_source=tls_parallel_source(site.intensity, eng.intensity),
+                           tls_parallel_source=tls_parallel_source(site.intensity, auth.intensity),
                            templates_dir=site.nuclei_templates,
                            profile_name=args.profile, full_web=args.full_web,
                            scope_sha256=state.scope_sha256, run_label=label,
@@ -1433,7 +1486,10 @@ def cmd_doctor(args) -> int:
     checks = doctor.check_site(site, now=now, selected=selected,
                                tools_infos=tools.inventory(probe=True), kb_meta=_kb_rows(),
                                siem_agents=siem_agents, analyst_probe=analyst_probe, descriptor=d,
-                               exceptions=site_exceptions.problem_lines(site.dir))
+                               exceptions=site_exceptions.problem_lines(site.dir),
+                               # this host's `ip -4` answers, asked only of a site holding an
+                               # acknowledgement: its row is judged as a free run would be (D-24a)
+                               host=scopeprop.read_host)
     blocked = doctor.blocking(checks)
     if args.json:
         # The console's reading of the same host: one object on stdout and nothing beside it, so it
@@ -1620,7 +1676,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--site", required=True)
-    r.add_argument("--engagement", required=True)
+    # absent = a free run (D-24a): authorised by the site's acknowledgement of this machine's network
+    r.add_argument("--engagement")
     # a run aims at addresses, at names, or at both, so neither of these two is required and
     # cmd_run refuses a run that names neither
     r.add_argument("--range")                          # the CIDR to scan

@@ -209,7 +209,7 @@ def test_schema_and_readers_accept_the_new_keys(tmp_path):
     raw = json.loads((run / "run.json").read_text())
     check_schema(raw, run / "run.json")
     assert RunState.load(run).stages["discover"].counts["live"] == 3
-    assert raw["schema_version"] == "1.2"     # the estimate keys added none; 1.2 is auto_fragile
+    assert raw["schema_version"] == "1.3"     # the estimate keys added none; 1.2 is auto_fragile, 1.3 authorisation
 
 
 # --- the words -----------------------------------------------------------------------------------
