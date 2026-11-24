@@ -28,7 +28,7 @@ OTHER_RUN = "20261110_100305"
 FRAGILE_ID = "192.0.2.200"
 STARTED = "2026-11-17T10:02:14+05:30"
 FINISHED = "2026-11-17T10:03:54+05:30"
-KINDS = ("full", "partial", "stopped", "novulns", "prevulns", "imported", "interrupted", "failed",
+KINDS = ("full", "partial", "stopped", "stopped_unanalysed", "novulns", "prevulns", "imported", "interrupted", "failed",
          "unreadable")
 
 DEVICES = [{'id': '192.0.2.1',
@@ -289,7 +289,13 @@ DEVICES = [{'id': '192.0.2.1',
   'ssh': [],
   'fragile': True,
   'role': 'unknown',
-  'evidence': ['listed in scope.fragile: found, never probed']}]
+  'evidence': []}]
+
+MERGE_EVIDENCE = "192.0.2.21 merged with 192.0.2.22: same MAC address"     # inventory.py's wording
+for _d in DEVICES:
+    if _d["id"] == "192.0.2.21":
+        _d["evidence"] = [MERGE_EVIDENCE]
+HOSTS = [{"ip": d["id"], "mac": (d["macs"] or [""])[0], "seen_by": "tcp+arp"} for d in DEVICES]  # discover's hosts.json
 
 for _d in DEVICES:      # the engine's ssh record also carries the software, the warning count and its CVEs
     for _a in _d["ssh"]:
@@ -370,7 +376,12 @@ def _spec(kind: str):
     if kind == "partial":
         return "partial", FINISHED, _stages(tls=_stage("tls", "partial", "2 hosts did not answer")), \
             (inv, vul, fin)
-    if kind == "stopped":
+    if kind == "stopped":     # as the pipeline leaves a Stop: later stages `stopped`, analyse still runs
+        why = "run stopped before this stage"
+        return "stopped", FINISHED, _stages(
+            wazuh=_stage("wazuh", "stopped", why, upto=82),
+            vulns=_stage("vulns", "stopped", why, upto=86)), (inv, fin)
+    if kind == "stopped_unanalysed":     # the brief's table: vulns stopped, analyse queued, inventory only
         return "stopped", _stamp(88), _stages(
             vulns=_stage("vulns", "stopped", "stopped by the operator", upto=88),
             analyse={"state": "queued", "reason": None, "started": None, "finished": None,
@@ -381,7 +392,8 @@ def _spec(kind: str):
     if kind == "prevulns":
         return "done", FINISHED, _stages(vulns=None), (inv, fin)
     if kind == "imported":
-        return "imported", FINISHED, {}, (inv, fin)
+        # cmd_import records no scan stage: only the vulns step (cli.py `_vulns_step`)
+        return "imported", FINISHED, {"vulns": _stage("vulns")}, (inv, vul, fin)
     if kind == "interrupted":
         ports = {"state": "running", "reason": None, "started": _stamp(14), "finished": None,
                  "progress": None, "counts": {}}
@@ -444,9 +456,9 @@ def plant(root: Path, kind: str, *, audit: bool = True, plants: bool = False) ->
     state, finished, stages, files = _spec(kind)
     site = make_site(root)
     site_dir = Path(root) / "runs" / SITE
-    bodies = {"inventory.json": DEVICES, "vulns.json": VULNS_JSON, "findings.json": FINDINGS,
+    bodies = {"hosts.json": HOSTS, "inventory.json": DEVICES, "vulns.json": VULNS_JSON, "findings.json": FINDINGS,
               "diff.json": DIFF}
-    run_dir = plant_run(site_dir, THIS_RUN, files={n: json.dumps(bodies[n]) for n in files},
+    run_dir = plant_run(site_dir, THIS_RUN, files={n: json.dumps(bodies[n]) for n in (("hosts.json", *files) if files else files)},
                         state=state, profile="standard", started=STARTED, finished=finished,
                         engagement=EID, extra={"stages": stages, "scanner_ip": "192.0.2.39",
                                                "privileged": True})

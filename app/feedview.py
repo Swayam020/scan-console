@@ -35,8 +35,7 @@ from scanengine.vulnkb.store import VulnStore
 LOG_LINES = 200
 LOG_BYTES = 65536                      # how far back from a log's end the last lines are looked for
 NO_AUDIT_NOTE = "No guard record for this run."
-TOTALS_KEYS = ("devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed",
-               "by_severity", "possible", "possible_kev", "ruled_out")
+TOTALS_KEYS = tuple(vuln_totals([], [], None))      # P0's keys, never a hand copy
 
 # Analyst-only: what each stage is called, which tool runs it and what it does. Copied from the
 # drafts' catalog; never sent on LAN (a client page names no stage, tool or command).
@@ -124,7 +123,10 @@ def coverage_words(run_state: str, stages: dict[str, dict]) -> dict[str, dict]:
     for area, stage in AREA_STAGE.items():
         entry = stages.get(stage) if isinstance(stages, dict) else None
         entry = entry if isinstance(entry, dict) else {}
-        out[area] = _word(table, live, entry.get("state"), entry.get("reason"))
+        out[area] = {**_word(table, live, entry.get("state"), entry.get("reason")),
+                     # analyst only: what decided the word (the stage's state, or the run's own
+                     # when the whole run reads "not checked"); Task 3 picks its plain reason by it
+                     "state": entry.get("state") if table else run_state}
     return out
 
 
@@ -176,7 +178,7 @@ class FileMemo:
             try:
                 value = json.loads(path.read_text(encoding="utf-8"))
                 self._good[path] = value
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):      # RecursionError: absurdly nested JSON
                 value = self._good.get(path, NOT_YET)
             self._json[path] = (key, value)
             self._evict(self._json)
@@ -203,7 +205,7 @@ class FileMemo:
                             state.offset += len(raw)
                             try:
                                 record = json.loads(raw.decode("utf-8", "replace"))
-                            except ValueError:
+                            except (ValueError, RecursionError):
                                 continue
                             if isinstance(record, dict) and record.get("run") == run_id:
                                 state.lines.append(record)
@@ -254,7 +256,7 @@ def kb_titles(cves: set[str]) -> dict[str, str]:
                     text = rec.description.strip() if rec is not None and isinstance(
                         rec.description, str) else ""
                     _KB["titles"][cve] = text or None
-            except sqlite3.Error:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
                 return {}
             finally:
                 if store is not None:
@@ -324,7 +326,7 @@ def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, 
                     "timezone": loaded.timezone}
     except (SiteError, OSError, ValueError):
         loaded = None
-        scope_out = {"allow": [], "deny": [], "fragile": [f"{ip}/32" for ip in auto]}
+        scope_out = None                            # unknown, which is not an empty scope
         site_out = {"id": site, "display_name": site, "timezone": None}
     engagement = None
     if eid is not None:
@@ -361,12 +363,21 @@ def _log_tail(run_dir: Path, patterns) -> list[str]:
     return lines[-LOG_LINES:]
 
 
+def _plain(value) -> bool:
+    """A value a diff entry may name a device or port by: a string or a number, never a dict or list."""
+    return isinstance(value, (str, int)) and not isinstance(value, bool)
+
+
+def _lst(value) -> list:
+    return value if isinstance(value, list) else []
+
+
 def _diff_event(diff: dict, devices: list[dict]) -> dict:
     """diff.json in the feed's shape: `changes[]` are `{id, opened, closed}` with `{port, proto,
     product}` entries (the engine writes `device` and bare port numbers; proto and product come from
     the inventory when it still lists the port, else None)."""
-    ports = {(d["id"], p.get("port")): p for d in devices for p in d.get("ports") or []
-             if isinstance(p, dict)}
+    ports = {(d["id"], p.get("port")): p for d in devices if _plain(d["id"])
+             for p in d.get("ports") or [] if isinstance(p, dict) and _plain(p.get("port"))}
 
     def entry(dev, port):
         known = ports.get((dev, port)) or {}
@@ -378,9 +389,11 @@ def _diff_event(diff: dict, devices: list[dict]) -> dict:
         if not isinstance(c, dict):
             continue
         dev = c.get("device", c.get("id"))
+        if not _plain(dev):
+            continue
         changes.append({"id": dev,
-                        "opened": [entry(dev, p) for p in c.get("opened") or []],
-                        "closed": [entry(dev, p) for p in c.get("closed") or []]})
+                        "opened": [entry(dev, p) for p in _lst(c.get("opened")) if _plain(p)],
+                        "closed": [entry(dev, p) for p in _lst(c.get("closed")) if _plain(p)]})
     return {"previous": diff.get("previous"), "new": diff.get("new") or [],
             "gone": diff.get("gone") or [], "agents": diff.get("agents"), "changes": changes}
 
@@ -413,7 +426,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                                 ("inventory.json", "vulns.json", "findings.json", "diff.json"))
     devices = None
     if isinstance(inv, list):
-        devices = sorted((d for d in inv if isinstance(d, dict) and "id" in d),
+        devices = sorted((d for d in inv if isinstance(d, dict) and isinstance(d.get("id"), str)),
                          key=lambda d: addr_key(d["id"]))
     findings = _dict_rows(fdata.get("findings") if isinstance(fdata, dict) else fdata)
 
@@ -454,10 +467,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                  "findings.json": findings if findings is not None else _unread(fdata)}
         for area, name in AREA_FILE.items():
             if coverage[area]["word"] in (CHECKED, PARTLY) and not _usable(files[name]):
-                coverage[area] = {"word": NOT_CHECKED, "reason": _problem(name, files[name])}
+                coverage[area] = {"word": NOT_CHECKED, "reason": _problem(name, files[name]),
+                                  "state": "missing" if files[name] is None else "unreadable"}
         if totals["matches"] is None and coverage["vulns"]["word"] == CHECKED:
-            coverage["vulns"] = {"word": NOT_CHECKED, "reason": "the vulnerability results cannot "
-                                                                 "be read"}
+            coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
+                                 "reason": "the vulnerability results cannot be read"}
 
     # events
     def at(stage):
@@ -468,7 +482,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         """An area's updates appear when its stage finished, or the run records no stages at all
         (an import, or a run from before stages were recorded): its files are all there is."""
         entry = stages.get(stage)
-        return not stages if entry is None else entry["state"] in ("done", "partial")
+        if entry is None:       # an import records only its vulns step: its files are all there is
+            return state == "imported" or not stages
+        return entry["state"] in ("done", "partial")
 
     events: list[dict] = [{"t": 0.0, "type": "run", "state": state, "finished": finished}]
     for name, entry in stages.items():
@@ -476,16 +492,19 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         if entry["started"]:
             events.append({"t": began, "type": "stage", "name": name, "state": "running",
                            "reason": None, "counts": {}})
-        if entry["state"] != "running":
+        if entry["state"] not in ("running", "queued"):        # a queued stage never ran
             end = _seconds(started, entry["finished"]) if entry["finished"] else began
             events.append({"t": end, "type": "stage", "name": name, "state": entry["state"],
                            "reason": entry["reason"], "counts": entry["counts"]})
+    hosts = read("hosts.json")                      # discover's own list: ip -> how it was seen
+    seen_by = {h["ip"]: h["seen_by"] for h in hosts if isinstance(h, dict) and isinstance(
+        h.get("ip"), str) and isinstance(h.get("seen_by"), str)} if isinstance(hosts, list) else {}
     for d in devices or []:
         did, fragile = d["id"], d.get("fragile") is True
         events.append({"t": at("discover"), "type": "device", "id": did, "record": {
             "id": did, "ips": d.get("ips") or [], "macs": d.get("macs") or [],
             "vendor": d.get("vendor") or "", "fragile": fragile, "service": "lan",
-            "seen_by": "+".join(e for e in d.get("evidence") or [] if isinstance(e, str)) or None}})
+            "seen_by": seen_by.get(next((i for i in (did, *(d.get("ips") or [])) if isinstance(i, str) and i in seen_by), None))}})
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
         probed = not fragile                        # a fragile host got no version, web or TLS probe
         wanted = (

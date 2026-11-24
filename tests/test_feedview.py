@@ -14,12 +14,11 @@ import ui_fixture
 from app.feedview import (NOT_YET, FileMemo, audit_lines, coverage_words, kb_titles, snapshot)
 from app.manager import ScanManager
 from scanengine.report import build_context
-from scanengine.report_vulns import SEVERITY_BANDS
+from scanengine.report_vulns import SEVERITY_BANDS, vuln_totals
 from scanengine.vulnkb.store import VulnStore
 
 NOW = datetime(2026, 11, 18, 9, 0, tzinfo=timezone.utc)
-TOTALS_KEYS = {"devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed",
-               "by_severity", "possible", "possible_kev", "ruled_out", "findings"}
+TOTALS_KEYS = {*vuln_totals([], [], None), "findings"}
 
 
 def _snap(root, run_dir, *, memo=None, lan=False):
@@ -62,7 +61,7 @@ def test_full_run_counts_the_four_tiers(tmp_path):
     assert list(t["by_severity"]) == list(SEVERITY_BANDS)
 
 
-@pytest.mark.parametrize("kind", ["prevulns", "imported", "stopped"])
+@pytest.mark.parametrize("kind", ["prevulns", "stopped", "stopped_unanalysed"])
 def test_no_lookup_reads_not_checked(tmp_path, kind):
     snap = _snap(tmp_path, ui_fixture.plant(tmp_path, kind)[0])
     assert snap["coverage"]["vulns"]["word"] == "not checked in this scan" and snap["totals"]["matches"] is None
@@ -96,9 +95,10 @@ def test_coverage_areas_and_reasons():
     cov = coverage_words("done", {"tls": {"state": "partial", "reason": "2 hosts did not answer"},
                                   "wazuh": {"state": "skipped", "reason": "no SIEM"}})
     assert list(cov) == ["devices", "ports", "services", "smb", "web", "tls", "ssh", "agent", "vulns", "findings"]
-    assert cov["tls"] == {"word": "partly checked", "reason": "2 hosts did not answer"}
-    assert cov["agent"] == {"word": "not checked in this scan", "reason": "no SIEM"}
-    assert cov["devices"] == {"word": "not checked in this scan", "reason": None}      # no such stage
+    assert cov["tls"] == {"word": "partly checked", "reason": "2 hosts did not answer", "state": "partial"}
+    assert cov["agent"] == {"word": "not checked in this scan", "reason": "no SIEM", "state": "skipped"}
+    assert cov["devices"] == {"word": "not checked in this scan", "reason": None, "state": None}   # no such stage
+    assert coverage_words("failed", {"ports": {"state": "done"}})["ports"]["state"] == "failed"
 
 
 def test_fragile_device_is_marked_and_never_probed(tmp_path):
@@ -121,7 +121,7 @@ def test_half_written_vulns_reads_not_yet(tmp_path):
     assert FileMemo().read_json(run_dir / "vulns.json") is NOT_YET
 
 
-@pytest.mark.parametrize("kind", ["prevulns", "stopped", "novulns", "imported"])
+@pytest.mark.parametrize("kind", ["prevulns", "stopped", "stopped_unanalysed", "novulns"])
 def test_devices_found_counts_the_inventory_without_vuln_totals(tmp_path, kind):
     snap = _snap(tmp_path, ui_fixture.plant(tmp_path, kind)[0])
     assert snap["totals"]["devices_found"] == 6 and snap["totals"]["matches"] is None
@@ -235,3 +235,71 @@ def test_bad_name_or_missing_folder_is_none(tmp_path, site, run_id):
 def test_a_snapshot_writes_nothing(tmp_path):
     run_dir = ui_fixture.plant(tmp_path, "full")[0]
     before = _tree_bytes(tmp_path); _snap(tmp_path, run_dir); assert _tree_bytes(tmp_path) == before   # I5 (plant first, then hash)
+
+
+def test_seen_by_comes_from_hosts_json_never_from_evidence(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    snap = _snap(tmp_path, run_dir)
+    recs = [e["record"] for e in snap["events"] if e["type"] == "device"]
+    assert {r["seen_by"] for r in recs} == {"tcp+arp"}
+    assert ui_fixture.MERGE_EVIDENCE not in json.dumps(recs)
+    (run_dir / "hosts.json").unlink()
+    assert {e["record"]["seen_by"] for e in _snap(tmp_path, run_dir)["events"] if e["type"] == "device"} == {None}
+
+
+def test_imported_run_as_the_engine_writes_it_keeps_its_updates(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "imported")
+    assert list(json.loads((run_dir / "run.json").read_text())["stages"]) == ["vulns"]
+    snap = _snap(tmp_path, run_dir)
+    what = [e["what"] for e in snap["events"] if e["type"] == "update"]
+    assert len(what) == 31 and {"ports", "services", "role"} <= set(what)       # pinned: the full run shows 31 too
+    assert len([e for e in _snap(tmp_path / "b", ui_fixture.plant(tmp_path / "b", "full")[0])["events"]
+                if e["type"] == "update"]) == 31
+    assert len([e for e in snap["events"] if e["type"] == "vuln"]) == 4
+    assert snap["coverage"]["vulns"]["word"] == "checked" and snap["coverage"]["ports"]["word"] == "not checked in this scan"
+
+
+def test_engine_shaped_stop_has_findings_and_stopped_stages(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "stopped")
+    snap = _snap(tmp_path, run_dir)
+    assert snap["totals"]["findings"] == 3 and snap["coverage"]["findings"]["word"] == "checked"
+    assert snap["coverage"]["agent"]["state"] == "stopped" and snap["coverage"]["vulns"]["state"] == "stopped"
+
+
+def test_a_queued_stage_has_no_final_event(tmp_path):
+    snap = _snap(tmp_path, ui_fixture.plant(tmp_path, "stopped_unanalysed")[0])
+    assert [e["state"] for e in snap["events"] if e["type"] == "stage" and e["name"] == "analyse"] == []
+
+
+def test_odd_files_are_not_yet_not_a_500(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    (run_dir / "vulns.json").write_text("[" * 200000)                     # RecursionError in the parser
+    snap = _snap(tmp_path, run_dir)
+    assert snap["coverage"]["vulns"]["word"] == "not checked in this scan" and snap["totals"]["matches"] is None
+
+
+def test_odd_diff_entries_are_skipped(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    (run_dir / "diff.json").write_text(json.dumps({"previous": None, "new": [], "gone": [], "changes": [
+        {"device": "192.0.2.21", "opened": [{"port": 1}, 8080], "closed": [[2]]},
+        {"device": ["192.0.2.9"], "opened": [80], "closed": []}, "junk"]}))
+    diff = next(e["diff"] for e in _snap(tmp_path, run_dir)["events"] if e["type"] == "diff")
+    assert [(c["id"], [o["port"] for o in c["opened"]], c["closed"]) for c in diff["changes"]] == [("192.0.2.21", [8080], [])]
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    inv[0]["id"] = ["192.0.2.1"]                                           # an id that cannot key a dict
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    assert _snap(tmp_path, run_dir) is not None
+
+
+def test_kb_titles_survives_a_bad_row(tmp_path, monkeypatch):
+    kb = ui_fixture.make_kb(tmp_path / "kb.sqlite", {"CVE-2026-2001": "Example flaw"})
+    monkeypatch.setenv("SCAN_VULNKB", str(kb))
+    monkeypatch.setattr(VulnStore, "get_cve", lambda self, c: (_ for _ in ()).throw(ValueError("bad row")))
+    assert kb_titles({"CVE-2026-2001"}) == {}
+
+
+def test_unloadable_site_scope_is_unknown_not_empty(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    (tmp_path / "sites" / "lab" / "site.yml").write_text("{ not a site")
+    snap = _snap(tmp_path, run_dir)
+    assert snap["scope"] is None and snap["site"]["display_name"] == "lab" and snap["engagement"]["from"] is None
