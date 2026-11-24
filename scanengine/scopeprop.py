@@ -1,0 +1,107 @@
+"""Propose one scan network from this host's own interfaces and gateway (Z0.1).
+
+`propose` is pure: it takes the texts of three read-only `ip -4` questions and returns what could be
+scanned and why anything else was left out. `read_host` asks them, through `hostnet.run`, which
+refuses every argv but the engine's own `ip -4` reads. Nothing here sends a packet."""
+import hashlib
+import ipaddress
+import re
+from dataclasses import dataclass
+
+from . import hostnet
+from .parsers import parse_ip_addr, parse_ip_neigh
+
+# A documentation address: the kernel answers with the default route; nothing is sent.
+ROUTE_PROBE = "203.0.113.1"
+MAX_PROPOSED_PREFIX = 22     # an attached subnet larger than /22 is narrowed (ONECLICK-1)
+FALLBACK_PREFIX = 24
+EXCLUDED_IFACE_PREFIXES = ("lo", "tailscale", "wg", "tun", "tap", "utun", "ppp", "ipsec", "gpd", "cscotun",
+                           "nordlynx", "zt", "docker", "br-", "bridge", "virbr", "vmnet", "vboxnet", "veth",
+                           "cni", "podman", "lxc", "cali", "flannel", "awdl", "llw")
+
+R_IFACE = "vpn, container or virtual-machine interface"
+R_SINGLE = "single address"
+R_LOCAL = "loopback or link-local address"
+R_PUBLIC = "public address: external scans use their own path"
+
+_VIA_RE = re.compile(r"\bvia (\d+\.\d+\.\d+\.\d+)")
+_DEV_RE = re.compile(r"\bdev (\S+)")
+
+
+@dataclass(frozen=True)
+class Network:
+    cidr: str
+    iface: str
+    scanner_ip: str
+    gateway_ip: str | None
+    gateway_mac: str | None
+    address_count: int      # usable hosts minus the scanner's own address
+
+
+@dataclass(frozen=True)
+class Proposal:
+    networks: tuple[Network, ...]
+    excluded: tuple[tuple[str, str], ...]     # (interface and address, reason)
+    notes: tuple[str, ...]
+
+
+def _is_private(net) -> bool:
+    return net.is_private and not net.is_loopback and not net.is_link_local
+
+
+def scope_token(network: Network) -> str:
+    """A changed gateway is a changed token."""
+    text = network.cidr + "\n" + (network.gateway_mac or "")
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+
+def read_host(run=hostnet.run) -> tuple[str, str, str]:
+    """(addr, route, neigh) texts; a host without `ip` answers empty, which proposes nothing."""
+    def ask(argv):
+        try:
+            return run(argv, capture_output=True, text=True).stdout or ""
+        except OSError:
+            return ""
+    return (ask(["ip", "-4", "-o", "addr", "show"]),
+            ask(["ip", "-4", "route", "get", ROUTE_PROBE]),
+            ask(["ip", "-4", "neigh"]))
+
+
+def _route_via(route_text: str) -> tuple[str | None, str | None]:
+    via, dev = _VIA_RE.search(route_text), _DEV_RE.search(route_text)
+    return (via.group(1) if via else None, dev.group(1) if dev else None)
+
+
+def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
+    via, via_dev = _route_via(route_text)
+    networks: dict[str, Network] = {}
+    excluded: list[tuple[str, str]] = []
+    notes: list[str] = []
+    for ip, (iface, subnet) in parse_ip_addr(addr_text).items():
+        label = f"{iface} {ip}/{subnet.prefixlen}"
+        if iface.startswith(EXCLUDED_IFACE_PREFIXES):
+            excluded.append((label, R_IFACE))
+        elif subnet.prefixlen >= 31:
+            excluded.append((label, R_SINGLE))
+        elif subnet.is_loopback or subnet.is_link_local:
+            excluded.append((label, R_LOCAL))
+        elif not _is_private(subnet):
+            excluded.append((label, R_PUBLIC))
+        else:
+            net = subnet
+            if net.prefixlen < MAX_PROPOSED_PREFIX:
+                net = ipaddress.ip_network(f"{ip}/{FALLBACK_PREFIX}", strict=False)
+                notes.append(f"{iface} is on {subnet}, larger than /{MAX_PROPOSED_PREFIX}: "
+                             f"narrowed to this machine's own {net} (/{FALLBACK_PREFIX})")
+            if str(net) in networks:
+                continue
+            gw_ip = gw_mac = None
+            if via is not None:
+                if via_dev == iface and ipaddress.ip_address(via) in net:
+                    gw_ip = via
+                    gw_mac = parse_ip_neigh(neigh_text, {via}).get(via)
+                else:
+                    notes.append(f"the default route ({via} on {via_dev}) does not lead through {iface}: "
+                                 f"no gateway recorded for {net}")
+            networks[str(net)] = Network(str(net), iface, ip, gw_ip, gw_mac, net.num_addresses - 3)
+    return Proposal(tuple(networks.values()), tuple(excluded), tuple(notes))
