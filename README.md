@@ -85,7 +85,7 @@ then open port 8765 on this machine's loopback address in a browser.
 uv sync
 uv run pytest -q
 uv run scan tools                 # what is installed / privileged
-uv run scan update-oui            # once: IEEE vendor list
+uv run scan update-oui            # once: IEEE vendor list (or `scan import-oui FILE` offline)
 uv run scan site new NAME --display-name D --timezone T --nuclei-templates P --siem none
 uv run scan doctor --site S --detect   # what this host and this site cannot do, before a run costs it
 
@@ -165,7 +165,9 @@ Two knowledge sources are dated as the tools are, and each age check prints the 
 command for it: the IEEE vendor table (`scan update-oui`, once, then when the doctor says it is old
 — without a table every vendor reads "Unknown" and no maker-based role fires) and the vulnerability
 knowledge base (`scan update-kb`, the only command that downloads, or `scan import-kb` for a KB
-copied in offline). With no KB the `vulns` step is skipped and the run page and report say so; one
+copied in offline). `scan update-oui` also has an offline twin: if the IEEE server refuses the
+download, fetch oui.csv in a browser and run `scan import-oui FILE`, which refuses a file that is not
+the full MA-L registry and leaves the old table in place. With no KB the `vulns` step is skipped and the run page and report say so; one
 whose feeds are over 30 days old answers a question wrongly rather than not at all, and is a
 blocking gap.
 
@@ -286,7 +288,7 @@ all of it printed before any run folder exists, so nothing is ever half-run. `sc
 (missing, or found but not the program it is named after), a vulnerability knowledge base whose
 feeds are over 30 days old, a missing IEEE vendor table when the run lists `ports` (without it the
 fragile check cannot judge on-link hosts and the whole run would lose its deep probes; `scan
-update-oui` fixes it), and the engagement and scope problems a run refuses on anyway. So a
+update-oui` fixes it, or `scan import-oui FILE` offline), and the engagement and scope problems a run refuses on anyway. So a
 blocking check stops `scan run` — each one's own reason and fix on stderr, exit 2 — unless you pass
 `--allow-gaps`, which starts the run and still records every gap in its `run.json`
 (`pre_run_gaps`) and in the report's method note. Everything else only annotates: no ARP on a routed

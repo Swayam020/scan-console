@@ -86,6 +86,8 @@
                                       unreadable is named, never summed as zeroes; a site with no
                                       statistics of any kind is an absence and exits 0
   scan update-oui                     download the IEEE OUI registry
+  scan import-oui FILE                install an IEEE oui.csv fetched by hand (offline hosts, or when
+                                      the download is refused); a file with too few MA-L rows is refused
   scan purge --site S [--apply] [--older-than 90d] [--class raw|derived|record] [--run ID]
              [--trash | --no-trash] [--operator NAME]
                                       what this site's retention policy would take: one line per
@@ -119,6 +121,7 @@ import argparse
 import csv
 import io
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -126,6 +129,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -1300,17 +1304,62 @@ def cmd_doctor(args) -> int:
     return 1
 
 
+def _user_agent() -> str:
+    """The honest product name and version; never a browser's or curl's. No metadata, no version."""
+    from importlib import metadata
+    try:
+        return f"scan-console/{metadata.version('scan-console')}"
+    except metadata.PackageNotFoundError:
+        return "scan-console"
+
+
 def cmd_update_oui(args) -> int:
-    oui.DEFAULT_OUI.parent.mkdir(parents=True, exist_ok=True)
-    tmp = oui.DEFAULT_OUI.with_suffix(".tmp")
-    with urllib.request.urlopen(oui.OUI_URL, timeout=60) as resp:
-        tmp.write_bytes(resp.read())
-    if not tmp.read_text(encoding="utf-8", errors="replace").startswith("Registry,Assignment"):
-        tmp.unlink()
-        print("download did not look like the IEEE OUI csv; kept the old file", file=sys.stderr)
+    """Download to a temp file beside the table, then install it through `oui.import_table`: the
+    download passes exactly the checks `scan import-oui` does, and the old table survives any failure."""
+    def fail(what: str) -> int:
+        print(f"scan: update-oui failed: {what}; download oui.csv from {oui.OUI_URL} in a browser "
+              f"and run `scan import-oui FILE`", file=sys.stderr)
         return 1
-    os.replace(tmp, oui.DEFAULT_OUI)
-    print(f"{len(oui.load_oui())} vendors -> {oui.DEFAULT_OUI}")
+    req = urllib.request.Request(oui.OUI_URL, headers={"User-Agent": _user_agent()})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as e:
+        return fail(f"HTTP {e.code}")
+    except http.client.HTTPException as e:
+        return fail(f"download interrupted ({type(e).__name__})")
+    except OSError as e:           # URLError, timeouts, resets
+        return fail(f"network error ({e})")
+    tmp = None
+    try:
+        oui.DEFAULT_OUI.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=oui.DEFAULT_OUI.parent, prefix=".oui-dl-", suffix=".tmp")
+        tmp = Path(name)
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        n = oui.import_table(tmp)
+    except oui.OuiImportError as e:
+        print(f"scan: update-oui: the download was refused: {e}; or run `scan import-oui FILE`",
+              file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"scan: update-oui: cannot write the table under {oui.DEFAULT_OUI.parent}: "
+              f"{e.strerror or e}", file=sys.stderr)
+        return 1
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+    print(f"{n} vendors -> {oui.DEFAULT_OUI}")
+    return 0
+
+
+def cmd_import_oui(args) -> int:
+    try:
+        n = oui.import_table(Path(args.file))
+    except oui.OuiImportError as e:
+        print(f"scan: import-oui: {e}", file=sys.stderr)
+        return 1
+    print(f"{n} vendors -> {oui.DEFAULT_OUI}")
     return 0
 
 
@@ -1581,6 +1630,9 @@ def main(argv: list[str] | None = None) -> int:
     ev.set_defaults(func=cmd_eval)
     sub.add_parser("tools").set_defaults(func=cmd_tools)
     sub.add_parser("update-oui").set_defaults(func=cmd_update_oui)
+    io_ = sub.add_parser("import-oui", help="install an IEEE oui.csv fetched by hand")
+    io_.add_argument("file")
+    io_.set_defaults(func=cmd_import_oui)
     # the product loop's own number (spec §8d product loop `:483-485`): a site's rules as counts,
     # summed over its runs, with nothing but counts in it. No site folder is loaded, so a site whose
     # folder is gone still gets its runs counted.
