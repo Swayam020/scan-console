@@ -300,7 +300,7 @@ def _apply_recorded(state: RunState, ctx: StageContext) -> str | None:
 
 def _classified(ctx: StageContext, oui_table: dict) -> tuple[dict, str | None]:
     """(the classifier's {ip: {signature, why}}, None), or, when loading the ruleset (as
-    autofragile.extra_ports_or_why loads it) or classifying raises, (every live host with an open
+    autofragile.extra_ports_or_why loads it) or classifying raises, (every address with an open
     port in ports.json, unconfirmed ports included, as CLASSIFY_FAILED, the reason). A ports.json
     that cannot be read then raises: the hand-off fails closed on it."""
     try:

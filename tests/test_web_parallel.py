@@ -251,7 +251,7 @@ def test_a_stop_in_one_device_raises_and_no_device_calls_again(tmp_path):
     play = Play(tmp_path, stop_on={"192.0.2.4"}, hold_on={"192.0.2.7": 0.5})
     with pytest.raises(Stopped):
         run_web(tmp_path, play, table={ip: TABLE[ip] for ip in ("192.0.2.4", "192.0.2.7")})
-    assert sorted((ip_of(urls_of(a)[0]), "-stats" not in a) for a, _l in nuclei_calls(play)) == [
+    assert sorted((ip_of(urls_of(a)[0]), nuclei_pass_b(a)) for a, _l in nuclei_calls(play)) == [
         ("192.0.2.4", False), ("192.0.2.7", False)]
 
 

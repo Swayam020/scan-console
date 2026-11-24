@@ -225,7 +225,7 @@ def test_no_httpx_falls_back_to_as_under_scale(tmp_path):
 
     guard, result = run_web(tmp_path, {IP_A: ["Nginx"], IP_B: []}, tools=("nuclei",), on_b=on_b)
     assert sorted(a[1] for a in b_calls(guard)) == [f"http://{IP_A}:80", f"http://{IP_B}:80"]
-    assert all("-as" in a and "-t" not in a for a in b_calls(guard))
+    assert all("-as" in a and "-t" not in a and "-stats" not in a for a in b_calls(guard))   # R2
     c = result.counts
     assert c["pass_b_fallback"] == "httpx unusable" and c["pass_b_rule"] == "B-as/fallback"
     assert c["pass_b_services_without_tags"] == 1     # read from the -as logs, not a made-up 0
@@ -248,7 +248,7 @@ def test_unreadable_tag_map_falls_back_and_reports(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "PASS_B_TAGS_FILE", bad)
     guard, result = run_web(tmp_path, {IP_A: ["Nginx"]})
     (args,) = b_calls(guard)
-    assert "-as" in args and "-t" not in args
+    assert "-as" in args and "-t" not in args and "-stats" not in args               # R2
     assert result.counts["pass_b_fallback"].startswith("tag map unreadable: ")
     assert result.counts["pass_b_rule"] == "B-as/fallback"
 
@@ -265,7 +265,7 @@ def test_empty_tag_map_falls_back(tmp_path, monkeypatch):
 def test_no_templates_dir_falls_back(tmp_path):
     guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, tree=tmp_path / "missing-tree")
     (args,) = b_calls(guard)
-    assert "-as" in args and "-t" not in args
+    assert "-as" in args and "-t" not in args and "-stats" not in args               # R2
     assert result.counts["pass_b_fallback"] == "no templates dir"
 
 
@@ -274,6 +274,7 @@ def test_empty_tech_with_httpx_makes_no_pass_b(tmp_path):
     assert b_calls(guard) == []
     assert "pass_b_fallback" not in result.counts
     assert result.counts["pass_b_rule"] == "B-tech/v3"
+    assert result.counts["pass_b_total_requests"] == 0      # no B1 call: nothing sent, a true 0
 
 
 def test_a_failing_pass_b_call_is_not_pass_b_done(tmp_path):
@@ -432,6 +433,7 @@ def test_unrecognised_over_cap_name_runs_as_for_that_device_only(tmp_path):
                             tree=broad_tree(tmp_path))
     by_ip = {a[1]: a for a in b_calls(guard)}
     assert "-as" in by_ip[f"http://{IP_A}:80"] and "-t" not in by_ip[f"http://{IP_A}:80"]
+    assert "-stats" not in by_ip[f"http://{IP_A}:80"] and "-stats" in by_ip[f"http://{IP_B}:80"]
     assert by_ip[f"http://{IP_B}:80"][2:4] == ["-t", NGINX_TEMPLATE]
     c = result.counts
     assert c["pass_b_as_fallback"] == {"zebra": 1}
@@ -537,7 +539,8 @@ def test_a_b1_call_without_its_stats_line_leaves_the_total_not_available(tmp_pat
 
 
 def test_today_pass_b_has_no_stats_flag_and_no_total(tmp_path):
-    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, intensity=TODAY,
-                            on_b=_stats_writer(tmp_path, {IP_A: 40}))
+    def on_b(args):          # a stats line in today's own Pass B log: the total must still not read it
+        (tmp_path / web.PASS_B_LOG).write_text("[0:00:09] | Requests: 40/40 (100%)\n")
+    guard, result = run_web(tmp_path, {IP_A: ["Nginx"]}, intensity=TODAY, on_b=on_b)
     assert all("-stats" not in a for a in b_calls(guard))                 # R2: main's -as argv
     assert result.counts["pass_b_total_requests"] == "not available"
