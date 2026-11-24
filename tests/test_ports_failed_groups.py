@@ -1,7 +1,9 @@
 """ports: a failed confirmation group keeps naabu's ports (PORTS-FAIL-1, R27); pipeline accepts a
 partial upstream. Synthetic RFC 5737 addresses only."""
 import json
+import shutil
 import subprocess
+from pathlib import Path
 
 from helpers import FakeGuard, make_ctx, nmap_xml, tool_infos, xhost, xport
 from scanengine.intensity import SCALE, TODAY
@@ -39,6 +41,8 @@ def handler_for(tmp_path, found, bad=None, bad_kind="rc"):
 
 def run_ports(tmp_path, handler, intensity=SCALE):
     (tmp_path / "hosts.json").write_text(json.dumps(LIVE))
+    # make_ctx's config_dir is the run folder: without rules.yml the stage fails closed (Z3)
+    shutil.copy(Path(__file__).resolve().parents[1] / "config" / "rules.yml", tmp_path / "rules.yml")
     guard = FakeGuard(tmp_path, handler=handler)
     return ports.run(make_ctx(tmp_path, guard, profile={"top_ports": 100}, intensity=intensity,
                               tools=tool_infos("nmap", "naabu")))
@@ -58,6 +62,7 @@ def test_a_failed_group_is_partial_and_keeps_naabus_ports(tmp_path):
     assert {"service", "product", "version", "cpes", "scripts", "cert_sha1"} <= set(saved[B][0])
     assert [p["port"] for p in saved[A]] == [22] and "unconfirmed" not in saved[A][0]
     assert result.counts["open_ports"] == 4 and result.counts["scanner"] == "naabu+nmap"
+    assert "auto_fragile_fallback" not in result.counts      # the signature-port call worked
     assert not (tmp_path / "ports" / "1.xml").exists()       # half-written XML is not a result
 
 

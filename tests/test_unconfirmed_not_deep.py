@@ -125,6 +125,11 @@ def test_a_partial_ports_stage_still_gets_estimates_for_the_confirmed_hosts(tmp_
         d = tmp_path / sub
         d.mkdir()
         (d / "ports.json").write_text(json.dumps(table))
+        # beside it, as the ports stage writes it: the Z0.2 hand-off classifies from both, with
+        # the product rules (make_ctx's config_dir is the run folder)
+        (d / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": ""} for ip in table]))
+        (d / "rules.yml").write_text((Path(ports.__file__).parents[2] / "config" / "rules.yml")
+                                     .read_text())
 
         def discover(ctx):
             return StageResult("done", counts={"targets": 3, "live": 3})

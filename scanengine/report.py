@@ -38,11 +38,12 @@ from scanengine import (exceptions as site_exceptions, report_vulns, roles as ro
                         unclassified, vulns)
 from scanengine.estimate import duration_text, over_twice
 from scanengine.guard import _kill_group
-from scanengine.intensity import KEYS, PRESETS, Intensity, run_speed_line
+from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, clamp_to_ceiling,
+                                  nmap_lone_rate, run_speed_line)
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
-from scanengine.run import RunState
-from scanengine.scope import ip_key
+from scanengine.run import COUNTS_NOT_SHOWN, RunState
+from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.text import plural
 
@@ -419,10 +420,9 @@ def _scan_gaps(run: RunState) -> dict | None:
     return gaps
 
 
-def _speed_line(run: RunState) -> str | None:
-    """NETLIMIT-2: the speed words the approval used, from the run's own recorded intensity. None
-    for a run that recorded none (before schema 1.1) or one this reader cannot make sense of: the
-    template then says nothing rather than guess a speed."""
+def _resolved_intensity(run: RunState) -> Intensity | None:
+    """run.json's recorded intensity as an Intensity, or None for a run that recorded none (before
+    schema 1.1) or one this reader cannot make sense of."""
     raw = run.intensity
     try:
         if not isinstance(raw, dict) or raw.get("preset") not in PRESETS:
@@ -430,9 +430,123 @@ def _speed_line(run: RunState) -> str | None:
         values = {k: raw[k] for k in KEYS if raw.get(k) is not None}
         if any(type(v) is not int for v in values.values()):
             return None
-        return run_speed_line(Intensity(preset=raw["preset"], **values))
+        return Intensity(preset=raw["preset"], **values)
     except (TypeError, ValueError):
         return None
+
+
+def _speed_line(run: RunState) -> str | None:
+    """NETLIMIT-2: the speed words the approval used, from the run's own recorded intensity. None
+    for a run that recorded none (before schema 1.1) or one this reader cannot make sense of: the
+    template then says nothing rather than guess a speed."""
+    resolved = _resolved_intensity(run)
+    return run_speed_line(resolved) if resolved else None
+
+
+# --- Z7: the hosts the scanner judged fragile ------------------------------------------------------
+
+NOT_PROBED = ("versions", "SMB", "web", "TLS", "SSH")     # what a fragile host is never sent
+SIGNATURE_NAMES = (                                       # id prefix -> the words a reader gets
+    ("printer", "printer or multifunction device"), ("camera", "camera or recorder"),
+    ("ot-ics", "OT, ICS or building control"), ("medical", "medical device"),
+    ("hypervisor", "hypervisor host"), ("bmc", "server management controller"),
+    ("power", "UPS or power unit"), ("voip", "phone or phone adapter"),
+    ("network", "network device"), ("embedded", "embedded device"))
+PING_WORDS = {"missing": "missing", "rejected": "rejected", "no reply": "unanswered"}
+KNOWN_GAPS = ("Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, "
+              "9440), Hyper-V hosts (they look like Windows), and switches and firewalls with Dell, "
+              "HPE or Intel network cards that do not answer ping.")
+# the two signatures that are not a device kind: the check itself could not finish
+FALLBACKS = {"classification-failed": ("the check that judges hosts could not run",
+                                       "classification failed"),
+             "ports-fallback": ("the extra port listing the check needs did not finish",
+                                "port listing incomplete")}
+
+
+def _signature_name(signature) -> str:
+    sig = signature if isinstance(signature, str) else ""
+    if sig in FALLBACKS:
+        return FALLBACKS[sig][1]
+    return next((words for prefix, words in SIGNATURE_NAMES if sig.startswith(prefix)),
+                sig.replace("-", " ") or "unrecorded")
+
+
+def _rate_sentence(run: RunState) -> str | None:
+    """How hard port listing pressed on one device, by the scanner the ports stage recorded; None
+    when it recorded none or the run recorded no intensity (nothing is guessed)."""
+    resolved = _resolved_intensity(run)
+    scanner = (run.stages["ports"].counts or {}).get("scanner") if "ports" in run.stages else None
+    if resolved is None or scanner not in ("naabu+nmap", "nmap"):
+        return None
+    capped, _ = clamp_to_ceiling(resolved)
+    if scanner == "naabu+nmap":
+        return (f"Port listing ran at about {capped.port_device_rate} packets per second per "
+                f"device ({resolved.preset} preset).")
+    hosts = (run.stages["discover"].counts or {}).get("live") if "discover" in run.stages else None
+    hosts = hosts if type(hosts) is int and hosts > 0 else 1
+    return (f"Port listing ran by nmap at up to {nmap_lone_rate(resolved, hosts)} packets per second "
+            f"per call, shared by up to {NMAP_HOSTGROUP_MAX} hosts scanned at once, so the last "
+            "hosts of a call can get most of it.")
+
+
+def _site_nets(site: Site | None) -> tuple:
+    """The networks the site's own scope.fragile names (() for a run that recorded no site)."""
+    return site.scope().fragile if site else ()
+
+
+def _site_listed(nets: tuple, ip: str) -> bool:
+    addr = parse_ipv4(ip)
+    return addr is not None and any(addr in net for net in nets)
+
+
+def auto_only(auto_fragile, nets: tuple) -> frozenset:
+    """The addresses a run's auto-fragile set holds that the site's own list (`nets`) does not name:
+    the hosts whose advice says they are treated as fragile automatically (report and console
+    alike). Anything but a mapping is no set (a run that never classified, or a malformed one)."""
+    if not isinstance(auto_fragile, dict):
+        return frozenset()
+    return frozenset(ip for ip in auto_fragile if isinstance(ip, str) and not _site_listed(nets, ip))
+
+
+def auto_rows(run: RunState, nets: tuple) -> list[dict]:
+    """Addresses the scanner judged fragile that the site's own list does not name (an address on
+    both is the site's), address order."""
+    got = run.auto_fragile if isinstance(run.auto_fragile, dict) else {}
+    out = []
+    for ip in sorted(got, key=ip_key):
+        entry = got[ip] if isinstance(got[ip], dict) else {}
+        if not _site_listed(nets, ip):
+            out.append({"ip": ip, "signature": entry.get("signature"),
+                        "signature_name": _signature_name(entry.get("signature")),
+                        "why": entry.get("why") if isinstance(entry.get("why"), str) else ""})
+    return out
+
+
+def _auto_method(run: RunState, devices: list[dict], site: Site | None) -> dict | None:
+    """What section 7 says about auto-fragile hosts; None for a run that never classified (older
+    than schema 1.2), which keeps the one-count sentence and makes no new claim."""
+    if run.auto_fragile is None:
+        return None
+    nets = _site_nets(site)
+    rows = auto_rows(run, nets)
+    auto_only = {r["ip"] for r in rows}
+    # a device is the scanner's own find when one of its addresses is and none is the site's
+    n_auto_devices = sum(1 for d in devices if d.get("fragile") and
+                         any(ip in auto_only for ip in d.get("ips") or [])
+                         and not any(_site_listed(nets, ip) for ip in d.get("ips") or []))
+    n_site = sum(1 for d in devices if d.get("fragile")) - n_auto_devices
+    ping = (run.stages["discover"].counts or {}).get("ping") if "discover" in run.stages else None
+    fell_back = []
+    for sig, (cause, _) in FALLBACKS.items():
+        n = sum(1 for r in rows if r["signature"] == sig)
+        if n:
+            fell_back.append(f"{n} address(es) were treated as fragile because {cause}; they were not "
+                             "probed for that reason, not because they were found to be devices.")
+    # both counts are devices (Z0 final review S2); `rows` below still lists every auto address
+    return {"n_site": n_site, "n_auto": n_auto_devices, "rate": _rate_sentence(run),
+            "ping": f"Ping was {PING_WORDS[ping]}, so no host was judged by its TTL."
+            if ping in PING_WORDS else None,
+            "fallback": fell_back, "gaps": KNOWN_GAPS, "rows": rows, "not_probed": list(NOT_PROBED)}
 
 
 def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict | None,
@@ -455,6 +569,7 @@ def _method(run: RunState, devices: list[dict], site: Site | None, notes: dict |
         "stage_times": _stage_times(run),
         "speed": _speed_line(run),
         "tools": run.tools or {}, "fragile_devices": sum(1 for d in devices if d.get("fragile")),
+        "auto_fragile": _auto_method(run, devices, site),
         "site_scope": _site_scope(site) if site else None,
         "retention": _retention(site) if site else None,
         "analyst": {"included": notes is not None,
@@ -785,6 +900,7 @@ def render_html(ctx: dict, theme: Theme | None = None) -> str:
     return _ENV.get_template("report.html").render(
         ctx, names=names, extra_css=extra,
         house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"),
+        counts_not_shown=COUNTS_NOT_SHOWN,
         theme=theme.name if theme else None,
         theme_css=_theme_css(theme.name) if theme else "",
         theme_logo=_logo_or_none(theme))

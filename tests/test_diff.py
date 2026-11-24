@@ -230,6 +230,8 @@ def test_previous_run_takes_a_versions_partial_baseline_built_by_the_pipeline(tm
     run = tmp_path / "20261105_100000"
     run.mkdir()
     shutil.copy(Path(__file__).resolve().parents[1] / "config" / "rules.yml", run / "rules.yml")
+    (run / "hosts.json").write_text("[]")      # what ports leaves; the Z0.2 hand-off reads both
+    (run / "ports.json").write_text("{}")
     st = RunState(id=run.name, range="192.0.2.0/24", profile="standard", started="x", scanner_ip=None,
                   privileged=False, stages={s: StageState() for s in ("discover", "ports", "versions", "analyse")})
     reg = {"discover": lambda ctx: StageResult("done"), "ports": lambda ctx: StageResult("done"),

@@ -25,7 +25,11 @@ COMPLETE = ("done", "partial", "imported")
 # and is 1.0. A newer minor only adds keys, which `load` ignores; a newer major may change what a key
 # means, so `load` refuses it rather than misread a run. Bump the minor for an added key, the major
 # only for a change an older engine would misread.
-RUN_SCHEMA = "1.1"   # 1.1: `intensity` added
+# stage counts run.json keeps but no reader prints as a count (the console's stage table and the client
+# report's): an address list (Z3's ports fallback; its _count is shown instead), the estimate's basis
+# and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
+COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error")
+RUN_SCHEMA = "1.2"   # 1.1: `intensity` added; 1.2: `auto_fragile` added
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 
@@ -109,6 +113,11 @@ class RunState:
     # the resolved intensity the run used (dataclasses.asdict of scanengine.intensity.Intensity, after the
     # guard's last cap), so a run says how fast it really was. None in a run.json older than schema 1.1.
     intensity: dict | None = None
+    # Z0.2: the hosts this run's scanner judged fragile after `ports`, {ip: {"signature", "why"}}
+    # (scanengine.pipeline's hand-off). None = never classified (the hand-off did not run, or a
+    # run.json older than schema 1.2); {} = classified and none found. run_pipeline applies a
+    # recorded set before its first stage; an older engine's `load` drops the key.
+    auto_fragile: dict | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"

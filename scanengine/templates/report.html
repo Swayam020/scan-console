@@ -26,8 +26,8 @@
 </head>
 <body>
 {% macro counts_cell(counts) -%}
-{# estimate_s / actual_s are in the Stage times table, not repeated here #}
-{% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s", "estimate_basis")) | list if counts else [] %}
+{# estimate_s / actual_s are in the Stage times table; counts_not_shown = scanengine.run.COUNTS_NOT_SHOWN #}
+{% set shown = counts.items() | rejectattr(0, "in", ("estimate_s", "actual_s") + counts_not_shown) | list if counts else [] %}
 {% if shown %}{% for k, v in shown %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}—{% endif %}
 {%- endmacro %}
 {% macro host(ip) -%}
@@ -410,8 +410,31 @@ time it took; a stage that took more than twice its estimate is flagged.</p>
 {% endif %}
 {% if method.speed %}<p>Scan speed: {{ method.speed }}.</p>
 {% endif %}
+{% set af = method.auto_fragile %}
+{% if af is none %}
 <p>{{ method.fragile_devices }} host(s) on the site's fragile list were discovered and port-listed
 only, never probed for versions, SMB, web, TLS or SSH.</p>
+{% else %}
+<p>{{ af.n_site }} host(s) on the site's fragile list and {{ af.n_auto }} host(s) the scanner judged
+fragile were discovered and port-listed only, never probed for versions, SMB, web, TLS or SSH. The
+scanner judges a host after port listing, from its open ports, its ping reply and, on the local
+network, its network card's maker. So discovery and port listing reached every live host first.
+{{ af.rate or "" }}</p>
+<p>This doesn't protect a device that can't take a port scan: put it on the site's fragile list
+first. {{ af.gaps }}{% if af.ping %} {{ af.ping }}{% endif %}</p>
+{% for line in af.fallback %}<p>{{ line }}</p>
+{% endfor %}
+{% if af.rows %}
+<h3>Treated as fragile automatically</h3>
+<p class="quiet">Not probed for {{ af.not_probed | join(", ") }}; discovery and port listing only.</p>
+<table class="grid">
+<thead><tr><th>Address</th><th>Judged to be</th><th>What the scanner saw</th></tr></thead>
+<tbody>
+{% for r in af.rows %}<tr><td class="mono">{{ r.ip }}</td><td>{{ r.signature_name }}</td><td>{{ r.why }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% endif %}
 {% if method.tools %}
 <p class="quiet">The exact tools this run called, taken from run.json:</p>
 <table class="grid">

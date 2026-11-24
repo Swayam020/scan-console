@@ -13,7 +13,8 @@ measured or tabled in docs/superpowers/specs/2026-11-20-scan-speed-design.md ("s
 counted only where the product wires them today (ledger: Task 13 counts only what is wired).
 
 counts_in keys (the pipeline builds them from the upstream stages' recorded counts):
-  discover: targets            ports: hosts, ports ("full" or a number), naabu (bool)
+  discover: targets            ports: hosts, ports ("full" or a number), naabu (bool), extra (count of
+                               the extra call's ports, autofragile.extra_ports; absent = 0)
   versions / tls: with_open    web: with_open, web_split (bool)
 Where a stage's own input count is not recorded before it runs (version targets, web services, TLS
 targets), it is `with_open` (ports' recorded count of hosts with an open port) times the share spec 4
@@ -94,10 +95,13 @@ def _ports(c: dict, i: Intensity) -> int | None:
     if ports is None:
         return None
     confirm = hosts * CONFIRM_S_PER_LIVE_HOST
+    extra = _int(c, "extra") or 0           # the extra call: its ports on every live host, same rate
     if c.get("naabu", True):
-        return math.ceil(hosts * ports / naabu_rate(i, hosts) + confirm)
+        rate = naabu_rate(i, hosts)
+        return math.ceil(hosts * (ports + extra) / rate + confirm)
     # no naabu: one lone nmap connect scan of the top ports (capped at 1,000), the slow case (R13)
-    return math.ceil(hosts * min(ports, NMAP_TOP_MAX) / nmap_lone_rate(i, hosts) + confirm)
+    rate = nmap_lone_rate(i, hosts)
+    return math.ceil(hosts * (min(ports, NMAP_TOP_MAX) + extra) / rate + confirm)
 
 
 def _versions(c: dict, i: Intensity) -> int | None:

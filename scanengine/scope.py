@@ -13,6 +13,13 @@ engagement approving names and no range approves.
 `name_addresses` is the other non-file part: the addresses this run's name targets resolved to
 (scanengine.resolve). One is in scope for that run, for that name, wherever it lives — outside allow
 too, since the bound a name draws is the name, not the address. `deny` still wins.
+
+`auto_fragile` is the third: the addresses this run's scanner judged fragile itself, after port
+listing (Z0.2). `fragile` stays the site's file; `fragile_nets()` is the one set every fragile check
+reads — the file's networks and each auto address as a /32 — so a host the scanner judged fragile
+is refused a deep probe exactly like one the site listed (the guard's ONE-LIST #10 check reads
+`is_fragile` and `overlaps_fragile`). The auto set only grows: `with_auto_fragile` is a union, and
+every other copy (`narrowed`, `with_names`) keeps it. Each entry is a strict dotted quad.
 """
 import ipaddress
 import re
@@ -116,6 +123,25 @@ class Scope:
     fragile: tuple[Net, ...]
     limit: tuple[Net, ...] | None = None    # engagement ranges; None = the whole site, () = nothing
     name_addresses: NameMap = NameMap()     # what this run's name targets resolved to
+    auto_fragile: frozenset[str] = frozenset()   # judged fragile by this run's scanner (Z0.2)
+
+    def __post_init__(self) -> None:
+        # frozen, so a set handed in cannot be emptied from outside after the check; and every entry
+        # a strict dotted quad, so no spelling slips past `is_fragile` as a host it never matches.
+        if type(self.auto_fragile) is not frozenset:
+            raise TypeError(f"auto_fragile must be a frozenset of IPv4 addresses, "
+                            f"not {type(self.auto_fragile).__name__}")
+        bad = [ip for ip in self.auto_fragile if not isinstance(ip, str) or parse_ipv4(ip) is None]
+        if bad:
+            raise ValueError(f"auto_fragile entry {bad[0]!r} is not an IPv4 address")
+        auto = tuple(Net(f"{ip}/32") for ip in sorted(self.auto_fragile, key=ip_key))
+        # derived once, not fields, not compared: the nets every fragile check reads, and the auto
+        # addresses as ints for an O(1) test (Z1 review minor 1: under the classifier-failed fallback
+        # every open-port host is auto, so a scan per call would be O(N) per filter pass). Only
+        # __post_init__ sets them; `replace` re-runs it, so they never fall out of step except
+        # through a deliberate object.__setattr__ (Z1 review minor 2).
+        object.__setattr__(self, "_fragile_nets", self.fragile + auto)
+        object.__setattr__(self, "_auto_ints", frozenset(int(n.network_address) for n in auto))
 
     @classmethod
     def load(cls, config_dir: Path) -> "Scope":
@@ -170,15 +196,29 @@ class Scope:
         """This scope, plus the addresses the run's name targets resolved to: a copy, as narrowed."""
         return replace(self, name_addresses=names)
 
+    def with_auto_fragile(self, ips: Iterable[str]) -> "Scope":
+        """This scope, plus addresses the scanner judged fragile: a copy whose auto set is the old
+        one and these, so it can only grow. A non-IPv4 entry is refused (ValueError)."""
+        if isinstance(ips, (str, bytes)):
+            raise ValueError(f"auto_fragile takes a list of addresses, not one string {ips!r}")
+        return replace(self, auto_fragile=self.auto_fragile | frozenset(ips))   # checked on init
+
+    def fragile_nets(self) -> tuple[Net, ...]:
+        """Every network a deep probe may not touch: the site's `scope.fragile`, then each address
+        the scanner judged fragile as a /32: the one set `is_fragile` and `overlaps_fragile`
+        read."""
+        return self._fragile_nets
+
     def is_fragile(self, ip: str) -> bool:
         addr = parse_ipv4(ip)
-        return addr is not None and any(addr in f for f in self.fragile)
+        return addr is not None and (int(addr) in self._auto_ints
+                                     or any(addr in f for f in self.fragile))
 
     def overlaps_fragile(self, net: Net) -> bool:
         """Whether a range holds any fragile address: the guard's check for a range target on a
-        probe a fragile host may not get (ONE-LIST #10). A set that widens `is_fragile` (Z0.2's
-        auto-fragile hosts) must widen this too."""
-        return any(net.overlaps(f) for f in self.fragile)
+        probe a fragile host may not get (ONE-LIST #10). It reads `fragile_nets()`, as
+        `is_fragile` does, so an auto-fragile host (Z0.2) is refused on both paths."""
+        return any(net.overlaps(f) for f in self.fragile_nets())
 
     def hosts(self, cidr: str, exclude: set[str] = frozenset()) -> list[str]:
         net = ipaddress.IPv4Network(cidr)

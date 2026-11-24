@@ -53,6 +53,14 @@ the grammar already refuses a fragile pin, and a plain pin of a name that also r
 address is allowed (R10-2). A refusal here in a real run is a stage bug: with today's stages it
 never fires.
 
+The scanner's own fragile judgement (Z0.2) reaches this check through `widen_scope`: after `ports`,
+the pipeline's hand-off hands the guard the scope with the auto-fragile hosts added, and the guard
+swaps it into its `Ctx` (frozen, so a new one). It takes only a superset: the same allow, deny,
+limit and names, and fragile networks that cover every one the old scope had, so the hand-off can
+add fragile hosts and nothing else; anything else is refused (Refused, audited) and the old scope
+stays. Both outcomes are audited (WIDENED / REFUSED). A refusal names a host the scanner judged
+fragile, and not the site's file, as `(auto-fragile)`.
+
 The one external process that does not start through `call` is the SIEM's ssh session
 (scanengine/wazuh.py): it needs the script on stdin, the SSH_ASKPASS environment and its stdout
 back, which `call` (stdin closed, output to a log) does not carry. It still never starts around the
@@ -68,6 +76,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -79,13 +88,44 @@ from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, R
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
-from scanengine.scope import Net, parse_ipv4
+from scanengine.scope import Net, Scope, ip_key, parse_ipv4
 
 WINDOW_ENDED = "engagement window ended"
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
 SLOTTED = ("nuclei", "nmap", "testssl", "naabu")   # the families slots_of sizes; others get 1 slot
 FRAGILE_REFUSAL = "fragile (scope.fragile): only discovery and port listing may touch "
+# a refusal that touches a host the scanner judged fragile (Z0.2); each such host is marked
+AUTO_FRAGILE_REFUSAL = ("fragile (scope.fragile, or auto-fragile: judged by this run's scanner): "
+                        "only discovery and port listing may touch ")
+AUTO_MARK = " (auto-fragile)"
+WIDEN = "widen_scope"            # the scope swap's name on its audit line (it is no tool)
+
+
+def widen_refusal(old: Scope, new) -> str | None:
+    """Why `new` may not replace `old` as a guard's scope, or None: it must be a Scope with the
+    same allow, deny, limit and names, whose fragile networks cover every network of the old
+    one's `fragile_nets()` (the site file and the auto set). So a swap can only add fragile hosts.
+    tests/helpers.FakeGuard.widen_scope asks the same question.
+
+    Coverage is per old network: each must sit inside ONE new network. A site network re-split
+    into smaller ones that together cover it is refused (fail closed); it cannot happen today,
+    since with_auto_fragile never changes `fragile`. Exactly a Scope, not a subclass: a subclass
+    could answer is_fragile its own way."""
+    if type(new) is not Scope:
+        return f"scope change refused: widen_scope takes a Scope, not {type(new).__name__}"
+    same = "a widened scope keeps the same allow, deny, limit and names"
+    for label, a, b in (("allow", old.allow, new.allow), ("deny", old.deny, new.deny),
+                        ("limit", old.limit, new.limit),
+                        ("names", old.name_addresses, new.name_addresses)):
+        if a != b:
+            return f"scope change refused: {label} differs ({same})"
+    kept = new.fragile_nets()
+    lost = [str(net) for net in old.fragile_nets() if not any(net.subnet_of(k) for k in kept)]
+    if lost:
+        return ("scope change refused: the new scope's fragile networks leave out "
+                + ", ".join(lost) + " (a widened scope only adds fragile hosts)")
+    return None
 
 
 def siem_ssh_argv(args: list[str], siem_host: str | None) -> list[str]:
@@ -182,7 +222,32 @@ class Guard:
                        else scope.overlaps_fragile(net))]
         if touched:
             touched.sort(key=lambda host: (nets[host].network_address, nets[host].prefixlen))
-            raise Refused(FRAGILE_REFUSAL + ", ".join(touched))
+            # a target that holds an address the scanner judged fragile and the site's file does
+            # not list says so, a range that also holds a site network included
+            # (a refusal is rare, so a walk of the auto set here costs nothing in a normal run)
+            unlisted = [net for net in (Net(f"{ip}/32") for ip in scope.auto_fragile)
+                        if not any(net.subnet_of(f) for f in scope.fragile)]
+            auto = {host for host in touched if any(nets[host].overlaps(a) for a in unlisted)}
+            if not auto:
+                raise Refused(FRAGILE_REFUSAL + ", ".join(touched))
+            raise Refused(AUTO_FRAGILE_REFUSAL + ", ".join(
+                host + AUTO_MARK if host in auto else host for host in touched))
+
+    def widen_scope(self, scope: Scope) -> None:
+        """Swap `scope` into this guard's Ctx (Z0.2 hand-off: the scope with the auto-fragile hosts
+        added), so every later call is vetted, and #10-checked, against it. Refused (audited, the
+        old scope kept) unless it is a superset of the current one (`widen_refusal`). The pipeline
+        calls it between stages, when no call is in flight; a call that reads `self.ctx` reads
+        either the old Ctx or the new one, never half of each."""
+        with self._lock:
+            problem = widen_refusal(self.ctx.scope, scope)
+            if problem is None:
+                self.ctx = replace(self.ctx, scope=scope)
+        if problem is not None:
+            self._audit({"result": "REFUSED", "tool": WIDEN, "args": [], "reason": problem})
+            raise Refused(problem)
+        self._audit({"result": "WIDENED", "tool": WIDEN, "args": [],
+                     "auto_fragile": sorted(scope.auto_fragile, key=ip_key)})
 
     def _audit_allowed(self, tool: str, final: list[str], targets: list[str],
                        names: tuple[str, ...], slot: Slot | None = None,

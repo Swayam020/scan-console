@@ -209,7 +209,7 @@ def test_schema_and_readers_accept_the_new_keys(tmp_path):
     raw = json.loads((run / "run.json").read_text())
     check_schema(raw, run / "run.json")
     assert RunState.load(run).stages["discover"].counts["live"] == 3
-    assert raw["schema_version"] == "1.1"
+    assert raw["schema_version"] == "1.2"     # the estimate keys added none; 1.2 is auto_fragile
 
 
 # --- the words -----------------------------------------------------------------------------------
@@ -305,6 +305,9 @@ def test_half_minutes_round_up():                                 # S3
 def _planted(tmp_path, ports, versions=None):
     run = setup(tmp_path)
     (run / "ports.json").write_text(json.dumps(ports))
+    # what the ports stage writes beside it: the Z0.2 hand-off classifies from both (off-link hosts
+    # with no ping data, so no signature fires on these web ports)
+    (run / "hosts.json").write_text(json.dumps([{"ip": ip, "mac": ""} for ip in ports]))
     if versions is not None:
         (run / "versions.json").write_text(json.dumps(versions))
     return run
@@ -337,11 +340,17 @@ def test_exact_counts_at_stage_start(tmp_path):                   # R25 deviatio
 
 
 def test_share_fallback_is_recorded(tmp_path):
+    from scanengine.pipeline import _counts_in
     run = setup(tmp_path)                                         # no ports.json at all
-    counts = _stage_counts(run, "versions", 54)
-    assert counts["estimate_basis"] == "share" and counts["estimate_s"] > 0
-    tls_counts = _stage_counts(setup(_mk(tmp_path, "t")), "tls", 54)  # no versions.json or httpx.json
-    assert tls_counts["estimate_basis"] == "share"
+    state = new_state(["discover", "ports", "versions"])
+    state.stages["ports"] = StageState("done", counts={"hosts": 6, "with_open": 54})
+    cin = _counts_in("versions", state, make_ctx(run, intensity=SCALE))
+    assert cin == {"with_open": 54, "basis": "share"} and estimate("versions", cin, SCALE) > 0
+    # in a run, a done ports stage with no ports.json cannot be judged (Z0.2 hand-off): versions is
+    # skipped, so this basis is only what _counts_in says, as above
+    assert "estimate_basis" not in _stage_counts(setup(_mk(tmp_path, "v")), "versions", 54)
+    tls_counts = _stage_counts(_planted(_mk(tmp_path, "t"), {"192.0.2.1": []}), "tls", 54)
+    assert tls_counts["estimate_basis"] == "share"             # no versions.json or httpx.json
 
 
 def test_report_counts_cell_and_skipped_stage(tmp_path):          # m2, m3
@@ -406,7 +415,8 @@ def test_web_counts_a_host_without_a_versions_entry(tmp_path):     # N4
     p80 = {"port": 80, "proto": "tcp", "service": "http", "product": ""}
     p443 = {"port": 443, "proto": "tcp", "service": "https", "product": ""}
     ports = {"192.0.2.1": [p80], **{f"192.0.2.{n}": [p443] for n in range(2, 14)}}
-    versions = {"192.0.2.1": {"ports": [{"port": 80, "service": "http", "scripts": ""}]}}
+    versions = {"192.0.2.1": {"ports": [{"port": 80, "proto": "tcp", "service": "http",
+                                         "scripts": ""}]}}
     from scanengine.stages import web
     urls = len(web._candidates(versions, ports))
     assert urls == 1 + 12 * 2                  # 443 is probed as https then http, no entry needed
@@ -417,9 +427,9 @@ def test_web_counts_a_host_without_a_versions_entry(tmp_path):     # N4
 
 
 def test_exact_tls_count(tmp_path):
-    run = _planted(_mk(tmp_path, "t"), {"192.0.2.1": [{"port": 443}]},
-                   {"192.0.2.1": {"ports": [{"port": 443, "service": "https", "scripts": "",
-                                             "product": ""}]}})
+    run = _planted(_mk(tmp_path, "t"), {"192.0.2.1": [{"port": 443, "proto": "tcp"}]},
+                   {"192.0.2.1": {"ports": [{"port": 443, "proto": "tcp", "service": "https",
+                                             "scripts": "", "product": ""}]}})
     got = _stage_counts(run, "tls", 1)
     assert got["estimate_basis"] == "exact" and got["estimate_s"] == 60   # 1 target, 1 round
 
@@ -429,7 +439,11 @@ def test_estimate_basis_stays_out_of_the_words():                  # N5
     counts = {"live": 3, "estimate_s": 60, "estimate_basis": "exact"}
     assert views.counts_text(counts) == "live 3 · estimate 1 min"
     js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text()
-    assert 'key !== "estimate_basis"' in js
+    # app.js hides it through its HIDDEN_COUNTS list (= scanengine.run.COUNTS_NOT_SHOWN, tied by
+    # tests/test_z0_leftovers.py); the page must still never print the basis
+    hidden = re.search(r"const HIDDEN_COUNTS = \[([^\]]*)\]", js)
+    assert hidden and '"estimate_basis"' in hidden.group(1)
+    assert "!HIDDEN_COUNTS.includes(key)" in js
 
 
 def test_share_basis_after_a_partial_ports_stage_counts_only_confirmed_hosts(tmp_path, monkeypatch):
@@ -453,3 +467,117 @@ def test_share_basis_after_a_partial_ports_stage_counts_only_confirmed_hosts(tmp
                          make_ctx(run, intensity=SCALE, profile={}), {}, reg)
     assert state.stages["tls"].counts["estimate_basis"] == "share"
     assert seen["tls"]["with_open"] == 2          # recorded count is 4; two hosts have no confirmed port
+
+
+# --- Z4: the ports estimate bills the extra call (RZ-4) -------------------------------------------
+from scanengine import autofragile, rules                      # noqa: E402
+from helpers import tool_infos                                  # noqa: E402
+
+# the design's time table: hosts x 27 / rate (naabu_rate or nmap_lone_rate), in seconds
+Z4_CELLS = [(SCALE, 254, True, 6.9), (SCALE, 254, False, 22.9),
+            (SCALE, 1000, True, 27.0), (SCALE, 1000, False, 90.0),
+            (TODAY, 254, True, 22.9), (TODAY, 254, False, 22.9),
+            (TODAY, 1000, True, 90.0), (TODAY, 1000, False, 90.0)]
+
+
+def _real_ruleset():
+    return rules.load_layers(CONFIG / "rules.yml", None)
+
+
+@pytest.mark.parametrize("preset,hosts,naabu,seconds", Z4_CELLS)
+def test_z4_table_cell(preset, hosts, naabu, seconds):
+    n = len(autofragile.extra_ports({"top_ports": 100}, (), _real_ruleset(), naabu))
+    assert n == 27                                  # the length comes from extra_ports, not typed here
+    base = {"hosts": hosts, "ports": 100, "naabu": naabu}
+    added = estimate("ports", {**base, "extra": n}, preset) - estimate("ports", base, preset)
+    assert abs(added - seconds) <= 1                # whole-second ceilings
+
+
+def test_z4_full_with_naabu_bills_nothing():
+    rs = _real_ruleset()
+    assert autofragile.extra_ports({"top_ports": "full"}, (), rs, True) == []
+    base = {"hosts": 254, "ports": "full", "naabu": True}
+    assert estimate("ports", {**base, "extra": 0}, SCALE) == estimate("ports", base, SCALE)
+
+
+def test_z4_full_without_naabu_bills_the_call():
+    n = len(autofragile.extra_ports({"top_ports": "full"}, (), _real_ruleset(), False))
+    assert n == 27
+    base = {"hosts": 1000, "ports": "full", "naabu": False}
+    assert estimate("ports", {**base, "extra": n}, SCALE) - estimate("ports", base, SCALE) in (90, 91)
+
+
+def _ports_counts(run, profile, tools, **kw):
+    reg = {"discover": lambda c: StageResult("done", counts={"targets": 6, "live": 6}),
+           "ports": lambda c: StageResult("done", counts={"hosts": 6, "with_open": 1})}
+    captured = {}
+    orig = pipeline._counts_in
+
+    def spy(name, state, ctx):
+        out = orig(name, state, ctx)
+        if name == "ports":
+            captured.update(out)
+        return out
+    pipeline._counts_in = spy
+    try:
+        run_pipeline(new_state(["discover", "ports"]),
+                     make_ctx(run, intensity=SCALE, profile=profile, tools=tools, **kw), {}, reg)
+    finally:
+        pipeline._counts_in = orig
+    return captured
+
+
+def test_z4_counts_in_takes_the_list_length_from_extra_ports(tmp_path):
+    run = setup(tmp_path)
+    for profile, naabu, ports_extra in [({"top_ports": 100}, True, ()),
+                                        ({"top_ports": 1000, "extra_ports": [11434, 7860]}, True,
+                                         (8080,)),
+                                        ({"top_ports": "full"}, True, ()),
+                                        ({"top_ports": "full"}, False, ())]:
+        tools = tool_infos("nmap", "naabu") if naabu else tool_infos("nmap")
+        got = _ports_counts(run, profile, tools, ports_extra=ports_extra)
+        assert got["extra"] == len(autofragile.extra_ports(profile, ports_extra, _real_ruleset(),
+                                                           naabu))
+        assert "basis" not in got
+    assert _ports_counts(run, {"top_ports": "full"}, tool_infos("nmap", "naabu"))["extra"] == 0
+
+
+def test_z4_broken_ruleset_bills_what_the_stage_scans(tmp_path):
+    run = setup(tmp_path)
+    (run / "rules.yml").write_text("fragile: [this is not a signature]\n")
+    tools = tool_infos("nmap", "naabu")
+    profile = {"top_ports": 1000, "extra_ports": [11434, 7860]}
+    got = _ports_counts(run, profile, tools, ports_extra=(7860, 8080))
+    assert got["extra"] == 3                         # profile + site extras, once each: no signature ports
+    assert got["basis"] == "signature_ports_failed" and got["extra_error"]
+    (run / "rules.yml").unlink()                     # no file at all: the same
+    assert _ports_counts(run, {"top_ports": 100}, tools)["extra"] == 0
+    full = _ports_counts(run, {"top_ports": "full"}, tools)      # full with naabu still bills 0
+    assert full["extra"] == 0
+
+
+def test_z4_failure_reaches_run_json_with_its_error(tmp_path):
+    run = setup(tmp_path)
+    (run / "rules.yml").write_text("fragile: [broken]\n")
+    state = run_pipeline(new_state(["discover", "ports"]),
+                         make_ctx(run, intensity=SCALE, tools=tool_infos("nmap", "naabu")), {},
+                         {"discover": lambda c: StageResult("done", counts={"targets": 6, "live": 6}),
+                          "ports": lambda c: StageResult("done", counts={})})
+    c = state.stages["ports"].counts
+    assert c["estimate_s"] > 0 and c["estimate_basis"] == "signature_ports_failed"
+    assert c["estimate_extra_error"]
+    from app.views import HIDDEN_COUNTS
+    assert "estimate_extra_error" in HIDDEN_COUNTS
+
+
+def test_z4_site_rules_reaching_the_helper(tmp_path):
+    run = setup(tmp_path)
+    tools = tool_infos("nmap", "naabu")
+    bad = tmp_path / "bad.yml"                       # reuses a built-in id: a load error
+    bad.write_text("fragile:\n  - id: printer-ports\n    when: { ports_any: [1] }\n")
+    got = _ports_counts(run, {"top_ports": 100}, tools, site_rules=bad)
+    assert got["basis"] == "signature_ports_failed" and "built-in" in got["extra_error"]
+    good = tmp_path / "good.yml"
+    good.write_text("fragile:\n  - id: site-lab-plc\n    when: { ports_any: [8888] }\n")
+    got = _ports_counts(run, {"top_ports": 100}, tools, site_rules=good)
+    assert got["extra"] == 27 and "basis" not in got

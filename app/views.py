@@ -4,7 +4,7 @@ from datetime import datetime
 
 from app.rundata import COMPLETE
 from scanengine.estimate import duration_text
-from scanengine.run import RunState
+from scanengine.run import COUNTS_NOT_SHOWN, RunState
 from scanengine.text import plural              # re-exported: templates use it as a filter
 
 # A run goes running -> done | partial | stopped | interrupted; failed is the manager's word for an
@@ -84,7 +84,10 @@ QUIET_COUNTS = ("unparsed", "errors", "dropped", "rule_errors")
 
 
 # the two times each stage records (scanengine.estimate, Z0): read as times, not as "estimate s 120"
-HIDDEN_COUNTS = ("estimate_basis",)     # run.json keeps it; the run page does not print it
+# run.json keeps these; the run page does not print them. auto_fragile_fallback is an address
+# list (Z3): the page prints auto_fragile_fallback_count instead; estimate_extra_error (Z4) is the
+# estimate's fallback reason
+HIDDEN_COUNTS = COUNTS_NOT_SHOWN                 # scanengine.run: shared with the client report
 TIME_COUNTS = {"estimate_s": "estimate", "actual_s": "took"}
 
 

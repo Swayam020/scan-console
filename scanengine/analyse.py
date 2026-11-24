@@ -14,6 +14,12 @@ from scanengine.scope import Scope
 # maker) cannot be given: said in the findings, never left for the reader to infer.
 NO_VENDOR_TABLE = ("IEEE vendor table missing: every vendor reads unknown and roles given by vendor "
                    "(e.g. cameras by maker) were not assigned; run `scan update-oui` and rebuild")
+# what the same gap costs a scan (Z0: the fragile check needs vendors for on-link hosts, and fails
+# closed without them), for the doctor's line before a run (Z0 final review S3)
+NO_VENDOR_TABLE_RUN = ("IEEE vendor table missing: if any host is on the local network the fragile "
+                       "check cannot run, so every live host with an open port is treated as fragile "
+                       "and gets no version, web, TLS, SMB or SSH probe; run `scan update-oui` before "
+                       "the scan")
 
 
 def _run_record(run_dir: Path) -> dict:
