@@ -499,6 +499,15 @@ def _site_listed(nets: tuple, ip: str) -> bool:
     return addr is not None and any(addr in net for net in nets)
 
 
+def auto_only(auto_fragile, nets: tuple) -> frozenset:
+    """The addresses a run's auto-fragile set holds that the site's own list (`nets`) does not name:
+    the hosts whose advice says they are treated as fragile automatically (report and console
+    alike). Anything but a mapping is no set (a run that never classified, or a malformed one)."""
+    if not isinstance(auto_fragile, dict):
+        return frozenset()
+    return frozenset(ip for ip in auto_fragile if isinstance(ip, str) and not _site_listed(nets, ip))
+
+
 def auto_rows(run: RunState, nets: tuple) -> list[dict]:
     """Addresses the scanner judged fragile that the site's own list does not name (an address on
     both is the site's), address order."""

@@ -116,3 +116,47 @@ def test_a_maker_the_old_terms_caught_by_accident_stays_fragile(vendor, ports):
 @pytest.mark.parametrize("vendor", ["Dell Inc.", "Dell EMC", "Dell Technologies"])
 def test_dell_itself_is_still_excluded_from_the_embedded_row(vendor):
     assert fragile_hit(device(vendor, (80, 443)), WHEN["embedded-unknown-maker"]) is None
+
+
+# R6 re-review minor 1: every IEEE org the OLD bare terms (zte, avm, dell, hewlett, sharp) matched
+# (research/sources/R6-oui-vendor-strings.txt; the zte list is cut at 12 of 13 there), each either
+# still fragile on ports its old row fired on, or dropped ON PURPOSE (another maker's name, not
+# fragile gear, one OUI each; R6 note + review). A later term change that drops one of the kept
+# makers, or an org added to neither list, fails here.
+NET, BMC, PRN, CAM, EMB = ("network-maker", "bmc-maker", "printer-maker", "camera-maker",
+                          "embedded-unknown-maker")
+# org -> (ports its old row fired on, the signature that must catch it now). The signature is
+# pinned, not just "some row": on web ports embedded-unknown-maker catches any unknown vendor, so
+# a bare "still fragile" would not notice a printer term being dropped (follow-up re-review).
+STILL_FRAGILE = {
+    "zte corporation": ((22, 7547), NET), "Aztech Electronics Pte Ltd": ((22, 7547), NET),
+    "ZTEC Instruments, Inc.": ((22, 7547), NET), "Naztec, Inc.": ((22, 7547), NET),
+    "Aztek Networks, Inc.": ((22, 7547), NET),
+    "AVM Audiovisuelles Marketing und Computersysteme GmbH": ((22, 7547), NET),
+    "AVM GmbH": ((22, 7547), NET), "AVM ELECTRONICS PTE LTD": ((22, 7547), NET),
+    "Dell Inc.": ((22, 5900), BMC), "Dell EMC": ((22, 5900), BMC),
+    "Dell Technologies": ((22, 5900), BMC), "Dell": ((22, 5900), BMC),
+    "Italdata Ingegneria dell'Idea S.p.A.": ((80, 443), EMB),
+    "Hewlett Packard Enterprise": ((80, 443), BMC), "Hewlett Packard": ((80, 443), PRN),
+    "SHARP Corporation": ((80, 443), PRN), "SHARP CORPORATION": ((80, 443), PRN),
+    "SHARP Corporation.": ((80, 443), PRN),
+    "Zhuhai Raysharp Technology Co.,Ltd": ((80, 443), CAM),
+    "NewSharp Technology(SuZhou)Co,Ltd": ((80, 443), EMB), "HISHARP": ((80, 443), EMB),
+}
+DROPPED_ON_PURPOSE = {
+    "Shenztech Ltd", "PRIZOR VIZTECH LIMITED", "Kaztek Systems",
+    "Hella Sonnen- und Wetterschutztechnik GmbH", "Aztek, Inc.", "Aztech Associates Inc.",
+    "AZTEQ Mobile", "Navman New Zealand", "Modelleisenbahn GmbH", "DellKing Industrial Co., Ltd",
+}
+OLD_TERMS = ("zte", "avm", "dell", "hewlett", "sharp")
+
+
+def test_every_old_match_is_kept_or_dropped_on_purpose():
+    orgs = set(STILL_FRAGILE) | DROPPED_ON_PURPOSE
+    assert not set(STILL_FRAGILE) & DROPPED_ON_PURPOSE
+    assert all(any(t in o.lower() for t in OLD_TERMS) for o in orgs)
+
+
+@pytest.mark.parametrize("vendor,ports,sig", sorted((v, p, g) for v, (p, g) in STILL_FRAGILE.items()))
+def test_an_old_match_that_is_fragile_gear_stays_fragile(vendor, ports, sig):
+    assert first(vendor, ports) == sig

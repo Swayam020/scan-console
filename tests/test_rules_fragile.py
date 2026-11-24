@@ -85,6 +85,9 @@ BAD_ENTRIES = [
     ("ttl family unknown", {"id": "x", "when": {"ttl_family": "printer"}}),
     ("ttl family empty", {"id": "x", "when": {"ttl_family": []}}),
     ("list_ports not bool", {"id": "x", "when": {"ports_any": [502]}, "list_ports": "no"}),
+    # a blank id would be recorded as a blank signature, which a rebuild refuses (Z0 follow-up b)
+    ("id blank", {"id": " ", "when": {"ports_any": [502]}}),
+    ("id whitespace", {"id": "\t\n", "when": {"ports_any": [502]}}),
 ]
 
 
