@@ -270,3 +270,21 @@ def test_gateway_mac_is_lowercased_at_the_source():
     neigh = "192.0.2.1 dev eth0 lladdr 00:00:5E:00:53:01 REACHABLE\n"
     (net,) = propose(addr("eth0", "192.0.2.10/24"), route, neigh).networks
     assert net.gateway_mac == "00:00:5e:00:53:01"
+
+
+def test_wired_and_wifi_on_one_network_keep_the_routed_interface_and_its_gateway():
+    """Laptop real-host test 24 Nov (D): a docked laptop lists the wired address first while the
+    default route goes through Wi-Fi; the proposal keeps the routed interface, so the gateway binds."""
+    text = addr("eth0", "192.0.2.20/24") + addr("wlan0", "192.0.2.30/24", 3)
+    route = "203.0.113.1 via 192.0.2.1 dev wlan0 src 192.0.2.30\n"
+    neigh = "192.0.2.1 dev wlan0 lladdr 00:00:5e:00:53:01 REACHABLE\n"
+    (net,) = propose(text, route, neigh).networks
+    assert (net.iface, net.scanner_ip, net.gateway_mac) == ("wlan0", "192.0.2.30", "00:00:5e:00:53:01")
+
+
+def test_the_kernels_source_address_is_the_scanner_ip():
+    """(A) a secondary address listed first does not become scanner_ip."""
+    text = addr("eth0", "192.0.2.40/24") + addr("eth0", "192.0.2.10/24", 3)
+    route = "203.0.113.1 via 192.0.2.1 dev eth0 src 192.0.2.10\n"
+    (net,) = propose(text, route, "").networks
+    assert net.scanner_ip == "192.0.2.10"

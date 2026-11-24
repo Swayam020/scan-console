@@ -32,6 +32,7 @@ GATEWAY_NEIGH_STATES = frozenset(NEIGH_LIVE) | {"PERMANENT"}
 NO_GATEWAY_COST = "a move is detected by the address range only"
 _VIA_RE = re.compile(r"\bvia (\d+\.\d+\.\d+\.\d+)")
 _DEV_RE = re.compile(r"\bdev (\S+)")
+_SRC_RE = re.compile(r"\bsrc (\d+\.\d+\.\d+\.\d+)")
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,13 @@ def propose(addr_text: str, route_text: str, neigh_text: str) -> Proposal:
     networks: dict[str, Network] = {}
     excluded: list[tuple[str, str]] = []
     notes: list[str] = []
-    for ip, (iface, subnet) in parse_ip_addr(addr_text).items():
+    src = _SRC_RE.search(route_text)
+    src = src.group(1) if src else None
+    # two addresses on one network (wired + Wi-Fi, or an alias) keep the one the kernel routes through:
+    # the default route's interface first, then its source address, then the listed order
+    ordered = sorted(parse_ip_addr(addr_text).items(),
+                     key=lambda kv: (kv[1][0] != via_dev, kv[0] != src))
+    for ip, (iface, subnet) in ordered:
         label = f"{iface} {ip}/{subnet.prefixlen}"
         if iface.startswith("lo"):
             excluded.append((label, R_LOCAL))
