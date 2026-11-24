@@ -38,6 +38,12 @@
                                       address count, discover estimate and a token; only that token
                                       writes sites/<site>/authorisation.yml and its audit line.
                                       Refused on sites/example and on a site with any engagement
+  scan scope propose --site S [--remove CIDR]… [--write] [--replace] [--json]
+                                      the network this machine is on (its own interfaces and
+                                      gateway), what was left out and why, the discover estimate
+                                      and the token scan site authorise accepts; --write makes it
+                                      scope.allow (refused over a hand-edited one unless --replace,
+                                      and on sites/example); one network per scan for now
   scan engagement new --site S --id ID --approver-name N --approver-role R --approver-email E
                       --profiles quick,standard --from ISO --to ISO
                       [--ranges A,B] [--hosts H1,H2] [--approved-on YYYY-MM-DD]
@@ -140,7 +146,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from scanengine import (accuracy, analyst, authorisation, baseline, cdn, doctor, engagement, engineversion,
-                        environment, evalcorpus,
+                        environment, estimate, evalcorpus,
                         hostscope, inventory, onboarding, oui, purge, purge_delete, report,
                         report_vulns, resolve, rulestats, scopeprop, siem, tools, vulns)
 from scanengine import exceptions as site_exceptions
@@ -1022,6 +1028,92 @@ def cmd_site_authorise(args) -> int:
     return 0
 
 
+ONE_NETWORK = "one network per scan for now: drop the others with --remove CIDR"   # ONECLICK-2 F
+
+
+def _gateway_text(n: scopeprop.Network) -> str:
+    if n.gateway_mac:
+        return f"{n.gateway_ip} ({n.gateway_mac.lower()})"
+    if n.gateway_ip:
+        return f"{n.gateway_ip}: {authorisation.GATEWAY_RETRY}"
+    return f"none recorded: {scopeprop.NO_GATEWAY_COST}"     # ONECLICK-3: allowed, and what it costs
+
+
+def cmd_scope_propose(args) -> int:
+    """`scan scope propose` (Z0.1): the network this machine is on, read from its own interfaces and
+    gateway, shown with what was left out and why, the discover estimate and the token `scan site
+    authorise` accepts for it; `--write` makes it the site's scope.allow (`onboarding.
+    write_proposed_scope`). Nobody types a range (D-25): `--remove` can only drop a proposed network.
+    One network per run for now (ONECLICK-2 F). What it shows is printed here and nowhere else."""
+    site = load_site(args.site)
+    proposal = scopeprop.propose(*scopeprop.read_host())
+    proposed = [n.cidr for n in proposal.networks]
+    for cidr in args.remove:
+        if cidr not in proposed:
+            return _refused(f"scope propose: --remove {cidr} is not in the proposal "
+                            f"({', '.join(proposed) or 'no network'}); nothing written")
+    networks = [n for n in proposal.networks if n.cidr not in args.remove]
+    notes = list(proposal.notes)
+    if len(networks) > 1:
+        notes.append(ONE_NETWORK)
+    # the token `scan site authorise` accepts (MAC lowercased), and none for half a read [R2:N4]
+    token = (authorisation.network_token(networks[0])
+             if len(networks) == 1 and not (networks[0].gateway_ip and not networks[0].gateway_mac)
+             else None)
+    resolved, _ = resolve_intensity(site.intensity, note_default=False)
+    seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)},
+                                resolved)
+    estimate_text = estimate.duration_text(seconds) if seconds is not None else "unknown"
+
+    refusal = None
+    if not networks:
+        refusal = ("every proposed network was removed: no network to write" if proposal.networks
+                   else onboarding.NO_NETWORK)
+    elif args.write:
+        refusal = (onboarding.template_refusal(site.dir)
+                   or (ONE_NETWORK if len(networks) > 1 else None))
+        if refusal is None:
+            try:
+                onboarding.write_proposed_scope(site.dir, tuple(n.cidr for n in networks),
+                                                replace=args.replace)
+            except onboarding.OnboardingError as exc:
+                refusal = str(exc)
+    written = bool(args.write and refusal is None)
+
+    if args.json:      # one object on stdout, for the console (UX1) [R:S12]; a refusal goes to stderr
+        print(json.dumps({"site": site.name,
+                          "networks": [{**asdict(n), "gateway_mac": n.gateway_mac and n.gateway_mac.lower()}
+                                       for n in networks],
+                          "removed": [c for c in proposed if c in args.remove],
+                          "excluded": [{"interface": what, "reason": why}
+                                       for what, why in proposal.excluded],
+                          "notes": notes, "discover_estimate_s": seconds,
+                          "discover_estimate": estimate_text, "token": token,
+                          "written": written}, indent=1))
+    else:
+        print(f"site {site.name}: the network this machine is on, proposed as its scope.allow")
+        for n in networks:
+            print(f"  network:  {n.cidr} on {n.iface} (this machine {n.scanner_ip}), "
+                  f"{n.address_count} addresses")
+            print(f"            gateway: {_gateway_text(n)}")
+        for cidr in (c for c in proposed if c in args.remove):
+            print(f"  removed:  {cidr} (--remove)")
+        for what, why in proposal.excluded:
+            print(f"  excluded: {what}: {why}")
+        for note in notes:
+            print(f"  note:     {note}")
+        if networks:
+            print(f"  discover estimate: {estimate_text}")
+        if token:
+            print(f"  token: {token}")
+        if written:
+            print(f"written: {site.dir / 'scope.allow'}")
+        if token and refusal is None:
+            print(f"next: {'' if written else f'scan scope propose --site {site.name} --write, then '}"
+                  f"scan site authorise --site {site.name} --i-am-authorised {token}")
+    return _refused(f"scope propose: {refusal}") if refusal else 0
+
+
 def cmd_engagement_new(args) -> int:
     site = load_site(args.site)
     approved_on = date.fromisoformat(args.approved_on) if args.approved_on \
@@ -1542,6 +1634,17 @@ def main(argv: list[str] | None = None) -> int:
     sa.add_argument("--site", required=True)
     sa.add_argument("--i-am-authorised", dest="i_am_authorised", metavar="TOKEN")
     sa.set_defaults(func=cmd_site_authorise)
+    # Z0.1: this machine's network as a site's scope, shown, then written only on --write
+    sc = sub.add_parser("scope")
+    scsub = sc.add_subparsers(dest="scope_cmd", required=True)
+    sp = scsub.add_parser("propose")
+    sp.add_argument("--site", required=True)
+    sp.add_argument("--remove", action="append", default=[], metavar="CIDR",
+                    help="drop a proposed network; repeatable (nobody types a range)")
+    sp.add_argument("--write", action="store_true")       # make it the site's scope.allow
+    sp.add_argument("--replace", action="store_true")     # over a scope.allow edited by hand
+    sp.add_argument("--json", action="store_true")        # one object, for the console
+    sp.set_defaults(func=cmd_scope_propose)
     e = sub.add_parser("engagement")
     esub = e.add_subparsers(dest="engagement_cmd", required=True)
     n = esub.add_parser("new")

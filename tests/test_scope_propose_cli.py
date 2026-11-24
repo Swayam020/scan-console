@@ -1,0 +1,315 @@
+"""`scan scope propose` (Z0.1, ONECLICK-1/2/3): show this host's network with its token, write it on request.
+
+Writes scope files. Every site is made under tmp_path with `scan site new` from the committed example
+(read-only here), and every host text is injected (`scopeprop.read_host` patched, never `hostnet.run`).
+RFC 5737 addresses and MACs from the documentation block 00:00:5e:00:53:xx only; no network, no tool.
+"""
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scanengine import authorisation, cli, onboarding, scopeprop
+from scanengine.onboarding import PROPOSED_MARK, TEMPLATE_DIR, OnboardingError, write_proposed_scope
+from scanengine.scopeprop import propose
+from scanengine.site import SCOPE_FILES, load_site
+
+REPO = Path(__file__).resolve().parents[1]
+EXAMPLE = REPO / "sites" / "example"
+MAC1 = "00:00:5e:00:53:01"
+MAC2 = "00:00:5e:00:53:02"
+ONE_NETWORK = "one network per scan for now: drop the others with --remove CIDR"
+NO_NETWORK = "no network to propose: connect this machine to the network you want to scan"
+
+
+def line(iface, ip, prefix):
+    return f"2: {iface}    inet {ip}/{prefix} brd 255.255.255.255 scope global {iface}\\       valid_lft forever\n"
+
+
+def texts(ip="192.0.2.10", prefix=24, gw="192.0.2.1", mac=MAC1, iface="eth0", extra=""):
+    """The three `ip -4` answers for a host on one network (plus `extra` addr lines); gw None = no
+    default route, mac None = the gateway is not in the neighbour table."""
+    addr = line(iface, ip, prefix) + extra
+    route = f"203.0.113.1 via {gw} dev {iface} src {ip} uid 0\n    cache\n" if gw else ""
+    neigh = f"{gw} dev {iface} lladdr {mac} REACHABLE\n" if gw and mac else ""
+    return addr, route, neigh
+
+
+A = dict(ip="192.0.2.10", gw="192.0.2.1")              # 192.0.2.0/24
+B = dict(ip="198.51.100.10", gw="198.51.100.1")        # 198.51.100.0/24
+TWO = texts(**A, extra=line("eth1", "198.51.100.10", 24))
+
+
+@pytest.fixture
+def sites(tmp_path, monkeypatch):
+    d = tmp_path / "sites"
+    d.mkdir()
+    monkeypatch.setenv("SCAN_SITES_DIR", str(d))
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(tmp_path / "runs"))
+    return d
+
+
+def site_new(name="lab") -> Path:
+    assert cli.main(["site", "new", name, "--display-name", "Lab Org", "--timezone", "UTC",
+                     "--nuclei-templates", "~/nuclei-templates", "--siem", "none"]) == 0
+    return Path(load_site(name).dir)
+
+
+def propose_cli(monkeypatch, host_texts, *argv):
+    monkeypatch.setattr(scopeprop, "read_host", lambda *a, **k: host_texts)
+    return cli.main(["scope", "propose", *argv])
+
+
+def snapshot(d: Path) -> dict:
+    return {p.relative_to(d).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(d.rglob("*")) if p.is_file()}
+
+
+def header(f: Path) -> str:
+    """The template file's leading comment lines, as the write keeps them."""
+    out = []
+    for x in f.read_text(encoding="utf-8").splitlines(keepends=True):
+        if not x.startswith("#"):
+            break
+        out.append(x)
+    return "".join(out)
+
+
+def net(**kw):
+    (n,) = propose(*texts(**kw)).networks
+    return n
+
+
+# -- show ---------------------------------------------------------------------------------------------
+
+def test_propose_prints_and_writes_nothing(sites, monkeypatch, capsys):
+    d = site_new()
+    before = snapshot(sites)
+    capsys.readouterr()
+    rc = propose_cli(monkeypatch, texts(**A, extra=line("tailscale0", "198.51.100.77", 32)),
+                     "--site", "lab")
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert snapshot(sites) == before
+    n = net(**A)
+    assert f"token: {authorisation.network_token(n)}" in out
+    assert "192.0.2.0/24" in out and "eth0" in out and "192.0.2.1" in out and MAC1 in out
+    assert "253" in out and "discover estimate" in out
+    assert "tailscale0 198.51.100.77/32" in out and scopeprop.R_IFACE in out    # the exclusion, why
+    assert not (d / authorisation.ACK_FILE).exists()
+
+
+def test_token_is_the_one_site_authorise_accepts(sites, monkeypatch, capsys):
+    """The two commands show one token for one network, an uppercase MAC in the neighbour table too."""
+    site_new()
+    for mac in (MAC1, MAC1.upper()):
+        host = texts(**A, mac=mac)
+        (n,) = propose(*host).networks
+        capsys.readouterr()
+        assert propose_cli(monkeypatch, host, "--site", "lab", "--json") == 0
+        doc = json.loads(capsys.readouterr().out)
+        assert doc["token"] == authorisation.network_token(n)
+        assert propose_cli(monkeypatch, host, "--site", "lab") == 0
+        assert f"token: {authorisation.network_token(n)}" in capsys.readouterr().out
+    assert authorisation.network_token(net(**A, mac=MAC1.upper())) == authorisation.network_token(net(**A))
+    # and `scan site authorise` takes the token propose showed, for the scope propose wrote
+    host = texts(**A, mac=MAC1.upper())
+    assert propose_cli(monkeypatch, host, "--site", "lab", "--write", "--json") == 0
+    shown = json.loads(capsys.readouterr().out)["token"]
+    assert cli.main(["site", "authorise", "--site", "lab", "--i-am-authorised", shown]) == 0
+    assert authorisation.load_acknowledgement(load_site("lab")) is not None
+
+
+def test_no_gateway_note_printed(sites, monkeypatch, capsys):
+    """ONECLICK-3: a network with no gateway is proposed, and the note says what that costs."""
+    site_new()
+    capsys.readouterr()
+    rc = propose_cli(monkeypatch, texts(ip="192.0.2.10", gw=None), "--site", "lab")
+    out = capsys.readouterr().out
+    assert rc == 0 and "192.0.2.0/24" in out
+    assert "a move is detected by the address range only" in out
+    assert f"token: {authorisation.network_token(net(ip='192.0.2.10', gw=None))}" in out
+
+
+# -- write --------------------------------------------------------------------------------------------
+
+def test_write_on_fresh_site(sites, monkeypatch, capsys):
+    d = site_new()
+    rc = propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write")
+    assert rc == 0
+    allow = (d / "scope.allow").read_text(encoding="utf-8")
+    assert allow == onboarding.proposed_allow_text(("192.0.2.0/24",))
+    assert allow.startswith(PROPOSED_MARK + "\n") and allow.endswith("\n192.0.2.0/24\n")
+    assert (d / "scope.deny").read_text(encoding="utf-8") == header(TEMPLATE_DIR / "scope.deny")
+    assert (d / "scope.fragile").read_bytes() == (TEMPLATE_DIR / "scope.fragile").read_bytes()
+    assert "no_deny_list" not in (d / "site.yml").read_text(encoding="utf-8")       # ONECLICK-2 G
+    assert "no_deny_list" not in yaml.safe_load((d / "site.yml").read_text(encoding="utf-8"))
+    site = load_site("lab")
+    assert [str(n) for n in site.scope().allow] == ["192.0.2.0/24"] and not site.scope().deny
+    assert site.no_deny_list is None
+    assert not [p for p in d.iterdir() if p.name.endswith(".tmp")]               # no temp left behind
+
+
+def test_rewrite_own_file_allowed(sites, monkeypatch):
+    d = site_new()
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
+    first = snapshot(d)
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0     # identical
+    assert snapshot(d) == first
+    assert propose_cli(monkeypatch, texts(**B), "--site", "lab", "--write") == 0     # another one
+    assert (d / "scope.allow").read_text() == onboarding.proposed_allow_text(("198.51.100.0/24",))
+    assert [str(n) for n in load_site("lab").scope().allow] == ["198.51.100.0/24"]
+
+
+def test_write_refuses_hand_edited_scope(sites, monkeypatch, capsys):
+    d = site_new()
+    (d / "scope.allow").write_text("198.51.100.0/24\n")
+    before = snapshot(d)
+    rc = propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write")
+    assert rc == 2 and "--replace" in capsys.readouterr().err
+    assert snapshot(d) == before
+    # --replace is the operator's own word that the hand edit may go
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write", "--replace") == 0
+    assert (d / "scope.allow").read_text() == onboarding.proposed_allow_text(("192.0.2.0/24",))
+    # a mark anywhere but the first line is not the mark
+    (d / "scope.allow").write_text("192.0.2.0/24\n" + PROPOSED_MARK + "\n")
+    with pytest.raises(OnboardingError, match="--replace"):
+        write_proposed_scope(d, ("192.0.2.0/24",), replace=False)
+
+
+def test_empty_or_template_allow_may_be_written(sites, monkeypatch):
+    d = site_new()
+    assert (d / "scope.allow").read_bytes() == (TEMPLATE_DIR / "scope.allow").read_bytes()
+    write_proposed_scope(d, ("192.0.2.0/24",), replace=False)      # the template's own copy
+    (d / "scope.allow").write_text("")
+    write_proposed_scope(d, ("198.51.100.0/24",), replace=False)   # an empty file
+    assert (d / "scope.allow").read_text() == onboarding.proposed_allow_text(("198.51.100.0/24",))
+
+
+def test_hand_edited_deny_kept(sites, monkeypatch):
+    d = site_new()
+    (d / "scope.deny").write_text("# ours\n192.0.2.200/32   # the boss's laptop\n")
+    (d / "scope.fragile").write_text("# ours\n192.0.2.60/32\n")
+    deny, fragile = (d / "scope.deny").read_bytes(), (d / "scope.fragile").read_bytes()
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--write") == 0
+    assert (d / "scope.deny").read_bytes() == deny
+    assert (d / "scope.fragile").read_bytes() == fragile
+    assert [str(n) for n in load_site("lab").scope().deny] == ["192.0.2.200/32"]
+
+
+def test_remove_only_narrows(sites, monkeypatch, capsys):
+    d = site_new()
+    before = snapshot(d)
+    capsys.readouterr()
+    rc = propose_cli(monkeypatch, TWO, "--site", "lab", "--remove", "203.0.113.0/24", "--write")
+    assert rc == 2 and "not in the proposal" in capsys.readouterr().err
+    # a CIDR inside a proposed one is not one of them either: nobody types a range (D-25)
+    rc = propose_cli(monkeypatch, TWO, "--site", "lab", "--remove", "192.0.2.0/25", "--write")
+    assert rc == 2 and "not in the proposal" in capsys.readouterr().err
+    assert snapshot(d) == before
+    rc = propose_cli(monkeypatch, TWO, "--site", "lab", "--remove", "198.51.100.0/24", "--write")
+    assert rc == 0
+    assert [str(n) for n in load_site("lab").scope().allow] == ["192.0.2.0/24"]
+
+
+def test_two_networks_need_remove(sites, monkeypatch, capsys):
+    d = site_new()
+    before = snapshot(d)
+    capsys.readouterr()
+    rc = propose_cli(monkeypatch, TWO, "--site", "lab")         # shown: both, and no token
+    out = capsys.readouterr().out
+    assert rc == 0 and "192.0.2.0/24" in out and "198.51.100.0/24" in out
+    assert ONE_NETWORK in out and "token:" not in out
+    rc = propose_cli(monkeypatch, TWO, "--site", "lab", "--write")      # ONECLICK-2 F
+    assert rc == 2 and ONE_NETWORK in capsys.readouterr().err
+    assert snapshot(d) == before
+    rc = propose_cli(monkeypatch, TWO, "--site", "lab", "--remove", "192.0.2.0/24", "--write")
+    out = capsys.readouterr().out
+    eth1 = next(n for n in propose(*TWO).networks if n.iface == "eth1")    # no gateway: the route is eth0's
+    assert rc == 0 and f"token: {authorisation.network_token(eth1)}" in out
+    assert [str(n) for n in load_site("lab").scope().allow] == ["198.51.100.0/24"]
+
+
+def test_empty_proposal_refuses_write(sites, monkeypatch, capsys):
+    d = site_new()
+    before = snapshot(d)
+    capsys.readouterr()
+    only_vpn = (line("wg0", "198.51.100.5", 24), "", "")
+    for argv in (("--write",), ()):
+        rc = propose_cli(monkeypatch, only_vpn, "--site", "lab", *argv)
+        captured = capsys.readouterr()
+        assert rc == 2 and NO_NETWORK in captured.err
+        assert "wg0 198.51.100.5/24" in captured.out                # why, still shown
+    assert propose_cli(monkeypatch, ("", "", ""), "--site", "lab", "--write") == 2
+    assert NO_NETWORK in capsys.readouterr().err
+    # every proposed network removed is no network either
+    rc = propose_cli(monkeypatch, texts(**A), "--site", "lab", "--remove", "192.0.2.0/24", "--write")
+    assert rc == 2 and "removed" in capsys.readouterr().err
+    assert snapshot(d) == before
+    with pytest.raises(OnboardingError, match="no network"):
+        write_proposed_scope(d, (), replace=False)
+
+
+def test_example_site_refused(sites, monkeypatch, capsys):
+    """[R:M10] a folder named like the template, and the committed template itself."""
+    shutil.copytree(EXAMPLE, sites / "example")
+    before = snapshot(sites / "example")
+    capsys.readouterr()
+    rc = propose_cli(monkeypatch, texts(**A), "--site", "example", "--write")
+    assert rc == 2 and "sites/example is the template" in capsys.readouterr().err
+    assert propose_cli(monkeypatch, texts(**A), "--site", "example", "--write", "--replace") == 2
+    assert snapshot(sites / "example") == before
+    assert propose_cli(monkeypatch, texts(**A), "--site", "example") == 0     # showing is harmless
+    committed = snapshot(EXAMPLE)
+    with pytest.raises(OnboardingError, match="sites/example is the template"):
+        write_proposed_scope(EXAMPLE, ("192.0.2.0/24",), replace=True)
+    assert snapshot(EXAMPLE) == committed
+
+
+def test_json_output_shape(sites, monkeypatch, capsys):
+    site_new()
+    capsys.readouterr()
+    host = texts(**A, extra=line("docker0", "198.51.100.1", 24) + line("eth1", "198.51.100.9", 32))
+    rc = propose_cli(monkeypatch, host, "--site", "lab", "--json")
+    out = capsys.readouterr().out
+    assert rc == 0
+    doc = json.loads(out)                                   # one object, nothing beside it
+    n = net(**A)
+    assert doc["site"] == "lab" and doc["written"] is False
+    assert doc["networks"] == [{"cidr": "192.0.2.0/24", "iface": "eth0", "scanner_ip": "192.0.2.10",
+                                "gateway_ip": "192.0.2.1", "gateway_mac": MAC1,
+                                "address_count": 253}]
+    assert doc["removed"] == []
+    assert {"interface": "docker0 198.51.100.1/24", "reason": scopeprop.R_IFACE} in doc["excluded"]
+    assert all(set(e) == {"interface", "reason"} for e in doc["excluded"])
+    assert isinstance(doc["notes"], list)
+    assert isinstance(doc["discover_estimate_s"], int) and doc["discover_estimate"]
+    assert doc["token"] == authorisation.network_token(n)
+    assert set(doc) == {"site", "networks", "removed", "excluded", "notes", "discover_estimate_s",
+                        "discover_estimate", "token", "written"}
+    # written, and two networks: no token, and the one-network line among the notes
+    assert propose_cli(monkeypatch, texts(**A), "--site", "lab", "--json", "--write") == 0
+    assert json.loads(capsys.readouterr().out)["written"] is True
+    assert propose_cli(monkeypatch, TWO, "--site", "lab", "--json") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["token"] is None and ONE_NETWORK in doc["notes"] and len(doc["networks"]) == 2
+
+
+def test_half_read_gateway_shows_no_token(sites, monkeypatch, capsys):
+    """A gateway known by address but not yet in the neighbour table: the retry note, no token
+    (`scan site authorise` gives none either), and the scope may still be written."""
+    d = site_new()
+    capsys.readouterr()
+    rc = propose_cli(monkeypatch, texts(**A, mac=None), "--site", "lab", "--write")
+    out = capsys.readouterr().out
+    assert rc == 0 and "token:" not in out and "retry in a moment" in out
+    assert [str(n) for n in load_site("lab").scope().allow] == ["192.0.2.0/24"]
+    assert (d / "scope.allow").read_text().startswith(PROPOSED_MARK)
+
+
+def test_scope_files_named_are_the_three():
+    assert SCOPE_FILES == ("scope.allow", "scope.deny", "scope.fragile")
+    assert PROPOSED_MARK == "# written by scan scope propose"

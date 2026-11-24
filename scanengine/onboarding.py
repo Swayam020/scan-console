@@ -14,8 +14,11 @@ the ones made before a byte is written. The folder that is written is then read 
 `load_site`, which stays the one definition of a valid site. Like every other refusal here it is a
 ValueError, so `scan` answers one line and exit 2.
 """
+import ipaddress
 import os
 import shutil
+import stat
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -30,6 +33,17 @@ TEMPLATE_SITE = "example"           # the committed site a new one is made from
 # deployment that keeps its client sites elsewhere still copies the example this repo commits.
 TEMPLATE_DIR = REPO_ROOT / "sites" / TEMPLATE_SITE
 WAZUH = "wazuh"                     # the one siem type with a host and a credential to name
+
+# The first line of a scope.allow `scan scope propose --write` wrote (Z0.1): the one sign that the
+# file is the command's to rewrite. A file without it on its first line is a person's, and is
+# rewritten only with --replace (Review Focus 4).
+PROPOSED_MARK = "# written by scan scope propose"
+PROPOSED_NOTE = ("# This machine's own network, as scan scope propose found it. One CIDR per line; '#' starts\n"
+                 "# a comment. Deny beats allow. To keep a hand edit, delete the first line: scan scope\n"
+                 "# propose --write then refuses this file without --replace.\n")
+TEMPLATE_REFUSAL = (f"sites/{TEMPLATE_SITE} is the template: make a site of your own with "
+                    f"scan site new")
+NO_NETWORK = "no network to propose: connect this machine to the network you want to scan"
 
 SITE_YML_NOTE = ("# Site config written by `scan site new`; edit it by hand from here.\n"
                  "# It holds no secrets. Every key this file may carry, and what it does, is\n"
@@ -188,3 +202,96 @@ def next_steps(site_dir: Path) -> list[str]:
             f"scan engagement new --site {name} --id ID --approver-name N --approver-role R "
             f"--approver-email E --ranges {allowed or 'CIDR'} --profiles quick --from ISO --to ISO",
             f"scan run --site {name} --engagement ID --range CIDR --profile quick"]
+
+
+# -- scan scope propose --write (Z0.1) ---------------------------------------------------------------
+
+def template_refusal(site_dir: Path) -> str | None:
+    """The refusal a write into the committed template, or a folder named like it, deserves [R:M10]."""
+    d = Path(site_dir)
+    if d.name == TEMPLATE_SITE or d.resolve() == TEMPLATE_DIR.resolve():
+        return TEMPLATE_REFUSAL
+    return None
+
+
+def _comment_header(text: str) -> str:
+    """A scope file's leading '#' lines: what it says about itself, and none of its entries."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        if not line.startswith("#"):
+            break
+        out.append(line if line.endswith("\n") else line + "\n")
+    return "".join(out)
+
+
+def proposed_allow_text(cidrs: tuple[str, ...]) -> str:
+    """The scope.allow `write_proposed_scope` writes: the mark, the note, one CIDR per line."""
+    return PROPOSED_MARK + "\n" + PROPOSED_NOTE + "".join(f"{c}\n" for c in cidrs)
+
+
+def _ours_to_rewrite(allow: Path) -> bool:
+    """Empty, the template's own copy (read now, never remembered), or a file this command wrote."""
+    if not allow.exists():
+        return True
+    data = allow.read_bytes()
+    if not data.strip():
+        return True
+    template = TEMPLATE_DIR / "scope.allow"
+    if template.is_file() and data == template.read_bytes():
+        return True
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return bool(lines) and lines[0] == PROPOSED_MARK
+
+
+def _replace_text(f: Path, text: str) -> None:
+    """`f` holds `text` afterwards, or holds what it held: a temporary file beside it, synced, then
+    `os.replace`. The old file's mode is kept (a new one is 0644), so whoever read it still can."""
+    mode = stat.S_IMODE(f.stat().st_mode) if f.exists() else 0o644
+    fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=f".{f.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, f)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def write_proposed_scope(site_dir: Path, cidrs: tuple[str, ...], *, replace: bool) -> None:
+    """Write `cidrs` as this site's scope.allow, the way `scan scope propose --write` does.
+
+    Allowed over an allow file that is empty, the template's own copy, or one this command wrote
+    (its first line is PROPOSED_MARK); any other is a person's and is overwritten only with
+    `replace=True`. A scope.deny that is still the template's copy is cut to its comment header (the
+    template's gateway line is a documentation address, not this network's); any other deny is
+    kept as it is, and scope.fragile is never touched. `no_deny_list` is never written (ONECLICK-2 G):
+    an empty deny stays the warning it is. scope.allow is replaced before scope.deny, so a write that
+    stops between the two leaves the template's deny in place: narrower, never wider. The site is
+    then loaded, so a write the engine would refuse is said here."""
+    d = Path(site_dir)
+    refusal = template_refusal(d)
+    if refusal:
+        raise OnboardingError(refusal)
+    if not cidrs:
+        raise OnboardingError(NO_NETWORK)
+    nets = []
+    for c in cidrs:
+        try:
+            nets.append(str(ipaddress.IPv4Network(c, strict=True)))
+        except ValueError as exc:
+            raise OnboardingError(f"{c!r} is not a network address: {exc}") from None
+    allow, deny = d / "scope.allow", d / "scope.deny"
+    if not replace and not _ours_to_rewrite(allow):
+        raise OnboardingError(f"{allow}: not written by scan scope propose (its first line is not "
+                              f"{PROPOSED_MARK!r}): a scope someone edited by hand; nothing written. "
+                              f"Pass --replace to overwrite it")
+    text = proposed_allow_text(tuple(nets))
+    if not (allow.exists() and allow.read_bytes() == text.encode("utf-8")):
+        _replace_text(allow, text)
+    template_deny = TEMPLATE_DIR / "scope.deny"
+    if deny.exists() and template_deny.is_file() and deny.read_bytes() == template_deny.read_bytes():
+        _replace_text(deny, _comment_header(template_deny.read_text(encoding="utf-8")))
+    load_site(d.name, root=d.parent)
