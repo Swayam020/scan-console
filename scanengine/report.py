@@ -540,7 +540,7 @@ def _auto_method(run: RunState, devices: list[dict], site: Site | None) -> dict 
     for sig, (cause, _) in FALLBACKS.items():
         n = sum(1 for r in rows if r["signature"] == sig)
         if n:
-            fell_back.append(f"{n} host(s) were treated as fragile because {cause}; they were not "
+            fell_back.append(f"{n} address(es) were treated as fragile because {cause}; they were not "
                              "probed for that reason, not because they were found to be devices.")
     # both counts are devices (Z0 final review S2); `rows` below still lists every auto address
     return {"n_site": n_site, "n_auto": n_auto_devices, "rate": _rate_sentence(run),
