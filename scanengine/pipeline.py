@@ -12,7 +12,7 @@ classified (scanengine/autofragile.py, the ruleset loaded as the ports stage loa
 the ports stage's own fallback (`counts.auto_fragile_fallback`), recorded in run.json
 (`auto_fragile`), put into `ctx.scope` and, through `Guard.widen_scope`, into the guard. Every later
 stage filter, tls's own Ctx, the guard's #10 check, inventory and the report read one of the two.
-It fails closed. If classify raises, every live host with an open port is auto-fragile
+It fails closed. If classify raises, every address with an open port is auto-fragile
 ("classification failed: <reason>") and `ports` is partial. Any other error in the hand-off (a
 widen_scope refusal included) skips every stage after `ports` but wazuh (versions, smb, web, tls,
 ssh, and any probe stage added later) with that reason, and the run is partial. A set already recorded in run.json is applied the same way before the first stage (a

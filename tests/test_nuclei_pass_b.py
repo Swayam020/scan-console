@@ -228,6 +228,7 @@ def test_no_httpx_falls_back_to_as_under_scale(tmp_path):
     assert all("-as" in a and "-t" not in a and "-stats" not in a for a in b_calls(guard))   # R2
     c = result.counts
     assert c["pass_b_fallback"] == "httpx unusable" and c["pass_b_rule"] == "B-as/fallback"
+    assert c["pass_b_total_requests"] == "not available"   # -as calls sent requests: never a false 0
     assert c["pass_b_services_without_tags"] == 1     # read from the -as logs, not a made-up 0
     assert result.state == "done"
 
@@ -250,6 +251,7 @@ def test_unreadable_tag_map_falls_back_and_reports(tmp_path, monkeypatch):
     (args,) = b_calls(guard)
     assert "-as" in args and "-t" not in args and "-stats" not in args               # R2
     assert result.counts["pass_b_fallback"].startswith("tag map unreadable: ")
+    assert result.counts["pass_b_total_requests"] == "not available"
     assert result.counts["pass_b_rule"] == "B-as/fallback"
 
 
@@ -267,6 +269,7 @@ def test_no_templates_dir_falls_back(tmp_path):
     (args,) = b_calls(guard)
     assert "-as" in args and "-t" not in args and "-stats" not in args               # R2
     assert result.counts["pass_b_fallback"] == "no templates dir"
+    assert result.counts["pass_b_total_requests"] == "not available"
 
 
 def test_empty_tech_with_httpx_makes_no_pass_b(tmp_path):
@@ -429,14 +432,17 @@ def broad_tree(tmp_path, tag="zebra", n=PASS_B_TAG_MAX + 1, small=("quokka", 2))
 
 
 def test_unrecognised_over_cap_name_runs_as_for_that_device_only(tmp_path):
+    # the B1 device's log carries its stats line: the -as device's requests are still uncounted,
+    # so the total must say "not available", never the B1 device's count alone
     guard, result = run_web(tmp_path, {IP_A: ["Zebra", "Nginx"], IP_B: ["Nginx"]},
-                            tree=broad_tree(tmp_path))
+                            tree=broad_tree(tmp_path), on_b=_stats_writer(tmp_path, {IP_B: 40}))
     by_ip = {a[1]: a for a in b_calls(guard)}
     assert "-as" in by_ip[f"http://{IP_A}:80"] and "-t" not in by_ip[f"http://{IP_A}:80"]
     assert "-stats" not in by_ip[f"http://{IP_A}:80"] and "-stats" in by_ip[f"http://{IP_B}:80"]
     assert by_ip[f"http://{IP_B}:80"][2:4] == ["-t", NGINX_TEMPLATE]
     c = result.counts
     assert c["pass_b_as_fallback"] == {"zebra": 1}
+    assert c["pass_b_total_requests"] == "not available"
     assert c["pass_b_templates_selected"] == 1      # only the -t device's list
     assert c["pass_b_services_without_tags"] == 0
     assert c["pass_b_unmapped_tech"] == {"zebra": 1}
