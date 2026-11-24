@@ -24,8 +24,6 @@ def first(vendor: str, ports=(80, 443)) -> str | None:
 
 @pytest.mark.parametrize("sig,vendor,ports", [
     # substring hits that are not the maker the term names
-    ("network-maker", "Aztech Electronics Pte Ltd", ()),
-    ("network-maker", "ZTEC Instruments, Inc.", ()),
     ("network-maker", "Shenztech Ltd", ()),
     ("network-maker", "Hella Sonnen- und Wetterschutztechnik GmbH", ()),
     ("network-maker", "Navman New Zealand", ()),
@@ -99,3 +97,22 @@ def test_the_oui_both_office_printers_and_pcs_carry_is_in_no_maker_row(ports):
     d = device("CLOUD NETWORK TECHNOLOGY SINGAPORE PTE. LTD.", ports)
     rows = [s.id for s in RULES.fragile if s.id.endswith("-maker") and s.id != "embedded-unknown-maker"]
     assert rows and all(fragile_hit(d, WHEN[r]) is None for r in rows)
+
+
+@pytest.mark.parametrize("vendor,ports", [
+    # R6 review must-fix 1: embedded network/OT gear that the old bare `zte` term caught by
+    # accident; dropping it must not loosen their mark (a modem with ssh + TR-069 open, TTL 64)
+    ("Aztech Electronics Pte Ltd", (22, 7547)),
+    ("Naztec, Inc.", (22, 7547)),
+    ("Aztek Networks, Inc.", (22, 7547)),
+    ("ZTEC Instruments, Inc.", (22, 7547)),
+    # should-fix 2: the embedded row's not-list `dell` must not exclude "dell'Idea" (card readers)
+    ("Italdata Ingegneria dell'Idea S.p.A.", (80, 443)),
+])
+def test_a_maker_the_old_terms_caught_by_accident_stays_fragile(vendor, ports):
+    assert first(vendor, ports) is not None
+
+
+@pytest.mark.parametrize("vendor", ["Dell Inc.", "Dell EMC", "Dell Technologies"])
+def test_dell_itself_is_still_excluded_from_the_embedded_row(vendor):
+    assert fragile_hit(device(vendor, (80, 443)), WHEN["embedded-unknown-maker"]) is None
