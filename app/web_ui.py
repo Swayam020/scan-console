@@ -130,9 +130,14 @@ def sites(request: Request):
         except (SiteError, OSError, ValueError):
             display = name
         base = c.runs_root / name
-        folders = sorted((f.name for f in base.iterdir()
-                          if RUN_ID_RE.fullmatch(f.name) and f.is_dir() and (f / "run.json").is_file()),
-                         reverse=True) if base.is_dir() else []
+        try:
+            folders = sorted((f.name for f in base.iterdir()
+                              if RUN_ID_RE.fullmatch(f.name) and f.is_dir() and (f / "run.json").is_file()),
+                             reverse=True) if base.is_dir() else []
+        except OSError as exc:                  # a runs/<site> folder that cannot be listed: no runs
+            # the class and the site only, as _status logs: the exception's text carries the path
+            LOG.warning("site runs unlistable (%s): site %s", type(exc).__name__, name)
+            folders = []
         runs = []
         for run_id in folders:
             status = _status(c, name, run_id)

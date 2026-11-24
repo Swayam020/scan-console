@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
 import pytest
@@ -760,3 +760,165 @@ def test_the_console_makes_a_first_time_site_folder_owner_only(tmp_path):
     finally:
         os.umask(old)
     assert (os.stat(site_runs).st_mode & 0o777) == 0o700
+
+
+# -- Task 4b: pid and stamp checks (the pen's line read of P1 Task 4) --------------------------------
+
+HUGE_PID = 10 ** 29                                       # a 30-digit int: no pid_t holds it
+
+
+class KillSpy:
+    """os.kill as app/manager.py sees it: every call is recorded, and only os.getpid() ever reaches
+    the real os.kill. Any other pid raises what the test says it would, or nothing (a live pid)."""
+
+    def __init__(self, real):
+        self.real = real
+        self.calls: list[tuple[int, int]] = []
+        self.raises: dict[int, BaseException] = {}
+
+    def __call__(self, pid, sig):
+        self.calls.append((pid, sig))
+        if pid == os.getpid():
+            return self.real(pid, sig)
+        if pid in self.raises:
+            raise self.raises[pid]
+        return None
+
+
+@pytest.fixture
+def kill_spy(monkeypatch):
+    spy = KillSpy(os.kill)
+    monkeypatch.setattr(manager_module.os, "kill", spy)
+    return spy
+
+
+@pytest.mark.parametrize("pid", [0, -1, -4242])
+def test_pid_alive_zero_or_less_is_not_alive_and_never_signalled(kill_spy, pid):
+    """os.kill(0 or -n, 0) asks about a process group, never one pid: it must not be asked at all."""
+    assert manager_module._pid_alive(pid) is False
+    assert kill_spy.calls == []
+
+
+def test_pid_alive_a_30_digit_pid_is_not_alive(kill_spy):
+    kill_spy.raises[HUGE_PID] = OverflowError("signed integer is greater than maximum")
+    assert manager_module._pid_alive(HUGE_PID) is False
+
+
+def test_pid_alive_a_30_digit_pid_with_the_real_conversion_is_not_alive(monkeypatch):
+    """The real os.kill refuses the int before any syscall, so no signal can go anywhere."""
+    calls = []
+    real = os.kill                                         # manager_module.os is this same module
+
+    def guarded(pid, sig):
+        calls.append(pid)
+        assert pid == HUGE_PID                             # nothing else reaches the real call
+        return real(pid, sig)
+
+    monkeypatch.setattr(manager_module.os, "kill", guarded)
+    assert manager_module._pid_alive(HUGE_PID) is False
+    assert calls == [HUGE_PID]
+
+
+def test_pid_alive_permission_denied_means_alive(kill_spy):
+    kill_spy.raises[4242] = PermissionError(1, "Operation not permitted")
+    assert manager_module._pid_alive(4242) is True
+
+
+@pytest.mark.parametrize("exc", [ProcessLookupError(3, "No such process"), OverflowError("big"),
+                                 ValueError("bad")])
+def test_pid_alive_lookup_overflow_and_value_errors_mean_gone(kill_spy, exc):
+    kill_spy.raises[4243] = exc
+    assert manager_module._pid_alive(4243) is False
+
+
+def test_pid_alive_a_dead_pid_is_not_alive(kill_spy):
+    pid = dead_pid()
+    kill_spy.raises[pid] = ProcessLookupError(3, "No such process")
+    assert manager_module._pid_alive(pid) is False
+    assert kill_spy.calls == [(pid, 0)]
+
+
+def test_pid_alive_this_process_is_alive(kill_spy):
+    assert manager_module._pid_alive(os.getpid()) is True
+    assert kill_spy.calls == [(os.getpid(), 0)]
+
+
+@pytest.mark.parametrize("pid", ["0", "-1"])
+def test_a_running_run_with_engine_pid_zero_or_less_reads_interrupted(runs_root, kill_spy, pid):
+    run_dir = plant_run(runs_root, RUN_ID, state="running",
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    assert ScanManager(runs_root, clock=lambda: CLOCK).status(SITE, RUN_ID)["state"] == "interrupted"
+    assert kill_spy.calls == []
+
+
+@pytest.mark.parametrize("pid", ["0", "-1"])
+def test_recover_treats_engine_pid_zero_or_less_as_gone(runs_root, kill_spy, fake_proc, pid):
+    """Reconcile: the engine is gone, so the run is interrupted and its recorded groups — only
+    those, through the same checked kill — are killed."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    plant_pgids(run_dir, 4031)
+    seen = fake_proc(leaders={4031}, exes={4031: "/usr/bin/nmap"})
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert seen.killed == [4031]
+    assert RunState.load(run_dir).state == "interrupted"
+    assert kill_spy.calls == []                              # no os.kill(0 or -1, ...) ever
+
+
+@pytest.mark.parametrize("pid", ["0", "-1"])
+def test_stop_treats_engine_pid_zero_or_less_as_gone(runs_root, kill_spy, fake_proc, pid):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    plant_pgids(run_dir, 4032)
+    seen = fake_proc(leaders={4032}, exes={4032: "/usr/bin/nmap"})
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert seen.killed == [4032]
+    assert RunState.load(run_dir).state == "stopped"
+    assert kill_spy.calls == []
+
+
+@pytest.mark.parametrize("started", [5, {"a": 1}, ["2026-11-12T14:49:30+05:30"], 1.5, True])
+def test_elapsed_of_a_non_string_stamp_is_none(started):
+    assert manager_module._elapsed(started, CLOCK) is None
+
+
+@pytest.mark.parametrize("started", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_elapsed_of_a_naive_stamp_at_the_edge_of_time_is_none(started):
+    assert manager_module._elapsed(started, CLOCK) is None
+
+
+@pytest.mark.parametrize("started", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+def test_elapsed_of_an_aware_stamp_at_the_edge_of_time_is_a_number(started):
+    assert isinstance(manager_module._elapsed(started, CLOCK), int)
+
+
+class _BrokenZone(tzinfo):
+    """A tzinfo whose offset cannot be worked out: the subtraction itself raises."""
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def utcoffset(self, dt):
+        raise self.exc
+
+    def dst(self, dt):
+        return None
+
+
+@pytest.mark.parametrize("exc", [OverflowError("date value out of range"), ValueError("bad offset")])
+def test_elapsed_whose_subtraction_raises_is_none(exc):
+    now = datetime(2026, 11, 12, 14, 50, tzinfo=_BrokenZone(exc))
+    assert manager_module._elapsed(STARTED, now) is None
+
+
+@pytest.mark.parametrize("started", [5, "0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_status_of_a_run_with_an_odd_start_stamp_has_no_elapsed(runs_root, started):
+    run_dir = plant_run(runs_root, RUN_ID)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["started"] = started
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    status = ScanManager(runs_root, clock=lambda: CLOCK).status(SITE, RUN_ID)
+    assert status["state"] == "done" and status["elapsed_s"] is None

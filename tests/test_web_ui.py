@@ -388,10 +388,14 @@ def _running_with_a_huge_pid(run_dir):
     (run_dir / "engine.pid").write_text("1" * 30)
 
 
-# ScanManager.status raises on each of these (AttributeError, TypeError, RecursionError, OverflowError)
+# ScanManager.status raises on each of these (AttributeError, RecursionError)
 CRASHING = {"stages-list": lambda d: _rewrite(d, stages=[]), "stages-str": lambda d: _rewrite(d, stages="x"),
-            "started-int": lambda d: _rewrite(d, started=5), "started-dict": lambda d: _rewrite(d, started={"a": 1}),
-            "deep-nesting": _deep, "huge-pid": _running_with_a_huge_pid}
+            "deep-nesting": _deep}
+# ... and these it reads since Task 4b: a start stamp that is not a string has no elapsed time, and an
+# engine.pid no pid_t holds is a gone engine. Each maps to the state the run then reads.
+NOW_READ = {"started-int": (lambda d: _rewrite(d, started=5), "done"),
+            "started-dict": (lambda d: _rewrite(d, started={"a": 1}), "done"),
+            "huge-pid": (_running_with_a_huge_pid, "interrupted")}
 # ... and on these the snapshot holds non-finite floats
 NON_FINITE = {"privileged-nan": lambda d: _rewrite(d, privileged=NAN), "counts-nan": _odd_stages_counts,
               "profile-inf": lambda d: _rewrite(d, profile=INF)}
@@ -424,6 +428,21 @@ def test_a_run_json_status_cannot_read_is_unreadable_not_500(client, lan_client,
         runs = {run["id"]: run for run in _strict(sites.text)["sites"][0]["runs"]}
         assert runs[ODD_RUN] == {"id": ODD_RUN, "state": "unreadable", "started": None}
         assert runs[ui_fixture.THIS_RUN]["state"] == "done"              # one odd run takes nothing else down
+
+
+@pytest.mark.parametrize("make, state", list(NOW_READ.values()), ids=list(NOW_READ))
+def test_an_odd_start_stamp_or_a_huge_engine_pid_reads_its_state_not_500(client, lan_client, odd_run, make, state):
+    make(odd_run)
+    for c, shape in ((client, "analyst"), (lan_client, "lan")):
+        r = c.get(f"/api/runs/lab/{ODD_RUN}/feed")
+        body = _strict(r.text)
+        assert (r.status_code, body["run"]["state"], body["shape"]) == (200, state, shape)
+        sites = c.get("/api/sites")
+        assert sites.status_code == 200
+        runs = {run["id"]: run for run in _strict(sites.text)["sites"][0]["runs"]}
+        assert runs[ODD_RUN]["state"] == state
+        assert runs[ODD_RUN]["started"] is None or isinstance(runs[ODD_RUN]["started"], str)
+        assert runs[ui_fixture.THIS_RUN]["state"] == "done"
 
 
 @pytest.mark.parametrize("make", list(NON_FINITE.values()), ids=list(NON_FINITE))
@@ -570,3 +589,75 @@ def test_a_loopback_get_writes_nothing(client, runs_root, planted_full):
     for p in ("/ui", "/api/sites", f"/api/runs/lab/{planted_full}/feed"):
         client.get(p)
     assert _tree_bytes(runs_root.parent) == before
+
+
+# -- Task 4b: no token in the LAN render context, an unlistable site folder ------------------------
+
+def _spy_contexts(app, monkeypatch) -> list[dict]:
+    """Every context this instance hands Jinja, as TemplateResponse received it."""
+    templates = app.state.console.templates
+    real = templates.TemplateResponse
+    seen: list[dict] = []
+
+    def spy(request, name, context=None, *args, **kwargs):
+        seen.append(dict(context or {}))
+        return real(request, name, context, *args, **kwargs)
+
+    monkeypatch.setattr(templates, "TemplateResponse", spy)
+    return seen
+
+
+def test_the_lan_render_context_has_no_token_key(lan_app, lan_client, planted_full, monkeypatch):
+    seen = _spy_contexts(lan_app, monkeypatch)
+    pages = ("/ui", "/api/runs/lab/not-a-run/feed", f"/runs/lab/{planted_full}/report.pdf")
+    for p in pages:
+        r = lan_client.get(p, headers={"accept": "text/html"})
+        assert "<html" in r.text.lower(), (p, r.status_code)
+    assert len(seen) >= 2                                   # /ui and at least one error page rendered
+    for context in seen:
+        assert "token" not in context, context.keys()
+    assert lan_app.state.console.token not in "".join(
+        lan_client.get(p, headers={"accept": "text/html"}).text for p in pages)
+
+
+def test_the_loopback_render_context_still_carries_the_token(app, client, monkeypatch):
+    seen = _spy_contexts(app, monkeypatch)
+    assert client.get("/ui").status_code == 200
+    r = client.get("/api/runs/lab/not-a-run/feed", headers={"accept": "text/html"})
+    assert r.status_code == 404
+    assert len(seen) == 2
+    assert all(context.get("token") == app.state.console.token for context in seen)
+
+
+@pytest.fixture
+def unlistable_site(base, runs_root, monkeypatch):
+    """runs/lab exists but cannot be listed: iterdir on that one folder raises PermissionError, with
+    the path in its text (which must not reach the log)."""
+    ui_fixture.plant(base, "full")
+    folder = runs_root / "lab"
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self == folder:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    return folder
+
+
+def test_an_unlistable_site_folder_lists_the_site_with_no_runs(client, lan_client, unlistable_site,
+                                                               runs_root, caplog):
+    for c in (client, lan_client):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="scan-console.ui"):
+            r = c.get("/api/sites")
+        assert r.status_code == 200, c
+        sites = {s["site"]: s for s in r.json()["sites"]}
+        assert sites["lab"]["runs"] == [] and sites["lab"]["latest_run"] is None
+        lines = [rec for rec in caplog.records if rec.name == "scan-console.ui"]
+        assert len(lines) == 1
+        text = lines[0].getMessage()
+        assert "PermissionError" in text and "lab" in text
+        assert lines[0].exc_info is None and lines[0].exc_text is None
+        assert "Permission denied" not in text and str(runs_root) not in text and "/" not in text

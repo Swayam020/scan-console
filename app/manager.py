@@ -95,10 +95,20 @@ def default_launcher(argv: list[str], log_path: Path, env: dict) -> subprocess.P
 
 
 def _pid_alive(pid: int) -> bool:
-    """Signal 0: is that pid there at all? Permission denied still counts as there."""
+    """Signal 0: is that one pid there at all?
+
+    A pid of 0 or less is not alive and never reaches os.kill: kill(0, 0) and kill(-n, 0) ask about
+    a process group, never one process, so an engine.pid of 0 or -1 would read as a live engine.
+    Permission denied still counts as there (a process we may not signal is a process). No such
+    process, and a number os.kill refuses outright (OverflowError: no pid_t holds it; ValueError),
+    count as gone. Every caller hands in an int (`_engine_pid_alive` parses engine.pid with int())."""
+    if pid <= 0:
+        return False
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except PermissionError:
+        return True
+    except (ProcessLookupError, OverflowError, ValueError):
         return False
     return True
 
@@ -219,15 +229,18 @@ def _decode_tail(chunk: bytes) -> str:
 
 
 def _elapsed(started: str | None, now: datetime) -> int | None:
-    if not started:
+    """Whole seconds since `started`, or None: no stamp, a stamp that is not a string (run.json is
+    whatever was written to it), one that will not parse, or one at the edge of time whose local
+    conversion or subtraction cannot be done (a naive year 1 or 9999 stamp)."""
+    if not isinstance(started, str) or not started:
         return None
     try:
         began = datetime.fromisoformat(started)
-    except ValueError:
+        if began.tzinfo is None:
+            began = began.astimezone()                     # a naive stamp is this machine's time
+        return int((now - began).total_seconds())
+    except (ValueError, OverflowError):
         return None
-    if began.tzinfo is None:
-        began = began.astimezone()                         # a naive stamp is this machine's time
-    return int((now - began).total_seconds())
 
 
 class ScanManager:

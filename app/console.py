@@ -208,6 +208,8 @@ class Console:
                    "readonly": self.readonly,
                    "theme": theme.name if theme else None, "theme_logo": logo_src(theme),
                    "theme_brand": brand, **context}
+        if self.readonly:                      # the LAN instance takes no writes: no token key at all
+            context.pop("token", None)
         return self.templates.TemplateResponse(request, name, context, status_code=status_code)
 
 
