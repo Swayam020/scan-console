@@ -127,9 +127,10 @@ def _web(c: dict, i: Intensity) -> int | None:
     requests = WEB_REQUESTS_PER_SERVICE_SPLIT if split else WEB_REQUESTS_PER_SERVICE_AS
     if (devices := _device_urls(c)) is not None:
         # NEXT 58 b (Task 16: 74 s estimated, 254 s taken): with more than one slot web.py runs one
-        # unit per device, its URLs one after another at nuclei_rl, the units in address order on a
-        # pool of `slots` threads; one slot is one call over every URL. So the stage lasts as long as
-        # its busiest lane: each device goes to the lane that frees first, as the pool hands them out.
+        # unit per device, one nuclei call over its URLs at nuclei_rl (rate-bound: its URLs cost in
+        # sum), the units in address order on a pool of `slots` threads; one slot is one call over
+        # every URL. So the stage lasts as long as its busiest lane: each device goes to the lane
+        # that frees first, as the pool hands them out (not largest first). Name URLs are not counted.
         if slots <= 1:
             return math.ceil(sum(devices) * requests / nuclei_rl(i))
         lanes = [0] * slots
@@ -162,8 +163,7 @@ def _tls(c: dict, i: Intensity) -> int | None:
         # of one target is a plain testssl, and each name target is its own testssl after them.
         # A mass call is ceil(its targets / tls_parallel) rounds. The sequential retry of a target
         # the batch timed out on is not modelled: the estimate cannot know a timeout in advance.
-        if sum(rounds) < 2:                  # tls.run: fewer than 2 plain targets is sequential
-            return (sum(rounds) + named) * TLS_S_PER_ROUND
+        # Fewer than 2 plain targets (tls.run's sequential path) is the same sum: 0 or 1 per call.
         waves = sum(n if n < 2 else math.ceil(n / parallel) for n in rounds)
         return (waves + named) * TLS_S_PER_ROUND
     return math.ceil(targets / parallel) * TLS_S_PER_ROUND

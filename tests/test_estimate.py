@@ -644,8 +644,11 @@ def test_tls_rounds_ignored_when_unusable_or_sequential():
 def _seen_inputs(monkeypatch, run, name, intensity):
     seen = {}
     real = pipeline.estimate
-    monkeypatch.setattr(pipeline, "estimate", lambda n, cin, inten:
-                        seen.setdefault(n, dict(cin)) and real(n, cin, inten))
+
+    def spy(n, cin, inten):
+        seen.setdefault(n, dict(cin))
+        return real(n, cin, inten)
+    monkeypatch.setattr(pipeline, "estimate", spy)
     reg = {"discover": lambda c: StageResult("done", counts={"targets": 3, "live": 3}),
            "ports": lambda c: StageResult("done", counts={"hosts": 3, "with_open": 3}),
            name: lambda c: StageResult("done", counts={})}
@@ -685,3 +688,26 @@ def test_pipeline_gives_tls_its_calls(tmp_path, monkeypatch):
     cin, counts = _seen_inputs(monkeypatch, _planted(_mk(tmp_path, "t"), ports, versions), "tls",
                                TODAY)
     assert cin["round_sizes"] == [3] and counts["estimate_s"] == 60
+
+
+def test_pipeline_tls_leaves_out_skipped_starttls_and_bills_names_alone(tmp_path, monkeypatch):
+    from scanengine.stages import tls
+    assert tls.classify_tls("nntp", 119) == "skip"
+    todo = [("192.0.2.1", 443, "https", None), ("192.0.2.1", 119, "nntp", None),
+            ("192.0.2.2", 443, "https", None),
+            ("192.0.2.3", 443, "https", "www.example.com"),
+            ("192.0.2.3", 8443, "https", "api.example.com")]
+    monkeypatch.setattr(tls, "targets", lambda ctx: todo)
+    run = _planted(_mk(tmp_path, "s"), {"192.0.2.1": [{"port": 443, "proto": "tcp"}]})
+    cin, counts = _seen_inputs(monkeypatch, run, "tls", SCALE)
+    # the nntp port is skipped before any call; the two names never join a mass call
+    assert cin["round_sizes"] == [2] and cin["named"] == 2 and cin["targets"] == 5
+    assert counts["estimate_s"] == (1 + 2) * 60
+    cin, counts = _seen_inputs(monkeypatch, _planted(_mk(tmp_path, "t"), {}), "tls", TODAY)
+    assert cin["round_sizes"] == [2] and cin["named"] == 2 and counts["estimate_s"] == 3 * 60
+
+
+def test_today_bills_each_name_target_alone():
+    # today (tls_parallel 4) also runs its names one at a time after the mass call
+    assert estimate("tls", {"targets": 6, "round_sizes": [4], "named": 2}, TODAY) == 3 * 60
+    assert estimate("tls", {"targets": 6}, TODAY) == 2 * 60          # the formula without the split

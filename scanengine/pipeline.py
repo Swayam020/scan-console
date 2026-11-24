@@ -161,12 +161,14 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
             todo = tls.targets(ctx)
             if todo is None:
                 return None
-            # the calls tls.run makes (ints only): plain targets join a mass call, by host per call
-            # under `scale` and one call otherwise; each name target is a testssl of its own
-            plain = [t for t in todo if t[3] is None]
+            # the calls tls.run makes (ints only): an unknown STARTTLS service is skipped before any
+            # call (tls._plan); plain targets join a mass call, by host per call under `scale` and
+            # one call otherwise; each name target is a testssl of its own
+            run = [t for t in todo if tls.classify_tls(t[2], t[1]) != "skip"]
+            plain = [t for t in run if t[3] is None]
             sizes = ([len(r) for r in tls.rounds_by_host(plain)]
                      if ctx.intensity.preset == "scale" else [len(plain)])
-            return {"targets": len(todo), "round_sizes": sizes, "named": len(todo) - len(plain)}
+            return {"targets": len(todo), "round_sizes": sizes, "named": len(run) - len(plain)}
     except Exception:
         return None
     return None
