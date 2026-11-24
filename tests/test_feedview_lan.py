@@ -252,22 +252,79 @@ def test_every_engine_string_is_client_text(tmp_path):
     assert engine and all(client_text(v) == v for _, v in engine)
 
 
-def test_device_words_reach_lan_as_written(tmp_path):
+def _raw_planted_run(tmp_path, monkeypatch):
+    """A full run with a tool word in every device- or client-reported field (RAW_PATHS)."""
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     inv = json.loads((run_dir / "inventory.json").read_text())
     dc = next(d for d in inv if d["id"] == "192.0.2.10")
-    dc["names"]["tls"] = ["wazuh.example.org"]
-    dc["smb"]["name"] = "nmap-box.example.org"
+    dc["vendor"] = "Wazuh Inc"
+    dc["ports"][0].update({"service": "nmap-svc", "product": "Wazuh manager", "version": "nmap 7.94"})
+    dc["names"] = {"netbios": "nmap-box.example.org", "rdp": "WAZUH-RDP", "tls": ["wazuh.example.org"]}
+    dc["smb"].update({"name": "nmap-smb", "domain": "WAZUH", "os": "Windows (testssl lab)"})
+    dc["wazuh"].update({"name": "wazuh-dc01", "os": "nmap OS"})
     web = next(d for d in inv if d["id"] == "192.0.2.20")
-    web["http"][0]["title"] = "Wazuh"
-    web["ports"][1]["product"] = "nginx (nmap-proxied)"
+    web["http"][0].update({"url": "http://wazuh.example.org:80", "title": "Wazuh", "webserver": "nginx httpx-front"})
+    erp = next(d for d in inv if d["id"] == "192.0.2.21")
+    for port in erp["ports"]:
+        if port["port"] == 8080:
+            port["product"] = "nuclei Tomcat"
+        if port["port"] == 8009:
+            port["product"] = "naabu Jserv"
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    fin = json.loads((run_dir / "findings.json").read_text())
+    fin["findings"][0]["devices"][0]["name"] = "nmap-dc"
+    fin["findings"].append({"rule": "agents-not-reporting", "severity": "medium", "title": "Agents not reporting",
+                            "action": "Bring them back.", "devices": [],
+                            "agents": [{"id": "007", "name": "wazuh-laptop", "ip": "192.0.2.77",
+                                        "status": "disconnected", "age_days": 3, "scope": "in scope"}]})
+    (run_dir / "findings.json").write_text(json.dumps(fin))
+    diff = json.loads((run_dir / "diff.json").read_text())
+    diff["changes"] = [{"device": "192.0.2.21", "opened": [8080], "closed": [8009], "versions": []}]
+    (run_dir / "diff.json").write_text(json.dumps(diff))
+    kb = ui_fixture.make_kb(tmp_path / "kb.sqlite", {"CVE-2026-2001": "nmap flaw in wazuh"})
+    monkeypatch.setenv("SCAN_VULNKB", str(kb))
+    return run_dir
+
+
+RAW_PLANTED = {
+    f"{_P}.ports[].service": "nmap-svc", f"{_P}.ports[].product": "Wazuh manager",
+    f"{_P}.ports[].version": "nmap 7.94", f"{_P}.names.netbios": "nmap-box.example.org",
+    f"{_P}.names.rdp": "WAZUH-RDP", f"{_P}.names.tls[]": "wazuh.example.org", f"{_P}.smb.name": "nmap-smb",
+    f"{_P}.smb.domain": "WAZUH", f"{_P}.smb.os": "Windows (testssl lab)",
+    f"{_P}.http[].url": "http://wazuh.example.org:80", f"{_P}.http[].title": "Wazuh",
+    f"{_P}.http[].webserver": "nginx httpx-front", f"{_P}.wazuh.name": "wazuh-dc01", f"{_P}.wazuh.os": "nmap OS",
+    "events[device].record.vendor": "Wazuh Inc", "events[vuln].row.title": "nmap flaw in wazuh",
+    "events[finding].finding.devices[].name": "nmap-dc", "events[finding].finding.agents[].name": "wazuh-laptop",
+    "events[diff].diff.changes[].opened[].product": "nuclei Tomcat",
+    "events[diff].diff.changes[].closed[].product": "naabu Jserv",
+}
+
+
+def test_every_device_reported_field_reaches_lan_as_written(tmp_path, monkeypatch):
+    """UI-P1-B5-REV: a tool word in a field a device or the client reported is sent as written."""
+    flags = {f"{_P}.smb.{k}" for k in ("dc", "signing", "smbv1", "null_auth")}       # booleans, no text
+    assert set(RAW_PLANTED) == RAW_PATHS - flags
+    lan = lan_view(_snap_of(_raw_planted_run(tmp_path, monkeypatch)))
+    valued = set(_valued(lan))
+    assert [(p, v) for p, v in RAW_PLANTED.items() if (p, v) not in valued] == []
+
+
+def test_engine_written_fields_are_rewritten(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    fin = json.loads((run_dir / "findings.json").read_text())
+    fin["findings"][0]["title"] = "Wazuh agent missing"
+    (run_dir / "findings.json").write_text(json.dumps(fin))
+    vul = json.loads((run_dir / "vulns.json").read_text())
+    vul["knowledge_base"]["line"] = "Knowledge base (nmap feed)"
+    (run_dir / "vulns.json").write_text(json.dumps(vul))
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    next(d for d in inv if d["id"] == "192.0.2.110")["tls_issues"][0]["id"] = "nmap-TLS1"
     (run_dir / "inventory.json").write_text(json.dumps(inv))
     lan = lan_view(_snap_of(run_dir))
-    patches = [e["patch"] for e in lan["events"] if e["type"] == "update"]
-    assert {"wazuh.example.org"} <= {n for p in patches if p.get("names") for n in p["names"]["tls"]}
-    assert "nmap-box.example.org" in {p["smb"]["name"] for p in patches if p.get("smb")}
-    assert "Wazuh" in {h["title"] for p in patches for h in p.get("http") or []}
-    assert "nginx (nmap-proxied)" in {q.get("product") for p in patches for q in p.get("ports") or []}
+    assert "the SIEM agent missing" in {e["finding"]["title"] for e in lan["events"] if e["type"] == "finding"}
+    assert lan["knowledge_base"]["line"] == "Knowledge base (the scan feed)"
+    ids = {i["id"] for e in lan["events"] if e["type"] == "update" for i in e["patch"].get("tls_issues") or []}
+    assert "the scan-TLS1" in ids and "nmap-TLS1" not in ids
 
 
 def test_engine_words_on_a_device_are_rewritten(tmp_path):
@@ -534,8 +591,9 @@ def test_http_status_reaches_lan_as_status_code(tmp_path):
 
 def test_lan_fragile_keeps_only_networks(tmp_path):
     snap = copy.deepcopy(_snap_of(ui_fixture.plant(tmp_path, "full")[0]))
-    snap["scope"]["fragile"] = ["192.0.2.200/32", "192.0.2.9", "zz-planted-x", "300.1.1.1/32", 5, None, "2001:db8::/32"]
-    assert lan_view(snap)["scope"]["fragile"] == ["192.0.2.200/32", "192.0.2.9", "2001:db8::/32"]
+    snap["scope"]["fragile"] = ["192.0.2.200/32", "192.0.2.9", "zz-planted-x", "300.1.1.1/32", 5, None,
+                                "2001:db8::/32", "fe80::1%OSError: zz-planted-tool failed/128"]
+    assert lan_view(snap)["scope"]["fragile"] == ["192.0.2.200/32", "192.0.2.9"]        # IPv4 only, as the engine
 
 
 def test_nan_and_infinity_read_as_none(tmp_path):
@@ -554,3 +612,102 @@ def test_nan_and_infinity_read_as_none(tmp_path):
 def test_a_non_finite_float_never_reaches_lan():
     lan = lan_view({"duration": math.nan, "events": [{"t": math.inf, "type": "done"}]})
     assert lan["duration"] is None and lan["events"] == [{"t": None, "type": "done"}]
+
+
+# -- fix round 2 (24 Nov) -------------------------------------------------------------------------
+# the drafts' table, this file's own copy, run with no guard: client_text must give the same text
+_TABLE = [(r"\s*\(see the ssh-audit list in the appendix\)", " (the full list is in the report)"),
+          (r"ssh-audit", "the SSH check"), (r"\bnmap\b", "the scan"), (r"\bnuclei\b", "the web check"),
+          (r"\btestssl(\.sh)?\b", "the TLS check"), (r"\bwazuh\b", "the SIEM"),
+          (r"\bnxc\b|NetExec", "the Windows check"), (r"\bhttpx\b", "the web check"),
+          (r"\bnaabu\b", "the port scan"), (r"\barp-scan\b", "the network check"),
+          (r"\bsslscan\b", "the TLS check")]
+
+
+def _unguarded(text):
+    for i, (pattern, words) in enumerate(_TABLE):
+        if i == 0:
+            text = re.sub(pattern, words, text, flags=re.I | re.A)
+        else:
+            text = re.sub(rf"(?:\b(the) )?(?:{pattern})", lambda m, w=words: (m.group(1) + w[3:]) if m.group(1) else w,
+                          text, flags=re.I | re.A)
+    return text
+
+
+CORPUS = ["netexec", "nxc", "testssl", "testssl.sh", "NETEXEC ran", "an nxc call", "TESTSSL.SH", "ssh-audit",
+          "nmap", "nuclei", "wazuh", "httpx", "naabu", "arp-scan", "sslscan", "The nmap scan", "the testssl.sh finding",
+          "x  (see the ssh-audit list in the appendix)", "(see the ssh-audit list in the appendix)" + " " * 50 + "x",
+          "  \t (SEE THE SSH-AUDIT LIST IN THE APPENDIX) and nmap", "nmapper xnuclei testssl_x arp-scanner",
+          "the  nmap", "bathe nmap", "Kelvin \u212a nmap", "", "no tools here"]
+
+
+@pytest.mark.parametrize("text", CORPUS)
+def test_client_text_is_the_unguarded_table(text):
+    assert client_text(text) == _unguarded(text)
+
+
+@pytest.mark.parametrize("raw,want", [("netexec", "the Windows check"), ("nxc", "the Windows check"),
+                                      ("testssl", "the TLS check"), ("testssl.sh", "the TLS check")])
+def test_each_guard_key_alone(raw, want):
+    assert client_text(raw) == want
+
+
+def test_pattern_one_is_linear_when_its_words_are_there():
+    text = "(see the ssh-audit list in the appendix)" + " " * 40000 + "x"
+    began = time.perf_counter()
+    out = client_text(text)
+    assert time.perf_counter() - began < 0.1
+    assert out == " (the full list is in the report)" + " " * 40000 + "x"
+
+
+def test_the_cap_never_cuts_a_word_to_a_tool_name():
+    capped = feedview._lan_text("x" * 994 + " nmapper and more")
+    assert len(capped) <= 1000 and client_text(capped) == capped and capped == "x" * 994 + " …"
+    assert feedview._lan_text("x" * 5000) == "x" * 999 + "…"                 # one word from the start: cut there
+
+
+def test_the_cap_comes_after_the_rewrite(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    fin = json.loads((run_dir / "findings.json").read_text())
+    fin["findings"][0]["action"] = "nmap " * 300
+    (run_dir / "findings.json").write_text(json.dumps(fin))
+    lan = lan_view(_snap_of(run_dir))
+    action = next(e["finding"]["action"] for e in lan["events"] if e["type"] == "finding")
+    assert len(action) <= 1000 and action.endswith("…") and "nmap" not in action
+    assert action.startswith("the scan the scan") and client_text(action) == action
+    assert len(action) > 900          # cut after the rewrite: capping first would leave 999 characters of "nmap "
+
+
+def test_overlong_numbers_read_as_none_on_both_shapes(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    (run_dir / "vulns.json").write_text((run_dir / "vulns.json").read_text().replace('"cvss": 9.8', '"cvss": 1e999'))
+    snap = _snap_of(run_dir)
+    lan = lan_view(snap)
+    for shape in (snap, lan):
+        json.dumps(shape, allow_nan=False)
+        row = next(e["row"] for e in shape["events"] if e["type"] == "vuln" and e["row"]["cve"] == "CVE-2026-2001")
+        assert row["cvss"] is None
+
+
+def test_http_rows_never_change_the_memo(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    memo = FileMemo()
+    _snap_of(run_dir, memo=memo)
+    cached = memo.read_json(run_dir / "inventory.json")
+    assert all("status_code" not in h for d in cached for h in d["http"])
+    assert cached == json.loads((run_dir / "inventory.json").read_text())
+
+
+@pytest.mark.parametrize("row,want", [({"status": True}, None), ({"status": "200"}, None),
+                                      ({"status": 200, "status_code": "200"}, None),
+                                      ({"status_code": False}, None), ({"status": 404}, 404)])
+def test_status_code_is_an_int_or_none(tmp_path, row, want):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    dev = next(d for d in inv if d["id"] == "192.0.2.20")
+    dev["http"] = [{"port": 80, "url": "http://192.0.2.20:80", "title": "t", "webserver": "w", **row}]
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    lan = lan_view(_snap_of(run_dir))
+    rows = [h for e in lan["events"] if e["type"] == "update" and e["id"] == "192.0.2.20"
+            for h in e["patch"].get("http") or []]
+    assert [h.get("status_code") for h in rows] == [want]

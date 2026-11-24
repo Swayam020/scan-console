@@ -140,6 +140,12 @@ def _no_constant(_name):
     return None
 
 
+def _finite(text: str):
+    """A JSON number as a float, None when it does not fit one (1e999 reads as inf)."""
+    value = float(text)
+    return value if math.isfinite(value) else None
+
+
 class _NotYet:
     """A stage file the run wrote that cannot be parsed (yet), with no earlier good read to show."""
 
@@ -185,8 +191,9 @@ class FileMemo:
             if hit is not None and hit[0] == key:
                 return hit[1]
             try:
-                # NaN / Infinity read as None: a non-finite float is not JSON a browser can parse
-                value = json.loads(path.read_text(encoding="utf-8"), parse_constant=_no_constant)
+                # NaN / Infinity / 1e999 read as None: a non-finite float is not JSON a browser parses
+                value = json.loads(path.read_text(encoding="utf-8"), parse_constant=_no_constant,
+                                   parse_float=_finite)
                 self._good[path] = value
             except (OSError, ValueError, RecursionError):      # RecursionError: absurdly nested JSON
                 value = self._good.get(path, NOT_YET)
@@ -215,7 +222,7 @@ class FileMemo:
                             state.offset += len(raw)
                             try:
                                 record = json.loads(raw.decode("utf-8", "replace"),
-                                                    parse_constant=_no_constant)
+                                                    parse_constant=_no_constant, parse_float=_finite)
                             except (ValueError, RecursionError):
                                 continue
                             if isinstance(record, dict) and record.get("run") == run_id:
@@ -678,7 +685,9 @@ _FILE_REASONS = ("missing", "unreadable")
 _THE = r"(?:\b(?P<lead>the) )?"
 LAN_TEXT_MAX = 1000                                         # a longer LAN string: 999 characters + "…"
 _TOOL_TABLE = (
-    (r"\s*\(see the ssh-audit list in the appendix\)", " (the full list is in the report)"),
+    # `(?<!\s)`: tried only where a run of whitespace starts (the leftmost match is there anyway),
+    # never again from each later space of the run, which was quadratic in the run's length
+    (r"(?<!\s)\s*\(see the ssh-audit list in the appendix\)", " (the full list is in the report)"),
     (r"ssh-audit", "the SSH check"),
     (r"\bnmap\b", "the scan"),
     (r"\bnuclei\b", "the web check"),
@@ -712,8 +721,9 @@ _TOOL_SUBS = tuple((pattern, _keep_the(words)) for pattern, words in _TOOL_WORDS
 
 
 def client_text(s: str) -> str:
-    """Engine text in client words: each tool name becomes what it checks. Linear in the text: a
-    pattern runs only when its literal is there (_TOOL_KEYS)."""
+    """Engine text in client words: each tool name becomes what it checks. A pattern runs only
+    when its literal is there (_TOOL_KEYS), and none is retried across a run of whitespace, so the
+    cost grows with the text's length, not with its square."""
     out = s if isinstance(s, str) else ("" if s is None else str(s))
     low = out.lower()
     for (pattern, sub), keys in zip(_TOOL_SUBS, _TOOL_KEYS):
@@ -764,7 +774,7 @@ _LAN_EVENT_SHAPES = {
         ports=_list(_obj(LAN_PORT, service=RAW, product=RAW, version=RAW)),
         names=_obj(LAN_NAMES, netbios=RAW, rdp=RAW, tls=RAW_STRINGS),
         smb=_obj(LAN_SMB, **dict.fromkeys(LAN_SMB, RAW)),
-        http=_list(_obj(LAN_HTTP, url=RAW, title=RAW, webserver=RAW)),
+        http=_list(_obj(LAN_HTTP, url=RAW, title=RAW, webserver=RAW, status_code=INT)),
         web=STRINGS, tls_issues=_list(_obj(LAN_TLS_ISSUE)),
         ssh=_list(_obj(LAN_SSH, fail=STRINGS)), wazuh=_obj(LAN_WAZUH, name=RAW, os=RAW))),
     "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW, title=RAW)),
@@ -784,15 +794,27 @@ _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
 
 
 def _network(value) -> bool:
+    """An IPv4 network, as the engine's scope holds (scanengine/scope.py:30)."""
     try:
-        ipaddress.ip_network(value, strict=False)
+        ipaddress.IPv4Network(value, strict=False)
     except (TypeError, ValueError):
         return False
     return True
 
 
+_WORD_TAIL = re.compile(r"\w+\Z", re.ASCII)
+
+
 def _cap(s: str) -> str:
-    return s if len(s) <= LAN_TEXT_MAX else s[:LAN_TEXT_MAX - 1] + "…"
+    """At most LAN_TEXT_MAX characters: a longer text is cut to 999 and ends in "…". A cut inside a
+    word backs off to that word's start, so a cut never leaves a fragment ("nmapper" -> "nmap")
+    that reads as a tool name; a text that is one word from the start is cut where it is."""
+    if len(s) <= LAN_TEXT_MAX:
+        return s
+    cut = s[:LAN_TEXT_MAX - 1]
+    if _WORD_TAIL.search(s[LAN_TEXT_MAX - 1]) and (tail := _WORD_TAIL.search(cut)) and tail.start() > 0:
+        cut = cut[:tail.start()]
+    return cut + "…"
 
 
 def _scalar(value, raw: bool = False):
