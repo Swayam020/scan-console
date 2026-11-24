@@ -175,3 +175,30 @@ def test_no_raw_config_key_in_the_method_section(tmp_path, auto, scanner):
     text = method_text(page)
     for key in RAW_KEYS:
         assert key not in text
+
+
+# --- Z0 final review S1 + S2 ------------------------------------------------------------------
+
+def test_the_stage_table_never_prints_the_fallback_address_list(tmp_path):
+    """S1: run.json keeps the ports fallback list and the estimate's fallback reason, but the
+    client report's stage table, like the console's, prints neither (one shared tuple)."""
+    from app.views import HIDDEN_COUNTS as console_hidden
+    from scanengine.run import COUNTS_NOT_SHOWN
+    counts = {"auto_fragile_fallback": [{"ip": "192.0.2.9", "reason": "extra port call failed"}],
+              "auto_fragile_fallback_count": 1, "estimate_extra_error": "no extra ports file"}
+    _, page = build(tmp_path, auto={}, ports_counts=counts)
+    assert "auto_fragile_fallback=" not in page and "estimate_extra_error=" not in page
+    assert "'reason'" not in page
+    assert set(console_hidden) == set(COUNTS_NOT_SHOWN)
+
+
+def test_a_device_with_two_auto_addresses_counts_once(tmp_path):
+    """S2: both counts in the method sentence are devices, not addresses."""
+    ws = flagged(WORKSTATION)
+    second = "192.0.2.19"
+    ws = {**ws, "ips": [*ws.get("ips", [ws["id"]]), second]}
+    auto = {**AUTO, second: {"signature": "ot-ics-ports", "why": "TCP 502 open"}}
+    devices = [DEVICES[0], {**CAMERA, "fragile": False}, ws]
+    _, page = build(tmp_path, auto=auto, devices=devices)
+    assert ("0 host(s) on the site's fragile list and 1 host(s) the scanner judged fragile"
+            in method_text(page))

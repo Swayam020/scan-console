@@ -42,7 +42,7 @@ from scanengine.intensity import (KEYS, NMAP_HOSTGROUP_MAX, PRESETS, Intensity, 
                                   nmap_lone_rate, run_speed_line)
 from scanengine.inventory import agent_active, agent_status, fleet
 from scanengine.rules import SEVERITIES
-from scanengine.run import RunState
+from scanengine.run import COUNTS_NOT_SHOWN, RunState
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.text import plural
@@ -542,7 +542,8 @@ def _auto_method(run: RunState, devices: list[dict], site: Site | None) -> dict 
         if n:
             fell_back.append(f"{n} host(s) were treated as fragile because {cause}; they were not "
                              "probed for that reason, not because they were found to be devices.")
-    return {"n_site": n_site, "n_auto": len(rows), "rate": _rate_sentence(run),
+    # both counts are devices (Z0 final review S2); `rows` below still lists every auto address
+    return {"n_site": n_site, "n_auto": n_auto_devices, "rate": _rate_sentence(run),
             "ping": f"Ping was {PING_WORDS[ping]}, so no host was judged by its TTL."
             if ping in PING_WORDS else None,
             "fallback": fell_back, "gaps": KNOWN_GAPS, "rows": rows, "not_probed": list(NOT_PROBED)}
@@ -899,6 +900,7 @@ def render_html(ctx: dict, theme: Theme | None = None) -> str:
     return _ENV.get_template("report.html").render(
         ctx, names=names, extra_css=extra,
         house_css=(TEMPLATES / "house.css").read_text(encoding="utf-8"),
+        counts_not_shown=COUNTS_NOT_SHOWN,
         theme=theme.name if theme else None,
         theme_css=_theme_css(theme.name) if theme else "",
         theme_logo=_logo_or_none(theme))
