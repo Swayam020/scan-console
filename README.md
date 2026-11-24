@@ -391,7 +391,8 @@ The guard injects every rate and limit, so no stage can pass a louder value. Two
 device, 16 nuclei and 16 nmap calls at once (-sV or port confirmation), tls_parallel 8) and `today` (the calls the engine made
 before the speed work: 50 req/s, 300 pps, one call per tool family, tls_parallel 4). Product ceilings cap
 everything: web_rps 1,600, 150 per device, web_concurrency 25, 32 devices in parallel, port_rate 2,000,
-300 pps per device, 32 version calls, tls_parallel 16; no nmap call ever exceeds 300 pps, and httpx never
+300 pps per device, 32 version calls, tls_parallel 16; no nmap call gets a `--max-rate` above 300 pps (it bounds
+discovery and port-scan probes; `-sV` and NSE keep their own timing, `scanengine/guard.py`: `_nmap_limits`), and httpx never
 goes above its own 50 req/s and 10 threads. The guard also never lets one family's calls add up above its
 scan-wide rate. A site picks a preset or lower values in `site.yml`; an engagement can only lower them, and
 `scan engagement new --network-limit` (a network with a traffic limit or sensitive equipment) approves
