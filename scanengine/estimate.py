@@ -16,12 +16,16 @@ counts_in keys (the pipeline builds them from the upstream stages' recorded coun
   discover: targets            ports: hosts, ports ("full" or a number), naabu (bool), extra (count of
                                the extra call's ports, autofragile.extra_ports; absent = 0)
   versions / tls: with_open    web: with_open, web_split (bool)
+  web (exact, optional): device_urls, the URL count of each device in address order (ints only)
+  tls (exact, optional): round_sizes, the plain targets of each testssl-mass call; named, the
+                         count of name targets (each its own testssl, one after another)
 Where a stage's own input count is not recorded before it runs (version targets, web services, TLS
 targets), it is `with_open` (ports' recorded count of hosts with an open port) times the share spec 4
 gives; a caller that knows the exact number passes `hosts` / `services` / `targets` and it wins.
 """
 from __future__ import annotations
 
+import heapq
 import math
 
 from scanengine.intensity import (Intensity, NMAP_HOSTGROUP_MAX, naabu_rate, nmap_lone_rate,
@@ -121,15 +125,48 @@ def _web(c: dict, i: Intensity) -> int | None:
     slots = slots_of(i, "nuclei")
     split = bool(c.get("web_split", slots > 1)) and slots > 1
     requests = WEB_REQUESTS_PER_SERVICE_SPLIT if split else WEB_REQUESTS_PER_SERVICE_AS
+    if (devices := _device_urls(c)) is not None:
+        # NEXT 58 b (Task 16: 74 s estimated, 254 s taken): with more than one slot web.py runs one
+        # unit per device, one nuclei call over its URLs at nuclei_rl (rate-bound: its URLs cost in
+        # sum), the units in address order on a pool of `slots` threads; one slot is one call over
+        # every URL. So the stage lasts as long as its busiest lane: each device goes to the lane
+        # that frees first, as the pool hands them out (not largest first). Name URLs are not counted.
+        if slots <= 1:
+            return math.ceil(sum(devices) * requests / nuclei_rl(i))
+        lanes = [0] * slots
+        for urls in devices:
+            heapq.heapreplace(lanes, lanes[0] + urls * requests)
+        return math.ceil(max(lanes) / nuclei_rl(i))
     # `slots` nuclei calls at once (web.py runs the R18 fallback that way too; today has one slot),
     # each at nuclei_rl req/s
     return math.ceil(math.ceil(services / slots) * requests / nuclei_rl(i))
 
 
+def _device_urls(c: dict) -> list[int] | None:
+    """device_urls when it is a list of non-negative ints, else None (the services formula)."""
+    value = c.get("device_urls")
+    if not isinstance(value, list) or not all(
+            isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in value):
+        return None
+    return value
+
+
 def _tls(c: dict, i: Intensity) -> int | None:
     if (targets := _share(c, "targets", TLS_TARGETS_PER_OPEN_HOST)) is None:
         return None
-    return math.ceil(targets / tls_parallel_of(i)) * TLS_S_PER_ROUND
+    parallel = tls_parallel_of(i)
+    rounds, named = c.get("round_sizes"), _int(c, "named")
+    if parallel > 1 and named is not None and isinstance(rounds, list) and all(
+            isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in rounds):
+        # NEXT 58 b (Task 16: 120 s estimated, 303 s taken): tls.run never puts a host twice in one
+        # mass call, so under `scale` a host with 6 TLS ports is 6 calls, one after another; a call
+        # of one target is a plain testssl, and each name target is its own testssl after them.
+        # A mass call is ceil(its targets / tls_parallel) rounds. The sequential retry of a target
+        # the batch timed out on is not modelled: the estimate cannot know a timeout in advance.
+        # Fewer than 2 plain targets (tls.run's sequential path) is the same sum: 0 or 1 per call.
+        waves = sum(n if n < 2 else math.ceil(n / parallel) for n in rounds)
+        return (waves + named) * TLS_S_PER_ROUND
+    return math.ceil(targets / parallel) * TLS_S_PER_ROUND
 
 
 _MODELS = {"discover": _discover, "ports": _ports, "versions": _versions, "web": _web, "tls": _tls}

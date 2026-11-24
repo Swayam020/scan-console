@@ -151,11 +151,24 @@ def _exact_inputs(name: str, ctx: StageContext) -> dict | None:
             versions = _read_json(ctx, "versions.json")
             # what web.run selects (web._candidates, read only), name-run URLs not counted (deferred)
             cands = web._candidates(keep(versions) if versions is not None else None, keep(ports))
-            return {"services": len(cands)}
+            # the URL count of each device, in address order (web.run's per-device units): ints only
+            per_device: dict[str, int] = {}
+            for ip, _url in cands:
+                per_device[ip] = per_device.get(ip, 0) + 1
+            return {"services": len(cands), "device_urls": list(per_device.values())}
         if name == "tls":
             from scanengine.stages import tls
             todo = tls.targets(ctx)
-            return None if todo is None else {"targets": len(todo)}
+            if todo is None:
+                return None
+            # the calls tls.run makes (ints only): an unknown STARTTLS service is skipped before any
+            # call (tls._plan); plain targets join a mass call, by host per call under `scale` and
+            # one call otherwise; each name target is a testssl of its own
+            run = [t for t in todo if tls.classify_tls(t[2], t[1]) != "skip"]
+            plain = [t for t in run if t[3] is None]
+            sizes = ([len(r) for r in tls.rounds_by_host(plain)]
+                     if ctx.intensity.preset == "scale" else [len(plain)])
+            return {"targets": len(todo), "round_sizes": sizes, "named": len(run) - len(plain)}
     except Exception:
         return None
     return None
