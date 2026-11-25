@@ -89,10 +89,11 @@ def trash_forever(tmp_path, monkeypatch):
     site = make_lab(tmp_path, monkeypatch, raw_days=30, derived_days=365, keep_last=1,
                     trash=True, trash_days=None)
     d = runs_at(tmp_path)
-    for run_id in (ago(200), ago(1)):
+    old = ago(200)                      # once: two calls a clock-second apart name two different runs (NEXT 111)
+    for run_id in (old, ago(1)):
         plant_run(d, run_id, profile="quick", files=dict(PLANTED))
     (d / AUDIT).write_text(SEED, encoding="utf-8")
-    return site, d, ago(200)
+    return site, d, old
 
 
 def test_trash_days_null_loads_as_never_and_leaves_the_other_knobs_alone(tmp_path, monkeypatch):

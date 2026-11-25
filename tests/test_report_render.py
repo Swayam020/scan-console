@@ -1045,10 +1045,10 @@ def test_render_pdf_hands_chrome_exactly_the_argv_the_plan_pins(page_files):
                       run=printed) == pdf_path
     argv, kwargs = printed.calls[0]
     # one flag is the run's, not the plan's: the throwaway profile this print made for itself
-    assert argv[:5] == ["/usr/bin/google-chrome", "--headless=new", "--disable-gpu",
-                        "--no-sandbox", "--no-pdf-header-footer"]
-    assert argv[5].startswith("--user-data-dir=")
-    assert argv[6:] == [f"--print-to-pdf={pdf_path.resolve()}", "--virtual-time-budget=10000",
+    assert argv[:6] == ["/usr/bin/google-chrome", "--headless=new", "--disable-gpu",
+                        "--no-sandbox", "--no-pdf-header-footer", "--no-proxy-server"]
+    assert argv[6].startswith("--user-data-dir=")
+    assert argv[7:] == [f"--print-to-pdf={pdf_path.resolve()}", "--virtual-time-budget=10000",
                         html_path.resolve().as_uri()]
     assert kwargs.get("timeout") == 120           # a browser that hangs must not hang the report
 
@@ -1265,3 +1265,23 @@ def test_appendices_d_and_e_say_nothing_was_found_or_not_checked(tmp_path, site,
         body = section(html, heading)
         says_nothing(body)
         assert "not checked" not in body
+
+
+def test_chrome_starts_without_a_shell_proxy(page_files, monkeypatch):
+    """NEXT 105 (laptop NIT): the print inherited HTTP(S)_PROXY from the operator's shell."""
+    for name in ("HTTP_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.example.com:3128")
+    monkeypatch.setenv("KEEP_ME", "yes")
+    html_path, pdf_path = page_files
+    printed = FakeChrome()
+    render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
+    env = printed.calls[0][1]["env"]
+    assert not [n for n in env if n.upper().endswith("_PROXY")] and env["KEEP_ME"] == "yes"
+
+
+def test_chrome_is_told_not_to_use_a_proxy_at_all(page_files):
+    """NEXT 105 NIT-1: besides the stripped variables, Chrome also reads the system/PAC proxy settings."""
+    html_path, pdf_path = page_files
+    printed = FakeChrome()
+    render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
+    assert "--no-proxy-server" in printed.calls[0][0]
