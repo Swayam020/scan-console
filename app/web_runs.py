@@ -479,7 +479,7 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
 
 
-@router.get("/runs/{site}/{run_id}/report")
+@router.api_route("/runs/{site}/{run_id}/report", methods=["GET", "HEAD"])
 def report_page(request: Request, site: str, run_id: str):
     page = _run_dir(console(request), site, run_id) / "report.html"
     if not page.is_file():
@@ -487,7 +487,7 @@ def report_page(request: Request, site: str, run_id: str):
     return FileResponse(page, media_type="text/html")
 
 
-@router.get("/runs/{site}/{run_id}/report.pdf")
+@router.api_route("/runs/{site}/{run_id}/report.pdf", methods=["GET", "HEAD"])
 def report_pdf(request: Request, site: str, run_id: str):
     c = console(request)
     pdf = _run_dir(c, site, run_id) / "report.pdf"

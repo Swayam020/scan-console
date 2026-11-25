@@ -135,8 +135,8 @@ def test_server_lan_binds_to_the_address_on_the_command_line(tmp_path, monkeypat
     assert captured["host"] == LAN
     assert captured["port"] == 8767
     client = TestClient(captured["app"], base_url=f"http://{LAN}:8767")
-    resp = client.get("/", auth=("colleague", PASSWORD))
-    assert resp.status_code == 200
+    resp = client.get("/", auth=("colleague", PASSWORD), follow_redirects=False)
+    assert (resp.status_code, resp.headers["location"]) == (303, "/ui")   # the LAN client view
 
 
 def _planted_password(tmp_path, monkeypatch):
@@ -218,7 +218,7 @@ def test_server_lan_start_line_says_the_password_is_cleartext(tmp_path, monkeypa
 def test_lan_instance_accepts_only_the_given_addr_as_host(tmp_path):
     _app, client = lan_client(tmp_path)
     headers = auth_header(PASSWORD)
-    assert client.get("/", headers=headers).status_code == 200
+    assert client.get("/", headers=headers, follow_redirects=False).status_code == 303
     bad = client.get("/", headers={**headers, "host": "127.0.0.1:8765"})
     assert bad.status_code == 400
     assert bad.text == "bad host"
@@ -252,10 +252,13 @@ def test_lan_request_with_the_wrong_password_is_401(tmp_path):
 
 
 def test_lan_request_with_the_right_password_is_200(tmp_path):
+    """`/` on LAN is only a redirect now, so the 200 is the run's report, a page LAN still serves."""
     _app, client = lan_client(tmp_path)
-    resp = client.get("/", headers=auth_header(PASSWORD, user="anybody"))
+    (tmp_path / "runs" / SITE / RUN_ID / "report.html").write_text(
+        "<!doctype html><p>Lab Org report</p>", encoding="utf-8")
+    resp = client.get(f"/runs/{SITE}/{RUN_ID}/report", headers=auth_header(PASSWORD, user="anybody"))
     assert resp.status_code == 200
-    assert "Scan console" in resp.text
+    assert "Lab Org report" in resp.text
 
 
 def test_lan_instance_with_no_password_configured_is_401(tmp_path):
@@ -297,18 +300,17 @@ def test_every_write_route_is_403_in_lan_mode_before_the_handler(tmp_path, path,
     assert resp.text == security.READ_ONLY
 
 
-def test_get_scans_new_is_404_in_lan_mode_and_its_nav_link_is_hidden(tmp_path):
+def test_get_scans_new_and_the_dashboard_are_closed_in_lan_mode(tmp_path):
+    """The new-scan form is the middleware's own 404, and the dashboard that linked it is not
+    served on LAN at all: `/` is a bare redirect to the client view."""
     _app, client = lan_client(tmp_path)
     headers = auth_header(PASSWORD)
-    resp = client.get("/scans/new", headers=headers)
-    assert resp.status_code == 404
-    query = client.get("/scans/new", params={"site": SITE}, headers=headers)
-    assert query.status_code == 404
-    home = client.get("/", headers=headers)
-    assert home.status_code == 200
-    assert 'href="/scans/new"' not in home.text
-    assert "New scan" not in home.text
-    assert "internal and sensitive" in home.text
+    for resp in (client.get("/scans/new", headers=headers),
+                 client.get("/scans/new", params={"site": SITE}, headers=headers),
+                 client.get("/scans/new/", headers=headers)):
+        assert (resp.status_code, resp.text) == (404, "not found")
+    home = client.get("/", headers=headers, follow_redirects=False)
+    assert (home.status_code, home.headers["location"], home.content) == (303, "/ui", b"")
 
 
 # --- loopback instance unchanged -----------------------------------------------------------------

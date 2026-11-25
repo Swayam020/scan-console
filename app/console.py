@@ -18,8 +18,10 @@ if TYPE_CHECKING:
     from app.manager import ScanManager      # Task 3; the shell works without it
 
 APP_DIR = Path(__file__).resolve().parent
-NAV = (("/", "Dashboard"), ("/scans/new", "New scan"), ("/runs", "Runs"))
-NAV_READONLY = (("/", "Dashboard"), ("/runs", "Runs"))
+NAV = (("/", "Dashboard"), ("/scans/new", "New scan"), ("/runs", "Runs"), ("/ui", "New console (preview)"))
+# On LAN only /ui is a page (UI-MOVE-2 a): error.html still renders through base.html there, so its
+# sidebar may name nothing else.
+NAV_READONLY = (("/ui", "Console"),)
 
 
 def make_templates() -> Jinja2Templates:
@@ -35,8 +37,8 @@ def make_templates() -> Jinja2Templates:
 
 def nav_for(path: str, readonly: bool = False) -> list[dict]:
     """The sidebar entries with the one for this page marked; the nav is fixed, so the path
-    alone decides and a page cannot forget to say which one it is. The New scan link is
-    omitted in read-only LAN mode, where that page is a 404."""
+    alone decides and a page cannot forget to say which one it is. In read-only LAN mode the
+    only entry is the client view, `/ui`: every other page is a 404 there."""
     items = NAV_READONLY if readonly else NAV
     return [{"href": href, "label": label,
              "active": path == href if href == "/" else path.startswith(href)}
@@ -206,6 +208,8 @@ class Console:
                    "readonly": self.readonly,
                    "theme": theme.name if theme else None, "theme_logo": logo_src(theme),
                    "theme_brand": brand, **context}
+        if self.readonly:                      # the LAN instance takes no writes: no token key at all
+            context.pop("token", None)
         return self.templates.TemplateResponse(request, name, context, status_code=status_code)
 
 

@@ -12,17 +12,24 @@ runs it, and that has to be enforced, not assumed.
 * `BasicPassword` and `ReadOnlyLan` apply only to the second instance started with `--lan ADDR`:
   every request needs the shared password from ~/.config/scan-console/lan-password, and every
   write is refused before a handler runs.
+* Since 24 Nov (UI-MOVE-2 a, UI-MOVE-3) the LAN instance is the client view: `ReadOnlyLan` lets
+  through only GET and HEAD on the paths in `LAN_ROUTE_PATTERNS`, sends `/` to `/ui`, refuses
+  websockets, and answers everything else with its own plain 404.
 """
 import base64
 import ipaddress
+import posixpath
+import re
 import secrets
 import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
+from starlette import status
 from starlette.datastructures import Headers
-from starlette.responses import PlainTextResponse
+from starlette.responses import PlainTextResponse, Response
+from starlette.websockets import WebSocketClose
 
 if TYPE_CHECKING:
     from app.console import Console
@@ -34,6 +41,51 @@ TOKEN_ERROR = "missing or wrong form token"
 READ_ONLY = "this console is read-only"
 AUTH_REQUIRED = "password required"
 AUTH_REALM = 'Basic realm="scan-console"'
+NOT_FOUND = "not found"
+LAN_METHODS = ("GET", "HEAD")
+# The client view's whole surface on the LAN instance (UI-MOVE-2 a, UI-MOVE-3, N8, B2): anchored,
+# matched with `re.fullmatch` on `scope["path"]` (the decoded path the router matches), never
+# `raw_path`, never a prefix test, never after stripping a trailing slash. Routes are added only
+# inside this list.
+LAN_ROUTE_PATTERNS: tuple[str, ...] = (
+    r"^/ui$",
+    r"^/api/sites$",
+    r"^/api/runs/[^/]+/[^/]+/feed$",
+    r"^/runs/[^/]+/[^/]+/report$",
+    r"^/runs/[^/]+/[^/]+/report\.pdf$",
+    r"^/brand/logo$",
+    r"^/favicon\.ico$",
+    r"^/static/(?!ui/analyst/).+$",
+)
+LAN_ROUTES = tuple(re.compile(p) for p in LAN_ROUTE_PATTERNS)
+# Every segment of a LAN path is made of these characters only. Site names (NAME_RE), run ids
+# (RUN_ID_RE) and every file under app/static fit; a backslash, NUL, newline, `;`, space or
+# non-ASCII letter never reaches a pattern, the router or StaticFiles.
+LAN_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+# ... and is at most this long: a site name is at most 41 characters (NAME_RE) and the longest file
+# under app/static far shorter, while a run id (RUN_ID_RE) has no limit of its own, so a 256-character
+# one would reach the filesystem as ENAMETOOLONG (a 500) on the feed and the report routes.
+LAN_SEGMENT_MAX = 128
+
+
+def lan_allowed(path: str) -> bool:
+    """Whether the LAN instance may pass this path on to the app: a whole-path match, as given.
+
+    A path that is not already in normal form is refused before any pattern is tried: an empty,
+    `.` or `..` segment, or anything `posixpath.normpath` would rewrite. `scope["path"]` is
+    decoded (`%2E` is already `.`), and StaticFiles normalises what it serves, so
+    `/static/ui/./analyst/x` would pass the `/static/` lookahead and still serve
+    `ui/analyst/x`. Only a path the router and StaticFiles will read exactly as matched gets
+    through. Each segment must also be made of `LAN_SEGMENT` characters only, and none may start
+    with `.`: a dotfile added under app/static later (`/static/.hidden`) is never LAN-reachable.
+    No segment may be longer than `LAN_SEGMENT_MAX`."""
+    head, *segments = path.split("/")
+    if head or not segments or posixpath.normpath(path) != path:
+        return False
+    if any(len(seg) > LAN_SEGMENT_MAX or seg.startswith(".") or not LAN_SEGMENT.fullmatch(seg)
+           for seg in segments):
+        return False
+    return any(route.fullmatch(path) for route in LAN_ROUTES)
 
 
 def lan_password_path() -> Path:
@@ -119,29 +171,39 @@ class BasicPassword:
 
 
 class ReadOnlyLan:
-    """Refuse every write, and hide the new-scan form, before any handler runs."""
+    """The LAN instance as the client view: refuse every write, every websocket and every path
+    outside `LAN_ROUTE_PATTERNS`, before any handler runs. Off (loopback) it passes everything.
+
+    The checks run in this order, and the order is the contract: the scope type (only `http` and
+    `lifespan` pass; a websocket is closed with 1008, anything else dropped), then the method (not
+    GET or HEAD → 403, even on a path that does not exist), then `/` (a bare 303 to `/ui`), then the
+    allow-list (→ the plain 404). A request with a non-empty `root_path` also gets the plain 404:
+    the router strips the root path before it matches, so the path the list checked would not be
+    the path that is served."""
 
     def __init__(self, app, enabled: bool = False):
         self.app = app
         self.enabled = enabled
 
     async def __call__(self, scope: dict, receive, send) -> None:
-        if self.enabled and scope["type"] == "http":
-            path = _http_path(scope)
-            if scope["method"] in WRITE_METHODS:
-                await _refuse(scope, receive, send, 403, READ_ONLY)
-                return
-            if path == "/scans/new":
-                await _refuse(scope, receive, send, 404, "not found")
-                return
+        if not self.enabled or scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            if scope["type"] == "websocket":
+                await WebSocketClose(code=status.WS_1008_POLICY_VIOLATION)(scope, receive, send)
+            return
+        if scope["method"] not in LAN_METHODS:
+            await _refuse(scope, receive, send, 403, READ_ONLY)
+            return
+        path = scope["path"]
+        if path == "/":
+            await Response(status_code=303, headers={"Location": "/ui"})(scope, receive, send)
+            return
+        if scope.get("root_path") or not lan_allowed(path):
+            await _refuse(scope, receive, send, 404, NOT_FOUND)
+            return
         await self.app(scope, receive, send)
-
-
-def _http_path(scope: dict) -> str:
-    path = scope.get("path") or "/"
-    if path != "/" and path.endswith("/"):
-        path = path.rstrip("/")
-    return path
 
 
 def _basic_ok(headers: Headers, password: str | None) -> bool:

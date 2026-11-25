@@ -8,11 +8,12 @@ whole process group, the engine's and every tool group the guard recorded, re-re
 until a pass finds no new group. A run whose engine is already gone is stopped rather than refused:
 `kill_tool_groups` reaches the groups the guard left behind, but kills a group only once its leader
 is checked to be one of this run's tools still, because a pid written down minutes ago may be some
-unrelated program's by now. A line of that list that is not a whole number names no group this
-console can kill — a torn append, a hand-edit — so it is reported (stderr, the site's audit log, and
-the reason written into run.json), never dropped as if the file had said nothing. Everything it
-reports comes from run.json, so a run outlives this process: `recover()` fixes up what a crashed
-console left behind, and `status()` reports a dead engine's run as interrupted without rewriting it.
+unrelated program's by now. A line of that list that is not 1 to 10 ASCII digits worth 1 .. 2**31-1
+— a torn append, two pids run together, a hand-edit, bytes that are not text — names no group this
+console can kill, so it is reported (stderr, the site's audit log, and the reason written into
+run.json), never dropped as if the file had said nothing. Everything it reports comes from
+run.json, so a run outlives this process: `recover()` fixes up what a crashed console left behind,
+and `status()` reports a dead engine's run as interrupted without rewriting it.
 
 The launcher is the seam the tests use: pass any callable that takes (argv, log_path, env) and
 returns a Popen, and the manager never touches the real CLI."""
@@ -44,12 +45,32 @@ TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool ma
 KILLED_BY_CONSOLE = "killed by console"        # what a forced kill leaves on the stage under way
 
 
+JUNK_SHOWN = 40                  # at most this many characters of each junk line's repr in a note
+JUNK_NAMED = 20                  # at most this many junk lines named in a note; the rest are counted
+
+
+def _junk_entry(line: str) -> str:
+    """One junk line as a note names it: its repr, or, when that is longer than JUNK_SHOWN, the
+    start of it ending in "…" plus the line's length, so a 5000-character line cannot fill the
+    run.json reason and the audit log. The cut is made on the repr, so escapes count too."""
+    whole = repr(line)
+    if len(whole) <= JUNK_SHOWN:
+        return whole
+    shown = line[:JUNK_SHOWN]
+    while len(repr(shown + "…")) > JUNK_SHOWN:
+        shown = shown[:-1]
+    return f"{shown + '…'!r} ({len(line)} chars)"
+
+
 def _junk_pgids_note(junk: list[str]) -> str:
-    """One sentence naming every tool-pgids line that is not a whole number (audit 18). A line the
-    guard did not write — a torn append, a hand-edit — names no group this console can kill, so a
-    tool may still be scanning: said out loud, never dropped as if the file had said nothing."""
+    """One sentence counting every tool-pgids line that names no process group (audit 18) and
+    naming the first JUNK_NAMED of them ("…, and N more"), so its size is bounded. A line the guard
+    did not write — a torn append, a hand-edit — names no group this console can kill, so a tool may
+    still be scanning: said out loud, never dropped as if the file had said nothing."""
+    named = ", ".join(_junk_entry(line) for line in junk[:JUNK_NAMED])
+    more = f", and {len(junk) - JUNK_NAMED} more" if len(junk) > JUNK_NAMED else ""
     return ("tool-pgids held " + ("a line" if len(junk) == 1 else f"{len(junk)} lines")
-            + " that is not a process group id: " + ", ".join(repr(line) for line in junk))
+            + " that is not a process group id: " + named + more)
 
 
 class RunInProgress(Exception):
@@ -95,10 +116,20 @@ def default_launcher(argv: list[str], log_path: Path, env: dict) -> subprocess.P
 
 
 def _pid_alive(pid: int) -> bool:
-    """Signal 0: is that pid there at all? Permission denied still counts as there."""
+    """Signal 0: is that one pid there at all?
+
+    A pid of 0 or less is not alive and never reaches os.kill: kill(0, 0) and kill(-n, 0) ask about
+    a process group, never one process, so an engine.pid of 0 or -1 would read as a live engine.
+    Permission denied still counts as there (a process we may not signal is a process). No such
+    process, and a number os.kill refuses outright (OverflowError: no pid_t holds it; ValueError),
+    count as gone. Every caller hands in an int (`_engine_pid_alive` parses engine.pid with int())."""
+    if pid <= 0:
+        return False
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except PermissionError:
+        return True
+    except (ProcessLookupError, OverflowError, ValueError):
         return False
     return True
 
@@ -136,23 +167,45 @@ def _proc_argv(pid: int) -> list[str] | None:
     return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part] or None
 
 
-def _tool_pgids(run_dir: Path) -> list[int]:
-    """The pgids the guard recorded, one per line; a tool started in its own session."""
+PGID_MAX = 2 ** 31 - 1                                     # the largest pid_t
+
+
+PGID_DIGITS = len(str(PGID_MAX))                           # 10: no pid_t needs more
+
+
+def _pgid(line: str) -> int | None:
+    """The process group a tool-pgids line names, or None when it names none: ASCII digits only
+    ("²" is a digit to isdigit but not to int), at most PGID_DIGITS characters in all, and a value of
+    1 .. PGID_MAX. "0" would mean our own group; a longer line (two pids joined by a torn append, or
+    one padded with zeros past any pid_t) is no pgid, whatever its value. The length is checked on
+    the whole line before int() runs, and int() parses only the digits left after the leading zeros,
+    so it never meets more than PGID_DIGITS digits (nor Python's 4300-digit limit)."""
+    if not (line.isascii() and line.isdigit()) or len(line) > PGID_DIGITS:
+        return None
+    value = int(line.lstrip("0") or "0")
+    return value if 0 < value <= PGID_MAX else None
+
+
+def _tool_pgid_lines(run_dir: Path) -> list[str]:
+    """tool-pgids, one entry per line, [] when it cannot be read. Read as ASCII with every other
+    byte replaced (U+FFFD), never in the locale's strict encoding: a byte that is not text makes its
+    own line junk, and cannot raise out of a kill or stop the lines beside it from parsing."""
     try:
-        lines = (run_dir / "tool-pgids").read_text().split()
+        return (run_dir / "tool-pgids").read_bytes().decode("ascii", "replace").split()
     except OSError:
         return []
-    return [int(line) for line in lines if line.isdigit()]
+
+
+def _tool_pgids(run_dir: Path) -> list[int]:
+    """The pgids the guard recorded, one per line; a tool started in its own session."""
+    return [pgid for pgid in map(_pgid, _tool_pgid_lines(run_dir)) if pgid is not None]
 
 
 def _tool_pgid_junk(run_dir: Path) -> list[str]:
-    """The lines of tool-pgids that are not a whole number at all (audit 18): a torn append or a
-    hand-edit names no group to kill, so it is handed back to be reported, never filtered away."""
-    try:
-        lines = (run_dir / "tool-pgids").read_text().split()
-    except OSError:
-        return []
-    return [line for line in lines if not line.isdigit()]
+    """The distinct lines of tool-pgids that name no process group at all (audit 18), in file
+    order: a torn append or a hand-edit names no group to kill, so it is handed back to be reported,
+    never filtered away."""
+    return list(dict.fromkeys(line for line in _tool_pgid_lines(run_dir) if _pgid(line) is None))
 
 
 def _tool_exes(tools: dict) -> set[str]:
@@ -194,9 +247,10 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
             continue
         try:
             # a group that is gone (ProcessLookupError), not ours (PermissionError) or a machine
-            # without procfs (FileNotFoundError) is an OSError of some kind: all of them a skip
+            # without procfs (FileNotFoundError) is an OSError of some kind, and a number the
+            # kernel call refuses outright is an OverflowError or ValueError: all of them a skip
             ours = _session_id(pgid) == pgid and _is_run_tool(pgid, exes)
-        except OSError:
+        except (OSError, OverflowError, ValueError):
             ours = False
         if not ours:
             LOG.warning("pgid %d is no longer a scan tool; not killed", pgid)
@@ -219,15 +273,18 @@ def _decode_tail(chunk: bytes) -> str:
 
 
 def _elapsed(started: str | None, now: datetime) -> int | None:
-    if not started:
+    """Whole seconds since `started`, or None: no stamp, a stamp that is not a string (run.json is
+    whatever was written to it), one that will not parse, or one at the edge of time whose local
+    conversion or subtraction cannot be done (a naive year 1 or 9999 stamp)."""
+    if not isinstance(started, str) or not started:
         return None
     try:
         began = datetime.fromisoformat(started)
-    except ValueError:
+        if began.tzinfo is None:
+            began = began.astimezone()                     # a naive stamp is this machine's time
+        return int((now - began).total_seconds())
+    except (ValueError, OverflowError):
         return None
-    if began.tzinfo is None:
-        began = began.astimezone()                         # a naive stamp is this machine's time
-    return int((now - began).total_seconds())
 
 
 class ScanManager:
@@ -363,7 +420,10 @@ class ScanManager:
         if state is None or state.state != "running" or self._engine_pid_alive(run_dir):
             return False               # no such run, already over, or an engine still working on it
         kill_tool_groups(run_dir, state.tools)
-        return self._mark_stopped(run_dir, "engine gone, stopped by console")
+        # junk lines are named here too, as on the forced stop: never dropped in silence (audit 18)
+        note = self._report_junk_pgids(run_dir, _tool_pgid_junk(run_dir))
+        reason = "engine gone, stopped by console"
+        return self._mark_stopped(run_dir, f"{reason}; {note}" if note else reason)
 
     def _kill_tool_groups(self, run_dir: Path) -> str:
         """Kill the tool groups the guard recorded, re-reading the list between passes: a guard
@@ -378,18 +438,17 @@ class ScanManager:
         state = self._load(run_dir)
         tools = state.tools if state is not None else {}
         seen: set[int] = set()
-        junk: list[str] = []
+        junk: dict[str, None] = {}                         # an ordered set: O(1) per line
         for _ in range(TOOL_KILL_PASSES):
             for line in _tool_pgid_junk(run_dir):
-                if line not in junk:                       # the same torn line on every pass
-                    junk.append(line)
+                junk.setdefault(line)                      # the same torn line on every pass
             fresh = [pgid for pgid in _tool_pgids(run_dir) if pgid not in seen]
             if not fresh:
                 break
             kill_tool_groups(run_dir, tools, skip=seen)   # checked kill; a group it skips is left alone
             seen.update(fresh)
             time.sleep(0.05)                     # let a tool starting now record itself
-        return self._report_junk_pgids(run_dir, junk)
+        return self._report_junk_pgids(run_dir, list(junk))
 
     def _report_junk_pgids(self, run_dir: Path, junk: list[str]) -> str:
         """Say the one sentence in the two places a person looks — this process's stderr, as it
@@ -398,7 +457,10 @@ class ScanManager:
         if not junk:
             return ""
         note = _junk_pgids_note(junk)
-        print(f"scan: warning: {run_dir.parent.name}/{run_dir.name}: {note}", file=sys.stderr)
+        try:
+            print(f"scan: warning: {run_dir.parent.name}/{run_dir.name}: {note}", file=sys.stderr)
+        except (OSError, ValueError):   # a closed or broken stderr: the audit log is still written
+            pass
         record = {"ts": now_iso(), "run": run_dir.name, "result": "NOTED", "tool": "tool-pgids",
                   "reason": note}
         try:
@@ -495,8 +557,10 @@ class ScanManager:
             if state.state != "running" or self._engine_pid_alive(run_dir):
                 continue
             kill_tool_groups(run_dir, state.tools)          # before rewriting: they may still run
+            note = self._report_junk_pgids(run_dir, _tool_pgid_junk(run_dir))     # audit 18
             state.state, state.finished = "interrupted", now_iso()
-            self._stop_running_stages(state, "console restarted")
+            self._stop_running_stages(state, f"console restarted; {note}" if note
+                                      else "console restarted")
             state.save(run_dir)
             fixed.append(run_dir.name)
         return fixed

@@ -1,0 +1,193 @@
+// model.js: shared, read-only helpers for the frame and the dashboard.
+// Everything derives from the feed's state (feed.js); nothing here invents a figure, and no total is
+// counted from vulnerability rows: the figures come from state.totals (the snapshot's one count).
+import { ASSET_CLASSES, cveTitles } from './feed.js';
+import { tierOf } from './catalog.js';
+
+export const LEVELS = ['critical', 'high', 'medium', 'low'];
+export const LEVEL_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unknown: 'No score', info: 'Info', none: 'Nothing found', 'not-checked': 'Not checked' };
+export const LEVEL_RANK = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0, info: 0, none: -1 };
+/** A level for a class attribute: a LEVEL_LABEL key, else the neutral 'unknown' ("No score"). Never the raw value (XSS audit F1). */
+export const levelClass = (l) => (typeof l === 'string' && Object.hasOwn(LEVEL_LABEL, l) ? l : 'unknown');
+// token values (tokens.css), for canvases and WebGL that cannot read CSS variables
+export const COLORS = { critical: '#FF7A9A', high: '#FF9A66', medium: '#F5C451', low: '#5CB8FF', info: '#A3AFBE', unknown: '#A3AFBE', none: '#7D90A8', checking: '#33B1FF', clean: '#34D399' };
+// one shape per asset class, the same in every scene, legend and list
+export const CLASS_SHAPE = { endpoint: 'slab', server: 'block', network: 'hex', iot: 'cylinder', internet: 'diamond', unknown: 'cube-outline' };
+export const CLASSES = ASSET_CLASSES;
+
+/** The report's CVSS bands (report_vulns.py band()); no score = 'unknown'. */
+export const levelOf = (cvss) => (typeof cvss !== 'number' || !(cvss > 0)) ? 'unknown' : cvss >= 9 ? 'critical' : cvss >= 7 ? 'high' : cvss >= 4 ? 'medium' : 'low';
+/** A CVE's title: the row's own `title`, else the CVE id alone. */
+export const cveInfo = (id) => ({ title: cveTitles.get(id) || id });
+
+export { tierOf };
+const TIER_TEXT = {
+  confirmed: 'Confirmed by the installed package version',
+  likely: 'Likely: matched from the version the service shows, not confirmed',
+  possible: 'Possible: the maker may already have fixed it, not confirmed',
+  ruled_out: 'Ruled out: fixed by a distribution update',
+};
+/** The honest words for one row (DESIGN §4). confirmed = the engine's "confirmed" tier only. */
+export function honesty(row) {
+  const t = tierOf(row);
+  let text = TIER_TEXT[t];
+  if (row.status === 'vulnerable, no fix released') text += ' · no fix released yet';
+  return { text, confirmed: t === 'confirmed', tier: t };
+}
+
+/** The words the snapshot gives the vulnerability matching: state.coverage.vulns.word. */
+const vulnsWord = (state) => state.coverage?.vulns?.word ?? null;
+/** Has the knowledge-base matching step finished for this run (whatever its outcome)? */
+export const matchingDone = (state) => { const w = vulnsWord(state); return w !== 'being checked' && w !== 'waiting'; };
+/** Did matching actually RUN? (false when it was skipped, failed, stopped or could not be read: "not checked in this scan") */
+/** Why the vulnerability check has no result, in one clause (lower case, no full stop): the one wording every page uses.
+ *  A run that finished (done or partial: partial is a complete run, some check failed) or was imported simply did not check; a partial run whose
+ *  vulnerability check itself failed says it could not finish; any other end (stopped, interrupted, failed) reads as cut short. */
+export const uncheckedWhy = (state) => (state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed' || state.coverage?.vulns?.reason === 'This step could not finish.') ? 'the check for known vulnerabilities could not finish'
+  : ['done', 'partial', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
+/** The noun for a count: one, else many (a count that is not known reads the many form). */
+export const pl = (n, one, many) => (n === 1 ? one : many);
+export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+export const matchingRan = (state) => { const w = vulnsWord(state); return w === 'checked' || w === 'partly checked'; };
+
+/** 'fragile' | 'checking' | 'done' | 'not-checked'
+ *  not-checked = matching never ran for this run (skipped / failed / stopped) and the device has no rows: the engine said
+ *  "not run", never "nothing found" (critical review M1, BRIEF §3.5). */
+export function deviceStatus(v, state) {
+  if (v.fragile) return 'fragile';
+  if (v.vulns.length) return 'done';
+  if (matchingRan(state)) return 'done';
+  if (matchingDone(state)) return 'not-checked';
+  return 'checking';
+}
+
+/** Bar fill for a run that ENDED stopped or partly: the share of probed devices actually checked (same count as the
+ *  "not checked" words: not-checked with nothing found). Live or fully done runs use the feed's progress. */
+export function barShare(state) {
+  if (!['stopped', 'partial', 'interrupted', 'failed', 'imported', 'unreadable'].includes(state.run.state) || state.phase.live) return Math.max(0, Math.min(1, state.progress));
+  const probed = [...state.devices.values()].filter((v) => !v.fragile);
+  if (!probed.length) return 0;
+  const unchecked = probed.filter((v) => deviceStatus(v, state) === 'not-checked' && deviceMark(v).level === 'none').length;
+  return (probed.length - unchecked) / probed.length;
+}
+
+/** How a device is drawn: { level, sure }.
+ *  level = the worse of its worst finding (info excluded) and its worst confirmed or likely CVE (v.vulns); a possible-only match
+ *          gives no level and no colour (Swayam 25 Nov), it is listed in the device drawer apart;
+ *  sure  = true when that level comes from a finding or a confirmed CVE. A version draws sure=false as the same hue but
+ *  visibly "not confirmed" (hollow / hatched / translucent, with the word in the legend), never as a solid fill (BRIEF §3.5).
+ *  'none' = nothing found (never "safe"). */
+export function deviceMark(v) {
+  let level = 'none', sure = 'none';
+  const up = (cur, l) => (LEVEL_RANK[l] > LEVEL_RANK[cur] ? l : cur);
+  for (const f of v.findings) if (f.severity !== 'info') { level = up(level, f.severity); sure = up(sure, f.severity); }
+  for (const r of v.vulns) { const l = levelOf(r.cvss); if (l === 'unknown') continue; level = up(level, l); if (tierOf(r) === 'confirmed') sure = up(sure, l); }
+  if (level === 'none' && v.vulns.length) return { level: 'unknown', sure: false };   // matches with no score: shown, never as "nothing found"
+  return { level, sure: level === 'none' || sure === level };
+}
+export const deviceLevel = (v) => deviceMark(v).level;
+export const hasKev = (v) => v.vulns.some((r) => r.kev);
+export const levelCounts = (rows) => { const c = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }; for (const r of rows) c[levelOf(r.cvss)]++; return c; };
+
+/** The totals strip: the snapshot's one count (state.totals). A value the run did not check is null: the UI shows "—".
+ *  devices and ports are the devices' own (not vulnerability counts). */
+/** Did the run check the open ports? (coverage.ports.word) */
+export const portsChecked = (state) => ['checked', 'partly checked', 'recorded by an import'].includes(state.coverage?.ports?.word);
+/** A total as the page may print it: a finite number, else null ("—"). Every totals read goes through here (XSS audit F2). */
+const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+export function totals(state) {
+  const T = isObj(state.totals) ? state.totals : {}, bs = isObj(T.by_severity) ? T.by_severity : null;
+  const devices = [...state.devices.values()];
+  return {
+    devices: num(T.devices_found),
+    ports: portsChecked(state) ? devices.reduce((n, v) => n + v.open_ports, 0) : null,   // an area the run did not check is null, never 0
+    matches: num(T.matches),
+    unique: num(T.cves),
+    devicesWithCve: num(T.devices_matched),
+    byLevel: bs ? { critical: num(bs.critical) ?? 0, high: num(bs.high) ?? 0, medium: num(bs.medium) ?? 0, low: num(bs.low) ?? 0, unknown: num(bs.unknown) ?? 0 } : null,
+    kev: num(T.kev),
+    notConfirmed: num(T.not_confirmed),
+    possible: num(T.possible),
+    possibleKev: num(T.possible_kev),
+    ruledOut: num(T.ruled_out),
+    findings: num(T.findings),
+  };
+}
+export const NOT_CHECKED = 'not checked in this scan';
+/** A figure for display: "—" when the run did not check it. */
+export const figure = (n, fmtFn = (x) => Number(x).toLocaleString('en-IN')) => (n == null ? '—' : fmtFn(n));
+
+/** A device's display name: the feed's label (name, or the address). */
+/** Real certificates often carry generated names ("MySQL_Server_…_Auto_Generated_Server_Certificate"): those are not device names. */
+const GENERATED = /auto_generated|_certificate$|^localhost(\.|$)|^(default|self-signed)\b/i;
+export const nameOf = (v) => (v.label && v.label !== v.ip && !GENERATED.test(v.label) && v.label.length <= 40 ? v.label : v.ip);
+/** A port as the page may print it: an integer, else "—" (XSS audit F3). */
+export const portText = (p) => (Number.isInteger(p) && p >= 0 ? String(p) : '—');
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Which network (plate/lane) a device belongs to: the scope's allow ranges in order (feed.meta.scope), plus internet-facing. */
+export function networksOf(meta, state) {
+  const out = (meta.scope?.allow || []).map((cidr) => ({ id: cidr, cidr, label: `Network ${cidr}`, size: 2 ** (32 - Number(cidr.split('/')[1] || 32)), test: cidrTest(cidr), devices: [] }));
+  const ext = { id: 'external', cidr: '', label: 'Internet-facing', size: 16, devices: [] };
+  const other = { id: 'other', cidr: '', label: 'Other addresses', size: 16, devices: [] };   // a LAN device in none of the allow ranges: never called internet-facing
+  for (const v of state.devices.values()) {
+    if (v.service === 'external') { ext.devices.push(v); continue; }
+    const n = out.find((r) => r.test(v.ip)); if (n) n.devices.push(v); else other.devices.push(v);
+  }
+  return [...out.filter((o) => o.devices.length), ...(other.devices.length ? [other] : []), ...(ext.devices.length ? [ext] : [])];
+}
+function cidrTest(cidr) {
+  const [base, bits] = cidr.split('/'); const n = Number(bits || 32);
+  const toInt = (ip) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0);
+  const size = 2 ** (32 - n), b = toInt(base) - (toInt(base) % size);
+  return (ip) => /^\d+\.\d+\.\d+\.\d+$/.test(ip) && toInt(ip) - (toInt(ip) % size) === b;
+}
+/** host index inside its network (0..size-1), for address maps */
+export const hostIndex = (ip, cidr) => { const n = Number((cidr || '/24').split('/')[1] || 32); const v = ip.split('.').reduce((a, b) => a * 256 + Number(b), 0); return v % 2 ** (32 - n); };
+
+/** The device's asset class, with one fix the frame owns: feed.js classOf() files every Windows workstation as a server on real
+ *  the Windows check output ("Windows 10 / Server 2019 Build …" matches /server/i). A Windows 7/8/10/11 name means a workstation. */
+export function classOf(v) {
+  if (v.asset_class === 'server' && v.role === 'windows' && /Windows (7|8|8\.1|10|11)\b/i.test(v.os || '')) return 'endpoint';
+  return v.asset_class;
+}
+const ROLE_FALLBACK = { router: 'Router' };
+export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : ROLE_FALLBACK[v.role] || v.role_label || 'Not identified yet');
+
+/** Plain words for the client: never a stage or a tool (Swayam 23 Nov: no "part of scan it is on"). */
+export function clientPhase(state) {
+  if (state.run.state === 'idle') return 'Waiting to start';
+  if (!state.phase.live) return state.phase.text;                       // "Scan complete", "… did not finish", "Scan stopped"
+  const st = state.current_stage;
+  if (!st) return matchingDone(state) ? 'Preparing your report' : state.devices.size && state.stages.some((x) => x.name !== 'discover' && x.state === 'done') ? 'Checking devices for known vulnerabilities' : 'Finding devices on your network';   // between two steps
+  if (st === 'discover' || st === 'ports') return 'Finding devices on your network';
+  if (['analyse', 'analyst', 'report'].includes(st)) return 'Preparing your report';
+  return 'Checking devices for known vulnerabilities';
+}
+/** Engine text shown to a client, with tool names turned into plain words (BRIEF §3.4). */
+/** Engine text shown to a client. On LAN the server's client_text has already run, so this is the identity there. On the
+ *  loopback console the analyst bundle's toolwords.js (never served to the LAN) turns tool names into plain words. */
+export const ON_LAN = document.querySelector('meta[name="scan-shape"]')?.content === 'lan';
+export let clientText = (s) => String(s ?? '');
+if (!ON_LAN) { try { clientText = (await import('/static/ui/analyst/toolwords.js')).clientText; } catch { /* keep the identity */ } }
+/** What to do about one row: the one fixed line (the product is the group the fix applies to, see fixTarget). */
+export const FIX_LINE = 'Update the affected product to a version that fixes this CVE.';
+export const fixFor = (_row, _product) => FIX_LINE;
+/** What a fix applies to: the product, so one fix groups every CVE of that product. */
+export const fixTarget = (_row, product) => product || 'the affected software';
+
+/** One label priority for every version (Swayam 23 Nov: "polished … seen as the final product"; consistency pass):
+ *  1 the devices of the top Fix-first finding, 2 confirmed or known-exploited critical, 3 most CVEs (worse level first),
+ *  4 findings-only by severity. Higher = label first. Use: devices.sort((a, b) => labelRank(b, s) - labelRank(a, s)). */
+export function labelRank(v, state) {
+  const top = [...state.findings].filter((f) => f.severity !== 'info').sort((a, b) => LEVEL_RANK[b.severity] - LEVEL_RANK[a.severity])[0];
+  const m = deviceMark(v), kev = v.vulns.some((r) => r.kev);
+  let r = 0;
+  if (top && (top.devices || []).some((d) => d.id === v.id)) r += 1e6;
+  if (m.level === 'critical' && (m.sure || kev)) r += 1e5;
+  r += v.vulns.length * 100 + (LEVEL_RANK[m.level] + 1) * 10;
+  if (!v.vulns.length && v.findings.length) r += LEVEL_RANK[deviceLevel(v)] ;
+  return r;
+}

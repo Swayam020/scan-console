@@ -1,0 +1,45 @@
+<!doctype html>
+{# The new console's shell (P1, UI-MOVE): the approved drafts' rework/app.html body, standalone (not
+   base.html), with the mockup-only parts gone: no replay bar, no data switch, no version picker, no
+   sample data or vendor scripts. /static/ui/frame.js fills it from the feed. The shape is the
+   instance's (web_ui.shell): the token meta and the Scan button exist on loopback only. #}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% if not readonly and token %}<meta name="scan-token" content="{{ token }}">
+{% endif %}<meta name="scan-shape" content="{{ shape }}">
+<title>Scan Console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230A1628'/%3E%3Crect x='3' y='3' width='4' height='4' rx='1' fill='%2300A0FF'/%3E%3Crect x='9' y='9' width='4' height='4' rx='1' fill='%230070B3'/%3E%3Crect x='9' y='3' width='4' height='4' rx='1' fill='%23FFFFFF' fill-opacity='.4'/%3E%3Crect x='3' y='9' width='4' height='4' rx='1' fill='%23FFFFFF' fill-opacity='.4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/ui/tokens.css">
+<link rel="stylesheet" href="/static/ui/css/app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side" aria-label="Main menu">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><div><b>Scan Console</b><small>Network security</small></div></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot">Agentless: we look at devices from the network. We cannot see inside them yet.</div>
+  </aside>
+  <header class="top">
+    <div class="site-pick"><small id="site-name">Site</small>
+      <label class="sr-only" for="site">Site</label>
+      <select id="site"></select>
+    </div>
+    <div class="status" id="status" data-testid="phase" aria-live="polite">
+      <div class="status-row"><b id="status-text"><span class="stat-dot idle"></span>Starting</b><span id="status-pct">0%</span></div>
+      <div class="bar"><i id="status-bar"></i></div>
+    </div>
+    <span class="top-gap"></span>
+    {% if not readonly %}<button class="btn primary" id="scan-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Scan this network</button>{% endif %}
+  </header>
+  <main class="main" id="main" tabindex="-1"></main>
+</div>
+<aside class="drawer" id="drawer" aria-labelledby="drawer-title" hidden></aside>
+<div class="toast" id="toast" role="status"></div>
+<div class="tip" id="tip" role="tooltip"></div>
+<script type="module" src="/static/ui/frame.js"></script>
+<script>/* watchdog: if the frame never signalled ready after 30 s (a stalled request, a failed module), say so; a page that rendered is never overwritten */
+setTimeout(function () { if (window.__draft && window.__draft.ready) return; var m = document.getElementById('main'); if (m && !m.firstElementChild) m.textContent = 'The console could not load this page. Reload to try again.'; }, 30000);</script>
+</body>
+</html>

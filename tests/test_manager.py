@@ -9,13 +9,15 @@ dict carries run.json's own keys (`state`, `stages`, the id under `id`) plus ela
 current_stage, and a history() row is that same shape for its run, flat or nested under "run" —
 `row_fields` reads either.
 """
+import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
 import pytest
@@ -760,3 +762,477 @@ def test_the_console_makes_a_first_time_site_folder_owner_only(tmp_path):
     finally:
         os.umask(old)
     assert (os.stat(site_runs).st_mode & 0o777) == 0o700
+
+
+# -- Task 4b: pid and stamp checks (the pen's line read of P1 Task 4) --------------------------------
+
+HUGE_PID = 10 ** 29                                       # a 30-digit int: no pid_t holds it
+
+
+class KillSpy:
+    """os.kill as app/manager.py sees it: every call is recorded, and only os.getpid() ever reaches
+    the real os.kill. Any other pid raises what the test says it would, or nothing (a live pid)."""
+
+    def __init__(self, real):
+        self.real = real
+        self.calls: list[tuple[int, int]] = []
+        self.raises: dict[int, BaseException] = {}
+
+    def __call__(self, pid, sig):
+        self.calls.append((pid, sig))
+        if pid == os.getpid():
+            return self.real(pid, sig)
+        if pid in self.raises:
+            raise self.raises[pid]
+        return None
+
+
+@pytest.fixture
+def kill_spy(monkeypatch):
+    spy = KillSpy(os.kill)
+    monkeypatch.setattr(manager_module.os, "kill", spy)
+    return spy
+
+
+@pytest.mark.parametrize("pid", [0, -1, -4242])
+def test_pid_alive_zero_or_less_is_not_alive_and_never_signalled(kill_spy, pid):
+    """os.kill(0 or -n, 0) asks about a process group, never one pid: it must not be asked at all."""
+    assert manager_module._pid_alive(pid) is False
+    assert kill_spy.calls == []
+
+
+def test_pid_alive_a_30_digit_pid_is_not_alive(kill_spy):
+    kill_spy.raises[HUGE_PID] = OverflowError("signed integer is greater than maximum")
+    assert manager_module._pid_alive(HUGE_PID) is False
+
+
+def test_pid_alive_a_30_digit_pid_with_the_real_conversion_is_not_alive(monkeypatch):
+    """The real os.kill refuses the int before any syscall, so no signal can go anywhere."""
+    calls = []
+    real = os.kill                                         # manager_module.os is this same module
+
+    def guarded(pid, sig):
+        calls.append(pid)
+        assert pid == HUGE_PID                             # nothing else reaches the real call
+        return real(pid, sig)
+
+    monkeypatch.setattr(manager_module.os, "kill", guarded)
+    assert manager_module._pid_alive(HUGE_PID) is False
+    assert calls == [HUGE_PID]
+
+
+def test_pid_alive_permission_denied_means_alive(kill_spy):
+    kill_spy.raises[4242] = PermissionError(1, "Operation not permitted")
+    assert manager_module._pid_alive(4242) is True
+
+
+@pytest.mark.parametrize("exc", [ProcessLookupError(3, "No such process"), OverflowError("big"),
+                                 ValueError("bad")])
+def test_pid_alive_lookup_overflow_and_value_errors_mean_gone(kill_spy, exc):
+    kill_spy.raises[4243] = exc
+    assert manager_module._pid_alive(4243) is False
+
+
+def test_pid_alive_a_dead_pid_is_not_alive(kill_spy):
+    pid = dead_pid()
+    kill_spy.raises[pid] = ProcessLookupError(3, "No such process")
+    assert manager_module._pid_alive(pid) is False
+    assert kill_spy.calls == [(pid, 0)]
+
+
+def test_pid_alive_this_process_is_alive(kill_spy):
+    assert manager_module._pid_alive(os.getpid()) is True
+    assert kill_spy.calls == [(os.getpid(), 0)]
+
+
+@pytest.mark.parametrize("pid", ["0", "-1"])
+def test_a_running_run_with_engine_pid_zero_or_less_reads_interrupted(runs_root, kill_spy, pid):
+    run_dir = plant_run(runs_root, RUN_ID, state="running",
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    assert ScanManager(runs_root, clock=lambda: CLOCK).status(SITE, RUN_ID)["state"] == "interrupted"
+    assert kill_spy.calls == []
+
+
+@pytest.mark.parametrize("pid", ["0", "-1"])
+def test_recover_treats_engine_pid_zero_or_less_as_gone(runs_root, kill_spy, fake_proc, pid):
+    """Reconcile: the engine is gone, so the run is interrupted and its recorded groups — only
+    those, through the same checked kill — are killed."""
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    plant_pgids(run_dir, 4031)
+    seen = fake_proc(leaders={4031}, exes={4031: "/usr/bin/nmap"})
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert seen.killed == [4031]
+    assert RunState.load(run_dir).state == "interrupted"
+    assert kill_spy.calls == []                              # no os.kill(0 or -1, ...) ever
+
+
+@pytest.mark.parametrize("pid", ["0", "-1"])
+def test_stop_treats_engine_pid_zero_or_less_as_gone(runs_root, kill_spy, fake_proc, pid):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    plant_pgids(run_dir, 4032)
+    seen = fake_proc(leaders={4032}, exes={4032: "/usr/bin/nmap"})
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert seen.killed == [4032]
+    assert RunState.load(run_dir).state == "stopped"
+    assert kill_spy.calls == []
+
+
+@pytest.mark.parametrize("started", [5, {"a": 1}, ["2026-11-12T14:49:30+05:30"], 1.5, True])
+def test_elapsed_of_a_non_string_stamp_is_none(started):
+    assert manager_module._elapsed(started, CLOCK) is None
+
+
+@pytest.mark.parametrize("started", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_elapsed_of_a_naive_stamp_at_the_edge_of_time_is_none(started):
+    assert manager_module._elapsed(started, CLOCK) is None
+
+
+@pytest.mark.parametrize("started", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+def test_elapsed_of_an_aware_stamp_at_the_edge_of_time_is_a_number(started):
+    assert isinstance(manager_module._elapsed(started, CLOCK), int)
+
+
+class _BrokenZone(tzinfo):
+    """A tzinfo whose offset cannot be worked out: the subtraction itself raises."""
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def utcoffset(self, dt):
+        raise self.exc
+
+    def dst(self, dt):
+        return None
+
+
+@pytest.mark.parametrize("exc", [OverflowError("date value out of range"), ValueError("bad offset")])
+def test_elapsed_whose_subtraction_raises_is_none(exc):
+    now = datetime(2026, 11, 12, 14, 50, tzinfo=_BrokenZone(exc))
+    assert manager_module._elapsed(STARTED, now) is None
+
+
+@pytest.mark.parametrize("started", [5, "0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_status_of_a_run_with_an_odd_start_stamp_has_no_elapsed(runs_root, started):
+    run_dir = plant_run(runs_root, RUN_ID)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["started"] = started
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    status = ScanManager(runs_root, clock=lambda: CLOCK).status(SITE, RUN_ID)
+    assert status["state"] == "done" and status["elapsed_s"] is None
+
+
+# -- Task 4b fix round 1: a tool-pgids line that is no pgid never stops recover or a stop ------------
+
+PGID_MAX = 2 ** 31 - 1
+# 14 digits: two pids joined; "0"*4301: past int()'s 4300-digit limit; a padded "1" longer than any
+# pid_t (10 digits) is junk too, pinned: a guard writes str(pid), never a 5001-character line
+ODD_PGID_LINES = ["²", "1" * 30, "12345671234567", "0", "9" * 5000, "0" * 4301, "0" * 5000 + "1"]
+GOOD_PGID = 4041
+
+
+def as_read(line: str) -> str:
+    """A line as the manager reads tool-pgids back (ASCII, every other byte U+FFFD; fix round 3):
+    "²", written as UTF-8, is read as two replacement characters, and is junk either way."""
+    return line.encode().decode("ascii", "replace")
+
+
+class SidSpy:
+    """os.getsid as the real one answers for a pid no pid_t holds (OverflowError), and otherwise
+    from a table: no real process is ever asked."""
+
+    def __init__(self, leaders=(), raises=None):
+        self.leaders, self.raises, self.calls = set(leaders), dict(raises or {}), []
+
+    def __call__(self, pid):
+        self.calls.append(pid)
+        if pid > PGID_MAX:
+            raise OverflowError("signed integer is greater than maximum")
+        if pid in self.raises:
+            raise self.raises[pid]
+        return pid if pid in self.leaders else 1
+
+
+@pytest.fixture
+def os_spies(monkeypatch, kill_spy):
+    """os.kill, os.killpg and os.getsid replaced: the real ones are never reached (os.kill only for
+    os.getpid()), and /proc says GOOD_PGID runs the run's nmap."""
+    killpg_calls: list[tuple[int, int]] = []
+    sid = SidSpy(leaders={GOOD_PGID})
+    monkeypatch.setattr(manager_module.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
+    monkeypatch.setattr(manager_module.os, "getsid", sid)
+    monkeypatch.setattr(manager_module, "_proc_exe",
+                        lambda pid: "/usr/bin/nmap" if pid == GOOD_PGID else None)
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)
+    return {"kill": kill_spy, "killpg": killpg_calls, "getsid": sid}
+
+
+def _odd_pgids_run(runs_root, pid="0"):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text(f"{pid}\n")
+    (run_dir / "tool-pgids").write_text("".join(f"{line}\n" for line in [*ODD_PGID_LINES, str(GOOD_PGID)]))
+    return run_dir
+
+
+def test_tool_pgids_keeps_only_whole_pgids_and_the_rest_is_junk(runs_root):
+    run_dir = _odd_pgids_run(runs_root)
+    assert manager_module._tool_pgids(run_dir) == [GOOD_PGID]
+    assert manager_module._tool_pgid_junk(run_dir) == [as_read(line) for line in ODD_PGID_LINES]
+    (run_dir / "tool-pgids").write_text(f"{PGID_MAX}\n{PGID_MAX + 1}\n0001\n")
+    assert manager_module._tool_pgids(run_dir) == [PGID_MAX, 1]      # leading zeros: the same pid
+    assert manager_module._tool_pgid_junk(run_dir) == [str(PGID_MAX + 1)]
+
+
+def test_recover_does_not_raise_on_odd_tool_pgid_lines(runs_root, os_spies):
+    run_dir = _odd_pgids_run(runs_root)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]       # the good group is still killed
+    assert os_spies["getsid"].calls == [GOOD_PGID]                   # no odd line reaches the kernel
+    assert os_spies["kill"].calls == []
+    assert RunState.load(run_dir).state == "interrupted"
+
+
+def test_stop_of_a_dead_engine_does_not_raise_on_odd_tool_pgid_lines(runs_root, os_spies):
+    run_dir = _odd_pgids_run(runs_root)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
+    assert RunState.load(run_dir).state == "stopped"
+
+
+class _StubbornChild:
+    """The active run's engine as stop() sees it: it ignores SIGINT until the session is killed.
+    No process stands behind it, and its pid is one os_spies never lets reach the kernel."""
+    pid = 4040
+
+    def __init__(self):
+        self.dead = False
+
+    def poll(self):
+        return 0 if self.dead else None
+
+    def wait(self, timeout=None):
+        self.dead = True
+        return 0
+
+    def kill(self):
+        self.dead = True
+
+
+def test_a_forced_stop_with_odd_tool_pgid_lines_reaches_mark_stopped_and_names_each(runs_root, os_spies,
+                                                                                   capfd):
+    run_dir = _odd_pgids_run(runs_root)
+    manager = ScanManager(runs_root, stop_grace=0.1)
+    child = _StubbornChild()
+    manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
+    assert manager.stop(SITE, RUN_ID) is True
+    assert os_spies["kill"].calls == [(child.pid, signal.SIGINT)]
+    assert (child.pid, signal.SIGKILL) in os_spies["killpg"]          # the engine's own session
+    assert (GOOD_PGID, signal.SIGKILL) in os_spies["killpg"]          # and the one real tool group
+    state = RunState.load(run_dir)
+    assert state.state == "stopped"
+    reason = state.stages["discover"].reason
+    assert reason.startswith(KILLED_BY_CONSOLE)
+    for line in ODD_PGID_LINES:
+        assert manager_module._junk_entry(as_read(line)) in reason, line[:20]
+    assert "scan: warning:" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("exc", [OverflowError("too big"), ValueError("bad"), PermissionError(1, "no")])
+def test_kill_tool_groups_skips_a_group_getsid_refuses(runs_root, os_spies, exc):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS)
+    plant_pgids(run_dir, 4042, GOOD_PGID)
+    os_spies["getsid"].raises[4042] = exc
+    assert manager_module.kill_tool_groups(run_dir, RUN_TOOLS) == [GOOD_PGID]
+
+
+# -- Task 4b fix round 2: junk named on every kill path, each entry capped ---------------------------
+
+def _junk_records(runs_root):
+    audit = runs_root / SITE / "audit.jsonl"
+    return [r for r in map(json.loads, audit.read_text().splitlines()) if r.get("result") == "NOTED"] \
+        if audit.is_file() else []
+
+
+def test_a_pgid_line_is_parsed_from_at_most_ten_digits(runs_root):
+    assert manager_module._pgid("0" * 4301) is None              # never meets int()'s digit limit
+    assert manager_module._pgid("0" * 5000 + "1") is None        # longer than any pid_t: junk
+    assert manager_module._pgid("0001") == 1 and manager_module._pgid("2147483647") == PGID_MAX
+    assert manager_module._pgid("2147483648") is None and manager_module._pgid("0000000000") is None
+    assert manager_module._pgid("+12") is None and manager_module._pgid("") is None
+
+
+def test_recover_names_the_junk_lines_in_the_reason_and_the_audit_log(runs_root, os_spies, capfd):
+    run_dir = _odd_pgids_run(runs_root)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert reason.startswith("console restarted; tool-pgids held 7 lines"), reason[:80]
+    noted = _junk_records(runs_root)
+    assert len(noted) == 1 and noted[0]["run"] == RUN_ID and noted[0]["tool"] == "tool-pgids"
+    for line in ODD_PGID_LINES:
+        entry = manager_module._junk_entry(as_read(line))
+        assert entry in reason and entry in noted[0]["reason"], line[:20]
+    assert "scan: warning:" in capfd.readouterr().err
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
+
+
+def test_recover_with_a_clean_pgid_list_says_nothing_more(runs_root, os_spies):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text("0\n")
+    plant_pgids(run_dir, GOOD_PGID)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert RunState.load(run_dir).stages["discover"].reason == "console restarted"
+    assert _junk_records(runs_root) == []
+
+
+def test_a_dead_engine_stop_names_the_junk_lines_in_the_reason_and_the_audit_log(runs_root, os_spies,
+                                                                                  capfd):
+    run_dir = _odd_pgids_run(runs_root)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    state = RunState.load(run_dir)
+    assert state.state == "stopped"
+    reason = state.stages["discover"].reason
+    assert reason.startswith("engine gone, stopped by console; tool-pgids held 7 lines"), reason[:80]
+    noted = _junk_records(runs_root)
+    assert len(noted) == 1 and noted[0]["run"] == RUN_ID
+    for line in ODD_PGID_LINES:
+        assert manager_module._junk_entry(as_read(line)) in reason, line[:20]
+    assert "scan: warning:" in capfd.readouterr().err
+
+
+def test_a_dead_engine_stop_with_a_clean_pgid_list_keeps_its_reason(runs_root, os_spies):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text("0\n")
+    plant_pgids(run_dir, GOOD_PGID)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert RunState.load(run_dir).stages["discover"].reason == "engine gone, stopped by console"
+    assert _junk_records(runs_root) == []
+
+
+def test_each_junk_entry_is_capped_and_carries_its_length(runs_root, os_spies):
+    run_dir = _odd_pgids_run(runs_root)
+    ScanManager(runs_root).recover()
+    assert manager_module._junk_entry("not-a-pid") == "'not-a-pid'"            # short: as it was
+    long_entry = manager_module._junk_entry("0" * 4301)
+    assert long_entry.startswith("'000") and long_entry.endswith("…' (4301 chars)"), long_entry
+    assert len(long_entry) <= 40 + len(" (4301 chars)")
+    odd = manager_module._junk_entry("\x01" * 100)                             # repr escapes: still capped
+    assert len(odd) <= 40 + len(" (100 chars)") and odd.endswith("(100 chars)")
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert len(reason) < 600, len(reason)                    # 7 lines of up to 5001 chars, capped
+    assert "0" * 100 not in reason and "9" * 100 not in reason
+    assert len(_junk_records(runs_root)[0]["reason"]) < 600
+
+
+# -- Task 4b fix round 3: bytes that are not text, a note of bounded size, a stderr that cannot be written
+
+BAD_BYTES = {"ff-fe-80": b"\xff\xfe\x80", "latin-1": b"caf\xe9", "surrogate": b"\xed\xa0\x80"}
+
+
+def _bytes_pgids_run(runs_root, bad: bytes):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "tool-pgids").write_bytes(bad + b"\n" + str(GOOD_PGID).encode() + b"\n")
+    return run_dir
+
+
+def test_tool_pgid_bytes_that_are_not_ascii_are_junk_and_the_rest_still_parse(runs_root):
+    for bad in BAD_BYTES.values():
+        run_dir = _bytes_pgids_run(runs_root, bad)
+        assert manager_module._tool_pgids(run_dir) == [GOOD_PGID]
+        junk = manager_module._tool_pgid_junk(run_dir)
+        assert len(junk) == 1 and "�" in junk[0], junk
+        shutil.rmtree(run_dir)
+
+
+@pytest.mark.parametrize("bad", list(BAD_BYTES.values()), ids=list(BAD_BYTES))
+def test_recover_with_undecodable_tool_pgids_still_kills_and_reports(runs_root, os_spies, bad):
+    run_dir = _bytes_pgids_run(runs_root, bad)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
+    state = RunState.load(run_dir)
+    assert state.state == "interrupted"
+    assert state.stages["discover"].reason.startswith("console restarted; tool-pgids held a line")
+
+
+@pytest.mark.parametrize("bad", list(BAD_BYTES.values()), ids=list(BAD_BYTES))
+def test_a_dead_engine_stop_with_undecodable_tool_pgids_still_kills_and_reports(runs_root, os_spies, bad):
+    run_dir = _bytes_pgids_run(runs_root, bad)
+    assert ScanManager(runs_root).stop(SITE, RUN_ID) is True
+    assert os_spies["killpg"] == [(GOOD_PGID, signal.SIGKILL)]
+    state = RunState.load(run_dir)
+    assert state.state == "stopped"
+    assert state.stages["discover"].reason.startswith("engine gone, stopped by console; tool-pgids held a line")
+
+
+@pytest.mark.parametrize("bad", list(BAD_BYTES.values()), ids=list(BAD_BYTES))
+def test_a_forced_stop_with_undecodable_tool_pgids_still_kills_and_marks_stopped(runs_root, os_spies, bad):
+    run_dir = _bytes_pgids_run(runs_root, bad)
+    manager = ScanManager(runs_root, stop_grace=0.1)
+    child = _StubbornChild()
+    manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
+    assert manager.stop(SITE, RUN_ID) is True
+    assert (child.pid, signal.SIGKILL) in os_spies["killpg"]
+    assert (GOOD_PGID, signal.SIGKILL) in os_spies["killpg"]
+    state = RunState.load(run_dir)
+    assert state.state == "stopped"
+    assert state.stages["discover"].reason.startswith(f"{KILLED_BY_CONSOLE}; tool-pgids held a line")
+
+
+MANY_JUNK = 20_000
+
+
+def _many_junk_run(runs_root, lines):
+    run_dir = plant_run(runs_root, RUN_ID, state="running", tools=RUN_TOOLS,
+                        stages={"discover": StageState(state="running", started=STARTED)})
+    (run_dir / "engine.pid").write_text("0\n")
+    (run_dir / "tool-pgids").write_text("".join(f"{line}\n" for line in [*lines, str(GOOD_PGID)]))
+    return run_dir
+
+
+def test_a_forced_stop_over_20000_junk_lines_is_quick_and_its_note_is_short(runs_root, os_spies):
+    run_dir = _many_junk_run(runs_root, [f"torn{i}" for i in range(MANY_JUNK)])
+    manager = ScanManager(runs_root, stop_grace=0.1)
+    child = _StubbornChild()
+    manager._active = {"site": SITE, "run_id": RUN_ID, "proc": child}
+    began = time.monotonic()
+    assert manager.stop(SITE, RUN_ID) is True
+    assert time.monotonic() - began < 3.0                  # was 8 s: the junk list was O(n²)
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert f"tool-pgids held {MANY_JUNK} lines" in reason
+    assert reason.endswith(f"and {MANY_JUNK - manager_module.JUNK_NAMED} more"), reason[-60:]
+    assert "'torn0'" in reason and f"'torn{manager_module.JUNK_NAMED}'" not in reason
+    assert len(reason) < 1500, len(reason)
+    noted = _junk_records(runs_root)
+    assert len(noted) == 1 and len(noted[0]["reason"]) < 1500
+
+
+def test_recover_over_20000_junk_lines_keeps_its_note_short(runs_root, os_spies):
+    run_dir = _many_junk_run(runs_root, [f"torn{i}" for i in range(MANY_JUNK)])
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert len(reason) < 1500 and reason.endswith("more"), len(reason)
+
+
+def test_a_line_torn_the_same_way_many_times_is_named_once(runs_root, os_spies):
+    run_dir = _many_junk_run(runs_root, ["torn"] * MANY_JUNK)
+    assert ScanManager(runs_root).recover() == [RUN_ID]
+    reason = RunState.load(run_dir).stages["discover"].reason
+    assert reason == "console restarted; tool-pgids held a line that is not a process group id: 'torn'"
+
+
+def test_a_stderr_that_cannot_be_written_does_not_stop_the_report(runs_root, monkeypatch):
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(manager_module.sys, "stderr", closed)
+    run_dir = plant_run(runs_root, RUN_ID, state="running")
+    note = ScanManager(runs_root)._report_junk_pgids(run_dir, ["torn"])
+    assert note.endswith("'torn'")
+    assert len(_junk_records(runs_root)) == 1                # the audit log is still written

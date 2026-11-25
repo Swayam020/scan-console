@@ -40,6 +40,8 @@ from app.web_hosts import router as hosts_router
 from app.web_runs import router as runs_router
 from app.web_scans import router as scans_router
 from app.web_scope import router as scope_router
+from app.web_ui import LanBodies
+from app.web_ui import router as ui_router
 from app.web_unclassified import router as unclassified_router
 from scanengine import purge, tools
 from scanengine.site import SiteError, load_site
@@ -113,6 +115,16 @@ def retention_notice(c: Console, site: str, now: Callable[[], datetime]) -> dict
     return None if gap is None else {**gap, "size": mib(gap["bytes"])}
 
 
+class RevalidatedStatic(StaticFiles):
+    """StaticFiles that always make the browser revalidate (Cache-Control: no-cache): the etag keeps the
+    reply a cheap 304, and an upgraded console never runs the old UI code from a heuristic cache."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(runs_root: Path, sites_root: Path, launcher=None,
                clock: Callable[[], datetime] = datetime.now,
                port: int = DEFAULT_PORT, *,
@@ -125,12 +137,18 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.state.console = Console(runs_root, sites_root, manager, make_templates(),
                                 readonly=readonly)
     app.state.manager = manager
+    # the LAN feed bodies (app/web_ui.py): only the LAN instance has a memo, so no analyst body is
+    # ever in one, and no LAN body is ever served from loopback
+    app.state.lan_bodies = LanBodies() if readonly else None
     # Last added runs first: Host/Origin, then the shared password, then the write refusal.
     app.add_middleware(ReadOnlyLan, enabled=readonly)
     if readonly:
         app.add_middleware(BasicPassword, password=lan_password)
     app.add_middleware(LocalOnly, port=port, lan_addr=lan_addr)
-    app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
+    if not readonly:                               # the analyst bundle: never mounted on LAN
+        app.mount("/static/ui/analyst", RevalidatedStatic(directory=APP_DIR / "static_analyst"),
+                  name="static_analyst")
+    app.mount("/static", RevalidatedStatic(directory=APP_DIR / "static"), name="static")
     app.include_router(scans_router)               # Task 4: GET /scans/new and POST /scans
     app.include_router(runs_router)                # Task 5: /runs, the run page, its status, Stop
     app.include_router(hosts_router)               # M3 Task 2: /hosts and one device's page
@@ -140,6 +158,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.include_router(analyst_router)             # M4b Task 4: the advisory analyst
     app.include_router(brand_router)               # site theme: GET /brand/logo, cached
     app.include_router(unclassified_router)        # M7 Task 18: one run's devices with no role
+    app.include_router(ui_router)                  # P1 Task 4: /ui, /api/sites, the run feed
 
     @app.get("/")
     def dashboard(request: Request):
@@ -163,11 +182,14 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
-        """A browser gets a page, a script gets the detail as JSON (both carry the status)."""
+        """A browser gets a page, a script gets the detail as JSON (both carry the status and any
+        headers the exception names, e.g. the feed's `Cache-Control: no-store`)."""
         if "text/html" in request.headers.get("accept", ""):
-            return console(request).render(request, "error.html",
+            page = console(request).render(request, "error.html",
                                            {"status": exc.status_code, "detail": exc.detail},
                                            exc.status_code)
-        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+            page.headers.update(exc.headers or {})
+            return page
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
     return app

@@ -1,0 +1,36 @@
+// Monitoring page (build-out, 24 Nov): a "Soon" feature (Continuous tier). The baseline numbers are this scan's, from feed.state.
+export function mount(host, feed, ctx) {
+  const { esc, svgIcon, head, fmt, fmtWindow, soonBanner } = ctx.ui;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet'; link.href = new URL('./monitoring.css', import.meta.url).href; document.head.appendChild(link);
+  const RULES = [['A new device joins the network', 'devices'], ['A new open port', 'ports'], ['A new critical or high vulnerability', 'vuln'], ['A vulnerability is added to the known-exploited list', 'vuln'], ['A certificate expires within 30 days', 'cert'], ['A device stops answering', 'devices']];
+  const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  function render() {
+    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state), rs = feed.state.run.state,
+      // the baseline words follow the end state: only done, partial and imported are a baseline
+      baseWord = live ? 'This scan is still running' : ['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline' : ['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : 'This scan is the baseline';
+    const base = [[t.devices, ctx.model.pl(t.devices, 'device', 'devices')], [t.ports, `open ${ctx.model.pl(t.ports, 'port', 'ports')}`], [ran ? t.matches : live ? 'Not yet' : 'Not checked', `vulnerability ${ctx.model.pl(t.matches, 'match', 'matches')}`], [ran ? t.kev : live ? 'Not yet' : 'Not checked', 'known exploited']];
+    const loop = [['monitor', 'Scan again', 'On the schedule you set, inside the approved window.'], ['changes', 'Compare', 'Against the last scan: new devices, ports and vulnerabilities.'], ['lock', 'Alert', 'One alert per change, to the people you choose.']];
+    host.innerHTML = `<div class="page pg-monitoring">${head('Monitoring', 'Scans that repeat on their own, and an alert when something changes.')}
+      ${soonBanner('monitor', 'Coming soon: planned (the Continuous tier)', 'Scheduled scans run only inside the approved window, skip fragile devices and log each window. The first scheduled scan at a site needs your OK.')}
+      <div class="mo-loop" aria-label="How monitoring works">${loop.map(([ic, h, p], i) => `<div class="mo-node"><span class="mo-ic">${svgIcon(ic)}</span><div><h3>${h}</h3><p>${p}</p></div></div>${i < 2 ? '<span class="mo-arrow" aria-hidden="true"></span>' : ''}`).join('')}</div>
+      <section class="panel mo-base"><div class="panel-h"><h2>What it would compare against</h2><span class="chip">${baseWord}</span></div>
+        <div class="mo-nums">${base.map(([n, l]) => `<div><b class="${typeof n === 'string' ? 'mo-nc' : ''}">${typeof n === 'string' ? n : fmt(n)}</b><span>${l}</span></div>`).join('')}<div class="mo-none"><b>None yet</b><span>changes since the baseline</span></div></div></section>
+      <div class="grid2"><section class="panel"><div class="panel-h"><h2>Schedule</h2><button class="btn small soon" data-soon="Pauses every scheduled scan for this site. Needs monitoring to be connected.">Pause all</button></div><div class="panel-b">
+        <div class="mo-week" aria-label="Week, nothing scheduled yet">${DAYS.map((d) => `<div class="mo-day"><span>${d}</span><i></i></div>`).join('')}</div>
+        <div class="form-row"><label>This site</label><div class="muted">Not scheduled yet</div></div>
+        <div class="form-row"><label>Approved window</label><div class="steel">${esc(fmtWindow())}</div></div>
+        <div class="form-row"><label>Fragile devices</label><div>Skipped, as in every scan</div></div>
+        <div style="margin-top:12px"><button class="btn small primary" data-soon="Adds a daily, weekly or monthly schedule inside the approved window. The first scheduled scan at a site needs your OK.">Add a schedule</button></div></div></section>
+      <section class="panel"><div class="panel-h"><h2>Alert me when</h2><span class="chip">All off until connected</span></div><div class="panel-b">${RULES.map(([r], i) => `<div class="form-row two"><label class="plain">${r}</label><button class="switch" role="switch" aria-checked="false" aria-label="${r}" data-soon="Alerts are sent by email once monitoring is connected. It needs a repeating scan to compare against."></button></div>`).join('')}
+        <div class="form-row"><label>Send alerts to</label><div class="muted">Email (needs a mail account) · one alert per change</div></div>
+        <div style="margin-top:12px"><button class="btn small soon" data-soon="Sends a test alert to the chosen email. Needs a mail account.">Send a test alert</button></div></div></section></div>
+      <section class="panel mo-feed"><div class="panel-h"><h2>Alerts</h2></div><div class="panel-b"><p class="steel">No alerts yet. When a repeating scan finds a change, it is listed here with the device, what changed and when.</p></div></section></div>`;
+  }
+  let last = '', timer = 0;
+  const sig = () => { const t = ctx.model.totals(feed.state); return [t.devices, t.ports, t.matches, t.kev, feed.state.phase.live, ctx.model.matchingRan(feed.state)].join('|'); };
+  const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
+  const offs = ['reset', 'device', 'vuln', 'update', 'run'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
+  last = sig(); render();
+  return { destroy() { offs.forEach((o) => o()); clearTimeout(timer); link.remove(); } };
+}

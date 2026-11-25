@@ -1,0 +1,25 @@
+.pg-services .sv-filter { display: flex; gap: 6px; flex-wrap: wrap; }
+.pg-services .sv-filter .btn.on { background: var(--signal-tint); border-color: var(--signal); color: var(--ink); }
+.pg-services .sv-strip { display: grid; grid-template-columns: repeat(3, minmax(110px, 150px)) 1fr; gap: var(--s4); align-items: stretch; padding: var(--s4) var(--s5); border: 1px solid var(--rule); border-radius: 16px; background: #12223A; margin-bottom: var(--s2); }
+.pg-services .sv-tot { display: flex; flex-direction: column; justify-content: center; }
+.pg-services .sv-tot b { font-family: var(--head); font-size: var(--fs-stat); line-height: 1.1; color: var(--ok); }
+.pg-services .sv-tot.planned b { color: var(--steel); }
+.pg-services .sv-tot span { font-size: var(--fs-sm); color: var(--steel); }
+.pg-services .sv-map { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s2) var(--s4); border-left: 1px solid var(--rule); padding-left: var(--s4); }
+.pg-services .sv-g { display: grid; gap: 4px; padding: 6px 8px; border-radius: 8px; color: var(--ink); text-decoration: none; min-height: 24px; }
+.pg-services .sv-g:hover { background: var(--hover); }
+.pg-services .sv-gn { font-size: var(--fs-sm); font-weight: 600; }
+.pg-services .sv-gc { font-size: var(--fs-xs); color: var(--steel); }
+.pg-services .sv-dots { display: flex; gap: 4px; flex-wrap: wrap; }
+.pg-services .sv-dots .d { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.pg-services .d.live { background: var(--ok); }
+.pg-services .d.preview { background: var(--warn); }
+.pg-services .d.planned { box-shadow: inset 0 0 0 1.5px var(--faint); }
+.pg-services .svc-fact { margin-top: 8px; font-size: var(--fs-sm); color: var(--ink); }
+.pg-services .svc-fact b { font-family: var(--head); color: var(--signal); }
+.pg-services .svc-nc { margin-top: 6px; font-size: var(--fs-xs); color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+.pg-services .svc a.btn { display: inline-flex; align-items: center; min-height: 28px; text-decoration: none; margin-top: 10px; }
+.pg-services .svc-group h2 .muted { font-size: var(--fs-sm); font-weight: 500; margin-left: 6px; }
+.pg-services .sv-foot { margin: var(--s5) 0 0; font-size: var(--fs-sm); }
+@media (max-width: 900px) { .pg-services .sv-strip { grid-template-columns: 1fr 1fr 1fr; } .pg-services .sv-map { grid-column: 1 / -1; border-left: 0; padding-left: 0; border-top: 1px solid var(--rule); padding-top: var(--s3); } }
+@media (max-width: 520px) { .pg-services .sv-strip { padding: var(--s3); gap: var(--s3); } .pg-services .sv-tot b { font-size: 1.4rem; } }

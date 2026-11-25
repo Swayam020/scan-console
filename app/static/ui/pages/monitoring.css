@@ -1,0 +1,21 @@
+.pg-monitoring .mo-loop { display: grid; grid-template-columns: 1fr 28px 1fr 28px 1fr; align-items: center; gap: var(--s2); margin-bottom: var(--s4); }
+.pg-monitoring .mo-node { display: flex; gap: var(--s3); align-items: flex-start; padding: var(--s4); border: 1px dashed var(--rule-strong); border-radius: 14px; height: 100%; }
+.pg-monitoring .mo-node h3 { font-size: var(--fs-md); margin: 0 0 2px; }
+.pg-monitoring .mo-node p { margin: 0; font-size: var(--fs-sm); color: var(--steel); }
+.pg-monitoring .mo-ic { flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--signal-tint); display: grid; place-items: center; }
+.pg-monitoring .mo-ic svg { width: 19px; height: 19px; stroke: var(--signal); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pg-monitoring .mo-arrow { height: 2px; background: var(--faint); position: relative; }
+.pg-monitoring .mo-arrow::after { content: ""; position: absolute; right: 0; top: -4px; width: 8px; height: 8px; border-top: 2px solid var(--faint); border-right: 2px solid var(--faint); transform: rotate(45deg); }
+.pg-monitoring .mo-base { margin-bottom: var(--s4); }
+.pg-monitoring .mo-nums { display: grid; grid-template-columns: repeat(5, 1fr); padding: 0 var(--s4) var(--s4); gap: var(--s4); }
+.pg-monitoring .mo-nums b { display: block; font-family: var(--head); font-size: var(--fs-stat); line-height: 1.15; }
+.pg-monitoring .mo-nums span { font-size: var(--fs-sm); color: var(--steel); }
+.pg-monitoring .mo-none b { font-size: var(--fs-lg); color: var(--faint); line-height: 1.7; }
+.pg-monitoring .mo-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-bottom: var(--s3); }
+.pg-monitoring .mo-day { text-align: center; font-size: var(--fs-xs); color: var(--steel); }
+.pg-monitoring .mo-day i { display: block; height: 34px; margin-top: 4px; border: 1px dashed var(--rule-strong); border-radius: 8px; }
+.pg-monitoring .grid2 { align-items: start; }
+.pg-monitoring .mo-feed { margin-top: var(--s4); }
+.pg-monitoring .mo-feed p { margin: 0; }
+@media (max-width: 900px) { .pg-monitoring .mo-loop { grid-template-columns: 1fr; } .pg-monitoring .mo-arrow { display: none; } .pg-monitoring .mo-nums { grid-template-columns: repeat(2, 1fr); } }
+.pg-monitoring .mo-nums b.mo-nc { font-size: var(--fs-lg); color: var(--faint); line-height: 1.7; }
