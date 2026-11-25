@@ -121,7 +121,8 @@ function updateStatus() {
 const report = { html: null, pdf: null };
 const runBase = () => `/runs/${encodeURIComponent(boot.site?.site || '')}/${encodeURIComponent(boot.run?.id || '')}`;
 // The feed says whether the run has a report (meta.run.report, from the run folder): a route is asked only when it says so, so a run
-// with no report makes no request that answers 404. After "Make report" works, markReport() sets the flag here and probes once.
+// with no report makes no request that answers 404. After "Make report", markReport() asks the feed again which files the run
+// folder holds now (a failed print leaves report.html without report.pdf, NEXT 87 m2) and probes only those.
 const reportFlag = () => feed.meta.run?.report || {};
 async function probeReport() {
   if (!boot.snapshot) return;
@@ -130,7 +131,14 @@ async function probeReport() {
   report.pdf = flag.pdf === true ? await headOk(`${runBase()}/report.pdf`) : false;
   updateStatus(); window.dispatchEvent(new CustomEvent('report-probed'));
 }
-function markReport() { feed.meta.run = { ...feed.meta.run, report: { html: true, pdf: true } }; return probeReport(); }
+async function markReport() {
+  if (!boot.snapshot) return;
+  try {
+    const fresh = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`);
+    feed.meta.run = { ...feed.meta.run, report: fresh?.run?.report || {} };
+  } catch { /* the flags stay as they were; the probe below still runs */ }
+  return probeReport();
+}
 let toastTimer;
 function toast(html) { const t = $('#toast'); t.innerHTML = html; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3400); }
 const soon = (what) => toast(`<b>Coming soon.</b> ${esc(what)}`);

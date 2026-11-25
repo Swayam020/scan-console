@@ -14,7 +14,7 @@ export function mount(host, feed, ctx) {
   const TIERS = [
     { id: 'confirmed', label: 'Confirmed', hint: 'By the installed package version' },
     { id: 'likely', label: 'Likely', hint: 'From the version a service shows, not confirmed' },
-    { id: 'possible', label: 'Possible', hint: 'The maker may already have fixed it, not confirmed' },
+    { id: 'possible', label: 'Possible', hint: 'The distribution has most likely patched it, not confirmed' },
   ];
   const f = { lvl: 'all', kev: false, sure: '', prod: '', q: '' };
 

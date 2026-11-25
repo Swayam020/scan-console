@@ -24,7 +24,7 @@ export { tierOf };
 const TIER_TEXT = {
   confirmed: 'Confirmed by the installed package version',
   likely: 'Likely: matched from the version the service shows, not confirmed',
-  possible: 'Possible: the maker may already have fixed it, not confirmed',
+  possible: 'Possible: the distribution has most likely patched it, not confirmed',
   ruled_out: 'Ruled out: fixed by a distribution update',
 };
 /** The honest words for one row (DESIGN §4). confirmed = the engine's "confirmed" tier only. */
