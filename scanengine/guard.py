@@ -151,6 +151,21 @@ class WindowEnded(Stopped):
     stage_reason = WINDOW_ENDED
 
 
+# No tool may upload results or fetch from outside because of what the engine's environment holds
+# (NEXT 91 N1, 25 Nov): ProjectDiscovery's nuclei/httpx/naabu read PDCP_API_KEY, PDCP_API_SERVER,
+# PDCP_TEAM_ID, PDCP_DASHBOARD_URL and ENABLE_CLOUD_UPLOAD(S) (results to its cloud; strings of the
+# pinned binaries), and testssl reads PHONE_OUT (CRL/OCSP fetches, testssl.sh:155). The whole PDCP_
+# family goes, so a new name in a later release is covered too; everything else is inherited.
+PHONE_HOME_PREFIXES = ("PDCP_",)
+PHONE_HOME_NAMES = frozenset({"ENABLE_CLOUD_UPLOAD", "ENABLE_CLOUD_UPLOADS", "PHONE_OUT"})
+
+
+def scrubbed_environ() -> dict[str, str]:
+    """The engine's environment without any phone-home variable, as a fresh dict per call."""
+    return {name: value for name, value in os.environ.items()
+            if name not in PHONE_HOME_NAMES and not name.startswith(PHONE_HOME_PREFIXES)}
+
+
 class Guard:
     def __init__(self, ctx: Ctx, audit_path: Path, tool_paths: dict[str, str],
                  grammars: dict[str, Grammar] | None = None, audit_extra: dict | None = None,
@@ -359,12 +374,14 @@ class Guard:
         sizes its batch budget and counts from, so the two can never disagree."""
         return tls_parallel_of(self.intensity)
 
-    def env(self, tool: str) -> dict[str, str] | None:
-        """The environment a tool starts with; None = inherit the engine's unchanged."""
+    def env(self, tool: str) -> dict[str, str]:
+        """The environment a tool starts with: the engine's own, minus every variable that would let a
+        tool upload results or fetch from outside (`scrubbed_environ`), plus the tool's own settings."""
+        base = scrubbed_environ()
         if tool == "nxc":
             home = self.ctx.run_dir / ".nxc"
             home.mkdir(exist_ok=True)
-            return {**os.environ, "NXC_PATH": str(home)}
+            return {**base, "NXC_PATH": str(home)}
         if tool == "testssl-mass":
             # Checked against testssl.sh 3.2.5 (the reviewer 20:54, re-read 13 Nov): `--mode parallel` is a
             # mass-testing option (l.24613); MAX_PARALLEL and MAX_WAIT_TEST are read from the
@@ -372,9 +389,9 @@ class Guard:
             # over MAX_WAIT_TEST is killed (l.23801-23804); children are started with a plain `&`
             # (l.23759-23762, no setsid), so they share this call's process group and Stop's group
             # kill reaches them. tests/test_tls_parallel.py re-checks this against an installed copy.
-            return {**os.environ, "MAX_PARALLEL": str(self.mass_parallel()),
+            return {**base, "MAX_PARALLEL": str(self.mass_parallel()),
                     "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
-        return None
+        return base
 
     def window_left(self) -> float | None:
         """Seconds of approved window left, or None when this guard was given no end (a rebuild, a
