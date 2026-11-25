@@ -213,3 +213,36 @@ def test_nuclei_automatic_scan_allowed_without_t(ctx):
 def test_nuclei_refusals(args, ctx):
     with pytest.raises(Refused):
         vet("nuclei", args, ctx)
+
+
+# No ProjectDiscovery tool may call home from a client network: each one's update-server check is
+# switched off by the grammar, as nuclei's already was and as the version probes do (tools.py:28-30).
+# Found 25 Nov (GIVEUP-1 Task 0, builder R): httpx printed "Current httpx version ... (latest)",
+# and neither httpx nor naabu had -duc forced.
+def test_naabu_forces_disable_update_check(ctx):
+    final, _ = vet("naabu", ["-host", "192.0.2.5", "-top-ports", "100", "-json", "-silent", "-nc",
+                             "-o", "naabu.json", "-s", "c"], ctx)
+    assert "-duc" in final
+
+
+def test_httpx_forces_disable_update_check(ctx):
+    final, _ = vet("httpx", ["-u", "http://192.0.2.5:80", "-json", "-silent", "-nc", "-o", "httpx.json"], ctx)
+    assert "-duc" in final
+
+
+@pytest.mark.parametrize("tool", ["naabu", "httpx"])
+def test_a_caller_cannot_pass_disable_update_check_itself(ctx, tool):
+    """-duc is forced, so it is not a caller flag: a caller copy is refused like any unknown flag
+    (the forced copy is the only one, appended by the guard)."""
+    args = (["-host", "192.0.2.5", "-top-ports", "100", "-o", "naabu.json"] if tool == "naabu"
+            else ["-u", "http://192.0.2.5:80", "-o", "httpx.json"])
+    with pytest.raises(Refused):
+        vet(tool, [*args, "-duc"], ctx)
+
+
+def test_naabu_with_disable_update_check_is_still_a_shallow_probe():
+    """-duc must not turn naabu's port listing into a deep probe, or the guard would refuse it on a
+    fragile host (scope.fragile: only discovery and port listing may touch one)."""
+    from scanengine.grammar import probe_depth
+    assert probe_depth("naabu", ["-host", "192.0.2.5", "-top-ports", "100", "-c", "25", "-retries", "1",
+                                 "-duc", "-rate", "300"]) == "shallow"

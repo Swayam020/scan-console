@@ -333,7 +333,7 @@ def test_guard_injects_naabu_rate_from_the_run_caps(ctx, tmp_path, intensity, wa
     argv = rate_guard(ctx, tmp_path, "naabu", intensity).vet("naabu", ["-host", "192.0.2.5"])
     assert argv[-2:] == ["-rate", want] and argv.count("-rate") == 1
     # the binary, the vetted call, the grammar's own forced flags, then the guard's rate
-    assert argv[1:] == ["-host", "192.0.2.5", "-c", "25", "-retries", "1", "-rate", want]
+    assert argv[1:] == ["-host", "192.0.2.5", "-c", "25", "-retries", "1", "-duc", "-rate", want]
     assert audit_lines(tmp_path)[-1]["args"][-2:] == ["-rate", want]
 
 

@@ -400,7 +400,8 @@ GRAMMARS.update({
         # -rate is not here either: the guard injects the run's port_rate (intensity), never above
         # the product ceiling, so a fragile network can be calmer than 300 pps. Callers can't pass
         # it (an unknown flag), and the guard refuses the call if a copy ever appears.
-        forced=("-c", "25", "-retries", "1")),
+        # -duc: no update-server check from a client network (as nuclei; tools.py:28-30 for the probes)
+        forced=("-c", "25", "-retries", "1", "-duc")),
     "httpx": Grammar(
         bare=frozenset({"-json", "-silent", "-nc", "-title", "-tech-detect", "-status-code",
                         "-tls-grab", "-web-server", "-irh"}),
@@ -416,7 +417,10 @@ GRAMMARS.update({
         # -rl/-t are not here either: like nuclei's, the guard injects them from the run's
         # intensity, capped by HTTPX_RPS_MAX / HTTPX_THREADS_MAX. A caller can pass neither.
         target_flags=frozenset({"-u"}),
-        name_flags=frozenset({"-H", "-sni"})),
+        name_flags=frozenset({"-H", "-sni"}),
+        # -duc: no update-server check from a client network (found 25 Nov: httpx printed
+        # "Current httpx version ... (latest)"); forced, so a caller cannot pass or drop it
+        forced=("-duc",)),
     # NetExec: unauthenticated SMB fingerprint only. No -u/-p/-H, no modules, no actions.
     # Threads: nxc's own default is 256 concurrent hosts; at most 32, 16 unless the caller says.
     "nxc": Grammar(lead=("smb",), valued={"-t": int_between(1, 32)}, positional=target_ip,
@@ -465,7 +469,8 @@ SHALLOW_FLAGS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "nmap": (frozenset({"-sT", "-sn", "-Pn", "-n", "-T3"}),
              frozenset({"-p", "--top-ports", "-oX", "--stats-every", "--max-retries",
                         "--max-rate", "--max-hostgroup"})),
-    "naabu": (frozenset({"-json", "-silent", "-nc"}),
+    # -duc only switches naabu's own update-server check off: it sends nothing to a target
+    "naabu": (frozenset({"-json", "-silent", "-nc", "-duc"}),
               frozenset({"-host", "-p", "-top-ports", "-o", "-s", "-c", "-retries", "-rate"})),
     "arp-scan": (frozenset({"--plain", "--quiet"}), frozenset({"-I"})),
     "ping": (frozenset({"-n"}), frozenset({"-c", "-W"})),

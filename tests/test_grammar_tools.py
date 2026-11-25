@@ -44,9 +44,9 @@ def test_naabu_and_httpx_rates_are_the_guards_to_give(ctx):
     """Audit 5: the rate flags left the grammars, so the run's caps can reach both tools. The guard
     injects naabu's -rate and httpx's -rl/-t (tests/test_guard.py); a caller can pass none of them."""
     final, _ = GRAMMARS["naabu"].vet(["-host", "192.0.2.5"], ctx)
-    assert final == ["-host", "192.0.2.5", "-c", "25", "-retries", "1"]
+    assert final == ["-host", "192.0.2.5", "-c", "25", "-retries", "1", "-duc"]
     final, _ = GRAMMARS["httpx"].vet(["-u", "http://192.0.2.5"], ctx)
-    assert final == ["-u", "http://192.0.2.5"]
+    assert final == ["-u", "http://192.0.2.5", "-duc"]
     for tool, args in (("naabu", ["-host", "192.0.2.5", "-rate", "300"]),
                        ("httpx", ["-u", "http://192.0.2.5", "-rl", "50"]),
                        ("httpx", ["-u", "http://192.0.2.5", "-t", "10"])):
