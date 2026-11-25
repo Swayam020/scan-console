@@ -81,7 +81,7 @@ def test_versions_skips_fragile_and_portless(tmp_path):
     args = guard.calls[0][1]
     assert "192.0.2.3" not in args and "192.0.2.4" not in args
     assert args[args.index("-p") + 1] == "445"
-    assert args[args.index("--script") + 1] == "default"
+    assert args[args.index("--script") + 1] == "default and not external"   # NMAP-NOEXT-25N
     assert "smb2-security-mode" in read(tmp_path, "versions.json")["192.0.2.2"]["hostscripts"]
     assert result.counts == {"probed": 1, "fragile_skipped": 1}
 

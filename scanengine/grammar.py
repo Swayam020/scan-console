@@ -348,6 +348,12 @@ class Grammar:
 
 NUCLEI_EXCLUDED_TAGS = "intrusive,dos,fuzz,fuzzing,default-login,rce,sqli,oast,headless"
 
+# The one nmap script set (NMAP-NOEXT-25N, Swayam 25 Nov): the default scripts minus the `external`
+# category. On nmap 7.993 `default` holds two external ones, http-open-proxy and socks-open-proxy:
+# they make the target fetch an outside site, and the SOCKS one resolves that name from the scanner
+# (nselib/proxy.lua). Nothing else is accepted for --script, so plain `default` is refused too.
+NMAP_SCRIPTS = "default and not external"
+
 # testssl --starttls protocols we allow: the documented values we chose to support
 # (testssl also documents lmtp, xmpp-server, telnet, nntp, sieve, irc — those are refused).
 TESTSSL_STARTTLS = ("ldap", "smtp", "imap", "pop3", "ftp", "xmpp", "postgres", "mysql")
@@ -360,7 +366,7 @@ GRAMMARS: dict[str, Grammar] = {
         # nmap never resolves and a resolver address would have meant nothing.
         bare=frozenset({"-sT", "-sV", "-sn", "-Pn", "-n"}),
         valued={"-p": port_list, "--top-ports": int_between(1, 1000), "-oX": out_path,
-                "--script": one_of("default"), "--stats-every": one_of("10s", "30s"),
+                "--script": one_of(NMAP_SCRIPTS), "--stats-every": one_of("10s", "30s"),
                 "--max-retries": int_between(0, 2)},
         positional=target_ip,
         # -T3 is the grammar's; --max-rate and --max-hostgroup are not here (SAFE2): the guard
@@ -462,7 +468,7 @@ GRAMMARS.update({
 # table is written out, not derived from GRAMMARS, for exactly that reason. A non-flag token is a
 # target (nmap, arp-scan, ping take their targets positionally). nmap: the connect scan and the ping
 # sweep, the grammar's own -T3 and the guard's injected --max-rate/--max-hostgroup. naabu: the whole
-# of today's grammar, its forced -c/-retries and the guard's -rate. arp-scan: today's grammar. ping:
+# of today's grammar, its forced -c/-retries/-duc and the guard's -rate. arp-scan: today's grammar. ping:
 # today's grammar, one echo request (the discover stage's TTL hint; the grammar already says a
 # fragile host can take exactly that). ping is shallow by ruling R10-8 (pen, 23 Nov).
 SHALLOW_FLAGS: dict[str, tuple[frozenset[str], frozenset[str]]] = {

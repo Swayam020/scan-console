@@ -5,6 +5,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from scanengine.grammar import NMAP_SCRIPTS
 from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
 from scanengine.parsers import parse_nmap
@@ -13,7 +14,7 @@ from scanengine.scope import ip_key
 from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
                               unconfirmed_hosts)
 
-# -sV with the default scripts over every known-open port is the slowest call in a run (audit 8);
+# -sV with the default scripts (minus `external`, NMAP-NOEXT-25N) over every known-open port is the slowest call in a run (audit 8);
 # 90 min is generous next to the plan's own numbers, and past it the run says so instead of sitting
 # `running` over a hung nmap
 VERSIONS_TIMEOUT = 90 * 60
@@ -24,7 +25,7 @@ PER_HOST_TIMEOUT = 15 * 60
 def sv_argv(hosts: list[str], ports: list[int], out: str) -> list[str]:
     """The one place the nmap -sV command line is built (ruling R14: an nmap-free version backend
     replaces this function and `derive`'s reader, nothing else)."""
-    return ["-sT", "-Pn", "-n", "-sV", "--script", "default", "--stats-every", "30s",
+    return ["-sT", "-Pn", "-n", "-sV", "--script", NMAP_SCRIPTS, "--stats-every", "30s",
             "-p", ",".join(map(str, ports)), *hosts, "-oX", out]
 
 

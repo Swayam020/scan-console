@@ -1,7 +1,7 @@
 import pytest
 
 from helpers import make_scope
-from scanengine.grammar import GRAMMARS, NUCLEI_EXCLUDED_TAGS, Ctx, Refused
+from scanengine.grammar import GRAMMARS, NMAP_SCRIPTS, NUCLEI_EXCLUDED_TAGS, Ctx, Refused
 
 
 @pytest.fixture
@@ -74,9 +74,19 @@ def test_nmap_rate_and_hostgroup_are_the_guards_to_give(args, ctx):
     assert final == ["-sT", "-Pn", "-n", "-p", "22", "192.0.2.5", "-T3"]
 
 
-def test_nmap_script_default_allowed(ctx):
-    final, _ = vet("nmap", ["-sV", "--script", "default", "-p", "22,80,443", "192.0.2.5"], ctx)
-    assert final[:2] == ["-sV", "--script"]
+def test_nmap_script_default_without_external_allowed(ctx):
+    final, _ = vet("nmap", ["-sV", "--script", NMAP_SCRIPTS, "-p", "22,80,443", "192.0.2.5"], ctx)
+    assert final[:3] == ["-sV", "--script", "default and not external"]
+
+
+@pytest.mark.parametrize("value", ["default", "external", "default or external", "default,external",
+                                   "default and not external or external", "vuln", "all"])
+def test_nmap_script_sets_with_external_refused(value, ctx):
+    """NMAP-NOEXT-25N (Swayam 25 Nov): `default` alone includes the `external` category
+    (http-open-proxy, socks-open-proxy on nmap 7.993: they make the target fetch an outside site and
+    the SOCKS one resolves it from the scanner). Only the one set without it is accepted."""
+    with pytest.raises(Refused):
+        vet("nmap", ["-sV", "--script", value, "-p", "22", "192.0.2.5"], ctx)
 
 
 @pytest.mark.parametrize("args", [

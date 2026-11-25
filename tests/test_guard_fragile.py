@@ -97,7 +97,7 @@ def test_discovery_and_port_listing_are_shallow(tool, args):
 
 @pytest.mark.parametrize("tool,args", [
     ("nmap", ["-sV", "-Pn", "-n", "-p", "22", FRAG, "-T3"]),
-    ("nmap", ["-sT", "-Pn", "-n", "-p", "22", "--script", "default", FRAG, "-T3"]),
+    ("nmap", ["-sT", "-Pn", "-n", "-p", "22", "--script", "default and not external", FRAG, "-T3"]),
     ("nmap", ["-sT", "-sV", "-p", "22", FRAG]),
     ("nmap", ["-sU", "-p", "161", FRAG]),                 # a flag the grammar may grow (spec §5)
     ("nmap", ["-O", FRAG]),
@@ -125,7 +125,7 @@ def deep_calls(ctx):
     """(tool, args) for every deep tool, each with exactly one fragile address among its targets."""
     return {
         "nmap -sV": ("nmap", ["-sV", "-Pn", "-n", "-p", "22", "-oX", out(ctx, "v.xml"), FRAG]),
-        "nmap --script": ("nmap", ["-sT", "-Pn", "-n", "-p", "22", "--script", "default",
+        "nmap --script": ("nmap", ["-sT", "-Pn", "-n", "-p", "22", "--script", "default and not external",
                                    "-oX", out(ctx, "s.xml"), FRAG]),
         "httpx": ("httpx", ["-json", "-silent", "-u", f"https://{FRAG}:443",
                             "-o", out(ctx, "h.json")]),
