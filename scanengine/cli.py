@@ -1590,7 +1590,7 @@ def _site_per_network(args, out: dict | None) -> int:
         print(f"site {key}: created {d}")
         if out is not None:
             out["site_created"] = True
-    return _scan_site(args, out, host, network, key, write_scope=True, cover_items=items, created=created)
+    return _scan_site(args, out, host, network, key, write_scope=True, cover_items=items)
 
 
 def _cover_ask(args, out: dict | None, host, network, items) -> int:
@@ -1669,7 +1669,7 @@ def _warning(item, own_deny: set, own_fragile: set) -> list[str]:
 
 
 def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope: bool,
-               extra: tuple[str, ...] = (), cover_items=(), created: bool = False) -> int:
+               extra: tuple[str, ...] = (), cover_items=()) -> int:
     """From a chosen site on (spec §5): the scope is written only for a site we made (`write_scope`; a
     covering site is used as it stands), the call ALWAYS shows the screen and stops unless the token
     is that screen's own, and only then runs. `site` is set in the object the moment it is known."""
@@ -1680,20 +1680,10 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
     wrote = False                  # this call's own writes changed scope bytes: it never accepts a token
     if write_scope:
         before = _scope_bytes(site.dir)
-        argv = ["scope", "propose", "--site", name, "--write"]
-        for cidr in args.remove:
-            argv += ["--remove", cidr]
-        propose_args = build_parser().parse_args(argv)
-        rc = cmd_scope_propose(propose_args, host_texts=host, show_next=False)
-        if out is not None:
-            out["proposal"] = getattr(propose_args, "proposal", None)
-        if rc:
-            return rc
-        held = [ipaddress.IPv4Network(c) for c in getattr(propose_args, "replaced", [])]
-        if created:
-            # QSPN-COVER-SCOPE-25N / QSPN-DRAFT-25N: a NEW site starts with every covering site's deny and
-            # fragile lines, each labelled with its source, written ONCE here; a draft that already exists
-            # is reused as it stands, whatever the operator edited
+        if not sitekey.holds_lines(site.dir):
+            # QSPN-COVER-SCOPE-25N / QSPN-DRAFT-25N: a site with no deny or fragile lines of its own (just made,
+            # or never unioned) starts with every covering site's lines, each labelled with its source. Written
+            # BEFORE propose, so a call that dies after this keeps it; a draft that holds lines is reused as is.
             union: dict[str, dict[str, list[str]]] = {"scope.deny": {}, "scope.fragile": {}}
             for it in cover_items:
                 for fname, lines in (("scope.deny", it.deny), ("scope.fragile", it.fragile)):
@@ -1704,10 +1694,19 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
                                for kind, fname in (("deny", "scope.deny"), ("fragile", "scope.fragile"))
                                for cidr, src in sorted(union[fname].items(),
                                                        key=lambda kv: ipaddress.IPv4Network(kv[0]))))
-        else:
-            own = {f: {str(n) for n in load_cidrs(site.dir / f)} for f in ("scope.deny", "scope.fragile")}
-            extra = (*extra, *(line for it in cover_items for line in
-                               _warning(it, own["scope.deny"], own["scope.fragile"])))
+        argv = ["scope", "propose", "--site", name, "--write"]
+        for cidr in args.remove:
+            argv += ["--remove", cidr]
+        propose_args = build_parser().parse_args(argv)
+        rc = cmd_scope_propose(propose_args, host_texts=host, show_next=False)
+        if out is not None:
+            out["proposal"] = getattr(propose_args, "proposal", None)
+        if rc:
+            return rc
+        held = [ipaddress.IPv4Network(c) for c in getattr(propose_args, "replaced", [])]
+        own = {f: {str(n) for n in load_cidrs(site.dir / f)} for f in ("scope.deny", "scope.fragile")}
+        extra = (*extra, *(line for it in cover_items for line in
+                           _warning(it, own["scope.deny"], own["scope.fragile"])))
         wrote = _scope_bytes(site.dir) != before
     reasons = []                              # why a site acknowledged before is asked again
     try:
@@ -1727,10 +1726,11 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
         extra = (*extra, f"  widened:   scope.allow held {', '.join(was)} and now holds all of {new}")
         if out is not None:
             out["widened"] = {"was": was, "now": str(new)}
+    if wrote and args.i_am_authorised:
+        reasons.append("this call changed the scope: confirm this screen again")
+        print("quickstart: this call changed the scope: confirm this screen again")
     if out is not None:
         out["asked_again"] = list(reasons)
-    if wrote and args.i_am_authorised:
-        print("quickstart: this call changed the scope: the screen is shown again with a new token")
     rc = _acknowledge(site, network, None if wrote else args.i_am_authorised, label="quickstart",
                       again=_quickstart_line(args), scans=True, out=out, extra=extra)
     if rc:

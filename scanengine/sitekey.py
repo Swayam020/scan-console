@@ -60,6 +60,18 @@ def write_union(site_dir: Path, files: dict[str, dict[str, list[str]]]) -> None:
         onboarding._replace_text(f, header + _union_block(files.get(fname, {})))
 
 
+def holds_lines(site_dir: Path) -> bool:
+    """True when scope.deny or scope.fragile holds anything beyond the template's own copy or its bare
+    comment header: a site with lines is "unioned" (or hand-edited) and is never rewritten."""
+    for fname in ("scope.deny", "scope.fragile"):
+        template = onboarding.TEMPLATE_DIR / fname
+        header = onboarding._comment_header(template.read_text(encoding="utf-8")).encode("utf-8")
+        f = Path(site_dir) / fname
+        if not f.is_file() or f.read_bytes() not in (template.read_bytes(), header):
+            return True
+    return False
+
+
 def site_state(sites_root: Path, runs_root: Path, name: str) -> State:
     """absent: no folder. orphan: made but never confirmed: no acknowledgement, no run folder, no
     engagement, and a scope.allow still marked ours. in_use: anything else. A draft's deny and fragile

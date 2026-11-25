@@ -20,7 +20,7 @@ from scanengine.authorisation import GATEWAY_RETRY, MANAGED, AuthorisationError,
 from scanengine.scope import load_cidrs
 from scanengine.scopeprop import Network
 from scanengine.site import NAME_RE, SiteError, load_site
-from scanengine.sitekey import MAX_N, site_key, site_state
+from scanengine.sitekey import MAX_N, holds_lines, site_key, site_state
 
 
 
@@ -102,13 +102,16 @@ def _last_scan(runs: Path) -> str | None:
     return best
 
 
-def _lines(f: Path, site: str) -> list:
-    """The lines a scope file contributes: none when it is still the template's own copy (its addresses
-    are documentation examples, never spread to a new site), else its parsed lines."""
+def _is_template_copy(f: Path) -> bool:
+    template = onboarding.TEMPLATE_DIR / f.name
     try:
-        template = onboarding.TEMPLATE_DIR / f.name
-        if template.is_file() and f.is_file() and f.read_bytes() == template.read_bytes():
-            return []
+        return template.is_file() and f.read_bytes() == template.read_bytes()
+    except OSError:
+        return False
+
+
+def _lines(f: Path, site: str) -> list:
+    try:
         return load_cidrs(f)
     except (ValueError, OSError) as exc:
         raise CoverRefused(site, f"{f.name} cannot be read: {exc}") from exc
@@ -127,8 +130,9 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
         name = d.name
         if name == onboarding.TEMPLATE_SITE:
             continue
-        if KEY_RE.fullmatch(name) and site_state(sites_root, runs_root, name) == "orphan":
-            continue                           # a key site of ours, never confirmed (any gateway): not covering
+        if KEY_RE.fullmatch(name) and site_state(sites_root, runs_root, name) == "orphan" \
+                and (name in keys or not holds_lines(d)):
+            continue      # a draft of THIS network's family, or any untouched draft: not covering (QSPN-DRAFT-2)
         allow_file = d / "scope.allow"
         try:
             data = allow_file.read_bytes()
@@ -168,7 +172,9 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
             site=name, display_name=site.display_name if site else name, created=created, created_kind=kind,
             last_scan=_last_scan(runs_root / name), allow=tuple(lines),
             deny_lines=len(deny), fragile_lines=len(fragile),
-            deny=tuple(str(n) for n in deny), fragile=tuple(str(n) for n in fragile),
+            deny=() if _is_template_copy(d / "scope.deny") else tuple(str(n) for n in deny),
+            fragile=() if _is_template_copy(d / "scope.fragile") else tuple(str(n) for n in fragile),   # the
+            # template's documentation addresses are counted (they apply on --use-site) but never copied or warned
             managed=any((d / "engagements").glob("*.yml")) if (d / "engagements").is_dir() else False,
             exact=exact, use_ok=use_ok, why=why, confirmed_at=confirmed))
     return items

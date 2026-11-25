@@ -637,6 +637,7 @@ def test_the_discover_estimate_is_the_default_intensity_estimate(fresh, monkeypa
 # -- QSPN-COVER-SCOPE-25N: a new site starts with the deny + fragile lines of every covering site ----------
 
 PLC, HOST_DENY = "192.0.2.50/32", "192.0.2.9/32"
+PLC2 = "192.0.2.77/32"                  # not a line of the template
 
 
 def test_new_site_starts_with_the_union_of_covering_sites_deny_and_fragile_each_labelled(fresh, monkeypatch, capsys):
@@ -839,6 +840,78 @@ def test_the_proposal_site_is_null_on_exact_and_use_site_asks_and_the_key_site_o
     assert doc["proposal"]["site"] is None
 
 
+# -- QSPN-DRAFT-2: other families' edited drafts cover; the union survives a dying call; the stop says why --
+
+def test_an_edited_draft_of_another_gateway_family_is_listed_as_a_coverer_an_untouched_one_is_skipped(
+        fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    assert doc["site"] == KEY
+    on_host(monkeypatch, texts(**A, mac=MAC2))
+    rc, doc, _ = call(capsys, "--run-id", R1)                       # untouched draft of the MAC1 family: skipped
+    assert doc["cover"] is None and doc["site"] == site_key(NET_A, MAC2)
+    (key_dir(fresh) / "scope.fragile").write_text((key_dir(fresh) / "scope.fragile").read_text() + PLC + "\n")
+    other = site_key(NET_A, MAC2)
+    import shutil
+    shutil.rmtree(fresh / "sites" / other)                            # start the MAC2 call afresh
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    assert rc == 2 and doc["status"] == "ask" and [c["site"] for c in doc["cover"]] == [KEY]
+    assert item(doc, KEY)["scope"]["fragile_lines"] == 1 and sites_of(fresh) == [KEY]      # nothing created
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)
+    assert PLC in (fresh / "sites" / doc["site"] / "scope.fragile").read_text()
+
+
+def test_the_union_is_written_before_propose_so_a_dying_call_keeps_it(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    hand_site(fresh, "local", deny=(HOST_DENY,), fragile=(PLC2,))
+    real, state = cli.cmd_scope_propose, {"n": 0}
+
+    def dying(*a, **k):
+        state["n"] += 1
+        return 2 if state["n"] == 1 else real(*a, **k)
+    monkeypatch.setattr(cli, "cmd_scope_propose", dying)
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)
+    assert rc == 2 and PLC2 in (key_dir(fresh) / "scope.fragile").read_text()
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)         # the draft is found, propose now runs
+    assert doc["status"] == "ask" and doc["site"] == KEY
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1, "--i-am-authorised", doc["screen"]["token"])
+    assert rc == 0 and doc["status"] == "ran"
+
+
+def test_a_draft_whose_deny_and_fragile_are_still_the_templates_copy_gets_the_union_and_stops(
+        fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    hand_site(fresh, "local", deny=(HOST_DENY,), fragile=(PLC2,))
+    new_site(fresh / "sites", SiteDraft(name=KEY, display_name="d", timezone="UTC", siem_type="none",
+                                        nuclei_templates="~/nuclei-templates"), template=EXAMPLE)   # died after the folder
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1, "--i-am-authorised", "0" * 64)
+    assert rc == 2 and doc["status"] == "ask"
+    assert PLC2 in (key_dir(fresh) / "scope.fragile").read_text() and not (fresh / "runs" / KEY).exists()
+    assert doc["screen"]["binds"]["fragile"] == [PLC2]
+
+
+def test_the_one_stop_says_why_in_asked_again_and_on_stderr(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    t = doc["screen"]["token"]
+    allow = key_dir(fresh) / "scope.allow"
+    allow.write_text(PROPOSED_MARK + "\n192.0.2.0/25\n")
+    rc, doc, err = call(capsys, "--run-id", R1, "--i-am-authorised", t)
+    assert rc == 2 and any("this call changed the scope" in r for r in doc["asked_again"])
+    assert "this call changed the scope: confirm this screen again" in err
+
+
+def test_the_cover_counts_include_a_template_copy_but_the_union_does_not(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    d = hand_site(fresh, "plain")
+    for fname in ("scope.deny", "scope.fragile"):
+        (d / fname).write_bytes((EXAMPLE / fname).read_bytes())
+    rc, doc, _ = call(capsys)
+    assert item(doc, "plain")["scope"]["deny_lines"] == 1 and item(doc, "plain")["scope"]["fragile_lines"] == 1
+
+
 # -- T7: the contract and the help say what the flag does (spec §6.3) -------------------------------------
 
 CONTRACT = Path(__file__).resolve().parents[1] / "docs" / "superpowers" / "specs" / "2026-11-24-quickstart-json.md"
@@ -852,7 +925,8 @@ def test_contract_lists_the_flag_contract():
                    "{lines, binds: null, preset: null, token: null}", "ends with `cancel: …`", "`cover[i].use.token`",
                    "null on a cover `ask`", "`# from site a, b`", "`binds.deny`", "Naming no site", "the key cap",
                    "`\"<site>: <reason>\"`", "until a site is chosen", "sites with no confirmation follow, by name",
-                   "[--profile P]", "`proposal.site` under the flag", "A draft is reused as it stands"):
+                   "[--profile P]", "`proposal.site` under the flag", "A draft is reused as it stands", "may EQUAL the token", "never resends a token", "the lines it lacks",
+                   "a bad or taken `--run-id`"):
         assert needle in text, needle
     assert "site` is null until a site is chosen" in text and "`binds` gains `site`" in text
 
