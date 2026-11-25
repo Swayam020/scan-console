@@ -747,7 +747,7 @@ def test_5e_c_no_decision_id_in_visible_text():
 def test_5e_s1_a_run_without_a_report_makes_no_report_request():
     frame = (UI / "frame.js").read_text()
     assert "report.html = flag.html === true ? await headOk(" in frame and "report.pdf = flag.pdf === true ? await headOk(" in frame
-    assert "markReport," in frame and "ctx.markReport()" in (UI / "pages" / "reports.js").read_text()
+    assert "markReport," in frame and "ctx.markReport(" in (UI / "pages" / "reports.js").read_text()
 
 
 def test_next87_m2_make_report_rereads_which_files_the_run_has():
@@ -755,7 +755,7 @@ def test_next87_m2_make_report_rereads_which_files_the_run_has():
     # feed again, whose run.report says which files the run folder holds now, and probes only those
     frame = (UI / "frame.js").read_text()
     assert "report: { html: true, pdf: true }" not in frame
-    mark = frame[frame.index("async function markReport()"):]
+    mark = frame[frame.index("async function markReport(made)"):]
     mark = mark[:mark.index("\n}\n")]
     assert "await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`)" in mark
     assert "report: fresh?.run?.report || {}" in mark and "return probeReport();" in mark
@@ -873,3 +873,22 @@ def test_5e3_the_small_fixes():
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}" in frame            # the minibar of the stub list
     assert "'None at the other levels'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+
+
+def test_next94_ma_a_made_report_shows_even_when_the_re_read_fails():
+    # NEXT 94 m-a: after a 2xx "Make report", a failed feed re-read still shows the report (report.html exists): {html: true}
+    frame = (UI / "frame.js").read_text()
+    mark = frame[frame.index("async function markReport(made)"):]
+    mark = mark[:mark.index("\n}\n")]
+    assert "catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true } }; }" in mark
+    reports = (UI / "pages" / "reports.js").read_text()
+    assert "await ctx.markReport(ok === true);" in reports
+
+
+def test_next94_mb_the_slow_toast_promises_only_what_the_page_does():
+    # NEXT 94 m-b: after a 120 s abort the page re-reads once a minute later, and the toast says exactly that
+    reports = (UI / "pages" / "reports.js").read_text()
+    assert "It appears here when it is ready" not in reports
+    assert "The report is taking longer than usual.</b> This page checks again in a minute." in reports
+    assert "if (ok === 'slow') setTimeout(() => ctx.markReport(false), 60000);" in reports
+
