@@ -423,3 +423,18 @@ def test_an_os_error_on_start_is_a_500_never_cached(rec_rig, monkeypatch):
     assert r.status_code == 500 and r.headers["cache-control"] == NO_STORE
     assert r.json()["error"] == "failed" and "quickstart" not in r.text
     assert rec_rig.launcher.calls == []
+
+
+def test_a_busy_marker_that_cannot_be_written_is_a_500_and_no_child(qs_rig, tmp_path, monkeypatch):
+    """3310e85 concern 2 through the route: the real start_quickstart fails closed, the page gets a
+    500 with no-store and no path, the child is gone and the slot is free."""
+    def no_marker(path, pid):
+        raise OSError(28, "No space left on device (test)", str(path))
+
+    qs_rig.launcher.env["FAKE_QS_HOLD"] = str(tmp_path / "never")
+    monkeypatch.setattr(qs_rig.manager, "_write_marker", no_marker)
+    r = qs_rig.post("start")
+    assert r.status_code == 500 and r.headers["cache-control"] == NO_STORE
+    assert r.json()["error"] == "failed" and "quickstart" not in r.text
+    assert len(qs_rig.launcher.procs) == 1 and qs_rig.launcher.procs[0].poll() is not None
+    assert qs_rig.manager.running_run() is None and qs_rig.manager.last_answer is None

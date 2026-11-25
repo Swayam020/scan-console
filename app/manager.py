@@ -578,10 +578,10 @@ class ScanManager:
         click checked against the held answer (`_bind_locked`, StaleAnswer and nothing launched when
         it does not match); `.quickstart/` pruned to the held call's files; a run id from the console
         clock that no site and no call has used; the argv (a part build_argv refuses is a stale
-        click too); the launch; the child's pid written as the busy marker (0600). The console never
-        names the scan's site: the engine files it under the network's own site (spec §5.4). The
-        busy check, the launch and the marker are made under `.quickstart/.slot.lock` too, so a
-        second console on the same runs root sees this call's marker before it checks (NIT-7)."""
+        click too); the launch; the child's pid written as the busy marker (0600; fail closed). The
+        console never names the scan's site: the engine files it under the network's own site (spec
+        §5.4). The busy check, the launch and the marker are made under `.quickstart/.slot.lock` too,
+        so a second console on the same runs root sees this call's marker before it checks (NIT-7)."""
         with self._lock, self._slot_flock():
             if action != "start":
                 # the answer's id is its run id: unique per call on this runs root, and the real
@@ -608,10 +608,19 @@ class ScanManager:
                     "remove": flags["remove"], "token": flags["token"], "new_site": flags["new_site"],
                     "use_site": flags["use_site"], "log": paths.log}
             self._active = slot
+            # a marker that cannot be written is fail closed, as the classic start's (NIT-2, 3310e85
+            # concern 2): the child is stopped and the start raises; one that will not die keeps
+            # this slot, watched, until it does (its answer then never read: no marker names it)
             try:
                 self._write_marker(paths.pid, proc.pid)
             except OSError as exc:
-                LOG.warning("could not write the busy marker %s: %s", paths.pid, exc)
+                LOG.error("quickstart call %s: could not write its busy marker, stopping it: %s",
+                          run_id, exc)
+                if self._stop_unmarked(proc):
+                    self._active = None
+                else:
+                    threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
+                raise
             threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
             return run_id
 
@@ -687,8 +696,7 @@ class ScanManager:
     @staticmethod
     def _write_marker(path: Path, pid: int) -> None:
         """The busy marker: the child's pid, owner-only. Raises OSError when it cannot be written:
-        the classic start then stops its child (NIT-2); a quickstart call is left running and
-        watched by this process, its answer then not read by name (MAJOR-1)."""
+        both kinds of start then stop their child and raise (NIT-2; 3310e85 concern 2)."""
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "w") as handle:
             handle.write(f"{pid}\n")

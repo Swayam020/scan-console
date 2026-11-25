@@ -1474,3 +1474,98 @@ def test_an_id_recover_pruned_is_never_issued(rec_manager, recorder, runs_root):
     rec_manager.recover()
     assert not paths.answer.exists() and not paths.pid.exists()
     assert rec_manager.start_quickstart("start") != RUN_ID
+
+
+def _no_quickstart_marker(path, pid):
+    raise OSError(28, "No space left on device (test)", str(path))
+
+
+def test_a_quickstart_marker_that_cannot_be_written_stops_the_child(qs, tmp_path, monkeypatch, caplog):
+    """3310e85 concern 2: fail closed, as the classic start (NIT-2). The live child is stopped and
+    reaped before the raise, the slot is free, and no watcher reads an answer under CALL_TAKEN."""
+    m = qs.build().manager
+    qs.launcher.env["FAKE_QS_HOLD"] = str(tmp_path / "never")      # a live child until it is killed
+    monkeypatch.setattr(m, "_write_marker", _no_quickstart_marker)
+    with pytest.raises(OSError):
+        m.start_quickstart("start")
+    assert len(qs.launcher.procs) == 1 and qs.launcher.procs[0].poll() is not None
+    assert m._active is None and m.running_run() is None
+    with pytest.raises(OSError):                           # free: the next start is no RunInProgress
+        m.start_quickstart("start")
+    assert all(p.poll() is not None for p in qs.launcher.procs)
+    assert not wait_until(lambda: m.last_answer is not None, 1.0)  # no watcher, nothing held
+    assert "nothing read" not in caplog.text
+
+
+class StubbornProc:
+    """Popen-shaped, no process behind it: a kill does nothing and a timed wait times out; an
+    untimed wait blocks until released, then it has exited."""
+
+    def __init__(self, pid: int):
+        self.pid, self.returncode, self.go = pid, None, threading.Event()
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        if timeout is not None:
+            raise subprocess.TimeoutExpired("stubborn (test)", timeout)
+        self.go.wait(30)
+        self.returncode = 2
+        return 2
+
+
+def test_a_quickstart_child_that_will_not_die_keeps_the_slot(harness, stubs, tmp_path, monkeypatch):
+    """The other side of fail closed: a child that outlives the kill stays this process's slot,
+    watched, until it exits (the classic path's rule); its answer is never read without a marker."""
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, StubbornProc, ask_obj())).manager
+    monkeypatch.setattr(m, "_write_marker", _no_quickstart_marker)
+    with pytest.raises(OSError):
+        m.start_quickstart("start")
+    assert m._active is not None and m.running_run()["here"] is True
+    for start in (lambda: m.start_quickstart("start"), lambda: m.start(request())):
+        with pytest.raises(RunInProgress):
+            start()
+    assert len(stubs) == 1
+    stubs[0].go.set()
+    assert wait_until(lambda: m._active is None, 30)
+    assert m.last_answer is not None and m.last_answer["object"] is None
+
+
+def test_an_unflocked_watcher_rechecks_the_marker_after_the_read(harness, stubs, plants, runs_root,
+                                                                 tmp_path, monkeypatch):
+    """3310e85 xhigh re-read MINOR-A: without the slot flock, a marker rewritten by another console
+    between the answer read and the return is CALL_TAKEN, never the answer read by that name."""
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ask_obj())).manager
+    m.slot_lock_wait = 0.2
+    run_id = m.start_quickstart("start")
+    marker = call_paths(runs_root, run_id).pid
+    other = plants.module_form()
+    real_read = manager_module._read_answer
+    rewrites = []
+
+    def read_then_rewrite(path):
+        obj = real_read(path)
+        if not rewrites and Path(path) == call_paths(runs_root, run_id).answer:
+            marker.write_text(f"{other.pid}\n")            # another console pruned and reused the id
+            rewrites.append(path)
+        return obj
+
+    monkeypatch.setattr(manager_module, "_read_answer", read_then_rewrite)
+    fd = _hold_slot_flock(runs_root)
+    try:
+        stubs[0].go.set()
+        ans = answered(m, 30)
+    finally:
+        os.close(fd)
+    assert rewrites, "the answer was never read"
+    assert ans["run_id"] == run_id and ans["object"] is None
+    assert ans["log_tail"] == manager_module.CALL_TAKEN
+    assert marker.read_text().strip() == str(other.pid)    # left: never settled without the flock
