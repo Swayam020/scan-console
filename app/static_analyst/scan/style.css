@@ -19,7 +19,8 @@
 /* steps: Check network -> Confirm -> Scanning (a word and a number on each, never colour alone) */
 .sc-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); font-size: var(--fs-sm); }
 .sc-steps li { display: inline-flex; align-items: center; gap: var(--s2); color: var(--faint); }
-.sc-steps li + li::before { content: "→"; color: var(--faint); margin-right: var(--s1); }
+/* the arrow ends the step before it, so a wrap never starts a line with an arrow on its own (390 px) */
+.sc-steps li:not(:last-child)::after { content: "→"; color: var(--faint); font-weight: 400; margin-left: var(--s1); }
 .sc-steps .sc-n { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 999px; border: 1px solid var(--rule-strong); font: 600 var(--fs-xs) var(--text); }
 .sc-steps li[data-s="now"] { color: var(--ink); font-weight: 600; }
 .sc-steps li[data-s="now"] .sc-n { background: var(--signal); border-color: var(--signal); color: var(--signal-ink); }
@@ -40,11 +41,18 @@
 .sc-sqs i { aspect-ratio: 1; border-radius: 2px; background: var(--ear); position: relative; display: grid; place-items: center; }
 .sc-sqs.blk { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
 .sc-sqs.blk i { border-radius: var(--r-sm); }
-.sc-sqs i b { font: 600 var(--fs-xs) var(--mono); color: var(--steel); }
+.sc-sqs i b { font: 600 var(--fs-xs) var(--mono); color: var(--steel); position: relative; z-index: 1; }
 .sc-sqs i[data-k="me"], .sc-legend li[data-k="me"]::before { background: var(--signal); }
 .sc-sqs i[data-k="me"]::after, .sc-legend li[data-k="me"]::after { content: ""; position: absolute; inset: 30%; border-radius: 999px; background: var(--signal-ink); }
 .sc-sqs i[data-k="gw"], .sc-legend li[data-k="gw"]::before { background: var(--ear); box-shadow: inset 0 0 0 2px var(--ok); }
 .sc-sqs i[data-k="fragile"], .sc-legend li[data-k="fragile"]::before { background: repeating-linear-gradient(45deg, var(--warn) 0 2px, var(--warn-bg) 2px 4px); }
+/* the marks a square shares (one square can be this machine, the gateway and fragile): fragile as stripes over the main
+   mark, the gateway as a ringed badge in this machine's square; in a /24 block this machine's dot moves to a corner so
+   the block's count stays readable */
+.sc-sqs i[data-f="1"]:not([data-k="fragile"]) { background-image: repeating-linear-gradient(45deg, var(--warn) 0 2px, transparent 2px 5px); }
+.sc-sqs i[data-g="1"]::before { content: ""; position: absolute; top: 2px; right: 2px; width: 34%; height: 34%; border-radius: 999px; background: var(--ear); box-shadow: inset 0 0 0 2px var(--ok); }
+.sc-sqs.blk i[data-k="me"]::after { inset: auto; left: 4px; top: 4px; width: 6px; height: 6px; }
+.sc-sqs.blk i[data-k="me"] b { color: var(--signal-ink); }
 .sc-legend { list-style: none; margin: var(--s3) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); font-size: var(--fs-xs); color: var(--steel); }
 .sc-legend li { display: inline-flex; align-items: center; gap: 6px; position: relative; }
 .sc-legend li::before { content: ""; width: 12px; height: 12px; border-radius: 2px; background: var(--ear); flex: none; }
@@ -55,6 +63,7 @@
 .sc-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: var(--s3); padding: 6px 0; border-top: 1px solid var(--rule); }
 .sc-row:first-child { border-top: 0; }
 .sc-row.sc-top { grid-template-columns: minmax(0, 1fr); font-weight: 600; padding-top: var(--s3); }
+.sc-row.sc-nokey { grid-template-columns: minmax(0, 1fr); }
 .sc-row .sc-k { color: var(--faint); }
 .sc-row .sc-v { overflow-wrap: anywhere; }
 .sc-row.sc-code { font-size: var(--fs-xs); color: var(--steel); }

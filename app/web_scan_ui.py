@@ -154,17 +154,26 @@ def state(request: Request):
             "here": phase.get("here") is True, "answer": obj, "answer_id": answer_id,
             "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id"))}
     # the bytes really sent: _strict checks the answer at its own depth, with ASCII escapes, so a lone
-    # surrogate (an engine's os.fsdecode'd path, json.dumps'd) or an answer one level inside the
-    # nesting limit passes it and still fails here; the answer and the run are then not shown, rather
-    # than a 500 with no no-store on every poll (T3 xhigh MINOR-1). The class only: never the text.
+    # surrogate (an engine's os.fsdecode'd path, json.dumps'd; a run.json's own string) or an answer
+    # one level inside the nesting limit passes it and still fails here. Rather than a 500 with no
+    # no-store on every poll (T3 xhigh MINOR-1), the fields go in stages, each time encoded again
+    # (T3 high NIT-1, NIT-3): first the run card (run.json is read apart from the answer, so a held
+    # answer is still shown); then the answer, NOT_SHOWN said in its place only while the phase is
+    # `answered` (a log tail is only ever a held call's); then the site, which is the held answer's
+    # or a run folder's name (`_run_dirs` does not check site names). The class only: never the text.
+    stages = ({"run": None},
+              {"answer": None, **({"log_tail": NOT_SHOWN} if body["phase"] == "answered" else {})},
+              {"site": None})
     try:
         payload = _json(body)
     except (ValueError, TypeError, RecursionError) as exc:
         LOG.warning("quickstart state not encodable (%s): run %s", type(exc).__name__, answer_id)
-        body.update(answer=None, run=None, log_tail=NOT_SHOWN)
-        try:
-            payload = _json(body)
-        except (ValueError, TypeError, RecursionError):   # the site the engine's answer named, too
-            body["site"] = None
-            payload = _json(body)
+        for i, drop in enumerate(stages):
+            body.update(drop)
+            try:
+                payload = _json(body)
+                break
+            except (ValueError, TypeError, RecursionError):
+                if i == len(stages) - 1:
+                    raise
     return Response(payload, status_code=200, media_type="application/json", headers=NO_STORE)

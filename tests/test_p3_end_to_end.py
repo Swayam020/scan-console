@@ -4,8 +4,8 @@ are read from the state route's answer, never typed (I7), and the POSTs are coun
 
 Every child is a fake (P3-C2-25N): the quickstart launcher is tests/test_manager_quickstart.py's
 QsLauncher (the fake put in as argv[1], so tests/conftest.py's guard passes it), the classic launcher
-one that refuses to be called. The fake's knobs (FAKE_QS_*, FAKE_FINISH) are its docstring's. The last
-test reads tests/render_kit.py, the console the rendered checks run on. Synthetic data only (RFC 5737
+one that refuses to be called. The fake's knobs (FAKE_QS_*, FAKE_FINISH) are its docstring's. The last two
+tests read tests/render_kit.py, the console the rendered checks run on. Synthetic data only (RFC 5737
 ranges)."""
 import ast
 import json
@@ -451,3 +451,52 @@ def test_the_render_kit_uses_only_fakes(tmp_path, monkeypatch):
         assert kit.quickstart.procs and not (REPO / "runs" / ".quickstart" / f"{run_id}.json").exists()
     finally:
         kit.close()
+
+
+def test_the_render_kit_kills_only_its_own_tool_groups(tmp_path, monkeypatch):
+    """X NIT-1: Kit.close() kills a recorded tool group only while its leader carries the kit's tag (both fakes get
+    it in their env, and their tools inherit it): a pid recycled to a group leader that is not the kit's, here an
+    untagged child of this test, is left alone. No root, no foreign process: two `sleep`s of this test's own."""
+    import os
+    import signal
+    import subprocess
+    import render_kit
+    from helpers import carries_env
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    root, runs, sites = render_kit.make_roots()
+    kit = render_kit.build(root, runs, sites, port=8774, fixture=None)
+    assert kit.tag and kit.classic.tag == kit.tag and kit.quickstart.tag == kit.tag
+    envs = []
+
+    class NoChild:
+        pid = 0
+
+        def __init__(self, argv, **kwargs):
+            envs.append(kwargs["env"])
+
+    with monkeypatch.context() as m:                  # what each fake is given, nothing started
+        m.setattr(render_kit.subprocess, "Popen", NoChild)
+        kit.quickstart([render_kit.sys.executable, *render_kit.QUICKSTART_ARGV, "--json"], root / "qs" / "a.json",
+                       root / "qs" / "a.log", {})
+        kit.classic([render_kit.sys.executable, *render_kit.CLASSIC_ARGV], root / "c" / "c.log", {})
+        kit.quickstart.procs.clear()
+        kit.classic.procs.clear()
+    assert [e.get(render_kit.KIT_TAG_VAR) for e in envs] == [kit.tag, kit.tag]
+
+    sleep = ["sleep", "120"]
+    tagged = subprocess.Popen(sleep, start_new_session=True, env={**os.environ, render_kit.KIT_TAG_VAR: kit.tag})
+    other = subprocess.Popen(sleep, start_new_session=True)
+    try:
+        assert carries_env(tagged.pid, render_kit.KIT_TAG_VAR, kit.tag)
+        assert not carries_env(other.pid, render_kit.KIT_TAG_VAR, kit.tag)
+        run_dir = runs / "net-x" / "20261125_100000"
+        run_dir.mkdir(parents=True)
+        (run_dir / "tool-pgids").write_text(f"{tagged.pid}\n{other.pid}\nnot-a-pid\n")
+        kit.close()
+        assert tagged.wait(timeout=WAIT) == -signal.SIGKILL
+        assert other.poll() is None                     # not the kit's: never killed
+    finally:
+        for proc in (tagged, other):
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=WAIT)

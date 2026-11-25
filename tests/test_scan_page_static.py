@@ -309,7 +309,8 @@ def test_cover_buttons_follow_the_contract():
         assert words in card, words
     assert ".lines" not in card and "screen" not in card                 # nothing on the card is parsed from screen.lines
     confirm = next(l for l in page.splitlines() if "I am authorised: scan this network" in l)
-    assert "typeof sc.token === 'string' && sc.token ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }" in confirm
+    assert ("typeof sc.token === 'string' && sc.token && list(sc.lines).length > 0 ? callBtn('I am authorised: scan this network', "
+            "{ action: 'confirm', ack: sc.token }") in confirm
 
 
 # -- the rest of the page contract (brief Task 4) ---------------------------------------------------------------------
@@ -394,3 +395,74 @@ def test_the_cover_counts_read_as_plain_words():
     assert "Number(n)" not in body and "isFinite" not in body
     code = re.sub(r"(^|\s)//[^\n]*", r"\1", _page())
     assert "never-touched lines" not in code and "fragile lines" not in code
+
+
+# -- the T6 final review's page nits (X NIT-2, NIT-3, NIT-4, NIT-5; L nits 1, 2) ----------------------------------------
+def test_the_confirm_needs_a_token_and_lines_to_show():
+    """X NIT-3: "I am authorised" is drawn only for a non-empty string token AND at least one screen line: a click never
+    acknowledges a screen the operator did not see."""
+    bar = _function_body(_page(), "confirmBar")
+    btn = [s for s in _subs(bar) if "I am authorised: scan this network" in s]
+    assert len(btn) == 1, btn
+    cond, then, other = _ternary(btn[0])
+    assert "callBtn('I am authorised: scan this network'" in then and other.strip() == "''"
+    for part in ("typeof sc.token === 'string'", "&& sc.token", "&& list(sc.lines).length > 0"):
+        assert part in cond, (part, cond)
+    assert "||" not in cond
+
+
+def test_a_square_carries_every_mark_it_has():
+    """X NIT-2 + L nit 1: a square can be this machine AND the gateway AND fragile at once. `k` is the main mark (this
+    machine before the gateway, then fragile); fragile is its own attribute on every fragile square, the gateway a
+    badge when it shares this machine's square; the title names every mark; the legend is unchanged."""
+    page = _page()
+    grid = _function_body(page, "gridOf")
+    for words in ("const isMe = has(me), isGw = has(gw), isF = frag.some(",
+                  "const k = isMe ? 'me' : isGw ? 'gw' : isF ? 'fragile' : '';",
+                  "f: isF, g: isMe && isGw,",
+                  "marks: [isMe && 'this machine', isGw && 'gateway', isF && 'fragile, not probed'].filter(Boolean)"):
+        assert words in grid, words
+    panel = _function_body(page, "gridPanel")
+    for words in ("<i data-k=\"${esc(q.k)}\"${q.f ? ' data-f=\"1\"' : ''}${q.g ? ' data-g=\"1\"' : ''}",
+                  "${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}"):
+        assert words in panel, words
+    assert "q.k === 'me' ? ': this machine'" not in panel                       # the title is no longer one mark
+    assert ('<ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li>'
+            '<li data-k="fragile">fragile, not probed</li></ul>') in panel
+    css = STYLE.read_text()
+    assert re.search(r'\.sc-sqs i\[data-f="1"\]:not\(\[data-k="fragile"\]\)\s*\{[^}]*repeating-linear-gradient', css)
+    assert re.search(r'\.sc-sqs i\[data-g="1"\]::before\s*\{[^}]*content:\s*""[^}]*var\(--ok\)', css)
+    # a block's count stays readable on this machine's square (L nit 1: the dot hid "256")
+    assert re.search(r'\.sc-sqs\.blk i\[data-k="me"\]::after\s*\{[^}]*inset:\s*auto', css)
+    assert re.search(r'\.sc-sqs i b\s*\{[^}]*z-index:\s*1', css)
+
+
+def test_a_line_is_a_heading_only_when_it_is_not_indented():
+    """X NIT-4: a heading (sc-top) is a line that is not indented; an indented line with no ":" (the cover ask's "  nothing
+    is written to it") is a full-width sc-sub row with no key. Lines stay verbatim and escaped."""
+    row = _function_body(_page(), "lineRow")
+    for words in ("ind = s.trimStart() !== s", "kv = ind && cut >= 0",
+                  "<div class=\"sc-row ${ind ? (kv ? 'sc-sub' : 'sc-sub sc-nokey') : 'sc-top'}\">",
+                  "${kv ? `<span class=\"sc-k\">${esc(k)}</span>` : ''}<span class=\"sc-v\">${esc(v)}</span>"):
+        assert words in row, words
+    assert "s.startsWith(' ') && cut >= 0" not in row
+    css = STYLE.read_text()
+    assert re.search(r"\.sc-row\.sc-nokey\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)", css)
+
+
+def test_the_step_arrow_stays_with_the_step_before_it():
+    """L nit 2: at 390 px the arrow wrapped to the start of the next line on its own; it now ends the step before it."""
+    css = STYLE.read_text()
+    assert "li + li::before" not in css
+    assert re.search(r'\.sc-steps li:not\(:last-child\)::after\s*\{[^}]*content:\s*"→"', css)
+
+
+def test_a_scan_starting_outside_this_console_is_not_called_this_machines_check():
+    """X NIT-5: the `starting` phase of another console's scan (a marker, no run folder yet) is not "Checking this
+    machine's network"; this console's own starting call still is."""
+    page = _page()
+    starting = _function_body(page, "startingScreen")
+    assert "st && st.here === true" in starting
+    assert "Checking this machine&#39;s network" in starting or "Checking this machine's network" in starting
+    assert "A scan is starting outside this console" in starting
+    assert "ph === 'starting' ? startingScreen(st)" in _function_body(page, "screenHTML")

@@ -42,8 +42,10 @@ STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "waz
 PREVIEW_LIST_LIMIT = 1024          # a wider range than this is counted, not listed host by host
 LOG = logging.getLogger("scan-console.scans")
 # a refusal with no run to link (pen xhigh R3, MINOR-2): a SlotBusy, or another console's marker
-# before its engine has a run folder
+# before its engine has a run folder; this console's own call before its run folder is the same
+# 409 in other words (X NIT-5)
 ANOTHER_CONSOLE = "another console's scan is starting: one scan at a time"
+A_SCAN_STARTING = "a scan is starting: one scan at a time"
 START_FAILED = "the scan could not be started: see the console's log"
 PREVIEW_NAMED = 8                  # excluded addresses named on the line before "… N more"
 
@@ -376,7 +378,7 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
             full_web=full_web is not None, allow_gaps=allow_gaps is not None))
     except RunInProgress as exc:
         if exc.site is None or exc.run_id is None:     # no run to name or link: never "None · None"
-            errors.append(ANOTHER_CONSOLE)
+            errors.append(A_SCAN_STARTING if exc.here is True else ANOTHER_CONSOLE)
             return re_render(409)
         return re_render(409, running={"site": exc.site, "run_id": exc.run_id,
                                        "link": f"/runs/{exc.site}/{exc.run_id}"})

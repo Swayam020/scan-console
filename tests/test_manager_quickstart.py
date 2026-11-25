@@ -31,6 +31,7 @@ from app import manager as manager_module
 from app import quickstart_launch
 from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer
 from app.quickstart_launch import build_argv, call_paths, launch
+from helpers import carries_env
 from scanengine import purge
 from scanengine.run import private_mkdir
 from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive, dead_pid,  # noqa: F401
@@ -101,15 +102,9 @@ class QsLauncher:
 
 
 def _carries_tag(pid: int, tag: str) -> bool:
-    """Is `pid` a live process whose environment holds FAKE_QS_TAG=`tag`? (/proc only; with no /proc
-    it is False.)"""
-    needle = f"FAKE_QS_TAG={tag}"
-    if Path("/proc").is_dir():
-        try:
-            return needle.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-        except OSError:
-            return False
-    return False
+    """Is `pid` a live process whose environment holds FAKE_QS_TAG=`tag`? (helpers.carries_env: /proc
+    only; with no /proc it is False.)"""
+    return carries_env(pid, "FAKE_QS_TAG", tag)
 
 
 class Recorder:
@@ -332,7 +327,7 @@ def test_start_quickstart_refuses_while_a_run_is_active(qs, runs_root, tmp_path)
     assert wait_until(lambda: (runs_root / SITE / run_id / "run.json").is_file())
     with pytest.raises(RunInProgress) as refused:
         m.start_quickstart("start")
-    assert (refused.value.site, refused.value.run_id) == (SITE, run_id)
+    assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, run_id, True)
     assert qs.launcher.calls == []
     assert m.stop(site, run_id)
 
@@ -341,7 +336,8 @@ def test_start_quickstart_refuses_while_a_run_is_active(qs, runs_root, tmp_path)
     qs_id = m.start_quickstart("start")
     with pytest.raises(RunInProgress) as refused:
         m.start(request())
-    assert refused.value.run_id == qs_id
+    # this console's own call, before its run folder: here, so the refusal is never "another console's" (X NIT-5)
+    assert (refused.value.site, refused.value.run_id, refused.value.here) == (None, qs_id, True)
     with pytest.raises(RunInProgress):
         m.start_quickstart("start")
     assert len(h.argvs) == 1 and len(qs.launcher.calls) == 1
@@ -357,7 +353,7 @@ def test_both_refuse_a_run_this_process_did_not_start(qs, plants, runs_root):
     for start in (lambda: m.start(request()), lambda: m.start_quickstart("start")):
         with pytest.raises(RunInProgress) as refused:
             start()
-        assert (refused.value.site, refused.value.run_id) == (SITE, OLD_ID)
+        assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, OLD_ID, False)
     assert m.running_run() == {"site": SITE, "run_id": OLD_ID, "here": False}
 
     (old / "engine.pid").write_text(f"{dead_pid()}\n")
@@ -1560,8 +1556,10 @@ def test_a_quickstart_marker_that_cannot_be_written_stops_the_child(qs, tmp_path
 
 
 def test_a_failed_marker_write_keeps_the_held_answer(rec_manager, recorder, monkeypatch):
-    """6b6e26d re-read NIT: a start that fails keeps the last thing that happened, whether the launch
-    raised or the busy marker could not be written; only a start that succeeds clears it."""
+    """6b6e26d re-read NIT: a quickstart start whose busy marker cannot be written keeps the last thing
+    that happened (the held answer, the last error); only a quickstart start that succeeds clears them.
+    Only the marker case is tested here: a launch that raises never reached the clear, which comes after
+    the launcher call. The classic start() is not this: it clears both before it launches (T3 high NIT-5)."""
     m = rec_manager
     before = held(ask_obj(TOKEN))
     m.last_answer, m.last_error = before, "the last refusal (test)"

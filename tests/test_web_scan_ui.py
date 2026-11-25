@@ -8,6 +8,7 @@ QsLauncher, or its Recorder (a child that exits at once, the answer written by t
 launcher is one that refuses to be called. Synthetic data only (RFC 5737 ranges)."""
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -501,11 +502,61 @@ def test_state_answer_with_a_lone_surrogate_is_not_shown(rec_rig):
     assert (s["phase"], s["site"], s["answer"], s["log_tail"], s["answer_id"]) == ("answered", None, None, NOT_SHOWN, HELD_ID)
 
 
+def test_state_a_run_borne_surrogate_drops_the_run_and_keeps_the_answer(rec_rig, roots):
+    """T3 high NIT-1: a run.json whose `started` holds a lone surrogate (json.loads makes one from a \\udcff
+    escape) fails the body's encode; the run is dropped first, so the held answer is still shown: a 200 with
+    no-store, the answer, its id, no NOT_SHOWN, run null. Never the "stopped before answering" screen."""
+    runs, _ = roots
+    plant_run(runs, HELD_ID, state="done", started="2026-11-25T10:00:00\udcff")
+    hold(rec_rig, dict(ask_obj(TOKEN), status="ran", site=SITE))
+    r = raw_client(rec_rig).get("/api/scan/state")
+    assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE, (r.status_code, r.text[:80])
+    s = strict(r)
+    assert (s["phase"], s["site"], s["answer_id"], s["run"], s["log_tail"]) == ("answered", SITE, HELD_ID, None, None)
+    assert s["answer"]["status"] == "ran" and s["answer"]["site"] == SITE
+
+
+class PhaseOnly:
+    """A manager stand-in with one phase and no held answer; status reads no run."""
+
+    def __init__(self, phase):
+        self.phase, self.last_answer = phase, None
+
+    def quickstart_phase(self) -> dict:
+        return dict(self.phase)
+
+    def status(self, site, run_id):
+        return None
+
+
+def test_state_not_shown_is_only_said_of_an_answered_phase(rec_rig):
+    """T3 high NIT-3: a `running` phase whose site cannot be encoded (a run folder's name: _run_dirs does not
+    check site names) loses its site, never gains a log tail: NOT_SHOWN is said only of a held answer."""
+    c = rec_rig.app.state.console
+    real, c.manager = c.manager, PhaseOnly({"phase": "running", "site": "net-\udcff", "run_id": OLD_ID, "here": False})
+    try:
+        r = raw_client(rec_rig).get("/api/scan/state")
+    finally:
+        c.manager = real
+    assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE, (r.status_code, r.text[:80])
+    s = strict(r)
+    assert (s["phase"], s["site"], s["run_id"], s["answer"], s["log_tail"], s["run"]) == ("running", None, OLD_ID, None, None, None)
+
+
 def test_state_answer_one_level_inside_the_nesting_limit_is_not_shown(rec_rig):
     """The body nests the answer one level deeper than the strict check does: at the depth where the check
     passes and the body's encode fails (the reviewer's 9993), a 200 with NOT_SHOWN, never a 500. The depth is
-    found here, then every depth around it is held, so the one-level window is crossed whatever the thread."""
-    lo, hi = 10, 200_000                                 # json.dumps(nested(lo)) works, nested(hi) does not
+    found here, then every depth around it is held, so the one-level window is crossed whatever the thread.
+    It needs a json nesting limit that is a fixed depth, the same in every thread (3.13's C recursion counter);
+    a Python whose limit is the C stack (3.14) or past the search's top is skipped, never failed (T3 high NIT-4)."""
+    if sys.version_info >= (3, 14):
+        pytest.skip("json's nesting limit is the thread's C stack on 3.14+, not one depth: the one-level window moves")
+    lo, hi = 10, max(200_000, 20 * sys.getrecursionlimit())  # json.dumps(nested(lo)) works, nested(hi) must not
+    try:
+        json.dumps(nested(hi))
+        pytest.skip(f"json nests {hi} deep on this Python: no nesting limit below the search's top")
+    except RecursionError:
+        pass
     while hi - lo > 1:
         mid = (lo + hi) // 2
         try:
@@ -602,7 +653,7 @@ def test_phase_and_held_run_out_is_not_answered_so_the_page_polls_again(rec_rig)
     phases = [answered_phase(x) for x in "ABCD"]
     m = FlipManager(phases, [{"run_id": x} for x in "BCD"])
     phase, got = web_scan_ui._phase_and_held(m)
-    assert phase["phase"] == "starting" and got is None and phase["run_id"] == "D"
+    assert phase["phase"] == "starting" and got is None and phase["run_id"] == "D" and phase["site"] is None
     c = rec_rig.app.state.console
     real, c.manager = c.manager, FlipManager([answered_phase(x) for x in "ABCD"], [{"run_id": x} for x in "BCD"])
     try:
@@ -612,3 +663,4 @@ def test_phase_and_held_run_out_is_not_answered_so_the_page_polls_again(rec_rig)
     assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE
     s = strict(r)
     assert s["phase"] == "starting" and (s["answer"], s["answer_id"], s["log_tail"], s["run"]) == (None,) * 4
+    assert s["site"] is None                                 # T3 high NIT-2: no site the page could name

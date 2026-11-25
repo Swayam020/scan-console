@@ -27,7 +27,11 @@ read by the fake on every call. Every request is one line in `<root>/requests.lo
 127.0.0.1:P: the same `create_app(..., lan_addr=, lan_password=)` the `--lan` instance runs, its host
 check set to the loopback address so it can be opened here. `--elsewhere` plants a running run on the
 `lab` site over a live held fake (`-m scanengine.cli` in its argv, so the console sees an engine it
-did not start): the Scanning card's "elsewhere" case."""
+did not start): the Scanning card's "elsewhere" case.
+
+Every child the kit starts carries the kit's own tag in its env (RENDER_KIT_TAG, a fresh random value per
+kit), and a fake's tools inherit it; on the way out the kit kills a recorded tool group only while its
+leader carries that tag, so a pid recycled to someone else's group leader is left alone (T6 X NIT-1)."""
 import argparse
 import asyncio
 import json
@@ -51,7 +55,7 @@ import uvicorn                                          # noqa: E402
 
 import ui_fixture                                       # noqa: E402
 from app.main import create_app                         # noqa: E402
-from helpers import plant_run                           # noqa: E402
+from helpers import carries_env, plant_run              # noqa: E402
 from scanengine.run import now_iso, private_mkdir      # noqa: E402
 
 HOST = "127.0.0.1"
@@ -61,6 +65,7 @@ FAKE_QUICKSTART = HERE / "fake_quickstart.py"
 FAKE_ENGINE = HERE / "fake_engine.py"
 QUICKSTART_ARGV = ["-m", "scanengine.cli", "quickstart"]
 CLASSIC_ARGV = ["-m", "scanengine.cli", "run"]
+KIT_TAG_VAR = "RENDER_KIT_TAG"                           # the kit's own tag in every child's env
 KIT_OWNED = ("FAKE_QS_NET", "FAKE_RUNS")                 # set by the kit, never by knobs.json
 ELSEWHERE_ID = "20261125_090000"
 # not the fixture lab site's 192.0.2.0/24 or 198.51.100.0/28: that site is managed (it has an engagement),
@@ -116,6 +121,7 @@ class FakeQuickstart:
     sites: Path
     net: Path
     knobs: Knobs
+    tag: str
     procs: list = field(default_factory=list)
 
     def __call__(self, argv, out_path, log_path, env) -> subprocess.Popen:
@@ -124,7 +130,7 @@ class FakeQuickstart:
         out_path, log_path = Path(out_path), Path(log_path)
         private_mkdir(out_path.parent, exist_ok=True)
         child_env = {**env, **self.knobs.read(), "FAKE_QS_NET": str(self.net),
-                     "SCAN_RUNS_DIR": str(self.runs), "SCAN_SITES_DIR": str(self.sites)}
+                     "SCAN_RUNS_DIR": str(self.runs), "SCAN_SITES_DIR": str(self.sites), KIT_TAG_VAR: self.tag}
         with open(out_path, "wb") as out, open(log_path, "ab") as log:
             proc = subprocess.Popen([argv[0], str(FAKE_QUICKSTART), *argv[1:]], stdout=out, stderr=log,
                                     stdin=subprocess.DEVNULL, start_new_session=True, cwd=CHECKOUT,
@@ -140,6 +146,7 @@ class FakeClassic:
     runs: Path
     sites: Path
     knobs: Knobs
+    tag: str
     procs: list = field(default_factory=list)
 
     def __call__(self, argv, log_path, env) -> subprocess.Popen:
@@ -148,7 +155,7 @@ class FakeClassic:
         log_path = Path(log_path)
         private_mkdir(log_path.parent, exist_ok=True)
         child_env = {**env, **self.knobs.read(), "FAKE_RUNS": str(self.runs),
-                     "SCAN_RUNS_DIR": str(self.runs), "SCAN_SITES_DIR": str(self.sites)}
+                     "SCAN_RUNS_DIR": str(self.runs), "SCAN_SITES_DIR": str(self.sites), KIT_TAG_VAR: self.tag}
         with open(log_path, "ab") as log:
             proc = subprocess.Popen([argv[0], str(FAKE_ENGINE), *argv[3:]], stdout=log,
                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -167,13 +174,15 @@ class Kit:
     apps: list
     ports: list
     lan_password: str | None = None
+    tag: str = ""                                      # KIT_TAG_VAR's value in every child the kit starts
     extra: list = field(default_factory=list)          # the --elsewhere plant
 
     def close(self) -> None:
-        """No child outlives the kit: every tool group a run folder names, then every child."""
+        """No child outlives the kit: every tool group a run folder names whose leader carries the
+        kit's tag (a recycled pid is someone else's: left alone), then every child."""
         for pgids in self.root.rglob("tool-pgids"):
             for line in pgids.read_text().split():
-                if line.isdigit():
+                if line.isdigit() and self.tag and carries_env(int(line), KIT_TAG_VAR, self.tag):
                     try:
                         os.killpg(int(line), signal.SIGKILL)
                     except (ProcessLookupError, PermissionError):
@@ -199,8 +208,9 @@ def build(root: Path, runs: Path, sites: Path, *, port: int = DEFAULT_PORT, lan_
     (root / "knobs.json").write_text(json.dumps(knobs or {}, indent=1) + "\n")
     (root / "net.json").write_text(json.dumps(net or DEFAULT_NET, indent=1) + "\n")
     k = Knobs(root / "knobs.json")
-    classic = FakeClassic(runs, sites, k)
-    quickstart = FakeQuickstart(runs, sites, root / "net.json", k)
+    tag = secrets.token_hex(8)
+    classic = FakeClassic(runs, sites, k, tag)
+    quickstart = FakeQuickstart(runs, sites, root / "net.json", k, tag)
     apps = [create_app(runs, sites, launcher=classic, quickstart_launcher=quickstart, port=port)]
     ports = [port]
     password = None
@@ -209,7 +219,7 @@ def build(root: Path, runs: Path, sites: Path, *, port: int = DEFAULT_PORT, lan_
         apps.append(create_app(runs, sites, launcher=classic, quickstart_launcher=quickstart, port=lan_port,
                                lan_addr=HOST, lan_password=password))
         ports.append(lan_port)
-    return Kit(root, runs, sites, classic, quickstart, apps, ports, password)
+    return Kit(root, runs, sites, classic, quickstart, apps, ports, password, tag)
 
 
 def plant_elsewhere(kit: Kit) -> None:
@@ -224,7 +234,7 @@ def plant_elsewhere(kit: Kit) -> None:
                             stderr=subprocess.DEVNULL, start_new_session=True,
                             env={"PATH": os.environ.get("PATH", ""), "SCAN_RUNS_DIR": str(scratch / "runs"),
                                  "SCAN_SITES_DIR": str(scratch / "sites"),
-                                 "FAKE_QS_HOLD": str(scratch / "never")})
+                                 "FAKE_QS_HOLD": str(scratch / "never"), KIT_TAG_VAR: kit.tag})
     kit.extra.append(proc)
     run_dir = plant_run(kit.runs / ui_fixture.SITE, ELSEWHERE_ID, state="running", profile="standard",
                         started=now_iso())
@@ -261,7 +271,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--lan-port", type=int, default=None, help="also serve the LAN shape on 127.0.0.1:PORT")
     p.add_argument("--fixture", default="full", help=f"ui_fixture kind ({', '.join(ui_fixture.KINDS)}) or none")
     p.add_argument("--elsewhere", action="store_true", help="plant a running run this console did not start")
-    p.add_argument("--net", default=DEFAULT_NET["cidr"], help="the detected network (default %(default)s; a /22: 198.18.0.0/22, RFC 2544)")
+    p.add_argument("--net", default=DEFAULT_NET["cidr"], help="the detected network (default %(default)s; a /22: 198.18.0.0/22, RFC 2544, pen ruling R24)")
     p.add_argument("--gateway", default=None, help="its gateway (default: the network's first address)")
     p.add_argument("--mac", default=DEFAULT_NET["mac"], help="the gateway's MAC")
     p.add_argument("--no-gateway", action="store_true", help="no gateway: a CIDR-only key")

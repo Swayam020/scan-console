@@ -89,11 +89,14 @@ def _junk_pgids_note(junk: list[str]) -> str:
 
 
 class RunInProgress(Exception):
-    """One run at a time across all sites: a second start is a refusal, not a queue."""
+    """One run at a time across all sites: a second start is a refusal, not a queue. `here` is
+    True when the scan in the way is this console's own (its slot), so a refusal with no site to
+    name yet can say "a scan is starting" rather than "another console's" (X NIT-5): wording only,
+    every busy decision is the same."""
 
-    def __init__(self, site: str, run_id: str):
+    def __init__(self, site: str, run_id: str, here: bool = False):
         super().__init__(f"site {site} is already running run {run_id}: one scan at a time")
-        self.site, self.run_id = site, run_id
+        self.site, self.run_id, self.here = site, run_id, here
 
 
 class SlotBusy(RunInProgress):
@@ -102,7 +105,7 @@ class SlotBusy(RunInProgress):
 
     def __init__(self):
         Exception.__init__(self, "another console is starting a scan: one scan at a time")
-        self.site, self.run_id = None, None
+        self.site, self.run_id, self.here = None, None, False
 
 
 SLOT_LOCK_WAIT = 3.0                # seconds a start waits for another console's slot lock
@@ -473,7 +476,7 @@ class ScanManager:
         with self._lock, self._slot_flock():
             current = self._busy_locked()
             if current is not None:
-                raise RunInProgress(current[0], current[1])
+                raise RunInProgress(*current)
             base = self.clock().strftime("%Y%m%d_%H%M%S")
             run_id, n = base, 1
             # nor a quickstart call's id: the busy marker below shares .quickstart/<id>.pid; nor
@@ -591,7 +594,7 @@ class ScanManager:
                     raise StaleAnswer()
             current = self._busy_locked()
             if current is not None:
-                raise RunInProgress(current[0], current[1])
+                raise RunInProgress(*current)
             flags = self._bind_locked(action, ack=ack, cidr=cidr, site=site)
             self._prune_calls_locked()
             run_id = self._free_run_id_locked()
@@ -1083,11 +1086,11 @@ class ScanManager:
             env["SCAN_SITES_DIR"] = str(self.sites_root)
         return env
 
-    def _busy_locked(self) -> tuple[str | None, str] | None:
-        """The (site, run id) that makes a start of either kind a refusal, or None (pinned 2, 2b,
-        2c). Detection only: nothing is killed here."""
+    def _busy_locked(self) -> tuple[str | None, str, bool] | None:
+        """The (site, run id, here) that makes a start of either kind a refusal, or None (pinned 2,
+        2b, 2c); `here` only words the refusal (X NIT-5). Detection only: nothing is killed here."""
         run = self._running_locked()
-        return None if run is None else (run["site"], run["run_id"])
+        return None if run is None else (run["site"], run["run_id"], run["here"] is True)
 
     def _running_locked(self) -> dict | None:
         current = self._active_locked()

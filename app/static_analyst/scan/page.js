@@ -52,7 +52,9 @@ const cidrOf = (c) => {
   const size = 2 ** (32 - len);
   return { start: base - (base % size), size, len };
 };
-// screen.binds.cidr and .fragile, and proposal.networks[] (this machine, the gateway): nothing else, no device
+// screen.binds.cidr and .fragile, and proposal.networks[] (this machine, the gateway): nothing else, no device.
+// A square can be this machine, the gateway and fragile at once: k is its main mark (this machine, else the gateway,
+// else fragile), f says fragile on every fragile square, g the gateway in this machine's square, marks names them all.
 function gridOf(a) {
   const b = a?.screen?.binds, net = cidrOf(b?.cidr);
   if (!net) return null;
@@ -62,8 +64,9 @@ function gridOf(a) {
   const squares = [];
   for (let j = 0; j < shown; j++) {
     const lo = net.start + j * per, hi = lo + per - 1, has = (x) => x != null && x >= lo && x <= hi;
-    const k = has(me) ? 'me' : has(gw) ? 'gw' : frag.some((f) => f.start <= hi && f.start + f.size - 1 >= lo) ? 'fragile' : '';
-    squares.push({ k, lo, per });
+    const isMe = has(me), isGw = has(gw), isF = frag.some((f) => f.start <= hi && f.start + f.size - 1 >= lo);
+    const k = isMe ? 'me' : isGw ? 'gw' : isF ? 'fragile' : '';
+    squares.push({ k, f: isF, g: isMe && isGw, lo, per, marks: [isMe && 'this machine', isGw && 'gateway', isF && 'fragile, not probed'].filter(Boolean) });
   }
   return { cidr: b.cidr, squares, blocks: per > 1, more: total - shown };
 }
@@ -161,12 +164,13 @@ function stepsHTML(st, refused) {
 }
 function screenHTML(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
-  return ph === 'running' ? scanningCard(st) : ph === 'starting' ? startingScreen() : refused ? staleScreen() : ph !== 'answered' ? startScreen()
+  return ph === 'running' ? scanningCard(st) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
-function startingScreen() {
-  return `<p class="steel sc-wait"><span class="live-dot"></span>Checking this machine's network</p>`;
+// this console's own call, else another console's scan before its run folder (a marker): never "this machine's" check
+function startingScreen(st) {
+  return `<p class="steel sc-wait"><span class="live-dot"></span>${st && st.here === true ? "Checking this machine's network" : 'A scan is starting outside this console'}</p>`;
 }
 function startScreen() {
   return `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div>`;
@@ -190,12 +194,13 @@ function ranScreen(st) {
 function banners(a) {
   return `${list(a.asked_again).length ? `<div class="sc-banner" role="status">${each(a.asked_again, (line) => `<p>${esc(line)}</p>`)}</div>` : ''}${a.widened ? `<div class="sc-banner"><p>was <span class="mono">${esc(list(a.widened.was).join(', '))}</span> → now <span class="mono">${esc(a.widened.now)}</span></p></div>` : ''}`;
 }
-// one row per screen line, verbatim: an indented line is split at its first ":" for layout, a heading line is whole
+// one row per screen line, verbatim: a line that is not indented is a heading, whole; an indented line is split at its
+// first ":" for layout, and one with no ":" is a full-width row with no key (never a heading)
 function lineRow(line) {
-  const s = String(line ?? ''), t = s.trim(), cut = s.indexOf(':'), sub = s.startsWith(' ') && cut >= 0;
-  const k = sub ? s.slice(0, cut).trim() : '', v = sub ? s.slice(cut + 1).trim() : t;
+  const s = String(line ?? ''), t = s.trim(), ind = s.trimStart() !== s, cut = s.indexOf(':'), kv = ind && cut >= 0;
+  const k = kv ? s.slice(0, cut).trim() : '', v = kv ? s.slice(cut + 1).trim() : t;
   return t.startsWith('token:') ? `<div class="sc-row sc-code"><span class="sc-k">check code</span><span class="sc-v"><span class="mono">${esc(t.slice(6).trim())}</span><small>It covers the network, the site, the gateway, the never-touched and fragile lists, the speed, the statement and the form version.</small></span></div>`
-    : `<div class="sc-row ${sub ? 'sc-sub' : 'sc-top'}">${sub ? `<span class="sc-k">${esc(k)}</span>` : ''}<span class="sc-v">${esc(v)}</span></div>${k === 'discover estimate' ? '<p class="sc-note">The full scan time depends on how many devices are found</p>' : ''}`;
+    : `<div class="sc-row ${ind ? (kv ? 'sc-sub' : 'sc-sub sc-nokey') : 'sc-top'}">${kv ? `<span class="sc-k">${esc(k)}</span>` : ''}<span class="sc-v">${esc(v)}</span></div>${k === 'discover estimate' ? '<p class="sc-note">The full scan time depends on how many devices are found</p>' : ''}`;
 }
 function agreement(sc) {
   return `<div class="sc-rows">${each(sc.lines, (line) => lineRow(line))}</div>`;
@@ -203,7 +208,7 @@ function agreement(sc) {
 function gridPanel(a) {
   const g = gridOf(a);
   return g ? `<section class="panel sc-grid"><div class="panel-h"><h2>What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
-    <div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}" title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.k === 'me' ? ': this machine' : q.k === 'gw' ? ': gateway' : q.k === 'fragile' ? ': fragile, not probed' : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
+    <div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}"${q.f ? ' data-f="1"' : ''}${q.g ? ' data-g="1"' : ''} title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
     ${g.more > 0 ? `<p class="sc-sm steel">${esc(g.more)} more blocks of 256 addresses are not drawn</p>` : ''}
     <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div></section>` : '';
 }
@@ -212,11 +217,12 @@ function askScreen(a) {
   const sc = a.screen || {};
   return `${banners(a)}<div class="sc-confirm">${gridPanel(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section></div>${confirmBar(sc)}`;
 }
-// after the last bound value, in DOM order, never sticky (spec §6 change 2)
+// after the last bound value, in DOM order, never sticky (spec §6 change 2); the confirm needs a token and at least one
+// screen line, so a click never acknowledges a screen the operator did not see
 function confirmBar(sc) {
   const words = statementOf(sc);
   return `<section class="sc-agree">${words ? `<p class="sc-statement">${esc(words)}</p>` : ''}<div class="row sc-actions">
-    ${typeof sc.token === 'string' && sc.token ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<a class="btn ghost" href="#/dashboard">Cancel</a></div></section>`;
+    ${typeof sc.token === 'string' && sc.token && list(sc.lines).length > 0 ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<a class="btn ghost" href="#/dashboard">Cancel</a></div></section>`;
 }
 // the cover ask (QSPN-LIST-25N): the lines as always, then one card per covering site; no confirm of the page's own
 function coverScreen(a) {
