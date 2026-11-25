@@ -27,7 +27,7 @@ import pytest
 
 from app import manager as manager_module
 from app import quickstart_launch
-from app.manager import RunInProgress, ScanManager, StaleAnswer
+from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer
 from app.quickstart_launch import build_argv, call_paths, launch
 from scanengine import purge
 from scanengine.run import private_mkdir
@@ -338,7 +338,7 @@ def test_both_refuse_a_run_this_process_did_not_start(qs, plants, runs_root):
     (runs_root / OTHER_SITE / script_id / "engine.pid").write_text(f"{dead_pid()}\n")   # dead pids
     assert m.running_run() is None
     assert call(m)["object"]["status"] == "ask"
-    assert m.start(request())[1] == RUN_ID
+    assert m.start(request())[1] == f"{RUN_ID}-2"          # the held call's files keep RUN_ID
     assert engine.poll() is None                           # detection only: nothing was killed
 
 
@@ -386,7 +386,7 @@ def test_a_recycled_pid_does_not_block(qs, plants, runs_root):
     marker.write_text(f"{sleeper.pid}\n")                  # a marker naming it, too
     assert m.running_run() is None
     assert call(m)["object"]["status"] == "ask"
-    assert m.start(request())[1] == RUN_ID
+    assert m.start(request())[1] == f"{RUN_ID}-2"          # the held call's files keep RUN_ID
     assert sleeper.poll() is None and alive(sleeper.pid)   # nothing was killed
 
 
@@ -1006,14 +1006,8 @@ def test_an_answerless_call_keeps_the_slots_site(harness, stubs, runs_root, tmp_
     assert (runs_root / real / f".{run_id}.engine.log").is_file()
 
 
-def test_a_classic_refusal_is_held_before_the_slot_frees(runs_root, monkeypatch):
-    stub = HeldProc(dead_pid())
-    stub.go.set()                                          # wait() returns at once; poll() stays None
-
-    def launcher(argv, log_path, env):
-        return stub
-
-    m = ScanManager(runs_root, launcher=launcher, clock=CLOCK)
+def _gate_engine_log_reads(monkeypatch):
+    """Hold every read of an engine log until released: the watcher's window, made visible."""
     gate, entered = threading.Event(), threading.Event()
     real_read = Path.read_text
 
@@ -1024,17 +1018,163 @@ def test_a_classic_refusal_is_held_before_the_slot_frees(runs_root, monkeypatch)
         return real_read(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", slow_read)
-    stub.returncode = None
-    stub.wait = lambda timeout=None: 2                     # reaped; poll() still answers None
+    return gate, entered
+
+
+def _short_child_launcher(log_text="scan: refused (test)\n"):
+    """A classic launcher whose child is a real `python -c pass` that exits at once, its log written."""
+    def launcher(argv, log_path, env):
+        private_mkdir(Path(log_path).parent, exist_ok=True)
+        Path(log_path).write_text(log_text)
+        return subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return launcher
+
+
+def test_a_classic_refusal_is_held_before_the_slot_frees(runs_root, monkeypatch):
+    m = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    gate, entered = _gate_engine_log_reads(monkeypatch)
     m.start(request())
     try:
-        assert entered.wait(10)                            # the watcher is reading the engine's words
-        seen = (m.running_run(), m.last_error)
+        assert entered.wait(10)                            # the child is dead, its words being read
+        seen = (m.running_run(), m.last_error)             # a poll here must not free the slot
     finally:
         gate.set()
     assert seen[0] is not None and seen[0]["here"] is True and seen[1] is None
-    assert wait_until(lambda: m.last_error is not None)
-    assert m.last_error.startswith("the engine exited without writing anything")
+    assert wait_until(lambda: m.running_run() is None)
+    assert m.last_error == "scan: refused (test)"         # set before the slot was seen free
+
+
+def test_a_classic_watcher_never_writes_a_newer_runs_error(runs_root, monkeypatch):
+    m = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    m.start(request())
+    newer = {"site": SITE, "run_id": "20261112_150000", "proc": subprocess.Popen(
+        [sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)}
+    try:
+        assert entered.wait(10)
+        with m._lock:
+            m._active = newer                              # a newer run holds the slot by now
+    finally:
+        gate.set()
+    newer["proc"].wait(30)
+    assert not wait_until(lambda: m.last_error is not None, 1.0)
+    assert m._active is newer                              # and its slot is left alone
+
+
+def test_a_dead_answerless_child_is_matched_before_its_reap(harness, runs_root, tmp_path):
+    """The reviewer's pin: a child that dies with no answer and no poll, its run folder there: its
+    log lands in that site, found by the pid match made before the reap."""
+    (tmp_path / "sites").mkdir()
+
+    def launcher(argv, out_path, log_path, env):
+        run_id = argv[argv.index("--run-id") + 1]
+        private_mkdir(Path(out_path).parent, exist_ok=True)
+        Path(out_path).write_text("")
+        Path(log_path).write_text("engine: died\n")
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"],
+                                stdin=subprocess.DEVNULL)
+        run_dir = runs_root / "net-real" / run_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "engine.pid").write_text(f"{proc.pid}\n")
+        return proc
+
+    m = harness(sites_root=tmp_path / "sites", quickstart_launcher=launcher).manager
+    run_id = m.start_quickstart("start")                   # no poll from here on
+    ans = answered(m, 30)
+    assert ans["object"] is None and ans["site"] == "net-real"
+    assert (runs_root / "net-real" / f".{run_id}.engine.log").read_text() == "engine: died\n"
+
+
+def test_a_raising_before_reap_check_is_no_match(harness, stubs, tmp_path, monkeypatch):
+    (tmp_path / "sites").mkdir()
+
+    def broken_waitid(*args):
+        raise RuntimeError("waitid broke (test)")
+
+    monkeypatch.setattr(os, "waitid", broken_waitid)
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ask_obj())).manager
+    m.start_quickstart("start")
+    stubs[0].go.set()
+    assert answered(m, 30)["object"]["status"] == "ask"   # the watcher carried on
+
+
+def test_recover_prunes_under_the_slot_flock(rec_manager, plants, runs_root):
+    paths = call_paths(runs_root, "20261101_070000")       # console B: launched, marker not written yet
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.log.write_text("scan: b's live call\n")
+    fd = os.open(runs_root / QDIR / ".slot.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)                         # B holds the slot lock meanwhile
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (rec_manager.recover(), done.set()), daemon=True)
+    try:
+        thread.start()
+        assert not done.wait(0.5)                          # A's recover waits for it
+        assert paths.answer.exists() and paths.log.exists()
+        child = plants.module_form()
+        paths.pid.write_text(f"{child.pid}\n")            # B writes its marker, then lets go
+    finally:
+        os.close(fd)
+    assert done.wait(10)
+    assert paths.answer.exists() and paths.log.exists() and paths.pid.exists()   # a live call: kept
+
+
+def test_a_classic_start_marks_the_slot_for_another_console(plants, recorder, runs_root):
+    a = ScanManager(runs_root, launcher=lambda argv, log_path, env: plants.module_form(), clock=CLOCK)
+    site, run_id = a.start(request())                      # an engine-shaped child, no run folder yet
+    child = plants.procs[-1]
+    marker = call_paths(runs_root, run_id).pid
+    assert marker.read_text().strip() == str(child.pid)
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+    classic = []
+
+    def b_launcher(argv, log_path, env):
+        classic.append(argv)
+        return subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
+
+    b = ScanManager(runs_root, launcher=b_launcher, quickstart_launcher=recorder, clock=CLOCK)
+    for start in (lambda: b.start(request()), lambda: b.start_quickstart("start")):
+        with pytest.raises(RunInProgress) as refused:
+            start()
+        assert refused.value.run_id == run_id
+    assert classic == [] and recorder.calls == []
+    assert a.stop(site, run_id)                            # SIGINT: the held fake exits
+    assert wait_until(lambda: not marker.exists())         # the classic watcher took its marker
+
+
+def test_a_classic_run_id_never_reuses_a_calls_files(qs, runs_root):
+    m = qs.build().manager
+    ask = call(m)                                          # the held ask's log: .quickstart/<RUN_ID>.engine.log
+    assert ask["run_id"] == RUN_ID and RUN_ID in call_ids(runs_root)
+    assert m.start(request())[1] == f"{RUN_ID}-2"
+
+
+def test_a_held_slot_lock_is_a_refusal_not_a_wait(rec_manager, recorder, runs_root):
+    rec_manager.slot_lock_wait = 0.3
+    classic = rec_manager.launcher
+    private_mkdir(runs_root / QDIR, exist_ok=True)
+    fd = os.open(runs_root / QDIR / ".slot.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        for start in (lambda: rec_manager.start_quickstart("start"), lambda: rec_manager.start(request())):
+            outcome = []
+
+            def run():
+                try:
+                    outcome.append(start())
+                except RunInProgress as exc:
+                    outcome.append(exc)
+
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            thread.join(3)
+            assert not thread.is_alive()                   # bounded: never a wait without end
+            assert isinstance(outcome[0], SlotBusy) and isinstance(outcome[0], RunInProgress)
+    finally:
+        os.close(fd)
+    assert recorder.calls == [] and classic.argvs == []
 
 
 # --- P3-ANSWER-BIND-25N: a click names the answer it was made on ---------------------------------
