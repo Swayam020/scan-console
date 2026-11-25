@@ -463,16 +463,16 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
         loaded = load_site(site, c.sites_root)
     except (SiteError, OSError):
         loaded = None                              # a run whose site folder is gone still reports
-    try:                                           # exclusive, non-blocking, per run folder, across processes (NEXT 104)
-        printing = acquire_print(run_dir)
-    except LockHeld as held:
-        raise HTTPException(status_code=409, detail=str(held))
-    try:                                           # whatever happens below gives the print lock back
-        try:
-            lock = acquire(run_dir.parent, shared=True)     # the run's own site, the purge's territory
-        except LockHeld:
-            raise HTTPException(status_code=409,
-                                detail=f"site {site} is busy: a purge holds {run_dir.parent}")
+    try:                                           # the site lock first, as `scan report` does: purge-vs-print before print-vs-print
+        lock = acquire(run_dir.parent, shared=True)         # the run's own site, the purge's territory
+    except LockHeld:
+        raise HTTPException(status_code=409,
+                            detail=f"site {site} is busy: a purge holds {run_dir.parent}")
+    try:                                           # whatever happens below gives the site lock back
+        try:                                       # exclusive, non-blocking, per run folder, across processes (NEXT 104)
+            printing = acquire_print(run_dir)
+        except LockHeld as held:
+            raise HTTPException(status_code=409, detail=str(held))
         try:
             report.generate(run_dir, loaded, datetime.now().astimezone())
         except report.PrintError as exc:
@@ -480,9 +480,9 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
         except report.ReportError as exc:
             return _run_page(request, site, run_id, report_error=str(exc), status_code=409)
         finally:
-            lock.release()                         # freed whichever way the print went
+            printing.release()                     # freed whichever way the print went
     finally:
-        printing.release()
+        lock.release()
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
 
 

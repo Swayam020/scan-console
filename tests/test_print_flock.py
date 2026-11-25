@@ -1,5 +1,6 @@
 """NEXT 104: one print per run folder across processes. An exclusive non-blocking flock on the run folder itself
 (`sitelock.acquire_print`): the console, `scan report` and a second console over the same runs root contend on it."""
+import select
 import subprocess
 import sys
 
@@ -16,16 +17,28 @@ HOLDER = ("import sys\nfrom pathlib import Path\nfrom scanengine.sitelock import
 
 
 def hold_in_another_process(run_dir):
-    """A second process holding the run's print lock until its stdin closes; returns the Popen once it holds it."""
+    """A second process holding the run's print lock until its stdin closes; returns the Popen once it holds it.
+    The handshake has a timeout and the child is killed and reaped on every path (NEXT 104 m2)."""
     p = subprocess.Popen([sys.executable, "-c", HOLDER, str(run_dir)], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, text=True)
-    assert p.stdout.readline().strip() == "held"
+    try:
+        ready, _, _ = select.select([p.stdout], [], [], 20)
+        assert ready and p.stdout.readline().strip() == "held"
+    except BaseException:
+        p.kill()
+        p.wait()
+        raise
     return p
 
 
 def let_go(p):
-    p.stdin.close()
-    assert p.wait(timeout=20) == 0
+    try:
+        p.stdin.close()
+        assert p.wait(timeout=20) == 0
+    except BaseException:
+        p.kill()
+        p.wait()
+        raise
 
 
 def test_a_second_acquire_of_one_run_is_refused_and_a_release_frees_it(tmp_path):
@@ -86,3 +99,13 @@ def test_the_console_answers_409_being_made_while_another_process_prints_then_30
         let_go(p)
     assert busy.status_code == 409 and busy.json()["detail"].startswith("a report is being made")
     assert post(client, app).status_code == 303 and calls == [1]
+
+
+def test_scan_report_gives_the_print_lock_back_so_a_second_in_process_call_is_not_refused(
+        site, tmp_path, monkeypatch):  # noqa: F811
+    """NEXT 104 m3: pins the CLI's own release (cli.main called twice in one process: a leaked fd would hold the lock)."""
+    run_dir = _analysed_run(tmp_path)
+    _fake_print(monkeypatch)
+    assert cli.main(["report", str(run_dir)]) == 0
+    assert cli.main(["report", str(run_dir)]) == 0
+    acquire_print(run_dir).release()

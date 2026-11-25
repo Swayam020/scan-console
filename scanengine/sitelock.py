@@ -87,7 +87,10 @@ def acquire_print(run_dir: Path) -> SiteLock:
     fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
+    except BlockingIOError:                    # EWOULDBLOCK: held. Any other OSError (ENOLCK on NFS...) stays visible.
+        os.close(fd)                           # (`acquire` above keeps its bare OSError: left as it is, NEXT 104 nit)
         raise LockHeld(PRINT_BUSY) from None
+    except BaseException:
+        os.close(fd)
+        raise
     return SiteLock(fd, run_dir)
