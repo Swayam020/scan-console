@@ -1571,15 +1571,38 @@ def _site_per_network(args, out: dict | None) -> int:
         if out is not None:
             out["site"] = selection.site
         return _refused(f"quickstart: {selection.reason}; nothing written")
+    notes: tuple[str, ...] = ()
+    free = None                      # the key, computed once when --use-site no longer applies
+    if args.use_site is not None and not (selection.kind == "exact" and selection.winner.site == args.use_site):
+        listed = {i.site for i in selection.items} if selection.kind == "list" else set()
+        if args.use_site not in listed:
+            # a --use-site that no longer applies is never silently replaced by a scan of another site, and its
+            # token is never carried into the scan that replaces it: the call stops on the screen it shows
+            note = f"--use-site {args.use_site} not used: it does not cover this network now"
+            free = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)   # once, reused below
+            dropped = {**vars(args), "use_site": None, "i_am_authorised": None}
+            if selection.kind == "exact":
+                if args.use_site not in {i.site for i in selection.others}:   # no such covering site: choose again
+                    return _cover_ask(args, out, host, network, sitecover.order_items(selection.items), note=note)
+                notes = (f"--use-site {args.use_site} not used: site {selection.winner.site} is the confirmed "
+                         f"site for this network and gateway",)
+                args = argparse.Namespace(**dropped)
+            elif selection.kind == "none":                    # nothing to list: the normal screen, line without it
+                if args.use_site != free:
+                    notes = (note,)
+                    args = argparse.Namespace(**dropped)
     if selection.kind == "list":
-        return _cover_ask(args, out, host, network, selection.items)
+        return _cover_ask(args, out, host, network, selection.items,
+                          note=(f"--use-site {args.use_site} not used: it is not one of the sites listed now"
+                                if args.use_site is not None and args.use_site not in {i.site for i in selection.items}
+                                else None))
     if selection.kind == "exact":    # the one confirmed site for this network and gateway: used as it stands
         w = selection.winner
         also = tuple(line for i in selection.others for line in (
             f"  also covers this network, not used: {i.site} ({', '.join(i.allow) or 'unreadable'})",
             *_warning(i, set(w.deny), set(w.fragile))))
-        return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also)
-    key = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
+        return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also, notes=notes)
+    key = free or sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
     if key is None:
         return _refused(f"quickstart: too many sites for this network ({sitekey.MAX_N + 1} keys are in "
                         f"use); nothing written")
@@ -1590,16 +1613,16 @@ def _site_per_network(args, out: dict | None) -> int:
         print(f"site {key}: created {d}")
         if out is not None:
             out["site_created"] = True
-    return _scan_site(args, out, host, network, key, write_scope=True, cover_items=items)
+    return _scan_site(args, out, host, network, key, write_scope=True, cover_items=items, notes=notes)
 
 
-def _cover_ask(args, out: dict | None, host, network, items) -> int:
+def _cover_ask(args, out: dict | None, host, network, items, note: str | None = None) -> int:
     """The cover ask (spec §4.3): every covering site listed with its own "use" and token, plus new site
     and cancel; one `ask`, `screen.token` null. `--use-site NAME` with that site's own fresh token scans
     that site as it stands; anything else (a stale token, another site's token, an unlisted name, a plain
     --i-am-authorised) answers this ask again: no scan, no acknowledgement, nothing written."""
     base = _quickstart_line(argparse.Namespace(**{**vars(args), "new_site": False, "use_site": None}))
-    cover, lines, reasons, tokens = [], [], [], {}
+    cover, lines, reasons, tokens = [], [], ([note] if note else []), {}
     for it in items:
         when = it.created[:16].replace("T", " ") + (" (modified)" if it.created_kind == "modified" else "")
         scan = it.last_scan[:16].replace("T", " ") if it.last_scan else "none"
@@ -1613,7 +1636,7 @@ def _cover_ask(args, out: dict | None, host, network, items) -> int:
             site = load_site(it.site)
             try:
                 snap = authorisation.snapshot(site, network)
-                ack = authorisation.load_acknowledgement(site)
+                ack = None if it.ack_note else authorisation.load_acknowledgement(site)
             except authorisation.AuthorisationError as exc:
                 if out is not None:
                     out["site"] = it.site
@@ -1622,6 +1645,8 @@ def _cover_ask(args, out: dict | None, host, network, items) -> int:
             tokens[it.site] = snap.token
             use = {"again": f"{base} --use-site {it.site} --i-am-authorised {snap.token}",
                    "token": snap.token, "binds": snap.hashed()}
+            if it.ack_note:                    # an older engine's file: asked again, as on the old path
+                reasons.append(f"{it.site}: {it.ack_note}")
             if ack is not None:
                 reasons += [f"{it.site}: {p}" for p in authorisation.check_ack(ack, site, network)
                             if p != authorisation.GATEWAY_RETRY]
@@ -1669,7 +1694,7 @@ def _warning(item, own_deny: set, own_fragile: set) -> list[str]:
 
 
 def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope: bool,
-               extra: tuple[str, ...] = (), cover_items=()) -> int:
+               extra: tuple[str, ...] = (), cover_items=(), notes: tuple[str, ...] = ()) -> int:
     """From a chosen site on (spec §5): the scope is written only for a site we made (`write_scope`; a
     covering site is used as it stands), the call ALWAYS shows the screen and stops unless the token
     is that screen's own, and only then runs. `site` is set in the object the moment it is known."""
@@ -1708,13 +1733,14 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
         extra = (*extra, *(line for it in cover_items for line in
                            _warning(it, own["scope.deny"], own["scope.fragile"])))
         wrote = _scope_bytes(site.dir) != before
-    reasons = []                              # why a site acknowledged before is asked again
+    reasons = list(notes)                     # why a site acknowledged before is asked again
     try:
         ack = authorisation.load_acknowledgement(site)
     except authorisation.AuthorisationError as exc:
         if authorisation.previous_version(site) is None:
             raise                             # edited, unreadable, copied: a refusal, as in scan run
-        ack, reasons = None, [str(exc)]       # another engine's file: replaced whole by a new one
+        ack = None                            # another engine's file: replaced whole by a new one
+        reasons.append(str(exc))
     if ack is not None:
         reasons += [p for p in authorisation.check_ack(ack, site, network)
                     if p != authorisation.GATEWAY_RETRY]

@@ -100,10 +100,15 @@ def site_state(sites_root: Path, runs_root: Path, name: str) -> State:
 
 
 def free_key(sites_root: Path, runs_root: Path, cidr: str, mac: str | None) -> str | None:
-    """The lowest n (0..MAX_N) whose key site is absent or an orphan; a site in use is skipped, whether
-    or not it covers the network. None when all are in use."""
-    for n in range(MAX_N + 1):
-        key = site_key(cidr, mac, n)
-        if site_state(sites_root, runs_root, key) != "in_use":
+    """The key to use: the lowest n (0..MAX_N) whose key site is an orphan HOLDING lines (an edited draft is
+    never stranded behind a fresh lower key), else the lowest n that is absent or an orphan; a site in use
+    is skipped, whether or not it covers the network. None when all are in use."""
+    keys = [site_key(cidr, mac, n) for n in range(MAX_N + 1)]
+    states = {k: site_state(sites_root, runs_root, k) for k in keys}
+    for key in keys:
+        if states[key] == "orphan" and holds_lines(Path(sites_root) / key):
+            return key
+    for key in keys:
+        if states[key] != "in_use":
             return key
     return None
