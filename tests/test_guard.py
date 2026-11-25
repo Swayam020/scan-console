@@ -1094,9 +1094,19 @@ def test_a_started_tool_sees_no_proxy_variable(ctx, tmp_path, monkeypatch, dump_
     assert not [n for n in seen if n.upper() in PROXY_VARS], sorted(seen)
 
 
-def test_a_caller_cannot_pass_its_own_exclusions_to_nuclei(ctx, tmp_path):
-    with pytest.raises(Refused):
-        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-et", "http/x.yaml"])
+def test_the_guard_refuses_to_stack_a_second_exclusion_if_a_grammar_ever_allowed_one(ctx, tmp_path):
+    """The belt (the real grammar already refuses -et as an unknown flag): a grammar change that let a caller's -et through
+    must not mean a second exclusion list beside the guard's own."""
+    import dataclasses
+    from scanengine.grammar import GRAMMARS
+    real = GRAMMARS["nuclei"]
+    loose = {"nuclei": dataclasses.replace(real, valued={**real.valued, "-et": lambda value, c: value},
+                                           repeatable=real.repeatable | {"-et"})}
+    g = make_guard(ctx, tmp_path, {"nuclei": "/bin/true"}, loose)
+    with pytest.raises(Refused, match="exclusions are injected by the guard"):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-et", "http/x.yaml"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
 
 
 # NEXT 110: one engine-owned exclusion FILE on every nuclei call, never ~1500 argv pairs; refused when it cannot be built.

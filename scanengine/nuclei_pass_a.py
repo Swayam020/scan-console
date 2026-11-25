@@ -26,8 +26,8 @@ import yaml
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
 PASS_A_RULE = "A-recommended/v5"
-# The split (B2) is the rule A-recommended/v4 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
-# under `scale`): v3 plus PASS_A_DETECT (TECHWAF-1, 24 Nov). This constant stays v2, which is what
+# The split (B2) is the rule A-recommended/v6 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
+# under `scale`): the split plus PASS_A_DETECT (TECHWAF-1, 24 Nov; v4 until NEXT 93). This constant is v5, which is what
 # `today` and the scale fallback run: their Pass B is nuclei -as, which already runs both detect templates.
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
@@ -53,7 +53,7 @@ PASS_A_API_DOCS = (
     "http/exposures/apis/wadl-api.yaml",
 )
 
-# Generic-named misconfig at the category root, plus the one generic proxy template and the
+# Generic-named misconfig at the category root, plus the
 # header disclosure a CDN-fronted application is judged on: the missing-security-headers check, so
 # it rides a name target's Pass A call like a plain one. F6 removed the x-powered-by tech path
 # from this list: no such file exists in an installed nuclei-templates v10.5.2 (measured 17 Nov),
@@ -164,7 +164,7 @@ def pass_a_template_paths(tech: list[str] | None = None,
     """The -t values Pass A hands nuclei.
 
     tech None (the `today` preset, or no httpx result): the full set, category dirs plus the
-    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v4; v3 + PASS_A_DETECT): the
+    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v6; the split + PASS_A_DETECT): the
     selection is split at runtime by each template's tags: an exposure-dir template is "product" when its
     tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows); every other one,
     and every explicit allowlist template whatever its tags (R20), is "generic". Generic always
@@ -236,31 +236,73 @@ def _yaml_under(root: Path, rel_dir: str) -> list[str]:
 _LOCAL_HOST = re.compile(r"^(localhost|127\.|0\.0\.0\.0|\[?::1)", re.IGNORECASE)
 
 
+_REQUEST_BLOCKS = ("http", "requests", "javascript", "dns", "headless", "network", "tcp", "ssl", "code", "file")
+_NOT_A_REQUEST = frozenset({"matchers", "extractors", "matchers-condition"})      # the response's words, never sent
+_URL_HOST = re.compile(r"https?://([^/\s:\"'<>?#{}\\]+)", re.IGNORECASE)
+_HOST_LINE = re.compile(r"^\s*@?Host:\s*(?:https?://)?([^\s:{/]+)(?::\d+)?\s*$", re.IGNORECASE | re.MULTILINE)
+_AFTER_VARIABLE = re.compile(r"\}\}\.([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
+_BARE_DOMAIN = re.compile(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:?\d*$")
+
+
+def _leaves(obj, key=""):
+    """(key path, text) of every string under `obj`, skipping the response-side keys (matchers, extractors)."""
+    if isinstance(obj, str):
+        yield key, obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k) not in _NOT_A_REQUEST:
+                yield from _leaves(v, f"{key}/{k}")
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _leaves(v, key)
+
+
+_FILE_SUFFIX = frozenset("js map css php html htm json xml txt yaml yml bak zip gz tar tgz git env log conf cfg ini sql db "
+                         "png jpg jpeg gif svg ico pdf asp aspx jsp do action cgi py rb sh bat exe dll jar war old orig".split())
+
+
+def _after_variable(text: str) -> list[str]:
+    """`{{Hostname}}.oast.me`: a literal domain right after a variable. A file name (`{{map}}.js.map`) is not one."""
+    return [h for h in _AFTER_VARIABLE.findall(text) if h.rsplit(".", 1)[-1].lower() not in _FILE_SUFFIX]
+
+
+def _outside(host: str) -> bool:
+    return bool(host) and "{{" not in host and not _LOCAL_HOST.match(host)
+
+
 def outside_hosts(path: Path) -> set[str]:
-    """The hosts outside the target this template's REQUESTS name (`interactsh` for an out-of-band URL): a literal
-    host in a `path` entry, an `@Host:`/`Host:` line of a raw request, or interactsh in a path, raw, body, header or
-    payload. A matcher or extractor word is the response's, never a request, and `{{BaseURL}}`-style hosts are the
-    target's own. Empty for an unreadable template."""
+    """The hosts outside the target that this template's REQUESTS name (`interactsh` for an out-of-band URL). Every
+    request-side string of every protocol block (http/requests, javascript, dns, headless, network ...) is read after
+    parsing: path, raw, body, headers, payloads, `variables` (template-level too), javascript code and args, dns name and
+    resolvers. Found: a literal host in any URL (`https://x/`, an absolute-form request line, a URL in a query or body), an
+    `@Host:`/`Host:` line with or without a port, a literal domain after a variable (`{{Hostname}}.oast.me`), a bare domain
+    in `variables`, a dns resolver, and interactsh anywhere. A matcher or extractor word is the response's, never a
+    request, and `{{BaseURL}}`-style hosts are the target's own. A structure cannot tell a target that fetches a URL
+    from one that only redirects to it, so both are flagged: the safe default is to exclude (NEXT 93 review m2, NEXT 110).
+    Empty for an unreadable template."""
     try:
-        text = Path(path).read_text(encoding="utf-8")
-        data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+        data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
     except (OSError, yaml.YAMLError, UnicodeDecodeError):
         return set()
-    blocks = data.get("http") or data.get("requests") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return set()
+    parts = list(_leaves(data.get("variables"), "variables"))
+    for block in _REQUEST_BLOCKS:
+        parts.extend(_leaves(data.get(block), block))
     found: set[str] = set()
-    for req in blocks if isinstance(blocks, list) else []:
-        if not isinstance(req, dict):
-            continue
-        texts = [str(p) for p in req.get("path") or []] + [str(r) for r in req.get("raw") or []]
-        sent = texts + [yaml.safe_dump(req.get(k)) for k in ("body", "headers", "payloads") if req.get(k)]
-        if any(re.search(r"interactsh", t, re.IGNORECASE) for t in sent):
+    for key, text in parts:
+        if re.search(r"interactsh", text, re.IGNORECASE):
             found.add("interactsh")
-        for text in texts:
-            for host in (*re.findall(r"^\s*(?:-\s*)?[\"']?https?://([^/\s:\"']+)", text, re.MULTILINE),
-                         *re.findall(r"^\s*@Host:\s*https?://([^/\s:]+)", text, re.MULTILINE),
-                         *re.findall(r"^\s*Host:\s*([^\s:{]+)\s*$", text, re.MULTILINE)):
-                if "{{" not in host and not _LOCAL_HOST.match(host):
-                    found.add(host)
+        for host in (*_URL_HOST.findall(text), *_HOST_LINE.findall(text), *_after_variable(text)):
+            if _outside(host):
+                found.add(host)
+        names = key.split("/")
+        if ("variables" in names or "resolvers" in names) and _BARE_DOMAIN.match(text.strip()):
+            host = text.strip().split(":")[0]
+            if _outside(host):
+                found.add(host)
+        elif "resolvers" in names and _outside(text.strip().split(":")[0]):
+            found.add(text.strip().split(":")[0])
     return found
 
 

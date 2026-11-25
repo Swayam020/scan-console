@@ -384,3 +384,37 @@ def test_every_selected_template_that_makes_an_outside_request_is_excluded_by_th
     assert outside <= set(_a.OUTSIDE_FETCH_TEMPLATES), sorted(outside - set(_a.OUTSIDE_FETCH_TEMPLATES))
     # the list holds nothing the engine could never select, so a template update that renames one is noticed
     assert all((INSTALLED / rel).is_file() for rel in _a.OUTSIDE_FETCH_TEMPLATES), "a pinned path is gone from the tree"
+
+
+# NEXT 110 (NEXT 93 review m2): the seven request shapes the first detector missed. Each is a template that makes a request
+# naming a host outside the target; the whole list of flagged shapes is excluded (open-redirect style ones included: a
+# structure cannot tell a target that fetches the URL from one that only redirects to it, so the safe default wins).
+SHAPES = {
+    "bare-host-header": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: api.example-vendor.io:443\n",
+    "absolute-form": "http:\n  - raw:\n      - |\n        GET http://collector.example-vendor.io/x HTTP/1.1\n        Host: {{Hostname}}\n",
+    "variables-host": "variables:\n  callback: \"collector.example-vendor.io\"\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u={{callback}}\"\n",
+    "url-in-body": "http:\n  - method: POST\n    path:\n      - \"{{BaseURL}}/x\"\n    body: \"url=http://oast.example-vendor.io/a\"\n",
+    "payload-host": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?h={{payload}}\"\n    payloads:\n      payload:\n        - \"{{Hostname}}.oast.example-vendor.io\"\n",
+    "javascript": "javascript:\n  - code: |\n      const r = fetch('https://api.example-vendor.io/v1');\n    args:\n      Host: \"{{Host}}\"\n",
+    "dns": "dns:\n  - name: \"{{FQDN}}\"\n    type: A\n    resolvers:\n      - \"resolver.example-vendor.io:53\"\n",
+}
+
+
+@_pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_the_detector_flags_every_request_shape_that_names_an_outside_host(tmp_path, shape):
+    f = _template(tmp_path, f"{shape}.yaml", SHAPES[shape])
+    assert _a.outside_hosts(f), f"{shape} was missed"
+
+
+def test_the_detector_still_ignores_the_targets_own_requests_in_every_shape(tmp_path):
+    own = {
+        "raw-own-host": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n",
+        "raw-own-host-port": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}:8080\n",
+        "variables-local": "variables:\n  n: \"{{rand_text_alpha(5)}}\"\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{n}}\"\n",
+        "body-own": "http:\n  - method: POST\n    path:\n      - \"{{BaseURL}}/x\"\n    body: \"a=b\"\n",
+        "javascript-own": "javascript:\n  - code: |\n      const r = 1;\n    args:\n      Host: \"{{Host}}\"\n",
+        "dns-default": "dns:\n  - name: \"{{FQDN}}\"\n    type: A\n",
+        "localhost": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=http://127.0.0.1/\"\n",
+    }
+    for name, body in own.items():
+        assert _a.outside_hosts(_template(tmp_path, f"{name}.yaml", body)) == set(), name
