@@ -316,3 +316,38 @@ def test_sweep_keeps_a_subfolder_that_still_holds_a_file_and_says_husk(tmp_path,
     purge_delete._sweep(site, run.name)
     assert (run / ".tool-config" / "nuclei" / "kept.txt").is_file() and not (run / ".tool-config" / "httpx").exists()
     assert "husk" in capsys.readouterr().out
+
+
+# -- the sweep never follows a link out of the run folder (delete code: pinned against followlinks=True) -----------
+
+def _linked_run(tmp_path):
+    """A run folder whose raw dirs hold links to folders OUTSIDE it: an empty one, one with a file, one with an empty
+    folder two levels down; one link at the top of a raw dir, one nested in a raw dir, and one raw dir that is itself a link."""
+    out = tmp_path / "outside"
+    (out / "empty").mkdir(parents=True)
+    (out / "full").mkdir()
+    (out / "full" / "keep.txt").write_text("x")
+    (out / "deep" / "deeper" / "empty").mkdir(parents=True)
+    (out / "tls_target" / "sub" / "empty").mkdir(parents=True)
+    site = tmp_path / "site"
+    run = site / "20261125_100000"
+    for d in (".nxc", "ssh", ".tool-config/x"):
+        (run / d).mkdir(parents=True)
+    (run / ".nxc" / "link_empty").symlink_to(out / "empty", target_is_directory=True)
+    (run / "ssh" / "link_full").symlink_to(out / "full", target_is_directory=True)
+    (run / ".tool-config" / "x" / "link_deep").symlink_to(out / "deep", target_is_directory=True)
+    (run / "tls").symlink_to(out / "tls_target", target_is_directory=True)        # the raw dir itself is a link
+    return site, run, out
+
+
+def test_sweep_never_follows_a_link_out_of_the_run_folder(tmp_path, capsys):
+    from scanengine import purge_delete
+    site, run, out = _linked_run(tmp_path)
+    before = sorted(str(p.relative_to(out)) for p in out.rglob("*"))
+    purge_delete._sweep(site, run.name)
+    assert sorted(str(p.relative_to(out)) for p in out.rglob("*")) == before           # not one outside folder touched
+    assert (out / "deep" / "deeper" / "empty").is_dir() and (out / "empty").is_dir()
+    assert (out / "full" / "keep.txt").is_file() and (out / "tls_target" / "sub" / "empty").is_dir()
+    assert run.is_dir()                                                                # the links keep it a husk
+    assert (run / ".nxc" / "link_empty").is_symlink() and (run / "tls").is_symlink()
+    assert "husk" in capsys.readouterr().out
