@@ -14,7 +14,10 @@ The split adds PASS_A_DETECT to every call and records A-recommended/v4 (TECHWAF
 Any rule change makes `webcarry.load_baseline` refuse an existing baseline once, which is the
 point of the bump.
 NEXT 93 (25 Nov) takes open-proxy-external out of the list and excludes OUTSIDE_FETCH_TEMPLATES from every call: the
-full set is now A-recommended/v5 and the split A-recommended/v6 (webcarry.PASS_A_SPLIT_RULE).
+full set was A-recommended/v5 and the split A-recommended/v6 (webcarry.PASS_A_SPLIT_RULE).
+NEXT 110 (25 Nov) excludes, from every nuclei call, every template of the installed tree that makes an
+outside request (outside_fetch.py), so a NEXT 93 baseline may hold findings no call can make now: the
+full set is A-recommended/v7 and the split A-recommended/v8 (v6 was the NEXT 93 split, so v7 is next).
 """
 from __future__ import annotations
 
@@ -25,9 +28,9 @@ import yaml
 
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
-PASS_A_RULE = "A-recommended/v5"
-# The split (B2) is the rule A-recommended/v6 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
-# under `scale`): the split plus PASS_A_DETECT (TECHWAF-1, 24 Nov; v4 until NEXT 93). This constant is v5, which is what
+PASS_A_RULE = "A-recommended/v7"
+# The split (B2) is the rule A-recommended/v8 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
+# under `scale`): the split plus PASS_A_DETECT (TECHWAF-1, 24 Nov; v4 until NEXT 93, v6 until NEXT 110). This constant is v7, which is what
 # `today` and the scale fallback run: their Pass B is nuclei -as, which already runs both detect templates.
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
@@ -164,7 +167,7 @@ def pass_a_template_paths(tech: list[str] | None = None,
     """The -t values Pass A hands nuclei.
 
     tech None (the `today` preset, or no httpx result): the full set, category dirs plus the
-    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v6; the split + PASS_A_DETECT): the
+    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v8; the split + PASS_A_DETECT): the
     selection is split at runtime by each template's tags: an exposure-dir template is "product" when its
     tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows); every other one,
     and every explicit allowlist template whatever its tags (R20), is "generic". Generic always

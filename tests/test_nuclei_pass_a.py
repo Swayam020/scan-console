@@ -46,7 +46,11 @@ FIXTURE_SELECTED = [
 
 
 def test_pass_a_rule_is_versioned_a_recommended():
-    assert PASS_A_RULE == "A-recommended/v5"
+    # NEXT 110 F10: the outside-fetch list changed what Pass A runs, so both ids moved (v5 -> v7,
+    # split v6 -> v8; v6 is taken by the NEXT 93 split, so the full set skips it)
+    from scanengine.webcarry import PASS_A_SPLIT_RULE
+    assert PASS_A_RULE == "A-recommended/v7"
+    assert PASS_A_SPLIT_RULE == "A-recommended/v8"
     assert PASS_A_EXPOSURE_DIRS == (
         "http/exposures/files",
         "http/exposures/configs",
