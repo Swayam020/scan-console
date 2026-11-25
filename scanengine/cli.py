@@ -735,7 +735,7 @@ def _vulns_step(run_dir: Path, scope, oui_table: dict) -> None:
                     | {"vulns": stage}
                     | {k: v for k, v in state.stages.items() if k in later})
     state.save(run_dir)
-    print(f"vulns     {res.state:<8} {res.reason or ''} {res.counts or ''}")
+    print(stage_line("vulns", stage))
 
 
 def _run_site(run_dir: Path, state: RunState, given: str | None):
