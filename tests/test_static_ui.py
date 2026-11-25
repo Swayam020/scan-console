@@ -893,7 +893,6 @@ def test_next94_mb_the_slow_toast_promises_only_what_the_page_does():
     assert "if (ok === 'slow') setTimeout(() => ctx.markReport(false), 60000);" in reports
 
 
-
 def test_next95_b1_make_report_is_disabled_while_a_print_runs_and_comes_back_on_every_end():
     # NEXT 95 m-b1: during the slow wait the button stayed live, so a second click started a second print
     reports = (UI / "pages" / "reports.js").read_text()
@@ -911,3 +910,19 @@ def test_next95_a1_the_2xx_fallback_also_says_a_pdf_exists():
     mark = frame[frame.index("async function markReport(made)"):]
     mark = mark[:mark.index("\n}\n")]
     assert "html: true, pdf: true" in mark
+
+
+def test_next101_m3_a_409_is_its_own_toast_not_could_not_be_made():
+    # NEXT 101 M3: a print already under way (a second tab, the 'slow' re-enable) is 409; say so
+    net = (UI / "net.js").read_text()
+    post = net[net.index("export const postForm"):]
+    # only the being-made 409 is 'busy': a purge, a still-running run or a ReportError 409 stays a failure
+    assert "if (r.status !== 409) return false;" in post and "r.json().catch(() => null)" in post
+    assert "j.detail.startsWith('a report is being made') ? 'busy' : false" in post
+    assert post.index("r.json()") < post.index("'busy'")
+    reports = (UI / "pages" / "reports.js").read_text()
+    make = reports[reports.index("async function makeReport()"):]
+    make = make[:make.index("\n  }\n")]
+    assert "ok === 'busy' ? '<b>A report is already being made for this run.</b>" in make
+    assert make.index("ok === 'busy'") < make.index("could not be made")          # before the generic failure line
+    assert "if (ok === 'busy') setTimeout(() => ctx.markReport(false)" in make

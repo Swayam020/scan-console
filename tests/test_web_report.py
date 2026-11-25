@@ -1,6 +1,8 @@
 """M4 Task 4: the console's report buttons — generate, open, download. Planted runs, a fake
 print (no Chrome), synthetic data only."""
 
+import threading
+
 from scanengine import report
 from test_web_runs import DONE_ID, RUN_ID, SITE, build, plant_run, start_active_run
 
@@ -16,8 +18,8 @@ def fake_print(monkeypatch, fail=None):
     monkeypatch.setattr(report, "render_pdf", fake)
 
 
-def post(client, app, run_id=DONE_ID, token=True):
-    return client.post(f"/runs/{SITE}/{run_id}/report", follow_redirects=False,
+def post(client, app, run_id=DONE_ID, token=True, headers=None):
+    return client.post(f"/runs/{SITE}/{run_id}/report", follow_redirects=False, headers=headers,
                        data={"token": app.state.console.token} if token else {})
 
 
@@ -88,3 +90,104 @@ def test_report_routes_refuse_names_that_could_climb(tmp_path, monkeypatch):
     _app, _l, client = build(tmp_path, monkeypatch)
     assert client.get(f"/runs/{SITE}/..%2F..%2Fetc/report").status_code == 404
     assert client.get(f"/runs/BAD!/{DONE_ID}/report.pdf").status_code == 404
+
+
+def test_a_second_print_while_one_runs_is_a_409_and_does_not_touch_the_run_folder(tmp_path, monkeypatch):
+    """NEXT 101 m1: an exclusive non-blocking per-run print lock; the second request is refused before it writes."""
+    app, _l, client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    seen = []
+    generate = report.generate
+
+    def counting_generate(*a, **kw):
+        seen.append(1)
+        return generate(*a, **kw)
+
+    inner = {}
+
+    def fake(html_path, pdf_path, chrome=None, **kw):
+        if not inner:                                    # the first print is running: ask for a second one now
+            inner["resp"] = None
+            t = threading.Thread(target=lambda: inner.update(resp=post(client, app, headers={"Accept": "*/*"})))   # fetch's default: JSON, not error.html
+            t.start()
+            t.join(20)
+        pdf_path.write_bytes(b"%PDF-1.4 fake")
+        return pdf_path
+
+    monkeypatch.setattr(report, "generate", counting_generate)
+    monkeypatch.setattr(report, "render_pdf", fake)
+    first = post(client, app)
+    assert first.status_code == 303 and (run_dir / "report.pdf").is_file()
+    second = inner["resp"]
+    assert second.status_code == 409 and second.headers["content-type"].startswith("application/json")
+    assert second.json()["detail"].startswith("a report is being made")      # the page's net.js matches this prefix
+    assert seen == [1]                                   # the second never reached the print
+
+
+def test_the_print_lock_is_released_whichever_way_the_print_went(tmp_path, monkeypatch):
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch, fail=report.NO_CHROME)
+    assert post(client, app).status_code == 503
+    fake_print(monkeypatch)
+    assert post(client, app).status_code == 303          # not stuck on "a report is being made"
+    assert post(client, app).status_code == 303
+
+
+def test_a_purge_holding_the_site_is_409_and_the_next_print_after_it_releases_is_303(tmp_path, monkeypatch):
+    """NEXT 101 M2: the refused print gives its per-run key back (it never ran), so it is not stuck on 'being made'."""
+    from scanengine.sitelock import acquire
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch)
+    holder = acquire(tmp_path / "runs" / SITE, shared=False)         # a purge holds the site
+    try:
+        busy = post(client, app)
+    finally:
+        holder.release()
+    assert busy.status_code == 409 and "purge" in busy.text and "being made" not in busy.text
+    assert post(client, app).status_code == 303
+
+
+def test_an_oserror_from_the_site_lock_does_not_strand_the_print_key(tmp_path, monkeypatch):
+    """NEXT 101 M1: EMFILE/EACCES from the lock open is a 500 once, never a permanent 'a report is being made'."""
+    from app import web_runs
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch)
+    real = web_runs.acquire
+
+    def boom(*a, **kw):
+        raise OSError(24, "Too many open files")
+    monkeypatch.setattr(web_runs, "acquire", boom)
+    try:
+        client.post(f"/runs/{SITE}/{DONE_ID}/report", follow_redirects=False,
+                    data={"token": app.state.console.token})
+    except OSError:
+        pass                                              # the test client re-raises the server error
+    monkeypatch.setattr(web_runs, "acquire", real)
+    resp = post(client, app)
+    assert resp.status_code == 303, resp.text
+
+
+def test_a_raising_lock_release_does_not_strand_the_print_key(tmp_path, monkeypatch):
+    from app import web_runs
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch)
+    real = web_runs.acquire
+
+    class Bad:
+        def __init__(self, lock):
+            self.lock = lock
+
+        def release(self):
+            self.lock.release()
+            raise OSError(5, "I/O error")
+    monkeypatch.setattr(web_runs, "acquire", lambda *a, **kw: Bad(real(*a, **kw)))
+    try:
+        post(client, app)
+    except OSError:
+        pass
+    monkeypatch.setattr(web_runs, "acquire", real)
+    assert post(client, app).status_code == 303
