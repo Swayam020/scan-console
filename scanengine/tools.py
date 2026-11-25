@@ -104,11 +104,36 @@ def has_raw_caps(path: str, run=subprocess.run) -> bool:
     return any(_grants_raw(_cap_field(line, path)) for line in (out or "").splitlines())
 
 
+# No tool may upload results, or fetch templates or checks from outside, because of what the engine's
+# environment holds (NEXT 91 N1, 25 Nov; xhigh review of 9701bbc). Checked against the strings of the
+# pinned binaries (nuclei 3.11.1, httpx 1.12.0, naabu 2.7.0) and testssl.sh 3.2.5:
+#   PDCP_*: PDCP_API_KEY, PDCP_API_SERVER, PDCP_TEAM_ID, PDCP_DASHBOARD_URL in all three PD tools (results
+#     to ProjectDiscovery's cloud); the whole family goes, so a new name in a later release is covered too.
+#   ENABLE_CLOUD_UPLOAD (all three; ENABLE_CLOUD_UPLOADS is in none of them, dropped as harmless spelling).
+#   nuclei's custom-template sources GITHUB_TEMPLATE_REPO, GITLAB_SERVER_URL, GITLAB_REPOSITORY_IDS,
+#     AWS_TEMPLATE_BUCKET, AZURE_CONTAINER_NAME, and NUCLEI_CONFIG_DIR (moves config.yaml elsewhere).
+#     Not covered here: nuclei still reads its default config under HOME (kept), so a `dashboard: true`
+#     written there would turn upload on with no variable set (NEXT: pin the config or check it in doctor).
+#   PHONE_OUT: testssl's CRL/OCSP fetches (testssl.sh:155).
+# Everything else is inherited. Guard.env (every scan call) and _output (every version probe) use it.
+PHONE_HOME_PREFIXES = ("PDCP_",)
+PHONE_HOME_NAMES = frozenset({"ENABLE_CLOUD_UPLOAD", "ENABLE_CLOUD_UPLOADS", "PHONE_OUT",
+                              "GITHUB_TEMPLATE_REPO", "GITLAB_SERVER_URL", "GITLAB_REPOSITORY_IDS",
+                              "AWS_TEMPLATE_BUCKET", "AZURE_CONTAINER_NAME", "NUCLEI_CONFIG_DIR"})
+
+
+def scrubbed_environ() -> dict[str, str]:
+    """The engine's environment without any phone-home variable, as a fresh dict per call."""
+    return {name: value for name, value in os.environ.items()
+            if name not in PHONE_HOME_NAMES and not name.startswith(PHONE_HOME_PREFIXES)}
+
+
 def _output(path: str, argv: list[str], run) -> str | None:
-    """stdout + stderr of a fixed local probe argv, ANSI colour stripped; None on any error."""
+    """stdout + stderr of a fixed local probe argv, ANSI colour stripped; None on any error. The probe
+    starts with the scrubbed environment, as a scan call does (env-strip review MAJOR-1)."""
     try:
         out = run([path, *argv], capture_output=True, text=True, timeout=10,
-                  stdin=subprocess.DEVNULL)
+                  stdin=subprocess.DEVNULL, env=scrubbed_environ())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return ANSI_RE.sub("", f"{out.stdout or ''}\n{out.stderr or ''}")

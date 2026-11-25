@@ -90,6 +90,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
+from scanengine.tools import scrubbed_environ
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
@@ -359,12 +360,14 @@ class Guard:
         sizes its batch budget and counts from, so the two can never disagree."""
         return tls_parallel_of(self.intensity)
 
-    def env(self, tool: str) -> dict[str, str] | None:
-        """The environment a tool starts with; None = inherit the engine's unchanged."""
+    def env(self, tool: str) -> dict[str, str]:
+        """The environment a tool starts with: the engine's own, minus every variable that would let a
+        tool upload results or fetch from outside (`scrubbed_environ`), plus the tool's own settings."""
+        base = scrubbed_environ()
         if tool == "nxc":
             home = self.ctx.run_dir / ".nxc"
             home.mkdir(exist_ok=True)
-            return {**os.environ, "NXC_PATH": str(home)}
+            return {**base, "NXC_PATH": str(home)}
         if tool == "testssl-mass":
             # Checked against testssl.sh 3.2.5 (the reviewer 20:54, re-read 13 Nov): `--mode parallel` is a
             # mass-testing option (l.24613); MAX_PARALLEL and MAX_WAIT_TEST are read from the
@@ -372,9 +375,9 @@ class Guard:
             # over MAX_WAIT_TEST is killed (l.23801-23804); children are started with a plain `&`
             # (l.23759-23762, no setsid), so they share this call's process group and Stop's group
             # kill reaches them. tests/test_tls_parallel.py re-checks this against an installed copy.
-            return {**os.environ, "MAX_PARALLEL": str(self.mass_parallel()),
+            return {**base, "MAX_PARALLEL": str(self.mass_parallel()),
                     "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
-        return None
+        return base
 
     def window_left(self) -> float | None:
         """Seconds of approved window left, or None when this guard was given no end (a rebuild, a

@@ -1026,3 +1026,41 @@ def test_stage_call_sites_pass_exclusive(tmp_path):
     assert sorted((kind(a), lone) for a, lone in seen) == sorted(
         [("sweep", True), ("top-ports", True), ("extra", True), ("confirm", False),
          ("confirm", False)] + [("-sV", False)] * 4)
+
+
+# No tool may upload results or fetch from outside because of something in the engine's environment
+# (NEXT 91 N1, -duc review 25 Nov): ProjectDiscovery's tools read PDCP_* and ENABLE_CLOUD_UPLOAD(S)
+# (results to its cloud), testssl reads PHONE_OUT (CRL/OCSP fetches). Every tool starts without them.
+PHONE_HOME = {"PDCP_API_KEY": "k", "PDCP_API_SERVER": "https://example.com", "PDCP_TEAM_ID": "t",
+              "PDCP_DASHBOARD_URL": "https://example.com", "ENABLE_CLOUD_UPLOAD": "true",
+              "ENABLE_CLOUD_UPLOADS": "true", "PHONE_OUT": "true"}
+
+
+@pytest.fixture
+def dump_env_tool(tmp_path):
+    """A harmless tool that prints its whole environment, one NAME=value per line."""
+    script = tmp_path / "dumpenv.sh"
+    script.write_text("#!/bin/sh\nenv\n")
+    script.chmod(0o755)
+    return str(script)
+
+
+@pytest.mark.parametrize("tool", ["nmap", "nxc", "testssl-mass"])
+def test_no_tool_inherits_a_phone_home_variable(ctx, tmp_path, monkeypatch, tool):
+    for name, value in PHONE_HOME.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PDCP_SOMETHING_NEW", "x")             # the whole PDCP_ family, not a list
+    monkeypatch.setenv("KEEP_ME", "yes")                      # anything else is still inherited
+    env = Guard.env(make_guard(ctx, tmp_path, {}, {}), tool)
+    assert env is not None
+    assert not any(name in env for name in [*PHONE_HOME, "PDCP_SOMETHING_NEW"]), sorted(env)
+    assert env["KEEP_ME"] == "yes"
+
+
+def test_a_started_tool_sees_no_phone_home_variable(ctx, tmp_path, monkeypatch, dump_env_tool):
+    for name, value in PHONE_HOME.items():
+        monkeypatch.setenv(name, value)
+    g = make_guard(ctx, tmp_path, {"nmap": dump_env_tool}, {"nmap": Grammar(positional=target_ip)})
+    assert g.call("nmap", ["192.0.2.5"], "env.log") == 0
+    seen = {line.split("=", 1)[0] for line in (ctx.run_dir / "env.log").read_text().splitlines() if "=" in line}
+    assert not seen & set(PHONE_HOME), sorted(seen & set(PHONE_HOME))
