@@ -805,6 +805,35 @@ def test_fake_cover_listing_drafts_and_template_copies(fake):
     assert untouched not in [i["site"] for i in ask["cover"]]
 
 
+def test_fake_cover_lists_a_key_shaped_draft_whose_allow_lost_the_mark(fake):
+    # NIT-1 (opus-high 225ef56): sitekey.site_state is in_use for a never-confirmed key site whose scope.allow
+    # is not ours (no PROPOSED_MARK, not the template's copy): a hand edit, so it covers and is listed
+    fake.set_net(**{**NET, "mac": "02:00:5e:00:00:96"})
+    hand = fake.call()[0]["site"]
+    assert hand == _key(NET["cidr"], "02:00:5e:00:00:96")
+    (fake.sites / hand / "scope.allow").write_text(f"{NET['cidr']}\n")           # no mark; deny/fragile bare
+    fake.set_net(**NET)
+    ask, _ = fake.call()
+    assert [i["site"] for i in ask["cover"]] == [hand]
+    assert ask["cover"][0]["why"] is None and ask["cover"][0]["use"]["token"]
+
+
+def test_fake_first_call_replaces_the_templates_line(fake):
+    # NIT-2 (opus-high 225ef56): a new key site is the template's copy (onboarding.new_site), so the first
+    # scope write for any other network reports the template's 192.0.2.0/24 in `replaced` (cli.cmd_scope_propose:
+    # old if old != [network]); for 192.0.2.0/24 itself, and on every later call, nothing is replaced
+    fake.set_net(cidr="198.51.100.0/24", gateway="198.51.100.1", mac=NET["mac"])
+    first, _ = fake.call()
+    assert first["site_created"] is True and first["proposal"]["written"] is True
+    assert first["proposal"]["replaced"] == ["192.0.2.0/24"] and first["widened"] is None
+    again, _ = fake.call()
+    assert again["proposal"]["replaced"] == [] and again["proposal"]["unchanged"] is True
+    fake.set_net(**NET)
+    own, _ = fake.call()
+    assert own["site_created"] is True and own["proposal"]["written"] is True
+    assert own["proposal"]["replaced"] == []
+
+
 def test_fake_new_site_warns_when_its_draft_already_holds_lines(fake):
     # MINOR-D: the second --new-site reuses the draft, which holds the copied lines now: no new union,
     # a warning for what the covering site holds beyond them, in that file's own order

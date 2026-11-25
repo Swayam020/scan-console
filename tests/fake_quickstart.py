@@ -20,7 +20,11 @@ What it models, as the engine does:
   none = refused; a gateway known by address but not by MAC = refused (retry); a run id that
   exists under any site = refused; nothing written for any of these (`site` null);
 - the key `net-` + 10 hex of sha256("<cidr>|<mac>" + "|<n>" for n >= 1) (sitekey.site_key), the
-  lowest n whose site is absent or an orphan (never confirmed, no run folder) (`free_key`);
+  lowest n whose site is absent or an orphan (never confirmed, no run folder) (`free_key`); a new
+  key site starts with the template's scope.allow (192.0.2.0/24), so its first scope write for any
+  other network reports that line in `proposal.replaced`, as cmd_scope_propose does; its deny and
+  fragile start as the fake's own HEADER, not the template's comment header (only the fake's
+  holds_lines reads it: a draft the real engine made would be misjudged; no console code reads it);
 - covering sites: every site folder whose scope.allow overlaps the network, except the template
   and orphan key sites. A managed one (engagements/*.yml) = refused naming it. Exactly one key
   site whose acknowledgement holds this CIDR and MAC = exact: a plain ask on it, the others named
@@ -134,7 +138,10 @@ PROPOSED_NOTE = ("# This machine's own network, as scan scope propose found it. 
                  "# propose --write then refuses this file without --replace.\n")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_ALLOW = REPO_ROOT / "sites" / TEMPLATE_SITE / "scope.allow"
-HEADER = "# one CIDR per line\n"            # the fake's deny/fragile header (the engine's: the template's comments)
+# the fake's deny/fragile header; the engine's is the template's comment header. Only the fake's own
+# holds_lines reads it, so a draft the real engine made is misjudged by the fake (it holds "lines");
+# no test feeds engine-made sites to the fake and no console code (app/) depends on it (NIT-3)
+HEADER = "# one CIDR per line\n"
 LABEL = "# from site "                      # sitekey.LABEL: precedes every line copied from a covering site
 WIDENED_MARK = ".fake-widened"              # FAKE_QS_WIDENED planted its narrower allow here once
 ONESTOP_MARK = ".fake-onestop"              # FAKE_QS_ONESTOP stopped one confirm here
@@ -247,7 +254,7 @@ class Call:
                                "nothing written")
         created = not (self.sites / key).exists()
         if created:
-            write_site(self.sites / key, key, f"Network {net['cidr']}", "", now_iso())
+            write_site(self.sites / key, key, f"Network {net['cidr']}", None, now_iso())   # the template's allow
             self.out["site_created"] = True
         return self.scan_site(net, key, write_scope=True, cover_items=items)
 
@@ -324,8 +331,10 @@ class Call:
                 old = load_cidrs(allow)
             except ValueError:
                 old = []
+            # cli.cmd_scope_propose: `replaced` is the whole old list unless it was just this network, so a
+            # first call for any network but 192.0.2.0/24 names the template's documentation line (NIT-2)
+            held = [str(n) for n in old] if [str(n) for n in old] != [net["cidr"]] else []
             if allow.read_bytes() != allow_text([net["cidr"]]).encode():   # scope propose --write: one network
-                held = [str(n) for n in old if str(n) != net["cidr"]]
                 allow.write_text(allow_text([net["cidr"]]))
             self.out["proposal"] = proposal(self.proposed, self.args.remove, site=name,
                                             written=allow.read_bytes() != before[0], replaced=held)
@@ -337,7 +346,8 @@ class Call:
         reasons = check_ack(d, binds) or []
         new = ipaddress.IPv4Network(net["cidr"])
         # R: once any held line is inside the new network, every held line is named
-        was = held if any(ipaddress.IPv4Network(h).subnet_of(new) for h in held) else []
+        was = held if any(ipaddress.IPv4Network(h).subnet_of(new) and ipaddress.IPv4Network(h) != new
+                      for h in held) else []
         if was:                                                   # QSPN-WIDEN-2: ONE screen, never a status
             extra = (*extra, f"  widened:   scope.allow held {', '.join(was)} and now holds all of {new}")
             self.out["widened"] = {"was": was, "now": str(new)}
@@ -511,15 +521,20 @@ def free_key(sites: Path, runs: Path, net: dict) -> str | None:
     return None
 
 
-def write_site(d: Path, name: str, display: str, allow: str, created: str | None) -> None:
-    """A minimal site load_site accepts (siem none), its scope.allow, deny and fragile with no lines."""
+def write_site(d: Path, name: str, display: str, allow: str | None, created: str | None) -> None:
+    """A minimal site load_site accepts (siem none), its scope.allow, deny and fragile with no lines.
+    `allow` None = the template's own scope.allow, byte for byte, as onboarding.new_site copies it for a
+    key site (so its first scope write replaces the template's 192.0.2.0/24)."""
     private_mkdir(d, exist_ok=True)
     cfg = {"name": name, "display_name": display, "timezone": "UTC", "siem": {"type": "none"},
            "nuclei_templates": "~/nuclei-templates", "report": {"org": display, "footer": display}}
     if created is not None:
         cfg["created"] = created
     (d / "site.yml").write_text(yaml.safe_dump(cfg, sort_keys=False))
-    (d / "scope.allow").write_text(f"{allow}\n" if allow else "")
+    if allow is None:
+        (d / "scope.allow").write_bytes(TEMPLATE_ALLOW.read_bytes())
+    else:
+        (d / "scope.allow").write_text(f"{allow}\n" if allow else "")
     (d / "scope.deny").write_text(HEADER)
     (d / "scope.fragile").write_text(HEADER)
 
