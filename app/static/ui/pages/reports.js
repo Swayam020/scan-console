@@ -1,6 +1,7 @@
 // pages/reports.js: Reports. The run's report card, the scans the feed actually has, what was and was not checked,
 // and scheduled reports (Soon). Never invents a past scan.
 import { AREA_WORDS } from '../catalog.js';
+import { postForm } from '../net.js';
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
   const { esc, sevMark, svgIcon, fmtTime } = ui;
@@ -32,10 +33,8 @@ export function mount(host, feed, ctx) {
   };
   async function makeReport() {                          // loopback only: the form token goes in the POST body
     const body = new URLSearchParams({ token: ctx.token });
-    try {
-      const r = await fetch(`${base}/report`, { method: 'POST', body });
-      ctx.toast(r.ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
-    } catch { ctx.toast('<b>The report could not be made.</b>'); }
+    const ok = await postForm(`/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/report`, body);
+    ctx.toast(ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
     await ctx.probeReport();
   }
   const onClick = (e) => { if (e.target.closest('[data-make-report]')) { e.preventDefault(); makeReport(); } };
@@ -65,8 +64,8 @@ export function mount(host, feed, ctx) {
     const run = feed.meta.run, ended = !live && s.run.state !== 'idle';
     const result = live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : s.run.state === 'idle' ? '<span class="rp-state">Waiting to start</span>' : `<span class="rp-state ${s.run.state === 'done' ? 'ok' : 'warn'}">${esc(clientPhase(s))}</span>`;
     const notes = s.notes.filter((n) => n.kind !== 'import'), imports = s.notes.filter((n) => n.kind === 'import');
-    const cov = Object.entries(s.coverage || {}), said = (w) => cov.filter(([, c]) => c?.word === w).map(([a]) => (AREA_WORDS[a] || a).toLowerCase());
-    const checkedList = said('checked'), partlyList = said('partly checked'), notList = cov.filter(([a, c]) => c?.word === 'not checked in this scan' && a !== 'agent').map(([a]) => (AREA_WORDS[a] || a).toLowerCase());
+    const cov = Object.entries(s.coverage || {}), said = (w) => cov.filter(([, c]) => c?.word === w).map(([a]) => (AREA_WORDS[a] || a));
+    const checkedList = said('checked'), partlyList = said('partly checked'), notList = cov.filter(([a, c]) => c?.word === 'not checked in this scan' && a !== 'agent').map(([a]) => (AREA_WORDS[a] || a));
     const took = ended && s.run.finished ? dur(run.started, s.run.finished) : '';
     const kv = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
 

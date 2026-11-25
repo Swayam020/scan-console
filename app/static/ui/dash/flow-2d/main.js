@@ -228,7 +228,7 @@ export function mount(el, feed, ctx) {
       let y = top + 2 * (th + 6) + 12;
       g.cloudLine = { x: pad, y: y - 1 };
       y += 10;
-      g.gate = { x: pad, y, w: W - pad * 2 - 54, h: 12, horizontal: true };
+      g.gate = { x: pad, y, w: W - pad * 2 - 76, h: 12, horizontal: true };   // the 76 units on the right hold the end word, "Interrupted" at its longest
       y += 22;
       if (waiting.length) { const lh = Math.min(64, 20 + Math.ceil(waiting.length / Math.floor((W - pad * 2 - 12) / 9)) * 9); g.lane = { x: pad, y, w: W - pad * 2, h: lh }; layLane(waiting, g.lane, g, 18); y += lh + 10; }
       sx = pad; sw = W - pad * 2; top = y;
@@ -419,7 +419,10 @@ export function mount(el, feed, ctx) {
       gate += `<rect x="${gt.x - 6}" y="${gt.y - 6}" width="${gt.w + 12}" height="${gt.h + 12}" rx="${(gt.w + 12) / 2}" class="f2-gate-ring${live ? ' live' : ''}"/>`;
       gate += `<rect x="${gt.x}" y="${gt.y}" width="${gt.w}" height="${gt.h}" rx="${gt.w / 2}" class="f2-gate"/>`;
       gate += `<g clip-path="url(#${uid}-gclip)"><rect class="f2-gate-fill${ended ? ' done' : ''}${stopped ? ' stopped' : ''}" x="${gt.x}" y="${gt.y + gt.h - fh}" width="${gt.w}" height="${fh}" fill="url(#${uid}-gfill)"/></g>`;
-      lab += `<text class="f2-gate-n${partial && ended ? ' long' : ''}" x="${gt.cx}" y="${gt.y + gt.h + 26}" text-anchor="middle">${ended ? endWord : `${Math.round(prog * 100)}%`}</text>`;
+      // the end word is sized for the slot between the banks and the shelves: the longest word ("Interrupted") steps down a size until it fits
+      const word = ended ? endWord : `${Math.round(prog * 100)}%`, room = sx - bx - bw - 12;
+      const wcls = ['f2-gate-n', 'f2-gate-n long', 'f2-gate-n sm'].find((c) => measure(word, c) <= room) || 'f2-gate-n sm';
+      lab += `<text class="${wcls}" x="${gt.cx}" y="${gt.y + gt.h + 26}" text-anchor="middle">${word}</text>`;
       const sub = s.run.state === 'idle' ? 'Waiting to start' : g.waiting ? `${fmt(g.waiting)} being checked` : [nChecked - g.nUnchecked ? `${fmt(nChecked - g.nUnchecked)} checked` : '', g.nUnchecked ? `${fmt(g.nUnchecked)} not checked` : '', nFragile ? `${nFragile} left alone` : ''].filter(Boolean).join(' · ');
       lab += `<text class="f2-none" x="${gt.cx}" y="${gt.y + gt.h + 43}" text-anchor="middle">${sub}</text>`;
       // lane: a wide grid under the shelves while devices are being checked
@@ -452,8 +455,9 @@ export function mount(el, feed, ctx) {
     }
     // shelves
     if (g.stub) {
+      const stubTitle = (n) => (M.matchingRan(s) ? (n ? 'No known vulnerabilities matched' : 'No known vulnerabilities matched in this run') : 'Not checked for known vulnerabilities');   // an unchecked area never reads as "none matched"
       bg += `<rect class="f2-stub" x="${g.stub.x}" y="${g.stub.y}" width="${g.stub.w}" height="${g.stub.h}" rx="10"/>`;
-      lab += `<text class="f2-stub-t" x="${g.stub.x + 14}" y="${g.stub.y + 19}">${g.narrow ? 'No known vulnerabilities matched' : 'No known vulnerabilities matched in this run'}</text><text class="f2-none" x="${g.stub.x + 14}" y="${g.stub.y + 35}">${g.narrow ? 'The scan stopped before that check.' : 'The scan stopped before that check. Run a full scan to see them.'}</text>`;
+      lab += `<text class="f2-stub-t" x="${g.stub.x + 14}" y="${g.stub.y + 19}">${stubTitle(g.narrow)}</text><text class="f2-none" x="${g.stub.x + 14}" y="${g.stub.y + 35}">${g.narrow ? 'The scan stopped before that check.' : 'The scan stopped before that check. Run a full scan to see them.'}</text>`;
     }
     const noneYet = !g.placed && !g.stub;
     for (const t of g.trays) {

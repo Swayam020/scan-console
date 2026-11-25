@@ -91,21 +91,66 @@ def test_the_wheel_carries_the_static_ui():
     assert "app" in cfg["packages"] and not any("static" in x for x in cfg.get("exclude", []))
 
 
-# -- M6: every fetch() and import() in the UI is on the allow-list ---------------------------------------
-FETCH_OK = (r"'/api/sites'", r"`/api/runs/\$\{[^}]+\}/\$\{[^}]+\}/feed`", r"url", r"runBase\(\) \+ path", r"`\$\{base\}/report`")
+# -- M6: every request in the UI goes through net.js, and every URL argument is on the allow-list ---------
+REQUEST_API = re.compile(r"""\b(?:fetch|XMLHttpRequest|EventSource|WebSocket|sendBeacon|importScripts)\b|\[\s*['"`](?:fetch|XMLHttpRequest|EventSource|sendBeacon)['"`]\s*\]|\b(?:window|globalThis|self)\s*\[""")
+HELPERS = ("getJSON", "headOk", "postForm")
+# the exact URL templates a helper may be called with (loopback-only ones are the report POST and the analyst imports)
+URL_OK = (r"'/api/sites'",
+          r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed`",
+          r"`\$\{runBase\(\)\}/report`", r"`\$\{runBase\(\)\}/report\.pdf`",
+          r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`")
 IMPORT_OK = (r"'\./[A-Za-z0-9_./-]+\.js'", r"'\.\./[A-Za-z0-9_./-]+\.js'", r"`\./pages/\$\{route\}\.js`", r"`\./dash/\$\{VERSION\}/main\.js`",
              r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'")
 
 
-def test_every_fetch_and_import_is_on_the_allow_list():
+def _call_args(text, name):
+    """The argument text up to the first top-level comma or the closing paren, for every `name(` call."""
+    out = []
+    for m in re.finditer(r"(?<![\w.])" + name + r"\s*\(", text):
+        depth, i, start = 1, m.end(), m.end()
+        while i < len(text) and depth:
+            c = text[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif c == "," and depth == 1:
+                break
+            i += 1
+        out.append(text[start:i].strip() if i < len(text) else "")
+        if depth == 0:
+            out[-1] = text[start:i - 1].strip()
+    return out
+
+
+def test_every_request_goes_through_net_js_with_an_allow_listed_url():
     for f in UI.rglob("*.js"):
         text = f.read_text()
-        for arg in re.findall(r"\bfetch\(\s*(runBase\(\) \+ path|'[^']*'|`[^`]*`|\w+)", text):
-            assert any(re.fullmatch(p, arg.strip()) for p in FETCH_OK), (f, arg)
+        if f.name == "net.js":
+            assert text.count("fetch(") == 3, "net.js holds exactly the three helpers' fetch calls"
+            continue
+        assert not REQUEST_API.search(text), (f, "a request API outside net.js")
+        for name in HELPERS:
+            for arg in _call_args(text, name):
+                if f.name == "net.js" or arg in ("url", "body"):
+                    continue
+                assert any(re.fullmatch(p, arg) for p in URL_OK), (f, name, arg)
         for arg in re.findall(r"\bimport\(\s*([^)]+)\)", text):
             assert any(re.fullmatch(p, arg.strip()) for p in IMPORT_OK), (f, arg)
         for lit in re.findall(r"""['"`](/(?:api|runs|static|brand)[^'"`\s]*)""", text):
             assert lit.startswith(("/api/sites", "/api/runs/", "/runs/", "/static/ui/analyst/")), (f, lit)
+
+
+def test_the_request_scan_itself_catches_the_dodges():
+    for bad in ('fetch("/x")', "fetch ('/x')", "window['fetch']('/x')", "new EventSource('/x')", "navigator.sendBeacon('/x')", "globalThis.fetch"):
+        assert REQUEST_API.search(bad) or "sendBeacon" in bad, bad
+    assert _call_args("a = getJSON(url, 1)", "getJSON") == ["url"]
+    assert _call_args("await getJSON(`/x/${f(a, b)}`)", "getJSON") == ["`/x/${f(a, b)}`"]
+
+
+def test_net_js_gives_every_request_a_timeout():
+    net = (UI / "net.js").read_text()
+    assert net.count("new AbortController()") == 1 and net.count("signal") >= 3
 
 
 def test_csv_and_analyst_urls_are_loopback_only():
@@ -119,7 +164,7 @@ def test_csv_and_analyst_urls_are_loopback_only():
 # -- pins for the fix round (C1, I1-I5, M4) ----------------------------------------------------------------------
 def test_pin_c1_report_word_follows_the_probe_and_head_routes_exist():
     frame = (UI / "frame.js").read_text()
-    assert "method: 'HEAD'" in frame and "report.html === null ? ''" in frame and "'No report yet'" in frame
+    assert "headOk(`${runBase()}/report`)" in frame and "report.html === null ? ''" in frame and "'No report yet'" in frame
     routes = (APP_DIR / "web_runs.py").read_text()
     assert routes.count('methods=["GET", "HEAD"]') == 2
     assert "ctx.report" in (UI / "pages" / "reports.js").read_text()
@@ -163,5 +208,57 @@ def test_pin_m4_a_missing_time_reads_a_dash():
 
 
 def test_pin_m2_the_fetch_times_out_and_the_shell_has_a_watchdog():
-    assert "AbortController" in (UI / "frame.js").read_text()
+    assert "AbortController" in (UI / "net.js").read_text()
     assert "The console could not load this page. Reload to try again." in (APP_DIR / "templates" / "ui.html").read_text()
+
+
+# -- fix round 2 ---------------------------------------------------------------------------------------------
+def test_pin_r2_the_end_word_is_sized_for_its_slot():
+    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "measure(word, c) <= room" in flow and "w: W - pad * 2 - 76" in flow and "w: W - pad * 2 - 54" not in flow
+
+
+def test_pin_r4_area_words_keep_their_capitals():
+    for name in ("pages/reports.js", "frame.js"):
+        text = (UI / name).read_text()
+        assert "(AREA_WORDS[a] || a).toLowerCase()" not in text and "checked.join(', ').toLowerCase()" not in text, name
+
+
+def test_pin_r5_the_run_picker_links_the_date_and_words_every_state():
+    frame = (UI / "frame.js").read_text()
+    for pair in ("done: 'Finished'", "partial: 'Partly finished'", "stopped: 'Stopped'", "failed: 'Failed'", "interrupted: 'Interrupted'",
+                 "imported: 'Imported'", "unreadable: 'Could not be read'"):
+        assert pair in frame, pair
+    assert ">${esc(fmtTime(r.started))}</a>" in frame and 'class="muted mono run-id"' in frame
+
+
+def test_pin_r6_a_possible_cve_drawer_has_no_severity_and_no_patch():
+    frame = (UI / "frame.js").read_text()
+    assert "Possible: the distribution has most likely patched this." in frame
+    assert "model.tierOf(r) !== 'possible'" in frame and "firm.length ? `<div" in frame and "Patch all ${firm.length}" in frame
+
+
+def test_pin_r7_the_subtitle_when_every_row_is_possible():
+    vulns = (UI / "pages" / "vulns.js").read_text()
+    assert "d.possible.length ? `No known vulnerability matched with confidence." in vulns
+
+
+def test_pin_r8_the_watchdog_never_overwrites_a_rendered_page():
+    html = (APP_DIR / "templates" / "ui.html").read_text()
+    assert "window.__draft.ready) return" in html and "!m.firstElementChild" in html
+
+
+def test_pin_r9_an_unchecked_area_is_not_headed_none_matched():
+    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "Not checked for known vulnerabilities" in flow and "M.matchingRan(s) ?" in flow
+
+
+def test_pin_r10_per_device_ports_need_the_ports_area_checked():
+    for name in ("pages/devices.js", "frame.js"):
+        assert "model.portsChecked(feed.state) ? v.open_ports : '—'" in (UI / name).read_text(), name
+
+
+def test_pin_r11_the_live_tag_shows_only_on_a_live_run():
+    frame = (UI / "frame.js").read_text()
+    assert "feed.state.phase?.live ? '<span class=\"tag live\">Live</span>'" in frame
+    assert 'aria-label="Map of your network"' in frame and "Live view of your networks" not in frame

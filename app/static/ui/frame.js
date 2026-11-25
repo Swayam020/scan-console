@@ -6,6 +6,7 @@
 // The shape is the instance's (<meta name="scan-shape">): on the LAN console there is no Analyst
 // entry, this file never imports analyst/, and there is no Scan button and no token.
 import { createFeed } from './feed.js';
+import { getJSON, headOk } from './net.js';
 import { AREA_WORDS } from './catalog.js';
 import * as model from './model.js';
 import { ICON, svgIcon } from './icons.js';
@@ -23,10 +24,6 @@ const VERSION = 'flow-2d';
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a run can be shown in
 
 // ---------- which run: /api/sites, then the feed ----------
-const getJSON = async (url) => {                     // a stalled request gives up after 12 s: the page says so instead of waiting forever
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 12000);
-  try { const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctl.signal }); if (!r.ok) throw new Error(String(r.status)); return await r.json(); } finally { clearTimeout(timer); }
-};
 const boot = { sites: [], site: null, run: null, snapshot: null, problem: '' };
 try {
   const body = await getJSON('/api/sites');
@@ -83,7 +80,7 @@ function totalsHTML(s) {
 // ---------- frame ----------
 const NAV = [
   { group: 'Overview' },
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', tag: 'live' },
+  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', tag: 'live' },   // the tag shows only while the run is live (renderNav); P1 shows finished runs, so never
   { id: 'devices', label: 'Devices', icon: 'devices' },
   { id: 'vulns', label: 'Vulnerabilities', icon: 'vulns' },
   { id: 'fix', label: 'Fix first', icon: 'fix' },
@@ -101,7 +98,7 @@ let route = 'dashboard', viz = null, selected = null, ledger = null;
 
 function renderNav() {
   $('#nav').innerHTML = NAV.map((n) => n.group ? `<div class="nav-group">${n.group}</div>` :
-    `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? '<span class="tag live">Live</span>' : n.tag === 'soon' ? '<span class="tag">Soon</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`).join('');
+    `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag">Soon</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`).join('');
 }
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
@@ -119,9 +116,8 @@ const report = { html: null, pdf: null };
 const runBase = () => `/runs/${encodeURIComponent(boot.site?.site || '')}/${encodeURIComponent(boot.run?.id || '')}`;
 async function probeReport() {
   if (!boot.snapshot) return;
-  for (const [k, path] of [['html', '/report'], ['pdf', '/report.pdf']]) {
-    try { report[k] = (await fetch(runBase() + path, { method: 'HEAD' })).ok; } catch { report[k] = false; }
-  }
+  report.html = await headOk(`${runBase()}/report`);
+  report.pdf = await headOk(`${runBase()}/report.pdf`);
   updateStatus(); window.dispatchEvent(new CustomEvent('report-probed'));
 }
 let toastTimer;
@@ -182,19 +178,19 @@ function openDevice(id) {
 }
 function openCve(id) {
   const rows = feed.state.vulns.filter((r) => r.cve === id); if (!rows.length) return;
-  const r0 = rows[0], ci = cveInfo(id);
+  const r0 = rows[0], ci = cveInfo(id), firm = rows.filter((r) => model.tierOf(r) !== 'possible');   // possible rows are no vulnerability at a severity, and get no Patch button
   selected = null; viz?.highlight?.(null);
   openDrawer(`
-    <div class="drawer-h"><div>${sevMark(levelOf(r0.cvss))} ${r0.kev ? kevTag() : ''}
+    <div class="drawer-h"><div>${firm.length ? sevMark(levelOf(r0.cvss)) : '<span class="conf">Possible</span>'} ${r0.kev ? kevTag() : ''}
       <h2 id="drawer-title" class="mono" style="margin-top:8px;font-size:1.2rem">${esc(id)}</h2>
       <div class="steel" style="font-size:var(--fs-sm)">CVSS ${Number(r0.cvss).toFixed(1)}</div></div>
       <button class="close" aria-label="Close">×</button></div>
     <div class="drawer-b">
-      ${ci.title !== id ? `<p style="margin-top:0">${esc(clientText(ci.title))}</p>` : ''}<h3>What to do</h3><p class="steel" style="margin:0">${esc(fixFor(r0, (() => { const v = feed.device(r0.device); return v ? productOf(v, r0) : ''; })()))}</p>
+      ${ci.title !== id ? `<p style="margin-top:0">${esc(clientText(ci.title))}</p>` : ''}${firm.length ? '' : '<p class="steel">Possible: the distribution has most likely patched this.</p>'}<h3>What to do</h3><p class="steel" style="margin:0">${esc(fixFor(r0, (() => { const v = feed.device(r0.device); return v ? productOf(v, r0) : ''; })()))}</p>
       ${r0.kev ? '<p class="steel">On the CISA list of vulnerabilities known to be exploited. That is a fact about the flaw, not proof that this network was attacked.</p>' : ''}
       <h3>Devices with this vulnerability (${rows.length})</h3>
       <table class="t"><tbody>${rows.map((r) => { const v = feed.device(r.device); return v ? `<tr class="click" data-dev="${esc(v.id)}"><td class="name">${esc(nameOf(v))}</td><td class="mono steel">${esc(v.ip)}</td><td>${conf(r)}</td></tr>` : ''; }).join('')}</tbody></table>
-      <div style="display:flex;gap:8px;margin-top:16px"><button class="btn small soon" data-soon="Patch every device with this CVE in one approved change (PATCH-1).">${svgIcon('patch')}Patch all ${rows.length}</button></div>
+      ${firm.length ? `<div style="display:flex;gap:8px;margin-top:16px"><button class="btn small soon" data-soon="Patch every device with this CVE in one approved change (PATCH-1).">${svgIcon('patch')}Patch all ${firm.length}</button></div>` : ''}
     </div>`);
   $('#drawer').removeAttribute('data-testid');
 }
@@ -207,7 +203,7 @@ function coverageHTML() {
   const s = feed.state, notes = s.notes;
   const fragile = feed.devices().filter((v) => v.fragile).length;
   const checked = Object.entries(s.coverage || {}).filter(([, c]) => c?.word === 'checked').map(([a]) => AREA_WORDS[a] || a);
-  return `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', ').toLowerCase())}.</span>` : ''}
+  return `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', '))}.</span>` : ''}
     <span><b>Not checked:</b> inside the devices (patches, antivirus)${fragile ? `, ${fragile} fragile device${fragile > 1 ? 's' : ''} left alone on purpose` : ''}, cloud services.</span>
     ${notes.map((n) => n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(n.text))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
@@ -216,7 +212,7 @@ const PAGE_MODS = ['devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes
 const PAGES = {
   dashboard: () => `<div class="page">${totalsBlock()}
     <div class="dash">
-      <section class="panel stage-panel" aria-label="Live view of your networks"><div class="viz" id="viz"></div></section>
+      <section class="panel stage-panel" aria-label="Map of your network"><div class="viz" id="viz"></div></section>
       <div class="rail">
         <section class="panel"><div class="panel-h"><h2>Happening now</h2><span class="muted" style="font-size:var(--fs-xs)">newest first</span></div><div class="panel-b"><ul class="feed" id="feedlist" aria-live="polite"></ul></div></section>
         <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>
@@ -308,7 +304,7 @@ function wireTable(kind) {
       const list = feed.devices().filter((v) => (f === 'all' || classOf(v) === f || (f === 'kev' && hasKev(v))) && (!q || `${nameOf(v)} ${v.ip} ${v.vulns.map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
         .sort((a, b) => LEVEL_RANK[deviceLevel(b)] - LEVEL_RANK[deviceLevel(a)] || b.vulns.length - a.vulns.length || a.ip.localeCompare(b.ip, 'en', { numeric: true }));
       rows.innerHTML = list.map((v) => { const st = deviceStatus(v, s), mk = deviceMark(v);
-        return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(classOf(v))}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${v.open_ports}</td><td>${st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : minibar(v)}</td><td>${st === 'done' && mk.level !== 'none' ? `${sevMark(mk.level)}${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="6" class="steel">No device matches. Clear the search or pick another type.</td></tr>';
+        return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(classOf(v))}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : minibar(v)}</td><td>${st === 'done' && mk.level !== 'none' ? `${sevMark(mk.level)}${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="6" class="steel">No device matches. Clear the search or pick another type.</td></tr>';
     } else {
       const m = new Map();
       for (const r of s.vulns) { const x = m.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set() }; x.n++; if (honesty(r).confirmed) x.sure++; const v = feed.device(r.device); if (v) x.where.add(productOf(v, r)); m.set(r.cve, x); }
@@ -364,9 +360,9 @@ function seedFeed() {
 feed.on('reset', () => { updateStatus(); if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw(); });
 
 // The runs of the shown site, each a link that loads it (?run=): the run picker of the Reports page and of the no-scan page.
-const RUN_WORD = { unreadable: 'could not be read', imported: 'imported', interrupted: 'interrupted' };
+const RUN_WORD = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', failed: 'Failed', interrupted: 'Interrupted', imported: 'Imported', unreadable: 'Could not be read' };
 const runList = () => { const runs = boot.site?.runs || [];
-  return runs.length ? `<ul class="run-pick" aria-label="Scans of this site">${runs.map((r) => `<li><a href="?site=${encodeURIComponent(boot.site.site)}&run=${encodeURIComponent(r.id)}#/reports"${r.id === boot.run?.id ? ' aria-current="true"' : ''}><span class="mono">${esc(r.id)}</span></a> <span class="muted">${esc(RUN_WORD[r.state] || r.state)}</span> <span class="muted">${esc(fmtTime(r.started))}</span></li>`).join('')}</ul>` : ''; };
+  return runs.length ? `<ul class="run-pick" aria-label="Scans of this site">${runs.map((r) => `<li><a href="?site=${encodeURIComponent(boot.site.site)}&run=${encodeURIComponent(r.id)}#/reports"${r.id === boot.run?.id ? ' aria-current="true"' : ''}>${esc(fmtTime(r.started))}</a> <span class="muted">${esc(RUN_WORD[r.state] || 'Not finished')}</span> <span class="muted mono run-id">${esc(r.id)}</span></li>`).join('')}</ul>` : ''; };
 const noRun = () => !(boot.site?.runs || []).length;       // no run folder at all, as against runs that cannot be shown
 const noScansHTML = () => {
   const unread = (boot.site?.runs || []).some((r) => r.state === 'unreadable');
