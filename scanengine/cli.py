@@ -1246,6 +1246,9 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                 old = [str(c) for c in load_cidrs(files[0])]
             except ValueError:
                 old = []                    # a hand file that does not load: only --replace gets here
+            template_allow = onboarding.TEMPLATE_DIR / "scope.allow"
+            if before[0] is not None and template_allow.is_file() and before[0] == template_allow.read_bytes():
+                old = []                    # the template's own documentation line is nobody's scope: not `replaced` (NEXT 102)
             try:
                 onboarding.write_proposed_scope(site.dir, tuple(n.cidr for n in networks),
                                                 replace=args.replace)
@@ -1255,7 +1258,7 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                 unchanged = before == [f.read_bytes() if f.exists() else None for f in files]
                 written = not unchanged
                 replaced = old if old != [n.cidr for n in networks] else []
-    args.replaced = replaced                  # what the write took out of scope.allow, for quickstart
+    args.replaced = replaced                  # what the write took out of scope.allow (the template's own line aside), for quickstart
     # the --json object, also kept on args for `scan quickstart --json` (which prints its own)
     args.proposal = {"site": site.name,
                      "networks": [{**asdict(n), "gateway_mac": n.gateway_mac and n.gateway_mac.lower()}
@@ -1576,10 +1579,9 @@ def _site_per_network(args, out: dict | None) -> int:
     if args.use_site is not None and not (selection.kind == "exact" and selection.winner.site == args.use_site):
         listed = {i.site for i in selection.items} if selection.kind == "list" else set()
         if args.use_site not in listed:
-            # a --use-site that no longer applies is never silently replaced by a scan of another site, and its
+            # on the none path too: a --use-site that no longer applies is never silently replaced by a scan of another site, and its
             # token is never carried into the scan that replaces it: the call stops on the screen it shows
             note = f"--use-site {args.use_site} not used: it does not cover this network now"
-            free = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)   # once, reused below
             dropped = {**vars(args), "use_site": None, "i_am_authorised": None}
             if selection.kind == "exact":
                 if args.use_site not in {i.site for i in selection.others}:   # no such covering site: choose again
@@ -1588,6 +1590,7 @@ def _site_per_network(args, out: dict | None) -> int:
                          f"site for this network and gateway",)
                 args = argparse.Namespace(**dropped)
             elif selection.kind == "none":                    # nothing to list: the normal screen, line without it
+                free = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)   # once, reused below
                 if args.use_site != free:
                     notes = (note,)
                     args = argparse.Namespace(**dropped)

@@ -514,3 +514,18 @@ def test_same_network_on_two_interfaces_noted(sites, monkeypatch, capsys):
     alias = texts(**A, extra=line("eth0", "192.0.2.31", 24))        # one interface, two addresses
     assert propose_cli(monkeypatch, alias, "--site", "lab") == 0
     assert "twice" not in capsys.readouterr().out
+
+
+def test_write_on_a_fresh_site_for_another_network_replaces_nothing_of_the_templates(sites, monkeypatch, capsys):
+    """NEXT 102 (xhigh MINOR-1): the template's own documentation line 192.0.2.0/24 is nobody's scope, so a first
+    write for any other network reports `replaced: []`, in the --json object and in the text output."""
+    site_new()
+    capsys.readouterr()
+    assert propose_cli(monkeypatch, texts(**B), "--site", "lab", "--json", "--write") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["written"] is True and doc["replaced"] == [] and [n["cidr"] for n in doc["networks"]] == ["198.51.100.0/24"]
+    site_new("lab2")
+    capsys.readouterr()
+    assert propose_cli(monkeypatch, texts(**B), "--site", "lab2", "--write") == 0
+    out = capsys.readouterr().out
+    assert "written:" in out and "replaced:" not in out and "192.0.2.0/24" not in out.split("written:", 1)[1]
