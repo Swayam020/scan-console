@@ -113,12 +113,11 @@ def _effective_preset(site: Intensity, engagement: Intensity | None) -> str:
     return "scale"
 
 
-def resolve_intensity(site: Intensity, engagement: Intensity | None = None,
-                      note_default: bool = True) -> tuple[Intensity, list[str]]:
+def resolve_intensity(site: Intensity,
+                      engagement: Intensity | None = None) -> tuple[Intensity, list[str]]:
     """Every key: the effective preset's value, min with the site's explicit value, min with the
-    engagement's explicit value, then the product ceiling. Notes describe every cap and clamp,
-    and (with note_default) a tls_parallel that comes from the preset, so a run under an approval
-    written before tls_parallel existed says where its parallelism came from."""
+    engagement's explicit value, then the product ceiling. Notes describe every cap and clamp;
+    where tls_parallel came from is `tls_parallel_source`'s job (run.json's tls parallel_source)."""
     preset = _effective_preset(site, engagement)
     notes: list[str] = []
     if engagement is not None and engagement.preset == "today" and site.preset == "scale":
@@ -138,11 +137,6 @@ def resolve_intensity(site: Intensity, engagement: Intensity | None = None,
                          f"clamped to {CEILINGS[key]}")
             value = CEILINGS[key]
         out[key] = value
-    if note_default and site.tls_parallel is None \
-            and (engagement is None or engagement.tls_parallel is None):
-        notes.append(f"tls_parallel {out['tls_parallel']} = "
-                     + ("product default" if preset == "today" else "scale preset")
-                     + ", not set in site or engagement")
     return Intensity(preset=preset, **out), notes
 
 

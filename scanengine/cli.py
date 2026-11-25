@@ -577,7 +577,7 @@ def cmd_run(args) -> int:
         # no default-tls_parallel note (NEXT 55 d): it printed on every run whose site sets none, and
         # run.json's tls counts already say where the value came from (`parallel_source`); a cap or
         # a ceiling clamp is still said here
-        resolved, notes = resolve_intensity(site.intensity, auth.intensity, note_default=False)
+        resolved, notes = resolve_intensity(site.intensity, auth.intensity)
         for note in notes:
             print(f"scan: warning: {note}", file=sys.stderr)
         # the run exists from here, so this one is said to a run that is really starting: the site
@@ -1212,7 +1212,7 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
     # and a whole gateway read (half a read is a retry [R2:N4])
     authorisable = (len(networks) == 1 and not site_refusal
                     and not (networks[0].gateway_ip and not networks[0].gateway_mac))
-    resolved, _ = resolve_intensity(site.intensity, note_default=False)
+    resolved, _ = resolve_intensity(site.intensity)
     seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)},
                                 resolved)
     estimate_text = estimate.duration_text(seconds) if seconds is not None else "unknown"
