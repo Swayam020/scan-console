@@ -50,8 +50,8 @@
     <dt>Anonymous SMB login</dt><dd>{{ "accepted" if device.smb.null_auth else "refused" }}</dd>
     {% if device.smb.dc %}<dt>Domain controller</dt><dd>yes, by its own SMB answer</dd>{% endif %}
     {% endif %}
-    <dt>Fragile</dt><dd>{% if device.fragile %}yes — probes were limited to discovery and port
-      listing{% else %}no{% endif %}</dd>
+    <dt>Fragile</dt><dd>{% if device.fragile %}yes, {{ fragile_why or "the reason was not recorded" }};
+      probes were limited to discovery and port listing{% else %}no{% endif %}</dd>
   </dl>
 
   {% if siem_configured %}
