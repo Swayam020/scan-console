@@ -50,7 +50,7 @@ export function mount(host, feed, ctx) {
     const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
     const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
     const notes = [];
-    if (!ranRan && !s.phase.live) notes.push('The check for known vulnerabilities did not finish in this scan, so only findings are ranked here. Devices that were not checked are not shown as fine.');
+    if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(model.uncheckedWhy(s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
     if (fragile) notes.push(`${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`);
     const html = `${totalsBlock()}
       <div class="page-head"><div><h1>Fix first</h1><p>One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.</p></div>

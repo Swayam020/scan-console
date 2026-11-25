@@ -74,7 +74,7 @@ export function mount(host, feed, ctx) {
     const ended = ['stopped', 'partial'].includes(s.run.state) && !s.phase.live;
     if (ended && (st['not-checked'] || st.checking)) {
       note.hidden = false;
-      note.textContent = `This scan did not finish. ${fmt(st['not-checked'])} device${st['not-checked'] === 1 ? ' was' : 's were'} not checked for known vulnerabilities; "none found" would be wrong for them, so they say "Not checked".`;
+      note.textContent = `${model.capFirst(model.uncheckedWhy(s))}. ${fmt(st['not-checked'])} device${st['not-checked'] === 1 ? ' was' : 's were'} not checked for known vulnerabilities; "none found" would be wrong for them, so they say "Not checked".`;
     } else if (st.fragile) {
       note.hidden = false;
       note.textContent = `${fmt(st.fragile)} fragile device${st.fragile === 1 ? ' was' : 's were'} found and left alone on purpose: not probed, so no result either way.`;

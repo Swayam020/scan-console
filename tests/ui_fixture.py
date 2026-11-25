@@ -547,6 +547,8 @@ def plant(root: Path, kind: str, *, audit: bool = True, plants: bool = False) ->
     site_dir = Path(root) / "runs" / SITE
     bodies = {"hosts.json": HOSTS, "inventory.json": DEVICES, "vulns.json": VULNS_JSON, "findings.json": FINDINGS,
               "diff.json": DIFF}
+    if "vulns.json" not in files:      # no vulns data: the engine cannot have written a finding derived from it
+        bodies["findings.json"] = {**FINDINGS, "findings": [f for f in FINDINGS["findings"] if not f["rule"].startswith("vuln-")]}
     extra = {"stages": stages, "scanner_ip": "192.0.2.39", "privileged": True}
     if plants:
         bodies = _planted_bodies(bodies)

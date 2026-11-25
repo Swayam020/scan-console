@@ -342,10 +342,12 @@ def test_n2_one_helper_words_why_the_check_did_not_run():
 def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
     for f in _ui_files(".js", ".css", ".html"):
         text = f.read_text()
-        if f.name in ("feed.js", "changes.js"):
+        if f.name in ("feed.js", "changes.js"):                  # feed.js: the partial run's "one or more checks did not finish" is true
             continue            # both say it only of a run that really was stopped (the feed's note; the comparison page gated on stopped or partial)
-        for phrase in ("stopped before", "ended before"):
+        for phrase in ("stopped before", "ended before", "did not finish"):
             for hit in re.finditer(phrase, text):
+                if text[text.rfind("\n", 0, hit.start()) + 1:hit.start()].lstrip().startswith("//") or text[max(0, hit.start() - 120):hit.start()].count("// ") and "\n" not in text[text.rfind("//", 0, hit.start()):hit.start()]:
+                    continue                                    # a code comment
                 assert text[max(0, hit.start() - 80):hit.end() + 20].count("uncheckedWhy") or f.name == "model.js", (f, text[hit.start() - 40:hit.end() + 20])
 
 
@@ -442,3 +444,26 @@ def test_no_quoted_string_holds_a_template_substitution():
     assert not _quoted_with_substitution("a = `x ${y ? 'a' : 'b'} z`;")
     assert _quoted_with_substitution("a = `${q ? 'x' : 'y ${z}'}`;") == [1]
     assert not _quoted_with_substitution("// it's ${x}\nb = `${f(`${g}`)}`;")
+
+
+# -- Task 5b -----------------------------------------------------------------------------------------------------
+def test_5b_the_three_notes_use_the_one_helper():
+    for name in ("pages/fix.js", "pages/vulns.js", "pages/devices.js"):
+        text = (UI / name).read_text()
+        assert "did not finish" not in text and "uncheckedWhy" in text, name
+    assert "model.capFirst(model.uncheckedWhy(s))}, so only findings are ranked here" in (UI / "pages" / "fix.js").read_text()
+
+
+def test_5b_a_fixture_kind_without_vulns_data_plants_no_vuln_finding(tmp_path):
+    import json
+    import ui_fixture
+    for kind in ui_fixture.KINDS:
+        root = tmp_path / kind
+        run_dir, _ = ui_fixture.plant(root, kind)
+        has_vulns = (run_dir / "vulns.json").exists()
+        fnd = run_dir / "findings.json"
+        rules = [f["rule"] for f in json.loads(fnd.read_text())["findings"]] if fnd.exists() else []
+        if not has_vulns:
+            assert not [r for r in rules if r.startswith("vuln-")], (kind, rules)
+        elif fnd.exists():
+            assert "vuln-kev-banner" in rules, kind

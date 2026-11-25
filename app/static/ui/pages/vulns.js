@@ -85,7 +85,7 @@ export function mount(host, feed, ctx) {
       <section class="panel"><div class="panel-h"><h2>Top products affected</h2><span class="muted small">select to filter</span></div><div class="panel-b">${pHTML}</div></section>`;
 
     const note = $('#vn-note');
-    if (!matchingRan(feed.state) && matchingDone(feed.state)) { note.hidden = false; note.textContent = 'The check against known vulnerabilities did not finish for this scan. An empty list here means not checked, not safe.'; }
+    if (!matchingRan(feed.state) && matchingDone(feed.state)) { note.hidden = false; note.textContent = `${model.capFirst(model.uncheckedWhy(feed.state))}. An empty list here means not checked, not safe.`; }
     else if (!n && !matchingDone(feed.state)) { note.hidden = false; note.textContent = 'Known vulnerabilities appear here as the scan matches what it found. An empty list is not the same as safe.'; }
     else note.hidden = true;
   }
