@@ -118,7 +118,10 @@ def test_a_version_probe_starts_without_a_phone_home_variable(name, monkeypatch)
     tools.version(name, f"/usr/bin/{name}", run=run)
     env = calls[0][1]["env"]
     assert not [v for v in env if v.startswith("PDCP_") or v in tools.PHONE_HOME_NAMES], sorted(env)
-    assert {"ENABLE_CLOUD_UPLOAD", "PHONE_OUT", "GITHUB_TEMPLATE_REPO", "NUCLEI_CONFIG_DIR"} <= tools.PHONE_HOME_NAMES
+    assert tools.PHONE_HOME_NAMES == {      # the whole list, so dropping any one name fails here
+        "ENABLE_CLOUD_UPLOAD", "ENABLE_CLOUD_UPLOADS", "PHONE_OUT", "GITHUB_TEMPLATE_REPO", "GITLAB_SERVER_URL",
+        "GITLAB_REPOSITORY_IDS", "AWS_TEMPLATE_BUCKET", "AZURE_CONTAINER_NAME", "NUCLEI_CONFIG_DIR"}
+    assert tools.PHONE_HOME_PREFIXES == ("PDCP_",)
     assert env["KEEP_ME"] == "yes" and env["PATH"] == os.environ["PATH"]
 
 

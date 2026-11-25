@@ -111,8 +111,9 @@ def has_raw_caps(path: str, run=subprocess.run) -> bool:
 #     to ProjectDiscovery's cloud); the whole family goes, so a new name in a later release is covered too.
 #   ENABLE_CLOUD_UPLOAD (all three; ENABLE_CLOUD_UPLOADS is in none of them, dropped as harmless spelling).
 #   nuclei's custom-template sources GITHUB_TEMPLATE_REPO, GITLAB_SERVER_URL, GITLAB_REPOSITORY_IDS,
-#     AWS_TEMPLATE_BUCKET, AZURE_CONTAINER_NAME, and NUCLEI_CONFIG_DIR (moves config.yaml, where
-#     `dashboard: true` would turn upload on).
+#     AWS_TEMPLATE_BUCKET, AZURE_CONTAINER_NAME, and NUCLEI_CONFIG_DIR (moves config.yaml elsewhere).
+#     Not covered here: nuclei still reads its default config under HOME (kept), so a `dashboard: true`
+#     written there would turn upload on with no variable set (NEXT: pin the config or check it in doctor).
 #   PHONE_OUT: testssl's CRL/OCSP fetches (testssl.sh:155).
 # Everything else is inherited. Guard.env (every scan call) and _output (every version probe) use it.
 PHONE_HOME_PREFIXES = ("PDCP_",)
