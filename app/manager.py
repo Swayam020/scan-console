@@ -16,10 +16,21 @@ run.json, so a run outlives this process: `recover()` fixes up what a crashed co
 and `status()` reports a dead engine's run as interrupted without rewriting it.
 
 The launcher is the seam the tests use: pass any callable that takes (argv, log_path, env) and
-returns a Popen, and the manager never touches the real CLI."""
+returns a Popen, and the manager never touches the real CLI.
+
+The same one slot takes a second kind of start, `start_quickstart` (P3 "Scan this network", spec
+§5.1): `scan quickstart --json --site-per-network` through app/quickstart_launch.py, its seam
+`quickstart_launcher`. Each click is checked against the answer this console holds (`last_answer`)
+before anything is launched, under the one lock, so two clicks cannot both pass. Both kinds of start
+refuse while any scan is running (`_busy_locked`, §5.5): this process's slot, a live quickstart child
+a `.quickstart/<id>.pid` marker names, or a run reading `running` whose engine.pid is a live engine,
+"an engine" meaning exactly `quickstart_launch.is_engine_argv` of that pid's argv (M5). A call's files
+start in `runs/.quickstart/`; once its run folder appears the log moves to the classic
+`runs/<site>/.<id>.engine.log` (M2), and the rest is deleted once the child is gone (M1)."""
 import json
 import logging
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -30,7 +41,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from app import quickstart_launch
 from app.console import unreadable_row
+from app.quickstart_launch import QUICKSTART_DIR, QuickstartLauncher, build_argv, call_paths, launch
 from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_ok
 from scanengine.site import NAME_RE
 
@@ -79,6 +92,28 @@ class RunInProgress(Exception):
     def __init__(self, site: str, run_id: str):
         super().__init__(f"site {site} is already running run {run_id}: one scan at a time")
         self.site, self.run_id = site, run_id
+
+
+STALE_SCREEN = "This screen is out of date: ask again"
+CHOOSE_A_LISTED_SITE = "Choose one of the listed sites"      # a plain confirm on a cover ask (F8)
+
+
+class StaleAnswer(Exception):
+    """A quickstart click that does not match the answer this console holds: none held, another
+    status, an unknown action, or a token, network or site the held answer never offered. Nothing
+    is launched; the page asks again (the route's 409)."""
+
+    def __init__(self, message: str = STALE_SCREEN):
+        super().__init__(message)
+
+
+ANSWER_MAX = 4 * 1024 * 1024        # an answer file larger than this is no answer
+# the statuses the quickstart contract answers with under --site-per-network: `widened` is not one,
+# a widening is shown on the one `ask` screen (QSPN-WIDEN-2)
+ANSWER_STATUSES = ("ask", "choose", "refused", "ran")
+CALL_SUFFIXES = (".engine.log", ".json", ".pid")    # a call's three files in .quickstart/ (call_paths)
+TAIL_LINES = 20                     # what a call with no answer shows of its log, as `_watch` does
+TAIL_BYTES = 64 * 1024
 
 
 @dataclass
@@ -287,6 +322,88 @@ def _elapsed(started: str | None, now: datetime) -> int | None:
         return None
 
 
+# -- the quickstart call's files ---------------------------------------------------------------
+
+def _same_token(ack, token) -> bool:
+    """`ack` equals a non-empty `token`, compared as UTF-8 bytes in constant time, as
+    `security.check_token` compares: a str that is not ASCII is compared, never a TypeError (m5)."""
+    return (isinstance(ack, str) and isinstance(token, str) and bool(token)
+            and secrets.compare_digest(ack.encode("utf-8", "replace"), token.encode("utf-8", "replace")))
+
+
+def _read_pid(path: Path) -> int | None:
+    """The pid a one-line pid file names (a `.quickstart/<id>.pid` marker, a run's engine.pid), or
+    None: no file, or a line that is not 1 to 10 ASCII digits worth 1 .. 2**31-1 (`_pgid`'s rule)."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(64)
+    except OSError:
+        return None
+    return _pgid(raw.decode("ascii", "replace").strip())
+
+
+def _read_answer(path: Path) -> dict | None:
+    """The call's one JSON object, or None: no file, more than ANSWER_MAX bytes, not one JSON value,
+    not a dict, a `status` the contract does not use under the flag, or an `rc` that is not an int.
+    None is "no object", which the contract says is a failure whatever the exit code."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(ANSWER_MAX + 1)
+    except OSError:
+        return None
+    if len(raw) > ANSWER_MAX:
+        return None
+    try:
+        obj = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(obj, dict) or obj.get("status") not in ANSWER_STATUSES:
+        return None
+    rc = obj.get("rc")
+    if not isinstance(rc, int) or isinstance(rc, bool):
+        return None
+    return obj
+
+
+def _call_log_tail(log_path: Path) -> str:
+    """A call's last TAIL_LINES log lines, or the sentence `_watch` says for an empty log: a call
+    that left no answer is shown with why, never with nothing said about it (audit item 16)."""
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - TAIL_BYTES))
+            chunk = handle.read()
+    except OSError:
+        chunk = b""
+    lines = chunk.decode("utf-8", "replace").splitlines()
+    return "\n".join(lines[-TAIL_LINES:]) or f"the engine exited without writing anything to {log_path}"
+
+
+def _call_ids(qdir: Path) -> list[str]:
+    """The run ids that have a file in .quickstart/, sorted; a name that is no call's is left alone."""
+    try:
+        names = [entry.name for entry in qdir.iterdir()]
+    except OSError:
+        return []
+    ids = set()
+    for name in names:
+        for suffix in CALL_SUFFIXES:
+            if name.endswith(suffix):
+                if run_id_ok(name[:-len(suffix)]):
+                    ids.add(name[:-len(suffix)])
+                break
+    return sorted(ids)
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        LOG.warning("could not delete %s: %s", path, exc)
+
+
 class ScanManager:
     """Bookkeeping for the one scan this console may run: start, status, stop, recover.
 
@@ -294,18 +411,31 @@ class ScanManager:
     `stop_grace` is how long SIGINT gets before the kill. `last_error` holds the engine's own
     words when a run died without ever creating its folder — the refusal a guard printed, or, if it
     printed nothing, a sentence naming the engine log — and the next `start` clears it, so it is
-    never read as the current run's problem."""
+    never read as the current run's problem.
+
+    `last_answer` is the quickstart call's own: `{run_id, site, object, rc, finished_at, remove,
+    new_site, use_site, token, log_tail}` once its child has exited (`object` None = no answer, and
+    `log_tail` then says why), with the call's own flags so the next click can repeat them. Each
+    start clears the other's last thing, so only one "last thing that happened" is ever shown.
+    `sites_root` reaches both kinds of child as SCAN_SITES_DIR (None: the env is left as it is)."""
 
     def __init__(self, runs_root: Path, launcher: Launcher = default_launcher,
-                 clock=datetime.now, python: str = sys.executable, stop_grace: float = 15.0):
+                 clock=datetime.now, python: str = sys.executable, stop_grace: float = 15.0,
+                 sites_root: Path | None = None, quickstart_launcher: QuickstartLauncher = launch):
         self.runs_root = Path(runs_root)
         self.launcher = launcher
         self.clock = clock if callable(clock) else (lambda: clock)
         self.python = python
         self.stop_grace = stop_grace
+        self.sites_root = Path(sites_root) if sites_root is not None else None
+        self.quickstart_launcher = quickstart_launcher
         self.last_error: str | None = None
+        self.last_answer: dict | None = None
         self._lock = threading.Lock()
-        self._active: dict | None = None                   # {"site","run_id","proc"} while alive
+        # {"site","run_id","proc"} while alive; a quickstart slot also carries "kind": "quickstart",
+        # its flags and its log path, its site None until its run folder is found, and stays until
+        # its watcher has read the answer
+        self._active: dict | None = None
 
     # -- starting and stopping ---------------------------------------------------------------
 
@@ -316,9 +446,10 @@ class ScanManager:
         a second run in the same second gets -2, -3 … (the engine accepts the same shape). The
         child is told where the runs live, so it writes the tree this console reads. A range the
         form left empty is no range — an empty `--range` would be a CIDR of "" to the CLI — and
-        every hostname is its own `--target`, which the engine resolves itself."""
+        every hostname is its own `--target`, which the engine resolves itself. It refuses while
+        any scan runs, the quickstart kind's and one this process did not start (`_busy_locked`)."""
         with self._lock:
-            current = self._active_locked()
+            current = self._busy_locked()
             if current is not None:
                 raise RunInProgress(current[0], current[1])
             base = self.clock().strftime("%Y%m%d_%H%M%S")
@@ -345,8 +476,9 @@ class ScanManager:
             if req.allow_gaps:
                 argv.append("--allow-gaps")
             log_path = self.runs_root / req.site / f".{run_id}.engine.log"
-            env = {**os.environ, "SCAN_RUNS_DIR": str(self.runs_root)}
+            env = self._child_env()
             self.last_error = None             # this run is not the last one's refusal
+            self.last_answer = None            # nor the last quickstart call's answer
             proc = self.launcher(argv, log_path, env)
             self._active = {"site": req.site, "run_id": run_id, "proc": proc}
             threading.Thread(target=self._watch, daemon=True,
@@ -369,6 +501,175 @@ class ScanManager:
             # a failure the page shows with nothing said about it (audit item 16)
             self.last_error = ("\n".join(lines[-20:])
                                or f"the engine exited without writing anything to {log_path}")
+
+    # -- the quickstart kind of start ----------------------------------------------------------
+
+    def start_quickstart(self, action: str, *, ack: str | None = None, cidr: str | None = None,
+                         site: str | None = None) -> str:
+        """Launch one `scan quickstart --json --site-per-network` call for this click and return its
+        run id at once; its answer arrives in `last_answer` when the child exits.
+
+        Under the one lock, in this order: `RunInProgress` while any scan runs (`_busy_locked`); the
+        click checked against the held answer (`_bind_locked`, StaleAnswer and nothing launched when
+        it does not match); `.quickstart/` pruned to the held call's files; a run id from the console
+        clock that no site and no call has used; the argv (a part build_argv refuses is a stale
+        click too); the launch; the child's pid written as the busy marker (0600). The console never
+        names the scan's site: the engine files it under the network's own site (spec §5.4)."""
+        with self._lock:
+            current = self._busy_locked()
+            if current is not None:
+                raise RunInProgress(current[0], current[1])
+            flags = self._bind_locked(action, ack=ack, cidr=cidr, site=site)
+            self._prune_calls_locked()
+            run_id = self._free_run_id_locked()
+            try:
+                argv = build_argv(self.python, run_id, **flags)
+            except ValueError as exc:                  # a held part that is no CIDR, no site name
+                raise StaleAnswer() from exc
+            paths = call_paths(self.runs_root, run_id)
+            private_mkdir(paths.answer.parent, exist_ok=True)     # owner-only (SAFE3)
+            proc = self.quickstart_launcher(argv, paths.answer, paths.log, self._child_env())
+            self.last_answer = None            # one "last thing that happened" at a time
+            self.last_error = None
+            slot = {"kind": "quickstart", "site": None, "run_id": run_id, "proc": proc,
+                    "remove": flags["remove"], "token": flags["token"], "new_site": flags["new_site"],
+                    "use_site": flags["use_site"], "log": paths.log}
+            self._active = slot
+            self._write_marker(paths.pid, proc.pid)
+            threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
+            return run_id
+
+    def _bind_locked(self, action: str, *, ack, cidr, site) -> dict:
+        """The flags this click may send, taken from the held answer and never from the form (I7):
+        `start` sends none; `confirm` needs a held plain `ask` and its own screen token and repeats
+        the held --remove and --new-site with it (F2; a cover ask has no single token, F8); `choose`
+        sends exactly that held choice's remove list; `use_site` a held cover item's own name and
+        token; `new_site` the held --remove plus --new-site, only when the cover ask offers it.
+        Anything else is a StaleAnswer."""
+        if action == "start":
+            return {"remove": (), "use_site": None, "new_site": False, "token": None}
+        held = self.last_answer
+        obj = held.get("object") if isinstance(held, dict) else None
+        if not isinstance(obj, dict):
+            raise StaleAnswer()
+        status, cover = obj.get("status"), obj.get("cover")
+        remove = tuple(held.get("remove") or ())
+        if action == "confirm" and status == "ask":
+            if cover is not None:
+                raise StaleAnswer(CHOOSE_A_LISTED_SITE)
+            screen = obj.get("screen")
+            if not _same_token(ack, screen.get("token") if isinstance(screen, dict) else None):
+                raise StaleAnswer()
+            return {"remove": remove, "use_site": None, "new_site": held.get("new_site") is True,
+                    "token": ack}
+        if action == "choose" and status == "choose" and isinstance(cidr, str):
+            choices = obj.get("choices")
+            for choice in choices if isinstance(choices, list) else ():
+                if isinstance(choice, dict) and choice.get("cidr") == cidr:
+                    chosen = choice.get("remove")
+                    if not isinstance(chosen, list):
+                        raise StaleAnswer()
+                    return {"remove": tuple(chosen), "use_site": None, "new_site": False, "token": None}
+        if action == "use_site" and status == "ask" and isinstance(cover, list) and isinstance(site, str):
+            for item in cover:
+                use = item.get("use") if isinstance(item, dict) else None
+                if not isinstance(use, dict) or item.get("site") != site:
+                    continue                           # another site, or one that cannot be used
+                token = use.get("token")
+                if _same_token(ack, token):            # the held name, never the form's (I7)
+                    return {"remove": remove, "use_site": item["site"], "new_site": False, "token": token}
+        if (action == "new_site" and status == "ask" and isinstance(cover, list)
+                and isinstance(obj.get("cover_new"), dict)):
+            return {"remove": remove, "use_site": None, "new_site": True, "token": None}
+        raise StaleAnswer()
+
+    def _free_run_id_locked(self) -> str:
+        """The console clock's id with the -2, -3 … suffix, free everywhere: no `runs/<any>/<id>`
+        and no `.quickstart/<id>.*` (`start()` checks its own site only; this call has no site yet)."""
+        base = self.clock().strftime("%Y%m%d_%H%M%S")
+        run_id, n = base, 1
+        while self._run_id_taken(run_id):
+            n += 1
+            run_id = f"{base}-{n}"
+        return run_id
+
+    def _run_id_taken(self, run_id: str) -> bool:
+        paths = call_paths(self.runs_root, run_id)
+        if any(os.path.lexists(p) for p in (paths.answer, paths.log, paths.pid)):
+            return True
+        try:
+            bases = [d for d in self.runs_root.iterdir() if d.is_dir()]
+        except OSError:
+            bases = []
+        return any(os.path.lexists(base / run_id) for base in bases)
+
+    @staticmethod
+    def _write_marker(path: Path, pid: int) -> None:
+        """The busy marker: the child's pid, owner-only. A marker that cannot be written leaves the
+        child running and watched by this process; only a restarted console would miss it (§5.5)."""
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(f"{pid}\n")
+        except OSError as exc:
+            LOG.warning("could not write the busy marker %s: %s", path, exc)
+
+    def _watch_quickstart(self, slot: dict) -> None:
+        """One thread per quickstart child: reap it, read its answer into `last_answer`, put its
+        files where they belong, free the slot. All of it under the lock, so a click can never see
+        the slot free before the answer it must be checked against is held. Never raises."""
+        proc, run_id = slot["proc"], slot["run_id"]
+        try:
+            proc.wait()
+        except Exception:                                  # noqa: BLE001 — a watcher must not die
+            LOG.exception("quickstart call %s: waiting for the child failed", run_id)
+        with self._lock:
+            held = None
+            try:
+                paths = call_paths(self.runs_root, run_id)
+                obj = _read_answer(paths.answer)
+                log_tail = None
+                if obj is None:
+                    log, found = slot["log"], self._site_by_pid(run_id, proc.pid)
+                    if not log.exists() and found is not None:     # moved by another console
+                        log = self.runs_root / found / f".{run_id}.engine.log"
+                    log_tail = _call_log_tail(log)
+                site = obj.get("site") if obj is not None else None
+                held = {"run_id": run_id, "site": site if isinstance(site, str) and site else None,
+                        "object": obj, "rc": proc.returncode, "finished_at": now_iso(),
+                        "remove": slot["remove"], "new_site": slot["new_site"],
+                        "use_site": slot["use_site"], "token": slot["token"], "log_tail": log_tail}
+                # the answer is read: now it and the marker go, and the log moves if a run folder
+                # exists (this call is still the current one here, so a log with none is kept)
+                self._settle_call(run_id, child_dead=True, pid=proc.pid, answer=obj)
+            except Exception:                              # noqa: BLE001 — a watcher must not die
+                LOG.exception("quickstart call %s: reading its answer failed", run_id)
+            finally:
+                if self._active is slot:
+                    self._active = None
+                if held is not None:           # last: whoever sees the answer sees its files settled
+                    self.last_answer = held
+
+    def running_run(self) -> dict | None:
+        """`{site, run_id, here}` of the scan that makes a start a refusal: this process's slot
+        (`here` True), else a live quickstart child's marker or a run reading `running` over a live
+        engine (`here` False), else None. The same lookup `start` and `start_quickstart` refuse by."""
+        with self._lock:
+            return self._running_locked()
+
+    def quickstart_phase(self) -> dict:
+        """`{phase, site, run_id, here}`: `starting` while a child lives with no run folder found
+        yet, `running` once `running_run()` has one, `answered` while an answer is held, else
+        `idle`."""
+        with self._lock:
+            run = self._running_locked()
+            if run is not None:
+                folder = run["site"] is not None and (self.runs_root / run["site"] / run["run_id"]).is_dir()
+                return {"phase": "running" if folder else "starting", **run}
+            held = self.last_answer
+            if held is not None:
+                return {"phase": "answered", "site": held["site"], "run_id": held["run_id"], "here": True}
+            return {"phase": "idle", "site": None, "run_id": None, "here": False}
 
     def active(self) -> tuple[str, str] | None:
         """The (site, run id) of the run this console is running, while its child lives."""
@@ -563,6 +864,10 @@ class ScanManager:
                                       else "console restarted")
             state.save(run_dir)
             fixed.append(run_dir.name)
+        with self._lock:
+            # every quickstart call a dead console left: its log moves into its site once its run
+            # folder exists, and its other files go once its child is gone (M2, M6)
+            self._prune_calls_locked()
         return fixed
 
     # -- internals -------------------------------------------------------------------------------
@@ -576,9 +881,140 @@ class ScanManager:
         if active is None:
             return None
         if active["proc"].poll() is not None:              # dead: free the slot (watcher agrees)
+            if active.get("kind") == "quickstart":
+                return None             # its watcher frees the slot once it has read the answer
             self._active = None
             return None
+        if active.get("kind") == "quickstart" and active["site"] is None:
+            self._resolve_slot_site_locked(active)
         return (active["site"], active["run_id"])
+
+    # -- the busy rule and a quickstart call's files (spec §5.1, §5.5) -------------------------------
+
+    def _child_env(self) -> dict:
+        """What both kinds of child are told: this process's env plus the runs root and, when this
+        console has one, the sites root, so the engine writes the trees this console reads (M1)."""
+        env = {**os.environ, "SCAN_RUNS_DIR": str(self.runs_root)}
+        if self.sites_root is not None:
+            env["SCAN_SITES_DIR"] = str(self.sites_root)
+        return env
+
+    def _busy_locked(self) -> tuple[str | None, str] | None:
+        """The (site, run id) that makes a start of either kind a refusal, or None (pinned 2, 2b,
+        2c). Detection only: nothing is killed here."""
+        run = self._running_locked()
+        return None if run is None else (run["site"], run["run_id"])
+
+    def _running_locked(self) -> dict | None:
+        current = self._active_locked()
+        if current is None and self._active is not None:
+            # a quickstart child that has exited, its answer not read yet: still this slot's
+            current = (self._active["site"], self._active["run_id"])
+        if current is not None:
+            return {"site": current[0], "run_id": current[1], "here": True}
+        return self._outside_run()
+
+    def _outside_run(self) -> dict | None:
+        """A scan this process is not running: a `.quickstart/<id>.pid` marker naming a live engine
+        (a call a restarted console left, M6: the child writes its site before any run folder), else
+        a run reading `running` whose engine.pid is a live engine (a CLI run, or one a restart left)."""
+        for run_id in _call_ids(self.runs_root / QUICKSTART_DIR):
+            pid = _read_pid(call_paths(self.runs_root, run_id).pid)
+            if pid is not None and self._is_engine(pid):
+                return {"site": self._site_by_pid(run_id, pid), "run_id": run_id, "here": False}
+        for run_dir in self._run_dirs():
+            pid = _read_pid(run_dir / "engine.pid")
+            if pid is None or not self._is_engine(pid):
+                continue
+            state = self._load(run_dir)
+            if state is not None and state.state == "running":
+                return {"site": run_dir.parent.name, "run_id": run_dir.name, "here": False}
+        return None
+
+    @staticmethod
+    def _is_engine(pid: int) -> bool:
+        """A live pid whose argv is the engine's, by the one identity check there is (M5): a pid
+        recycled after a reboot is not an engine, nor is one whose argv cannot be read."""
+        if not _pid_alive(pid):
+            return False
+        argv = _proc_argv(pid)
+        return argv is not None and quickstart_launch.is_engine_argv(argv)
+
+    def _site_by_pid(self, run_id: str, pid: int | None) -> str | None:
+        """The site whose `<run_id>/engine.pid` is that pid (C1: the engine writes its own pid there,
+        cli.py:531), so a same-second run id in another site never makes a second match."""
+        if pid is None:
+            return None
+        try:
+            sites = sorted(d.name for d in self.runs_root.iterdir() if NAME_RE.fullmatch(d.name))
+        except OSError:
+            return None
+        return next((s for s in sites if _read_pid(self.runs_root / s / run_id / "engine.pid") == pid), None)
+
+    def _site_from_answer(self, run_id: str, obj: dict | None) -> str | None:
+        """The site of the run folder the answer's `run_dir` names, when it is runs_root/<site>/<run_id>."""
+        run_dir = obj.get("run_dir") if isinstance(obj, dict) else None
+        if not isinstance(run_dir, str):
+            return None
+        path = Path(run_dir)
+        site = path.parent.name
+        if path.name != run_id or not NAME_RE.fullmatch(site):
+            return None
+        try:
+            here = path.parent.parent.resolve() == self.runs_root.resolve()
+        except (OSError, RuntimeError):
+            return None
+        return site if here and (self.runs_root / site / run_id).is_dir() else None
+
+    def _resolve_slot_site_locked(self, slot: dict) -> None:
+        """The quickstart slot's site, found once: the folder whose engine.pid is the child's (C1),
+        cached in the slot, which also remembers where its log moved to."""
+        site = self._settle_call(slot["run_id"], child_dead=False, pid=slot["proc"].pid)
+        if site is not None:
+            slot["site"] = site
+            slot["log"] = self.runs_root / site / f".{slot['run_id']}.engine.log"
+
+    def _held_or_current(self, run_id: str) -> bool:
+        held = self.last_answer
+        return ((isinstance(held, dict) and held.get("run_id") == run_id)
+                or (self._active is not None and self._active["run_id"] == run_id))
+
+    def _settle_call(self, run_id: str, *, child_dead: bool, pid: int | None = None,
+                     answer: dict | None = None) -> str | None:
+        """Put one call's files where they belong, and return the site of its run folder or None
+        (M2). The folder is found by the pid match (`pid`, else the call's marker) or, once the child
+        is gone, by the answer's `run_dir`. When there is one, the log moves to the classic
+        runs/<site>/.<run_id>.engine.log (os.replace: a running child's fd follows the inode), and
+        that is all that happens while the child lives (M1: its stdout is still open on the answer
+        file; deleting it would orphan the `ran` written into it). With `child_dead`, the answer and
+        the marker go, and with no run folder the log goes too, unless it is the held or current
+        call's. So a real run's log is never deleted and a live child's answer is never removed."""
+        paths = call_paths(self.runs_root, run_id)
+        site = self._site_by_pid(run_id, pid if pid is not None else _read_pid(paths.pid))
+        if site is None and child_dead:
+            site = self._site_from_answer(run_id, answer if answer is not None else _read_answer(paths.answer))
+        if site is not None and paths.log.exists():
+            try:
+                os.replace(paths.log, self.runs_root / site / f".{run_id}.engine.log")
+            except OSError as exc:
+                LOG.warning("quickstart call %s: could not move its log into %s: %s", run_id, site, exc)
+        if child_dead:
+            _unlink(paths.answer)
+            _unlink(paths.pid)
+            if site is None and not self._held_or_current(run_id):
+                _unlink(paths.log)
+        return site
+
+    def _prune_calls_locked(self) -> None:
+        """Settle every call in .quickstart/ but the held and the current one: a call whose marker
+        is missing or names no live engine is gone (child_dead); a live one only has its log moved
+        once its run folder exists. So an ask's or a refusal's raw output (client addresses) never
+        outlives the next call, and a run's log is never lost (M2, M6)."""
+        for run_id in _call_ids(self.runs_root / QUICKSTART_DIR):
+            if self._held_or_current(run_id):
+                continue
+            pid = _read_pid(call_paths(self.runs_root, run_id).pid)
+            self._settle_call(run_id, child_dead=pid is None or not self._is_engine(pid), pid=pid)
 
     def _run_dir(self, site, run_id) -> Path | None:
         """runs_root/<site>/<run id>, but only for names that cannot climb or smuggle: the engine's
