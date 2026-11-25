@@ -547,7 +547,7 @@ def cmd_run(args) -> int:
         state = RunState(id=run_dir.name, range=label, profile=args.profile, started=now_iso(),
                          scanner_ip=scanner_src,
                          # GIVEUP-1: the link to the FIRST target only, wired / wireless / not known
-                         scan_link=environment.scan_link(scanner_dev, _host_probes()),
+                         scan_link=_scan_link(scanner_dev),
                          privileged=infos["nmap"].privileged,
                          stages={s: StageState() for s in STAGE_ORDER if s in selected}
                          | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
@@ -1677,6 +1677,15 @@ def _run_host_argv(argv: list[str]) -> str:
     (`scanengine/environment.py:44-61`)."""
     return subprocess.run(argv, capture_output=True, text=True, timeout=HOST_ARGV_TIMEOUT,
                           check=False).stdout
+
+
+def _scan_link(iface: str | None) -> dict | None:
+    """run.json's `scan_link` (GIVEUP-1): an annotation, so a host that will not answer gives None and
+    never stops a run (the same doctrine as the environment detection)."""
+    try:
+        return environment.scan_link(iface, _host_probes())
+    except Exception:
+        return None
 
 
 def _host_probes() -> environment.Probes:

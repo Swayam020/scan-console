@@ -150,3 +150,12 @@ def test_pipeline_records_naabu_mode_from_the_tool_record(tmp_path):
     out = run_pipeline(state, make_ctx(run), {}, {"discover": lambda ctx: StageResult("done"),
                                                   "ports": lambda ctx: StageResult("done", counts={"scanner": "nmap"})})
     assert "naabu_mode" not in out.stages["ports"].counts
+
+
+def test_a_host_that_will_not_answer_gives_no_scan_link_and_never_stops_a_run(monkeypatch):
+    from scanengine import cli
+
+    def no_host():
+        raise OSError("this host will not say what it is")
+    monkeypatch.setattr(cli, "_host_probes", no_host)
+    assert cli._scan_link("eth0") is None
