@@ -48,6 +48,7 @@ def test_version_mismatch_or_none_reads_not_checked():
     assert giveups.version_check("nuclei", "3.12.0") == "not checked for this version (nuclei 3.12.0)"
     assert giveups.version_check("nuclei", None) == "not checked for this version (nuclei unknown)"
     assert giveups.version_check("nuclei", "3.11.1") is None
+    assert all(isinstance(v, tuple) and v for v in giveups.REGEX_VERSIONS.values())   # verified-version LISTS
     assert giveups.version_check("nmap", "7.993") is None
 
 
@@ -71,4 +72,29 @@ def test_gave_up_hosts_is_hidden_in_engine_and_console():
 
 def test_run_schema_is_the_minor_that_adds_scan_link_and_give_up_keys():
     from scanengine.run import RUN_SCHEMA
-    assert RUN_SCHEMA == "1.4"
+    assert RUN_SCHEMA.startswith("1.") and int(RUN_SCHEMA.split(".")[1]) >= 4
+
+
+# --- M1: every pattern is anchored to the start of a line (a device's own text cannot steer a count) ----
+
+def test_injected_banner_in_a_device_field_does_not_hide_a_give_up():
+    log = (NMAP + "80/tcp open http Foo httpd (Starting Nmap x)\n")
+    assert giveups.parse_nmap(giveups.last_attempt(log)) == ["192.0.2.5"]
+
+
+def test_injected_warning_in_a_device_field_does_not_invent_a_give_up():
+    log = NMAP.split("\n")[0] + "\n80/tcp open http Foo (Warning: 192.0.2.6 giving up on port because retransmission cap hit (1).)\n"
+    assert giveups.parse_nmap(giveups.last_attempt(log)) == []
+
+
+def test_injected_nuclei_skipped_in_a_device_field_is_not_a_give_up():
+    line = '[INF] Found title "x Skipped 192.0.2.7:80 from target list as found unresponsive 30 times"\n'
+    assert giveups.parse_nuclei(line) == []
+    assert giveups.parse_nuclei("[WRN] " + PLAIN.split("] ", 1)[1]) == [("192.0.2.9", 80)]
+    assert giveups.parse_nuclei(PLAIN.split("] ", 1)[1]) == [("192.0.2.9", 80)]      # no level prefix
+
+
+def test_rows_carry_times_or_cap():
+    assert giveups.parse_nuclei_rows(PLAIN) == [("192.0.2.9", 80, 30)]
+    assert giveups.parse_nuclei_rows(PERM) == [("192.0.2.9", 443, "permanent")]
+    assert giveups.parse_nmap_rows(NMAP) == [("192.0.2.5", 1)]

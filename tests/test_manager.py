@@ -24,7 +24,7 @@ import pytest
 
 from app import manager as manager_module
 from app.manager import KILLED_BY_CONSOLE, RunInProgress, ScanManager, ScanRequest
-from scanengine.run import RunState, StageState
+from scanengine.run import RUN_SCHEMA, RunState, StageState
 
 FAKE_ENGINE = Path(__file__).resolve().parent / "fake_engine.py"
 REPO_ROOT = FAKE_ENGINE.parents[1]
@@ -683,7 +683,8 @@ def test_a_run_from_a_newer_major_engine_is_listed_as_unreadable_not_misread(run
     (run / "run.json").write_text(json.dumps({**raw, "schema_version": "2.0"}))
     manager = ScanManager(runs_root)
     assert [row_fields(r)["state"] for r in manager.history()] == ["unreadable"]
-    raw["schema_version"] = "1.4"                          # a newer minor still reads
+    major, minor = RUN_SCHEMA.split(".")
+    raw["schema_version"] = f"{major}.{int(minor) + 1}"     # a newer minor still reads
     (run / "run.json").write_text(json.dumps(raw))
     assert [row_fields(r)["state"] for r in manager.history()] == ["done"]
 

@@ -8,16 +8,21 @@ never assigned to one.
 import re
 from urllib.parse import urlsplit
 
-# the tool versions the patterns below were taken from (checked against the binaries, 25 Nov)
-REGEX_VERSIONS = {"nuclei": "3.11.1", "nmap": "7.993"}
+# the tool versions each pattern below was checked against (the binary's own strings, 25 Nov): a LIST per
+# tool. A version is added only after its binary is checked for the exact string (nmap 7.92 waits for that)
+REGEX_VERSIONS = {"nuclei": ("3.11.1",), "nmap": ("7.993",)}
 
-# `Skipped <host>:<port> from target list as found unresponsive <n> times` and the "permanently"
-# variant. The text after the first token repeats address= and URLs, so only that token counts.
+# EVERY pattern is anchored to the start of a line (re.M): nmap's VERSION column and a web page's title carry
+# text a scanned device sent, and a device must not be able to hide a give-up (a fake banner) or invent one
+# (a fake warning). `Skipped <host>:<port> from target list as found unresponsive <n> times` and the
+# "permanently" variant: the text after the first token repeats address= and URLs, so only that token counts.
 # "from target list" is required: the binary also prints "Skipped %s from parameter ... uninteresting".
-NUCLEI_GIVEUP = re.compile(r"\bSkipped\s+(\S+)\s+from target list as found unresponsive\b")
-NMAP_GIVEUP = re.compile(r"giving up on port because retransmission cap hit", re.IGNORECASE)
-NMAP_ADDRESS = re.compile(r"Warning:\s+(\d{1,3}(?:\.\d{1,3}){3})\s+giving up on port")
-NMAP_BANNER = "Starting Nmap"
+NUCLEI_GIVEUP = re.compile(
+    r"^(?:\[\w+\]\s+)?Skipped\s+(\S+)\s+from target list as found unresponsive\s*(?:(\d+)\s+times|(permanently))?",
+    re.M)
+NMAP_ADDRESS = re.compile(
+    r"^Warning:\s+(\d{1,3}(?:\.\d{1,3}){3})\s+giving up on port because retransmission cap hit\s*\((\d+)\)", re.M)
+NMAP_BANNER = re.compile(r"^Starting Nmap\b", re.M)
 
 
 def _host_port(token: str) -> tuple[str, int] | None:
@@ -29,27 +34,40 @@ def _host_port(token: str) -> tuple[str, int] | None:
     return (parts.hostname, port) if parts.hostname and port is not None else None
 
 
-def parse_nuclei(text: str) -> list[tuple[str, int]]:
-    """(ip, port) of every web service nuclei says it stopped testing, in log order."""
+def parse_nuclei_rows(text: str) -> list[tuple[str, int, int | str | None]]:
+    """(ip, port, times) for every web service nuclei says it stopped testing, in log order; `times` is
+    the error count, "permanent" for the one-permanent-error variant, None when the line has neither."""
     out = []
     for m in NUCLEI_GIVEUP.finditer(text):
         hp = _host_port(m.group(1))
         if hp:
-            out.append(hp)
+            out.append((*hp, int(m.group(2)) if m.group(2) else "permanent" if m.group(3) else None))
     return out
+
+
+def parse_nuclei(text: str) -> list[tuple[str, int]]:
+    """(ip, port) of every web service nuclei says it stopped testing, in log order."""
+    return [(ip, port) for ip, port, _ in parse_nuclei_rows(text)]
+
+
+def parse_nmap_rows(text: str) -> list[tuple[str, int]]:
+    """(ip, retransmission cap) for every address nmap says it stopped retrying probes to."""
+    return [(m.group(1), int(m.group(2))) for m in NMAP_ADDRESS.finditer(text)]
 
 
 def parse_nmap(text: str) -> list[str]:
     """The addresses nmap says it stopped retrying probes to, in log order."""
-    return [m.group(1) for m in NMAP_ADDRESS.finditer(text)]
+    return [ip for ip, _ in parse_nmap_rows(text)]
 
 
 def last_attempt(text: str) -> str:
-    """An nmap log a retry appended to holds one `Starting Nmap` banner per attempt; only the last
+    """An nmap log a retry appended to holds one `Starting Nmap` banner line per attempt; only the last
     attempt's lines count (a give-up in a failed first try that the retry then got past is no gap).
-    No banner: the whole text."""
-    at = text.rfind(NMAP_BANNER)
-    return text[at:] if at >= 0 else text
+    No banner line: the whole text. Only a banner at the start of a line counts (M1)."""
+    last = None
+    for last in NMAP_BANNER.finditer(text):
+        pass
+    return text[last.start():] if last else text
 
 
 def attribute(found: list, targets: set) -> tuple[list, int]:
@@ -68,7 +86,7 @@ def attribute(found: list, targets: set) -> tuple[list, int]:
 def version_check(tool: str, recorded: str | None) -> str | None:
     """None when the run's recorded tool version is the one the regex was taken from, else the
     words the counts and the report carry instead of a number."""
-    if recorded == REGEX_VERSIONS[tool]:
+    if recorded in REGEX_VERSIONS[tool]:
         return None
     return f"not checked for this version ({tool} {recorded or 'unknown'})"
 
