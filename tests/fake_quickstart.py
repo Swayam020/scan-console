@@ -21,8 +21,8 @@ What it models, as the engine does:
   exists under any site = refused; nothing written for any of these (`site` null);
 - the key `net-` + 10 hex of sha256("<cidr>|<mac>" + "|<n>" for n >= 1) (sitekey.site_key), the
   lowest n whose site is absent or an orphan (never confirmed, no run folder) (`free_key`); a new
-  key site starts with the template's scope.allow (192.0.2.0/24), so its first scope write for any
-  other network reports that line in `proposal.replaced`, as cmd_scope_propose does; its deny and
+  key site starts with the template's scope.allow (192.0.2.0/24), which is nobody's scope, so its first
+  scope write reports nothing in `proposal.replaced` (NEXT 102, as cmd_scope_propose does); its deny and
   fragile start as the fake's own HEADER, not the template's comment header (only the fake's
   holds_lines reads it: a draft the real engine made would be misjudged; no console code reads it);
 - covering sites: every site folder whose scope.allow overlaps the network, except the template
@@ -331,8 +331,9 @@ class Call:
                 old = load_cidrs(allow)
             except ValueError:
                 old = []
-            # cli.cmd_scope_propose: `replaced` is the whole old list unless it was just this network, so a
-            # first call for any network but 192.0.2.0/24 names the template's documentation line (NIT-2)
+            if allow.read_bytes() == TEMPLATE_ALLOW.read_bytes():
+                old = []                    # NEXT 102: the template's own line is nobody's scope, as cli.cmd_scope_propose
+            # cli.cmd_scope_propose: `replaced` is the whole old list unless it was just this network
             held = [str(n) for n in old] if [str(n) for n in old] != [net["cidr"]] else []
             if allow.read_bytes() != allow_text([net["cidr"]]).encode():   # scope propose --write: one network
                 allow.write_text(allow_text([net["cidr"]]))

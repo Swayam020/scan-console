@@ -814,18 +814,19 @@ def test_fake_cover_lists_a_key_shaped_draft_whose_allow_lost_the_mark(fake):
     (fake.sites / hand / "scope.allow").write_text(f"{NET['cidr']}\n")           # no mark; deny/fragile bare
     fake.set_net(**NET)
     ask, _ = fake.call()
+    assert isinstance(ask["cover"], list) and ask["cover"]
     assert [i["site"] for i in ask["cover"]] == [hand]
     assert ask["cover"][0]["why"] is None and ask["cover"][0]["use"]["token"]
 
 
-def test_fake_first_call_replaces_the_templates_line(fake):
-    # NIT-2 (opus-high 225ef56): a new key site is the template's copy (onboarding.new_site), so the first
-    # scope write for any other network reports the template's 192.0.2.0/24 in `replaced` (cli.cmd_scope_propose:
-    # old if old != [network]); for 192.0.2.0/24 itself, and on every later call, nothing is replaced
+def test_fake_first_call_does_not_replace_the_templates_line(fake):
+    # NEXT 102 (scanengine/cli.py:1256-1258): a scope.allow still byte-equal to the template's is nobody's
+    # scope, so the first scope write for any network reports nothing in `replaced` (old = []); the same
+    # for 192.0.2.0/24 itself, and on every later call
     fake.set_net(cidr="198.51.100.0/24", gateway="198.51.100.1", mac=NET["mac"])
     first, _ = fake.call()
     assert first["site_created"] is True and first["proposal"]["written"] is True
-    assert first["proposal"]["replaced"] == ["192.0.2.0/24"] and first["widened"] is None
+    assert first["proposal"]["replaced"] == [] and first["widened"] is None
     again, _ = fake.call()
     assert again["proposal"]["replaced"] == [] and again["proposal"]["unchanged"] is True
     fake.set_net(**NET)

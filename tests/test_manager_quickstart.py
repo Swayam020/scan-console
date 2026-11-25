@@ -101,16 +101,15 @@ class QsLauncher:
 
 
 def _carries_tag(pid: int, tag: str) -> bool:
-    """Is `pid` a live process whose environment holds FAKE_QS_TAG=`tag`? (/proc; with no /proc, as
-    on macOS, `ps eww` prints the environment after the command.)"""
+    """Is `pid` a live process whose environment holds FAKE_QS_TAG=`tag`? (/proc only; with no /proc
+    it is False.)"""
     needle = f"FAKE_QS_TAG={tag}"
     if Path("/proc").is_dir():
         try:
             return needle.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
         except OSError:
             return False
-    out = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-    return needle in out.split()
+    return False
 
 
 class Recorder:
