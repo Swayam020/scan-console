@@ -142,8 +142,18 @@ def run_bundle(cmd: str, args: argparse.Namespace) -> int:
     return 0
 
 
+class _StrictParser(argparse.ArgumentParser):
+    """No abbreviated long flags (NEXT 97): `--i` must never stand in for the consent flag. add_parser makes
+    each subparser with this class, so the three below are strict too (cli._StrictParser, kept local: no import
+    of the scan CLI from here)."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m scanengine.vulnkb")
+    parser = _StrictParser(prog="python -m scanengine.vulnkb")
     sub = parser.add_subparsers(dest="cmd", required=True)
     add_update_args(sub.add_parser("update", help="refresh the local KB from publisher feeds"))
     add_export_args(sub.add_parser("export", help="write an offline bundle (no network)"))
