@@ -1,0 +1,116 @@
+"""GIVEUP-1 task 3: one reader per stage, run by the pipeline on every exit (spec §2, S5, S6)."""
+import json
+import shutil
+from pathlib import Path
+
+from helpers import make_ctx
+from scanengine import giveups
+from scanengine.pipeline import run_pipeline
+from scanengine.run import RunState, StageState
+from scanengine.stages import StageResult
+
+CONFIG = Path(__file__).resolve().parents[1] / "config"
+SKIP = "[INF] Skipped {ip}:{port} from target list as found unresponsive 30 times\n"
+BANNER = "Starting Nmap 7.993 ( https://nmap.org ) at 2026-11-25 10:00 IST\n"
+NMAP_GIVEUP = "Warning: {ip} giving up on port because retransmission cap hit (1).\n"
+TOOLS = {"nuclei": {"version": "3.11.1"}, "nmap": {"version": "7.993"}}
+
+
+def run_dir(tmp_path, ports=None, services=None):
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "ports.json").write_text(json.dumps(ports or {"192.0.2.5": [], "192.0.2.6": []}))
+    (d / "web-services.json").write_text(json.dumps(
+        services or {"http://192.0.2.5:80": {}, "http://192.0.2.6:8080": {}}))
+    return d
+
+
+def test_web_counts_services_and_devices(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "web-pass-a.log").write_text(SKIP.format(ip="192.0.2.5", port=80)
+                                      + SKIP.format(ip="203.0.113.9", port=80))
+    (d / "nuclei").mkdir()
+    (d / "nuclei" / "192.0.2.6-b.log").write_text(SKIP.format(ip="192.0.2.6", port=8080))
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert c["gave_up"] == 2 and c["unattributed"] == 1
+    assert {(r["ip"], r["port"]) for r in c["gave_up_hosts"]} == {("192.0.2.5", 80), ("192.0.2.6", 8080)}
+
+
+def test_gave_up_is_zero_when_the_check_ran_clean(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "web-pass-a.log").write_text("[INF] nothing wrong\n")
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert c["gave_up"] == 0 and c["gave_up_hosts"] == [] and "unattributed" not in c
+
+
+def test_no_logs_means_the_tool_did_not_run_no_counts(tmp_path):
+    assert giveups.stage_counts(run_dir(tmp_path), "web", TOOLS) is None
+
+
+def test_version_mismatch_writes_not_checked_never_zero(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "web-pass-a.log").write_text(SKIP.format(ip="192.0.2.5", port=80))
+    c = giveups.stage_counts(d, "web", {"nuclei": {"version": "3.12.0"}})
+    assert c == {"give_up_check": "not checked for this version (nuclei 3.12.0)"}
+
+
+def test_ports_retry_first_attempt_give_up_not_counted(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "ports.log").write_text(BANNER + NMAP_GIVEUP.format(ip="192.0.2.5") + "exit 1\n"
+                                 + BANNER + "Nmap done\n")
+    assert giveups.stage_counts(d, "ports", TOOLS)["gave_up"] == 0
+
+
+def test_ports_retry_final_attempt_give_up_counted(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "ports.log").write_text(BANNER + "x\n" + BANNER + NMAP_GIVEUP.format(ip="192.0.2.5"))
+    c = giveups.stage_counts(d, "ports", TOOLS)
+    assert c["gave_up"] == 1 and c["gave_up_hosts"] == [{"ip": "192.0.2.5", "tool": "nmap"}]
+
+
+def test_log_without_banner_is_read_whole(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "versions.log").write_text(NMAP_GIVEUP.format(ip="192.0.2.6"))
+    assert giveups.stage_counts(d, "versions", TOOLS)["gave_up"] == 1
+
+
+def test_per_group_ports_logs_and_per_host_version_logs_are_read(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "ports").mkdir()
+    (d / "ports" / "0.log").write_text(NMAP_GIVEUP.format(ip="192.0.2.5"))
+    (d / "versions").mkdir()
+    (d / "versions" / "192.0.2.6.log").write_text(NMAP_GIVEUP.format(ip="192.0.2.6"))
+    assert giveups.stage_counts(d, "ports", TOOLS)["gave_up"] == 1
+    assert giveups.stage_counts(d, "versions", TOOLS)["gave_up"] == 1
+
+
+def _pipeline(tmp_path, result_for_web):
+    run = tmp_path / "20261112_145000"
+    run.mkdir()
+    shutil.copy(CONFIG / "rules.yml", run / "rules.yml")
+    (run / "hosts.json").write_text("[]")
+    (run / "ports.json").write_text(json.dumps({"192.0.2.5": []}))
+    (run / "web-services.json").write_text(json.dumps({"http://192.0.2.5:80": {}}))
+    (run / "web-pass-a.log").write_text(SKIP.format(ip="192.0.2.5", port=80))
+    state = RunState(id=run.name, range="192.0.2.0/29", profile="standard",
+                     started="2026-11-12T14:50:00+05:30", scanner_ip="192.0.2.6", privileged=False,
+                     tools=TOOLS, stages={"discover": StageState(), "ports": StageState(), "web": StageState(),
+                                          "analyse": StageState()})
+    return run_pipeline(state, make_ctx(run), {}, {"discover": lambda ctx: StageResult("done"), "ports": lambda ctx: StageResult("done"),
+                                                     "web": result_for_web})
+
+
+def test_pipeline_adds_the_counts_on_a_failed_exit_too(tmp_path):
+    state = _pipeline(tmp_path, lambda ctx: StageResult("failed", reason="nuclei pass A failed"))
+    assert state.stages["web"].counts["gave_up"] == 1
+
+
+def test_pipeline_adds_the_counts_to_a_counts_less_result(tmp_path):
+    state = _pipeline(tmp_path, lambda ctx: StageResult("done"))
+    assert state.stages["web"].counts["gave_up"] == 1
+
+
+def test_a_reader_error_never_fails_the_stage(tmp_path, monkeypatch):
+    monkeypatch.setattr(giveups, "stage_counts", lambda *a, **k: 1 / 0)
+    state = _pipeline(tmp_path, lambda ctx: StageResult("done"))
+    assert state.stages["web"].state == "done" and "gave_up" not in state.stages["web"].counts
