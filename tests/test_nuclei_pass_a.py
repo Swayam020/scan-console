@@ -41,7 +41,6 @@ FIXTURE_SELECTED = [
     "http/exposures/logs/keep-log.yaml",
     "http/exposures/tokens/keep-token.yaml",
     MISSING_HEADER_TEMPLATE,
-    "http/misconfiguration/proxy/open-proxy-external.yaml",
     "http/misconfiguration/webdav-enabled.yaml",
 ]
 
@@ -58,9 +57,9 @@ def test_pass_a_rule_is_versioned_a_recommended():
     assert len(PASS_A_API_DOCS) == 10
     assert "http/exposures/apis/swagger-api.yaml" in PASS_A_API_DOCS
     assert "http/exposures/apis/openapi.yaml" in PASS_A_API_DOCS
-    assert len(PASS_A_GENERIC_MISCONFIG) == 36
+    assert len(PASS_A_GENERIC_MISCONFIG) == 35       # NEXT 93: open-proxy-external is out
     assert "http/misconfiguration/webdav-enabled.yaml" in PASS_A_GENERIC_MISCONFIG
-    assert "http/misconfiguration/proxy/open-proxy-external.yaml" in PASS_A_GENERIC_MISCONFIG
+    assert "http/misconfiguration/proxy/open-proxy-external.yaml" not in PASS_A_GENERIC_MISCONFIG
     assert "http/misconfiguration/laravel-debug.yaml" not in PASS_A_GENERIC_MISCONFIG
 
 
@@ -85,7 +84,7 @@ def test_the_tech_disclosure_path_is_no_longer_allowlisted():
 def test_list_pass_a_pins_count_and_paths_on_the_fixture_tree():
     selected = list_pass_a(FIXTURE_TREE)
     assert selected == FIXTURE_SELECTED
-    assert len(selected) == 10
+    assert len(selected) == 9
 
 
 def test_list_pass_a_drops_excluded_tags_and_product_or_tech_paths():
@@ -229,7 +228,7 @@ def test_none_tech_returns_full_list():
 
 def test_golden_argv_under_today_is_mains_list():
     argv = [a for path in pass_a_template_paths(None) for a in ("-t", path)]
-    assert argv[0::2] == ["-t"] * 59
+    assert argv[0::2] == ["-t"] * 58
     assert argv[1:10:2] == list(PASS_A_EXPOSURE_DIRS)
     assert argv[1::2][5:] == [*PASS_A_API_DOCS, *PASS_A_GENERIC_MISCONFIG, *PASS_A_AI]
 
@@ -342,3 +341,46 @@ def test_an_empty_split_keeps_the_detect_templates(tmp_path):
     tree_with(tmp_path, "http/technologies/waf-detect.yaml", "waf,tech")
     tree_with(tmp_path, "http/exposures/files/nginx-only.yaml", "exposure,nginx")
     assert pass_a_template_paths([], tmp_path) == [*pass_a_template_paths(), *PASS_A_DETECT]
+
+
+# NEXT 93: no template of ours makes a target (or the scanner, with a secret found on the target) fetch an outside URL.
+import pytest as _pytest
+
+from scanengine import nuclei_pass_a as _a
+
+INSTALLED = Path("/data/agentic/nuclei-templates")
+
+
+def test_the_open_proxy_external_template_is_not_in_pass_a():
+    # it makes the target fetch https://test.s3.amazonaws.com and an interactsh URL; its tags carry no `oast`
+    assert "http/misconfiguration/proxy/open-proxy-external.yaml" not in pass_a_template_paths()
+    assert "http/misconfiguration/proxy/open-proxy-external.yaml" in _a.OUTSIDE_FETCH_TEMPLATES
+
+
+def _template(tmp_path, name, body):
+    f = tmp_path / name
+    f.write_text("id: t\ninfo: {name: t, severity: info, tags: t}\n" + body)
+    return f
+
+
+def test_outside_hosts_finds_a_literal_host_a_raw_host_header_and_interactsh_but_not_the_targets_own(tmp_path):
+    own = _template(tmp_path, "own.yaml", "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n"
+                    "    matchers:\n      - type: word\n        words: [\"X-Interactsh-Version\", \"https://example.org\"]\n")
+    assert _a.outside_hosts(own) == set()                     # a matcher word is the response's, not a request
+    path = _template(tmp_path, "path.yaml", "http:\n  - method: GET\n    path:\n      - \"https://test.s3.amazonaws.com/x\"\n")
+    assert _a.outside_hosts(path) == {"test.s3.amazonaws.com"}
+    raw = _template(tmp_path, "raw.yaml", "http:\n  - raw:\n      - |\n        @Host: https://api.github.com:443\n"
+                    "        GET /user HTTP/1.1\n        Host: api.github.com\n")
+    assert _a.outside_hosts(raw) == {"api.github.com"}
+    oast = _template(tmp_path, "oast.yaml", "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n"
+                     "    headers:\n      X: \"http://{{interactsh-url}}\"\n")
+    assert _a.outside_hosts(oast) == {"interactsh"}
+
+
+@_pytest.mark.skipif(not INSTALLED.is_dir(), reason="no installed nuclei-templates tree")
+def test_every_selected_template_that_makes_an_outside_request_is_excluded_by_the_pinned_list():
+    selected = {*_a.list_pass_a(INSTALLED), *_a.detect_paths(INSTALLED)}
+    outside = {rel for rel in selected if _a.outside_hosts(INSTALLED / rel)}
+    assert outside <= set(_a.OUTSIDE_FETCH_TEMPLATES), sorted(outside - set(_a.OUTSIDE_FETCH_TEMPLATES))
+    # the list holds nothing the engine could never select, so a template update that renames one is noticed
+    assert all((INSTALLED / rel).is_file() for rel in _a.OUTSIDE_FETCH_TEMPLATES), "a pinned path is gone from the tree"

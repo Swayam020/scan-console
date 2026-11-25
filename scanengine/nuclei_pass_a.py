@@ -82,7 +82,6 @@ PASS_A_GENERIC_MISCONFIG = (
     "http/misconfiguration/php-errors.yaml",
     "http/misconfiguration/php-src-disclosure.yaml",
     "http/misconfiguration/private-key-exposure.yaml",
-    "http/misconfiguration/proxy/open-proxy-external.yaml",
     "http/misconfiguration/root-path-disclosure.yaml",
     "http/misconfiguration/server-status.yaml",
     "http/misconfiguration/shell-history.yaml",
@@ -118,6 +117,33 @@ PASS_A_AI = (
 PASS_A_DETECT = (
     "http/technologies/tech-detect.yaml",
     "http/technologies/waf-detect.yaml",
+)
+
+# NEXT 93: templates that make a request to a host outside the target: open-proxy-external makes the target fetch
+# https://test.s3.amazonaws.com and an interactsh URL (its tags carry no `oast`, so -etags keeps it); azure-domain-tenant
+# sends the target's name to login.microsoftonline.com; the token checks take a token found on the CLIENT's page and send it
+# to the vendor's API (api.github.com, slack.com, api.stripe.com ...) in an Authorization header. A scan never sends a
+# client's address, name or secret to a third party, so the guard excludes each of these from every nuclei call (`-et`),
+# whichever pass or whole-directory inclusion would select it. Found by `outside_hosts` over the installed v10.5.2 tree
+# (25 Nov); tests/test_nuclei_pass_a.py re-runs that over the selected sets, so a template update that adds one fails there.
+OUTSIDE_FETCH_TEMPLATES = (
+    "http/exposures/configs/azure-domain-tenant.yaml",
+    "http/exposures/tokens/github/github-personal-access.yaml",
+    "http/exposures/tokens/gitlab/gitlab-personal-token.yaml",
+    "http/exposures/tokens/google/google-gemini-key-exposure.yaml",
+    "http/exposures/tokens/mapbox/mapbox-token-disclosure.yaml",
+    "http/exposures/tokens/npm/npm-access-token.yaml",
+    "http/exposures/tokens/ruby/rubygems-api-key.yaml",
+    "http/exposures/tokens/slack/slack-bot-token.yaml",
+    "http/exposures/tokens/slack/slack-user-token.yaml",
+    "http/exposures/tokens/sonarqube/sonarqube-cloud-token.yaml",
+    "http/exposures/tokens/square/square-access.yaml",
+    "http/exposures/tokens/stackhawk/stackhawk-api.yaml",
+    "http/exposures/tokens/stripe/stripe-secret-key.yaml",
+    "http/exposures/tokens/telegram/telegram-bot-token.yaml",
+    "http/exposures/tokens/zenserp/zenscrape-api-key.yaml",
+    "http/exposures/tokens/zenserp/zenserp-api-key.yaml",
+    "http/misconfiguration/proxy/open-proxy-external.yaml",
 )
 
 # Vendor/OS tags are not product tags for pass A (they stay in pass-b-tags.yml for Pass B): they would
@@ -203,6 +229,36 @@ def _yaml_under(root: Path, rel_dir: str) -> list[str]:
         if path.is_file() and path.suffix.lower() in _YAML_SUFFIXES:
             out.append(str(path.relative_to(root)).replace("\\", "/"))
     return out
+
+
+_LOCAL_HOST = re.compile(r"^(localhost|127\.|0\.0\.0\.0|\[?::1)", re.IGNORECASE)
+
+
+def outside_hosts(path: Path) -> set[str]:
+    """The hosts outside the target this template's REQUESTS name (`interactsh` for an out-of-band URL): a literal
+    host in a `path` entry, an `@Host:`/`Host:` line of a raw request, or interactsh in a path, raw, body, header or
+    payload. A matcher or extractor word is the response's, never a request, and `{{BaseURL}}`-style hosts are the
+    target's own. Empty for an unreadable template."""
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError, UnicodeDecodeError):
+        return set()
+    blocks = data.get("http") or data.get("requests") if isinstance(data, dict) else None
+    found: set[str] = set()
+    for req in blocks if isinstance(blocks, list) else []:
+        if not isinstance(req, dict):
+            continue
+        texts = [str(p) for p in req.get("path") or []] + [str(r) for r in req.get("raw") or []]
+        sent = texts + [yaml.safe_dump(req.get(k)) for k in ("body", "headers", "payloads") if req.get(k)]
+        if any(re.search(r"interactsh", t, re.IGNORECASE) for t in sent):
+            found.add("interactsh")
+        for text in texts:
+            for host in (*re.findall(r"^\s*(?:-\s*)?[\"']?https?://([^/\s:\"']+)", text, re.MULTILINE),
+                         *re.findall(r"^\s*@Host:\s*https?://([^/\s:]+)", text, re.MULTILINE),
+                         *re.findall(r"^\s*Host:\s*([^\s:{]+)\s*$", text, re.MULTILINE)):
+                if "{{" not in host and not _LOCAL_HOST.match(host):
+                    found.add(host)
+    return found
 
 
 def _tags(path: Path) -> set[str]:
