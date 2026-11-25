@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Protocol
 
 from app.console import unreadable_row
-from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir
+from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_ok
 from scanengine.site import NAME_RE
 
 LOG = logging.getLogger("scan-console.manager")
@@ -581,9 +581,10 @@ class ScanManager:
         return (active["site"], active["run_id"])
 
     def _run_dir(self, site, run_id) -> Path | None:
-        """runs_root/<site>/<run id>, but only for names that cannot climb or smuggle."""
+        """runs_root/<site>/<run id>, but only for names that cannot climb or smuggle: the engine's
+        `run_id_ok` (ASCII, at most RUN_ID_MAX), like every other console route (NEXT 74)."""
         if not (isinstance(site, str) and NAME_RE.fullmatch(site)
-                and isinstance(run_id, str) and RUN_ID_RE.fullmatch(run_id)):
+                and isinstance(run_id, str) and run_id_ok(run_id)):
             return None
         return self.runs_root / site / run_id
 

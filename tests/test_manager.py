@@ -1236,3 +1236,18 @@ def test_a_stderr_that_cannot_be_written_does_not_stop_the_report(runs_root, mon
     note = ScanManager(runs_root)._report_junk_pgids(run_dir, ["torn"])
     assert note.endswith("'torn'")
     assert len(_junk_records(runs_root)) == 1                # the audit log is still written
+
+
+# NEXT 74 (NEXT 72/73 review): the manager's own run-name check is the engine's `run_id_ok`, so a
+# non-ASCII digit or an over-long name never reaches the filesystem from a console route
+@pytest.mark.parametrize("run_id", ["20261125_120000", "20261125_120000-2"])
+def test_run_dir_takes_an_engine_id(tmp_path, run_id):
+    assert ScanManager(tmp_path)._run_dir("site-a", run_id) == tmp_path / "site-a" / run_id
+
+
+@pytest.mark.parametrize("run_id", ["٢٠٢٦١١٢٥_١٢٠٠٠٠",                     # Arabic-Indic digits: RUN_ID_RE's \d takes them
+                                    "20261125_120000-" + "1" * 113])       # 129 characters, over RUN_ID_MAX
+def test_run_dir_refuses_what_run_id_ok_refuses(tmp_path, run_id):
+    from scanengine.run import RUN_ID_RE
+    assert RUN_ID_RE.fullmatch(run_id)                    # the old check let it through
+    assert ScanManager(tmp_path)._run_dir("site-a", run_id) is None

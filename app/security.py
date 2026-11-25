@@ -31,6 +31,8 @@ from starlette.datastructures import Headers
 from starlette.responses import PlainTextResponse, Response
 from starlette.websockets import WebSocketClose
 
+from scanengine.run import RUN_ID_MAX
+
 if TYPE_CHECKING:
     from app.console import Console
 
@@ -63,9 +65,10 @@ LAN_ROUTES = tuple(re.compile(p) for p in LAN_ROUTE_PATTERNS)
 # non-ASCII letter never reaches a pattern, the router or StaticFiles.
 LAN_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 # ... and is at most this long: a site name is at most 41 characters (NAME_RE) and the longest file
-# under app/static far shorter, while a run id (RUN_ID_RE) has no limit of its own, so a 256-character
-# one would reach the filesystem as ENAMETOOLONG (a 500) on the feed and the report routes.
-LAN_SEGMENT_MAX = 128
+# under app/static far shorter; a run id is at most RUN_ID_MAX (`run_id_ok`), so a 256-character one
+# never reaches the filesystem as ENAMETOOLONG (a 500) on the feed and the report routes. One cap,
+# defined once in the engine (NEXT 74), so the LAN path check and the run-name check cannot drift.
+LAN_SEGMENT_MAX = RUN_ID_MAX
 
 
 def lan_allowed(path: str) -> bool:
