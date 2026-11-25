@@ -462,6 +462,34 @@ def test_the_detector_is_linear_on_a_huge_blob_of_letters(tmp_path):
     assert time.perf_counter() - t < 0.5
 
 
+# F2's first fix anchored the scheme with a lookbehind, which un-flagged 5 real templates (CVE-2011-5252's
+# `ReturnUrl=%2f%2fhttp://interact.sh%3f`): a scheme glued to a percent-escape or to a long word is still a URL
+GLUED_SCHEMES = {
+    "after-percent-escapes": "ReturnUrl=%2f%2fhttp://evil.example%3f",
+    "after-encoded-equals": "u%3dhttps://evil.example/x",
+    "after-encoded-quote": "%3Ca%20href=%22http://evil.example/x%22%3E",
+    "after-a-long-word": "x" * 40 + "https://evil.example/x",
+}
+
+
+@_pytest.mark.parametrize("query", GLUED_SCHEMES.values(), ids=GLUED_SCHEMES.keys())
+def test_a_url_glued_to_the_text_before_it_is_still_flagged(tmp_path, query):
+    f = _template(tmp_path, "glued.yaml", f"http:\n  - method: GET\n    path:\n      - \"{{{{BaseURL}}}}/?{query}\"\n")
+    # the host may keep a trailing escape (`evil.example%3f`): an encoded host must stay flagged, so `%` is a host character
+    assert {h.split("%")[0] for h in _a.outside_hosts(f)} == {"evil.example"}
+
+
+def test_the_detector_is_linear_on_near_miss_schemes(tmp_path):
+    """F2 without the lookbehind: 200 kB of words that almost start a URL (`aaa...:/`), or of long words each glued to
+    a `://` (every scheme check reads its whole 31-character window), stays fast too."""
+    import time
+    for name, blob in (("near", ("a" * 50 + ":/") * 4000), ("glued", ("x" * 40 + "://") * 4500)):
+        f = _template(tmp_path, f"{name}.yaml", f"http:\n  - method: POST\n    path:\n      - \"{{{{BaseURL}}}}/x\"\n    body: \"{blob}\"\n")
+        t = time.perf_counter()
+        _a.outside_hosts(f)
+        assert time.perf_counter() - t < 0.5, name
+
+
 PROXY_SHAPES = {
     "absolute-form-payload-host": "http:\n  - raw:\n      - |\n        GET http://{{hostval}}/latest/meta-data/ HTTP/1.1\n"
                                   "        Host: {{hostval}}\n    payloads:\n      hostval:\n        - aws.oast.online\n",

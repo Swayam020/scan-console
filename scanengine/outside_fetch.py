@@ -1,13 +1,14 @@
 """NEXT 110: the nuclei templates of the installed tree that make a request outside the target, as one exclusion list.
 
-nuclei's Pass A, Pass B, `-as` and its tag picks can reach any template of the tree, and about a tenth of them (1472 of
-14225 in v10.5.2) send a request to a third party: a target's name or a secret found on its page, to a vendor's API, or an
-out-of-band (interactsh) URL. The guard hands every nuclei call `-et <this file>` (one engine-owned file, never ~1500 argv
-pairs; nuclei's `-et` takes a list file, checked with `nuclei -tl`, listing only). `outside_hosts` (nuclei_pass_a) is the
-detector. The list is cached per tree version in the engine's own cache folder, so the 10-20 s walk happens once per template
-update. It is a floor-plus: the 17 pinned paths (OUTSIDE_FETCH_TEMPLATES) are always in it. It fails closed: a tree that
-cannot be read, holds no template, or a list that cannot be written is an OutsideFetchError, and the guard refuses the
-nuclei call rather than run it unexcluded.
+nuclei's Pass A, Pass B, `-as` and its tag picks can reach any template of the tree, and about a seventh of them (2103
+of the 14247 template files of v10.5.2, measured 25 Nov) send a request to a third party: a target's name or a secret
+found on its page, to a vendor's API, or an out-of-band (interactsh) URL. The guard hands every nuclei call `-et <this
+file>` (one engine-owned file, never ~2100 argv pairs; nuclei's `-et` takes a list file, checked with `nuclei -tl`,
+listing only). `outside_hosts` (nuclei_pass_a) is the detector. The list is cached per tree version in the engine's own
+cache folder, so the walk (18 s cold on the scanner VM; the warm check 1.5 s, once per run: Guard memo + the web stage's
+pre-warm) happens once per template update. It is a floor-plus: the 17 pinned paths (OUTSIDE_FETCH_TEMPLATES) are always
+in it. It fails closed: a tree that cannot be read, holds no template, or a list that cannot be written is an
+OutsideFetchError, and the guard refuses the nuclei call rather than run it unexcluded.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from pathlib import Path
 from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES, outside_hosts
 from scanengine.run import private_mkdir
 
-DETECTOR = "outside-hosts/4"          # bump when outside_hosts changes what it flags: the cache then rebuilds
+DETECTOR = "outside-hosts/5"          # bump when outside_hosts changes what it flags: the cache then rebuilds
 HEADER = "# scan-console outside-fetch exclusions ({key}): one template path per line, relative to the templates dir\n"
 
 

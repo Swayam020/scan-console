@@ -242,10 +242,36 @@ _LOCAL_HOST = re.compile(r"^(localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|::1)$", re.I
 _SKIP_TOP = frozenset({"id", "info"})          # everything else of a template is read: a block a new nuclei adds is too
 _HOST_KEYS = frozenset({"host", "hosts", "address", "server", "hostname", "domain"})
 _NOT_A_REQUEST = frozenset({"matchers", "extractors", "matchers-condition"})      # the response's words, never sent
-_URL_HOST = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://(?:[^/\s@?#\\]{0,200}@)?(\[[0-9a-f:.%a-z0-9]{1,100}\]|[^/\s:\"'<>?#{}\\]+)", re.IGNORECASE)
-# an absolute-form request line, an `@Host:` override or a URL whose host is a template variable that is not the target's own
-_VAR_HOST = re.compile(r"(?:^[ \t]*@Host:[ \t]*(?:https?://)?|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://)"
-                       r"\{\{[ \t]*([A-Za-z_][\w-]*)", re.IGNORECASE | re.MULTILINE)      # (`GET {{path}}` has no scheme: a path)
+# A URL is found from its `://` (a literal search), then the scheme is checked in the <= 31 characters before it: a
+# letter, then up to 30 of [a-z0-9+.-] (F2: the old `[a-z][a-z0-9+.-]*://` was quadratic on a long word). It is not
+# anchored to a word start: a scheme glued to a percent-escape or a long word (`ReturnUrl=%2f%2fhttp://x`) is still a URL.
+_SCHEME_BEFORE = re.compile(r"[a-z][a-z0-9+.-]{0,30}\Z", re.IGNORECASE)    # searched in the 31 characters before `://`
+_URL_AFTER_SCHEME = re.compile(r"(?:[^/\s@?#\\]{0,200}@)?(\[[0-9a-f:.%a-z0-9]{1,100}\]|[^/\s:\"'<>?#{}\\]+)", re.IGNORECASE)
+# a URL or `@Host:` override whose host is a template variable that is not the target's own (`GET {{path}}`: a path)
+_VAR_AFTER_SCHEME = re.compile(r"\{\{[ \t]*([A-Za-z_][\w-]*)")
+_VAR_AT_HOST = re.compile(r"^[ \t]*@Host:[ \t]*(?:https?://)?\{\{[ \t]*([A-Za-z_][\w-]*)", re.IGNORECASE | re.MULTILINE)
+
+
+def _after_schemes(text: str):
+    """The index just past every `://` in `text` that a scheme ends at."""
+    i = text.find("://")
+    while i != -1:
+        if _SCHEME_BEFORE.search(text, max(0, i - 31), i):
+            yield i + 3
+        i = text.find("://", i + 3)
+
+
+def _url_hosts(text: str) -> list[str]:
+    """The host of every URL in `text` (`[v6]` hosts keep their brackets)."""
+    return [m.group(1) for at in _after_schemes(text) if (m := _URL_AFTER_SCHEME.match(text, at))]
+
+
+def _var_hosts(text: str) -> list[str]:
+    """The variable named as the host of every URL or `@Host:` line in `text` (NEXT 110 F3)."""
+    return [*_VAR_AT_HOST.findall(text),
+            *(m.group(1) for at in _after_schemes(text) if (m := _VAR_AFTER_SCHEME.match(text, at)))]
+
+
 _TARGET_VARS = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme", "path", "interactsh-url"})
 UNREADABLE = "<unreadable>"        # a template the detector cannot read or parse is excluded: nuclei may load what PyYAML refuses
 _HOST_LINE = re.compile(r"^\s*@?Host:\s*(?:https?://)?([^\s:{/]+)(?::\d+)?\s*$", re.IGNORECASE | re.MULTILINE)
@@ -286,10 +312,15 @@ def outside_hosts(path: Path) -> set[str]:
     request-side string of every protocol block (http/requests, javascript, dns, headless, network ...) is read after
     parsing: path, raw, body, headers, payloads, `variables` (template-level too), javascript code and args, dns name and
     resolvers. Found: a literal host in any URL (`https://x/`, an absolute-form request line, a URL in a query or body), an
-    `@Host:`/`Host:` line with or without a port, a literal domain after a variable (`{{Hostname}}.oast.me`), a bare domain
+    `@Host:`/`Host:` line with or without a port, a URL or `@Host:` aimed at a template variable that is not the
+    target's own (`GET http://{{hostval}}/`: the target used as a proxy to a payload host, NEXT 110 F3), a literal domain after a variable (`{{Hostname}}.oast.me`), a bare domain
     in `variables`, a dns resolver, and interactsh anywhere. A matcher or extractor word is the response's, never a
     request, and `{{BaseURL}}`-style hosts are the target's own. A structure cannot tell a target that fetches a URL
-    from one that only redirects to it, so both are flagged: the safe default is to exclude (NEXT 93 review m2, NEXT 110).
+    from one that only redirects to it, so an open-redirect template whose payload is a plain outside URL is flagged
+    too (NEXT 93 review m2). Not every one is: a percent-encoded (`%2F%2Fevil.example`) or protocol-relative
+    (`//evil.example`) payload is no literal URL here (the NEXT 110 review counted 53 at 41cd92f; one whose scheme is
+    glued to an escape, `%2f%2fhttp://x`, is flagged since). That costs no outside request: the target only answers
+    with a Location header, and the only 2 of them that follow redirects stay on the target's own host.
     A template that cannot be read or parsed gives `{UNREADABLE}`: it is excluded (fail closed)."""
     try:
         data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
@@ -304,10 +335,10 @@ def outside_hosts(path: Path) -> set[str]:
     for key, text in parts:
         if re.search(r"interactsh", text, re.IGNORECASE):
             found.add("interactsh")
-        for host in (*_URL_HOST.findall(text), *_HOST_LINE.findall(text), *_after_variable(text)):
+        for host in (*_url_hosts(text), *_HOST_LINE.findall(text), *_after_variable(text)):
             if _outside(host):
                 found.add(host)
-        for var in _VAR_HOST.findall(text):                  # NEXT 110 F3: the target as a proxy to a payload host
+        for var in _var_hosts(text):                  # NEXT 110 F3: the target as a proxy to a payload host
             if var.lower() not in _TARGET_VARS:
                 found.add("{{" + var + "}}")
         names = key.lower().split("/")
