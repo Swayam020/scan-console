@@ -1092,6 +1092,20 @@ def test_a_started_tool_sees_no_proxy_variable(ctx, tmp_path, monkeypatch, dump_
     assert not [n for n in seen if n.upper() in PROXY_VARS], sorted(seen)
 
 
+def test_every_nuclei_call_excludes_the_outside_fetching_templates_before_its_limits(ctx, tmp_path):
+    """NEXT 93: -et for each pinned template (the nuclei -exclude-templates flag, relative to the templates dir)."""
+    from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    excluded = [argv[i + 1] for i, a in enumerate(argv) if a == "-et"]
+    assert excluded == list(OUTSIDE_FETCH_TEMPLATES) and OUTSIDE_FETCH_TEMPLATES
+    assert argv[-4:] == ["-rl", "50", "-c", "10"] and max(i for i, a in enumerate(argv) if a == "-et") < argv.index("-rl")
+
+
+def test_a_caller_cannot_pass_its_own_exclusions_to_nuclei(ctx, tmp_path):
+    with pytest.raises(Refused):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-et", "http/x.yaml"])
+
+
 # NEXT 105: nuclei, httpx and naabu read $XDG_CONFIG_HOME/<tool>/config.yaml (else ~/.config/...) IN ADDITION to any
 # -config flag, so a `proxy:` or `dashboard:` key there would route target traffic or upload results with no variable
 # set. The guard moves the default's place to an engine-owned folder holding an empty config.yaml.

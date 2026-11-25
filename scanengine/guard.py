@@ -93,6 +93,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
+from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
 from scanengine.run import private_mkdir
 from scanengine.tools import scrubbed_environ
 
@@ -318,7 +319,10 @@ class Guard:
         # belt: refuse to stack a second copy if a grammar change ever put them back
         if "-rl" in final or "-c" in final:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
-        return [*final, "-rl", str(nuclei_rl(capped)), "-c", str(capped.web_concurrency)]
+        if "-et" in final:
+            raise Refused("nuclei's template exclusions are injected by the guard and cannot appear in the call")
+        excluded = [arg for rel in OUTSIDE_FETCH_TEMPLATES for arg in ("-et", rel)]    # NEXT 93: nothing fetches outside
+        return [*final, *excluded, "-rl", str(nuclei_rl(capped)), "-c", str(capped.web_concurrency)]
 
     def _httpx_limits(self, final: list[str]) -> list[str]:
         """httpx takes the run's caps too (audit 5): -rl/-t, min(run web caps, httpx's own 50/10).

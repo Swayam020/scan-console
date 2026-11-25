@@ -597,7 +597,6 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
         "http/exposures/logs", "http/exposures/backups",
         "http/exposures/apis/swagger-api.yaml",
         "http/misconfiguration/http-missing-security-headers.yaml",
-        "http/misconfiguration/proxy/open-proxy-external.yaml",
         "http/misconfiguration/webdav-enabled.yaml"]
     assert t_vals[:5] == list(PASS_A_EXPOSURE_DIRS)
     assert "http/technologies" not in t_vals and "http/exposed-panels" not in t_vals
@@ -613,9 +612,9 @@ def test_web_runs_two_nuclei_passes_and_records_per_pass_counts(tmp_path):
     assert result.state == "done"
     assert result.counts["urls"] == 1
     assert result.counts["findings"] == 2
-    assert result.counts["pass_a_rule"] == "A-recommended/v2"
-    assert result.counts["pass_a_templates_selected"] == 10
-    assert result.counts["pass_a_missing"] == 50        # 59 allowlisted, 9 held by this tree
+    assert result.counts["pass_a_rule"] == "A-recommended/v5"
+    assert result.counts["pass_a_templates_selected"] == 9
+    assert result.counts["pass_a_missing"] == 50        # 58 allowlisted, 8 held by this tree
     assert result.counts["pass_a_total_requests"] == 230
     assert result.counts["pass_a_requests_per_service"] == 230
     assert result.counts["pass_b_total_requests"] == "not available"
