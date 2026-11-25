@@ -90,6 +90,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
+from scanengine.tools import scrubbed_environ
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
@@ -149,21 +150,6 @@ class WindowEnded(Stopped):
     run: the same stop, differently explained."""
 
     stage_reason = WINDOW_ENDED
-
-
-# No tool may upload results or fetch from outside because of what the engine's environment holds
-# (NEXT 91 N1, 25 Nov): ProjectDiscovery's nuclei/httpx/naabu read PDCP_API_KEY, PDCP_API_SERVER,
-# PDCP_TEAM_ID, PDCP_DASHBOARD_URL and ENABLE_CLOUD_UPLOAD(S) (results to its cloud; strings of the
-# pinned binaries), and testssl reads PHONE_OUT (CRL/OCSP fetches, testssl.sh:155). The whole PDCP_
-# family goes, so a new name in a later release is covered too; everything else is inherited.
-PHONE_HOME_PREFIXES = ("PDCP_",)
-PHONE_HOME_NAMES = frozenset({"ENABLE_CLOUD_UPLOAD", "ENABLE_CLOUD_UPLOADS", "PHONE_OUT"})
-
-
-def scrubbed_environ() -> dict[str, str]:
-    """The engine's environment without any phone-home variable, as a fresh dict per call."""
-    return {name: value for name, value in os.environ.items()
-            if name not in PHONE_HOME_NAMES and not name.startswith(PHONE_HOME_PREFIXES)}
 
 
 class Guard:

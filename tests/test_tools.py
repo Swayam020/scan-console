@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -103,6 +104,22 @@ def recorder(stdout="", stderr=""):
         calls.append((cmd, kwargs))
         return SimpleNamespace(stdout=stdout, stderr=stderr)
     return run, calls
+
+
+@pytest.mark.parametrize("name", ["nuclei", "httpx", "naabu", "testssl", "nmap"])
+def test_a_version_probe_starts_without_a_phone_home_variable(name, monkeypatch):
+    """NEXT 91 N1 (env-strip review MAJOR-1): the version probes run on every scan, at the console's
+    launch gate and in doctor, so they get the same scrubbed environment as a scan call."""
+    for var in ("PDCP_API_KEY", "PDCP_SOMETHING_NEW", "ENABLE_CLOUD_UPLOAD", "PHONE_OUT",
+                "GITHUB_TEMPLATE_REPO", "NUCLEI_CONFIG_DIR"):
+        monkeypatch.setenv(var, "x")
+    monkeypatch.setenv("KEEP_ME", "yes")
+    run, calls = recorder("")
+    tools.version(name, f"/usr/bin/{name}", run=run)
+    env = calls[0][1]["env"]
+    assert not [v for v in env if v.startswith("PDCP_") or v in tools.PHONE_HOME_NAMES], sorted(env)
+    assert {"ENABLE_CLOUD_UPLOAD", "PHONE_OUT", "GITHUB_TEMPLATE_REPO", "NUCLEI_CONFIG_DIR"} <= tools.PHONE_HOME_NAMES
+    assert env["KEEP_ME"] == "yes" and env["PATH"] == os.environ["PATH"]
 
 
 def test_version_argv_is_fixed_local_and_capped():

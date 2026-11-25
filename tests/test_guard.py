@@ -1046,7 +1046,7 @@ def dump_env_tool(tmp_path):
 
 
 @pytest.mark.parametrize("tool", ["nmap", "nxc", "testssl-mass"])
-def test_no_tool_inherits_a_phone_home_variable(ctx, tmp_path, monkeypatch, dump_env_tool, tool):
+def test_no_tool_inherits_a_phone_home_variable(ctx, tmp_path, monkeypatch, tool):
     for name, value in PHONE_HOME.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("PDCP_SOMETHING_NEW", "x")             # the whole PDCP_ family, not a list
