@@ -103,22 +103,15 @@ def _last_scan(runs: Path) -> str | None:
 
 
 def _lines(f: Path, site: str) -> list:
+    """The lines a scope file contributes: none when it is still the template's own copy (its addresses
+    are documentation examples, never spread to a new site), else its parsed lines."""
     try:
+        template = onboarding.TEMPLATE_DIR / f.name
+        if template.is_file() and f.is_file() and f.read_bytes() == template.read_bytes():
+            return []
         return load_cidrs(f)
     except (ValueError, OSError) as exc:
         raise CoverRefused(site, f"{f.name} cannot be read: {exc}") from exc
-
-
-def _count(f: Path) -> int:
-    """How many lines a scope file holds: parsed when it parses, else the non-comment, non-blank lines."""
-    try:
-        return len(load_cidrs(f))
-    except (ValueError, OSError):
-        try:
-            return sum(1 for x in f.read_text(encoding="utf-8", errors="replace").splitlines()
-                       if x.strip() and not x.lstrip().startswith("#"))
-        except OSError:
-            return 0
 
 
 def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[CoverItem]:

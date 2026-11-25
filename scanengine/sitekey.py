@@ -3,7 +3,7 @@
 A per-network site is named `net-` plus 10 hex of a hash of the network's CIDR and its gateway MAC: no
 address text in the name, so two clients on one private range with different gateways never share a
 site. The key is NOT a secret (a CIDR-only key hashes back from the private /24s): treat it like an
-address. Pure functions over the sites and runs folders; nothing here writes.
+address. Pure functions over the sites and runs folders; only `write_union` writes, once, at draft creation.
 """
 import hashlib
 import ipaddress
@@ -47,47 +47,23 @@ def _union_block(sources: dict[str, list[str]]) -> str:
 
 
 def write_union(site_dir: Path, files: dict[str, dict[str, list[str]]]) -> None:
-    """Rewrite scope.deny and scope.fragile of a site WE made as the template's comment header plus the
+    """Write scope.deny and scope.fragile of a site WE just made as the template's comment header plus the
     labelled lines copied from covering sites (`files`: file name -> {cidr: [source site, ...]}); an empty
-    mapping leaves the header alone. Only ever called on a machine-written site (an orphan)."""
+    mapping leaves the header alone. CREATE-ONLY (QSPN-DRAFT-25N): a file that already holds anything but
+    the template's own copy or its header is refused (ValueError), so an edit of a draft is never undone."""
     for fname in ("scope.deny", "scope.fragile"):
         template = onboarding.TEMPLATE_DIR / fname
         header = onboarding._comment_header(template.read_text(encoding="utf-8"))
-        onboarding._replace_text(Path(site_dir) / fname, header + _union_block(files.get(fname, {})))
-
-
-def _machine_written(f: Path, template: Path) -> bool:
-    """A deny or fragile file still the template's own copy, its comment header, or that header plus
-    lines each labelled with the covering site they were copied from (`write_union`); a missing file is
-    not machine-written (fail closed)."""
-    if not f.is_file() or not template.is_file():
-        return False
-    data = f.read_bytes()
-    header = onboarding._comment_header(template.read_text(encoding="utf-8"))
-    if data in (template.read_bytes(), header.encode("utf-8")):
-        return True
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    if not text.startswith(header):
-        return False
-    prev = ""
-    for line in text[len(header):].splitlines():
-        if line.strip() and not line.startswith("#"):
-            try:
-                ipaddress.IPv4Network(line.strip())
-            except ValueError:
-                return False
-            if not prev.startswith(LABEL):         # an unlabelled line is a hand edit
-                return False
-        prev = line
-    return True
+        f = Path(site_dir) / fname
+        if f.read_bytes() not in (template.read_bytes(), header.encode("utf-8")):
+            raise ValueError(f"{fname}: the union is written once, at creation; this file already holds more")
+        onboarding._replace_text(f, header + _union_block(files.get(fname, {})))
 
 
 def site_state(sites_root: Path, runs_root: Path, name: str) -> State:
     """absent: no folder. orphan: made but never confirmed: no acknowledgement, no run folder, no
-    engagement, and machine-written scope files. in_use: anything else. A hand edit of site.yml,
+    engagement, and a scope.allow still marked ours. in_use: anything else. A draft's deny and fragile
+    files are never looked at: whatever the operator edited is reused as it stands (QSPN-DRAFT-25N). A hand edit of site.yml,
     rules.yml or scope.hosts is NOT looked for: it is adopted, and what matters is shown and bound
     on the confirm screen."""
     if not NAME_RE.fullmatch(name or ""):
@@ -106,9 +82,9 @@ def site_state(sites_root: Path, runs_root: Path, name: str) -> State:
     if not (allow.is_file() and onboarding._ours_to_rewrite(allow)):
         return "in_use"
     for fname in ("scope.deny", "scope.fragile"):
-        if not _machine_written(d / fname, onboarding.TEMPLATE_DIR / fname):
-            return "in_use"
-    return "orphan"
+        if not (d / fname).is_file():
+            return "in_use"                                 # a missing scope file: fail closed
+    return "orphan"                                         # a draft: its bytes, edited or not, are shown and bound
 
 
 def free_key(sites_root: Path, runs_root: Path, cidr: str, mac: str | None) -> str | None:

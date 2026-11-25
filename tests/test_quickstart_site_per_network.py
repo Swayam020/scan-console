@@ -20,6 +20,7 @@ from scanengine import authority, cli, estimate, hostnet, onboarding, scopeprop
 from scanengine.intensity import DEFAULT_INTENSITY, resolve_intensity
 from scanengine.onboarding import PROPOSED_MARK, SiteDraft, new_site, write_proposed_scope
 from scanengine.sitekey import site_key
+from scanengine.scope import load_cidrs
 from test_authorisation import MAC1, MAC2, texts
 from test_quickstart import NET_A, NET_B, SITE, fresh, quiet_network, run_calls  # noqa: F401  (fresh is a fixture)
 from test_quickstart_json import FLAG_KEYS, KEYS, quick_json
@@ -412,7 +413,7 @@ def test_new_site_is_idempotent_and_its_confirm_lands_on_the_same_site(fresh, mo
     assert (fresh / "runs" / KEY / R1).is_dir() and not (fresh / "runs" / doc["site"]).exists()
 
 
-@pytest.mark.parametrize("state", ["ack_no_run", "run_no_ack", "hand_deny", "hand_fragile", "hand_allow"])
+@pytest.mark.parametrize("state", ["ack_no_run", "run_no_ack", "hand_allow"])
 def test_new_site_takes_the_next_n_and_leaves_the_old_site_byte_identical(fresh, monkeypatch, capsys, state):
     on_host(monkeypatch, texts(**A))
     quiet_network(monkeypatch)
@@ -426,10 +427,6 @@ def test_new_site_takes_the_next_n_and_leaves_the_old_site_byte_identical(fresh,
         write_proposed_scope(d, (NET_A,), replace=False)
         if state == "run_no_ack":
             (fresh / "runs" / KEY / R3).mkdir(parents=True)
-        elif state == "hand_deny":
-            (d / "scope.deny").write_text((d / "scope.deny").read_text() + "192.0.2.9/32\n")
-        elif state == "hand_fragile":
-            (d / "scope.fragile").write_text((d / "scope.fragile").read_text() + "192.0.2.50/32\n")
         else:
             (d / "scope.allow").write_text("192.0.2.0/24\n")                   # no PROPOSED_MARK
     before = tree(fresh)
@@ -705,6 +702,141 @@ def test_an_exact_winner_shows_the_other_sites_lines_as_a_warning_and_its_files_
     assert "warning" in lines and "local" in lines and HOST_DENY in lines and PLC in lines
     assert doc["screen"]["binds"]["fragile"] == [] and doc["screen"]["binds"]["deny"] == []   # not applied
     assert {p.name: p.read_bytes() for p in key_dir(fresh).iterdir() if p.is_file()} == own
+
+
+# -- QSPN-DRAFT-25N: a draft is written once, reused as it stands; a call that wrote stops ----------------
+
+def draft_with_union(capsys, monkeypatch, fresh):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    hand_site(fresh, "local", deny=(HOST_DENY,), fragile=(PLC,))
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)
+    assert doc["status"] == "ask" and doc["site"] == KEY
+    return doc["screen"]["token"]
+
+
+@pytest.mark.parametrize("edit", ["widen_in_place", "add_under_home_label", "delete_pair", "add_unlabelled"])
+def test_an_edited_draft_is_never_rewritten_the_old_token_never_scans_and_the_new_screen_shows_the_edit(
+        fresh, monkeypatch, capsys, edit):
+    t2 = draft_with_union(capsys, monkeypatch, fresh)
+    f = key_dir(fresh) / "scope.fragile"
+    text = f.read_text()
+    edited = {"widen_in_place": text.replace(PLC, "192.0.2.48/29"),
+              "add_under_home_label": text + "# from site mine\n192.0.2.99/32\n",
+              "delete_pair": text.replace(f"# from site local\n{PLC}\n", ""),
+              "add_unlabelled": text + "192.0.2.98/32\n"}[edit]
+    assert edited != text
+    f.write_text(edited)
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1, "--i-am-authorised", t2)
+    assert rc == 2 and doc["status"] == "ask" and doc["screen"]["token"] != t2
+    assert f.read_text() == edited and not (fresh / "runs" / KEY).exists()          # the edit survives
+    assert doc["screen"]["binds"]["fragile"] == [str(n) for n in load_cidrs(f)]       # the screen shows it
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1, "--i-am-authorised", doc["screen"]["token"])
+    assert rc == 0 and doc["status"] == "ran" and f.read_text() == edited
+
+
+def test_a_widening_first_made_on_the_confirming_call_never_scans_on_the_old_token(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    t = doc["screen"]["token"]
+    allow = key_dir(fresh) / "scope.allow"
+    allow.write_text(PROPOSED_MARK + "\n192.0.2.0/25\n")           # narrowed by hand, mark kept: propose may rewrite
+    rc, doc, _ = call(capsys, "--run-id", R1, "--i-am-authorised", t)
+    assert rc == 2 and doc["status"] == "ask"             # the call's own write: one stop on the screen it shows
+    assert "192.0.2.0/24" in allow.read_text() and not (fresh / "runs" / KEY).exists()
+    rc, doc, _ = call(capsys, "--run-id", R1, "--i-am-authorised", doc["screen"]["token"])
+    assert rc == 0 and doc["status"] == "ran"
+
+
+def test_the_repeat_after_a_stop_writes_nothing(fresh, monkeypatch, capsys):
+    t2 = draft_with_union(capsys, monkeypatch, fresh)
+    before = tree(fresh)
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1, "--i-am-authorised", "wrong")
+    assert rc == 2 and tree(fresh) == before
+
+
+def test_the_union_also_copies_from_a_coverer_that_cannot_be_used(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    hand_site(fresh, "narrow", allow=("192.0.2.0/25",), fragile=(PLC,))      # use is null: allow is not the network
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)
+    assert doc["status"] == "ask" and doc["site"] == KEY
+    assert f"# from site narrow\n{PLC}\n" in (key_dir(fresh) / "scope.fragile").read_text()
+
+
+def test_a_coverer_whose_deny_and_fragile_are_the_templates_copy_contributes_no_lines(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    d = hand_site(fresh, "plain")
+    for fname in ("scope.deny", "scope.fragile"):
+        (d / fname).write_bytes((EXAMPLE / fname).read_bytes())
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)
+    assert doc["status"] == "ask"
+    assert "from site" not in (key_dir(fresh) / "scope.deny").read_text()
+    assert "from site" not in (key_dir(fresh) / "scope.fragile").read_text()
+    assert doc["screen"]["binds"]["deny"] == [] and doc["screen"]["binds"]["fragile"] == []
+
+
+def test_an_unparseable_allow_coverer_with_an_unreadable_fragile_file_refuses_naming_it(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    d = hand_site(fresh, "broken")
+    (d / "scope.allow").write_text("192.0.2.0/24 and more\n")
+    (d / "scope.fragile").write_text("not a cidr\n")
+    before = tree(fresh)
+    rc, doc, err = call(capsys, "--new-site")
+    assert rc == 2 and doc["status"] == "refused" and "broken" in err and "scope.fragile" in err
+    assert tree(fresh) == before
+
+
+def test_use_site_of_a_site_that_cannot_be_used_refuses_even_with_a_hand_computed_token(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    hand_site(fresh, "narrow", allow=("192.0.2.0/25",))
+    rc, doc, _ = call(capsys)
+    assert doc["status"] == "ask" and item(doc, "narrow")["use"] is None
+    before = tree(fresh)
+    rc, doc, _ = call(capsys, "--use-site", "narrow", "--i-am-authorised", "0" * 64)
+    assert rc == 2 and doc["status"] == "ask" and doc["cover"] is not None and tree(fresh) == before
+
+
+def test_warning_lines_are_only_what_the_winner_lacks(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
+    (key_dir(fresh) / "scope.fragile").write_text(f"{PLC}\n")                        # the winner already holds PLC
+    hand_site(fresh, "local", deny=(HOST_DENY,), fragile=(PLC,))
+    rc, doc, _ = call(capsys, "--run-id", R2)
+    warn = [l for l in doc["screen"]["lines"] if l.lstrip().startswith("warning:")]
+    assert any(HOST_DENY in l for l in warn) and not any(PLC in l for l in warn)
+    (key_dir(fresh) / "scope.deny").write_text(f"{HOST_DENY}\n")                      # now it lacks nothing
+    rc, doc, _ = call(capsys, "--run-id", R2)
+    assert not [l for l in doc["screen"]["lines"] if l.lstrip().startswith("warning:")]
+
+
+def test_copied_lines_are_sorted_by_address_like_the_file(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    hand_site(fresh, "local", fragile=("192.0.2.100/32", "192.0.2.9/32"))
+    rc, doc, _ = call(capsys, "--new-site")
+    copied = [l for l in doc["screen"]["lines"] if "copied:" in l]
+    assert ["192.0.2.9/32" in copied[0], "192.0.2.100/32" in copied[1]] == [True, True]
+
+
+def test_a_stop_on_the_use_site_path_keeps_use_site_in_again():
+    ns = Namespace(site=None, site_per_network=True, profile="standard", remove=[], use_site="local")
+    assert cli._quickstart_line(ns) == "scan quickstart --site-per-network --use-site local"
+
+
+def test_the_proposal_site_is_null_on_exact_and_use_site_asks_and_the_key_site_on_a_create_ask(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    assert doc["proposal"]["site"] == KEY                                    # the key-site create ask
+    call(capsys, "--run-id", R1, "--i-am-authorised", doc["screen"]["token"])
+    rc, doc, _ = call(capsys, "--run-id", R2)                                 # the exact winner's ask
+    assert doc["status"] == "ask" and doc["proposal"]["site"] is None      # the siteless proposal
+    hand_site(fresh, "local")
+    hand_site(fresh, "other")
+    rc, doc, _ = call(capsys, "--use-site", "local")
+    assert doc["proposal"]["site"] is None
 
 
 # -- T7: the contract and the help say what the flag does (spec §6.3) -------------------------------------

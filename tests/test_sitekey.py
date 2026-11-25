@@ -84,7 +84,7 @@ def test_state_absent_and_orphan(roots):
     assert site_state(sites, runs, "net-def") == "orphan"
 
 
-@pytest.mark.parametrize("what", ["ack", "run_folder", "deny_line", "fragile_line", "hand_allow",
+@pytest.mark.parametrize("what", ["ack", "run_folder", "hand_allow",
                                   "engagement", "no_scope_file"])
 def test_state_in_use(roots, what):
     sites, runs = roots
@@ -93,10 +93,6 @@ def test_state_in_use(roots, what):
         (d / ACK_FILE).write_text("{}")
     elif what == "run_folder":
         (runs / "net-x" / "20261125_100000").mkdir(parents=True)
-    elif what == "deny_line":
-        (d / "scope.deny").write_text((d / "scope.deny").read_text() + "192.0.2.9/32\n")
-    elif what == "fragile_line":
-        (d / "scope.fragile").write_text((d / "scope.fragile").read_text() + "192.0.2.50/32\n")
     elif what == "hand_allow":
         (d / "scope.allow").write_text("192.0.2.0/25\n")        # no PROPOSED_MARK, not the template
     elif what == "engagement":
@@ -192,14 +188,30 @@ def test_a_runs_folder_without_its_site_folder_is_in_use(roots):
     assert site_state(sites, runs, "net-gone") == "in_use"
 
 
-def test_an_orphan_with_a_labelled_union_block_is_still_an_orphan_a_bare_added_line_is_not(roots):
+@pytest.mark.parametrize("edit", ["bare_deny", "bare_fragile", "label_edited", "pair_removed"])
+def test_a_draft_edited_by_hand_is_still_an_orphan_never_in_use(roots, edit):
+    """QSPN-DRAFT-25N: an unconfirmed key site is a draft, reused as it stands whatever was edited;
+    site_state does not look at labels or headers."""
     from scanengine.sitekey import write_union
     sites, runs = roots
     d = machine_written(sites, "net-u")
     write_union(d, {"scope.fragile": {"192.0.2.50/32": ["local"]}, "scope.deny": {"192.0.2.9/32": ["a", "b"]}})
-    assert "# from site a, b\n192.0.2.9/32\n" in (d / "scope.deny").read_text()
+    f = d / ("scope.deny" if edit == "bare_deny" else "scope.fragile")
+    if edit in ("bare_deny", "bare_fragile"):
+        f.write_text(f.read_text() + "192.0.2.10/32\n")
+    elif edit == "label_edited":
+        f.write_text(f.read_text().replace("# from site local", "# mine"))
+    else:
+        f.write_text(f.read_text().replace("# from site local\n192.0.2.50/32\n", ""))
     assert site_state(sites, runs, "net-u") == "orphan"
-    write_union(d, {"scope.fragile": {"192.0.2.50/32": ["local"]}, "scope.deny": {"192.0.2.9/32": ["a", "b"]}})
-    assert (d / "scope.fragile").read_text().count("192.0.2.50/32") == 1              # rewriting is idempotent
-    (d / "scope.deny").write_text((d / "scope.deny").read_text() + "192.0.2.10/32\n")  # unlabelled: a hand edit
-    assert site_state(sites, runs, "net-u") == "in_use"
+
+
+def test_write_union_is_create_only_it_refuses_a_file_that_already_holds_a_line(roots):
+    from scanengine.sitekey import write_union
+    sites, runs = roots
+    d = machine_written(sites, "net-w")
+    write_union(d, {"scope.fragile": {"192.0.2.50/32": ["local"]}})        # the header only: allowed
+    before = (d / "scope.fragile").read_bytes()
+    with pytest.raises(ValueError, match="creation"):
+        write_union(d, {"scope.fragile": {"192.0.2.51/32": ["local"]}})    # a second write would undo an edit
+    assert (d / "scope.fragile").read_bytes() == before
