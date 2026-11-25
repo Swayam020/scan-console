@@ -747,8 +747,30 @@ def test_5e_c_no_decision_id_in_visible_text():
 def test_5e_s1_a_run_without_a_report_makes_no_report_request():
     frame = (UI / "frame.js").read_text()
     assert "report.html = flag.html === true ? await headOk(" in frame and "report.pdf = flag.pdf === true ? await headOk(" in frame
-    assert "function markReport() { feed.meta.run = { ...feed.meta.run, report: { html: true, pdf: true } }; return probeReport(); }" in frame
     assert "markReport," in frame and "ctx.markReport()" in (UI / "pages" / "reports.js").read_text()
+
+
+def test_next87_m2_make_report_rereads_which_files_the_run_has():
+    # NEXT 87 m2: "Make report" no longer assumes a PDF was written (a failed print leaves report.html only): the page asks the
+    # feed again, whose run.report says which files the run folder holds now, and probes only those
+    frame = (UI / "frame.js").read_text()
+    assert "report: { html: true, pdf: true }" not in frame
+    mark = frame[frame.index("async function markReport()"):]
+    mark = mark[:mark.index("\n}\n")]
+    assert "await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`)" in mark
+    assert "report: fresh?.run?.report || {}" in mark and "return probeReport();" in mark
+    reports = (UI / "pages" / "reports.js").read_text()
+    assert "ctx.probeReport()" not in reports        # every outcome re-reads the files: a 503 after report.html was written included
+
+
+def test_next87_m1_possible_reads_as_the_client_report_says():
+    # NEXT 87 m1: one wording for the possible tier, the client report's (report.html:173)
+    words = "the distribution has most likely patched"
+    assert words in (APP_DIR.parent / "scanengine" / "templates" / "report.html").read_text()
+    files = _ui_files(".js")
+    assert not [f for f in files if "maker may already" in f.read_text().lower()]
+    assert "possible: 'Possible: the distribution has most likely patched it, not confirmed'" in (UI / "model.js").read_text()
+    assert "hint: 'The distribution has most likely patched it, not confirmed'" in (UI / "pages" / "vulns.js").read_text()
 
 
 def test_5e_p1_a_level_row_reads_a_dash_when_the_check_did_not_run():

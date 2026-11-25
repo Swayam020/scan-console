@@ -35,7 +35,7 @@ export function mount(host, feed, ctx) {
     const body = new URLSearchParams({ token: ctx.token });
     const ok = await postForm(`/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/report`, body);
     ctx.toast(ok === 'slow' ? '<b>The report is taking longer than usual.</b> It appears here when it is ready.' : ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
-    if (ok === true || ok === 'slow') await ctx.markReport(); else await ctx.probeReport();
+    await ctx.markReport();                                // every outcome: a failed print may still have written report.html
   }
   const onClick = (e) => { if (e.target.closest('[data-make-report]')) { e.preventDefault(); makeReport(); } };
   host.addEventListener('click', onClick);
