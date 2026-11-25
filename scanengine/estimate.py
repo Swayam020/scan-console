@@ -109,7 +109,10 @@ def _ports(c: dict, i: Intensity) -> int | None:
     if ports is None:
         return None
     confirm = hosts * CONFIRM_S_PER_LIVE_HOST
-    extra = _int(c, "extra") or 0           # the extra call: its ports on every live host, same rate
+    # the extra call: its ports on every live host, same rate. An upper bound since DQ1: the site's
+    # fragile hosts get only the profile's and the site's ports (their own call, one more tool
+    # start when it runs, not billed), so the split only removes probes
+    extra = _int(c, "extra") or 0
     if c.get("naabu", True):
         rate = naabu_rate(i, hosts)
         return math.ceil(hosts * (ports + extra) / rate + confirm)

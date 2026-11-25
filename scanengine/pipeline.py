@@ -96,7 +96,8 @@ def _counts_in(name: str, state: RunState, ctx: StageContext) -> dict:
         naabu = usable(ctx, "naabu") is not None
         out = {"hosts": live, "naabu": naabu, "ports": ctx.profile.get("top_ports", 100)}
         # the extra call's ports from the helper the ports stage calls, with the stage's own inputs
-        # (Z4); a broken ruleset bills what the stage then scans and records why
+        # (Z4); a broken ruleset bills what the stage then scans and records why. Billed on every
+        # live host: the upper bound, as site-fragile hosts get fewer of them (DQ1)
         extra, why = autofragile.extra_ports_or_why(ctx.profile, ctx.ports_extra, ctx.config_dir,
                                                     ctx.site_rules, naabu)
         out["extra"] = len(extra)
