@@ -12,6 +12,7 @@ let C = null;                            // the frame's page context (the form t
 let topBtn = null, topLabel = null, topWord = '', onState = null, btnTimer = null;
 let pending = false;                     // a call is on its way: one click = one POST (QSPN-DRAFT-2)
 let calls = [];                          // what each call button of the shown screen posts (index = data-call)
+let building = [];                       // the calls of the screen being built; draw() makes them the shown ones
 let shownId = null;                      // the answer id of the shown screen (P3-ANSWER-BIND-25N)
 let page = null;                         // the mounted page: { refresh }
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
@@ -69,7 +70,7 @@ function gridOf(a) {
 
 // ---------- calls: every call button is made here, and every click goes through send() ----------
 function callBtn(label, fields, cls = '', sub = '') {
-  const i = calls.push(Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, String(v ?? '')]))) - 1;
+  const i = building.push(Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, String(v ?? '')]))) - 1;
   return `<button type="button" class="btn ${esc(cls)}" data-call="${esc(i)}">${sub ? `<b class="mono">${esc(label)}</b><small>${esc(sub)}</small>` : esc(label)}</button>`;
 }
 function disableCalls() {
@@ -85,8 +86,9 @@ async function send(fields) {
   try { return await postForm('/ui/scan', body); } finally { pending = false; }
 }
 // After a call: read the state once (a 409 running shows the Scanning card; a refused click shows "out of date").
+// Anything but a 2xx or a slow answer is a refused click, a busy answer too.
 function afterCall(r) {
-  clickRefused = r === false;
+  clickRefused = r !== true && r !== 'slow';
   if (page) page.refresh(); else readButton();
 }
 async function onClick(e) {
@@ -117,7 +119,7 @@ function publish(st) {
 async function readButton() {
   clearTimeout(btnTimer); btnTimer = null;
   try { publish(await getJSON('/api/scan/state')); } catch { /* the button keeps its last state */ }
-  if (lastPhase === 'running' && !page) btnTimer = setTimeout(readButton, 10000);
+  if ((lastPhase === 'starting' || lastPhase === 'running') && !page) btnTimer = setTimeout(readButton, 10000);
 }
 export function wireButton(btn, ctx) {
   C = ctx; topBtn = btn; onState = typeof ctx?.onState === 'function' ? ctx.onState : null;
@@ -170,7 +172,7 @@ function startScreen() {
   return `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div>`;
 }
 function staleScreen() {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>This screen is out of date: ask again</h2><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>This screen is out of date: ask again</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function noAnswerScreen(st) {
   return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
@@ -229,8 +231,12 @@ function coverCard(item) {
   return `<div class="panel sc-cover"><div class="panel-b"><h3>${esc(item.display_name)}</h3><div class="mono steel sc-sm">${esc(item.site)}</div>
     <p>${esc(KIND[item.created_kind] || item.created_kind)} ${esc(dayTime(item.created))}</p>
     <p>last scan ${esc(item.last_scan ? dayTime(item.last_scan) : 'never')}</p>
-    <p class="steel sc-sm"><span class="mono">${esc(list(sc.allow).join(', '))}</span> · ${esc(sc.deny_lines)} never-touched lines · ${esc(sc.fragile_lines)} fragile lines</p>
+    <p class="steel sc-sm"><span class="mono">${esc(list(sc.allow).join(', '))}</span>${countLine(sc.deny_lines, 'never-touched')}${countLine(sc.fragile_lines, 'fragile')}</p>
     ${item.use ? callBtn('I am authorised: scan with this site', { action: 'use_site', site: item.site, ack: item.use.token }, 'primary') : `<p class="sc-why">${esc(item.why)}</p>`}</div></div>`;
+}
+// " · 1 never-touched line", " · 2 fragile lines"; nothing when the engine sent no count
+function countLine(n, word) {
+  return n == null || !Number.isFinite(Number(n)) ? '' : ` · ${esc(n)} ${esc(word)} ${Number(n) === 1 ? 'line' : 'lines'}`;
 }
 function pageHTML() {
   return `<div class="page sc-page" data-testid="scan-page"><div class="page-head"><div><h1>Scan this network</h1></div></div>
@@ -248,10 +254,14 @@ export function mount(host, ctx) {
   function draw(st) {
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
     clickRefused = false;
-    calls = [];
+    const next = [];
+    building = next;
+    const html = screenHTML(st, refused);
+    const stepsHtml = stepsHTML(st, refused);
+    calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
-    body.innerHTML = screenHTML(st, refused);
-    steps.innerHTML = stepsHTML(st, refused);
+    body.innerHTML = html;
+    steps.innerHTML = stepsHtml;
     if (pending) disableCalls();
   }
   // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)

@@ -139,7 +139,7 @@ def _args(inner):
 # HTML builders: functions in page.js that return markup built by the same rules (each is checked below)
 BUILDERS = ("callBtn", "scanningCard", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
             "noAnswerScreen", "refusedScreen", "chooseScreen", "askScreen", "coverScreen", "coverCard", "ranScreen",
-            "banners", "agreement", "lineRow", "confirmBar", "gridPanel")
+            "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine")
 SAFE_CALLS = ("esc",) + BUILDERS
 
 
@@ -231,8 +231,12 @@ def test_screen_lines_are_escaped():
     for name in BUILDERS:
         rets = _returns(_function_body(page, name))
         assert rets and all(_safe(r) for r in rets), (name, rets)
-    rhs = [page[m.end():_end_of_code(page, m.end(), ";", [])] for m in re.finditer(r"\.innerHTML\s*=", page)]
-    assert len(rhs) == 3 and all(_safe(r) for r in rhs), rhs
+    rhs = [page[m.end():_end_of_code(page, m.end(), ";", [])].strip() for m in re.finditer(r"\.innerHTML\s*=", page)]
+    # a sink may take a local built once, right before, by a safe expression (draw builds first, then assigns)
+    built = {m.group(1): page[m.end():_end_of_code(page, m.end(), ";", [])] for m in re.finditer(r"\bconst (\w+) = ", page)}
+    ok = lambda r: _safe(r) or (re.fullmatch(r"\w+", r) is not None and len(re.findall(r"\bconst " + r + r" = ", page)) == 1
+                                and _safe(built.get(r, "")))
+    assert len(rhs) == 3 and all(ok(r) for r in rhs), rhs
     for sink in ("outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
         assert sink not in page, sink
     assert "import { esc } from '/static/ui/model.js';" in page        # the frame's own esc (PAGE_CTX ui.esc)
@@ -279,7 +283,8 @@ def test_call_buttons_go_through_one_send():
     assert page.count("data-call=") == 1 and "data-call=\"${esc(i)}\"" in _function_body(page, "callBtn")
     assert "if (pending) disableCalls();" in _function_body(page, "draw")     # a poll that renders mid-POST keeps them off
     # nothing is resent: no state read starts a call, and a stale or failed click only shows the screen
-    assert "clickRefused = r === false;" in _function_body(page, "afterCall")
+    after = _function_body(page, "afterCall")       # anything but a 2xx or a slow answer is a refused click ('busy' too)
+    assert "clickRefused = r !== true && r !== 'slow';" in after and "r === false" not in after
 
 
 def test_cover_buttons_follow_the_contract():
@@ -295,7 +300,7 @@ def test_cover_buttons_follow_the_contract():
     assert "each(a.cover, (item) => coverCard(item || {}))" in cover and "Cancel" in cover
     card = _function_body(page, "coverCard")
     for words in ("KIND[item.created_kind]", "dayTime(item.created)", "last scan ${esc(item.last_scan ? dayTime(item.last_scan) : 'never')}",
-                  "never-touched lines", "fragile lines", "esc(item.display_name)", "esc(item.site)"):
+                  "${countLine(sc.deny_lines, 'never-touched')}${countLine(sc.fragile_lines, 'fragile')}", "esc(item.display_name)", "esc(item.site)"):
         assert words in card, words
     assert ".lines" not in card and "screen" not in card                 # nothing on the card is parsed from screen.lines
     confirm = next(l for l in page.splitlines() if "I am authorised: scan this network" in l)
@@ -309,7 +314,9 @@ def test_the_page_exports_and_polls_as_the_brief_says():
         assert sig in page, sig
     refresh = _function_body(page, "refresh")
     assert "st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? 10000 : 0" in refresh
-    assert "if (lastPhase === 'running' && !page) btnTimer = setTimeout(readButton, 10000);" in _function_body(page, "readButton")
+    # off the page the button and the dashboard card keep reading while starting too, so leaving #/scan or a reload
+    # during starting still finds the run (spec §5.3)
+    assert "if ((lastPhase === 'starting' || lastPhase === 'running') && !page) btnTimer = setTimeout(readButton, 10000);" in _function_body(page, "readButton")
     assert "topLabel.nodeValue = running ? 'Scan running' : topWord" in page and "topBtn.disabled = pending || running" in page
     assert "const STEPS = ['Check network', 'Confirm', 'Scanning'];" in page
     for words in ("Nothing was scanned", "The scan command stopped before answering", "This screen is out of date: ask again",
@@ -336,3 +343,36 @@ def test_the_page_imports_only_the_shared_ui_modules():
     assert sorted(imports) == ["/static/ui/model.js", "/static/ui/net.js"]
     for ref in imports:
         assert (REPO / "app" / ref.lstrip("/")).is_file(), ref
+
+
+def test_the_out_of_date_screen_says_to_reload_if_it_comes_back():
+    """A console restart makes every old-token click a 403: Check again alone would loop (pen opus minor 3)."""
+    stale = _function_body(_page(), "staleScreen")
+    assert "This screen is out of date: ask again" in stale and "If this comes back, reload the page." in stale
+    assert stale.index("If this comes back, reload the page.") < stale.index("callBtn('Check again'")
+
+
+def test_draw_builds_the_screen_before_it_assigns():
+    """calls, shownId and the two innerHTML sinks change together, after the markup is built, so a builder that throws
+    leaves the old buttons pointing at the old calls (pen opus nit 4)."""
+    page = _page()
+    draw = _function_body(page, "draw")
+    order = ["const next = [];", "building = next;", "const html = screenHTML(st, refused);", "const stepsHtml = stepsHTML(st, refused);",
+             "calls = next;", "shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;", "body.innerHTML = html;",
+             "steps.innerHTML = stepsHtml;"]
+    at = [draw.index(x) for x in order]
+    assert at == sorted(at), order
+    assert "building.push(" in _function_body(page, "callBtn") and "calls.push(" not in page
+    # shownId: declared once, assigned once, in draw (pen opus nit 5)
+    assignments = [m.start() for m in re.finditer(r"(?<![\w.])(?<!let )shownId\s*=(?!=)", page)]
+    assert len(assignments) == 1
+    assert page.count("let shownId = null;") == 1 and draw.count("shownId =") == 1
+    assert len(re.findall(r"(?<![\w.])(?<!let )calls\s*=(?!=)", page)) == 1 and draw.count("calls = next;") == 1
+
+
+def test_the_cover_counts_read_as_plain_words():
+    """"1 never-touched line", "2 fragile lines", and no count at all when the engine sent none (pen opus nit 6)."""
+    body = _function_body(_page(), "countLine")
+    assert "n == null || !Number.isFinite(Number(n))" in body and "Number(n) === 1 ? 'line' : 'lines'" in body
+    code = re.sub(r"(^|\s)//[^\n]*", r"\1", _page())
+    assert "never-touched lines" not in code and "fragile lines" not in code
