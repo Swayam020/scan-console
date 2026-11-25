@@ -959,3 +959,13 @@ def test_next101_m3_a_409_is_its_own_toast_not_could_not_be_made():
     assert "ok === 'busy' ? '<b>A report is already being made for this run.</b>" in make
     assert make.index("ok === 'busy'") < make.index("could not be made")          # before the generic failure line
     assert "if (ok === 'busy') setTimeout(() => ctx.markReport(false)" in make
+
+
+def test_the_narrow_nav_strip_scrolls_without_a_drawn_scrollbar():
+    """T6 fix wave 1 item 11 (pen ruling): at 390 px Firefox drew a white scrollbar under the sideways nav strip. The
+    narrow-width `.side` rule hides it (scrollbar-width: none) and still scrolls (overflow-x: auto)."""
+    css = (UI / "css" / "app.css").read_text()
+    narrow = css[css.index("@media (max-width: 860px) {"):]
+    side = re.search(r"\n\s*\.side \{([^}]*)\}", narrow)
+    assert side, "the narrow-width .side rule"
+    assert "overflow-x: auto;" in side.group(1) and "scrollbar-width: none;" in side.group(1), side.group(1)
