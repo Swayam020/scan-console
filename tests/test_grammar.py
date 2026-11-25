@@ -188,8 +188,8 @@ def test_nuclei_forced_flags_appended(ctx):
     final, targets = vet("nuclei", ["-u", "http://192.0.2.5:80", "-t", "http/technologies",
                                     "-jle", "nuclei.jsonl"], ctx)
     assert targets == ["http://192.0.2.5:80"]
-    tail = final[-4:]
-    assert tail == ["-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc"]
+    tail = final[-6:]       # NEXT 110 F6: -ept dns,whois too (nuclei's own public resolvers would carry the scanned IPs out)
+    assert tail == ["-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois"]
     assert "-rl" not in final and "-c" not in final
 
 
