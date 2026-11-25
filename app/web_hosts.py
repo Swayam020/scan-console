@@ -40,6 +40,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app import rundata, views
 from app.console import Console, console
+from scanengine import report
 from scanengine.inventory import agent_active, agent_status
 # the engine's one role rule, under this module's own name: the table's filter and its select read
 # `_role`, and so do the engine's KPI and statistics readers (`scanengine/roles.py`,
@@ -429,6 +430,22 @@ def hosts_table(request: Request, site: str, run_id: str, role: str = "", agent:
         "coverage": rundata.kpis(rd)})
 
 
+def _fragile_why(c: Console, site: str, state, device: dict) -> str | None:
+    """Why the page's device is fragile (DQ2): the site's own scope.fragile, or the scanner's
+    signature and why (report.fragile_reason, the report's rule). None for a device that is not
+    fragile, and for one neither list explains (the page says the reason was not recorded). A site
+    that will not load lists nothing, so the scanner's reason is the one shown, as on the
+    unclassified page."""
+    if not device.get("fragile"):
+        return None
+    try:
+        nets = load_site(site, c.sites_root).scope().fragile
+    except (SiteError, OSError, ValueError):
+        nets = ()
+    got = state.get("auto_fragile") if isinstance(state, dict) else None
+    return report.fragile_reason(got, nets, _str_list(device, "ips") or [device["id"]])
+
+
 @router.get("/runs/{site}/{run_id}/hosts/{device_id}")
 def host_page(request: Request, site: str, run_id: str, device_id: str, tier: str = ""):
     """One device: its identity, its agent (or either of the two reasons it may not have one) on a
@@ -448,6 +465,7 @@ def host_page(request: Request, site: str, run_id: str, device_id: str, tier: st
         raise HTTPException(status_code=404, detail=f"this run saw no device at {device_id}")
     return c.render(request, "host.html", {
         "site": site, "run_id": run_id, "run": rd.state, "device": _detail(device),
+        "fragile_why": _fragile_why(c, site, rd.state, device),
         **views.run_notice(rd.state), "siem_configured": _siem_configured(c, site),
         "cves": _cves(rd, device["id"], tier, f"/runs/{site}/{run_id}/hosts/{device['id']}"),
         "findings": [{"severity": _text(f, "severity") or "unknown", "rule": _text(f, "rule"),

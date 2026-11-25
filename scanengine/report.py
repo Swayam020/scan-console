@@ -508,6 +508,32 @@ def auto_only(auto_fragile, nets: tuple) -> frozenset:
     return frozenset(ip for ip in auto_fragile if isinstance(ip, str) and not _site_listed(nets, ip))
 
 
+SITE_LISTED_WORDS = "listed fragile by this site (scope.fragile)"
+
+
+def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
+    """Why a fragile device is fragile, in the words the console host page shows (DQ2,
+    PEN-RECS-24N-2). The site's own scope.fragile (`nets`) wins: a device with any site-listed
+    address is the site's, as section 7 counts it (`_auto_method`). Otherwise the scanner's
+    signature and its why, for the first of the device's addresses (in its own order) the run's
+    auto set holds; a fallback signature says what could not finish. None when neither list
+    explains it: a run older than auto-fragile, a malformed set, or a site list changed since."""
+    addrs = [ip for ip in ips or () if isinstance(ip, str)]
+    if any(_site_listed(nets, ip) for ip in addrs):
+        return SITE_LISTED_WORDS
+    got = auto_fragile if isinstance(auto_fragile, dict) else {}
+    ip = next((ip for ip in addrs if ip in got), None)
+    if ip is None:
+        return None
+    entry = got[ip] if isinstance(got[ip], dict) else {}
+    sig = entry.get("signature")
+    if isinstance(sig, str) and sig in FALLBACKS:
+        return f"treated as fragile because {FALLBACKS[sig][0]}"
+    why = entry.get("why") if isinstance(entry.get("why"), str) else ""
+    return (f"judged fragile by the scanner: {_signature_name(sig)}"
+            + (f" ({why})" if why else ""))
+
+
 def auto_rows(run: RunState, nets: tuple) -> list[dict]:
     """Addresses the scanner judged fragile that the site's own list does not name (an address on
     both is the site's), address order."""
