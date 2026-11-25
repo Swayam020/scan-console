@@ -147,7 +147,7 @@ def test_new_site_writes_created_key(tmp_path):
     load_site("lab", root=root)                                # an extra key still loads
 
 
-def test_scan_site_new_and_quickstart_both_write_created(tmp_path, monkeypatch):
+def test_scan_site_new_writes_created_and_quickstart_makes_its_site_through_the_same_function(tmp_path, monkeypatch):
     root = tmp_path / "sites"
     root.mkdir()
     monkeypatch.setenv("SCAN_SITES_DIR", str(root))
@@ -161,6 +161,29 @@ def test_site_yml_without_created_is_unchanged():
     text = onboarding.site_yml_text(SiteDraft(name="lab", display_name="Lab", timezone="UTC",
                                               siem_type="none", nuclei_templates="~/nuclei-templates"))
     assert "created" not in yaml.safe_load(text)
+
+
+def test_a_plain_file_or_broken_symlink_at_the_site_path_is_in_use(roots):
+    sites, runs = roots
+    (sites / "net-file").write_text("x")
+    (sites / "net-link").symlink_to(sites / "nowhere")
+    assert site_state(sites, runs, "net-file") == "in_use"
+    assert site_state(sites, runs, "net-link") == "in_use"
+
+
+def test_a_name_that_is_not_a_site_name_is_in_use_never_a_path(roots):
+    sites, runs = roots
+    for bad in ("../x", "/etc", "a/b", "", "Net-A"):
+        assert site_state(sites, runs, bad) == "in_use"
+
+
+def test_key_normalises_the_cidr_validates_the_mac_and_maps_a_shared_mac_to_none():
+    assert site_key("192.0.2.0/24", MAC1) == site_key(str(__import__("ipaddress").IPv4Network("192.0.2.0/24")), MAC1)
+    with pytest.raises(ValueError):
+        site_key("192.0.2.5/24", MAC1)                    # host bits set: not a network
+    with pytest.raises(ValueError):
+        site_key(CIDR, "not-a-mac")
+    assert site_key(CIDR, VRRP) == site_key(CIDR, None)    # a shared router MAC identifies no gateway
 
 
 def test_a_runs_folder_without_its_site_folder_is_in_use(roots):

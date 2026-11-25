@@ -1,11 +1,14 @@
 """Which existing sites cover the chosen network, and which answer for it (spec §4.1-4.2).
 
 Safety code, read-only: `select` decides whose allow, deny and fragile apply and refuses a managed site.
-Fail closed: an acknowledgement that cannot be read, a covering site that will not load, or a scope file
-that does not parse is a `CoverRefused` naming the site, never a skipped site. Nothing here writes.
+Fail closed: an acknowledgement that cannot be read, a covering site that will not load, or a folder with
+no readable scope.allow is a `CoverRefused` naming the site, never a skipped site; a half-read network is
+a `CoverRefused` too. A scope.allow that does not parse is NOT a refusal: the site is listed, unusable,
+with a `why`. Nothing here writes.
 """
 import ipaddress
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +16,7 @@ from pathlib import Path
 import yaml
 
 from scanengine import onboarding
-from scanengine.authorisation import AuthorisationError, load_acknowledgement
+from scanengine.authorisation import GATEWAY_RETRY, MANAGED, AuthorisationError, load_acknowledgement
 from scanengine.scope import load_cidrs
 from scanengine.scopeprop import Network
 from scanengine.site import NAME_RE, SiteError, load_site
@@ -21,11 +24,14 @@ from scanengine.sitekey import MAX_N, site_key, site_state
 
 
 
+KEY_RE = re.compile(r"net-[0-9a-f]{10}")        # the shape of a key site's name
+
+
 class CoverRefused(ValueError):
     """A site could not be judged: the call refuses, naming it, and writes nothing."""
 
     def __init__(self, site: str, reason: str):
-        super().__init__(f"site {site}: {reason}")
+        super().__init__(f"site {site}: {reason}" if site else reason)
         self.site, self.reason = site, reason
 
 
@@ -85,6 +91,8 @@ def _last_scan(runs: Path) -> str | None:
         try:
             started = json.loads((d / "run.json").read_text(encoding="utf-8"))["started"]
             when = datetime.fromisoformat(started)
+            if when.utcoffset() is None:
+                continue                       # no offset: cannot be compared with one that has
         except (OSError, ValueError, KeyError, TypeError):
             continue                           # not a run (no readable run.json): audit.jsonl etc.
         if best_dt is None or when > best_dt:
@@ -99,8 +107,22 @@ def _lines(f: Path, site: str) -> list:
         raise CoverRefused(site, f"{f.name} cannot be read: {exc}") from exc
 
 
+def _count(f: Path) -> int:
+    """How many lines a scope file holds: parsed when it parses, else the non-comment, non-blank lines."""
+    try:
+        return len(load_cidrs(f))
+    except (ValueError, OSError):
+        try:
+            return sum(1 for x in f.read_text(encoding="utf-8", errors="replace").splitlines()
+                       if x.strip() and not x.lstrip().startswith("#"))
+        except OSError:
+            return 0
+
+
 def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[CoverItem]:
     sites_root, runs_root = Path(sites_root), Path(runs_root)
+    if network.gateway_ip is not None and network.gateway_mac is None:
+        raise CoverRefused("", GATEWAY_RETRY)    # half a read: no stable identity to compare
     net = ipaddress.IPv4Network(network.cidr)
     mac = (network.gateway_mac or "").lower() or None
     keys = {site_key(network.cidr, network.gateway_mac, n) for n in range(MAX_N + 1)}
@@ -110,8 +132,8 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
         name = d.name
         if name == onboarding.TEMPLATE_SITE:
             continue
-        if name in keys and site_state(sites_root, runs_root, name) == "orphan":
-            continue                           # made, never confirmed: not covering (§3 step 7)
+        if KEY_RE.fullmatch(name) and site_state(sites_root, runs_root, name) == "orphan":
+            continue                           # a key site of ours, never confirmed (any gateway): not covering
         allow_file = d / "scope.allow"
         try:
             data = allow_file.read_bytes()
@@ -149,8 +171,8 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
         items.append(CoverItem(
             site=name, display_name=site.display_name if site else name, created=created, created_kind=kind,
             last_scan=_last_scan(runs_root / name), allow=tuple(lines),
-            deny_lines=0 if unparseable else len(_lines(d / "scope.deny", name)),
-            fragile_lines=0 if unparseable else len(_lines(d / "scope.fragile", name)),
+            deny_lines=_count(d / "scope.deny") if unparseable else len(_lines(d / "scope.deny", name)),
+            fragile_lines=_count(d / "scope.fragile") if unparseable else len(_lines(d / "scope.fragile", name)),
             managed=any((d / "engagements").glob("*.yml")) if (d / "engagements").is_dir() else False,
             exact=exact, use_ok=use_ok, why=why, confirmed_at=confirmed))
     return items
@@ -168,7 +190,7 @@ def select(items: list[CoverItem], network: Network) -> Selection:
     if managed:
         m = managed[0]
         return Selection("refused", site=m.site,
-                         reason=f"site {m.site} is managed (an engagement): a free scan never runs on it")
+                         reason=f"site {m.site}: {MANAGED}: a free scan never runs on it")
     exact = [i for i in items if i.exact]
     if len(exact) == 1:
         (w,) = exact

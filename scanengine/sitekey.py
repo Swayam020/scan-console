@@ -6,11 +6,14 @@ site. The key is NOT a secret (a CIDR-only key hashes back from the private /24s
 address. Pure functions over the sites and runs folders; nothing here writes.
 """
 import hashlib
+import ipaddress
 from pathlib import Path
 from typing import Literal
 
 from scanengine import onboarding
-from scanengine.authorisation import ACK_FILE
+from scanengine.authorisation import _MAC_RE, ACK_FILE
+from scanengine.scopeprop import shared_router_mac
+from scanengine.site import NAME_RE
 
 MAX_N = 9               # the highest key number tried: beyond it a call that must create a site refuses
 
@@ -19,8 +22,16 @@ State = Literal["absent", "orphan", "in_use"]
 
 def site_key(cidr: str, mac: str | None, n: int = 0) -> str:
     """`net-` + 10 hex of sha256("<cidr>|<mac>") for n = 0, "<cidr>|<mac>|<n>" for n >= 1. `mac` is
-    lowercased; no MAC, or a shared router MAC (propose clears it), is the empty string."""
-    text = f"{cidr}|{(mac or '').lower()}" + (f"|{n}" if n else "")
+    lowercased; no MAC, or a shared router MAC (propose clears it), is the empty string. The CIDR is
+    normalised (`str(IPv4Network(cidr))`: a host-bits CIDR is a ValueError) and a MAC that is not one is
+    a ValueError, so no spelling of one network gives two keys."""
+    cidr = str(ipaddress.IPv4Network(cidr))
+    mac = (mac or "").lower()
+    if mac and not _MAC_RE.fullmatch(mac):
+        raise ValueError(f"{mac!r} is not a MAC address")
+    if shared_router_mac(mac):
+        mac = ""
+    text = f"{cidr}|{mac}" + (f"|{n}" if n else "")
     return "net-" + hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
@@ -41,8 +52,12 @@ def site_state(sites_root: Path, runs_root: Path, name: str) -> State:
     engagement, and machine-written scope files. in_use: anything else. A hand edit of site.yml,
     rules.yml or scope.hosts is NOT looked for: it is adopted, and what matters is shown and bound
     on the confirm screen."""
+    if not NAME_RE.fullmatch(name or ""):
+        return "in_use"                                     # never a path: no ../ , no absolute name
     d = Path(sites_root) / name
     runs = Path(runs_root) / name
+    if d.is_symlink() or (d.exists() and not d.is_dir()):
+        return "in_use"                                     # a plain file or a link where a site would go
     if not d.is_dir():
         return "in_use" if runs.exists() else "absent"      # old runs under a name: never reused
     if (d / ACK_FILE).exists() or runs.exists():
