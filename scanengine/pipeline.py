@@ -24,7 +24,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from scanengine import analyst, autofragile, cdn, exceptions as site_exceptions, inventory, report, \
+from scanengine import analyst, autofragile, cdn, giveups, exceptions as site_exceptions, inventory, report, \
     rules, vulns
 from scanengine.analyse import analyse
 from scanengine.analyst_validate import AnalystError
@@ -238,6 +238,15 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         _attempt(stage, lambda: registry[name](ctx))
         stage.finished = now_iso()
         stage.counts = dict(stage.counts or {}) | extra
+        if name == "ports" and (stage.counts or {}).get("scanner") == "naabu+nmap":
+            # GIVEUP-1: the sweep mode naabu ran in (the guard passes -s s when it is privileged)
+            stage.counts["naabu_mode"] = \
+                "syn" if (state.tools.get("naabu") or {}).get("privileged") else "connect"
+        if name in ("web", "ports", "versions"):    # GIVEUP-1: what the tools said they gave up on
+            try:
+                stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools) or {}
+            except Exception:                       # best effort: never fails or changes a stage
+                pass
         if (actual := _seconds(stage)) is not None:
             stage.counts["actual_s"] = actual
         state.save(ctx.run_dir)

@@ -187,7 +187,7 @@ from scanengine.intensity import (approval_intensity, resolve_intensity, speed_s
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
 from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunState, run_id_ok, StageState, local_ips, new_run_dir, now_iso,
-                            private_mkdir, scanner_ip_for)
+                            private_mkdir, scanner_route_for)
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
@@ -543,8 +543,11 @@ def cmd_run(args) -> int:
         # which address to ask the routing table about, so run.json says which interface this run leaves
         # by: the range's first in-scope address, or a name run's first resolved one (no range to ask)
         probe = targets[0] if targets else named.addresses()[0]
+        scanner_src, scanner_dev = scanner_route_for(probe)    # one `ip route get`: source address + interface
         state = RunState(id=run_dir.name, range=label, profile=args.profile, started=now_iso(),
-                         scanner_ip=scanner_ip_for(probe),
+                         scanner_ip=scanner_src,
+                         # GIVEUP-1: the link to the FIRST target only, wired / wireless / not known
+                         scan_link=_scan_link(scanner_dev),
                          privileged=infos["nmap"].privileged,
                          stages={s: StageState() for s in STAGE_ORDER if s in selected}
                          | {s: StageState() for s in ("vulns", "analyse", *POST_STAGES)},
@@ -1674,6 +1677,15 @@ def _run_host_argv(argv: list[str]) -> str:
     (`scanengine/environment.py:44-61`)."""
     return subprocess.run(argv, capture_output=True, text=True, timeout=HOST_ARGV_TIMEOUT,
                           check=False).stdout
+
+
+def _scan_link(iface: str | None) -> dict | None:
+    """run.json's `scan_link` (GIVEUP-1): an annotation, so a host that will not answer gives None and
+    never stops a run (the same doctrine as the environment detection)."""
+    try:
+        return environment.scan_link(iface, _host_probes())
+    except Exception:
+        return None
 
 
 def _host_probes() -> environment.Probes:
