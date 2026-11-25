@@ -852,7 +852,7 @@ def test_contract_lists_the_flag_contract():
                    "{lines, binds: null, preset: null, token: null}", "ends with `cancel: …`", "`cover[i].use.token`",
                    "null on a cover `ask`", "`# from site a, b`", "`binds.deny`", "Naming no site", "the key cap",
                    "`\"<site>: <reason>\"`", "until a site is chosen", "sites with no confirmation follow, by name",
-                   "[--profile P]"):
+                   "[--profile P]", "`proposal.site` under the flag", "A draft is reused as it stands"):
         assert needle in text, needle
     assert "site` is null until a site is chosen" in text and "`binds` gains `site`" in text
 
