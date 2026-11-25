@@ -76,15 +76,24 @@ def test_nmap_rate_and_hostgroup_are_the_guards_to_give(args, ctx):
 
 def test_nmap_script_default_without_external_allowed(ctx):
     final, _ = vet("nmap", ["-sV", "--script", NMAP_SCRIPTS, "-p", "22,80,443", "192.0.2.5"], ctx)
-    assert final[:3] == ["-sV", "--script", "default and not external"]
+    assert final[:3] == ["-sV", "--script", "default and not external and not ftp-bounce"]
 
 
-@pytest.mark.parametrize("value", ["default", "external", "default or external", "default,external",
-                                   "default and not external or external", "vuln", "all"])
+NSE_CATEGORIES = ["auth", "broadcast", "brute", "default", "discovery", "dos", "exploit", "external",
+                  "fuzzer", "info", "intrusive", "malware", "safe", "version", "vuln"]
+
+
+@pytest.mark.parametrize("value", [
+    *NSE_CATEGORIES, "all", "default or external", "default,external", "default and not external",
+    "default and not external or external", "default and not intrusive", "ftp-bounce",
+    "DEFAULT AND NOT EXTERNAL AND NOT FTP-BOUNCE", " default and not external and not ftp-bounce",
+    "default and not external and not ftp-bounce ", "default  and not external and not ftp-bounce"])
 def test_nmap_script_sets_with_external_refused(value, ctx):
-    """NMAP-NOEXT-25N (Swayam 25 Nov): `default` alone includes the `external` category
+    """NMAP-NOEXT-25N + NMAP-NOEXT-2 (Swayam 25 Nov): `default` alone includes the `external` category
     (http-open-proxy, socks-open-proxy on nmap 7.993: they make the target fetch an outside site and
-    the SOCKS one resolves it from the scanner). Only the one set without it is accepted."""
+    the SOCKS one resolves it from the scanner) and ftp-bounce (resolves scanme.nmap.org from the
+    scanner, then bounces a PORT command at it). Only the one exact set is accepted: no category, no
+    case or whitespace variant."""
     with pytest.raises(Refused):
         vet("nmap", ["-sV", "--script", value, "-p", "22", "192.0.2.5"], ctx)
 

@@ -1,4 +1,4 @@
-"""versions: service versions and nmap's default scripts on known-open ports.
+"""versions: service versions and nmap's default scripts (minus external and ftp-bounce) on known-open ports.
 Fragile hosts (scope.fragile) are never probed."""
 import json
 import subprocess
@@ -14,7 +14,7 @@ from scanengine.scope import ip_key
 from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
                               unconfirmed_hosts)
 
-# -sV with the default scripts (minus `external`, NMAP-NOEXT-25N) over every known-open port is the slowest call in a run (audit 8);
+# -sV with the default scripts (minus `external` and ftp-bounce, NMAP-NOEXT-25N/-2) over every known-open port is the slowest call in a run (audit 8);
 # 90 min is generous next to the plan's own numbers, and past it the run says so instead of sitting
 # `running` over a hung nmap
 VERSIONS_TIMEOUT = 90 * 60

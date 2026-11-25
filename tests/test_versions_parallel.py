@@ -39,7 +39,7 @@ def test_today_argv_equals_main(tmp_path):
     write_ports(tmp_path, {A: [22, 80], B: [443]})
     guard = FakeGuard(tmp_path, {"versions.xml": host_xml(A, 22)})
     result = versions.run(make_ctx(tmp_path, guard, intensity=TODAY))
-    assert guard.calls == [("nmap", ["-sT", "-Pn", "-n", "-sV", "--script", "default and not external",
+    assert guard.calls == [("nmap", ["-sT", "-Pn", "-n", "-sV", "--script", "default and not external and not ftp-bounce",
                                      "--stats-every", "30s", "-p", "22,80,443", A, B,
                                      "-oX", "versions.xml"])]
     assert guard.logs == ["versions.log"] and guard.timeouts == [versions.VERSIONS_TIMEOUT]

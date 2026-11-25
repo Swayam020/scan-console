@@ -348,11 +348,15 @@ class Grammar:
 
 NUCLEI_EXCLUDED_TAGS = "intrusive,dos,fuzz,fuzzing,default-login,rce,sqli,oast,headless"
 
-# The one nmap script set (NMAP-NOEXT-25N, Swayam 25 Nov): the default scripts minus the `external`
-# category. On nmap 7.993 `default` holds two external ones, http-open-proxy and socks-open-proxy:
-# they make the target fetch an outside site, and the SOCKS one resolves that name from the scanner
-# (nselib/proxy.lua). Nothing else is accepted for --script, so plain `default` is refused too.
-NMAP_SCRIPTS = "default and not external"
+# The one nmap script set (NMAP-NOEXT-25N + NMAP-NOEXT-2, Swayam 25 Nov): the default scripts minus the
+# `external` category and ftp-bounce. On nmap 7.993 `default` holds two external ones, http-open-proxy
+# and socks-open-proxy: they make the target fetch an outside site, and the SOCKS one resolves that
+# name from the scanner (nselib/proxy.lua). ftp-bounce (default, safe) resolves scanme.nmap.org from
+# the scanner after an anonymous FTP login and sends the server a PORT command aimed at it
+# (ftp-bounce.nse:33-38, 74-105). Nothing else is accepted for --script, so plain `default` is
+# refused too. Checked over TCP connect scans only: UDP-only default scripts (dns-recursion asks a
+# target's resolver for www.wikipedia.org) cannot run today; re-check this set if -sU is ever added.
+NMAP_SCRIPTS = "default and not external and not ftp-bounce"
 
 # testssl --starttls protocols we allow: the documented values we chose to support
 # (testssl also documents lmtp, xmpp-server, telnet, nntp, sieve, irc — those are refused).
