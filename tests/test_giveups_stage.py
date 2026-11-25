@@ -20,6 +20,7 @@ def run_dir(tmp_path, ports=None, services=None):
     d = tmp_path / "run"
     d.mkdir()
     (d / "ports.json").write_text(json.dumps(ports or {"192.0.2.5": [], "192.0.2.6": []}))
+    (d / "hosts.json").write_text(json.dumps([{"ip": ip} for ip in (ports or {"192.0.2.5": [], "192.0.2.6": []})]))
     (d / "web-services.json").write_text(json.dumps(
         services or {"http://192.0.2.5:80": {}, "http://192.0.2.6:8080": {}}))
     return d
@@ -65,7 +66,7 @@ def test_ports_retry_final_attempt_give_up_counted(tmp_path):
     d = run_dir(tmp_path)
     (d / "ports.log").write_text(BANNER + "x\n" + BANNER + NMAP_GIVEUP.format(ip="192.0.2.5"))
     c = giveups.stage_counts(d, "ports", TOOLS)
-    assert c["gave_up"] == 1 and c["gave_up_hosts"] == [{"ip": "192.0.2.5", "tool": "nmap"}]
+    assert c["gave_up"] == 1 and c["gave_up_hosts"] == [{"ip": "192.0.2.5", "tool": "nmap", "cap": 1}]
 
 
 def test_log_without_banner_is_read_whole(tmp_path):
@@ -125,3 +126,92 @@ def test_web_counts_say_httpx_give_ups_are_not_visible(tmp_path):
     c = giveups.stage_counts(d, "web", TOOLS)
     assert c["httpx_give_ups"] == "not visible" and c["gave_up"] == 0
     assert "httpx_give_ups" not in (giveups.stage_counts(d, "ports", TOOLS) or {})
+
+
+# --- review 78e4374: M2, rows, nuclei-only fallback, atomic write, httpx returns, exits -----------------
+
+import os    # noqa: E402
+
+from scanengine.guard import Stopped    # noqa: E402
+
+
+def test_ports_attributes_against_hosts_json_not_ports_json(tmp_path):
+    # a failed or stopped ports exit never wrote ports.json: the stage's INPUT (hosts.json) is the target set
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.5"}, {"ip": "192.0.2.6"}]))
+    (d / "ports.log").write_text(BANNER + NMAP_GIVEUP.format(ip="192.0.2.5"))
+    c = giveups.stage_counts(d, "ports", TOOLS)
+    assert c["gave_up"] == 1 and "unattributed" not in c
+
+
+def test_versions_still_attributes_against_ports_json(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "versions.log").write_text(NMAP_GIVEUP.format(ip="192.0.2.6"))
+    assert giveups.stage_counts(d, "versions", TOOLS)["gave_up"] == 1
+
+
+def test_rows_carry_times_or_cap(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "web-pass-a.log").write_text(SKIP.format(ip="192.0.2.5", port=80))
+    (d / "ports.log").write_text(BANNER + NMAP_GIVEUP.format(ip="192.0.2.5"))
+    assert giveups.stage_counts(d, "web", TOOLS)["gave_up_hosts"] == [
+        {"ip": "192.0.2.5", "port": 80, "tool": "nuclei", "times": 30}]
+    assert giveups.stage_counts(d, "ports", TOOLS)["gave_up_hosts"] == [
+        {"ip": "192.0.2.5", "tool": "nmap", "cap": 1}]
+
+
+def test_nuclei_only_run_falls_back_to_the_candidate_ports(tmp_path):
+    d = run_dir(tmp_path, ports={"192.0.2.5": [{"port": 80}], "192.0.2.6": [{"port": 8080}]})
+    (d / "web-services.json").unlink()                       # no httpx: the services file is never written
+    (d / "web-pass-a.log").write_text(SKIP.format(ip="192.0.2.5", port=80))
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert c["gave_up"] == 1 and "unattributed" not in c
+
+
+def test_no_readable_target_list_reads_not_checked_never_zero(tmp_path):
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "web-pass-a.log").write_text(SKIP.format(ip="192.0.2.5", port=80))
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert "give_up_check" in c and "gave_up" not in c
+
+
+def test_a_failed_atomic_replace_leaves_web_services_json_intact(tmp_path, monkeypatch):
+    d = run_dir(tmp_path, services={"http://192.0.2.5:80": {"carried_from": None, "gave_up": None}})
+    before = (d / "web-services.json").read_text()
+    (d / "web-pass-a.log").write_text(SKIP.format(ip="192.0.2.5", port=80))
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "replace", boom)
+    c = giveups.stage_counts(d, "web", TOOLS)                # the counts still come back
+    assert c["gave_up"] == 1
+    assert (d / "web-services.json").read_text() == before
+    assert [p.name for p in d.iterdir() if p.name.startswith("web-services.json.")] == []   # no tmp left
+
+
+def test_counts_less_httpx_returns_stay_without_counts(tmp_path):
+    # web.py:554/:564: httpx itself failed, the stage never reached nuclei: no services file, no pass logs
+    d = run_dir(tmp_path)
+    (d / "web-services.json").unlink()
+    (d / "httpx.log").write_text("")
+    assert giveups.stage_counts(d, "web", TOOLS) is None
+
+
+def _pipe(tmp_path, web):
+    return _pipeline(tmp_path, web)
+
+
+def test_pipeline_a_stopped_stage_still_gets_its_counts(tmp_path):
+    def stopped(ctx):
+        raise Stopped("run stopped")
+    state = _pipe(tmp_path, stopped)
+    assert state.stages["web"].state == "stopped" and state.stages["web"].counts["gave_up"] == 1
+
+
+def test_pipeline_a_stage_that_raises_still_gets_its_counts(tmp_path):
+    def broken(ctx):
+        raise RuntimeError("stage bug")
+    state = _pipe(tmp_path, broken)
+    assert state.stages["web"].state == "failed" and state.stages["web"].counts["gave_up"] == 1

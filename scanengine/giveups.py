@@ -107,9 +107,7 @@ def _json(path) -> object:
         return None
 
 
-def _web_targets(run_dir) -> set:
-    """(host, port) of every web service this run knew: web-services.json keys (plain and name URLs)."""
-    table = _json(run_dir / "web-services.json")
+def _url_targets(table) -> set:
     out = set()
     for url in table if isinstance(table, dict) else ():
         parts = urlsplit(url)
@@ -120,6 +118,28 @@ def _web_targets(run_dir) -> set:
         if parts.hostname and port:
             out.add((parts.hostname, port))
     return out
+
+
+def _web_targets(run_dir) -> set | None:
+    """(host, port) of the web services this run's nuclei could have been given: web-services.json (plain and
+    name URLs; written only when httpx ran) or, in a nuclei-only run, the candidate ports of ports.json (every
+    URL nuclei got came from one). None = no readable list: the caller says "not checked", never 0."""
+    table = _json(run_dir / "web-services.json")
+    if isinstance(table, dict):
+        return _url_targets(table)
+    ports = _json(run_dir / "ports.json")
+    if isinstance(ports, dict):
+        return {(ip, p["port"]) for ip, ps in ports.items() if isinstance(ps, list)
+                for p in ps if isinstance(p, dict) and type(p.get("port")) is int}
+    return None
+
+
+def _host_ips(run_dir, name: str) -> set | None:
+    data = _json(run_dir / name)
+    if name == "hosts.json":
+        return {h["ip"] for h in data if isinstance(h, dict) and isinstance(h.get("ip"), str)} \
+            if isinstance(data, list) else None
+    return set(data) if isinstance(data, dict) else None
 
 
 def _stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
@@ -140,16 +160,29 @@ def _stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
         return {"give_up_check": said} | (carried[0] if carried else {})
     texts = [p.read_text(encoding="utf-8", errors="replace") for p in logs]
     if tool == "nuclei":
-        found = [hp for t in texts for hp in parse_nuclei(t)]
-        rows, unattributed = attribute(found, _web_targets(run_dir))
-        hosts = [{"ip": ip, "port": port, "tool": tool} for ip, port in rows]
+        found = [row for t in texts for row in parse_nuclei_rows(t)]
+        targets = _web_targets(run_dir)
+        if targets is None:
+            return {"give_up_check": "not checked: no readable list of the web targets"}
+        rows, unattributed = attribute([(ip, port) for ip, port, _ in found], targets)
+        times = {}
+        for ip, port, n in found:
+            times.setdefault((ip, port), n)
+        hosts = [{"ip": ip, "port": port, "tool": tool}
+                 | ({"times": times[(ip, port)]} if times[(ip, port)] is not None else {})
+                 for ip, port in rows]
         _record_scanned(run_dir, set(rows))
     else:
-        table = _json(run_dir / "ports.json")
-        known = set(table) if isinstance(table, dict) else set()
-        found = [ip for t in texts for ip in parse_nmap(last_attempt(t))]
-        rows, unattributed = attribute(found, known)
-        hosts = [{"ip": ip, "tool": tool} for ip in rows]
+        # ports: the stage's INPUT (hosts.json, always there); versions: ports.json (its input)
+        known = _host_ips(run_dir, "hosts.json" if stage == "ports" else "ports.json")
+        if known is None:
+            return {"give_up_check": "not checked: no readable list of the scanned devices"}
+        found = [row for t in texts for row in parse_nmap_rows(last_attempt(t))]
+        rows, unattributed = attribute([ip for ip, _ in found], known)
+        caps = {}
+        for ip, cap in found:
+            caps.setdefault(ip, cap)
+        hosts = [{"ip": ip, "tool": tool, "cap": caps[ip]} for ip in rows]
     counts = {"gave_up": len(rows), "gave_up_hosts": hosts}
     if unattributed:
         counts["unattributed"] = unattributed
@@ -184,7 +217,7 @@ def _record_scanned(run_dir, gave_up: set) -> None:
             rec["gave_up"] = (parts.hostname, port) in gave_up
             changed = True
     if changed:
-        (run_dir / "web-services.json").write_text(json.dumps(table, indent=1))
+        _write_atomic(run_dir / "web-services.json", json.dumps(table, indent=1))
 
 
 def _carried_counts(run_dir) -> tuple[dict, list] | None:
@@ -213,6 +246,27 @@ def stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
     not visible: under our flags it never printed its skip line, with or without -silent (the
     25 Nov loopback check, plan Task 0), so the report must not read "none" for them."""
     counts = _stage_counts(run_dir, stage, tools)
-    if stage == "web" and any(run_dir.glob("httpx*.log")):
+    # only when httpx got as far as nuclei (its services file or a pass log): a failed httpx stays without counts
+    got_to_nuclei = counts is not None or (run_dir / "web-services.json").exists()
+    if stage == "web" and got_to_nuclei and any(run_dir.glob("httpx*.log")):
         counts = (counts or {}) | {"httpx_give_ups": "not visible"}
     return counts
+
+
+def _write_atomic(path, text: str) -> None:
+    """tmp + fsync + os.replace beside the file; the original is left intact on any error (the next run's
+    carry baseline reads this file), and no tmp is left behind. Never raises: a failed write only leaves
+    the services' `gave_up` as they were (not known)."""
+    import os
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
