@@ -123,8 +123,11 @@ def _canon(nets) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class Snapshot:
     """What one acknowledgement of `cidr` binds, read once (ONECLICK-4 (d)): the screen prints these
-    values, the token hashes them, and `acknowledge` stores these very tuples in the entry."""
+    values, the token hashes them, and `acknowledge` stores these very tuples in the entry.
+    `site` is the site's own name, taken from `site.name` inside `snapshot()` and never a free string
+    (QSPN-BIND-25N): a token made for one site never acknowledges another."""
     cidr: str
+    site: str
     gateway_mac: str | None          # lowercase
     no_gateway_reason: str | None
     deny: tuple[str, ...]            # `_canon`
@@ -135,7 +138,7 @@ class Snapshot:
     version: int
 
     def hashed(self) -> dict:
-        return {"cidr": self.cidr, "gateway_mac": self.gateway_mac,
+        return {"cidr": self.cidr, "site": self.site, "gateway_mac": self.gateway_mac,
                 "no_gateway_reason": self.no_gateway_reason, "deny": list(self.deny),
                 "fragile": list(self.fragile), "intensity": dict(self.intensity),
                 "statement_sha256": self.statement_sha256, "version": self.version}
@@ -158,7 +161,7 @@ def snapshot(site: Site, network: Network) -> Snapshot:
         raise AuthorisationError(f"site {site.name}: {exc}; nothing can be acknowledged until it "
                                  "is fixed") from exc
     resolved, _ = resolve_intensity(site.intensity)
-    return Snapshot(cidr=network.cidr, gateway_mac=_mac(network.gateway_mac),
+    return Snapshot(cidr=network.cidr, site=site.name, gateway_mac=_mac(network.gateway_mac),
                     # decided by the MAC, as `_entry` reads it back: a MAC, no reason; none, the reason
                     no_gateway_reason=None if network.gateway_mac is not None else network.no_gateway_reason,
                     deny=_canon(deny), fragile=_canon(fragile),
@@ -168,7 +171,7 @@ def snapshot(site: Site, network: Network) -> Snapshot:
 
 def network_token(site: Site, network: Network) -> str:
     """The token `scan site authorise` shows and `acknowledge` accepts for `network` on `site` now:
-    it commits to the network, its gateway (or why none), the deny, fragile and intensity the site
+    it commits to the site, the network, its gateway (or why none), the deny, fragile and intensity the site
     would bind, the statement and the file version. Not a secret: see `Snapshot.token`."""
     return snapshot(site, network).token
 
@@ -558,6 +561,7 @@ def screen(site: Site, network: Network, snap: Snapshot | None = None) -> list[s
     half_read = network.gateway_ip is not None and network.gateway_mac is None
     lines = [f"site {site.name}: acknowledge this network once, for every scan of it without an engagement",
              f"  statement: {ACK_STATEMENT}",
+             f"  site:      {snap.site}",
              f"  network:   {snap.cidr} on {network.iface} (this machine {network.scanner_ip})",
              f"  gateway:   {_gateway_line(network, snap)}",
              f"  addresses: {network.address_count}",

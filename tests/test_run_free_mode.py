@@ -228,6 +228,15 @@ def test_free_run_on_managed_site_without_ack_says_managed(tmp_path, monkeypatch
 
 # -- the run ----------------------------------------------------------------------------------------
 
+def test_acknowledgement_made_before_the_site_bind_still_runs(acked, monkeypatch):
+    """GUARD (spec test 17, QSPN-BIND-25N): files never store the token, so an acknowledgement written
+    before the site joined the hash passes `check_ack` and `scan run` unchanged."""
+    text = (acked.dir / ACK_FILE).read_text()
+    assert "token" not in text                      # the file stores no token, only what it bound
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 0 and seen
+
+
 def test_free_run_scans_the_acknowledged_network(acked, tmp_path, monkeypatch):
     def calls(ctx):
         ctx.guard.vet("nmap", ["-Pn", "-p", "22", "192.0.2.2"])         # inside: allowed
