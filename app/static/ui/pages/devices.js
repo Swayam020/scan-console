@@ -99,7 +99,7 @@ export function mount(host, feed, ctx) {
       st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? `${minibar(v)}${hasKev(v) ? ` ${kevTag()}` : ''}` : '<span class="muted">None found</span>'
     }</td><td>${st === 'done' && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`).join('')
       || '<tr><td colspan="6" class="steel">No device matches. Clear the filters or the search.</td></tr>';
-    $('#dv-sub').textContent = `${rows.length} device${rows.length === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
+    $('#dv-sub').textContent = `${ui.fmt(model.totals(feed.state).devices)} device${model.totals(feed.state).devices === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
     $('#dv-refresh').classList.remove('on');
   }
 

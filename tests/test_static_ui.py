@@ -333,22 +333,32 @@ def test_n1_static_files_revalidate_and_answer_304(tmp_path, lan):
 
 def test_n2_one_helper_words_why_the_check_did_not_run():
     model = (UI / "model.js").read_text()
-    assert "this scan did not check for known vulnerabilities" in model and "this scan ended before that check ran" in model
+    assert "this scan did not check for known vulnerabilities" in model and "this scan ended before the check for known vulnerabilities ran" in model
     assert "['done', 'imported'].includes(state.run?.state)" in model
     for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/flow-2d/main.js"):
         assert "uncheckedWhy" in (UI / name).read_text(), name
 
 
+# The only places the three phrases may appear: the helper's own body, and these exemptions (file, a substring of the exact line, why).
+PHRASE_EXEMPT = (
+    ("model.js", " *  A run that finished or was imported simply did not check", "the helper's doc comment"),
+    ("model.js", '// "Scan complete", "… did not finish", "Scan stopped"', "a code comment quoting the feed's phase words"),
+    ("feed.js", "one or more checks did not finish", "the partial run's own phase word: true of a really partial run"),
+    ("feed.js", "The scan was stopped before it finished", "the note of a run that really was stopped"),
+    ("pages/changes.js", "This scan stopped before it could be compared", "gated on run state stopped or partial in the same expression"),
+    ("dash/flow-2d/main.js", "a run that did not finish on its own: the gate fills", "a code comment"),
+)
+
+
 def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
     for f in _ui_files(".js", ".css", ".html"):
-        text = f.read_text()
-        if f.name in ("feed.js", "changes.js"):                  # feed.js: the partial run's "one or more checks did not finish" is true
-            continue            # both say it only of a run that really was stopped (the feed's note; the comparison page gated on stopped or partial)
-        for phrase in ("stopped before", "ended before", "did not finish"):
-            for hit in re.finditer(phrase, text):
-                if text[text.rfind("\n", 0, hit.start()) + 1:hit.start()].lstrip().startswith("//") or text[max(0, hit.start() - 120):hit.start()].count("// ") and "\n" not in text[text.rfind("//", 0, hit.start()):hit.start()]:
-                    continue                                    # a code comment
-                assert text[max(0, hit.start() - 80):hit.end() + 20].count("uncheckedWhy") or f.name == "model.js", (f, text[hit.start() - 40:hit.end() + 20])
+        rel = f.relative_to(UI).as_posix()
+        for no, line in enumerate(f.read_text().splitlines(), 1):
+            if not re.search(r"stopped before|ended before|did not finish", line):
+                continue
+            if rel == "model.js" and line.startswith("export const uncheckedWhy = "):
+                continue                                         # the one helper body
+            assert any(rel == r and sub in line for r, sub, _why in PHRASE_EXEMPT), (rel, no, line.strip()[:120])
 
 
 def test_i_a_the_run_again_halves_are_loopback_only():
@@ -467,3 +477,27 @@ def test_5b_a_fixture_kind_without_vulns_data_plants_no_vuln_finding(tmp_path):
             assert not [r for r in rules if r.startswith("vuln-")], (kind, rules)
         elif fnd.exists():
             assert "vuln-kev-banner" in rules, kind
+
+
+# -- Task 5c ---------------------------------------------------------------------------------------------------
+def test_5c_the_how_sure_tiers_are_the_totals():
+    vulns = (UI / "pages" / "vulns.js").read_text()
+    assert "confirmed: T.matches != null && T.notConfirmed != null ? T.matches - T.notConfirmed : null, likely: T.notConfirmed, possible: T.possible" in vulns
+    assert "for (const r of rows) tier[tierOf(r)]++" not in vulns
+    assert "{ confirmed: null, likely: null, possible: null }" in vulns          # a check that did not run reads "—", never 0
+
+
+def test_5c_device_counts_in_the_text_are_the_totals():
+    assert "ui.fmt(model.totals(s).devices)} devices<small>" in (UI / "pages" / "fix.js").read_text()
+    assert "ui.fmt(model.totals(feed.state).devices)} device" in (UI / "pages" / "devices.js").read_text()
+    assert "fmt(totals(feed.state).devices)} devices found. Select" in (UI / "frame.js").read_text()
+
+
+def test_5c_known_exploited_fixes_read_a_dash_when_the_check_did_not_run():
+    fix = (UI / "pages" / "fix.js").read_text()
+    assert "<b>${ranRan ? kevN : '—'}</b>" in fix and "ranRan ? 'on the CISA list' : 'not checked in this scan'" in fix
+    assert "<div class=\"fx-big${ranRan ? ' kev' : ''}\">" in fix or "fx-big${ranRan ? ' kev' : ''}" in fix
+
+
+def test_5c_the_helper_names_the_check():
+    assert "this scan ended before the check for known vulnerabilities ran" in (UI / "model.js").read_text()

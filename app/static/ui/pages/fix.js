@@ -57,8 +57,8 @@ export function mount(host, feed, ctx) {
         ${items.length ? `<button class="btn small soon" data-soon="Sends the whole plan to Patching as one change for approval (PATCH-1)." >${svgIcon('patch')}Patch the top ${Math.min(5, items.length)}</button>` : ''}</div>
       ${items.length ? `<section class="panel fx-hero" aria-label="Plan summary">
         <div class="fx-sum"><div class="fx-big"><b>${items.length}</b><span>${items.length === 1 ? 'fix' : 'fixes'} in the plan</span></div>
-          <div class="fx-big kev"><b>${kevN}</b><span>fixes for known-exploited CVEs<small>on the CISA list</small></span></div>
-          <div class="fx-big"><b>${all.size}</b><span>of ${lan + fragile} devices<small>have a finding or a match</small></span></div></div>
+          <div class="fx-big${ranRan ? ' kev' : ''}"><b>${ranRan ? kevN : '—'}</b><span>fixes for known-exploited CVEs<small>${ranRan ? 'on the CISA list' : 'not checked in this scan'}</small></span></div>
+          <div class="fx-big"><b>${all.size}</b><span>of ${ui.fmt(model.totals(s).devices)} devices<small>have a finding or a match</small></span></div></div>
         <div class="fx-chart"><h2>The first ${steps.length} ${steps.length === 1 ? 'fix reaches' : 'fixes reach'} ${steps[steps.length - 1].cum} of ${all.size} devices that need attention</h2>${chart}</div></section>` : ''}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
       <section class="panel fx-plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">

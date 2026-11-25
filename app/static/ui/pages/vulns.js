@@ -66,10 +66,11 @@ export function mount(host, feed, ctx) {
       + (kevCves.length ? `<ul class="vn-kev">${kevCves.slice(0, 4).map((x) => `<li><button class="linkish mono" data-cve="${esc(x.id)}">${esc(x.id)}</button><span class="muted small">${x.n} match${x.n === 1 ? '' : 'es'}</span><span class="mono steel small">CVSS ${Number(x.cvss).toFixed(1)}</span></li>`).join('')}</ul>
         <button class="btn small" id="vn-kevbtn" aria-pressed="${f.kev}">${f.kev ? 'Showing known exploited only' : 'Show only these'}</button>` : '<p class="steel small">None matched so far.</p>');
 
-    const tier = Object.fromEntries(TIERS.map((t) => [t.id, 0])); for (const r of rows) tier[tierOf(r)]++;
-    if (T.possible != null) tier.possible = T.possible;
-    const tBar = TIERS.map((t) => tier[t.id] ? `<i class="t-${t.id}" style="flex-grow:${tier[t.id]}" title="${t.label}: ${tier[t.id]}"></i>` : '').join('');
-    const tHTML = `<div class="vn-stack" role="img" aria-label="${TIERS.map((t) => `${tier[t.id]} ${t.label.toLowerCase()}`).join(', ')}">${tBar}</div>`
+    // the three tiers are the snapshot's totals (matches, not_confirmed, possible), never counted from rows; a check that did not run reads "—"
+    const tierRan = matchingRan(feed.state);
+    const tier = tierRan ? { confirmed: T.matches != null && T.notConfirmed != null ? T.matches - T.notConfirmed : null, likely: T.notConfirmed, possible: T.possible } : { confirmed: null, likely: null, possible: null };
+    const tBar = TIERS.map((t) => tier[t.id] ? `<i class="t-${t.id}" style="flex-grow:${tier[t.id]}" title="${t.label}: ${fmt(tier[t.id])}"></i>` : '').join('');
+    const tHTML = `<div class="vn-stack" role="img" aria-label="${TIERS.map((t) => `${fmt(tier[t.id])} ${t.label.toLowerCase()}`).join(', ')}">${tBar}</div>`
       + TIERS.map((t) => `<div class="vn-tier"><span class="vn-dot t-${t.id}"></span><span class="vn-lab">${t.label}<small>${t.hint}</small></span><b>${fmt(tier[t.id])}</b></div>`).join('')
       + (n ? `<p class="vn-foot">${fmt(T.notConfirmed ?? 0)} of ${fmt(n)} matches are not confirmed: shown in the same colour, hatched.</p>` : '');
 

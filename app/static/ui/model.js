@@ -44,7 +44,7 @@ export const matchingDone = (state) => { const w = vulnsWord(state); return w !=
 /** Did matching actually RUN? (false when it was skipped, failed, stopped or could not be read: "not checked in this scan") */
 /** Why the vulnerability check has no result, in one clause (lower case, no full stop): the one wording every page uses.
  *  A run that finished or was imported simply did not check; any other end (stopped, interrupted, partial, failed) ended before it. */
-export const uncheckedWhy = (state) => (['done', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before that check ran');
+export const uncheckedWhy = (state) => (['done', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
 export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export const matchingRan = (state) => { const w = vulnsWord(state); return w === 'checked' || w === 'partly checked'; };
 
