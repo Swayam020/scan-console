@@ -34,6 +34,7 @@ from scanengine.estimate import estimate
 from scanengine.intensity import clamp_to_ceiling, slots_of
 from scanengine.run import PROBLEM_STATES, RunState, now_iso
 from scanengine.site import SiteError, scope_sha256
+from scanengine.sitelock import LockHeld, acquire_print
 from scanengine.stages import StageContext, confirmed_only, usable
 
 STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
@@ -414,6 +415,16 @@ def _site_exceptions(site) -> list:
     return items
 
 
+def _print_report(ctx: StageContext, now):
+    """The engine's own report stage, under the run's print lock like the console and `scan report` (NEXT 108): a print of
+    this run already under way is a failed stage saying so (LockHeld, `PRINT_BUSY`), never a second Chrome on one folder."""
+    printing = acquire_print(ctx.run_dir)
+    try:
+        return report.generate(ctx.run_dir, ctx.site, now)
+    finally:
+        printing.release()
+
+
 def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
     """One of POST_STAGES: skipped, stopped, done or failed with a reason, never raised."""
     stage = state.stages[name]
@@ -431,7 +442,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
         now = datetime.now().astimezone()
         # looked up at call time (module attributes), so a test can stand in for the model/printer
         work = (lambda: analyst.run_analyst(ctx.run_dir, ctx.site, now)) if name == "analyst" \
-            else (lambda: report.generate(ctx.run_dir, ctx.site, now))
+            else (lambda: _print_report(ctx, now))
         try:
             result = _until_stopped(work, ctx.guard)
             stage.state = "done"
@@ -439,7 +450,7 @@ def _post_stage(state: RunState, ctx: StageContext, name: str) -> None:
                 stage.counts = _note_counts(result)
         except Stopped:
             stage.state, stage.reason = "stopped", "stopped by user"
-        except (AnalystError, report.ReportError) as exc:
+        except (AnalystError, report.ReportError, LockHeld) as exc:
             stage.state, stage.reason = "failed", str(exc)   # its own words: model down, no Chrome
         except Exception as exc:              # a bug here must not lose the run or its findings
             stage.state, stage.reason = "failed", f"{type(exc).__name__}: {exc}"

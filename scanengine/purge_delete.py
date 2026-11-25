@@ -265,7 +265,12 @@ def _sweep(site_dir: Path, run_id: str) -> None:
     empty here, and a purge has no business commenting on a run it never changed."""
     run_dir = site_dir / run_id
     for sub in RAW_DIRS:
-        _rmdir_empty(run_dir / sub.rstrip("/"))
+        top = run_dir / sub.rstrip("/")
+        if top.is_dir() and not top.is_symlink():
+            for here, dirs, _files in os.walk(top, topdown=False, followlinks=False):
+                for name in dirs:                       # the emptied subfolders first, bottom-up (NEXT 105 MINOR-1)
+                    _rmdir_empty(Path(here) / name)
+        _rmdir_empty(top)
     if not run_dir.is_dir():
         return                                  # the folder went whole, which is all D8 wanted
     try:

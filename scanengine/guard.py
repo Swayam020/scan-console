@@ -74,6 +74,7 @@ back. `siem_ssh_argv` is that grammar with no audit line, for the one caller tha
 audit into (the doctor's `--probe`).
 """
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -93,11 +94,16 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
 from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
+from scanengine.run import private_mkdir
 from scanengine.tools import scrubbed_environ
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
+PINNED_CONFIG_TOOLS = ("nuclei", "httpx", "naabu")      # the tools that read a config.yaml under XDG_CONFIG_HOME/HOME
+PINNED_CONFIG_DIR = ".tool-config"
+PINNED_CONFIG_TEXT = "# engine-owned, empty on purpose: the operator's own tool config is never read (NEXT 105)\n"
+NUCLEI_DATA_FILES = (".templates-config.json", ".nuclei-ignore")
 SLOTTED = ("nuclei", "nmap", "testssl", "naabu")   # the families slots_of sizes; others get 1 slot
 FRAGILE_REFUSAL = "fragile (scope.fragile): only discovery and port listing may touch "
 # a refusal that touches a host the scanner judged fragile (Z0.2); each such host is marked
@@ -370,6 +376,8 @@ class Guard:
         """The environment a tool starts with: the engine's own, minus every variable that would let a
         tool upload results or fetch from outside, or route through a shell proxy (`scrubbed_environ`), plus the tool's own settings."""
         base = scrubbed_environ()
+        if tool in PINNED_CONFIG_TOOLS:
+            base = {**base, "XDG_CONFIG_HOME": str(self._pinned_config_home(tool))}
         if tool == "nxc":
             home = self.ctx.run_dir / ".nxc"
             home.mkdir(exist_ok=True)
@@ -384,6 +392,31 @@ class Guard:
             return {**base, "MAX_PARALLEL": str(self.mass_parallel()),
                     "MAX_WAIT_TEST": str(TESTSSL_MASS_MAX_WAIT)}
         return base
+
+    def _pinned_config_home(self, tool: str) -> Path:
+        """The engine-owned XDG_CONFIG_HOME of nuclei, httpx and naabu (NEXT 105): `<run>/.tool-config`. Each of them
+        reads `$XDG_CONFIG_HOME/<tool>/config.yaml` (else `~/.config/...`), and a `proxy:` or `dashboard:` key an
+        operator wrote there would route target traffic or upload results with no variable set. Their own `-config`
+        flag does not help: it is read IN ADDITION to the default file (strace, 25 Nov), so the default's place moves
+        instead, to a folder holding an empty config.yaml. nuclei also keeps its templates path in
+        `.templates-config.json` and its skip list in `.nuclei-ignore` in that folder: those two are copied as they
+        are (data, not behaviour switches), so it still finds the same templates and runs with no download."""
+        home = self.ctx.run_dir.resolve() / PINNED_CONFIG_DIR     # absolute: the tool runs in its own cwd
+        folder = home / tool
+        private_mkdir(folder, exist_ok=True)                      # 0700 at every level this makes, whatever the umask
+        os.chmod(home, 0o700)
+        config = folder / "config.yaml"
+        if not config.is_file() or config.read_text() != PINNED_CONFIG_TEXT:
+            config.write_text(PINNED_CONFIG_TEXT)
+        os.chmod(config, 0o600)
+        if tool == "nuclei":
+            real = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nuclei"
+            for name in NUCLEI_DATA_FILES:
+                src, dst = real / name, folder / name
+                if src.is_file() and not dst.exists():
+                    shutil.copyfile(src, dst)
+                    os.chmod(dst, 0o600)
+        return home
 
     def window_left(self) -> float | None:
         """Seconds of approved window left, or None when this guard was given no end (a rebuild, a
