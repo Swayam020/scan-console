@@ -7,7 +7,9 @@ run folder's tool-pgids as it starts, so a caller that has to kill this engine c
 tools it left behind; app/manager.py kills a listed group only after checking that pid is still a
 session leader and still one of the tools this run recorded (a pid can be reused).
 
-Every tool inherits the engine's environment except where a tool would otherwise write outside the
+Every tool inherits the engine's environment minus the variables `scrubbed_environ` strips (upload and
+fetch-from-outside switches, and the proxy variables HTTP(S)_PROXY, ALL_PROXY, NO_PROXY, FTP_PROXY, so no
+tool routes through the operator's proxy), except where a tool would otherwise write outside the
 run folder: nxc keeps a host database under $NXC_PATH (default ~/.nxc), so it is pointed into the
 run folder, where the run's other raw output lives and nothing persists between runs.
 testssl-mass (one testssl.sh over the tls stage's targets file) gets its concurrency caps the same
@@ -362,7 +364,7 @@ class Guard:
 
     def env(self, tool: str) -> dict[str, str]:
         """The environment a tool starts with: the engine's own, minus every variable that would let a
-        tool upload results or fetch from outside (`scrubbed_environ`), plus the tool's own settings."""
+        tool upload results or fetch from outside, or route through a shell proxy (`scrubbed_environ`), plus the tool's own settings."""
         base = scrubbed_environ()
         if tool == "nxc":
             home = self.ctx.run_dir / ".nxc"

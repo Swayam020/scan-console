@@ -117,7 +117,8 @@ def has_raw_caps(path: str, run=subprocess.run) -> bool:
 #   PHONE_OUT: testssl's CRL/OCSP fetches (testssl.sh:155).
 #   Proxies (NEXT 96): HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY and FTP_PROXY, in any case. A scan
 #     tool must never route through, or leak target traffic to, a proxy that happens to be in the
-#     operator's shell (curl-like tools and nmap's scripts read them; a tool that reads none loses nothing).
+#     operator's shell. The readers: Go net/http in nuclei, httpx and naabu (HTTP(S)_PROXY, NO_PROXY), httpx's
+#     own env fallback, nuclei's ALL_PROXY; nmap's NSE scripts read none. A tool that reads none loses nothing.
 # Everything else is inherited. Guard.env (every scan call) and _output (every version probe) use it.
 PHONE_HOME_PREFIXES = ("PDCP_",)
 PHONE_HOME_NAMES = frozenset({"ENABLE_CLOUD_UPLOAD", "ENABLE_CLOUD_UPLOADS", "PHONE_OUT",
