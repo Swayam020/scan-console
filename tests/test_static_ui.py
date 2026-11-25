@@ -262,3 +262,49 @@ def test_pin_r11_the_live_tag_shows_only_on_a_live_run():
     frame = (UI / "frame.js").read_text()
     assert "feed.state.phase?.live ? '<span class=\"tag live\">Live</span>'" in frame
     assert 'aria-label="Map of your network"' in frame and "Live view of your networks" not in frame
+
+
+# -- fix round 3 -------------------------------------------------------------------------------------------
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+
+@pytest.mark.parametrize("lan", [False, True])
+def test_n1_static_files_revalidate_and_answer_304(tmp_path, lan):
+    (tmp_path / "sites").mkdir()
+    if lan:
+        c = TestClient(create_app(tmp_path / "runs", tmp_path / "sites", lan_addr="192.0.2.50", lan_password="pw", port=8765),
+                       base_url="http://192.0.2.50:8765")
+        c.auth = ("x", "pw")
+    else:
+        c = TestClient(create_app(tmp_path / "runs", tmp_path / "sites", port=8765), base_url="http://127.0.0.1:8765")
+    paths = ["/static/ui/frame.js", "/static/ui/fonts/" + next((UI / "fonts").glob("*.woff2")).name]
+    if not lan:
+        paths.append("/static/ui/analyst/pipeline/main.js")
+    for path in paths:
+        r = c.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+        r2 = c.get(path, headers={"If-None-Match": r.headers["etag"]})
+        assert r2.status_code == 304 and r2.headers["cache-control"] == "no-cache", path
+
+
+def test_n2_the_not_checked_hint_names_the_vulnerability_check_on_a_finished_run():
+    devices = (UI / "pages" / "devices.js").read_text()
+    assert "Not checked for known vulnerabilities in this scan" in devices
+    assert "'The scan ended before this device was checked'" in devices      # kept for a stopped, interrupted or partial run
+    assert "['done', 'imported'].includes(rs)" in devices
+
+
+def test_n3_the_status_dot_pulses_only_while_live():
+    frame = (UI / "frame.js").read_text()
+    assert "s.phase.live ? '<span class=\"live-dot\"></span>' : statusDot(s.run.state)" in frame
+    assert "done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal'" in frame
+    assert '#status-text\').innerHTML = `<span class="live-dot"></span>' not in frame
+    css = (UI / "css" / "app.css").read_text()
+    assert ".stat-dot.bad { background: var(--bad); }" in css and "animation" not in css.split(".stat-dot {")[1].split("\n")[0]
+
+
+def test_n4_the_run_id_is_secondary():
+    assert ".run-pick .run-id { color: var(--steel); font-size: var(--fs-xs); }" in (UI / "css" / "app.css").read_text()

@@ -115,6 +115,16 @@ def retention_notice(c: Console, site: str, now: Callable[[], datetime]) -> dict
     return None if gap is None else {**gap, "size": mib(gap["bytes"])}
 
 
+class RevalidatedStatic(StaticFiles):
+    """StaticFiles that always make the browser revalidate (Cache-Control: no-cache): the etag keeps the
+    reply a cheap 304, and an upgraded console never runs the old UI code from a heuristic cache."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(runs_root: Path, sites_root: Path, launcher=None,
                clock: Callable[[], datetime] = datetime.now,
                port: int = DEFAULT_PORT, *,
@@ -136,9 +146,9 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
         app.add_middleware(BasicPassword, password=lan_password)
     app.add_middleware(LocalOnly, port=port, lan_addr=lan_addr)
     if not readonly:                               # the analyst bundle: never mounted on LAN
-        app.mount("/static/ui/analyst", StaticFiles(directory=APP_DIR / "static_analyst"),
+        app.mount("/static/ui/analyst", RevalidatedStatic(directory=APP_DIR / "static_analyst"),
                   name="static_analyst")
-    app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
+    app.mount("/static", RevalidatedStatic(directory=APP_DIR / "static"), name="static")
     app.include_router(scans_router)               # Task 4: GET /scans/new and POST /scans
     app.include_router(runs_router)                # Task 5: /runs, the run page, its status, Stop
     app.include_router(hosts_router)               # M3 Task 2: /hosts and one device's page

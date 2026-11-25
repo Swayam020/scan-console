@@ -37,6 +37,8 @@ button { cursor: pointer; }
 .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--blue), var(--signal)); border-radius: inherit; transition: width .4s linear; box-shadow: 0 0 10px var(--signal); }
 .status.done .bar i { background: var(--ok); box-shadow: none; }
 .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--signal); margin-right: 6px; box-shadow: 0 0 0 0 rgb(51 177 255 / .6); animation: ping 1.6s infinite; vertical-align: 1px; }
+.stat-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--idle); }
+.stat-dot.ok { background: var(--ok); } .stat-dot.warn { background: var(--warn); } .stat-dot.bad { background: var(--bad); } .stat-dot.signal { background: var(--signal); }
 .status.done .live-dot { background: var(--ok); animation: none; }
 @keyframes ping { 0% { box-shadow: 0 0 0 0 rgb(51 177 255 / .55); } 80%, 100% { box-shadow: 0 0 0 8px rgb(51 177 255 / 0); } }
 .top-gap { flex: 1; }
@@ -351,3 +353,5 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .run-pick li { display: flex; gap: var(--s3); align-items: baseline; flex-wrap: wrap; }
 .pg-reports .part.imp { border-left: 3px solid var(--signal); padding-left: var(--s2); font-style: italic; }
 .pg-reports .part.imp h3 { color: var(--signal); }
+
+.run-pick .run-id { color: var(--steel); font-size: var(--fs-xs); }

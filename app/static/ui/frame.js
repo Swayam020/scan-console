@@ -100,11 +100,14 @@ function renderNav() {
   $('#nav').innerHTML = NAV.map((n) => n.group ? `<div class="nav-group">${n.group}</div>` :
     `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag">Soon</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`).join('');
 }
+// the top-bar dot: the pulsing live dot only while a run is live; otherwise a still dot coloured by the outcome
+const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
+const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></span>`;
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
-  if (!boot.snapshot) { $('#status-text').innerHTML = `<span class="live-dot"></span>${boot.problem ? 'Could not load' : noRun() ? 'No finished scans yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
-  $('#status-text').innerHTML = `<span class="live-dot"></span>${esc(clientPhase(s))}`;
+  if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No finished scans yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
+  $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(clientPhase(s))}`;
   const rs = s.run.state, ph = s.phase;
   $('#status-pct').textContent = !done ? (ph.total ? `step ${ph.step} of ${ph.total}` : `${Math.round(s.progress * 100)}%`)
     : report.html === null ? '' : !report.html ? 'No report yet' : ['done', 'imported'].includes(rs) ? 'Report ready' : 'Partial report';   // the word follows the report file (HEAD probe), never the run state

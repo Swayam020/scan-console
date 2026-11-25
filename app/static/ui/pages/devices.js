@@ -14,7 +14,7 @@ export function mount(host, feed, ctx) {
   const ST = [
     { id: 'done', label: 'Checked', hint: 'Probed and matched against known vulnerabilities' },
     { id: 'checking', label: 'Being checked', hint: 'Found, results still coming in' },
-    { id: 'not-checked', label: 'Not checked', hint: 'The scan ended before this device was checked' },
+    { id: 'not-checked', label: 'Not checked', get hint() { const rs = feed.state.run.state; return ['done', 'imported'].includes(rs) ? 'Not checked for known vulnerabilities in this scan' : 'The scan ended before this device was checked'; } },
     { id: 'fragile', label: 'Left alone on purpose', hint: 'Fragile devices are found but never probed' },
   ];
   const f = { cls: 'all', kev: false, lvl: '', st: '', q: '' };
