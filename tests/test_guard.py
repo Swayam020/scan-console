@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import os
 import sys
 import threading
@@ -10,6 +11,7 @@ from helpers import ECHO, make_scope
 from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import DEFAULT_INTENSITY, SCALE, TODAY, Intensity
+from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
 from scanengine.scope import NameMap
 
 
@@ -1092,15 +1094,31 @@ def test_a_started_tool_sees_no_proxy_variable(ctx, tmp_path, monkeypatch, dump_
     assert not [n for n in seen if n.upper() in PROXY_VARS], sorted(seen)
 
 
-def test_every_nuclei_call_excludes_the_outside_fetching_templates_before_its_limits(ctx, tmp_path):
-    """NEXT 93: -et for each pinned template (the nuclei -exclude-templates flag, relative to the templates dir)."""
-    from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
-    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
-    excluded = [argv[i + 1] for i, a in enumerate(argv) if a == "-et"]
-    assert excluded == list(OUTSIDE_FETCH_TEMPLATES) and OUTSIDE_FETCH_TEMPLATES
-    assert argv[-4:] == ["-rl", "50", "-c", "10"] and max(i for i, a in enumerate(argv) if a == "-et") < argv.index("-rl")
-
-
 def test_a_caller_cannot_pass_its_own_exclusions_to_nuclei(ctx, tmp_path):
     with pytest.raises(Refused):
         nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-et", "http/x.yaml"])
+
+
+# NEXT 110: one engine-owned exclusion FILE on every nuclei call, never ~1500 argv pairs; refused when it cannot be built.
+@pytest.mark.parametrize("args", [["-u", "http://192.0.2.5:80", "-as"],
+                                  ["-u", "http://192.0.2.5:80", "-t", "http/exposures/files"]])
+def test_every_nuclei_call_carries_the_exclusion_file_before_its_limits(ctx, tmp_path, args):
+    from scanengine import outside_fetch
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", args)
+    assert argv.count("-et") == 1
+    f = Path(argv[argv.index("-et") + 1])
+    assert f.is_file() and set(OUTSIDE_FETCH_TEMPLATES) <= set(f.read_text().splitlines())
+    assert argv[-4:] == ["-rl", "50", "-c", "10"] and argv.index("-et") < argv.index("-rl")
+
+
+def test_nuclei_is_refused_not_run_unexcluded_when_the_list_cannot_be_built(ctx, tmp_path, monkeypatch):
+    from scanengine import outside_fetch
+
+    def cannot(*a, **k):
+        raise outside_fetch.OutsideFetchError("the templates tree cannot be read")
+    monkeypatch.setattr(outside_fetch, "exclusion_file", cannot)
+    g = nuclei_guard(ctx, tmp_path)
+    with pytest.raises(Refused, match="cannot be read"):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+    g.vet("httpx", ["-u", "http://192.0.2.5:80"]) if "httpx" in g.tool_paths else None   # other tools are not affected

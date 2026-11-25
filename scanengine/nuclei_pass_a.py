@@ -233,6 +233,7 @@ def _yaml_under(root: Path, rel_dir: str) -> list[str]:
     return out
 
 
+_MAY_FETCH = re.compile(r"https?://|^\s*@?Host:|interactsh", re.IGNORECASE | re.MULTILINE)
 _LOCAL_HOST = re.compile(r"^(localhost|127\.|0\.0\.0\.0|\[?::1)", re.IGNORECASE)
 
 
@@ -242,7 +243,10 @@ def outside_hosts(path: Path) -> set[str]:
     payload. A matcher or extractor word is the response's, never a request, and `{{BaseURL}}`-style hosts are the
     target's own. Empty for an unreadable template."""
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        text = Path(path).read_text(encoding="utf-8")
+        if not _MAY_FETCH.search(text):            # no URL, Host line or interactsh anywhere: nothing to parse
+            return set()
+        data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
     except (OSError, yaml.YAMLError, UnicodeDecodeError):
         return set()
     blocks = data.get("http") or data.get("requests") if isinstance(data, dict) else None

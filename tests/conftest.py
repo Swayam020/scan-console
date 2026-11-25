@@ -31,6 +31,20 @@ def host_backstop(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _stub_outside_fetch(monkeypatch, tmp_path_factory):
+    """NEXT 110: the guard asks for the whole-tree exclusion list on every nuclei call; walking 14 000 templates in each test
+    would be slow and would read the host. Tests get the pinned floor; tests/test_outside_fetch.py uses the real function."""
+    from scanengine import outside_fetch
+    from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
+
+    def stub(templates_dir, cache_dir=None):
+        f = tmp_path_factory.getbasetemp() / "outside-fetch-stub.list"
+        f.write_text("".join(f"{rel}\n" for rel in OUTSIDE_FETCH_TEMPLATES))
+        return f
+    monkeypatch.setattr(outside_fetch, "exclusion_file", stub)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_vulnkb(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("SCAN_VULNKB", str(tmp_path_factory.getbasetemp() / "no-real-vulnkb.sqlite"))
 

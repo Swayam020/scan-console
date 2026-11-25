@@ -92,7 +92,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
-from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
+from scanengine import outside_fetch
 from scanengine.tools import scrubbed_environ
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
@@ -315,7 +315,10 @@ class Guard:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
         if "-et" in final:
             raise Refused("nuclei's template exclusions are injected by the guard and cannot appear in the call")
-        excluded = [arg for rel in OUTSIDE_FETCH_TEMPLATES for arg in ("-et", rel)]    # NEXT 93: nothing fetches outside
+        try:        # NEXT 110: every template of the tree that fetches outside, one list file; no list, no nuclei
+            excluded = ["-et", str(outside_fetch.exclusion_file(self.ctx.templates_dir))]
+        except outside_fetch.OutsideFetchError as exc:
+            raise Refused(f"nuclei not run: {exc}")
         return [*final, *excluded, "-rl", str(nuclei_rl(capped)), "-c", str(capped.web_concurrency)]
 
     def _httpx_limits(self, final: list[str]) -> list[str]:
