@@ -105,9 +105,11 @@ HELPERS = ("getJSON", "headOk", "postForm")
 URL_OK = (r"'/api/sites'",
           r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed`",
           r"`\$\{runBase\(\)\}/report`", r"`\$\{runBase\(\)\}/report\.pdf`",
-          r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`")
+          r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`",
+          r"'/ui/scan'", r"'/api/scan/state'")             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
 IMPORT_OK = (r"'\./[A-Za-z0-9_./-]+\.js'", r"'\.\./[A-Za-z0-9_./-]+\.js'", r"`\./pages/\$\{route\}\.js`", r"`\./dash/\$\{VERSION\}/main\.js`",
-             r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'")
+             r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'")
+SCAN_PAGE_DIR = APP_DIR / "static_analyst" / "scan"      # P3 Task 4: the scan page, loopback only, scanned like the UI
 
 
 def _call_args(text, name):
@@ -130,7 +132,7 @@ def _call_args(text, name):
     return out
 
 
-IMPORT_LINE = re.compile(r"^\s*import\s*\{\s*([A-Za-z, ]+?)\s*\}\s*from\s*'(?:\./|\.\./)net\.js';?\s*$", re.M)
+IMPORT_LINE = re.compile(r"^\s*import\s*\{\s*([A-Za-z, ]+?)\s*\}\s*from\s*'(?:\./|\.\./|/static/ui/)net\.js';?\s*$", re.M)
 
 
 def _helper_misuse(text):
@@ -156,8 +158,11 @@ def _helper_misuse(text):
 
 
 def test_every_request_goes_through_net_js_with_an_allow_listed_url():
-    for f in UI.rglob("*.js"):
+    scan_files = list(SCAN_PAGE_DIR.rglob("*.js"))
+    assert SCAN_PAGE_DIR / "page.js" in scan_files                  # the scan page is scanned too (P3 Task 4)
+    for f in list(UI.rglob("*.js")) + scan_files:
         text = f.read_text()
+        scan_page = f.parent == SCAN_PAGE_DIR
         if f.name == "net.js":
             assert text.count("fetch(") == 3, "net.js holds exactly the three helpers' fetch calls"
             continue
@@ -171,7 +176,35 @@ def test_every_request_goes_through_net_js_with_an_allow_listed_url():
         for arg in re.findall(r"\bimport\(\s*([^)]+)\)", text):
             assert any(re.fullmatch(p, arg.strip()) for p in IMPORT_OK), (f, arg)
         for lit in re.findall(r"""['"`](/(?:api|runs|static|brand)[^'"`\s]*)""", text):
-            assert lit.startswith(("/api/sites", "/api/runs/", "/runs/", "/static/ui/analyst/")), (f, lit)
+            allowed = ("/api/sites", "/api/runs/", "/runs/", "/static/ui/analyst/")
+            if scan_page:                                            # the state route and the two shared UI modules it imports
+                allowed += ("/api/scan/state", "/static/ui/net.js", "/static/ui/model.js")
+            assert lit.startswith(allowed), (f, lit)
+
+
+def test_lan_reachable_files_carry_no_scan_urls():
+    """P3 pinned 9: nothing the LAN can fetch names the scan routes; they live in app/static_analyst/scan/ only."""
+    files = [f for f in (APP_DIR / "static").rglob("*") if f.is_file()]
+    assert UI / "frame.js" in files
+    for f in files:
+        raw = f.read_text(errors="replace")
+        assert "/ui/scan" not in raw and "/api/scan" not in raw, f
+    page = (SCAN_PAGE_DIR / "page.js").read_text()
+    assert "postForm('/ui/scan'" in page and "getJSON('/api/scan/state')" in page
+
+
+def test_frame_imports_the_scan_page_only_on_loopback():
+    frame = (UI / "frame.js").read_text()
+    assert frame.count("import('/static/ui/analyst/scan/page.js')") == 1
+    assert "if (!LAN) { try { scanMod = await import('/static/ui/analyst/scan/page.js'); }" in frame
+    assert "(LAN && route === 'scan')" in frame                     # LAN: #/scan is the dashboard, as #/analyst is
+    body = frame.split("async function render() {")[1].split("\nfunction wireTop")[0]
+    assert body.index("if (route === 'scan')") < body.index("if (!boot.snapshot)")   # a fresh machine has no finished scan
+    assert "scanMod.mount(host, PAGE_CTX)" in body
+    top = frame.split("function wireTop() {")[1].split("\n}\n")[0]
+    assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState })" in top
+    assert "Starting a scan from this page comes with a later release." not in frame   # the P1 Soon handler is gone
+    assert "scanMod.scanningCard(scanState)" in frame and "scanState?.phase === 'running'" in frame
 
 
 def test_the_request_scan_itself_catches_the_dodges():

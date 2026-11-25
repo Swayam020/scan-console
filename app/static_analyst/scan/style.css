@@ -1,0 +1,92 @@
+/* scan/style.css: the "Scan this network" page and the Scanning card (P3). Loaded by page.js; tokens only (tokens.css),
+   P1 components (panel, btn, row, page-head, live-dot) from css/app.css. No sticky or fixed bar: the confirm buttons sit
+   after the last bound value in the flow of the page (spec §6 change 2). */
+#scan-btn:disabled, .sc-page .btn:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+
+.sc-page { display: flex; flex-direction: column; gap: var(--s4); }
+.sc-page .page-head { margin-bottom: 0; }
+.sc-page h2 { font-size: 1rem; }
+.sc-page p { margin: 0; }
+.sc-sm { font-size: var(--fs-xs); }
+.sc-body { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
+.sc-actions { gap: var(--s3); margin-top: var(--s3); }
+.sc-actions .btn { min-height: var(--hit); }
+.sc-wait { display: flex; align-items: center; gap: var(--s2); }
+.sc-adv { font-size: var(--fs-sm); color: var(--steel); }
+.sc-adv a { color: var(--steel); display: inline-flex; align-items: center; min-height: 24px; }
+.sc-adv a:hover { color: var(--ink); }
+
+/* steps: Check network -> Confirm -> Scanning (a word and a number on each, never colour alone) */
+.sc-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); font-size: var(--fs-sm); }
+.sc-steps li { display: inline-flex; align-items: center; gap: var(--s2); color: var(--faint); }
+.sc-steps li + li::before { content: "→"; color: var(--faint); margin-right: var(--s1); }
+.sc-steps .sc-n { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 999px; border: 1px solid var(--rule-strong); font: 600 var(--fs-xs) var(--text); }
+.sc-steps li[data-s="now"] { color: var(--ink); font-weight: 600; }
+.sc-steps li[data-s="now"] .sc-n { background: var(--signal); border-color: var(--signal); color: var(--signal-ink); }
+.sc-steps li[data-s="done"] { color: var(--steel); }
+.sc-steps li[data-s="done"] .sc-n { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+.sc-steps li[data-s="stopped"] { color: var(--ink); }
+.sc-steps li[data-s="stopped"] .sc-n { background: var(--bad-bg); border-color: var(--bad); color: var(--bad); }
+.sc-steps small { font-size: var(--fs-xs); color: var(--bad); font-weight: 600; }
+
+/* banners: asked again, widened */
+.sc-banner { padding: var(--s3) var(--s4); border-radius: var(--r); background: var(--warn-bg); border: 1px solid var(--warn); font-size: var(--fs-sm); display: flex; flex-direction: column; gap: var(--s1); }
+
+/* the confirm screen: left the network, right what you agree to; one column on narrow screens */
+.sc-confirm { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: var(--s4); align-items: start; }
+.sc-confirm > .sc-list:only-child { grid-column: 1 / -1; }
+@media (max-width: 960px) { .sc-confirm { grid-template-columns: minmax(0, 1fr); } }
+.sc-sqs { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 2px; max-width: 336px; }
+.sc-sqs i { aspect-ratio: 1; border-radius: 2px; background: var(--ear); position: relative; display: grid; place-items: center; }
+.sc-sqs.blk { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+.sc-sqs.blk i { border-radius: var(--r-sm); }
+.sc-sqs i b { font: 600 var(--fs-xs) var(--mono); color: var(--steel); }
+.sc-sqs i[data-k="me"], .sc-legend li[data-k="me"]::before { background: var(--signal); }
+.sc-sqs i[data-k="me"]::after, .sc-legend li[data-k="me"]::after { content: ""; position: absolute; inset: 30%; border-radius: 999px; background: var(--signal-ink); }
+.sc-sqs i[data-k="gw"], .sc-legend li[data-k="gw"]::before { background: var(--ear); box-shadow: inset 0 0 0 2px var(--ok); }
+.sc-sqs i[data-k="fragile"], .sc-legend li[data-k="fragile"]::before { background: repeating-linear-gradient(45deg, var(--warn) 0 2px, var(--warn-bg) 2px 4px); }
+.sc-legend { list-style: none; margin: var(--s3) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); font-size: var(--fs-xs); color: var(--steel); }
+.sc-legend li { display: inline-flex; align-items: center; gap: 6px; position: relative; }
+.sc-legend li::before { content: ""; width: 12px; height: 12px; border-radius: 2px; background: var(--ear); flex: none; }
+.sc-legend li[data-k="me"]::after { inset: auto; left: 3px; top: 50%; width: 6px; height: 6px; transform: translateY(-50%); }
+
+/* the agreement list: screen.lines verbatim, one row each */
+.sc-rows { display: flex; flex-direction: column; font-size: var(--fs-sm); }
+.sc-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: var(--s3); padding: 6px 0; border-top: 1px solid var(--rule); }
+.sc-row:first-child { border-top: 0; }
+.sc-row.sc-top { grid-template-columns: minmax(0, 1fr); font-weight: 600; padding-top: var(--s3); }
+.sc-row .sc-k { color: var(--faint); }
+.sc-row .sc-v { overflow-wrap: anywhere; }
+.sc-row.sc-code { font-size: var(--fs-xs); color: var(--steel); }
+.sc-row.sc-code small { display: block; font-size: var(--fs-xs); color: var(--faint); margin-top: 2px; }
+.sc-note { font-size: var(--fs-xs); color: var(--steel); padding: 0 0 6px 162px; }
+@media (max-width: 640px) { .sc-row { grid-template-columns: minmax(0, 1fr); gap: 2px; } .sc-note { padding-left: 0; } }
+
+/* the statement and the buttons: after the last bound value, in the page's own flow */
+.sc-agree { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s4); border-radius: 16px; border: 1px solid var(--rule-strong); background: var(--panel); }
+.sc-statement { font-weight: 600; max-width: 90ch; }
+
+/* the cover ask: one card per covering site */
+.sc-covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--s4); }
+.sc-cover .panel-b { padding-top: var(--s4); display: flex; flex-direction: column; gap: var(--s1); font-size: var(--fs-sm); }
+.sc-cover h3 { font-size: var(--fs-md); }
+.sc-cover .btn { margin-top: var(--s2); min-height: var(--hit); align-self: flex-start; }
+.sc-why { color: var(--warn); margin-top: var(--s2); }
+
+/* choose: one card per network */
+.sc-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s3); }
+.sc-choice.btn { flex-direction: column; align-items: flex-start; gap: 2px; min-height: 64px; padding: var(--s3) var(--s4); text-align: left; }
+.sc-choice small { color: var(--steel); font-size: var(--fs-xs); }
+
+/* answers that are not a screen */
+.sc-msg .panel-b { padding-top: var(--s4); display: flex; flex-direction: column; gap: var(--s2); }
+.sc-line { font-size: var(--fs-sm); color: var(--steel); overflow-wrap: anywhere; }
+.sc-log { margin: 0; padding: var(--s3); max-height: 320px; overflow: auto; background: var(--log-bg); color: var(--log-ink); border: 1px solid var(--log-border); border-radius: var(--r-sm); font: 400 var(--fs-xs)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* the Scanning card (also on the dashboard, above the totals) */
+.sc-card { margin-bottom: var(--s4); }
+.sc-card .panel-b { padding-top: var(--s4); display: flex; flex-direction: column; gap: var(--s1); font-size: var(--fs-sm); }
+.sc-card h2 { display: flex; align-items: center; gap: var(--s2); font-size: 1rem; }
+.sc-card p { margin: 0; }
+.sc-card .btn { align-self: flex-start; margin-top: var(--s2); }
+.sc-body .sc-card { margin-bottom: 0; }

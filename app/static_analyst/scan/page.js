@@ -1,0 +1,274 @@
+// scan/page.js: "Scan this network" (P3, spec 2026-11-25 §5.3 and §6). Loopback only: it is served from the analyst
+// bundle (/static/ui/analyst/scan/), which the LAN console never mounts, and only frame.js imports it, behind !LAN.
+// The page shows what the engine answered and decides nothing: every value comes from the engine's own object
+// (screen.lines verbatim, all through esc()), every click is one POST through send(), and nothing is ever resent.
+import { getJSON, postForm } from '/static/ui/net.js';
+import { esc } from '/static/ui/model.js';
+
+const STEPS = ['Check network', 'Confirm', 'Scanning'];
+const KIND = { created: 'created', modified: 'modified' };
+const MAX_SQ = 1024;                     // squares drawn at most (a /14 in /24 blocks); the rest is counted
+let C = null;                            // the frame's page context (the form token)
+let topBtn = null, topLabel = null, topWord = '', onState = null, btnTimer = null;
+let pending = false;                     // a call is on its way: one click = one POST (QSPN-DRAFT-2)
+let calls = [];                          // what each call button of the shown screen posts (index = data-call)
+let shownId = null;                      // the answer id of the shown screen (P3-ANSWER-BIND-25N)
+let page = null;                         // the mounted page: { refresh }
+let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
+let lastPhase = null;
+
+const list = (x) => (Array.isArray(x) ? x : []);
+const each = (xs, fn) => list(xs).map(fn).join('');
+function style() {
+  if (document.querySelector('link[data-scan-style]')) return;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet'; link.dataset.scanStyle = '1'; link.href = new URL('./style.css', import.meta.url).href;
+  document.head.appendChild(link);
+}
+
+// ---------- times (the machine's own clock) ----------
+const okDate = (iso) => Boolean(iso) && !Number.isNaN(new Date(iso).getTime());
+const hhmm = (iso) => (okDate(iso) ? new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—');
+const dayTime = (iso) => (okDate(iso) ? [new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }), hhmm(iso)].join(' ') : '—');
+const mins = (run) => {
+  const s = Number(run && run.elapsed_s);
+  if (run && run.elapsed_s != null && Number.isFinite(s) && s >= 0) return Math.floor(s / 60);
+  const t = Date.parse(run && run.started);
+  return Number.isFinite(t) ? Math.max(0, Math.floor((Date.now() - t) / 60000)) : '—';
+};
+
+// ---------- addresses: the grid draws the screen's own values only ----------
+const ipNum = (s) => {
+  const p = String(s ?? '').split('.');
+  if (p.length !== 4) return null;
+  const n = p.map(Number);
+  return n.every((x, i) => Number.isInteger(x) && x >= 0 && x <= 255 && String(x) === p[i]) ? ((n[0] * 256 + n[1]) * 256 + n[2]) * 256 + n[3] : null;
+};
+const ipText = (n) => [Math.floor(n / 16777216) % 256, Math.floor(n / 65536) % 256, Math.floor(n / 256) % 256, n % 256].join('.');
+const cidrOf = (c) => {
+  const cut = String(c ?? '').split('/'), base = ipNum(cut[0]), len = Number(cut[1]);
+  if (cut.length !== 2 || base == null || !Number.isInteger(len) || len < 0 || len > 32) return null;
+  const size = 2 ** (32 - len);
+  return { start: base - (base % size), size, len };
+};
+// screen.binds.cidr and .fragile, and proposal.networks[] (this machine, the gateway): nothing else, no device
+function gridOf(a) {
+  const b = a?.screen?.binds, net = cidrOf(b?.cidr);
+  if (!net) return null;
+  const nw = list(a.proposal?.networks).find((n) => n && n.cidr === b.cidr) || {};
+  const me = ipNum(nw.scanner_ip), gw = ipNum(nw.gateway_ip), frag = list(b.fragile).map(cidrOf).filter(Boolean);
+  const per = net.len >= 24 ? 1 : 256, total = net.size / per, shown = Math.min(total, MAX_SQ);
+  const squares = [];
+  for (let j = 0; j < shown; j++) {
+    const lo = net.start + j * per, hi = lo + per - 1, has = (x) => x != null && x >= lo && x <= hi;
+    const k = has(me) ? 'me' : has(gw) ? 'gw' : frag.some((f) => f.start <= hi && f.start + f.size - 1 >= lo) ? 'fragile' : '';
+    squares.push({ k, lo, per });
+  }
+  return { cidr: b.cidr, squares, blocks: per > 1, more: total - shown };
+}
+
+// ---------- calls: every call button is made here, and every click goes through send() ----------
+function callBtn(label, fields, cls = '', sub = '') {
+  const i = calls.push(Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, String(v ?? '')]))) - 1;
+  return `<button type="button" class="btn ${esc(cls)}" data-call="${esc(i)}">${sub ? `<b class="mono">${esc(label)}</b><small>${esc(sub)}</small>` : esc(label)}</button>`;
+}
+function disableCalls() {
+  document.querySelectorAll('[data-call]').forEach((b) => { b.disabled = true; });
+  if (topBtn) topBtn.disabled = true;
+}
+async function send(fields) {
+  if (pending) return null;
+  pending = true;
+  disableCalls();
+  const body = new URLSearchParams({ ...fields, token: String(C?.token ?? '') });
+  if (fields.action !== 'start') body.set('answer', String(shownId ?? ''));
+  try { return await postForm('/ui/scan', body); } finally { pending = false; }
+}
+// After a call: read the state once (a 409 running shows the Scanning card; a refused click shows "out of date").
+function afterCall(r) {
+  clickRefused = r === false;
+  if (page) page.refresh(); else readButton();
+}
+async function onClick(e) {
+  const b = e.target.closest('[data-call]');
+  if (!b || b.disabled) return;
+  const fields = calls[Number(b.dataset.call)];
+  if (!fields) return;
+  const r = await send(fields);
+  if (r !== null) afterCall(r);
+}
+async function onTopClick() {
+  const r = await send({ action: 'start' });
+  if (r === null) return;
+  if (location.hash !== '#/scan') location.hash = '#/scan';
+  afterCall(r);
+}
+
+// ---------- the top-bar button and the dashboard card hook ----------
+function publish(st) {
+  lastPhase = st?.phase || null;
+  const running = lastPhase === 'running';
+  if (topBtn) {
+    topBtn.disabled = pending || running;
+    if (topLabel) topLabel.nodeValue = running ? 'Scan running' : topWord;
+  }
+  if (onState) { try { onState(st); } catch (err) { console.warn('scan card', err); } }
+}
+async function readButton() {
+  clearTimeout(btnTimer); btnTimer = null;
+  try { publish(await getJSON('/api/scan/state')); } catch { /* the button keeps its last state */ }
+  if (lastPhase === 'running' && !page) btnTimer = setTimeout(readButton, 10000);
+}
+export function wireButton(btn, ctx) {
+  C = ctx; topBtn = btn; onState = typeof ctx?.onState === 'function' ? ctx.onState : null;
+  style();
+  topLabel = [...btn.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()) || null;
+  topWord = topLabel ? topLabel.nodeValue : '';
+  btn.addEventListener('click', onTopClick);
+  readButton();
+}
+
+// ---------- the Scanning card (the page, and the dashboard while a run started anywhere is running) ----------
+export function scanningCard(st) {
+  const run = st && st.run ? st.run : null, here = Boolean(st && st.here === true);
+  return `<section class="panel sc-card" data-testid="scanning-card"><div class="panel-b">
+    <h2><span class="live-dot"></span>Scanning ${esc(run ? run.site_name : st?.site)}</h2>
+    ${run ? `<p>step ${esc(run.step)} of ${esc(run.steps)}</p><p>started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min</p>` : "<p>This scan's folder is not there yet</p>"}
+    <p class="muted sc-sm">refreshes every 10 s</p><p>Results appear when the scan finishes</p>
+    ${here ? '' : '<p class="steel">Started outside this console</p>'}
+    ${here && run ? `<a class="btn small" href="/runs/${esc(encodeURIComponent(st.site ?? ''))}/${esc(encodeURIComponent(st.run_id ?? ''))}">Stop it on the classic console</a>` : ''}
+  </div></section>`;
+}
+
+// ---------- the screens ----------
+function stepOf(st, refused) {
+  const ph = st?.phase, a = st?.answer, s = a && a.status;
+  if (ph === 'running') return { cur: 3, stop: false };
+  if (ph === 'starting') return { cur: 1, stop: false };
+  if (refused) return { cur: 2, stop: false };
+  if (ph !== 'answered') return { cur: 0, stop: false };
+  if (!a) return { cur: 1, stop: true };
+  if (s === 'ask') return { cur: 2, stop: false };
+  if (s === 'choose') return { cur: 1, stop: false };
+  if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : { cur: 4, stop: false };
+  return { cur: 1, stop: true };                      // refused: step 1 stopped
+}
+function stepsHTML(st, refused) {
+  const p = stepOf(st, refused);
+  return `<ol class="sc-steps" aria-label="Steps">${each(STEPS, (w, i) => `<li data-s="${i + 1 < p.cur ? 'done' : i + 1 === p.cur ? (p.stop ? 'stopped' : 'now') : 'todo'}"${i + 1 === p.cur ? ' aria-current="step"' : ''}><span class="sc-n">${esc(i + 1)}</span>${esc(w)}${i + 1 === p.cur && p.stop ? '<small>stopped</small>' : ''}</li>`)}</ol>`;
+}
+function screenHTML(st, refused) {
+  const ph = st?.phase, a = st?.answer, s = a && a.status;
+  return ph === 'running' ? scanningCard(st) : ph === 'starting' ? startingScreen() : refused ? staleScreen() : ph !== 'answered' ? startScreen()
+    : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
+      : s === 'ran' ? ranScreen(st) : refusedScreen(a);
+}
+function startingScreen() {
+  return `<p class="steel sc-wait"><span class="live-dot"></span>Checking this machine's network</p>`;
+}
+function startScreen() {
+  return `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div>`;
+}
+function staleScreen() {
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>This screen is out of date: ask again</h2><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+}
+function noAnswerScreen(st) {
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+}
+function refusedScreen(a) {
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>Nothing was scanned</h2>${each(a.refusals, (line) => `<p class="mono sc-line">${esc(line)}</p>`)}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+}
+function chooseScreen(a) {
+  return `<section class="panel"><div class="panel-h"><h2>Pick the network to scan</h2></div><div class="panel-b sc-choices">${each(a.choices, (ch) => callBtn((ch || {}).cidr, { action: 'choose', cidr: (ch || {}).cidr }, 'sc-choice', list((ch || {}).remove).length ? ['leaves out', list(ch.remove).join(', ')].join(' ') : ''))}</div></section>`;
+}
+function ranScreen(st) {
+  const a = st.answer;
+  return st.run && st.run.state === 'running' ? scanningCard(st) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
+}
+function banners(a) {
+  return `${list(a.asked_again).length ? `<div class="sc-banner" role="status">${each(a.asked_again, (line) => `<p>${esc(line)}</p>`)}</div>` : ''}${a.widened ? `<div class="sc-banner"><p>was <span class="mono">${esc(list(a.widened.was).join(', '))}</span> → now <span class="mono">${esc(a.widened.now)}</span></p></div>` : ''}`;
+}
+// one row per screen line, verbatim: an indented line is split at its first ":" for layout, a heading line is whole
+function lineRow(line) {
+  const s = String(line ?? ''), t = s.trim(), cut = s.indexOf(':'), sub = s.startsWith(' ') && cut >= 0;
+  const k = sub ? s.slice(0, cut).trim() : '', v = sub ? s.slice(cut + 1).trim() : t;
+  return t.startsWith('token:') ? `<div class="sc-row sc-code"><span class="sc-k">check code</span><span class="sc-v"><span class="mono">${esc(t.slice(6).trim())}</span><small>It covers the network, the site, the gateway, the never-touched and fragile lists, the speed, the statement and the form version.</small></span></div>`
+    : `<div class="sc-row ${sub ? 'sc-sub' : 'sc-top'}">${sub ? `<span class="sc-k">${esc(k)}</span>` : ''}<span class="sc-v">${esc(v)}</span></div>${k === 'discover estimate' ? '<p class="sc-note">The full scan time depends on how many devices are found</p>' : ''}`;
+}
+function agreement(sc) {
+  return `<div class="sc-rows">${each(sc.lines, (line) => lineRow(line))}</div>`;
+}
+function gridPanel(a) {
+  const g = gridOf(a);
+  return g ? `<section class="panel sc-grid"><div class="panel-h"><h2>What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
+    <div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}" title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.k === 'me' ? ': this machine' : q.k === 'gw' ? ': gateway' : q.k === 'fragile' ? ': fragile, not probed' : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
+    ${g.more > 0 ? `<p class="sc-sm steel">${esc(g.more)} more blocks of 256 addresses are not drawn</p>` : ''}
+    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div></section>` : '';
+}
+const statementOf = (sc) => { const l = list(sc.lines).map(String).find((x) => x.trim().startsWith('statement:')); return l ? l.slice(l.indexOf(':') + 1).trim() : ''; };
+function askScreen(a) {
+  const sc = a.screen || {};
+  return `${banners(a)}<div class="sc-confirm">${gridPanel(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section></div>${confirmBar(sc)}`;
+}
+// after the last bound value, in DOM order, never sticky (spec §6 change 2)
+function confirmBar(sc) {
+  const words = statementOf(sc);
+  return `<section class="sc-agree">${words ? `<p class="sc-statement">${esc(words)}</p>` : ''}<div class="row sc-actions">
+    ${typeof sc.token === 'string' && sc.token ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<a class="btn ghost" href="#/dashboard">Cancel</a></div></section>`;
+}
+// the cover ask (QSPN-LIST-25N): the lines as always, then one card per covering site; no confirm of the page's own
+function coverScreen(a) {
+  const sc = a.screen || {};
+  return `${banners(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section>
+    <div class="sc-covers">${each(a.cover, (item) => coverCard(item || {}))}</div>
+    <div class="row sc-actions">${a.cover_new != null ? callBtn('Make a new site for this network', { action: 'new_site' }) : ''}<a class="btn ghost" href="#/dashboard">Cancel</a></div>`;
+}
+// every field from the cover item itself (QSPN-FIELDS-25N)
+function coverCard(item) {
+  const sc = item.scope || {};
+  return `<div class="panel sc-cover"><div class="panel-b"><h3>${esc(item.display_name)}</h3><div class="mono steel sc-sm">${esc(item.site)}</div>
+    <p>${esc(KIND[item.created_kind] || item.created_kind)} ${esc(dayTime(item.created))}</p>
+    <p>last scan ${esc(item.last_scan ? dayTime(item.last_scan) : 'never')}</p>
+    <p class="steel sc-sm"><span class="mono">${esc(list(sc.allow).join(', '))}</span> · ${esc(sc.deny_lines)} never-touched lines · ${esc(sc.fragile_lines)} fragile lines</p>
+    ${item.use ? callBtn('I am authorised: scan with this site', { action: 'use_site', site: item.site, ack: item.use.token }, 'primary') : `<p class="sc-why">${esc(item.why)}</p>`}</div></div>`;
+}
+function pageHTML() {
+  return `<div class="page sc-page" data-testid="scan-page"><div class="page-head"><div><h1>Scan this network</h1></div></div>
+    <div class="sc-steps-host"></div><div class="sc-body" aria-live="polite"></div>
+    <p class="sc-adv"><a href="/scans/new">Advanced: choose range, profile and stages</a></p></div>`;
+}
+
+// ---------- the page: #/scan ----------
+export function mount(host, ctx) {
+  C = ctx;
+  style();
+  host.innerHTML = pageHTML();
+  const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
+  let timer = null, seq = 0, gone = false;
+  function draw(st) {
+    const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
+    clickRefused = false;
+    calls = [];
+    shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
+    body.innerHTML = screenHTML(st, refused);
+    steps.innerHTML = stepsHTML(st, refused);
+    if (pending) disableCalls();
+  }
+  // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)
+  async function refresh() {
+    clearTimeout(timer); timer = null;
+    const my = ++seq;
+    let st;
+    try { st = await getJSON('/api/scan/state'); } catch { if (!gone && my === seq) timer = setTimeout(refresh, 10000); return; }
+    if (gone || my !== seq) return;
+    publish(st);
+    draw(st);
+    const ms = st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? 10000 : 0;
+    if (ms) timer = setTimeout(refresh, ms);
+  }
+  const me = { refresh };
+  page = me;
+  host.addEventListener('click', onClick);
+  refresh();
+  return { destroy() { gone = true; clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
+}
