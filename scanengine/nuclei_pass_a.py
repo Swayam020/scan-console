@@ -233,15 +233,17 @@ def _yaml_under(root: Path, rel_dir: str) -> list[str]:
     return out
 
 
-_LOCAL_HOST = re.compile(r"^(localhost|127\.|0\.0\.0\.0|\[?::1)", re.IGNORECASE)
+_LOCAL_HOST = re.compile(r"^(localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|::1)$", re.IGNORECASE)   # the WHOLE host, port removed
 
 
-_REQUEST_BLOCKS = ("http", "requests", "javascript", "dns", "headless", "network", "tcp", "ssl", "code", "file")
+_SKIP_TOP = frozenset({"id", "info"})          # everything else of a template is read: a block a new nuclei adds is too
+_HOST_KEYS = frozenset({"host", "hosts", "address", "server", "hostname", "domain"})
 _NOT_A_REQUEST = frozenset({"matchers", "extractors", "matchers-condition"})      # the response's words, never sent
-_URL_HOST = re.compile(r"https?://([^/\s:\"'<>?#{}\\]+)", re.IGNORECASE)
+_URL_HOST = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^/\s@]*@)?(\[[0-9a-f:]+\]|[^/\s:\"'<>?#{}\\]+)", re.IGNORECASE)
 _HOST_LINE = re.compile(r"^\s*@?Host:\s*(?:https?://)?([^\s:{/]+)(?::\d+)?\s*$", re.IGNORECASE | re.MULTILINE)
 _AFTER_VARIABLE = re.compile(r"\}\}\.([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
 _BARE_DOMAIN = re.compile(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:?\d*$")
+_BARE_HOST = re.compile(r"^(?:\[[0-9a-f:]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d+)?$", re.IGNORECASE)
 
 
 def _leaves(obj, key=""):
@@ -267,6 +269,7 @@ def _after_variable(text: str) -> list[str]:
 
 
 def _outside(host: str) -> bool:
+    host = host.strip().strip("[]").lower()
     return bool(host) and "{{" not in host and not _LOCAL_HOST.match(host)
 
 
@@ -286,9 +289,7 @@ def outside_hosts(path: Path) -> set[str]:
         return set()
     if not isinstance(data, dict):
         return set()
-    parts = list(_leaves(data.get("variables"), "variables"))
-    for block in _REQUEST_BLOCKS:
-        parts.extend(_leaves(data.get(block), block))
+    parts = [kv for key, value in data.items() if str(key) not in _SKIP_TOP for kv in _leaves(value, str(key))]
     found: set[str] = set()
     for key, text in parts:
         if re.search(r"interactsh", text, re.IGNORECASE):
@@ -296,7 +297,11 @@ def outside_hosts(path: Path) -> set[str]:
         for host in (*_URL_HOST.findall(text), *_HOST_LINE.findall(text), *_after_variable(text)):
             if _outside(host):
                 found.add(host)
-        names = key.split("/")
+        names = key.lower().split("/")
+        if names[-1] in _HOST_KEYS and _BARE_HOST.match(text.strip()):
+            host = text.strip().split(":")[0] if not text.strip().startswith("[") else text.strip().split("]")[0]
+            if _outside(host):
+                found.add(host.strip("[]"))
         if ("variables" in names or "resolvers" in names) and _BARE_DOMAIN.match(text.strip()):
             host = text.strip().split(":")[0]
             if _outside(host):

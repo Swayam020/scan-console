@@ -18,7 +18,7 @@ from pathlib import Path
 from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES, outside_hosts
 from scanengine.run import private_mkdir
 
-DETECTOR = "outside-hosts/2"          # bump when outside_hosts changes what it flags: the cache then rebuilds
+DETECTOR = "outside-hosts/3"          # bump when outside_hosts changes what it flags: the cache then rebuilds
 HEADER = "# scan-console outside-fetch exclusions ({key}): one template path per line, relative to the templates dir\n"
 
 

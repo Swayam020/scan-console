@@ -418,3 +418,30 @@ def test_the_detector_still_ignores_the_targets_own_requests_in_every_shape(tmp_
     }
     for name, body in own.items():
         assert _a.outside_hosts(_template(tmp_path, f"{name}.yaml", body)) == set(), name
+
+
+# security review of 3f2f49b: lookalike local hosts, other schemes, other protocol blocks, host/address keys
+MORE_SHAPES = {
+    "lookalike-127": "http:\n  - method: GET\n    path:\n      - \"http://127.evil.example-vendor.io/x\"\n",
+    "lookalike-localhost": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=http://localhost.evil.example-vendor.io/\"\n",
+    "ftp-scheme": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=ftp://files.example-vendor.io/a\"\n",
+    "gopher-scheme": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=gopher://files.example-vendor.io:70/a\"\n",
+    "websocket": "websocket:\n  - address: \"wss://ws.example-vendor.io/x\"\n",
+    "whois": "whois:\n  - query: \"{{Host}}\"\n    server: \"whois.example-vendor.io\"\n",
+    "flow-block": "flow:\n  - url: \"https://api.example-vendor.io/x\"\n",
+    "network-host": "tcp:\n  - host:\n      - \"collector.example-vendor.io:9000\"\n    inputs:\n      - data: \"x\"\n",
+    "ssl-address": "ssl:\n  - address: \"{{Host}}:{{Port}}\"\n    host: \"collector.example-vendor.io\"\n",
+    "javascript-arg-host": "javascript:\n  - code: |\n      1\n    args:\n      Host: \"collector.example-vendor.io\"\n",
+    "unknown-block": "somethingnew:\n  - target: \"https://api.example-vendor.io/x\"\n",
+}
+
+
+@_pytest.mark.parametrize("shape", sorted(MORE_SHAPES))
+def test_the_detector_flags_the_review_shapes(tmp_path, shape):
+    assert _a.outside_hosts(_template(tmp_path, f"{shape}.yaml", MORE_SHAPES[shape])), f"{shape} was missed"
+
+
+def test_real_local_hosts_stay_unflagged_with_or_without_a_port(tmp_path):
+    for host in ("localhost", "localhost:8080", "127.0.0.1", "127.0.0.1:9", "127.1.2.3", "0.0.0.0", "[::1]:80"):
+        body = f"http:\n  - method: GET\n    path:\n      - \"{{{{BaseURL}}}}/x?u=http://{host}/\"\n"
+        assert _a.outside_hosts(_template(tmp_path, "l.yaml", body)) == set(), host
