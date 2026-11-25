@@ -35,7 +35,8 @@ LAN_NESTED = {
     "site": {"id", "display_name", "timezone"},
     "engagement": {"id", "from", "to"},
     "scope": {"allow", "fragile"},
-    "run": {"id", "profile", "started", "finished", "steps", "state"},         # steps, never stage_order
+    "run": {"id", "profile", "started", "finished", "steps", "state", "report"},         # steps, never stage_order
+    "run.report": {"html", "pdf"},                                              # two booleans (T6 sweep S1)
     "knowledge_base": {"line"},
     "totals": LAN_TOTALS,
     "totals.by_severity": LAN_BANDS,
@@ -765,3 +766,16 @@ def test_a_bool_status_gives_no_status_code_on_the_analyst_shape(tmp_path):
     rows = [h for e in _snap_of(run_dir)["events"] if e["type"] == "update" and e["id"] == "192.0.2.20"
             for h in e["patch"].get("http") or []]
     assert len(rows) == 1 and rows[0]["status_code"] is None and rows[0]["status"] is True
+
+
+def test_the_report_flag_is_two_booleans_in_both_shapes(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    assert _snap_of(run_dir)["run"]["report"] == {"html": False, "pdf": False}
+    (run_dir / "report.html").write_text("<p>x</p>")
+    assert _snap_of(run_dir)["run"]["report"] == {"html": True, "pdf": False}
+    (run_dir / "report.pdf").write_bytes(b"%PDF")
+    snap = _snap_of(run_dir)
+    assert snap["run"]["report"] == {"html": True, "pdf": True}
+    assert lan_view(snap)["run"]["report"] == {"html": True, "pdf": True}
+    snap["run"]["report"] = {"html": "yes", "pdf": 1, "extra": True}              # the LAN type is BOOL: a string or int is False
+    assert lan_view(snap)["run"]["report"] == {"html": False, "pdf": False}

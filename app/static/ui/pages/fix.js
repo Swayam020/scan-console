@@ -30,7 +30,7 @@ export function mount(host, feed, ctx) {
         <p><b class="steel">What to do:</b> ${esc(it.text)}</p>
         ${cves.length ? `<div class="chips fx-cves">${cves.slice(0, 4).map((c) => `<button class="chip btnchip mono" data-cve="${esc(c)}">${esc(c)}</button>`).join('')}${cves.length > 4 ? `<span class="chip">+${cves.length - 4} more</span>` : ''}</div>` : ''}
         <div class="chips">${shown.map(([id, nm]) => `<button class="chip btnchip" data-dev="${esc(id)}">${esc(nm)}</button>`).join('')}${devs.length > 6 ? `<button class="chip btnchip fx-more" data-more="${esc(it.key)}" aria-expanded="${open}">${open ? 'Show fewer' : `+${devs.length - 6} more`}</button>` : ''}</div>
-        <div class="row fx-act"><button class="btn small soon" data-soon="Sends this fix to Patching for approval (PATCH-1).">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div>
+        <div class="row fx-act"><button class="btn small soon" data-soon="Sends this fix to Patching for approval.">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div>
       </div>
       <div class="fx-reach" title="Devices this fix applies to"><b>${it.devs.size}</b><span>${it.devs.size === 1 ? 'device' : 'devices'}</span>${it.cves.size ? `<small>${plural(it.cves.size, 'CVE', 'CVEs')}</small>` : ''}</div>
     </li>`;
@@ -54,11 +54,11 @@ export function mount(host, feed, ctx) {
     if (fragile) notes.push(`${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`);
     const html = `${totalsBlock()}
       <div class="page-head"><div><h1>Fix first</h1><p>One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.</p></div>
-        ${items.length ? `<button class="btn small soon" data-soon="Sends the whole plan to Patching as one change for approval (PATCH-1)." >${svgIcon('patch')}Patch the top ${Math.min(5, items.length)}</button>` : ''}</div>
+        ${items.length ? `<button class="btn small soon" data-soon="Sends the whole plan to Patching as one change for approval." >${svgIcon('patch')}Patch the top ${Math.min(5, items.length)}</button>` : ''}</div>
       ${items.length ? `<section class="panel fx-hero" aria-label="Plan summary">
         <div class="fx-sum"><div class="fx-big"><b>${items.length}</b><span>${items.length === 1 ? 'fix' : 'fixes'} in the plan</span></div>
           <div class="fx-big${ranRan ? ' kev' : ''}"><b>${ranRan ? kevN : '—'}</b><span>fixes for known-exploited CVEs<small>${ranRan ? 'on the CISA list' : 'not checked in this scan'}</small></span></div>
-          <div class="fx-big"><b>${all.size}</b><span>of ${ui.fmt(model.totals(s).devices)} devices<small>have a finding or a match</small></span></div></div>
+          <div class="fx-big"><b>${all.size}</b><span>of ${ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>have a finding or a match</small></span></div></div>
         <div class="fx-chart"><h2>The first ${steps.length} ${steps.length === 1 ? 'fix reaches' : 'fixes reach'} ${steps[steps.length - 1].cum} of ${all.size} devices that need attention</h2>${chart}</div></section>` : ''}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
       <section class="panel fx-plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">

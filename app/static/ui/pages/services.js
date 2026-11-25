@@ -7,7 +7,7 @@ export function mount(host, feed, ctx) {
   const LAB = { live: 'Live', preview: 'Preview', planned: 'Coming soon' };
   let filter = 'all';
   const catalogue = () => [...feed.meta.services,
-    { group: 'Act on findings', name: 'Patching', status: 'planned', says: 'Applies fixes with your approval. Needs our device agent (PATCH-1).', go: 'patching' },
+    { group: 'Act on findings', name: 'Patching', status: 'planned', says: 'Applies fixes with your approval. Needs our device agent.', go: 'patching' },
     { group: 'Act on findings', name: 'Continuous monitoring', status: 'planned', says: 'Repeating scans and an alert when something changes.', go: 'monitoring' }];
   // a number only for a live service whose figure the feed really has
   function fact(s) {

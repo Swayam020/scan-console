@@ -613,7 +613,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     site_out, engagement, scope = _site_meta(
         Path(sites_root) if sites_root is not None else sites_dir(), site, status)
     run = {"id": run_id, "profile": None, "started": None, "finished": None, "stage_order": [],
-           "state": state}
+           "state": state,
+           # whether the report files exist now: the page probes /report only when this says so (T6 sweep S1)
+           "report": {"html": (run_dir / "report.html").is_file(), "pdf": (run_dir / "report.pdf").is_file()}}
     if status is not None:
         run.update({"profile": status.get("profile"), "started": status.get("started"),
                     "finished": finished, "stage_order": list(stages), "range": status.get("range"),
@@ -639,7 +641,8 @@ LAN_SITE = ("id", "display_name", "timezone")
 LAN_ENGAGEMENT = ("id", "from", "to")
 LAN_SCOPE = ("allow", "fragile")                    # lists of CIDR strings; `deny` is not sent
 # `stage_order` names stages (machinery words): LAN gets `steps`, its length, in its place (the pen, 24 Nov)
-LAN_RUN = ("id", "profile", "started", "finished", "state")
+LAN_RUN = ("id", "profile", "started", "finished", "state", "report")
+LAN_REPORT = ("html", "pdf")                     # two booleans: does the run have a report page, a PDF
 LAN_RUN_STEPS = "steps"
 LAN_KNOWLEDGE_BASE = ("line",)
 # P0's vuln_totals keys plus `findings`, spelt out: a key P0 adds reaches LAN only by a change here
@@ -804,7 +807,8 @@ _LAN_EVENT_SHAPES = {
 assert set(_LAN_EVENT_SHAPES) == set(LAN_EVENTS)
 _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "scope": _obj(LAN_SCOPE, allow=CIDRS, fragile=CIDRS),
-              "run": _obj(LAN_RUN, started=TEXT, finished=TEXT),          # stamps: strings or None
+              "run": _obj(LAN_RUN, started=TEXT, finished=TEXT,
+                           report=_obj(LAN_REPORT, html=BOOL, pdf=BOOL)),          # stamps: strings or None
               "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
               # every total is a count: an int or None, never a string, float or bool (XSS audit F2)
               "totals": _obj(LAN_TOTALS, **{**dict.fromkeys(LAN_TOTALS, INT), "by_severity": _obj(

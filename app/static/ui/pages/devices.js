@@ -53,10 +53,11 @@ export function mount(host, feed, ctx) {
     const lvl = Object.fromEntries(LV.map((l) => [l, { n: 0, sure: 0 }]));
     for (const r of done) { const o = lvl[r.mk.level] || lvl.none; o.n++; if (r.mk.sure) o.sure++; }
     const maxL = Math.max(1, ...LV.map((l) => lvl[l].n));
+    const noCheck = !model.matchingRan(s) && model.matchingDone(s);        // the vulnerability check did not run: a level row reads "—", never 0
     const lvlHTML = LV.filter((l) => lvl[l].n || LEVELS.includes(l) || l === 'none').map((l) => {
       const o = lvl[l], unsure = o.n - o.sure;
       const w = (k) => (100 * k / maxL).toFixed(1);
-      return `<button class="dv-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="dv-lab">${l === 'none' ? `<span class="sev none">${LV_WORD[l]}</span>` : sevMark(l, LV_WORD[l])}</span><span class="dv-bar"><i class="solid" style="width:${w(o.sure)}%;background:${SEVC[l]}"></i><i class="hatch" style="width:${w(unsure)}%;--c:${SEVC[l]}"></i></span><b>${fmt(o.n)}</b>${unsure ? `<small>${unsure} not confirmed</small>` : ''}</button>`;
+      return `<button class="dv-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="dv-lab">${l === 'none' ? `<span class="sev none">${LV_WORD[l]}</span>` : sevMark(l, LV_WORD[l])}</span><span class="dv-bar"><i class="solid" style="width:${w(o.sure)}%;background:${SEVC[l]}"></i><i class="hatch" style="width:${w(unsure)}%;--c:${SEVC[l]}"></i></span><b>${noCheck ? '—' : fmt(o.n)}</b>${unsure ? `<small>${unsure} not confirmed</small>` : ''}</button>`;
     }).join('');
 
     const st = Object.fromEntries(ST.map((x) => [x.id, rows.filter((r) => r.st === x.id).length]));
@@ -67,7 +68,7 @@ export function mount(host, feed, ctx) {
       <section class="panel"><div class="panel-h"><h2>By type</h2><span class="muted small">select to filter</span></div><div class="panel-b">${typeHTML}</div></section>
       <section class="panel"><div class="panel-h"><h2>Worst level per device</h2><span class="muted small">checked devices</span></div><div class="panel-b">${lvlHTML}
         ${done.length ? '' : '<p class="dv-foot">No device has been checked yet, so there is no level to show. This is not the same as nothing found.</p>'}<p class="dv-foot"><span class="sw solid"></span>confirmed <span class="sw hatch"></span>not confirmed. "Nothing found" is not the same as safe: we cannot see inside a device.</p></div></section>
-      <section class="panel"><div class="panel-h"><h2>Was it checked?</h2><span class="muted small">${fmt(rows.length)} devices</span></div><div class="panel-b">
+      <section class="panel"><div class="panel-h"><h2>Was it checked?</h2><span class="muted small">${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device', 'devices')}</span></div><div class="panel-b">
         <div class="dv-stack" role="img" aria-label="${ST.map((x) => `${st[x.id]} ${x.label.toLowerCase()}`).join(', ')}">${stBar}</div>${stHTML}</div></section>`;
 
     const note = $('#dv-note');

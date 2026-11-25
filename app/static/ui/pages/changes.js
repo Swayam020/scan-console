@@ -23,14 +23,15 @@ export function mount(host, feed, ctx) {
   function render() {
     const s = feed.state, d = s.diff, live = s.phase.live;
     const lan = feed.devices().filter((v) => v.service !== 'external');
+    const nDev = model.totals(s).devices;             // the device count is the snapshot's (totals.devices_found), never counted here
     let html;
     if (!d && live) {
       html = `${head()}<section class="panel ch-empty"><div class="ch-ghost" aria-hidden="true"><i></i><i></i></div><div><h2>The comparison appears when this scan finishes</h2><p>It will show new devices, devices that are gone, and ports that opened or closed since the previous scan.</p></div></section>${soonPanel}`;
     } else if (!d) {
-      html = `${head()}<section class="panel ch-empty"><div class="ch-ghost" aria-hidden="true"><i class="none">No comparison</i><i class="now" style="width:${lan.length ? 70 : 30}%">This scan: ${lan.length}</i></div><div><h2>The comparison was not made</h2><p>${['stopped', 'partial'].includes(s.run.state) ? 'This scan stopped before it could be compared with an earlier one.' : 'No comparison with an earlier scan is available for this scan.'} Nothing is listed as new or gone.</p></div></section>${soonPanel}`;
+      html = `${head()}<section class="panel ch-empty"><div class="ch-ghost" aria-hidden="true"><i class="none">No comparison</i><i class="now" style="width:${lan.length ? 70 : 30}%">This scan: ${ui.fmt(nDev)}</i></div><div><h2>The comparison was not made</h2><p>${['stopped', 'interrupted'].includes(s.run.state) ? 'This scan stopped before it could be compared with an earlier one.' : 'No comparison with an earlier scan is available for this scan.'} Nothing is listed as new or gone.</p></div></section>${soonPanel}`;
     } else if (d.previous == null) {
-      html = `${head()}<section class="panel ch-empty"><div class="ch-ghost" aria-hidden="true"><i class="none">No earlier scan</i><i class="now" style="width:${lan.length ? 70 : 30}%">This scan: ${lan.length}</i></div><div><h2>This is the first scan of this network</h2>
-        <p>There is no earlier scan to compare with, so nothing is listed as new or gone. ${esc(lan.length ? `This scan found ${plural(lan.length, 'device', 'devices')}; the next scan will be compared with it.` : '')}</p>
+      html = `${head()}<section class="panel ch-empty"><div class="ch-ghost" aria-hidden="true"><i class="none">No earlier scan</i><i class="now" style="width:${lan.length ? 70 : 30}%">This scan: ${ui.fmt(nDev)}</i></div><div><h2>This is the first scan of this network</h2>
+        <p>There is no earlier scan to compare with, so nothing is listed as new or gone. ${esc(nDev ? `This scan found ${ui.fmt(nDev)} ${nDev === 1 ? 'device' : 'devices'}; the next scan will be compared with it.` : '')}</p>
         <div class="row"><button class="btn small soon" data-soon="Repeats the scan on a schedule so every change is caught (Monitoring).">${svgIcon('clock')}Schedule the next scan</button></div></div></section>${soonPanel}`;
     } else {
       const nw = d.new || [], gone = d.gone || [], chg = d.changes || [];

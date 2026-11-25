@@ -334,7 +334,7 @@ FINDINGS = {"findings": [
      "action": "Turn off TLS 1.0 and 1.1.", "devices": [{"id": "192.0.2.110", "name": "NPI8A2F01"}]},
     {"rule": "vuln-kev-banner", "severity": "high", "title": "Known-exploited vulnerability",
      "action": "Update the affected product.",
-     "devices": [{"id": "192.0.2.20", "name": "intranet"}, {"id": "192.0.2.21", "name": "erp"}]},
+     "devices": [{"id": "192.0.2.20", "name": "intranet"}]},      # only a device with a non-possible KEV row (rules.py _vuln_row_ok: an unverified row fires nothing)
 ], "rule_errors": []}
 DIFF = {"previous": OTHER_RUN, "new": ["192.0.2.104"], "gone": ["192.0.2.77"],
         "changes": [{"device": "192.0.2.21", "opened": [8080], "closed": [], "versions": []}],

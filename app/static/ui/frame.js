@@ -65,16 +65,16 @@ function totalsHTML(s) {
   const num = (n) => (n == null || !checked ? NC : `<span class="n">${fmt(n)}</span>`);
   const sub = (txt) => (checked ? `<small>${txt}</small>` : '<small>not checked in this scan</small>');
   const devNum = t.devices == null ? NC : `<span class="n">${fmt(t.devices)}</span>`;
-  const devSub = t.devices == null ? 'not checked in this scan' : t.ports == null ? '— open ports: not checked in this scan' : `${fmt(t.ports)} open ports`;
+  const devSub = t.devices == null ? 'not checked in this scan' : t.ports == null ? '— open ports: not checked in this scan' : `${fmt(t.ports)} open ${model.pl(t.ports, 'port', 'ports')}`;
   const possible = t.possible ? `<small class="possible">${fmt(t.possible)} possible: the distribution has most likely patched these</small>` : '';
   return `
-  <div class="tot">${devNum}<span class="l">devices found<small>${devSub}</small></span></div>
-  <div class="tot">${num(t.matches)}<span class="l">vulnerability matches${sub(`${fmt(t.unique)} different CVEs`)}${checked ? possible : ''}</span></div>
+  <div class="tot">${devNum}<span class="l">${model.pl(t.devices, 'device', 'devices')} found<small>${devSub}</small></span></div>
+  <div class="tot">${num(t.matches)}<span class="l">vulnerability ${model.pl(t.matches, 'match', 'matches')}${sub(`${fmt(t.unique)} different ${model.pl(t.unique, 'CVE', 'CVEs')}`)}${checked ? possible : ''}</span></div>
   <div class="tot"><span class="l">Known vulnerabilities (CVE) by level</span>
     ${!checked || !t.byLevel ? '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>' : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
     <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmt(t.byLevel[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${t.byLevel.unknown ? `<span class="sev unknown"><b>${fmt(t.byLevel.unknown)}</b>no score</span>` : ''}</div>`}</div>
-  <div class="tot kev">${num(t.kev)}<span class="l">known-exploited matches${sub('on the CISA KEV list')}</span></div>
-  <div class="tot">${num(t.notConfirmed)}<span class="l">matches not confirmed${sub('from the version a service shows')}</span></div>`;
+  <div class="tot kev">${num(t.kev)}<span class="l">known-exploited ${model.pl(t.kev, 'match', 'matches')}${sub('on the CISA KEV list')}</span></div>
+  <div class="tot">${num(t.notConfirmed)}<span class="l">${model.pl(t.notConfirmed, 'match', 'matches')} not confirmed${sub('from the version a service shows')}</span></div>`;
 }
 
 // ---------- frame ----------
@@ -117,12 +117,17 @@ function updateStatus() {
 // Whether the shown run has a report and a PDF: asked of the real routes with HEAD (null = not asked yet). One probe for the top bar and Reports.
 const report = { html: null, pdf: null };
 const runBase = () => `/runs/${encodeURIComponent(boot.site?.site || '')}/${encodeURIComponent(boot.run?.id || '')}`;
+// The feed says whether the run has a report (meta.run.report, from the run folder): a route is asked only when it says so, so a run
+// with no report makes no request that answers 404. After "Make report" works, markReport() sets the flag here and probes once.
+const reportFlag = () => feed.meta.run?.report || {};
 async function probeReport() {
   if (!boot.snapshot) return;
-  report.html = await headOk(`${runBase()}/report`);
-  report.pdf = await headOk(`${runBase()}/report.pdf`);
+  const flag = reportFlag();
+  report.html = flag.html === true ? await headOk(`${runBase()}/report`) : false;
+  report.pdf = flag.pdf === true ? await headOk(`${runBase()}/report.pdf`) : false;
   updateStatus(); window.dispatchEvent(new CustomEvent('report-probed'));
 }
+function markReport() { feed.meta.run = { ...feed.meta.run, report: { html: true, pdf: true } }; return probeReport(); }
 let toastTimer;
 function toast(html) { const t = $('#toast'); t.innerHTML = html; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3400); }
 const soon = (what) => toast(`<b>Coming soon.</b> ${esc(what)}`);
@@ -170,17 +175,18 @@ function openDevice(id) {
         <dt>Monitoring agent</dt><dd class="muted">${esc(v.agent === 'not-checked' ? 'Not checked (SIEM is optional)' : v.agent_label)}</dd>
       </dl>
       <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
-        <button class="btn small soon" data-soon="Patching this device needs our device agent or an admin login with write access (PATCH-1).">${svgIcon('patch')}Patch this device</button>
+        <button class="btn small soon" data-soon="Patching this device needs our device agent or an admin login with write access.">${svgIcon('patch')}Patch this device</button>
         <button class="btn small ghost" data-soon="Opens this device's page in the report.">Show in the report</button></div>
       ${v.ports.length ? `<h3>Open ports and services (${v.ports.length})</h3><table class="t"><tbody>${v.ports.map((p) => `<tr><td class="mono">${portText(p.port)}</td><td>${esc(p.service)}</td><td class="steel">${esc([p.product, p.version].filter(Boolean).join(' ') || '—')}</td></tr>`).join('')}</tbody></table>` : ''}
       ${fnd.length ? `<h3>Findings (${fnd.length})</h3><ul class="cve-list">${fnd.map((f) => `<li><div class="row">${sevMark(f.severity)}<b style="font-size:var(--fs-sm)">${esc(clientText(f.title))}</b></div><p>${esc(clientText(f.action))}</p></li>`).join('')}</ul>` : ''}
       ${st === 'done' ? `<h3>Known vulnerabilities (${rows.length})</h3>${rows.length ? `<ul class="cve-list" data-more="${rows.length > 6 ? 1 : 0}">${rows.map((r, i) => { const ci = cveInfo(r.cve); return `<li ${i >= 6 ? 'class="extra" hidden' : ''}><div class="row">${sevMark(levelOf(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button><span class="muted mono">CVSS ${Number(r.cvss).toFixed(1)}</span>${r.kev ? kevTag() : ''}</div>${ci.title !== r.cve ? `<p>${esc(ci.title)}</p>` : ''}<div class="row">${conf(r)}<span class="muted" style="font-size:var(--fs-xs)">· ${esc(productOf(v, r))} on port <span class="mono">${portText(r.port)}</span></span></div></li>`; }).join('')}</ul>${rows.length > 6 ? `<button class="btn small ghost" id="show-all">Show all ${rows.length} known vulnerabilities</button>` : ''}` : '<p class="steel">No known vulnerability matched the versions we saw. That does not mean the device is safe: we cannot see inside it.</p>'}` : ''}
+      ${v.possible.length ? `<h3>Possible: the distribution has most likely patched these (${v.possible.length})</h3><ul class="cve-list">${v.possible.map((r) => `<li><div class="row"><span class="conf">Possible</span><button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button></div><div class="row"><span class="muted" style="font-size:var(--fs-xs)">${esc(productOf(v, r))} on port <span class="mono">${portText(r.port)}</span></span></div></li>`).join('')}</ul>` : ''}
     </div>`);
   $('#drawer').setAttribute('data-testid', 'device-detail');
   $('#show-all')?.addEventListener('click', (e) => { $('#drawer').querySelectorAll('.extra').forEach((li) => { li.hidden = false; }); e.target.remove(); });
 }
 function openCve(id) {
-  const rows = feed.state.vulns.filter((r) => r.cve === id); if (!rows.length) return;
+  const rows = feed.state.vulns.filter((r) => r.cve === id && model.tierOf(r) !== 'ruled_out'); if (!rows.length) return;
   const r0 = rows[0], ci = cveInfo(id), firm = rows.filter((r) => model.tierOf(r) !== 'possible');   // possible rows are no vulnerability at a severity, and get no Patch button
   selected = null; viz?.highlight?.(null);
   openDrawer(`
@@ -193,7 +199,7 @@ function openCve(id) {
       ${r0.kev ? '<p class="steel">On the CISA list of vulnerabilities known to be exploited. That is a fact about the flaw, not proof that this network was attacked.</p>' : ''}
       <h3>${firm.length ? 'Devices with this vulnerability' : 'Devices where this may apply'} (${rows.length})</h3>
       <table class="t"><tbody>${rows.map((r) => { const v = feed.device(r.device); return v ? `<tr class="click" data-dev="${esc(v.id)}"><td class="name">${esc(nameOf(v))}</td><td class="mono steel">${esc(v.ip)}</td><td>${conf(r)}</td></tr>` : ''; }).join('')}</tbody></table>
-      ${firm.length ? `<div style="display:flex;gap:8px;margin-top:16px"><button class="btn small soon" data-soon="Patch every device with this CVE in one approved change (PATCH-1).">${svgIcon('patch')}Patch all ${firm.length}</button></div>` : ''}
+      ${firm.length ? `<div style="display:flex;gap:8px;margin-top:16px"><button class="btn small soon" data-soon="Patch every device with this CVE in one approved change.">${svgIcon('patch')}Patch all ${firm.length}</button></div>` : ''}
     </div>`);
   $('#drawer').removeAttribute('data-testid');
 }
@@ -237,13 +243,13 @@ const PAGES = {
       <section class="panel"><div class="panel-b" style="padding-top:16px"><ol class="fix big">${f.map((x) => `<li><div><div class="row">${sevMark(x.severity)}<span class="muted" style="font-size:var(--fs-xs)">${(x.devices || []).length} device${(x.devices || []).length === 1 ? '' : 's'}</span></div>
         <h3>${esc(clientText(x.title))}</h3><p><b class="steel">What to do:</b> ${esc(clientText(x.action))}</p>
         <div class="chips">${(x.devices || []).slice(0, 8).map((d) => `<button class="chip btnchip" data-dev="${esc(d.id)}">${esc(d.name || d.id)}</button>`).join('')}${(x.devices || []).length > 8 ? `<span class="chip">+${x.devices.length - 8} more</span>` : ''}</div>
-        <div class="row" style="margin-top:10px"><button class="btn small soon" data-soon="Sends this fix to Patching for approval (PATCH-1).">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div></div></li>`).join('') || '<li><div><p>Nothing yet. Findings appear when the scan has checked the devices.</p></div></li>'}</ol></div></section></div>`; },
+        <div class="row" style="margin-top:10px"><button class="btn small soon" data-soon="Sends this fix to Patching for approval.">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div></div></li>`).join('') || '<li><div><p>Nothing yet. Findings appear when the scan has checked the devices.</p></div></li>'}</ol></div></section></div>`; },
   patching: () => { const groups = new Map();
-    for (const r of feed.state.vulns) { const v = feed.device(r.device); const prod = v ? productOf(v, r) : ''; const key = fixTarget(r, prod);
+    for (const r of feed.state.headline) { const v = feed.device(r.device); const prod = v ? productOf(v, r) : ''; const key = fixTarget(r, prod);
       const g = groups.get(key) || { fix: key, devs: new Set(), cves: new Set(), worst: 'low', kev: false }; g.devs.add(r.device); g.cves.add(r.cve); const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[g.worst]) g.worst = l; g.kev ||= r.kev; groups.set(key, g); }
     const rows = [...groups.values()].sort((a, b) => LEVEL_RANK[b.worst] - LEVEL_RANK[a.worst] || b.kev - a.kev || b.devs.size - a.devs.size);
     return `<div class="page">${head('Patching', 'Apply fixes to devices, with your approval for every change and a way back.')}
-      ${soonBanner('patch', 'Coming soon: on the roadmap (PATCH-1)', 'Patching needs our device agent or an admin login with write access, your approval for each change, and a rollback plan. Until then, each fix says what to do by hand.')}
+      ${soonBanner('patch', 'Coming soon: on the roadmap', 'Patching needs our device agent or an admin login with write access, your approval for each change, and a rollback plan. Until then, each fix says what to do by hand.')}
       <div class="steps">${[['Pick fixes', 'From this scan, grouped by the upgrade that fixes them.'], ['Review the change', 'What changes, whether a restart is needed, how to roll back.'], ['Get approval', 'Your security lead approves each change.'], ['Schedule', 'Inside a maintenance window you set. Every result is logged.']].map(([h, p], i) => `<div class="step"><span class="k">Step ${i + 1}</span><h3>${h}</h3><p>${p}</p></div>`).join('')}</div>
       <section class="panel"><div class="panel-h"><h2>Fixes from this scan (${rows.length})</h2><div class="row"><button class="btn small soon" data-soon="Shows what will change on each device before anything runs.">Review changes</button><button class="btn small primary" data-soon="Sends the selected fixes to your security lead for approval.">Send for approval</button></div></div>
         <div class="table-wrap"><table class="t"><thead><tr><th></th><th>Fix</th><th>Worst</th><th class="num">Devices</th><th class="num">CVEs fixed</th></tr></thead><tbody>
@@ -271,7 +277,7 @@ const PAGES = {
       <tr><td class="name">${esc(fmtTime(m.run.started))}</td><td>${esc(m.run.profile || '')}</td><td class="num">${feed.devices().length}</td><td>${feed.state.phase.live ? '<span class="steel"><span class="live-dot"></span>Running</span>' : esc(clientPhase(feed.state))}</td><td style="text-align:right;white-space:nowrap"><button class="btn small" data-soon="Opens the report as a web page.">Report</button> <button class="btn small ghost" data-soon="Downloads the report as a PDF.">PDF</button></td></tr>
       </tbody></table></div><div class="panel-b"><p class="muted" style="margin:12px 0 0;font-size:var(--fs-sm)">Earlier scans of this site are listed here as they happen.</p></div></section></div>`; },
   services: () => { const lab = { live: 'Live', preview: 'Preview', planned: 'Coming soon' };
-    const cat = [...feed.meta.services, { group: 'Act on findings', name: 'Patching', status: 'planned', says: 'Applies fixes with your approval. Needs our device agent (PATCH-1).' }, { group: 'Act on findings', name: 'Continuous monitoring', status: 'planned', says: 'Repeating scans and an alert when something changes.' }];
+    const cat = [...feed.meta.services, { group: 'Act on findings', name: 'Patching', status: 'planned', says: 'Applies fixes with your approval. Needs our device agent.' }, { group: 'Act on findings', name: 'Continuous monitoring', status: 'planned', says: 'Repeating scans and an alert when something changes.' }];
     const groups = [...new Set(cat.map((s) => s.group))];
     return `<div class="page" data-testid="services">${head('Services', 'Everything the product does, and what is coming. Coming-soon services say what they need first.')}
       ${groups.map((g) => `<div class="svc-group"><h2>${esc(g)}</h2><div class="grid3">${cat.filter((s) => s.group === g).map((s) => `<div class="svc ${s.status}"><span class="ic">${svgIcon(s.status === 'planned' ? 'clock' : 'check')}</span><div><h3>${esc(s.name)} <span class="pill ${s.status}">${lab[s.status] || s.status}</span></h3><p>${esc(s.says)}</p>${s.status === 'planned' ? `<button class="btn small soon" data-soon="${esc(s.name)} is on the roadmap.">Notify me</button>` : ''}</div></div>`).join('')}</div></div>`).join('')}</div>`; },
@@ -310,9 +316,9 @@ function wireTable(kind) {
         return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(classOf(v))}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : minibar(v)}</td><td>${st === 'done' && mk.level !== 'none' ? `${sevMark(mk.level)}${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="6" class="steel">No device matches. Clear the search or pick another type.</td></tr>';
     } else {
       const m = new Map();
-      for (const r of s.vulns) { const x = m.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set() }; x.n++; if (honesty(r).confirmed) x.sure++; const v = feed.device(r.device); if (v) x.where.add(productOf(v, r)); m.set(r.cve, x); }
+      for (const r of s.headline) { const x = m.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set() }; x.n++; if (honesty(r).confirmed) x.sure++; const v = feed.device(r.device); if (v) x.where.add(productOf(v, r)); m.set(r.cve, x); }
       const list = [...m.values()].filter((x) => (f === 'all' || levelOf(x.cvss) === f || (f === 'kev' && x.kev)) && (!q || `${x.id} ${[...x.where].join(' ')}`.toLowerCase().includes(q))).sort((a, b) => b.cvss - a.cvss || b.n - a.n);
-      rows.innerHTML = list.map((x) => { const ci = cveInfo(x.id); return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td>${sevMark(levelOf(x.cvss))}</td><td class="mono nowrap">${esc(x.id)}</td><td>${ci.title !== x.id ? `${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE (PATCH-1).">Patch</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="steel">No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.</td></tr>';
+      rows.innerHTML = list.map((x) => { const ci = cveInfo(x.id); return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td>${sevMark(levelOf(x.cvss))}</td><td class="mono nowrap">${esc(x.id)}</td><td>${ci.title !== x.id ? `${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE.">Patch</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="steel">No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.</td></tr>';
     }
     $('#refresh')?.classList.remove('on');
   };
@@ -353,8 +359,8 @@ function flush() {
 function seedFeed() {
   const ul = $('#feedlist'); if (!ul) return; ul.innerHTML = '';
   const s = feed.state;
-  if (!s.devices.size) { feedPush('No devices were found in this scan.'); return; }
-  feedPush(`${s.devices.size} devices found`, 'found');
+  if (!s.devices.size) { feedPush(totals(s).devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.'); return; }
+  feedPush(`${fmt(totals(s).devices)} devices found`, 'found');
   const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
   flush();
@@ -374,7 +380,7 @@ const noScansHTML = () => {
   return `<div class="page"><div class="page-head"><div><h1>${title}</h1><p>${text}</p></div></div>${runList()}</div>`;
 };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast, report, probeReport, runs: boot.site?.runs || [],
+const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast, report, probeReport, markReport, runs: boot.site?.runs || [],
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------

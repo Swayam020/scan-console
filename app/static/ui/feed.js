@@ -17,7 +17,7 @@
 // state.totals is the snapshot's totals (P0's one count): the UI never counts vuln rows for a total.
 // state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is never read).
 
-import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS } from './catalog.js';
+import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf } from './catalog.js';
 
 export { SEVERITIES };
 export const SEVERITY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
@@ -97,7 +97,7 @@ export function createFeed({ snapshot }) {
     return {
       id: rec.id, ip: rec.id, service, name: '', label: rec.id, vendor: rec.vendor || '', role: rec.role || 'unknown', role_label: ROLE_LABEL.unknown,
       role_provisional: true, asset_class: 'unknown', seen_by: rec.seen_by || '', fragile: Boolean(rec.fragile), ports: [], open_ports: 0, products: [], os: '',
-      agent: 'not-checked', agent_label: AGENT_LABEL['not-checked'], web: [], http: [], tls_issues: [], ssh: [], vulns: [], kev: 0, findings: [], worst: null,
+      agent: 'not-checked', agent_label: AGENT_LABEL['not-checked'], web: [], http: [], tls_issues: [], ssh: [], vulns: [], possible: [], kev: 0, findings: [], worst: null,
       found_t: t, updated_t: t, record: rec,
     };
   }
@@ -115,8 +115,11 @@ export function createFeed({ snapshot }) {
     return v;
   }
   function relink() {                                        // which vulns and findings sit on which device
-    for (const v of state.devices.values()) { v.vulns = []; v.findings = []; }
-    for (const row of state.vulns) { const v = state.devices.get(row.device); if (v) v.vulns.push(row); }
+    // The one split of the rows (Swayam 25 Nov): v.vulns and state.headline are the confirmed and likely rows, the only ones that
+    // count, colour or rank anything; v.possible holds the possible rows (listed apart); a ruled-out row is kept nowhere.
+    state.headline = state.vulns.filter((r) => ['confirmed', 'likely'].includes(tierOf(r)));
+    for (const v of state.devices.values()) { v.vulns = []; v.possible = []; v.findings = []; }
+    for (const row of state.vulns) { const v = state.devices.get(row.device), t = tierOf(row); if (v && t === 'possible') v.possible.push(row); else if (v && t !== 'ruled_out') v.vulns.push(row); }
     for (const f of state.findings) for (const hit of f.devices || []) { const v = state.devices.get(hit.id); if (v) v.findings.push(f); }
     for (const v of state.devices.values()) { v.kev = v.vulns.filter((r) => r.kev).length; v.worst = worstSeverity(v.findings.map((f) => f.severity)); }
   }
@@ -174,7 +177,7 @@ export function createFeed({ snapshot }) {
       totals: snap.totals || null, coverage: snap.coverage || {},
       stages: lan ? [] : (snap.run?.stage_order || []).map((name) => ({ name, state: 'queued', reason: null, counts: {}, started_t: null, finished_t: null, tool: stageCatalog[name]?.tool || '', does: stageCatalog[name]?.does || '', plain: stageCatalog[name]?.plain || name, files: [] })),
       current_stage: null, sweep: { probed: 0, total: 0 },
-      devices: new Map(), vulns: [], findings: [], diff: null, external: null,
+      devices: new Map(), vulns: [], headline: [], findings: [], diff: null, external: null,
       logs: [], audit: [], files: [], counts: {}, notes: [], phase: null, last_event: null, audit_note: lan ? null : snap.audit_note || null,
     };
   }

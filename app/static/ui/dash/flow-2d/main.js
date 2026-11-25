@@ -399,7 +399,7 @@ export function mount(el, feed, ctx) {
     if (!g.narrow) {
       const { bx, bw, gx, sx, sw } = g.cols;
       const nets = M.networksOf(feed.meta, s).length;
-      lab += `<text class="f2-cap" x="${bx}" y="22">Found by type<tspan class="f2-cap-dim"> · ${nets ? `${nets} network${nets > 1 ? 's' : ''}` : 'looking'}</tspan></text>`;
+      lab += `<text class="f2-cap" x="${bx}" y="22">Found by type${nets ? `<tspan class="f2-cap-dim"> · ${nets} network${nets > 1 ? 's' : ''}</tspan>` : live ? '<tspan class="f2-cap-dim"> · looking</tspan>' : ''}</text>`;
       lab += `<text class="f2-cap" x="${gx}" y="22" text-anchor="middle">Scan</text>`;
       lab += `<text class="f2-cap" x="${sx}" y="22">Worst level per device</text>`;
       bg += `<ellipse cx="${gx}" cy="${g.gate.cy}" rx="${Math.min(260, W * 0.24)}" ry="${Math.min(240, H * 0.42)}" fill="url(#${uid}-glow)"/>`;
@@ -409,7 +409,7 @@ export function mount(el, feed, ctx) {
         lab += `<g class="f2-bank-h${n ? '' : ' empty'}"><svg x="${b.x + 9}" y="${b.y + 7}" width="16" height="16" viewBox="0 0 24 24" class="f2-ic">${ICONS[b.id] || ''}</svg>
           ${(() => { const f = fitLabel(b, n); return `<text class="${f.cls}" x="${b.x + 31}" y="${b.y + 20}">${esc(f.l)}</text>`; })()}
           <text class="f2-bank-n" x="${b.x + b.w - 10}" y="${b.y + 21}" text-anchor="end">${n ? fmt(n) : ''}</text></g>`;
-        if (!n) lab += `<g transform="translate(${b.x + 20},${b.y + 37})" opacity=".45">${glyphSVG({ status: 'checking', placed: false }, 9, b.id).replace(new RegExp(C.checking, 'g'), C.none)}</g><text class="f2-none" x="${b.x + 32}" y="${b.y + 41}">${ended ? 'None found' : 'None found yet'}</text>`;
+        if (!n) lab += `<g transform="translate(${b.x + 20},${b.y + 37})" opacity=".45">${glyphSVG({ status: 'checking', placed: false }, 9, b.id).replace(new RegExp(C.checking, 'g'), C.none)}</g><text class="f2-none" x="${b.x + 32}" y="${b.y + 41}">${ended ? (M.totals(feed.state).devices == null ? 'Not checked in this scan' : 'None found') : 'None found yet'}</text>`;
       }
       const cl = g.cloud;
       bg += `<rect class="f2-region cloud" x="${cl.x}" y="${cl.y}" width="${cl.w}" height="${cl.h}" rx="10"/>`;

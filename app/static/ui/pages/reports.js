@@ -35,7 +35,7 @@ export function mount(host, feed, ctx) {
     const body = new URLSearchParams({ token: ctx.token });
     const ok = await postForm(`/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/report`, body);
     ctx.toast(ok === 'slow' ? '<b>The report is taking longer than usual.</b> It appears here when it is ready.' : ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
-    await ctx.probeReport();
+    if (ok === true || ok === 'slow') await ctx.markReport(); else await ctx.probeReport();
   }
   const onClick = (e) => { if (e.target.closest('[data-make-report]')) { e.preventDefault(); makeReport(); } };
   host.addEventListener('click', onClick);
@@ -43,7 +43,7 @@ export function mount(host, feed, ctx) {
   // One count: the figures come from state.totals (model.totals); no row of a vulnerability list is counted for a total.
   function stats(devices) {
     const t = model.totals(feed.state), rows = t.matches, unsure = t.notConfirmed;
-    return { n: t.devices ?? devices.length, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows != null && unsure != null ? rows - unsure : null, unsure, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible };
+    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows != null && unsure != null ? rows - unsure : null, unsure, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible };
   }
   function levelBar(st, ran) {
     if (!ran) return '<p class="rp-none">Not checked. The check for known vulnerabilities did not run in this scan. That is not the same as nothing found.</p>';
@@ -73,8 +73,8 @@ export function mount(host, feed, ctx) {
       <div class="rp-card-h"><div><span class="rp-eyebrow">This scan · your networks</span><h2>${esc(fmtTime(run.started))}</h2></div>${result}</div>
       <div class="rp-card-b">
         <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv('Finished', ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${took}</span>` : '') : '<span class="muted">Not yet</span>')}
-          ${kv('Devices', `${fmtN(lan.n)}${lan.fragile ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? '— <span class="muted">not checked in this scan</span>' : fmtN(lan.ports))}${kv('Known exploited', live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
-        <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different CVEs)</small></span>` : ''}</h3>${levelBar(lan, ran)}</div>
+          ${kv('Devices', `${lan.n == null ? '— <span class="muted">not checked in this scan</span>' : fmtN(lan.n)}${lan.fragile ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? '— <span class="muted">not checked in this scan</span>' : fmtN(lan.ports))}${kv('Known exploited', live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
+        <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran)}</div>
           <div><h3>Confirmed or not</h3>${confBar(lan, ran)}</div></div>
       </div>
       ${lan.possible ? `<p class="rp-together">${fmtN(lan.possible)} possible: the distribution has most likely patched these.</p>` : ''}
@@ -83,7 +83,7 @@ export function mount(host, feed, ctx) {
 
     const pv = s.diff && s.diff.previous, pvStamp = pv ? (/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)/.exec(pv) || []) : [];
     const pvText = pvStamp.length ? new Date(Date.UTC(+pvStamp[1], +pvStamp[2] - 1, +pvStamp[3], +pvStamp[4], +pvStamp[5])).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) : '';
-    const rows = [`<tr><td class="name">${esc(fmtTime(run.started))}<div class="muted small">This scan</div></td><td>${esc(profile(run.profile))}</td><td class="num">${fmtN(lan.n)}</td><td class="num hide-sm">${ran ? fmtN(lan.rows) : '<span class="muted">Not checked</span>'}</td><td>${result}</td><td class="rp-r">${actions('this scan\'s')}</td></tr>`];
+    const rows = [`<tr><td class="name">${esc(fmtTime(run.started))}<div class="muted small">This scan</div></td><td>${esc(profile(run.profile))}</td><td class="num">${lan.n == null ? '<span class="muted">Not checked</span>' : fmtN(lan.n)}</td><td class="num hide-sm">${ran ? fmtN(lan.rows) : '<span class="muted">Not checked</span>'}</td><td>${result}</td><td class="rp-r">${actions('this scan\'s')}</td></tr>`];
     if (pvText) rows.push(`<tr><td class="name">${esc(pvText)}<div class="muted small">Previous scan</div></td><td class="muted">—</td><td class="num muted">—</td><td class="num hide-sm muted">—</td><td><span class="muted">Compared on the <a href="#/changes" class="rp-tlink">Changes</a> page</span></td><td class="rp-r">${actions('previous', false)}</td></tr>`);
     const history = `<section class="panel rp-hist"><div class="panel-h"><h2>Scans in this view</h2><button class="btn small" data-soon="Comparing two scans comes with a later release.">Compare two scans</button></div>
       <div class="table-wrap"><table class="t"><thead><tr><th>Scan</th><th>Profile</th><th class="num">Devices</th><th class="num hide-sm">Matches</th><th>Result</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table></div>
@@ -99,7 +99,7 @@ export function mount(host, feed, ctx) {
       <div class="panel-b"><div class="rp-form" aria-label="Scheduled report (not available yet)">
         <div class="f"><label>How often</label><div class="seg" role="group"><button data-soon="Sends the report every week." >Weekly</button><button data-soon="Sends the report every month.">Monthly</button><button data-soon="Sends the report after every scan.">After each scan</button></div></div>
         <div class="f"><label>Send to</label><button class="rp-field" data-soon="Your security lead and anyone you add, by email.">name@company.example</button></div>
-        <div class="f"><label>Format</label><div class="seg" role="group"><button data-soon="A PDF report." >PDF</button><button data-soon="Every match as a CSV file.">CSV</button></div></div></div>
+        <div class="f"><label>Format</label><div class="seg" role="group"><button data-soon="A PDF report." >PDF</button>${ctx.lan ? '' : '<button data-soon="Every match as a CSV file.">CSV</button>'}</div></div></div>
         <p class="rp-empty">No scheduled reports yet. Once repeating scans are on, each report arrives by email and is kept here.</p></div></section>`;
 
     const html = `<div class="page-head"><div><h1>Reports</h1><p>The report for each scan of this site, to open, download or compare.</p></div>

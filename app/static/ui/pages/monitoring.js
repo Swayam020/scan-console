@@ -7,7 +7,7 @@ export function mount(host, feed, ctx) {
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   function render() {
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state), stopped = !live && !ran;
-    const base = [[t.devices, 'devices'], [t.ports, 'open ports'], [ran ? t.matches : live ? 'Not yet' : 'Not checked', 'vulnerability matches'], [ran ? t.kev : live ? 'Not yet' : 'Not checked', 'known exploited']];
+    const base = [[t.devices, ctx.model.pl(t.devices, 'device', 'devices')], [t.ports, `open ${ctx.model.pl(t.ports, 'port', 'ports')}`], [ran ? t.matches : live ? 'Not yet' : 'Not checked', `vulnerability ${ctx.model.pl(t.matches, 'match', 'matches')}`], [ran ? t.kev : live ? 'Not yet' : 'Not checked', 'known exploited']];
     const loop = [['monitor', 'Scan again', 'On the schedule you set, inside the approved window.'], ['changes', 'Compare', 'Against the last scan: new devices, ports and vulnerabilities.'], ['lock', 'Alert', 'One alert per change, to the people you choose.']];
     host.innerHTML = `<div class="page pg-monitoring">${head('Monitoring', 'Scans that repeat on their own, and an alert when something changes.')}
       ${soonBanner('monitor', 'Coming soon: planned (the Continuous tier)', 'Scheduled scans run only inside the approved window, skip fragile devices and log each window. The first scheduled scan at a site needs your OK.')}

@@ -2,6 +2,7 @@
 // Everything derives from the feed's state (feed.js); nothing here invents a figure, and no total is
 // counted from vulnerability rows: the figures come from state.totals (the snapshot's one count).
 import { ASSET_CLASSES, cveTitles } from './feed.js';
+import { tierOf } from './catalog.js';
 
 export const LEVELS = ['critical', 'high', 'medium', 'low'];
 export const LEVEL_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unknown: 'No score', info: 'Info', none: 'Nothing found', 'not-checked': 'Not checked' };
@@ -19,17 +20,12 @@ export const levelOf = (cvss) => (typeof cvss !== 'number' || !(cvss > 0)) ? 'un
 /** A CVE's title: the row's own `title`, else the CVE id alone. */
 export const cveInfo = (id) => ({ title: cveTitles.get(id) || id });
 
-/** The engine's own verdict for one row (scanengine/report_vulns.py tier()/label()): confirmed | likely | possible.
- *  the web-check hint never changes it (vulnkb/model.py rule 7). */
-export function tierOf(row) {
-  if (row.status === 'distro-patched, unverified') return 'possible';
-  if (row.confidence === 'distro' || row.confidence === 'authenticated') return 'confirmed';
-  return 'likely';
-}
+export { tierOf };
 const TIER_TEXT = {
   confirmed: 'Confirmed by the installed package version',
   likely: 'Likely: matched from the version the service shows, not confirmed',
   possible: 'Possible: the maker may already have fixed it, not confirmed',
+  ruled_out: 'Ruled out: fixed by a distribution update',
 };
 /** The honest words for one row (DESIGN §4). confirmed = the engine's "confirmed" tier only. */
 export function honesty(row) {
@@ -45,8 +41,12 @@ const vulnsWord = (state) => state.coverage?.vulns?.word ?? null;
 export const matchingDone = (state) => { const w = vulnsWord(state); return w !== 'being checked' && w !== 'waiting'; };
 /** Did matching actually RUN? (false when it was skipped, failed, stopped or could not be read: "not checked in this scan") */
 /** Why the vulnerability check has no result, in one clause (lower case, no full stop): the one wording every page uses.
- *  A run that finished or was imported simply did not check; any other end (stopped, interrupted, partial, failed) ended before it. */
-export const uncheckedWhy = (state) => (['done', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
+ *  A run that finished (done or partial: partial is a complete run, some check failed) or was imported simply did not check; a partial run whose
+ *  vulnerability check itself failed says it could not finish; any other end (stopped, interrupted, failed) reads as cut short. */
+export const uncheckedWhy = (state) => (state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed' || state.coverage?.vulns?.reason === 'This step could not finish.') ? 'the check for known vulnerabilities could not finish'
+  : ['done', 'partial', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
+/** The noun for a count: one, else many (a count that is not known reads the many form). */
+export const pl = (n, one, many) => (n === 1 ? one : many);
 export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export const matchingRan = (state) => { const w = vulnsWord(state); return w === 'checked' || w === 'partly checked'; };
 
@@ -72,7 +72,8 @@ export function barShare(state) {
 }
 
 /** How a device is drawn: { level, sure }.
- *  level = the worse of its worst finding (info excluded) and its worst CVE of ANY tier (every match is shown, Swayam 23 Nov);
+ *  level = the worse of its worst finding (info excluded) and its worst confirmed or likely CVE (v.vulns); a possible-only match
+ *          gives no level and no colour (Swayam 25 Nov), it is listed in the device drawer apart;
  *  sure  = true when that level comes from a finding or a confirmed CVE. A version draws sure=false as the same hue but
  *  visibly "not confirmed" (hollow / hatched / translucent, with the word in the legend), never as a solid fill (BRIEF §3.5).
  *  'none' = nothing found (never "safe"). */
@@ -130,11 +131,12 @@ export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)'
 export function networksOf(meta, state) {
   const out = (meta.scope?.allow || []).map((cidr) => ({ id: cidr, cidr, label: `Network ${cidr}`, size: 2 ** (32 - Number(cidr.split('/')[1] || 32)), test: cidrTest(cidr), devices: [] }));
   const ext = { id: 'external', cidr: '', label: 'Internet-facing', size: 16, devices: [] };
+  const other = { id: 'other', cidr: '', label: 'Other addresses', size: 16, devices: [] };   // a LAN device in none of the allow ranges: never called internet-facing
   for (const v of state.devices.values()) {
     if (v.service === 'external') { ext.devices.push(v); continue; }
-    const n = out.find((r) => r.test(v.ip)); if (n) n.devices.push(v); else ext.devices.push(v);
+    const n = out.find((r) => r.test(v.ip)); if (n) n.devices.push(v); else other.devices.push(v);
   }
-  return [...out.filter((o) => o.devices.length), ...(ext.devices.length ? [ext] : [])];
+  return [...out.filter((o) => o.devices.length), ...(other.devices.length ? [other] : []), ...(ext.devices.length ? [ext] : [])];
 }
 function cidrTest(cidr) {
   const [base, bits] = cidr.split('/'); const n = Number(bits || 32);

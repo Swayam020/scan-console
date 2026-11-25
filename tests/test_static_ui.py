@@ -219,7 +219,7 @@ def test_pin_i1_lan_never_routes_to_analyst():
 
 def test_pin_i2_possible_rows_never_count_with_the_headline():
     vulns = (UI / "pages" / "vulns.js").read_text()
-    assert "tierOf(r) !== 'possible'" in vulns
+    assert "rows = feed.state.headline" in vulns
     assert "more possible: the distribution has most likely patched these" in vulns and "T.possibleKev" in vulns
     assert "Possible</span>" in vulns
     assert "possible: the distribution has most likely patched these" in (UI / "frame.js").read_text()
@@ -334,7 +334,7 @@ def test_n1_static_files_revalidate_and_answer_304(tmp_path, lan):
 def test_n2_one_helper_words_why_the_check_did_not_run():
     model = (UI / "model.js").read_text()
     assert "this scan did not check for known vulnerabilities" in model and "this scan ended before the check for known vulnerabilities ran" in model
-    assert "['done', 'imported'].includes(state.run?.state)" in model
+    assert "['done', 'partial', 'imported'].includes(state.run?.state)" in model and "the check for known vulnerabilities could not finish" in model
     for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/flow-2d/main.js"):
         assert "uncheckedWhy" in (UI / name).read_text(), name
 
@@ -353,11 +353,15 @@ PHRASE_EXEMPT = (
 def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
     for f in _ui_files(".js", ".css", ".html"):
         rel = f.relative_to(UI).as_posix()
+        in_helper = False
         for no, line in enumerate(f.read_text().splitlines(), 1):
+            if rel == "model.js" and line.startswith("export const uncheckedWhy = "):
+                in_helper = True                                 # the one helper body: from here to the line that closes it
+            helper_line, in_helper = in_helper, in_helper and not line.rstrip().endswith("');")
             if not re.search(r"stopped before|ended before|did not finish", line, re.I):   # "Ended before…" at a sentence start too
                 continue
-            if rel == "model.js" and line.startswith("export const uncheckedWhy = "):
-                continue                                         # the one helper body
+            if helper_line:
+                continue
             assert any(rel == r and sub in line for r, sub, _why in PHRASE_EXEMPT), (rel, no, line.strip()[:120])
 
 
@@ -399,7 +403,12 @@ def test_r4_a_possible_only_drawer_has_its_own_advice_and_heading():
 SUBST_STRING_ALLOWED = {}      # file name -> reason, for a real quoted literal that needs ${ (none today)
 
 
-def _quoted_with_substitution(text):
+def _scan_js(text):
+    """(lines where `${` sits in a quoted string, True when quotes, templates and braces all balance at the end)."""
+    return _quoted_with_substitution(text, balance=True)
+
+
+def _quoted_with_substitution(text, balance=False):
     """Line numbers where `${` sits inside a '...' or "..." string. A small scanner that follows comments, quotes and
     template literals (with ${ } nesting), so a quote inside a template or a comment is not mistaken for a string."""
     out, i, n, line = [], 0, len(text), 1
@@ -441,6 +450,8 @@ def _quoted_with_substitution(text):
             elif two == "${":
                 stack.append(depth); mode = "code"; i += 2; continue
         i += 1
+    if balance:
+        return out, mode == "code" and not stack and depth == 0
     return out
 
 
@@ -488,7 +499,7 @@ def test_5c_the_how_sure_tiers_are_the_totals():
 
 
 def test_5c_device_counts_in_the_text_are_the_totals():
-    assert "ui.fmt(model.totals(s).devices)} devices<small>" in (UI / "pages" / "fix.js").read_text()
+    assert "ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>" in (UI / "pages" / "fix.js").read_text()
     assert "ui.fmt(model.totals(feed.state).devices)} device" in (UI / "pages" / "devices.js").read_text()
     assert "fmt(totals(feed.state).devices)} devices found. Select" in (UI / "frame.js").read_text()
 
@@ -560,7 +571,7 @@ def test_5d_f3_ports_are_numbers_in_html():
     for f in _ui_files(".js"):
         assert not re.findall(r"\$\{[\w.?]*\.port\}", f.read_text()), f
     assert (UI / "frame.js").read_text().count("${portText(p.port)}") == 3
-    assert (UI / "frame.js").read_text().count("${portText(r.port)}") == 1
+    assert (UI / "frame.js").read_text().count("${portText(r.port)}") == 2
     assert (UI / "pages" / "changes.js").read_text().count("${portText(p.port)}") == 2
 
 
@@ -581,3 +592,137 @@ def test_5d_reports_numbers_go_through_the_dash_formatter():
     assert "live ? `${fmtN(lan.kev)} <span class=\"muted\">so far</span>`" in rp
     assert not re.findall(r"\$\{(?:lan|st|T|t)\.[\w.\[\]]+\}", rp), re.findall(r"\$\{(?:lan|st|T|t)\.[\w.\[\]]+\}", rp)
     assert "${lan.cves == null ? '—' : lan.cves}" not in rp and "${ran ? lan.rows :" not in rp
+
+
+def test_5e_every_ui_file_balances_its_quotes_templates_and_braces():
+    for f in list(UI.rglob("*.js")) + list((APP_DIR / "static_analyst").rglob("*.js")):
+        _, ok = _scan_js(f.read_text())
+        assert ok, f
+    assert _scan_js("a = `x ${y` + 1;")[1] is False and _scan_js("a = {b: 1;")[1] is False
+
+
+# -- Task 5e -----------------------------------------------------------------------------------------------------
+import ast as _ast                       # noqa: E402  (kept next to the tests that use it)
+
+SPLIT_READERS = {                       # who may read the raw rows `state.vulns`, and why
+    "feed.js": "makes the split",
+    "pages/vulns.js": "the page lists possible rows apart, from the same rows",
+    "frame.js": "the CVE drawer lists every row of one CVE, possible ones under their own mark",
+}
+
+
+def test_5e_i1_only_the_split_reads_raw_vuln_rows():
+    for f in UI.rglob("*.js"):
+        rel = f.relative_to(UI).as_posix()
+        hits = re.findall(r"\b(?:state|s)\.vulns\b", f.read_text())
+        assert not hits or rel in SPLIT_READERS, (rel, "reads raw rows; use state.headline or v.vulns")
+    feed = (UI / "feed.js").read_text()
+    assert "tierOf(r)" in feed and "v.possible.push(row)" in feed and "t !== 'ruled_out'" in feed
+    assert "export function tierOf" in (UI / "catalog.js").read_text() and "'fixed by distro backport'" in (UI / "catalog.js").read_text()
+    for name in ("pages/plan.js", "pages/patching.js"):
+        assert "headline" in (UI / name).read_text(), name
+    assert "v.possible.length ? `<h3>Possible: the distribution has most likely patched these" in (UI / "frame.js").read_text()
+
+
+def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
+    import ui_fixture
+    from scanengine.report_vulns import tier, vuln_totals
+    rows = ui_fixture.VULNS
+    headline = [r for r in rows if tier(r) in ("confirmed", "likely")]
+    assert [r["cve"] for r in rows if tier(r) == "possible"] == ["CVE-2026-2004"]
+    assert sum(1 for r in headline if r["kev"]) == vuln_totals(rows, [], ui_fixture.RULED_OUT_ROWS)["kev"] == 1
+    assert "CVE-2026-2004" not in [r["cve"] for r in headline]               # so no plan item and no KEV mark for it
+    assert [d["id"] for f in ui_fixture.FINDINGS["findings"] if f["rule"] == "vuln-kev-banner" for d in f["devices"]] == ["192.0.2.20"]
+
+
+def test_5e_i2_no_device_list_reads_not_checked():
+    assert "M.totals(feed.state).devices == null ? 'Not checked in this scan' : 'None found'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    frame = (UI / "frame.js").read_text()
+    assert "totals(s).devices == null ? 'Devices: not checked in this scan.'" in frame
+    reports = (UI / "pages" / "reports.js").read_text()
+    assert "n: t.devices," in reports and "t.devices ?? devices.length" not in reports and "lan.n == null" in reports
+    assert "model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.'" in (UI / "pages" / "vulns.js").read_text()
+    assert "t.devices == null ? 'Devices: not checked in this scan.'" in (UI / "ledger.js").read_text()
+
+
+def test_5e_i3_partial_is_a_finished_run():
+    model = (UI / "model.js").read_text()
+    body = model[model.index("export const uncheckedWhy"):model.index("export const capFirst")]
+    assert "state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed'" in body
+    assert "['done', 'partial', 'imported']" in body
+    assert "['stopped', 'interrupted'].includes(s.run.state) ? 'This scan stopped before" in (UI / "pages" / "changes.js").read_text()
+
+
+def test_5e_m1_device_counts_are_the_totals():
+    for name, needle in (("frame.js", "fmt(totals(s).devices)} devices found"), ("pages/vulns.js", "fmt(model.totals(feed.state).devices)} devices were found"),
+                         ("pages/changes.js", "This scan: ${ui.fmt(nDev)}"), ("pages/settings.js", "fmt(ctx.model.totals(st).devices)"),
+                         ("pages/devices.js", "fmt(model.totals(feed.state).devices)} ${model.pl(")):
+        assert needle in (UI / name).read_text(), name
+
+
+def test_5e_m2_tool_names_are_banned_in_every_lan_served_static_file():
+    for f in (APP_DIR / "static").rglob("*"):
+        if f.is_file() and f.suffix in (".js", ".css", ".html", ".json", ".svg", ".txt", ".map"):
+            raw = f.read_text(errors="replace")
+            assert not [t for t in TOOLS if t in raw.lower() or t in _normalised(raw)], f
+
+
+def test_5e_m2_no_totals_read_outside_model_and_feed_even_through_an_alias():
+    for f in _ui_files(".js"):
+        if f.name in ("model.js", "feed.js") and f.parent == UI:
+            continue
+        code = "\n".join(re.sub(r"\s//\s.*$", "", l) for l in f.read_text().splitlines() if not l.lstrip().startswith(("//", "*", "/*")))
+        hits = re.findall(r"\.totals\b(?!\s*\()", code)             # `const t = s.totals` and `x.totals = ...`, not model.totals(s)
+        assert not hits, (f, hits)
+
+
+def test_5e_m3_unmatched_lan_devices_are_other_addresses():
+    model = (UI / "model.js").read_text()
+    assert "label: 'Other addresses'" in model and "else other.devices.push(v)" in model and "else ext.devices.push(v)" not in model
+    assert "Other addresses" in (UI / "pages" / "settings.js").read_text()
+
+
+def test_5e_m4_a_ruled_out_row_is_a_tier_and_counts_nowhere():
+    assert "if (row.status === 'fixed by distro backport') return 'ruled_out';" in (UI / "catalog.js").read_text()
+
+
+def test_5e_m5_live_wording_is_gated_on_phase_live():
+    assert "feed.state.phase.live ? 'Devices appear here the moment they answer.'" in (UI / "ledger.js").read_text()
+    assert "live ? '<tspan class=\"f2-cap-dim\"> · looking</tspan>'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    settings = (UI / "pages" / "settings.js").read_text()
+    assert "st.phase.live ? 'devices found so far'" in settings and "st.phase.live ? 'No networks found yet." in settings
+
+
+def test_5e_c_no_decision_id_in_visible_text():
+    for f in _ui_files(".js", ".html"):
+        for no, line in enumerate(f.read_text().splitlines(), 1):
+            code = re.sub(r"\s//\s.*$", "", line)                             # a trailing code comment stays
+            if code.lstrip().startswith(("//", "*", "/*")):
+                continue
+            ids = [m for m in re.findall(r"\b[A-Z]{2,}-\d+\b", code) if not m.startswith(("CVE-", "UTF-", "ISO-"))]
+            assert not ids, (f, no, ids)
+    assert "(PATCH-1)" not in "".join(f.read_text() for f in _ui_files(".js"))
+
+
+# -- T6 sweep: S1, P1, L-CSV, plurals --------------------------------------------------------------------------
+def test_5e_s1_a_run_without_a_report_makes_no_report_request():
+    frame = (UI / "frame.js").read_text()
+    assert "report.html = flag.html === true ? await headOk(" in frame and "report.pdf = flag.pdf === true ? await headOk(" in frame
+    assert "function markReport() { feed.meta.run = { ...feed.meta.run, report: { html: true, pdf: true } }; return probeReport(); }" in frame
+    assert "markReport," in frame and "ctx.markReport()" in (UI / "pages" / "reports.js").read_text()
+
+
+def test_5e_p1_a_level_row_reads_a_dash_when_the_check_did_not_run():
+    devices = (UI / "pages" / "devices.js").read_text()
+    assert "const noCheck = !model.matchingRan(s) && model.matchingDone(s);" in devices and "<b>${noCheck ? '—' : fmt(o.n)}</b>" in devices
+
+
+def test_5e_l_csv_is_not_offered_on_lan():
+    assert "${ctx.lan ? '' : '<button data-soon=\"Every match as a CSV file.\">CSV</button>'}" in (UI / "pages" / "reports.js").read_text()
+
+
+def test_5e_plurals_use_the_one_helper():
+    assert "export const pl = (n, one, many) => (n === 1 ? one : many);" in (UI / "model.js").read_text()
+    frame = (UI / "frame.js").read_text()
+    assert "known-exploited ${model.pl(t.kev, 'match', 'matches')}" in frame and "different ${model.pl(t.unique, 'CVE', 'CVEs')}" in frame
+    assert "${model.pl(T.kev, 'match', 'matches')} on ${fmt(kevDevs)}" in (UI / "pages" / "vulns.js").read_text()

@@ -58,7 +58,7 @@ export function mountLedger(host, feed) {
     if (devs.length > vis.length) { const b = document.createElement('button'); b.className = 'btn small ghost lg-all'; b.textContent = `Show all ${devs.length} devices`; b.onclick = () => { all = true; arrange(); }; list.appendChild(b); }
     host.querySelectorAll('[data-o]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.o === o)));
     const t = model.totals(feed.state);
-    sum.textContent = feed.state.devices.size ? summary(t) : 'Devices appear here the moment they answer.';
+    sum.textContent = feed.state.devices.size ? summary(t) : feed.state.phase.live ? 'Devices appear here the moment they answer.' : t.devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.';
   }
   function rebuild() { rows.clear(); for (const v of feed.devices()) paint(v, false); arrange(); }
   host.addEventListener('click', (e) => {

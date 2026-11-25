@@ -3,6 +3,15 @@
 // app/static/ui is reachable from the LAN, so this file is written for a client to read.
 // (The analyst's stage catalog, with its tool names, comes from the loopback feed's meta.stages.)
 
+/** The engine's own verdict for one row (scanengine/report_vulns.py tier()): confirmed | likely | possible | ruled_out.
+ *  The web-check hint never changes it. Kept here (no imports) so feed.js and model.js share the one copy. */
+export function tierOf(row) {
+  if (row.status === 'fixed by distro backport') return 'ruled_out';
+  if (row.status === 'distro-patched, unverified') return 'possible';
+  if (row.confidence === 'distro' || row.confidence === 'authenticated') return 'confirmed';
+  return 'likely';
+}
+
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
 export const STAGE_WORDS = {
