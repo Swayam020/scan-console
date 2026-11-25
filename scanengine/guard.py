@@ -93,6 +93,7 @@ from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
                                   nuclei_rl, slots_of, tls_parallel_of)
 from scanengine.scope import Net, Scope, ip_key, parse_ipv4
+from scanengine.run import private_mkdir
 from scanengine.tools import scrubbed_environ
 
 WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 h (D-24a)
@@ -396,18 +397,21 @@ class Guard:
         instead, to a folder holding an empty config.yaml. nuclei also keeps its templates path in
         `.templates-config.json` and its skip list in `.nuclei-ignore` in that folder: those two are copied as they
         are (data, not behaviour switches), so it still finds the same templates and runs with no download."""
-        home = self.ctx.run_dir / PINNED_CONFIG_DIR
+        home = self.ctx.run_dir.resolve() / PINNED_CONFIG_DIR     # absolute: the tool runs in its own cwd
         folder = home / tool
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_mkdir(folder, exist_ok=True)                      # 0700 at every level this makes, whatever the umask
+        os.chmod(home, 0o700)
         config = folder / "config.yaml"
         if not config.is_file() or config.read_text() != PINNED_CONFIG_TEXT:
             config.write_text(PINNED_CONFIG_TEXT)
+        os.chmod(config, 0o600)
         if tool == "nuclei":
             real = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nuclei"
             for name in NUCLEI_DATA_FILES:
                 src, dst = real / name, folder / name
                 if src.is_file() and not dst.exists():
                     shutil.copyfile(src, dst)
+                    os.chmod(dst, 0o600)
         return home
 
     def window_left(self) -> float | None:

@@ -292,3 +292,27 @@ def test_planting_writes_a_bytes_body_and_an_extra_run_json_key(tmp_path):
     raw = json.loads((run_dir / "run.json").read_text())
     assert raw["ranges"] == ["192.0.2.0/28"]           # a key the test chose, and RunState did not
     assert RunState.load(run_dir).profile == "quick"            # and the state it wrote still loads
+
+
+# -- NEXT 105 MINOR-1: a raw tool folder with only empty subfolders is swept bottom-up, so no husk is left ------
+
+def test_sweep_removes_a_raw_folder_of_empty_subfolders_and_the_run_folder_with_it(tmp_path, capsys):
+    from scanengine import purge_delete
+    site = tmp_path / "site"
+    run = site / "20261125_100000"
+    for sub in (".tool-config/nuclei", ".tool-config/httpx", ".tool-config/uncover", ".nxc/certs"):
+        (run / sub).mkdir(parents=True)
+    purge_delete._sweep(site, run.name)
+    assert not run.exists() and "husk" not in capsys.readouterr().out
+
+
+def test_sweep_keeps_a_subfolder_that_still_holds_a_file_and_says_husk(tmp_path, capsys):
+    from scanengine import purge_delete
+    site = tmp_path / "site"
+    run = site / "20261125_100000"
+    (run / ".tool-config" / "nuclei").mkdir(parents=True)
+    (run / ".tool-config" / "httpx").mkdir()
+    (run / ".tool-config" / "nuclei" / "kept.txt").write_text("x")
+    purge_delete._sweep(site, run.name)
+    assert (run / ".tool-config" / "nuclei" / "kept.txt").is_file() and not (run / ".tool-config" / "httpx").exists()
+    assert "husk" in capsys.readouterr().out

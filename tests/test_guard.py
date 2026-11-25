@@ -1142,3 +1142,41 @@ def test_a_started_config_tool_sees_the_pinned_home(ctx, tmp_path, monkeypatch, 
     assert g.call("httpx", ["192.0.2.5"], "env.log") == 0
     seen = dict(line.split("=", 1) for line in (ctx.run_dir / "env.log").read_text().splitlines() if "=" in line)
     assert seen["XDG_CONFIG_HOME"] == str(ctx.run_dir / ".tool-config")
+
+
+def test_the_pinned_config_home_is_absolute_even_for_a_relative_run_dir(tmp_path, monkeypatch):
+    """NEXT 105 MAJOR-1: a tool runs in its own working directory, so a relative XDG_CONFIG_HOME would point
+    somewhere else (or nowhere) there and the operator's config could be read again."""
+    from pathlib import Path
+    monkeypatch.chdir(tmp_path)
+    rel = Path("runs/lab/20261125_100000")
+    rel.mkdir(parents=True)
+    from dataclasses import replace
+    c = Ctx(run_dir=rel, scope=make_scope(allow=["192.0.2.0/24"]), names=NameMap(), templates_dir=tmp_path)
+    env = Guard.env(make_guard(c, tmp_path, {}, {}), "httpx")
+    assert Path(env["XDG_CONFIG_HOME"]).is_absolute()
+    assert env["XDG_CONFIG_HOME"] == str((tmp_path / rel / ".tool-config").resolve())
+
+
+def test_the_pinned_config_folders_are_private_and_a_stale_config_is_rewritten(ctx, tmp_path, monkeypatch):
+    """NEXT 105 MINOR-2: 0700 at every level the engine makes, copied data files 0600, a changed config.yaml replaced."""
+    import stat
+    operator = tmp_path / "operator-config"
+    (operator / "nuclei").mkdir(parents=True)
+    (operator / "nuclei" / ".templates-config.json").write_text("{}")
+    (operator / "nuclei" / ".nuclei-ignore").write_text("# x\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
+    old = os.umask(0)                                   # a shell with umask 000 must not make these world-readable
+    try:
+        g = make_guard(ctx, tmp_path, {}, {})
+        Guard.env(g, "nuclei")
+    finally:
+        os.umask(old)
+    home = ctx.run_dir / ".tool-config"
+    for d in (home, home / "nuclei"):
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700, d
+    for name in (".templates-config.json", ".nuclei-ignore", "config.yaml"):
+        assert stat.S_IMODE((home / "nuclei" / name).stat().st_mode) == 0o600, name
+    (home / "nuclei" / "config.yaml").write_text("proxy: http://x:1\n")        # tampered between two calls
+    Guard.env(g, "nuclei")
+    assert "proxy" not in (home / "nuclei" / "config.yaml").read_text()

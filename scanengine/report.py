@@ -901,7 +901,7 @@ NO_CHROME = "no Chrome found: install google-chrome or chromium, or point CHROME
 # useful one), no sandbox (the browser is started by a scan user, not by a desktop session), no
 # browser-drawn header or footer (the page numbers come from the CSS `@page` margin boxes), and a
 # virtual time budget so a page that never settles still prints instead of hanging the report.
-PDF_FLAGS = ("--headless=new", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer")
+PDF_FLAGS = ("--headless=new", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer", "--no-proxy-server")
 PDF_BUDGET = "--virtual-time-budget=10000"
 PDF_TIMEOUT = 120                     # a browser that hangs must not hang the report with it
 # one throwaway profile per print, made inside the run folder and deleted again (audit 13): with no
