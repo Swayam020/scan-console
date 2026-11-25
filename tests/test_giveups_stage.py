@@ -294,7 +294,10 @@ def test_version_mismatch_and_no_list_still_carry_the_carried_rows(tmp_path):
     assert c["gave_up_hosts"] == [{"ip": "192.0.2.5", "port": 80, "tool": "nuclei", "carried_from": "r1"}]
 
 
-def test_carried_rows_kept_when_there_is_no_readable_target_list(tmp_path):
+def test_no_readable_target_list_says_not_checked_and_counts_nothing(tmp_path):
+    """No ports.json and an unreadable web-services.json: the no-list return. Carried rows cannot meet this
+    path (they live in web-services.json, and a readable one with entries is the target list itself), so the
+    carried half of that return is covered by the version-mismatch test above."""
     d = tmp_path / "run"
     d.mkdir()
     (d / "web-services.json").write_text("not json")
@@ -303,13 +306,15 @@ def test_carried_rows_kept_when_there_is_no_readable_target_list(tmp_path):
     assert "give_up_check" in c and "gave_up" not in c
 
 
-# --- laptop-verified nuclei 3.11.1 lines (masked, byte-exact) and nmap 7.92 --------------------------------
+# --- nuclei 3.11.1 lines: the first three laptop-verified (masked, byte-exact); nmap 7.92 --------------------------------
 NUCLEI_REAL = [
     ("[INF] Skipped 192.0.2.11:5800 from target list as found unresponsive 30 times\n", "192.0.2.11", 5800, 30),
     ("[INF] Skipped 192.0.2.11:5800 from target list as found unresponsive 32 times\n", "192.0.2.11", 5800, 32),
     ('[INF] Skipped 192.0.2.10:4040 from target list as found unresponsive permanently: '
      'cause="port closed or filtered" address=192.0.2.10:4040 chain="no route to host; got err while '
      'executing http://192.0.2.10:4040/x/"\n', "192.0.2.10", 4040, "permanent"),
+    # the two below are CONSTRUCTED variants (not laptop lines): an https target with no chain, and a
+    # bare host:port URL in the chain; they pin the parser on shapes the real permanently line can take
     ('[INF] Skipped https://192.0.2.10:8443/x from target list as found unresponsive permanently: '
      'cause="port closed or filtered" address=192.0.2.10:8443\n', "192.0.2.10", 8443, "permanent"),
     ('[INF] Skipped 192.0.2.10:4040 from target list as found unresponsive permanently: cause="x" '
