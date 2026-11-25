@@ -292,8 +292,36 @@ def test_version_mismatch_and_no_list_still_carry_the_carried_rows(tmp_path):
     c = giveups.stage_counts(d, "web", {"nuclei": {"version": "9.9.9"}})
     assert c["give_up_check"] and c["gave_up_carried"] == 1
     assert c["gave_up_hosts"] == [{"ip": "192.0.2.5", "port": 80, "tool": "nuclei", "carried_from": "r1"}]
-    (d / "web-services.json").write_text(json.dumps({"http://192.0.2.5:80": {"carried_from": "r1", "gave_up": True}}))
-    (d / "ports.json").unlink()
+
+
+def test_carried_rows_kept_when_there_is_no_readable_target_list(tmp_path):
+    d = tmp_path / "run"
+    d.mkdir()
     (d / "web-services.json").write_text("not json")
+    (d / "web-pass-a.log").write_text(SKIP.format(ip="192.0.2.5", port=80))
     c = giveups.stage_counts(d, "web", TOOLS)
-    assert "give_up_check" in c
+    assert "give_up_check" in c and "gave_up" not in c
+
+
+# --- laptop-verified nuclei 3.11.1 lines (masked, byte-exact) and nmap 7.92 --------------------------------
+NUCLEI_REAL = [
+    ("[INF] Skipped 192.0.2.11:5800 from target list as found unresponsive 30 times\n", "192.0.2.11", 5800, 30),
+    ("[INF] Skipped 192.0.2.11:5800 from target list as found unresponsive 32 times\n", "192.0.2.11", 5800, 32),
+    ('[INF] Skipped 192.0.2.10:4040 from target list as found unresponsive permanently: '
+     'cause="port closed or filtered" address=192.0.2.10:4040 chain="no route to host; got err while '
+     'executing http://192.0.2.10:4040/x/"\n', "192.0.2.10", 4040, "permanent"),
+    ('[INF] Skipped https://192.0.2.10:8443/x from target list as found unresponsive permanently: '
+     'cause="port closed or filtered" address=192.0.2.10:8443\n', "192.0.2.10", 8443, "permanent"),
+    ('[INF] Skipped 192.0.2.10:4040 from target list as found unresponsive permanently: cause="x" '
+     'address=192.0.2.10:4040 chain="got err while executing http://192.0.2.10:4040"\n', "192.0.2.10", 4040, "permanent"),
+]
+
+
+def test_real_nuclei_lines_parse_to_host_port_times():
+    for line, ip, port, times in NUCLEI_REAL:
+        assert giveups.parse_nuclei_rows(line) == [(ip, port, times)], line
+
+
+def test_nmap_792_is_a_verified_version():
+    assert "7.92" in giveups.REGEX_VERSIONS["nmap"]
+    assert giveups.version_check("nmap", "7.92") is None

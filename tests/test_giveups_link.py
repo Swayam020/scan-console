@@ -120,7 +120,7 @@ def test_no_line_when_wired_or_connect_mode(tmp_path):
 
 def test_unknown_link_is_said_once_in_the_appendix_never_as_wired(tmp_path):
     s = gap_section(tmp_path, {"iface": "eth0", "wireless": None}, "syn")
-    assert s.count("link type not known") == 1 and "wired" not in s.replace("a wired link", "")
+    assert s.count("The scanner's link type was not known, so this report cannot say whether the port sweep ran over a wireless link.") == 1 and "wired" not in s.replace("a wired link", "")
 
 
 def test_no_scan_link_recorded_says_nothing(tmp_path):

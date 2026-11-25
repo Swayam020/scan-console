@@ -9,8 +9,8 @@ import re
 from urllib.parse import urlsplit
 
 # the tool versions each pattern below was checked against (the binary's own strings, 25 Nov): a LIST per
-# tool. A version is added only after its binary is checked for the exact string (nmap 7.92 waits for that)
-REGEX_VERSIONS = {"nuclei": ("3.11.1",), "nmap": ("7.993",)}
+# tool. A version is added only after its binary is checked for the exact string (nmap 7.92 checked by the laptop, 25 Nov)
+REGEX_VERSIONS = {"nuclei": ("3.11.1",), "nmap": ("7.92", "7.993")}
 
 # EVERY pattern is anchored to the start of a line (re.M): nmap's VERSION column and a web page's title carry
 # text a scanned device sent, and a device must not be able to hide a give-up (a fake banner) or invent one
