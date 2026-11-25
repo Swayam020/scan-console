@@ -71,3 +71,23 @@ def acquire(site_dir: Path, *, shared: bool, block: bool = False) -> SiteLock:
         held_by = "a purge" if shared else "another purge or a scan"
         raise LockHeld(f"site {site_dir.name} is busy: {held_by} holds {path}")
     return SiteLock(fd, path)
+
+
+PRINT_BUSY = "a report is being made for this run; try again when it is done"
+
+
+def acquire_print(run_dir: Path) -> SiteLock:
+    """The run's print lock (NEXT 104): an exclusive, non-blocking flock on the run FOLDER itself, so two prints of
+    one run (a second console, `scan report`, a second tab) never overlap: report.py unlinks the PDF and its
+    Chrome profile under a running print. A directory has no bytes to leave behind: no lock file to litter the run
+    or the site, to be classified as a stray by a purge, or to be unlinked by the report. Like `acquire` it opens
+    the folder every call, so two acquires contend inside one process too. A purge holds the site lock exclusive
+    and a print holds it shared, so the folder is never moved while this lock is held. Raises LockHeld, whose text
+    starts with `PRINT_BUSY` (the console's 409 detail, which the page's net.js matches by prefix)."""
+    fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise LockHeld(PRINT_BUSY) from None
+    return SiteLock(fd, run_dir)

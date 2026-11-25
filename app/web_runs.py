@@ -23,7 +23,6 @@ skipped keeps the step's own sentence instead of a strip of noughts."""
 from dataclasses import asdict
 import json
 import re
-import threading
 from datetime import datetime
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -36,7 +35,7 @@ from scanengine import acktext
 from scanengine.run import check_schema
 from scanengine import cli, report, report_vulns, rulestats, vulns
 from scanengine.site import SiteError, load_site
-from scanengine.sitelock import LockHeld, acquire
+from scanengine.sitelock import LockHeld, acquire, acquire_print
 
 router = APIRouter()
 
@@ -46,8 +45,6 @@ router = APIRouter()
 # `:483-485`: counts only, never hostnames), named by the writer so the two cannot drift.
 RUN_FILES = ("run.json", "inventory.json", "findings.json", "diff.json", "wazuh.json",
              rulestats.STATS_FILE)
-_PRINTING: set[str] = set()       # run folders a report is being made in (NEXT 101 m1): one print per run at a time
-_PRINTING_GUARD = threading.Lock()
 LOG_TAIL_BYTES = 16384            # the same window the manager tails for the status endpoint
 
 
@@ -466,14 +463,11 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
         loaded = load_site(site, c.sites_root)
     except (SiteError, OSError):
         loaded = None                              # a run whose site folder is gone still reports
-    key = str(run_dir.resolve())
-    with _PRINTING_GUARD:                          # exclusive and non-blocking, per run: a second print would
-        busy = key in _PRINTING                    # unlink files under the first (report.py) and start a second Chrome
-        if not busy:
-            _PRINTING.add(key)
-    if busy:
-        raise HTTPException(status_code=409, detail="a report is being made for this run; try again when it is done")
-    try:                                           # opened right after the add: whatever happens below gives the key back
+    try:                                           # exclusive, non-blocking, per run folder, across processes (NEXT 104)
+        printing = acquire_print(run_dir)
+    except LockHeld as held:
+        raise HTTPException(status_code=409, detail=str(held))
+    try:                                           # whatever happens below gives the print lock back
         try:
             lock = acquire(run_dir.parent, shared=True)     # the run's own site, the purge's territory
         except LockHeld:
@@ -488,8 +482,7 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
         finally:
             lock.release()                         # freed whichever way the print went
     finally:
-        with _PRINTING_GUARD:
-            _PRINTING.discard(key)
+        printing.release()
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)
 
 
