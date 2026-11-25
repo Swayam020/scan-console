@@ -21,6 +21,8 @@ import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS } from './
 
 export { SEVERITIES };
 export const SEVERITY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
+/** A finding's severity as the state keeps it: one of SEVERITIES, else 'unknown' ("No score"), so no raw value reaches a page (XSS audit F1). */
+export const severityKey = (s) => (SEVERITIES.includes(s) ? s : 'unknown');
 export const severityRank = (s) => { const i = SEVERITIES.indexOf(s); return i < 0 ? 99 : i; };
 export const worstSeverity = (list) => list.slice().sort((a, b) => severityRank(a) - severityRank(b))[0] || null;
 
@@ -199,7 +201,7 @@ export function createFeed({ snapshot }) {
         Object.assign(v.record, patch); refresh(v); v.updated_t = t; break;
       }
       case 'vuln': state.vulns.push({ ...e.row, service: 'lan', t }); if (e.row?.cve && e.row.title) cveTitles.set(e.row.cve, e.row.title); break;
-      case 'finding': state.findings.push({ ...e.finding, service: 'lan', t }); break;
+      case 'finding': state.findings.push({ ...e.finding, severity: severityKey(e.finding?.severity), service: 'lan', t }); break;
       case 'diff': state.diff = e.diff; break;
       case 'audit': state.audit.push({ t, stage: e.stage, ...e.line }); break;
       default: return;

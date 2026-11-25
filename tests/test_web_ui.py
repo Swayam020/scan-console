@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 import ui_fixture
 from app import feedview, security
 from app.main import create_app
+from app.manager import ScanManager
 from helpers import plant_run
 from ui_fixture import LONG_RUN, MUST_GO
 
@@ -720,3 +721,73 @@ def test_the_lan_run_event_finished_is_a_string_or_none(client, lan_client, odd_
     _rewrite(odd_run, finished="2026-11-24T10:05:00+05:30")
     lan = _strict(lan_client.get(f"/api/runs/lab/{ODD_RUN}/feed").text)
     assert [e["finished"] for e in lan["events"] if e["type"] == "run"] == ["2026-11-24T10:05:00+05:30"]
+
+
+# -- Task 5d: the pen's XSS audit (F1, F2), through the real routes and the real feed builder ----------------
+XSS = 'x"><img src=x onerror=alert(1)>'
+RULE_SEVERITIES = ("critical", "high", "medium", "low", "info")          # scanengine/rules.py SEVERITIES, a literal copy
+
+
+def _plant_severity(base, run, value):
+    path = base / "runs" / "lab" / run / "findings.json"
+    fin = json.loads(path.read_text())
+    fin["findings"][0]["severity"] = value
+    path.write_text(json.dumps(fin))
+    return fin["findings"][0]["title"], len(fin["findings"])
+
+
+@pytest.mark.parametrize("value", [XSS, "Critical", "urgent", 3, ["high"], {"x": 1}])
+@pytest.mark.parametrize("shape", ["lan", "analyst"])
+def test_5d_f1_a_finding_severity_outside_the_closed_set_reads_none(client, lan_client, base, planted_full, shape, value):
+    title, n = _plant_severity(base, planted_full, value)
+    c = lan_client if shape == "lan" else client
+    r = c.get(f"/api/runs/lab/{planted_full}/feed")
+    body = _strict(r.text)
+    assert body["shape"] == shape and "onerror" not in r.text
+    found = [e["finding"] for e in body["events"] if e["type"] == "finding"]
+    assert len(found) == n
+    planted = [f for f in found if f["title"] == title]
+    assert len(planted) == 1 and planted[0]["severity"] is None
+    assert all(f["severity"] in RULE_SEVERITIES for f in found if f["title"] != title)
+
+
+@pytest.mark.parametrize("shape", ["lan", "analyst"])
+def test_5d_f1_a_closed_set_severity_goes_through(client, lan_client, base, planted_full, shape):
+    _plant_severity(base, planted_full, "info")
+    c = lan_client if shape == "lan" else client
+    found = [e["finding"] for e in c.get(f"/api/runs/lab/{planted_full}/feed").json()["events"] if e["type"] == "finding"]
+    assert found[0]["severity"] == "info" and {f["severity"] for f in found} <= set(RULE_SEVERITIES)
+
+
+def test_5d_f1_the_analyst_finding_is_a_copy(base, planted_full):
+    """Closing the severity never changes the memo's own finding."""
+    _plant_severity(base, planted_full, XSS)
+    run_dir = base / "runs" / "lab" / planted_full
+    memo = feedview.FileMemo()
+    status = ScanManager(base / "runs").status("lab", planted_full)
+    feedview.snapshot(base / "runs", "lab", planted_full, status, memo=memo, sites_root=base / "sites")
+    assert memo.read_json(run_dir / "findings.json")["findings"][0]["severity"] == XSS
+
+
+def _odd_totals(monkeypatch):
+    """A future engine change that hands back non-int totals: the real vuln_totals, then odd values."""
+    from scanengine import report_vulns
+    real = report_vulns.vuln_totals
+
+    def odd(*a, **k):
+        t = real(*a, **k)
+        return {**t, "possible": XSS, "kev": "3", "matches": 2.5, "ruled_out": True, "cves": [1],
+                "by_severity": {**t["by_severity"], "critical": XSS, "high": 1.0, "low": True, "medium": 2}}
+    monkeypatch.setattr(report_vulns, "vuln_totals", odd)
+
+
+def test_5d_f2_lan_totals_are_ints_or_none(lan_client, planted_full, monkeypatch):
+    _odd_totals(monkeypatch)
+    r = lan_client.get(f"/api/runs/lab/{planted_full}/feed")
+    T = _strict(r.text)["totals"]
+    assert "onerror" not in r.text
+    assert {k: T[k] for k in ("possible", "kev", "matches", "ruled_out", "cves")} == dict.fromkeys(
+        ("possible", "kev", "matches", "ruled_out", "cves"))
+    assert T["by_severity"] == {"critical": None, "high": None, "medium": 2, "low": None, "unknown": 0}
+    assert all(v is None or type(v) is int for k, v in T.items() if k != "by_severity")
+    assert T["devices_found"] == 6 and type(T["findings"]) is int     # the counts the feed makes itself go through

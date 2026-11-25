@@ -4,7 +4,7 @@ import { buildPlan } from './plan.js';
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
   const { esc, sevMark, kevTag, svgIcon, nameOf, totalsBlock } = ui;
-  const { levelOf, honesty, LEVEL_RANK, LEVEL_LABEL, fixFor, clientText, matchingRan } = model;
+  const { levelOf, honesty, LEVEL_RANK, LEVEL_LABEL, fixFor, clientText, matchingRan, levelClass } = model;
 
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./fix.css', import.meta.url).href;
@@ -22,7 +22,7 @@ export function mount(host, feed, ctx) {
   const itemHTML = (it, i) => {
     const devs = [...it.devs], open = expanded.has(it.key), shown = open ? devs : devs.slice(0, 6), unsure = !it.sure;
     const cves = [...it.cves];
-    return `<li class="fx-item ${unsure ? 'unsure' : ''} lv-${it.level}" data-key="${esc(it.key)}">
+    return `<li class="fx-item ${unsure ? 'unsure' : ''} lv-${levelClass(it.level)}" data-key="${esc(it.key)}">
       <div class="fx-rank" aria-label="Step ${i + 1}">${i + 1}</div>
       <div class="fx-body">
         <div class="row">${sevMark(it.level)}${it.kev ? kevTag() : ''}${unsure ? '<span class="conf">not confirmed</span>' : ''}${it.kind === 'finding' ? '<span class="fx-kind">Finding</span>' : '<span class="fx-kind">Known vulnerabilities</span>'}</div>
@@ -45,7 +45,7 @@ export function mount(host, feed, ctx) {
     const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
     const total = all.size || 1;
     const chart = steps.length ? `<ol class="fx-steps" aria-label="How many devices the first fixes reach">${steps.map((st, i) => `<li><span class="n">${i + 1}</span><span class="lab" title="${esc(st.it.title)}">${esc(st.it.title)}</span>
-      <span class="track"><i class="prev" style="width:${((st.cum - st.add) / total) * 100}%"></i><i class="add lv-${st.it.level} ${st.it.sure ? '' : 'unsure'}" style="width:${(st.add / total) * 100}%"></i></span>
+      <span class="track"><i class="prev" style="width:${((st.cum - st.add) / total) * 100}%"></i><i class="add lv-${levelClass(st.it.level)} ${st.it.sure ? '' : 'unsure'}" style="width:${(st.add / total) * 100}%"></i></span>
       <span class="num">${st.cum}<small> of ${all.size}</small></span></li>`).join('')}</ol>` : '';
     const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
     const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;

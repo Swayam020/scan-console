@@ -507,3 +507,65 @@ def test_5c_the_prefix_does_not_repeat_the_area():
     assert "`<p class=\"steel\">Not checked: ${esc(model.uncheckedWhy(feed.state))}." in (UI / "frame.js").read_text()
     assert "Not checked: ${esc(model.uncheckedWhy(feed.state))}</span>`" in (UI / "ledger.js").read_text()
     assert "lan = feed.devices()" not in (UI / "pages" / "fix.js").read_text()
+
+
+# -- Task 5d: the pen's XSS audit (F1-F4): scalars from the wire never land raw in HTML --------------------------
+ANALYST_MAIN = APP_DIR / "static_analyst" / "pipeline" / "main.js"
+
+
+def test_5d_f1_sevmark_takes_only_a_level_key():
+    frame, model = (UI / "frame.js").read_text(), (UI / "model.js").read_text()
+    assert "export const levelClass = (l) => (typeof l === 'string' && Object.hasOwn(LEVEL_LABEL, l) ? l : 'unknown');" in model
+    mark = re.search(r"^const sevMark = .*$", frame, re.M).group(0)
+    assert "levelClass(s)" in mark and "class=\"sev ${k}\"" in mark and "${s}" not in mark
+    assert "LEVEL_LABEL[s]" not in mark                             # the label is the key's, never the raw value's
+
+
+def test_5d_f1_the_feed_closes_the_finding_severity():
+    feed = (UI / "feed.js").read_text()
+    assert "const severityKey = (s) => (SEVERITIES.includes(s) ? s : 'unknown');" in feed
+    case = re.search(r"case 'finding': .*$", feed, re.M).group(0)
+    assert "severity: severityKey(e.finding?.severity)" in case and case.index("...e.finding") < case.index("severity:")
+
+
+def test_5d_f1_the_plan_level_classes_are_level_keys():
+    fix = (UI / "pages" / "fix.js").read_text()
+    assert "lv-${it.level}" not in fix and "lv-${st.it.level}" not in fix
+    assert fix.count("lv-${levelClass(") == 2
+
+
+def test_5d_f2_model_totals_keeps_finite_numbers_only():
+    model = (UI / "model.js").read_text()
+    assert "const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);" in model
+    body = model[model.index("export function totals(state)"):]
+    body = body[:body.index("\n}\n")]
+    reads = re.findall(r"(?<![\w.])(?:T|bs)\.\w+", body)
+    assert reads and all(re.search(rf"num\({re.escape(r)}\)", body) for r in reads if r != "T.by_severity"), reads
+    assert len(re.findall(r"num\((?:T|bs)\.\w+\)", body)) == len([r for r in reads if r != "T.by_severity"])
+
+
+def test_5d_f2_every_totals_read_goes_through_model_totals():
+    for f in _ui_files(".js"):
+        if f.name == "model.js" and f.parent == UI:
+            continue
+        hits = re.findall(r"\b(?:state|snapshot|snap)\.totals\s*(?:\??\.|\[)", f.read_text())
+        assert not hits, (f, hits)
+
+
+def test_5d_f3_ports_are_numbers_in_html():
+    model = (UI / "model.js").read_text()
+    assert "export const portText = (p) => (Number.isInteger(p) && p >= 0 ? String(p) : '—');" in model
+    for f in _ui_files(".js"):
+        assert not re.findall(r"\$\{[\w.?]*\.port\}", f.read_text()), f
+    assert (UI / "frame.js").read_text().count("${portText(p.port)}") == 3
+    assert (UI / "frame.js").read_text().count("${portText(r.port)}") == 1
+    assert (UI / "pages" / "changes.js").read_text().count("${portText(p.port)}") == 2
+
+
+def test_5d_f4_stage_and_run_states_in_attributes_are_known_words():
+    main = ANALYST_MAIN.read_text()
+    assert "const stKey = (st) => (typeof st === 'string' && STATE_KEYS.has(st) ? st : 'unknown');" in main
+    assert not re.findall(r"\$\{(?:s\.state|st)\}|: s\.state\}", main)
+    for want in ('data-s="${stKey(st)}"', 'class="ap-br ${stKey(s.state)}"', 'class="ap-br0 ${stKey(s.state)}"',
+                 'data-s="${stKey(s.state)}"', "data-s=\"${s.skipPending != null ? 'skipped' : stKey(s.state)}\""):
+        assert want in main, want

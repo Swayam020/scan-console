@@ -18,6 +18,9 @@ const AFTER = new Set(['vulns', 'analyse', 'analyst', 'report']);            // 
 const ENDED = ['done', 'failed', 'skipped', 'stopped'];
 const WORD = { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed', skipped: 'Skipped', stopped: 'Stopped' };
 const RUN_WORD = { idle: 'Waiting to start', running: 'Running', done: 'Done', partial: 'Finished, partly', stopped: 'Stopped' };
+// A stage or run state as it may sit in an attribute (class, data-s): a known word, else 'unknown'. Never the raw value (XSS audit F4).
+const STATE_KEYS = new Set([...Object.keys(WORD), ...Object.keys(RUN_WORD)]);
+const stKey = (st) => (typeof st === 'string' && STATE_KEYS.has(st) ? st : 'unknown');
 const MAXLOG = 500;                     // log lines kept in the DOM (the rest are counted, not drawn)
 const PAINT_MS = 250;                   // at most ~4 repaints a second on ticks
 // count key that says how much a stage took in, and its unit (engine counts as written; missing = no band)
@@ -319,7 +322,7 @@ export function mount(host, feed, ctx) {
     }
   }
   const markHTML = (st, size = 14) => `<svg class="ap-mk" width="${size}" height="${size}" viewBox="0 0 14 14" aria-hidden="true">${mark(st, 7, 7, 5.6)}</svg>`;
-  const pill = (st, word = WORD[st] || st) => `<span class="ap-pill" data-s="${st}">${markHTML(st === 'idle' ? 'queued' : st === 'partial' ? 'failed' : st, 13)}${esc(word)}</span>`;
+  const pill = (st, word = WORD[st] || st) => `<span class="ap-pill" data-s="${stKey(st)}">${markHTML(st === 'idle' ? 'queued' : st === 'partial' ? 'failed' : st, 13)}${esc(word)}</span>`;
 
   // ---------- layout ----------
   function layout() {
@@ -385,10 +388,10 @@ export function mount(host, feed, ctx) {
         const yN = up ? nd.y + nd.h : nd.y, yT = up ? ty - th / 2 : ty + th / 2;
         if (b) {
           const w = Math.max(2, b.n * k), x = nd.cx - w / 2, f = Math.min(7, Math.abs(yT - yN) / 3), dir = up ? 1 : -1;
-          svg += `<path class="ap-br ${s.state}" d="M${x},${yN}V${yT - dir * f}Q${x},${yT} ${x - f},${yT}H${x + w + f}Q${x + w},${yT} ${x + w},${yT - dir * f}V${yN}Z"><title>${esc(`${s.name}: ${num(b.n)} ${b.unit}`)}</title></path>`;
+          svg += `<path class="ap-br ${stKey(s.state)}" d="M${x},${yN}V${yT - dir * f}Q${x},${yT} ${x - f},${yT}H${x + w + f}Q${x + w},${yT} ${x + w},${yT - dir * f}V${yN}Z"><title>${esc(`${s.name}: ${num(b.n)} ${b.unit}`)}</title></path>`;
           svg += `<text class="ap-brl" x="${nd.cx + w / 2 + 6}" y="${(yN + yT) / 2 + 4}"><tspan class="n">${num(b.n)}</tspan> ${esc(b.unit)}</text>`;
         } else {
-          svg += `<path class="ap-br0 ${s.state}" d="M${nd.cx},${yN}V${yT}"/>`;
+          svg += `<path class="ap-br0 ${stKey(s.state)}" d="M${nd.cx},${yN}V${yT}"/>`;
           if (s.state === 'running') svg += `<text class="ap-brl live" x="${nd.cx + 6}" y="${(yN + yT) / 2 + 4}">working</text>`;
         }
         if (s.name === sel) svg += `<path class="ap-selbr" d="M${nd.cx},${yN}V${yT}"/>`;
@@ -400,8 +403,8 @@ export function mount(host, feed, ctx) {
         const a = i === 0 ? g.y0 : (nodes[i - 1].cy + nodes[i].cy) / 2, b = i === ST.length - 1 ? g.y1 : (nodes[i].cy + nodes[i + 1].cy) / 2;
         svg += `<rect class="ap-seg-${segState(s)}" x="${tx - th / 2}" y="${a}" width="${th}" height="${Math.max(0, b - a - 1)}" rx="${Math.min(3, th / 2)}"/>`;
         const bd = bands[i], w = bd ? Math.max(2, bd.n * k) : 0;
-        if (bd) svg += `<rect class="ap-br ${s.state}" x="${tx + th / 2}" y="${nodes[i].cy - w / 2}" width="${56 - tx - th / 2}" height="${w}"/>`;
-        else svg += `<path class="ap-br0 ${s.state}" d="M${tx + th / 2},${nodes[i].cy}H56"/>`;
+        if (bd) svg += `<rect class="ap-br ${stKey(s.state)}" x="${tx + th / 2}" y="${nodes[i].cy - w / 2}" width="${56 - tx - th / 2}" height="${w}"/>`;
+        else svg += `<path class="ap-br0 ${stKey(s.state)}" d="M${tx + th / 2},${nodes[i].cy}H56"/>`;
       });
       svg += `<circle class="ap-capc" cx="${tx}" cy="${g.y0}" r="${th / 2 + 4}"/>`;
       svg += `<circle class="ap-capc end ${endSt}" cx="${tx}" cy="${g.y1}" r="${th / 2 + 4}"/><text class="ap-endl" x="${tx + 16}" y="${g.y1 + 5}">End · <tspan class="ap-endw ${endSt}">${esc(endWord)}</tspan></text>`;
@@ -442,7 +445,7 @@ export function mount(host, feed, ctx) {
       const rate = stageRate(s, g.short);
       el.innerHTML = `<span class="ap-n-top"><span class="ap-n-i mono">${pad2(i + 1)}</span><b class="ap-n-name">${esc(s.name)}</b><span class="ap-n-st">${markHTML(s.state, 13)}</span></span>
         <span class="ap-n-tool mono" title="${esc(s.tool || '')}">${esc(g.short ? String(s.tool || '').replace(/\s*\([^)]*\)\s*$/, '') : s.tool || '')}</span>
-        ${problem ? `<span class="ap-n-why" title="${esc(problem)}" data-s="${s.skipPending != null ? 'skipped' : s.state}">${esc(problem)}</span>` : `<span class="ap-n-sum">${esc(sum || (s.state === 'queued' ? 'Not started' : s.state === 'running' ? 'Working' : (g.short ? 'No counts' : 'No counts recorded')))}</span>`}
+        ${problem ? `<span class="ap-n-why" title="${esc(problem)}" data-s="${s.skipPending != null ? 'skipped' : stKey(s.state)}">${esc(problem)}</span>` : `<span class="ap-n-sum">${esc(sum || (s.state === 'queued' ? 'Not started' : s.state === 'running' ? 'Working' : (g.short ? 'No counts' : 'No counts recorded')))}</span>`}
         ${problem ? '' : `<span class="ap-n-act">${esc(act || (s.state === 'queued' ? '' : 'No commands or lines'))}</span>`}
         ${V.rates ? `<span class="ap-n-rate${s.state === 'running' ? ' live' : ''}" title="Sample data: ${/requests/.test(rate) && !/engine/.test(rate) && s.state !== 'running' ? 'modelled from the sample recording (~ means modelled)' : 'derived from the sample recording; the engine count is used where the stage wrote one'}">${esc(rate)}</span>` : ''}
         <span class="ap-n-bar"><span class="ap-trk"><i style="width:${d != null ? Math.max(2, (d / maxD) * 100) : 0}%"></i></span><em><b>${WORD[s.state] || esc(s.state)}</b>${time ? ` · ${esc(time)}` : ''}</em></span>`;
@@ -563,7 +566,7 @@ export function mount(host, feed, ctx) {
     const follow = ui.pinned && runLive() && running().length && running()[0].name !== name;
     const times = [s.started_t != null ? `started at ${clockD(s.started_t)}` : (s.state === 'queued' ? 'not started yet' : 'no start recorded'), s.finished_t != null ? `ended at ${clockD(s.finished_t)}` : '', d != null ? `${s.state === 'running' ? 'running for' : 'took'} <span class="ap-dur">${dur(d)}</span>` : ''].filter(Boolean).join(' · ');
     const why = s.reason && ['failed', 'skipped', 'stopped'].includes(s.state)
-      ? `<div class="ap-reason" data-s="${s.state}"><b>${{ failed: 'Why it failed', skipped: 'Why it was skipped', stopped: 'Why it stopped' }[s.state]}</b><span class="mono">${esc(s.reason)}</span></div>` : '';
+      ? `<div class="ap-reason" data-s="${stKey(s.state)}"><b>${{ failed: 'Why it failed', skipped: 'Why it was skipped', stopped: 'Why it stopped' }[s.state]}</b><span class="mono">${esc(s.reason)}</span></div>` : '';
     E.head.innerHTML = `<div class="ap-d-title"><span class="ap-n-i mono">${pad2(i + 1)}</span><h2 class="mono">${esc(s.name)}</h2>${pill(s.state)}<span class="ap-d-grp">${AFTER.has(s.name) ? 'After the scan' : 'Scan stage'}</span>
         ${ui.pinned ? `<button type="button" class="ap-follow">${follow ? 'Follow the running stage' : 'Back to following the run'}</button>` : `<span class="ap-auto">${s.state === 'running' ? 'Following the running stage' : 'Selected by the run'}</span>`}</div>
       <p class="ap-d-plain"><b>${esc(s.plain)}</b> · <span class="mono">${esc(s.tool)}</span></p>

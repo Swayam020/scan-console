@@ -3,7 +3,7 @@
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
   const { esc, sevMark, svgIcon, nameOf, roleLabel, classOf } = ui;
-  const { deviceMark, deviceStatus } = model;
+  const { deviceMark, deviceStatus, portText } = model;
 
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./changes.css', import.meta.url).href;
@@ -45,7 +45,7 @@ export function mount(host, feed, ctx) {
         return `<li><span class="devico">${svgIcon(v ? classOf(v) : 'unknown')}</span><div class="who"><button class="linkish" data-dev="${esc(id)}">${esc(v ? nameOf(v) : id)}</button><span class="steel small">${esc(v ? roleLabel(v) : '')} · <span class="mono">${esc(id)}</span></span></div><div class="what">${vul}</div></li>`; }).join('');
       const chgRows = chg.map((c) => { const v = feed.device(c.id);
         return `<li><span class="devico">${svgIcon(v ? classOf(v) : 'unknown')}</span><div class="who"><button class="linkish" data-dev="${esc(c.id)}">${esc(v ? nameOf(v) : c.id)}</button><span class="steel small">${esc(v ? roleLabel(v) : '')} · <span class="mono">${esc(c.id)}</span></span></div>
-        <div class="what ports">${(c.opened || []).map((p) => `<span class="pt open"><b>Opened</b> <span class="mono">${p.port}</span>${p.product ? ` ${esc(p.product)}` : ''}</span>`).join('')}${(c.closed || []).map((p) => `<span class="pt shut"><b>Closed</b> <span class="mono">${p.port}</span>${p.product ? ` ${esc(p.product)}` : ''}</span>`).join('')}</div></li>`; }).join('');
+        <div class="what ports">${(c.opened || []).map((p) => `<span class="pt open"><b>Opened</b> <span class="mono">${portText(p.port)}</span>${p.product ? ` ${esc(p.product)}` : ''}</span>`).join('')}${(c.closed || []).map((p) => `<span class="pt shut"><b>Closed</b> <span class="mono">${portText(p.port)}</span>${p.product ? ` ${esc(p.product)}` : ''}</span>`).join('')}</div></li>`; }).join('');
       const goneRows = gone.map((id) => `<li><span class="devico">${svgIcon('unknown')}</span><div class="who"><span class="mono">${esc(id)}</span><span class="steel small">Answered last time, not this time</span></div><div class="what"><span class="muted">It may be switched off or removed.</span></div></li>`).join('');
       const group = (title, cls2, n, rows) => n ? `<section class="panel ch-list ${cls2}"><div class="panel-h"><h2>${title}</h2><span class="ch-n">${n}</span></div><div class="panel-b"><ul>${rows}</ul></div></section>` : '';
       html = `${head()}

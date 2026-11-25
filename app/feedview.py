@@ -30,6 +30,7 @@ from app.web_runs import RUN_FILES
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
+from scanengine.rules import SEVERITIES
 from scanengine.run import StageState
 from scanengine.site import SiteError, load_site, sites_dir
 from scanengine.vulns import UNREADABLE, kb_path
@@ -331,6 +332,12 @@ def _stage_entry(raw) -> dict:
             "finished": raw.get("finished"), "counts": raw.get("counts") or {}}
 
 
+def _severity(value):
+    """A finding's severity, closed to the engine's own set (rules.SEVERITIES); anything else is None.
+    Both shapes: the page puts it in a class attribute (the pen's XSS audit F1, 25 Nov)."""
+    return value if isinstance(value, str) and value in SEVERITIES else None
+
+
 def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, dict | None, dict]:
     """The site block, the engagement block (or None) and the scope (allow, deny and fragile, the
     auto-fragile hosts of this run among them) as CIDR strings."""
@@ -579,8 +586,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             events.append({"t": at("vulns"), "type": "vuln",
                            "row": {**r, **({"title": titles[r["cve"]]} if r.get("cve") in titles
                                            else {})}})
-    for f in findings or []:
-        events.append({"t": at("analyse"), "type": "finding", "finding": f})
+    for f in findings or []:                         # a copy: the memo's own finding keeps what the file says
+        events.append({"t": at("analyse"), "type": "finding",
+                       "finding": {**f, "severity": _severity(f.get("severity"))}})
     if isinstance(ddata, dict):
         events.append({"t": at("analyse"), "type": "diff", "diff": _diff_event(ddata, devices or [])})
 
@@ -756,6 +764,7 @@ def _lan_text(s: str) -> str:
 # template ids, and every id, state and word) is SCALAR / STRINGS, through client_text. Every
 # string, either kind, is capped at LAN_TEXT_MAX.
 SCALAR, STRINGS, BOOL, SEEN, INT, CIDRS = "scalar", "strings", "bool", "seen_by", "int", "cidrs"
+SEVERITY = "severity"         # a finding's severity: one of rules.SEVERITIES, else None (XSS audit F1)
 TEXT = "text"                 # a string only, through client_text; anything else (a 5 in a stamp) is None
 RAW, RAW_STRINGS = "raw", "raw_strings"
 
@@ -785,7 +794,7 @@ _LAN_EVENT_SHAPES = {
         ssh=_list(_obj(LAN_SSH, fail=STRINGS)), wazuh=_obj(LAN_WAZUH, name=RAW, os=RAW))),
     "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW, title=RAW)),
     "finding": _obj(LAN_EVENTS["finding"], finding=_obj(
-        LAN_FINDING, devices=_list(_obj(LAN_FINDING_DEVICE, name=RAW)),
+        LAN_FINDING, severity=SEVERITY, devices=_list(_obj(LAN_FINDING_DEVICE, name=RAW)),
         agents=_list(_obj(LAN_FINDING_AGENT, name=RAW)))),
     "diff": _obj(LAN_EVENTS["diff"], diff=_obj(
         LAN_DIFF, new=STRINGS, gone=STRINGS, agents=_obj(LAN_DIFF_AGENTS, before=INT, after=INT),
@@ -797,7 +806,9 @@ _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "scope": _obj(LAN_SCOPE, allow=CIDRS, fragile=CIDRS),
               "run": _obj(LAN_RUN, started=TEXT, finished=TEXT),          # stamps: strings or None
               "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
-              "totals": _obj(LAN_TOTALS, by_severity=_obj(LAN_BY_SEVERITY))}
+              # every total is a count: an int or None, never a string, float or bool (XSS audit F2)
+              "totals": _obj(LAN_TOTALS, **{**dict.fromkeys(LAN_TOTALS, INT), "by_severity": _obj(
+                  LAN_BY_SEVERITY, **dict.fromkeys(LAN_BY_SEVERITY, INT))})}
 
 
 def _network(value) -> bool:
@@ -844,6 +855,8 @@ def _copy(value, shape):
         return value is True
     if shape == SEEN:
         return value if value in SEEN_BY else None
+    if shape == SEVERITY:
+        return _severity(value)
     if shape == INT:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
     if shape == TEXT:

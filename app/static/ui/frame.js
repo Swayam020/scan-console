@@ -11,7 +11,7 @@ import { AREA_WORDS } from './catalog.js';
 import * as model from './model.js';
 import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
-const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure } = model;
+const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
 const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString('en-IN'));
@@ -45,7 +45,7 @@ const feed = createFeed({ snapshot: boot.snapshot || NO_SCAN });
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)' };
 
 // ---------- small renderers ----------
-const sevMark = (s, text) => `<span class="sev ${s}">${esc(text ?? LEVEL_LABEL[s])}</span>`;
+const sevMark = (s, text) => { const k = levelClass(s); return `<span class="sev ${k}">${esc(text ?? LEVEL_LABEL[k])}</span>`; };   // a level key only, never the raw value (XSS audit F1)
 const kevTag = () => '<span class="kevtag" title="On the public CISA list of vulnerabilities known to be exploited">Known exploited</span>';
 const conf = (row) => { const h = honesty(row); return `<span class="conf ${h.confirmed ? 'yes' : ''}">${esc(h.text)}</span>`; };
 const clsOf = (id) => CLASSES.find((c) => c.id === id) || CLASSES[CLASSES.length - 1];
@@ -172,9 +172,9 @@ function openDevice(id) {
       <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
         <button class="btn small soon" data-soon="Patching this device needs our device agent or an admin login with write access (PATCH-1).">${svgIcon('patch')}Patch this device</button>
         <button class="btn small ghost" data-soon="Opens this device's page in the report.">Show in the report</button></div>
-      ${v.ports.length ? `<h3>Open ports and services (${v.ports.length})</h3><table class="t"><tbody>${v.ports.map((p) => `<tr><td class="mono">${p.port}</td><td>${esc(p.service)}</td><td class="steel">${esc([p.product, p.version].filter(Boolean).join(' ') || '—')}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${v.ports.length ? `<h3>Open ports and services (${v.ports.length})</h3><table class="t"><tbody>${v.ports.map((p) => `<tr><td class="mono">${portText(p.port)}</td><td>${esc(p.service)}</td><td class="steel">${esc([p.product, p.version].filter(Boolean).join(' ') || '—')}</td></tr>`).join('')}</tbody></table>` : ''}
       ${fnd.length ? `<h3>Findings (${fnd.length})</h3><ul class="cve-list">${fnd.map((f) => `<li><div class="row">${sevMark(f.severity)}<b style="font-size:var(--fs-sm)">${esc(clientText(f.title))}</b></div><p>${esc(clientText(f.action))}</p></li>`).join('')}</ul>` : ''}
-      ${st === 'done' ? `<h3>Known vulnerabilities (${rows.length})</h3>${rows.length ? `<ul class="cve-list" data-more="${rows.length > 6 ? 1 : 0}">${rows.map((r, i) => { const ci = cveInfo(r.cve); return `<li ${i >= 6 ? 'class="extra" hidden' : ''}><div class="row">${sevMark(levelOf(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button><span class="muted mono">CVSS ${Number(r.cvss).toFixed(1)}</span>${r.kev ? kevTag() : ''}</div>${ci.title !== r.cve ? `<p>${esc(ci.title)}</p>` : ''}<div class="row">${conf(r)}<span class="muted" style="font-size:var(--fs-xs)">· ${esc(productOf(v, r))} on port <span class="mono">${r.port}</span></span></div></li>`; }).join('')}</ul>${rows.length > 6 ? `<button class="btn small ghost" id="show-all">Show all ${rows.length} known vulnerabilities</button>` : ''}` : '<p class="steel">No known vulnerability matched the versions we saw. That does not mean the device is safe: we cannot see inside it.</p>'}` : ''}
+      ${st === 'done' ? `<h3>Known vulnerabilities (${rows.length})</h3>${rows.length ? `<ul class="cve-list" data-more="${rows.length > 6 ? 1 : 0}">${rows.map((r, i) => { const ci = cveInfo(r.cve); return `<li ${i >= 6 ? 'class="extra" hidden' : ''}><div class="row">${sevMark(levelOf(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button><span class="muted mono">CVSS ${Number(r.cvss).toFixed(1)}</span>${r.kev ? kevTag() : ''}</div>${ci.title !== r.cve ? `<p>${esc(ci.title)}</p>` : ''}<div class="row">${conf(r)}<span class="muted" style="font-size:var(--fs-xs)">· ${esc(productOf(v, r))} on port <span class="mono">${portText(r.port)}</span></span></div></li>`; }).join('')}</ul>${rows.length > 6 ? `<button class="btn small ghost" id="show-all">Show all ${rows.length} known vulnerabilities</button>` : ''}` : '<p class="steel">No known vulnerability matched the versions we saw. That does not mean the device is safe: we cannot see inside it.</p>'}` : ''}
     </div>`);
   $('#drawer').setAttribute('data-testid', 'device-detail');
   $('#show-all')?.addEventListener('click', (e) => { $('#drawer').querySelectorAll('.extra').forEach((li) => { li.hidden = false; }); e.target.remove(); });
@@ -263,7 +263,7 @@ const PAGES = {
     return `<div class="page">${totalsBlock()}${head('Changes', 'What changed since the previous scan.')}<section class="panel"><div class="panel-b" style="padding-top:20px">
       ${!d ? `<p class="steel" style="margin:0">${feed.state.phase.live ? 'The comparison appears when this scan finishes.' : 'This is the first scan of this network, so there is nothing to compare yet. The next scan will show new devices, new vulnerabilities and what was fixed.'}</p>` : `<ol class="timeline">
         ${(d.new || []).map((id) => { const v = feed.device(id); return `<li class="bad"><h3>New device: <button class="linkish" data-dev="${esc(id)}">${esc(v ? nameOf(v) : id)}</button></h3><p>${esc(v ? roleLabel(v) : '')} at <span class="mono">${esc(id)}</span>${v?.vulns.length ? ` · ${v.vulns.length} known vulnerabilities` : ''}</p></li>`; }).join('')}
-        ${(d.changes || []).map((c) => `<li><h3>Ports changed on <button class="linkish" data-dev="${esc(c.id)}">${esc(nameOf(feed.device(c.id) || { ip: c.id }))}</button></h3><p>${(c.opened || []).map((p) => `opened <span class="mono">${p.port}</span> ${esc(p.product || '')}`).join(', ')}${(c.closed || []).map((p) => ` closed <span class="mono">${p.port}</span>`).join(',')}</p></li>`).join('')}
+        ${(d.changes || []).map((c) => `<li><h3>Ports changed on <button class="linkish" data-dev="${esc(c.id)}">${esc(nameOf(feed.device(c.id) || { ip: c.id }))}</button></h3><p>${(c.opened || []).map((p) => `opened <span class="mono">${portText(p.port)}</span> ${esc(p.product || '')}`).join(', ')}${(c.closed || []).map((p) => ` closed <span class="mono">${portText(p.port)}</span>`).join(',')}</p></li>`).join('')}
         ${(d.gone || []).map((id) => `<li><h3>No longer found: <span class="mono">${esc(id)}</span></h3><p>It may be switched off or removed.</p></li>`).join('')}</ol>`}</div></section></div>`; },
   reports: () => { const m = feed.meta;
     return `<div class="page">${head('Reports', 'Every scan, its report, and a comparison between two scans.', '<button class="btn small soon" data-soon="Compares two scans side by side (the console has this today).">Compare two scans</button>')}

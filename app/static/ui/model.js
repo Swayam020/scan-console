@@ -6,6 +6,8 @@ import { ASSET_CLASSES, cveTitles } from './feed.js';
 export const LEVELS = ['critical', 'high', 'medium', 'low'];
 export const LEVEL_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unknown: 'No score', info: 'Info', none: 'Nothing found', 'not-checked': 'Not checked' };
 export const LEVEL_RANK = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0, info: 0, none: -1 };
+/** A level for a class attribute: a LEVEL_LABEL key, else the neutral 'unknown' ("No score"). Never the raw value (XSS audit F1). */
+export const levelClass = (l) => (typeof l === 'string' && Object.hasOwn(LEVEL_LABEL, l) ? l : 'unknown');
 // token values (tokens.css), for canvases and WebGL that cannot read CSS variables
 export const COLORS = { critical: '#FF7A9A', high: '#FF9A66', medium: '#F5C451', low: '#5CB8FF', info: '#A3AFBE', unknown: '#A3AFBE', none: '#7D90A8', checking: '#33B1FF', clean: '#34D399' };
 // one shape per asset class, the same in every scene, legend and list
@@ -90,22 +92,25 @@ export const levelCounts = (rows) => { const c = { critical: 0, high: 0, medium:
  *  devices and ports are the devices' own (not vulnerability counts). */
 /** Did the run check the open ports? (coverage.ports.word) */
 export const portsChecked = (state) => ['checked', 'partly checked', 'recorded by an import'].includes(state.coverage?.ports?.word);
+/** A total as the page may print it: a finite number, else null ("—"). Every totals read goes through here (XSS audit F2). */
+const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 export function totals(state) {
-  const T = state.totals || {}, bs = T.by_severity || null;
+  const T = isObj(state.totals) ? state.totals : {}, bs = isObj(T.by_severity) ? T.by_severity : null;
   const devices = [...state.devices.values()];
   return {
-    devices: T.devices_found ?? null,
+    devices: num(T.devices_found),
     ports: portsChecked(state) ? devices.reduce((n, v) => n + v.open_ports, 0) : null,   // an area the run did not check is null, never 0
-    matches: T.matches ?? null,
-    unique: T.cves ?? null,
-    devicesWithCve: T.devices_matched ?? null,
-    byLevel: bs ? { critical: bs.critical ?? 0, high: bs.high ?? 0, medium: bs.medium ?? 0, low: bs.low ?? 0, unknown: bs.unknown ?? 0 } : null,
-    kev: T.kev ?? null,
-    notConfirmed: T.not_confirmed ?? null,
-    possible: T.possible ?? null,
-    possibleKev: T.possible_kev ?? null,
-    ruledOut: T.ruled_out ?? null,
-    findings: T.findings ?? null,
+    matches: num(T.matches),
+    unique: num(T.cves),
+    devicesWithCve: num(T.devices_matched),
+    byLevel: bs ? { critical: num(bs.critical) ?? 0, high: num(bs.high) ?? 0, medium: num(bs.medium) ?? 0, low: num(bs.low) ?? 0, unknown: num(bs.unknown) ?? 0 } : null,
+    kev: num(T.kev),
+    notConfirmed: num(T.not_confirmed),
+    possible: num(T.possible),
+    possibleKev: num(T.possible_kev),
+    ruledOut: num(T.ruled_out),
+    findings: num(T.findings),
   };
 }
 export const NOT_CHECKED = 'not checked in this scan';
@@ -116,6 +121,8 @@ export const figure = (n, fmtFn = (x) => Number(x).toLocaleString('en-IN')) => (
 /** Real certificates often carry generated names ("MySQL_Server_…_Auto_Generated_Server_Certificate"): those are not device names. */
 const GENERATED = /auto_generated|_certificate$|^localhost(\.|$)|^(default|self-signed)\b/i;
 export const nameOf = (v) => (v.label && v.label !== v.ip && !GENERATED.test(v.label) && v.label.length <= 40 ? v.label : v.ip);
+/** A port as the page may print it: an integer, else "—" (XSS audit F3). */
+export const portText = (p) => (Number.isInteger(p) && p >= 0 ? String(p) : '—');
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
