@@ -38,10 +38,10 @@
                                       acknowledgement screen and token when the network is not
                                       acknowledged yet (exit 2 until the token is given back), then
                                       a free run and the report's path. Never asks per scan, except under
-                                      --site-per-network: every call there asks (a fresh screen and token),
+                                      --site-per-network: every call there asks (a screen and token; a cover ask has a token per listed site, none of its own),
                                       detects the network first, files the scan under that network's own
                                       site (net-<hash of CIDR + gateway MAC>), lists any other site that
-                                      already covers it (--use-site NAME uses one as it stands; --new-site
+                                      already covers it (--use-site NAME --i-am-authorised <that site's token> uses one as it stands; --new-site
                                       makes another) and copies their deny/fragile lines into a new site.
                                       --run-id: the run's id, as `scan run --run-id` (the console
                                       picks it to watch the folder); --json: stdout carries one
@@ -1551,14 +1551,16 @@ def _site_per_network(args, out: dict | None) -> int:
                             f"nothing written")
     try:
         sitekey.site_key(network.cidr, network.gateway_mac)   # a gateway that is not a MAC: refused here, named
+    except ValueError:
+        return _refused(f"quickstart: the gateway's link-layer address {network.gateway_mac!r} is not a "
+                        f"MAC address; nothing written")
+    try:
         items = sitecover.covering_sites(sites_dir(), runs_dir(), network)
         selection = sitecover.select(items, network)
     except sitecover.CoverRefused as exc:
         if out is not None:
             out["site"] = exc.site or None
         return _refused(f"quickstart: {exc}")
-    except ValueError as exc:
-        return _refused(f"quickstart: {exc}; nothing written")
     if args.new_site:                # the user chose a new site: other coverers are ignored, a managed one is not
         selection = sitecover.Selection("refused", site=min(i.site for i in items if i.managed),
                                         reason="a managed site covers this network") \

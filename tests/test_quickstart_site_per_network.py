@@ -30,27 +30,13 @@ FLAG = ("--site-per-network",)
 
 
 @pytest.fixture(autouse=True)
-def no_host(monkeypatch):
+def no_host(monkeypatch, host_backstop):
     """Nothing here may read this machine's interfaces: the three readers bind `hostnet.run` at import."""
     def refuse(*a, **k):
         raise AssertionError("a test read the host's interfaces: use on_host(monkeypatch, texts(...))")
     for obj, name in ((hostnet, "run"), (scopeprop, "read_host"), (authority, "route_get"), (cli, "local_ips")):
         monkeypatch.setattr(obj, name, refuse)
-    # a reader that captured `hostnet.run` at import (run.scanner_route_for) still ends in subprocess.run:
-    # the backstop below makes that fail loudly and logs it, and the teardown asserts nothing was logged
-    calls = []
-
-    class _NoSubprocess:
-        def __getattr__(self, name):
-            return getattr(subprocess, name)
-
-        def run(self, argv, *a, **k):
-            calls.append(argv)
-            raise AssertionError(f"a test ran a host command: {argv}")
-    monkeypatch.setattr(hostnet, "subprocess", _NoSubprocess())
-    monkeypatch.setattr(cli, "scanner_route_for", lambda *a, **k: ("192.0.2.10", "eth0"))   # run start's route
     yield
-    assert calls == [], f"{len(calls)} host calls: {calls}"
 
 
 def test_a_test_that_forgets_on_host_fails_loudly_instead_of_reading_the_host(fresh, capsys):
@@ -601,8 +587,29 @@ def test_a_gateway_lladdr_that_is_not_a_mac_is_a_named_refusal_with_nothing_writ
     before = tree(fresh)
     rc, doc, err = call(capsys)
     assert rc == 2 and doc["status"] == "refused" and doc["site"] is None and tree(fresh) == before
-    assert doc["refusals"] == ["quickstart: '10.0.0.2' is not a MAC address; nothing written"]
+    assert doc["refusals"] == ["quickstart: the gateway's link-layer address '10.0.0.2' is not a MAC address; nothing written"]
     assert "Traceback" not in err
+
+
+def test_an_unnamed_value_error_from_the_cover_scan_is_not_a_site_less_refusal(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    def boom(*a, **k):
+        raise ValueError("boom")
+    monkeypatch.setattr(cli.sitecover, "covering_sites", boom)
+    before = tree(fresh)
+    rc, doc, err = call(capsys)
+    assert rc == 2 and tree(fresh) == before
+    assert doc["refusals"] == ["scan: boom"]           # the outer catch, not quickstart's own "nothing written" line
+
+
+def test_a_cover_refusal_with_no_site_name_gives_site_null(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    def refuse(*a, **k):
+        raise cli.sitecover.CoverRefused("", "the network could not be read in full")
+    monkeypatch.setattr(cli.sitecover, "covering_sites", refuse)
+    rc, doc, err = call(capsys)
+    assert rc == 2 and doc["site"] is None
+    assert doc["refusals"] == ["quickstart: the network could not be read in full"]
 
 
 def test_the_estimate_counts_only_the_networks_left_after_remove(fresh, monkeypatch, capsys):
@@ -709,12 +716,18 @@ def test_contract_lists_the_flag_contract():
     text = CONTRACT.read_text(encoding="utf-8")
     for needle in ("--site-per-network", "--use-site", "--new-site", "`cover`", "`cover_new`", "`created_kind`",
                    "`why`", "QSPN-KEYS", "never a status", "screen.token", "from site", "runs/<site>/<ID>/",
-                   "QSPN-BIND", "write no folder", "under the flag only"):
+                   "QSPN-BIND", "write no folder", "under the flag only",
+                   "{lines, binds: null, preset: null, token: null}", "ends with `cancel: …`", "`cover[i].use.token`",
+                   "null on a cover `ask`", "`# from site a, b`", "`binds.deny`", "Naming no site", "the key cap",
+                   "`\"<site>: <reason>\"`", "until a site is chosen", "sites with no confirmation follow, by name",
+                   "[--profile P]"):
         assert needle in text, needle
-    assert "site` may be null" in text and "`binds` gains `site`" in text
+    assert "site` is null until a site is chosen" in text and "`binds` gains `site`" in text
 
 
 def test_help_says_the_flag_asks_on_every_call():
     doc = " ".join(cli.__doc__.split())             # the help wraps lines
     assert "--site-per-network" in doc and "--use-site" in doc and "--new-site" in doc
     assert "Never asks per scan, except under --site-per-network: every call there asks" in doc
+    assert "--use-site NAME --i-am-authorised <that site's token>" in doc and "a token per listed site" in doc
+    assert "a fresh screen and token" not in doc
