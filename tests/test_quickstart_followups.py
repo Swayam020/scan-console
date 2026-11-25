@@ -52,15 +52,19 @@ def old_ack(d, version=1):
 def test_a_covering_site_with_an_older_version_acknowledgement_is_listed_with_a_reason_not_refused(
         fresh, monkeypatch, capsys):
     on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
     d = hand_site(fresh, "local")
     old_ack(d)
     before = tree(fresh)
     rc, doc, err = call(capsys)
     assert rc == 2 and doc["status"] == "ask" and doc["cover"] is not None
-    assert item(doc, "local")["use"] is not None and any(r.startswith("local:") for r in doc["asked_again"])
+    assert item(doc, "local")["use"] is not None
+    assert any(r.startswith("local:") and "older" in r for r in doc["asked_again"])
     assert tree(fresh) == before
     rc, doc2, _ = call(capsys, "--use-site", "local", "--i-am-authorised", item(doc, "local")["use"]["token"])
-    assert doc2["status"] in ("ran", "ask")                                  # asked again on the old path, never refused
+    assert rc == 0 and doc2["status"] == "ran" and doc2["site"] == "local"
+    assert "version: 2" in (d / "authorisation.yml").read_text()               # replaced whole by a new one
+    assert any("older" in r for r in doc2["asked_again"])
 
 
 def test_a_corrupt_acknowledgement_of_a_covering_site_still_refuses_naming_it(fresh, monkeypatch, capsys):
@@ -85,3 +89,83 @@ def test_free_key_reuses_the_lowest_edited_draft_before_a_fresh_lower_key(roots)
     machine_written(sites, k2)
     (sites / k2 / "scope.deny").write_text((sites / k2 / "scope.deny").read_text() + "192.0.2.9/32\n")
     assert free_key(sites, runs, CIDR, MAC1) == k1          # the LOWEST edited one
+
+
+# -- review of ecf9906 (xhigh) ------------------------------------------------------------------------------
+
+def key_confirmed_then_plc(capsys, monkeypatch, fresh):
+    """local covers (list ask); the key site K is made and confirmed; K then learns a fragile PLC line."""
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    hand_site(fresh, "local")
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    tl = item(doc, "local")["use"]["token"]
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1, "--i-am-authorised", doc["screen"]["token"])
+    assert doc["status"] == "ran" and doc["site"] == KEY
+    fr = key_dir(fresh) / "scope.fragile"
+    fr.write_text(fr.read_text() + PLC2 + "\n")
+    return tl
+
+
+def test_use_site_of_a_covering_non_winner_stops_on_the_winners_screen_never_scans_the_other(
+        fresh, monkeypatch, capsys):
+    tl = key_confirmed_then_plc(capsys, monkeypatch, fresh)
+    rc, doc, _ = call(capsys, "--run-id", R2, "--use-site", "local", "--i-am-authorised", tl)    # replay of call 1
+    assert rc == 2 and doc["status"] == "ask" and doc["site"] == KEY
+    assert any(PLC2 in l for l in doc["screen"]["lines"])                       # the winner's screen shows the PLC
+    assert any("--use-site local not used" in r and KEY in r for r in doc["asked_again"])
+    assert "--use-site" not in doc["again"] and not (fresh / "runs" / KEY / R2).exists()
+    assert not (fresh / "runs" / "local").exists()
+
+
+def test_the_winners_own_token_is_not_taken_on_a_call_that_named_another_site(fresh, monkeypatch, capsys):
+    key_confirmed_then_plc(capsys, monkeypatch, fresh)
+    rc, doc, _ = call(capsys, "--run-id", R2)
+    t_k = doc["screen"]["token"]
+    rc, doc, _ = call(capsys, "--run-id", R2, "--use-site", "local", "--i-am-authorised", t_k)
+    assert rc == 2 and doc["status"] == "ask" and not (fresh / "runs" / KEY / R2).exists()
+
+
+def test_use_site_of_a_gone_site_never_carries_the_token_into_the_key_sites_scan(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    rc, doc, _ = call(capsys, "--run-id", R1)                                    # the key site K, a draft
+    t_k = doc["screen"]["token"]
+    rc, doc, _ = call(capsys, "--run-id", R1, "--use-site", "gone", "--i-am-authorised", t_k)
+    assert rc == 2 and doc["status"] == "ask" and not (fresh / "runs").exists()
+    assert any("--use-site gone not used" in r for r in doc["asked_again"]) and "--use-site" not in doc["again"]
+
+
+def test_the_list_path_says_a_named_site_is_not_one_of_those_listed(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    hand_site(fresh, "local")
+    hand_site(fresh, "other")
+    rc, doc, _ = call(capsys, "--use-site", "ghost", "--i-am-authorised", "0" * 64)
+    assert rc == 2 and doc["cover"] is not None
+    assert any("--use-site ghost not used: it is not one of the sites listed now" in r for r in doc["asked_again"])
+
+
+def test_no_note_when_use_site_is_the_key_site_itself(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    rc, doc, _ = call(capsys, "--run-id", R1, "--use-site", KEY)
+    assert not any("not used" in r for r in doc["asked_again"])
+
+
+def test_a_covering_site_with_a_bad_checksum_or_another_sites_name_in_its_acknowledgement_refuses(
+        fresh, monkeypatch, capsys):
+    import hashlib
+    import yaml
+    from scanengine.authorisation import ACK_STATEMENT, ACK_VERSION
+    from test_authorisation import rehash
+    on_host(monkeypatch, texts(**A))
+    d = hand_site(fresh, "local")
+    base = {"site": "local", "version": ACK_VERSION, "networks": [],
+            "statement_sha256": hashlib.sha256(ACK_STATEMENT.encode()).hexdigest()}
+    for doc in ({**rehash(dict(base)), "checksum": "0" * 64}, rehash({**base, "site": "other"})):
+        (d / "authorisation.yml").write_text(yaml.safe_dump(doc))
+        before = tree(fresh)
+        rc, out, err = call(capsys)
+        assert rc == 2 and out["status"] == "refused" and out["site"] == "local" and tree(fresh) == before

@@ -1575,13 +1575,20 @@ def _site_per_network(args, out: dict | None) -> int:
     if args.use_site is not None and not (selection.kind == "exact" and selection.winner.site == args.use_site):
         listed = {i.site for i in selection.items} if selection.kind == "list" else set()
         if args.use_site not in listed:
-            # a --use-site that no longer applies is never silently replaced by a scan of another site
+            # a --use-site that no longer applies is never silently replaced by a scan of another site, and its
+            # token is never carried into the scan that replaces it: the call stops on the screen it shows
             note = f"--use-site {args.use_site} not used: it does not cover this network now"
-            if selection.kind == "exact":                     # the exact winner would win: show the choice again
-                return _cover_ask(args, out, host, network, sitecover._order(selection.items), note=note)
-            if selection.kind == "none":                      # nothing to list: the normal screen, line without it
-                notes = (note,)
-                args = argparse.Namespace(**{**vars(args), "use_site": None})
+            dropped = {**vars(args), "use_site": None, "i_am_authorised": None}
+            if selection.kind == "exact":
+                if args.use_site not in {i.site for i in selection.others}:   # no such covering site: choose again
+                    return _cover_ask(args, out, host, network, sitecover.order_items(selection.items), note=note)
+                notes = (f"--use-site {args.use_site} not used: site {selection.winner.site} is the confirmed "
+                         f"site for this network and gateway",)
+                args = argparse.Namespace(**dropped)
+            elif selection.kind == "none":                    # nothing to list: the normal screen, line without it
+                if args.use_site != sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac):
+                    notes = (note,)
+                    args = argparse.Namespace(**dropped)
     if selection.kind == "list":
         return _cover_ask(args, out, host, network, selection.items,
                           note=(f"--use-site {args.use_site} not used: it is not one of the sites listed now"
@@ -1592,7 +1599,7 @@ def _site_per_network(args, out: dict | None) -> int:
         also = tuple(line for i in selection.others for line in (
             f"  also covers this network, not used: {i.site} ({', '.join(i.allow) or 'unreadable'})",
             *_warning(i, set(w.deny), set(w.fragile))))
-        return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also)
+        return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also, notes=notes)
     key = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
     if key is None:
         return _refused(f"quickstart: too many sites for this network ({sitekey.MAX_N + 1} keys are in "
@@ -1730,7 +1737,8 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
     except authorisation.AuthorisationError as exc:
         if authorisation.previous_version(site) is None:
             raise                             # edited, unreadable, copied: a refusal, as in scan run
-        ack, reasons = None, [str(exc)]       # another engine's file: replaced whole by a new one
+        ack = None                            # another engine's file: replaced whole by a new one
+        reasons.append(str(exc))
     if ack is not None:
         reasons += [p for p in authorisation.check_ack(ack, site, network)
                     if p != authorisation.GATEWAY_RETRY]

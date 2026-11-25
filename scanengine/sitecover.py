@@ -189,7 +189,7 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
     return items
 
 
-def _order(items) -> tuple[CoverItem, ...]:
+def order_items(items) -> tuple[CoverItem, ...]:
     """Newest confirmation first; ties and sites with no entry by sorted site name."""
     items = list(items)
     dated = sorted((i for i in items if i.confirmed_at), key=lambda i: (-i.confirmed_at.timestamp(), i.site))
@@ -207,7 +207,7 @@ def select(items: list[CoverItem], network: Network) -> Selection:
         (w,) = exact
         if not w.use_ok:
             return Selection("refused", site=w.site, reason=f"site {w.site}: {w.why}")
-        return Selection("exact", winner=w, others=_order(i for i in items if i is not w), items=tuple(items))
+        return Selection("exact", winner=w, others=order_items(i for i in items if i is not w), items=tuple(items))
     if not items:
         return Selection("none")
-    return Selection("list", items=_order(items))
+    return Selection("list", items=order_items(items))
