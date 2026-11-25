@@ -39,9 +39,13 @@ class Clicks(Rig):
         self.posts: list[tuple[str, dict]] = []
 
     def post(self, action: str, **fields):
+        """One click: one POST, and at most one launch (exactly one when it is accepted, none when not)."""
         assert set(fields) <= CLICK_FIELDS, fields
         self.posts.append((action, dict(fields)))
-        return super().post(action, **fields)
+        before = len(self.launcher.calls)
+        r = super().post(action, **fields)
+        assert len(self.launcher.calls) == before + (r.status_code == 202), (action, r.status_code, r.text)
+        return r
 
     def click(self, action: str, **fields) -> str:
         """One accepted click: its run id."""
@@ -339,6 +343,43 @@ def test_one_stop_reask_needs_a_new_click(e2e, roots):
     assert done["answer"]["status"] == "ran" and run_folders(runs) == {(KEY, second)}
     assert [a for a, _ in e2e.posts] == ["start", "confirm", "confirm"]
     assert len(e2e.launcher.calls) == 3
+
+
+# --- the click is bound to its answer, and a scan holds the slot (Task 5 reader minors) ---------
+
+def test_a_confirm_with_an_older_answer_id_is_stale(e2e, roots):
+    """P3-ANSWER-BIND-25N end to end: the newer screen's own token, sent with the older call's answer id
+    (a form left open in a second tab), is a 409 and launches nothing, though the token matches."""
+    runs, _sites = roots
+    e2e.launcher.env["FAKE_FINISH"] = "1"
+    older = e2e.press()
+    newer = e2e.press()
+    assert older["answer_id"] != newer["answer_id"]
+    assert newer["answer"]["screen"]["token"] == older["answer"]["screen"]["token"]   # same network, same screen
+    r = e2e.post("confirm", ack=newer["answer"]["screen"]["token"], answer=older["answer_id"])
+    assert r.status_code == 409 and r.json()["error"] == "stale"
+    assert len(e2e.launcher.calls) == 2 and run_folders(runs) == set()
+    s = e2e.state()
+    assert (s["phase"], s["answer_id"]) == ("answered", newer["answer_id"])        # the newer screen is still held
+    assert [a for a, _ in e2e.posts] == ["start", "start", "confirm"]
+
+
+def test_a_start_while_a_scan_runs_is_busy(e2e, roots):
+    """The button while a confirmed scan is held running (no FAKE_FINISH): a 409 naming that run, no
+    second launch; then the held child is stopped, and nothing of it is left."""
+    runs, _sites = roots
+    run_id = e2e.confirm(e2e.press())
+    running = e2e.wait_phase("running")
+    assert (running["site"], running["run_id"], running["here"]) == (KEY, run_id, True)
+    r = e2e.post("start")
+    assert r.status_code == 409 and r.json() == {"error": "running", "site": KEY, "run_id": run_id}
+    assert len(e2e.launcher.calls) == 2 and run_folders(runs) == {(KEY, run_id)}
+    child = e2e.launcher.procs[-1]
+    assert child.poll() is None
+    assert e2e.manager.stop(KEY, run_id)
+    assert wait_until(lambda: child.poll() is not None, WAIT)
+    assert wait_until(lambda: json.loads((runs / KEY / run_id / "run.json").read_text())["state"] == "stopped", WAIT)
+    assert e2e.wait_phase("answered")["answer_id"] == run_id
 
 
 # --- the render kit (pinned 13, C2) -------------------------------------------------------------
