@@ -893,7 +893,6 @@ def test_next94_mb_the_slow_toast_promises_only_what_the_page_does():
     assert "if (ok === 'slow') setTimeout(() => ctx.markReport(false), 60000);" in reports
 
 
-
 def test_next95_b1_make_report_is_disabled_while_a_print_runs_and_comes_back_on_every_end():
     # NEXT 95 m-b1: during the slow wait the button stayed live, so a second click started a second print
     reports = (UI / "pages" / "reports.js").read_text()

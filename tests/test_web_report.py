@@ -1,6 +1,8 @@
 """M4 Task 4: the console's report buttons — generate, open, download. Planted runs, a fake
 print (no Chrome), synthetic data only."""
 
+import threading
+
 from scanengine import report
 from test_web_runs import DONE_ID, RUN_ID, SITE, build, plant_run, start_active_run
 
@@ -88,3 +90,44 @@ def test_report_routes_refuse_names_that_could_climb(tmp_path, monkeypatch):
     _app, _l, client = build(tmp_path, monkeypatch)
     assert client.get(f"/runs/{SITE}/..%2F..%2Fetc/report").status_code == 404
     assert client.get(f"/runs/BAD!/{DONE_ID}/report.pdf").status_code == 404
+
+
+def test_a_second_print_while_one_runs_is_a_409_and_does_not_touch_the_run_folder(tmp_path, monkeypatch):
+    """NEXT 101 m1: an exclusive non-blocking per-run print lock; the second request is refused before it writes."""
+    app, _l, client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    seen = []
+    generate = report.generate
+
+    def counting_generate(*a, **kw):
+        seen.append(1)
+        return generate(*a, **kw)
+
+    inner = {}
+
+    def fake(html_path, pdf_path, chrome=None, **kw):
+        if not inner:                                    # the first print is running: ask for a second one now
+            inner["resp"] = None
+            t = threading.Thread(target=lambda: inner.update(resp=post(client, app)))
+            t.start()
+            t.join(20)
+        pdf_path.write_bytes(b"%PDF-1.4 fake")
+        return pdf_path
+
+    monkeypatch.setattr(report, "generate", counting_generate)
+    monkeypatch.setattr(report, "render_pdf", fake)
+    first = post(client, app)
+    assert first.status_code == 303 and (run_dir / "report.pdf").is_file()
+    second = inner["resp"]
+    assert second.status_code == 409 and "a report is being made" in second.text
+    assert seen == [1]                                   # the second never reached the print
+
+
+def test_the_print_lock_is_released_whichever_way_the_print_went(tmp_path, monkeypatch):
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch, fail=report.NO_CHROME)
+    assert post(client, app).status_code == 503
+    fake_print(monkeypatch)
+    assert post(client, app).status_code == 303          # not stuck on "a report is being made"
+    assert post(client, app).status_code == 303

@@ -33,7 +33,7 @@ export function mount(host, feed, ctx) {
   };
   async function makeReport() {                          // loopback only: the form token goes in the POST body
     if (making) return;                                  // a second click must not start a second print
-    making = true; last = ''; dirty = true;              // the button reads disabled at once
+    making = true; last = ''; dirty = true;              // the button reads disabled on the next draw (within 250 ms)
     try {
       const body = new URLSearchParams({ token: ctx.token });
       const ok = await postForm(`/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/report`, body);
