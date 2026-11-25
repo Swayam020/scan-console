@@ -26,17 +26,21 @@ KEYS = {"status", "site", "profile", "site_created", "proposal", "choices", "ask
         "again", "acknowledged", "widened", "run_id", "run_dir", "report", "rc", "refusals"}
 
 
-def one_object(text: str) -> dict:
-    """stdout is exactly one JSON object: json.loads of the whole text, never a line of it."""
+FLAG_KEYS = KEYS | {"cover", "cover_new"}      # QSPN-KEYS-25N: under --site-per-network only
+
+
+def one_object(text: str, flag: bool = False) -> dict:
+    """stdout is exactly one JSON object: json.loads of the whole text, never a line of it. Every
+    flag-mode object also carries `cover` and `cover_new`; no object without the flag does."""
     doc = json.loads(text)
-    assert isinstance(doc, dict) and set(doc) == KEYS
+    assert isinstance(doc, dict) and set(doc) == (FLAG_KEYS if flag else KEYS)
     return doc
 
 
 def quick_json(capsys, *argv: str) -> tuple[int, dict, str]:
     rc = cli.main(["quickstart", "--json", *argv])
     out = capsys.readouterr()
-    doc = one_object(out.out)
+    doc = one_object(out.out, flag="--site-per-network" in argv)
     assert doc["rc"] == rc
     return rc, doc, out.err
 

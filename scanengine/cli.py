@@ -182,7 +182,7 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
-from scanengine.intensity import (approval_intensity, resolve_intensity, speed_summary,
+from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
                                   tls_parallel_source)
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
@@ -1291,7 +1291,8 @@ QUICKSTART_PROFILE = "standard"
 def _quickstart_line(args, *removed: str) -> str:
     """The exact `scan quickstart` line that repeats this one (its site, a profile other than the
     default, every --remove, plus `removed`), for a stop to print as what to type next."""
-    parts = ["scan", "quickstart", "--site", args.site]
+    parts = ["scan", "quickstart"]
+    parts += ["--site-per-network"] if args.site_per_network else ["--site", args.site]
     if args.profile != QUICKSTART_PROFILE:
         parts += ["--profile", args.profile]
     for cidr in [*args.remove, *removed]:
@@ -1327,12 +1328,16 @@ def cmd_quickstart(args) -> int:
     A ValueError or OSError (main()'s one-line refusals) still gives the object; any other error
     gives none, and a caller reads no object as a failure."""
     global _REFUSALS
+    if args.site is None and not args.site_per_network:
+        args.site = QUICKSTART_SITE              # the old path's default, resolved before anything reads it
     if not args.json:
         return _quickstart(args, None)
-    out = {"status": "refused", "site": args.site, "profile": args.profile,
+    out = {"status": "refused", "site": None if args.site_per_network else args.site, "profile": args.profile,
            "site_created": False, "proposal": None, "choices": [], "asked_again": [],
            "screen": None, "again": None, "acknowledged": None, "widened": None,
            "run_id": None, "run_dir": None, "report": None}
+    if args.site_per_network:                    # QSPN-KEYS-25N: on every flag-mode object, on none without
+        out.update(cover=None, cover_new=None)
     real = sys.stdout
     _REFUSALS = refusals = []
     try:
@@ -1368,6 +1373,10 @@ def _quickstart(args, out: dict | None) -> int:
     if args.run_id is not None and not run_id_ok(args.run_id):
         return _refused(f"quickstart: run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2; nothing written")
+    if args.site_per_network:
+        return _site_per_network(args, out)
+    if args.use_site is not None or args.new_site:
+        return _refused("quickstart: --use-site and --new-site belong to --site-per-network; nothing written")
     # minor 1 (review): before the site is made, so "nothing written" holds for a new site too
     if args.run_id is not None and (runs_dir() / args.site / args.run_id).exists():
         return _refused(f"quickstart: run {args.run_id} already exists under "
@@ -1458,6 +1467,63 @@ def _quickstart(args, out: dict | None) -> int:
         html = run_dir / "report.html"
         print(f"report: {html}" if html.is_file() else f"no report in {run_dir}: its run.json says why")
     return rc
+
+
+def _siteless_proposal(proposal, remove) -> dict:
+    """`scan scope propose --json`'s object built with no site (spec §6.1): the default intensity for the
+    discover estimate, `site` null, nothing written. For `choose` and the 0-network refusal."""
+    networks = [n for n in proposal.networks if n.cidr not in remove]
+    notes = list(proposal.notes) + ([ONE_NETWORK] if len(networks) > 1 else [])
+    resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
+    seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)}, resolved)
+    return {"site": None,
+            "networks": [{**asdict(n), "gateway_mac": n.gateway_mac and n.gateway_mac.lower()}
+                         for n in networks],
+            "removed": [n.cidr for n in proposal.networks if n.cidr in remove],
+            "excluded": [{"interface": what, "reason": why} for what, why in proposal.excluded],
+            "notes": notes, "discover_estimate_s": seconds,
+            "discover_estimate": estimate.duration_text(seconds) if seconds is not None else "unknown",
+            "written": False, "unchanged": False, "replaced": []}
+
+
+def _site_per_network(args, out: dict | None) -> int:
+    """`scan quickstart --site-per-network`, the detection phase (spec §3 steps 1-5): nothing is written
+    until one network is chosen, and every refusal here names no site. The run-id SHAPE was checked by
+    the caller. T5 builds what follows a chosen network; until then it ends in a refusal, never a scan."""
+    if args.site is not None:
+        return _refused("quickstart: choose one of --site and --site-per-network; nothing written")
+    if args.use_site is not None and args.new_site:
+        return _refused("quickstart: --use-site and --new-site exclude each other; nothing written")
+    host = scopeprop.read_host()                      # one read: the proposal, and the screen later
+    proposal = scopeprop.propose(*host)
+    proposed = [n.cidr for n in proposal.networks]
+    for cidr in args.remove:
+        if cidr not in proposed:
+            return _refused(f"scope propose: --remove {cidr} is not in the proposal "
+                            f"({', '.join(proposed) or 'no network'}); nothing written")
+    networks = [n for n in proposal.networks if n.cidr not in args.remove]
+    if out is not None:
+        out["proposal"] = _siteless_proposal(proposal, args.remove)
+    if not networks:
+        return _refused("scope propose: " + ("every proposed network was removed: no network to write"
+                                             if proposal.networks else onboarding.NO_NETWORK))
+    if len(networks) > 1:
+        for keep in networks:
+            others = [n.cidr for n in networks if n is not keep]
+            print(f"quickstart: to scan {keep.cidr}, run {_quickstart_line(args, *others)}", file=sys.stderr)
+            if out is not None:
+                out["choices"].append({"cidr": keep.cidr, "remove": [*args.remove, *others]})
+        if out is not None:
+            out["status"] = "choose"
+        return _refused(f"scope propose: {ONE_NETWORK}")
+    (network,) = networks
+    if network.gateway_ip is not None and network.gateway_mac is None:
+        return _refused(f"quickstart: {authorisation.GATEWAY_RETRY}")      # no stable key for half a read
+    if args.run_id is not None:
+        for taken in sorted(runs_dir().glob(f"*/{args.run_id}")):
+            return _refused(f"quickstart: run {args.run_id} already exists under {taken.parent}; "
+                            f"nothing written")
+    return _refused("quickstart: --site-per-network: the scan flow is not implemented yet; nothing written")
 
 
 def cmd_engagement_new(args) -> int:
@@ -2060,7 +2126,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_scope_propose)
     # Z0.4: one command from a fresh machine to a report, through the commands above and `run`
     q = sub.add_parser("quickstart")
-    q.add_argument("--site", default=QUICKSTART_SITE)
+    q.add_argument("--site", default=None)            # None = not given: QUICKSTART_SITE without the flag
+    q.add_argument("--site-per-network", dest="site_per_network", action="store_true")   # QSPN
+    q.add_argument("--use-site", dest="use_site", metavar="NAME")    # only with the flag (QSPN-LIST-25N)
+    q.add_argument("--new-site", dest="new_site", action="store_true")
     q.add_argument("--profile", choices=("quick", "standard", "full"), default=QUICKSTART_PROFILE)
     q.add_argument("--remove", action="append", default=[], metavar="CIDR",
                    help="drop a proposed network; repeatable (nobody types a range)")
