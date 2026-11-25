@@ -78,7 +78,7 @@ def test_a_site_that_will_not_load_still_names_the_scanners_reason(tmp_path):
 
 def test_a_device_that_is_not_fragile_says_no_and_no_reason(tmp_path):
     row = _row(tmp_path, UNKNOWN_CAM, {"192.0.2.31": {"signature": "camera-ports", "why": "x"}})
-    assert row.endswith("<dd>no") or ">no" in row
+    assert row.endswith("<dd>no")
     assert "scanner" not in row and "site" not in row
 
 
@@ -93,8 +93,50 @@ def test_fragile_reason_odd_entries():
     nets = (Net("192.0.2.50/32"),)
     assert fragile_reason({}, nets, [SITE_NETS_ADDR]) == "listed fragile by this site (scope.fragile)"
     assert fragile_reason({"192.0.2.9": "junk"}, nets, ["192.0.2.9"]) == \
-        "judged fragile by the scanner: unrecorded"
+        "judged fragile by the scanner: signature not recorded"
     assert fragile_reason({"192.0.2.9": {"signature": 5, "why": 7}}, nets, ["192.0.2.9"]) == \
-        "judged fragile by the scanner: unrecorded"
+        "judged fragile by the scanner: signature not recorded"
+    for odd in ([], {}, ["ports-fallback"]):                # unhashable: never a TypeError
+        assert fragile_reason({"192.0.2.9": {"signature": odd}}, nets, ["192.0.2.9"]) == \
+            "judged fragile by the scanner: signature not recorded"
     assert fragile_reason({"192.0.2.9": {"signature": "x"}}, nets, [None, 3, "192.0.2.8"]) is None
     assert fragile_reason(None, (), ["not an address"]) is None
+
+
+def test_classification_failed_says_the_check_could_not_run_and_never_its_message(tmp_path):
+    row = _row(tmp_path, FRAGILE_CAM, {"192.0.2.30": {"signature": "classification-failed",
+                                                      "why": "classification failed: /secret/path"}})
+    assert "treated as fragile because the check that judges hosts could not run" in row
+    assert "/secret/path" not in row
+
+
+def test_a_real_signature_beats_a_fallback_on_an_earlier_address(tmp_path):
+    row = _row(tmp_path, FRAGILE_CAM, {"192.0.2.30": {"signature": "ports-fallback", "why": "x"},
+                                       "192.0.2.31": {"signature": "camera-ports",
+                                                      "why": "TCP 554 open"}})
+    assert "judged fragile by the scanner: camera or recorder (TCP 554 open)" in row
+    assert "did not finish" not in row
+
+
+def test_two_real_signatures_name_the_first_address_in_the_devices_order(tmp_path):
+    dev = {**FRAGILE_CAM, "ips": ["192.0.2.31", "192.0.2.30"]}
+    row = _row(tmp_path, dev, {"192.0.2.30": {"signature": "printer-ports", "why": "TCP 9100 open"},
+                               "192.0.2.31": {"signature": "camera-ports", "why": "TCP 554 open"}})
+    assert "camera or recorder (TCP 554 open)" in row and "printer" not in row
+
+
+def test_a_device_with_no_ips_is_judged_by_its_id(tmp_path):
+    dev = {**FRAGILE_CAM, "ips": []}
+    row = _row(tmp_path, dev, {"192.0.2.30": {"signature": "camera-ports", "why": "TCP 554 open"}})
+    assert "judged fragile by the scanner: camera or recorder" in row
+
+
+def test_a_site_listed_device_that_is_not_fragile_still_says_no(tmp_path):
+    row = _row(tmp_path, {**SITE_HOST, "fragile": False}, {})
+    assert row.endswith("<dd>no") and "site" not in row
+
+
+def test_the_row_reads_as_one_sentence(tmp_path):
+    row = _row(tmp_path, FRAGILE_CAM, {"192.0.2.31": {"signature": "camera-ports",
+                                                      "why": "TCP 554 open"}})
+    assert "(TCP 554 open);\n      probes were limited" in row

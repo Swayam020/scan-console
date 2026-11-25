@@ -516,22 +516,26 @@ def fragile_reason(auto_fragile, nets: tuple, ips) -> str | None:
     PEN-RECS-24N-2). The site's own scope.fragile (`nets`) wins: a device with any site-listed
     address is the site's, as section 7 counts it (`_auto_method`). Otherwise the scanner's
     signature and its why, for the first of the device's addresses (in its own order) the run's
-    auto set holds; a fallback signature says what could not finish. None when neither list
-    explains it: a run older than auto-fragile, a malformed set, or a site list changed since."""
+    auto set holds (a real signature on any address before a fallback one); a fallback alone
+    says what could not finish. None when neither list explains it: a run older than auto-fragile,
+    a malformed set, or a site list changed since. Section 7's count is coarser: it counts such a
+    device as the site's (every fragile device that is not the scanner's own find)."""
     addrs = [ip for ip in ips or () if isinstance(ip, str)]
     if any(_site_listed(nets, ip) for ip in addrs):
         return SITE_LISTED_WORDS
     got = auto_fragile if isinstance(auto_fragile, dict) else {}
-    ip = next((ip for ip in addrs if ip in got), None)
-    if ip is None:
+    entries = [got[ip] if isinstance(got[ip], dict) else {} for ip in addrs if ip in got]
+    if not entries:
         return None
-    entry = got[ip] if isinstance(got[ip], dict) else {}
-    sig = entry.get("signature")
-    if isinstance(sig, str) and sig in FALLBACKS:
-        return f"treated as fragile because {FALLBACKS[sig][0]}"
-    why = entry.get("why") if isinstance(entry.get("why"), str) else ""
-    return (f"judged fragile by the scanner: {_signature_name(sig)}"
-            + (f" ({why})" if why else ""))
+    # a real signature on any address beats a fallback on an earlier one: the scanner did name it
+    real = [e for e in entries if not (isinstance(e.get("signature"), str)
+                                      and e["signature"] in FALLBACKS)]
+    if not real:
+        return f"treated as fragile because {FALLBACKS[entries[0]['signature']][0]}"
+    sig, why = real[0].get("signature"), real[0].get("why")
+    words = _signature_name(sig) if isinstance(sig, str) and sig else "signature not recorded"
+    return (f"judged fragile by the scanner: {words}"
+            + (f" ({why})" if isinstance(why, str) and why else ""))
 
 
 def auto_rows(run: RunState, nets: tuple) -> list[dict]:
