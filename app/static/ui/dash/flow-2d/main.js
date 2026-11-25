@@ -396,9 +396,10 @@ export function mount(el, feed, ctx) {
     const cloudWord = cloudWordOf();
     const fillP = M.barShare(s);   // one rule for every gate and bar (js/model.js): a stopped run fills only to the share checked
     let bg = '', gate = '', lab = '';
+    const noDevs = ended && M.totals(s).devices == null;        // the run never listed devices: every empty word reads "not checked", never "None"
     if (!g.narrow) {
       const { bx, bw, gx, sx, sw } = g.cols;
-      const nets = M.networksOf(feed.meta, s).length;
+      const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks
       lab += `<text class="f2-cap" x="${bx}" y="22">Found by type${nets ? `<tspan class="f2-cap-dim"> · ${nets} network${nets > 1 ? 's' : ''}</tspan>` : live ? '<tspan class="f2-cap-dim"> · looking</tspan>' : ''}</text>`;
       lab += `<text class="f2-cap" x="${gx}" y="22" text-anchor="middle">Scan</text>`;
       lab += `<text class="f2-cap" x="${sx}" y="22">Worst level per device</text>`;
@@ -409,7 +410,7 @@ export function mount(el, feed, ctx) {
         lab += `<g class="f2-bank-h${n ? '' : ' empty'}"><svg x="${b.x + 9}" y="${b.y + 7}" width="16" height="16" viewBox="0 0 24 24" class="f2-ic">${ICONS[b.id] || ''}</svg>
           ${(() => { const f = fitLabel(b, n); return `<text class="${f.cls}" x="${b.x + 31}" y="${b.y + 20}">${esc(f.l)}</text>`; })()}
           <text class="f2-bank-n" x="${b.x + b.w - 10}" y="${b.y + 21}" text-anchor="end">${n ? fmt(n) : ''}</text></g>`;
-        if (!n) lab += `<g transform="translate(${b.x + 20},${b.y + 37})" opacity=".45">${glyphSVG({ status: 'checking', placed: false }, 9, b.id).replace(new RegExp(C.checking, 'g'), C.none)}</g><text class="f2-none" x="${b.x + 32}" y="${b.y + 41}">${ended ? (M.totals(feed.state).devices == null ? 'Not checked in this scan' : 'None found') : 'None found yet'}</text>`;
+        if (!n) lab += `<g transform="translate(${b.x + 20},${b.y + 37})" opacity=".45">${glyphSVG({ status: 'checking', placed: false }, 9, b.id).replace(new RegExp(C.checking, 'g'), C.none)}</g><text class="f2-none" x="${b.x + 32}" y="${b.y + 41}">${ended ? (noDevs ? 'Not checked in this scan' : 'None found') : 'None found yet'}</text>`;
       }
       const cl = g.cloud;
       bg += `<rect class="f2-region cloud" x="${cl.x}" y="${cl.y}" width="${cl.w}" height="${cl.h}" rx="10"/>`;
@@ -443,7 +444,7 @@ export function mount(el, feed, ctx) {
         const n = b.devs.length;
         bg += `<rect class="f2-region${n ? '' : ' empty'}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="9"/>`;
         lab += `<g class="f2-bank-h${n ? '' : ' empty'}"><g transform="translate(${b.x + 12},${b.y + 12})">${glyphSVG({ status: 'done', placed: true, level: 'none' }, 9, b.id, 11)}</g>
-          <text class="f2-bank-n sm" x="${b.x + b.w - 8}" y="${b.y + 16}" text-anchor="end">${n ? fmt(n) : (ended ? 'None' : '0')}</text><text class="f2-bank-l sm" x="${b.x + 7}" y="${b.y + 29}">${esc(PHONE[b.id])}</text></g>`;
+          <text class="f2-bank-n sm" x="${b.x + b.w - 8}" y="${b.y + 16}" text-anchor="end">${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}</text><text class="f2-bank-l sm" x="${b.x + 7}" y="${b.y + 29}">${esc(PHONE[b.id])}</text></g>`;
       }
       G.bands.innerHTML = '';
       lab += `<text class="f2-none" x="${g.cloudLine.x}" y="${g.cloudLine.y}">Cloud: ${cloudWord.toLowerCase()}</text>`;
@@ -473,9 +474,18 @@ export function mount(el, feed, ctx) {
       const e = g.emptyLine, cy = e.y + e.h / 2;
       bg += `<rect class="f2-tray empty" x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="10"/>`;
       let x = e.x + 14;
-      lab += `<text class="f2-tray-n" x="${x}" y="${cy + 4}">${live || s.run.state === 'idle' ? 'None yet:' : 'None:'}</text>`;
-      x += measure(live || s.run.state === 'idle' ? 'None yet:' : 'None:', 'f2-tray-n') + 12;
-      for (const t of e.levels) { const word = trayLabel(t); lab += `${sevMark(t, x + 4, cy)}<text class="f2-empty-l" x="${x + 13}" y="${cy + 4}" style="fill:${LEVEL4.includes(t) ? C[t] : 'var(--steel)'}">${esc(word)}</text>`; x += 13 + measure(word, 'f2-empty-l') + 14; }
+      const head = live || s.run.state === 'idle' ? 'None yet:' : 'None:', room = e.x + e.w - 14;
+      if (noDevs) lab += `<text class="f2-tray-n" x="${x}" y="${cy + 4}">Not checked in this scan</text>`;
+      else {
+        lab += `<text class="f2-tray-n" x="${x}" y="${cy + 4}">${head}</text>`;
+        x += measure(head, 'f2-tray-n') + 12;
+        const words = e.levels.map(trayLabel), full = words.reduce((n, w) => n + 13 + measure(w, 'f2-empty-l') + 14, 0);
+        if (x + full - 14 <= room) e.levels.forEach((t, i) => { lab += `${sevMark(t, x + 4, cy)}<text class="f2-empty-l" x="${x + 13}" y="${cy + 4}" style="fill:${LEVEL4.includes(t) ? C[t] : 'var(--steel)'}">${esc(words[i])}</text>`; x += 13 + measure(words[i], 'f2-empty-l') + 14; });
+        else {                                         // too narrow for the marks: the words alone, and when even those do not fit a count
+          const joined = words.join(', ');
+          lab += `<text class="f2-empty-l" x="${x}" y="${cy + 4}" style="fill:var(--steel)">${esc(x + measure(joined, 'f2-empty-l') <= room ? joined : `at ${words.length} levels`)}</text>`;
+        }
+      }
     }
     G.bg.innerHTML = bg; G.gatel.innerHTML = gate; G.labels.innerHTML = lab;
     const clip = svg.querySelector('.f2-gclip'); const gt = g.gate;

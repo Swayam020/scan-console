@@ -44,10 +44,10 @@ export function mount(host, feed, ctx) {
 
   // ----- summary (the visual lead of the page)
   function drawSummary(rows) {
-    const s = feed.state, n = rows.length || 1;
+    const s = feed.state, n = rows.length || 1, noDev = !s.phase.live && model.totals(s).devices == null;   // the run never listed devices: "not checked", never 0
     const byCls = CLASSES.map((c) => ({ c, n: rows.filter((r) => r.cls === c.id).length })).filter((x) => x.n);
     const maxC = Math.max(1, ...byCls.map((x) => x.n));
-    const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><span class="dv-bar"><i style="width:${(100 * x.n / maxC).toFixed(1)}%"></i></span><b>${fmt(x.n)}</b></button>`).join('') : '<p class="steel">No device found yet.</p>';
+    const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><span class="dv-bar"><i style="width:${(100 * x.n / maxC).toFixed(1)}%"></i></span><b>${fmt(x.n)}</b></button>`).join('') : `<p class="steel">${noDev ? 'Not checked in this scan.' : 'No device found yet.'}</p>`;
 
     const done = rows.filter((r) => r.st === 'done');
     const lvl = Object.fromEntries(LV.map((l) => [l, { n: 0, sure: 0 }]));
@@ -62,13 +62,13 @@ export function mount(host, feed, ctx) {
 
     const st = Object.fromEntries(ST.map((x) => [x.id, rows.filter((r) => r.st === x.id).length]));
     const stBar = ST.map((x) => st[x.id] ? `<i class="st-${x.id}" style="flex-grow:${st[x.id]}" title="${esc(x.label)}: ${st[x.id]}"></i>` : '').join('');
-    const stHTML = ST.map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? (feed.state.phase?.live ? '<span class="live-dot"></span>' : '<span class="stat-dot idle"></span>') : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${fmt(st[x.id])}</b></button>`).join('');
+    const stHTML = ST.map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? (feed.state.phase?.live ? '<span class="live-dot"></span>' : '<span class="stat-dot idle"></span>') : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${noDev ? '—' : fmt(st[x.id])}</b></button>`).join('');
 
     $('#dv-sum').innerHTML = `
       <section class="panel"><div class="panel-h"><h2>By type</h2><span class="muted small">select to filter</span></div><div class="panel-b">${typeHTML}</div></section>
       <section class="panel"><div class="panel-h"><h2>Worst level per device</h2><span class="muted small">checked devices</span></div><div class="panel-b">${lvlHTML}
         ${done.length ? '' : '<p class="dv-foot">No device has been checked yet, so there is no level to show. This is not the same as nothing found.</p>'}<p class="dv-foot"><span class="sw solid"></span>confirmed <span class="sw hatch"></span>not confirmed. "Nothing found" is not the same as safe: we cannot see inside a device.</p></div></section>
-      <section class="panel"><div class="panel-h"><h2>Was it checked?</h2><span class="muted small">${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device', 'devices')}</span></div><div class="panel-b">
+      <section class="panel"><div class="panel-h"><h2>Was it checked?</h2><span class="muted small">${noDev ? 'not checked' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device', 'devices')}`}</span></div><div class="panel-b">
         <div class="dv-stack" role="img" aria-label="${ST.map((x) => `${st[x.id]} ${x.label.toLowerCase()}`).join(', ')}">${stBar}</div>${stHTML}</div></section>`;
 
     const note = $('#dv-note');
@@ -94,13 +94,13 @@ export function mount(host, feed, ctx) {
   function drawTable(rows) {
     const q = f.q;
     const list = rows.filter(({ v, st, mk, cls }) => (f.cls === 'all' || cls === f.cls) && (!f.kev || hasKev(v)) && (!f.lvl || (st === 'done' && mk.level === f.lvl)) && (!f.st || st === f.st)
-      && (!q || `${nameOf(v)} ${v.ip} ${v.vulns.map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
+      && (!q || `${nameOf(v)} ${v.ip} ${[...v.vulns, ...v.possible].map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
       .sort((a, b) => LEVEL_RANK[b.mk.level] - LEVEL_RANK[a.mk.level] || b.v.vulns.length - a.v.vulns.length || a.v.ip.localeCompare(b.v.ip, 'en', { numeric: true }));
     $('#dv-rows').innerHTML = list.map(({ v, st, mk, cls }) => `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
       st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? `${minibar(v)}${hasKev(v) ? ` ${kevTag()}` : ''}` : '<span class="muted">None found</span>'
     }</td><td>${st === 'done' && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`).join('')
       || '<tr><td colspan="6" class="steel">No device matches. Clear the filters or the search.</td></tr>';
-    $('#dv-sub').textContent = `${ui.fmt(model.totals(feed.state).devices)} device${model.totals(feed.state).devices === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
+    $('#dv-sub').textContent = model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Devices: not checked in this scan.' : `${ui.fmt(model.totals(feed.state).devices)} device${model.totals(feed.state).devices === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
     $('#dv-refresh').classList.remove('on');
   }
 

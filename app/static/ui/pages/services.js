@@ -13,8 +13,8 @@ export function mount(host, feed, ctx) {
   function fact(s) {
     const st = feed.state, t = ctx.model.totals(st);
     if (s.status === 'planned') return '';
-    if (s.name === 'LAN scanner') { const n = feed.devices().filter((v) => v.service !== 'external').length; return `<b>${fmt(n)}</b> devices found on your networks`; }
-    if (s.name === 'Device vulnerabilities') return t.matches == null ? 'Not checked in this scan' : t.matches ? `<b>${fmt(t.matches)}</b> matches, ${fmt(t.notConfirmed)} not confirmed` : 'No matches found';
+    if (s.name === 'LAN scanner') { const n = feed.devices().filter((v) => v.service !== 'external').length; return `<b>${fmt(n)}</b> ${ctx.model.pl(n, 'device', 'devices')} found on your networks`; }
+    if (s.name === 'Device vulnerabilities') return t.matches == null ? 'Not checked in this scan' : t.matches ? `<b>${fmt(t.matches)}</b> ${ctx.model.pl(t.matches, 'match', 'matches')}, ${fmt(t.notConfirmed)} not confirmed` : 'No matches found';
     if (s.name === 'Agent coverage' && feed.meta.siem === 'none') return 'Needs the optional SIEM add-on';
     if (s.name === 'Reports and run comparison') return 'This scan is listed under Reports';
     if (s.name === 'External scanner') { const n = feed.devices().filter((v) => v.service === 'external').length; return n ? `<b>${fmt(n)}</b> internet-facing found` : ''; }

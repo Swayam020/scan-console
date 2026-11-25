@@ -396,7 +396,7 @@ def test_r4_still_dots_and_longer_timeouts():
 def test_r4_a_possible_only_drawer_has_its_own_advice_and_heading():
     frame = (UI / "frame.js").read_text()
     assert "Check the installed package against the distribution's security notice. Update it only if the notice says it is not yet patched." in frame
-    assert "'Devices where this may apply'" in frame and "firm.length ? esc(fixFor(" in frame
+    assert "`Devices where this may apply (${nDev(possible)})`" in frame and "firm.length ? esc(fixFor(" in frame
 
 
 # -- fix round 5 ----------------------------------------------------------------------------------------------
@@ -404,16 +404,18 @@ SUBST_STRING_ALLOWED = {}      # file name -> reason, for a real quoted literal 
 
 
 def _scan_js(text):
-    """(lines where `${` sits in a quoted string, True when quotes, templates and braces all balance at the end)."""
+    """(lines where `${` sits in a quoted string, True when quotes, templates, ( [ { and regex literals all balance)."""
     return _quoted_with_substitution(text, balance=True)
 
 
 def _quoted_with_substitution(text, balance=False):
-    """Line numbers where `${` sits inside a '...' or "..." string. A small scanner that follows comments, quotes and
-    template literals (with ${ } nesting), so a quote inside a template or a comment is not mistaken for a string."""
+    """Line numbers where `${` sits inside a '...' or "..." string. A small scanner that follows comments, quotes, regex
+    literals and template literals (with ${ } nesting), so a quote inside a template, a regex or a comment is not mistaken
+    for a string. With balance=True it also returns whether every quote closes on its line, every template closes, and
+    every ( [ { is closed by its own kind."""
     out, i, n, line = [], 0, len(text), 1
-    stack = []                                   # one entry per open template substitution: the brace depth inside it
-    mode, depth = "code", 0
+    stack = []                                   # open ( [ { and ${ (the template substitution): the closer each expects
+    mode, quote, ok, last = "code", "", True, ""
     while i < n:
         c, two = text[i], text[i:i + 2]
         if c == "\n":
@@ -424,34 +426,55 @@ def _quoted_with_substitution(text, balance=False):
             if two == "/*":
                 j = text.find("*/", i + 2); j = n if j < 0 else j + 2
                 line += text.count("\n", i, j); i = j; continue
+            if c == "/" and last in ("", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "return"):   # a regex literal
+                j = i + 1; inclass = False
+                while j < n and text[j] != "\n" and (text[j] != "/" or inclass):
+                    if text[j] == "\\":
+                        j += 1
+                    elif text[j] == "[":
+                        inclass = True
+                    elif text[j] == "]":
+                        inclass = False
+                    j += 1
+                i = j + 1; last = "x"; continue
             if c in "'\"":
                 mode, quote = "str", c
             elif c == "`":
                 mode = "tpl"
-            elif c == "{":
-                depth += 1
-            elif c == "}":
-                if stack and depth == stack[-1]:
+            elif c in "([{":
+                stack.append({"(": ")", "[": "]", "{": "}"}[c])
+            elif c in ")]}":
+                if stack and stack[-1] == c:
+                    stack.pop()
+                    if c == "}" and False:
+                        pass
+                elif stack and stack[-1] == "tpl}" and c == "}":
                     stack.pop(); mode = "tpl"
                 else:
-                    depth -= 1
+                    ok = False
+            if not c.isspace():
+                last = c if not c.isalnum() else "x"
+                if text[i:i + 6] == "return":
+                    last = "return"
         elif mode == "str":
             if c == "\\":
                 i += 2; continue
-            if c == quote or c == "\n":
-                mode = "code"
+            if c == quote:
+                mode = "code"; last = "x"
+            elif c == "\n":
+                mode = "code"; ok = False                        # a quote that never closed on its line
             elif two == "${":
                 out.append(line)
         else:                                     # template literal
             if c == "\\":
                 i += 2; continue
             if c == "`":
-                mode = "code"
+                mode = "code"; last = "x"
             elif two == "${":
-                stack.append(depth); mode = "code"; i += 2; continue
+                stack.append("tpl}"); mode = "code"; i += 2; continue
         i += 1
     if balance:
-        return out, mode == "code" and not stack and depth == 0
+        return out, ok and mode == "code" and not stack
     return out
 
 
@@ -501,7 +524,7 @@ def test_5c_the_how_sure_tiers_are_the_totals():
 def test_5c_device_counts_in_the_text_are_the_totals():
     assert "ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>" in (UI / "pages" / "fix.js").read_text()
     assert "ui.fmt(model.totals(feed.state).devices)} device" in (UI / "pages" / "devices.js").read_text()
-    assert "fmt(totals(feed.state).devices)} devices found. Select" in (UI / "frame.js").read_text()
+    assert "fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select" in (UI / "frame.js").read_text()
 
 
 def test_5c_known_exploited_fixes_read_a_dash_when_the_check_did_not_run():
@@ -599,6 +622,10 @@ def test_5e_every_ui_file_balances_its_quotes_templates_and_braces():
         _, ok = _scan_js(f.read_text())
         assert ok, f
     assert _scan_js("a = `x ${y` + 1;")[1] is False and _scan_js("a = {b: 1;")[1] is False
+    for broken in ("x = 'It's broken';", "x = 'abc\ny = 1;", "f(a, b;", "f(a));", "a = [1, 2);"):
+        assert _scan_js(broken)[1] is False, broken
+    for fine in ("x = /['\"]/.test(y);", "f(a, `${g(b)}`);", "x = a / b / c;", "y = s.replace(/\\s+/g, '');"):
+        assert _scan_js(fine)[1] is True, fine
 
 
 # -- Task 5e -----------------------------------------------------------------------------------------------------
@@ -636,7 +663,7 @@ def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
 
 
 def test_5e_i2_no_device_list_reads_not_checked():
-    assert "M.totals(feed.state).devices == null ? 'Not checked in this scan' : 'None found'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "noDevs ? 'Not checked in this scan' : 'None found'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
     frame = (UI / "frame.js").read_text()
     assert "totals(s).devices == null ? 'Devices: not checked in this scan.'" in frame
     reports = (UI / "pages" / "reports.js").read_text()
@@ -654,7 +681,7 @@ def test_5e_i3_partial_is_a_finished_run():
 
 
 def test_5e_m1_device_counts_are_the_totals():
-    for name, needle in (("frame.js", "fmt(totals(s).devices)} devices found"), ("pages/vulns.js", "fmt(model.totals(feed.state).devices)} devices were found"),
+    for name, needle in (("frame.js", "fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found"), ("pages/vulns.js", "fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found"),
                          ("pages/changes.js", "This scan: ${ui.fmt(nDev)}"), ("pages/settings.js", "fmt(ctx.model.totals(st).devices)"),
                          ("pages/devices.js", "fmt(model.totals(feed.state).devices)} ${model.pl(")):
         assert needle in (UI / name).read_text(), name
@@ -690,7 +717,7 @@ def test_5e_m5_live_wording_is_gated_on_phase_live():
     assert "feed.state.phase.live ? 'Devices appear here the moment they answer.'" in (UI / "ledger.js").read_text()
     assert "live ? '<tspan class=\"f2-cap-dim\"> · looking</tspan>'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
     settings = (UI / "pages" / "settings.js").read_text()
-    assert "st.phase.live ? 'devices found so far'" in settings and "st.phase.live ? 'No networks found yet." in settings
+    assert "found${st.phase.live ? ' so far' : ''}" in settings and "st.phase.live ? 'No networks found yet." in settings
 
 
 def test_5e_c_no_decision_id_in_visible_text():
@@ -726,3 +753,69 @@ def test_5e_plurals_use_the_one_helper():
     frame = (UI / "frame.js").read_text()
     assert "known-exploited ${model.pl(t.kev, 'match', 'matches')}" in frame and "different ${model.pl(t.unique, 'CVE', 'CVEs')}" in frame
     assert "${model.pl(T.kev, 'match', 'matches')} on ${fmt(kevDevs)}" in (UI / "pages" / "vulns.js").read_text()
+
+
+# -- Task 5e review round (5e-2) ----------------------------------------------------------------------------------
+def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
+    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "const noDevs = ended && M.totals(s).devices == null;" in flow
+    assert "${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}" in flow                        # the phone banks
+    assert "if (noDevs) lab += `<text class=\"f2-tray-n\" x=\"${x}\" y=\"${cy + 4}\">Not checked in this scan</text>`;" in flow   # the folded levels line
+    assert "x + full - 14 <= room" in flow and "`at ${words.length} levels`" in flow              # the folded line fits or shortens
+    assert "filter((n) => n.id !== 'external' && n.id !== 'other').length" in flow                  # item 13
+
+
+def test_5e2_the_devices_page_on_a_no_device_run():
+    devices = (UI / "pages" / "devices.js").read_text()
+    assert "Devices: not checked in this scan." in devices and "noDev ? 'Not checked in this scan.' : 'No device found yet.'" in devices
+    assert "noDev ? 'not checked' :" in devices and "<b>${noDev ? '—' : fmt(st[x.id])}</b>" in devices
+    assert "[...v.vulns, ...v.possible].map((r) => r.cve)" in devices
+
+
+def test_5e2_the_top_bar_word_for_a_partial_run_is_short():
+    frame = (UI / "frame.js").read_text()
+    assert "'Scan complete, partly'" in frame and "$('#status-text').title = clientPhase(s)" in frame
+
+
+def test_5e2_the_cve_drawer_counts_each_group():
+    frame = (UI / "frame.js").read_text()
+    assert "Devices with this vulnerability (${nDev(firm)})" in frame and "Possible on ${nDev(possible)} ${model.pl(" in frame
+
+
+def test_5e2_plurals_at_the_listed_sites():
+    for name, needle in (("frame.js", "model.pl(totals(s).devices, 'device', 'devices')} found`, 'found'"),
+                         ("pages/vulns.js", "model.pl(list.length, 'CVE', 'CVEs')} shown"), ("ledger.js", "model.pl(t.matches, 'match', 'matches')"),
+                         ("pages/settings.js", "ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found"),
+                         ("pages/patching.js", "ctx.model.pl(kevFix, 'fix', 'fixes')"), ("pages/patching.js", "ctx.model.pl(selCves.size, 'CVE', 'CVEs')"),
+                         ("pages/services.js", "ctx.model.pl(n, 'device', 'devices')} found on your networks"), ("pages/fix.js", "model.pl(all.size, 'device', 'devices')} that need attention")):
+        assert needle in (UI / name).read_text(), (name, needle)
+
+
+def test_5e2_the_lan_failed_sentence_is_the_one_the_model_matches():
+    import sys
+    from app import feedview
+    assert feedview.PLAIN_REASON["failed"] in (UI / "model.js").read_text()
+    assert "read in one place only, model.uncheckedWhy" in (UI / "feed.js").read_text()
+
+
+def test_5e2_the_scanner_catches_what_the_reviewer_showed_passing():
+    for broken in ("x = 'It's broken';", "x = 'abc", "f(a, b;", "f(a));"):
+        assert _scan_js(broken)[1] is False, broken
+    for f in list(UI.rglob("*.js")) + list((APP_DIR / "static_analyst").rglob("*.js")):
+        assert _scan_js(f.read_text())[1] is True, f
+
+
+def test_5e2_monitoring_baseline_words_follow_the_run_state():
+    mon = (UI / "pages" / "monitoring.js").read_text()
+    assert "stopped = !live && ['stopped', 'interrupted'].includes(feed.state.run.state)" in mon
+
+
+def test_5e2_a_possible_only_device_says_no_confirmed_or_likely_vulnerability():
+    frame = (UI / "frame.js").read_text()
+    assert "v.possible.length ? 'No confirmed or likely vulnerability'" in frame and frame.count("No confirmed or likely vulnerability") == 2
+
+
+def test_5e2_the_fallback_stubs_follow_the_page_rules():
+    frame = (UI / "frame.js").read_text()
+    assert "LAN ? '' : '<button class=\"btn small\" data-soon=\"Exports every match as a CSV file" in frame
+    assert "${fmt(totals(feed.state).devices)}</td>" in frame and "model.matchingRan(feed.state) ? 'None found' : 'Not checked'" in frame

@@ -13,7 +13,7 @@ export function mount(host, feed, ctx) {
     const allow = m.scope.allow || [];
     const tile = (n, l, cls = '') => `<div class="st-tile ${cls}"><b>${n}</b><span>${l}</span></div>`;
     const strip = `<div class="st-strip">${tile(fmt(allow.length), allow.length === 1 ? 'network found by the scanner' : 'networks found by the scanner')}
-      ${tile(fmt(ctx.model.totals(st).devices), st.phase.live ? 'devices found so far' : ctx.model.totals(st).devices == null ? 'devices: not checked in this scan' : 'devices found')}${tile(fmt(fragile.length), 'never probed, on purpose', 'warn')}
+      ${tile(fmt(ctx.model.totals(st).devices), (ctx.model.totals(st).devices == null ? 'devices: not checked in this scan' : `${ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found${st.phase.live ? ' so far' : ''}`))}${tile(fmt(fragile.length), 'never probed, on purpose', 'warn')}
       ${tile(siemOn ? 'Connected' : 'None', 'SIEM, optional add-on', 'txt')}${tile(esc(fmtWindow()), 'approved scan window', 'txt wide')}</div>`;
     const maxN = Math.max(1, ...nets.map((n) => n.devices.length));
     const inC = (ip, c) => { const [b, bits] = c.split('/'), sz = 2 ** (32 - Number(bits)), q = (x) => x.split('.').reduce((a, y) => a * 256 + Number(y), 0); return /^\d+\.\d+\.\d+\.\d+$/.test(ip) && Math.floor(q(ip) / sz) === Math.floor(q(b) / sz); };

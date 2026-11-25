@@ -15,7 +15,7 @@
 //   run, stage (analyst only), sweep, device, update, vuln, finding, diff, audit (analyst only)
 //   '*'      every event above
 // state.totals is the snapshot's totals (P0's one count): the UI never counts vuln rows for a total.
-// state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is never read).
+// state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is read in one place only, model.uncheckedWhy, which on LAN matches the failed sentence of feedview.PLAIN_REASON instead).
 
 import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf } from './catalog.js';
 
