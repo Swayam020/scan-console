@@ -457,7 +457,7 @@ export function mount(el, feed, ctx) {
     if (g.stub) {
       const stubTitle = (n) => (M.matchingRan(s) ? (n ? 'No known vulnerabilities matched' : 'No known vulnerabilities matched in this run') : 'Not checked for known vulnerabilities');   // an unchecked area never reads as "none matched"
       bg += `<rect class="f2-stub" x="${g.stub.x}" y="${g.stub.y}" width="${g.stub.w}" height="${g.stub.h}" rx="10"/>`;
-      lab += `<text class="f2-stub-t" x="${g.stub.x + 14}" y="${g.stub.y + 19}">${stubTitle(g.narrow)}</text><text class="f2-none" x="${g.stub.x + 14}" y="${g.stub.y + 35}">${g.narrow ? 'The scan stopped before that check.' : 'The scan stopped before that check. Run a full scan to see them.'}</text>`;
+      lab += `<text class="f2-stub-t" x="${g.stub.x + 14}" y="${g.stub.y + 19}">${stubTitle(g.narrow)}</text><text class="f2-none" x="${g.stub.x + 14}" y="${g.stub.y + 35}">${esc(M.capFirst(M.uncheckedWhy(s)))}.${g.narrow || M.ON_LAN ? '' : ' Run a full scan to see them.'}</text>`;
     }
     const noneYet = !g.placed && !g.stub;
     for (const t of g.trays) {

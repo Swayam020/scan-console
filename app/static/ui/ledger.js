@@ -31,7 +31,7 @@ export function mountLedger(host, feed) {
     const c = levelCounts(v.vulns);
     const body = st === 'fragile' ? '<span class="muted">Left alone on purpose: never probed</span>'
       : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked…</span>'
-      : st === 'not-checked' ? '<span class="muted">Not checked for known vulnerabilities (the scan ended before that check)</span>'
+      : st === 'not-checked' ? `<span class="muted">Not checked for known vulnerabilities (${esc(model.uncheckedWhy(feed.state))})</span>`
       : n ? `<div class="cvechips">${chips}${more}</div>` : '<span class="muted">No known vulnerability matched (we cannot see inside the device)</span>';
     return `<button class="lmain" data-dev="${esc(v.id)}"><span class="devico">${svgIcon(classOf(v))}</span><span class="lname"><b>${esc(nameOf(v))}</b><span class="mono small steel">${esc(v.ip)}</span><span class="small muted">${esc(roleLabel(v))}</span></span></button>
       <div class="lcount ${st === 'done' && n ? mk.level : ''}">${st === 'done' || n ? `<b>${n}</b><span>CVE${n === 1 ? '' : 's'}</span>` : '<b>–</b><span>CVEs</span>'}

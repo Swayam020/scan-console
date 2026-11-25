@@ -162,7 +162,7 @@ function openDevice(id) {
     <div class="drawer-b">
       ${st === 'fragile' ? '<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.</p>' : ''}
       ${st === 'checking' ? '<p class="steel"><span class="live-dot"></span>Still being checked. Its known vulnerabilities appear here as soon as they are matched.</p>' : ''}
-      ${st === 'not-checked' ? '<p class="steel">Not checked for known vulnerabilities: this scan ended before that check ran. The next full scan will check it.</p>' : ''}
+      ${st === 'not-checked' ? `<p class="steel">Not checked for known vulnerabilities: ${esc(model.uncheckedWhy(feed.state))}.${LAN ? '' : ' The next full scan will check it.'}</p>` : ''}
       <dl class="kv">
         <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
@@ -189,9 +189,9 @@ function openCve(id) {
       <div class="steel" style="font-size:var(--fs-sm)">CVSS ${Number(r0.cvss).toFixed(1)}</div></div>
       <button class="close" aria-label="Close">×</button></div>
     <div class="drawer-b">
-      ${ci.title !== id ? `<p style="margin-top:0">${esc(clientText(ci.title))}</p>` : ''}${firm.length ? '' : '<p class="steel">Possible: the distribution has most likely patched this.</p>'}<h3>What to do</h3><p class="steel" style="margin:0">${esc(fixFor(r0, (() => { const v = feed.device(r0.device); return v ? productOf(v, r0) : ''; })()))}</p>
+      ${ci.title !== id ? `<p style="margin-top:0">${esc(clientText(ci.title))}</p>` : ''}${firm.length ? '' : '<p class="steel">Possible: the distribution has most likely patched this.</p>'}<h3>What to do</h3><p class="steel" style="margin:0">${firm.length ? esc(fixFor(r0, (() => { const v = feed.device(r0.device); return v ? productOf(v, r0) : ''; })())) : "Check the installed package against the distribution's security notice. Update it only if the notice says it is not yet patched."}</p>
       ${r0.kev ? '<p class="steel">On the CISA list of vulnerabilities known to be exploited. That is a fact about the flaw, not proof that this network was attacked.</p>' : ''}
-      <h3>Devices with this vulnerability (${rows.length})</h3>
+      <h3>${firm.length ? 'Devices with this vulnerability' : 'Devices where this may apply'} (${rows.length})</h3>
       <table class="t"><tbody>${rows.map((r) => { const v = feed.device(r.device); return v ? `<tr class="click" data-dev="${esc(v.id)}"><td class="name">${esc(nameOf(v))}</td><td class="mono steel">${esc(v.ip)}</td><td>${conf(r)}</td></tr>` : ''; }).join('')}</tbody></table>
       ${firm.length ? `<div style="display:flex;gap:8px;margin-top:16px"><button class="btn small soon" data-soon="Patch every device with this CVE in one approved change (PATCH-1).">${svgIcon('patch')}Patch all ${firm.length}</button></div>` : ''}
     </div>`);

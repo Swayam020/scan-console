@@ -92,7 +92,11 @@ def test_the_wheel_carries_the_static_ui():
 
 
 # -- M6: every request in the UI goes through net.js, and every URL argument is on the allow-list ---------
-REQUEST_API = re.compile(r"""\b(?:fetch|XMLHttpRequest|EventSource|WebSocket|sendBeacon|importScripts)\b|\[\s*['"`](?:fetch|XMLHttpRequest|EventSource|sendBeacon)['"`]\s*\]|\b(?:window|globalThis|self)\s*\[""")
+REQUEST_API = re.compile(
+    r"""\b(?:fetch|XMLHttpRequest|EventSource|WebSocket|sendBeacon|importScripts|Worker|SharedWorker|Reflect|defaultView)\b"""
+    r"""|\bnew\s+Image\b|\.src\s*=|setAttribute\(\s*['"`]src|\[[^\]]*['"`]\s*\+|\b(?:window|globalThis|self|top|parent|frames)\s*\[""")
+# A UI file that really needs one of these gets its name here, with the reason. None does today.
+REQUEST_API_ALLOWED = {}
 HELPERS = ("getJSON", "headOk", "postForm")
 # the exact URL templates a helper may be called with (loopback-only ones are the report POST and the analyst imports)
 URL_OK = (r"'/api/sites'",
@@ -123,18 +127,40 @@ def _call_args(text, name):
     return out
 
 
+IMPORT_LINE = re.compile(r"^\s*import\s*\{\s*([A-Za-z, ]+?)\s*\}\s*from\s*'(?:\./|\.\./)net\.js';?\s*$", re.M)
+
+
+def _helper_misuse(text):
+    """Why this file uses the net.js helpers other than as direct calls with an allow-listed URL (empty = fine)."""
+    problems = []
+    if re.search(r"net\.js", text):
+        lines = [l for l in text.splitlines() if "net.js" in l]
+        for line in lines:
+            m = IMPORT_LINE.match(line)
+            if not m or not {n.strip() for n in m.group(1).split(",")} <= set(HELPERS):
+                problems.append(f"import form: {line.strip()}")
+    rest = IMPORT_LINE.sub("", text)
+    for name in HELPERS:
+        for m in re.finditer(r"\b" + name + r"\b", rest):
+            before, after = rest[max(0, m.start() - 1):m.start()], rest[m.end():m.end() + 1]
+            if before in (".", "$", "_") or not re.match(r"\s*\(", rest[m.end():m.end() + 20]):
+                problems.append(f"{name} used other than as a direct call")
+    for name in HELPERS:
+        for arg in _call_args(rest, name):
+            if not any(re.fullmatch(p, arg) for p in URL_OK):
+                problems.append(f"{name}({arg})")
+    return problems
+
+
 def test_every_request_goes_through_net_js_with_an_allow_listed_url():
     for f in UI.rglob("*.js"):
         text = f.read_text()
         if f.name == "net.js":
             assert text.count("fetch(") == 3, "net.js holds exactly the three helpers' fetch calls"
             continue
-        assert not REQUEST_API.search(text), (f, "a request API outside net.js")
-        for name in HELPERS:
-            for arg in _call_args(text, name):
-                if f.name == "net.js" or arg in ("url", "body"):
-                    continue
-                assert any(re.fullmatch(p, arg) for p in URL_OK), (f, name, arg)
+        if f.name not in REQUEST_API_ALLOWED:
+            assert not REQUEST_API.search(text), (f, "a request API outside net.js")
+        assert not _helper_misuse(text), (f, _helper_misuse(text))
         for arg in re.findall(r"\bimport\(\s*([^)]+)\)", text):
             assert any(re.fullmatch(p, arg.strip()) for p in IMPORT_OK), (f, arg)
         for lit in re.findall(r"""['"`](/(?:api|runs|static|brand)[^'"`\s]*)""", text):
@@ -142,8 +168,16 @@ def test_every_request_goes_through_net_js_with_an_allow_listed_url():
 
 
 def test_the_request_scan_itself_catches_the_dodges():
-    for bad in ('fetch("/x")', "fetch ('/x')", "window['fetch']('/x')", "new EventSource('/x')", "navigator.sendBeacon('/x')", "globalThis.fetch"):
-        assert REQUEST_API.search(bad) or "sendBeacon" in bad, bad
+    for bad in ('fetch("/x")', "fetch ('/x')", "window['fetch']('/x')", "new EventSource('/x')", "navigator.sendBeacon('/x')", "globalThis.fetch",
+                "Reflect.get(globalThis,'fe'+'tch')", "document.defaultView['fe'+'tch']", "new Image().src='/x'", "img.src = '/x'", "new Worker('/x')"):
+        assert REQUEST_API.search(bad), bad
+    imp = "import { getJSON } from './net.js';\n"
+    assert not _helper_misuse(imp + "await getJSON('/api/sites');")
+    for bad in ("getJSON(url)", "net.getJSON('/api/sites')", "ctx.getJSON('/api/sites')", "getJSON.call(null, '/api/sites')", "const g = getJSON;",
+                "getJSON('/x')", "headOk(u)"):
+        assert _helper_misuse(imp + bad), bad
+    for bad in ("import * as net from './net.js';", "import { getJSON as g } from './net.js';", "import net from './net.js';"):
+        assert _helper_misuse(bad + "\n"), bad
     assert _call_args("a = getJSON(url, 1)", "getJSON") == ["url"]
     assert _call_args("await getJSON(`/x/${f(a, b)}`)", "getJSON") == ["`/x/${f(a, b)}`"]
 
@@ -290,11 +324,27 @@ def test_n1_static_files_revalidate_and_answer_304(tmp_path, lan):
         assert r2.status_code == 304 and r2.headers["cache-control"] == "no-cache", path
 
 
-def test_n2_the_not_checked_hint_names_the_vulnerability_check_on_a_finished_run():
-    devices = (UI / "pages" / "devices.js").read_text()
-    assert "Not checked for known vulnerabilities in this scan" in devices
-    assert "'The scan ended before this device was checked'" in devices      # kept for a stopped, interrupted or partial run
-    assert "['done', 'imported'].includes(rs)" in devices
+def test_n2_one_helper_words_why_the_check_did_not_run():
+    model = (UI / "model.js").read_text()
+    assert "this scan did not check for known vulnerabilities" in model and "this scan ended before that check ran" in model
+    assert "['done', 'imported'].includes(state.run?.state)" in model
+    for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/flow-2d/main.js"):
+        assert "uncheckedWhy" in (UI / name).read_text(), name
+
+
+def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
+    for f in _ui_files(".js", ".css", ".html"):
+        text = f.read_text()
+        if f.name in ("feed.js", "changes.js"):
+            continue            # both say it only of a run that really was stopped (the feed's note; the comparison page gated on stopped or partial)
+        for phrase in ("stopped before", "ended before"):
+            for hit in re.finditer(phrase, text):
+                assert text[max(0, hit.start() - 80):hit.end() + 20].count("uncheckedWhy") or f.name == "model.js", (f, text[hit.start() - 40:hit.end() + 20])
+
+
+def test_i_a_the_run_again_halves_are_loopback_only():
+    assert "model.ON_LAN ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()
+    assert "M.ON_LAN ? '' : ' Run a full scan to see them.'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
 
 
 def test_n3_the_status_dot_pulses_only_while_live():
@@ -308,3 +358,19 @@ def test_n3_the_status_dot_pulses_only_while_live():
 
 def test_n4_the_run_id_is_secondary():
     assert ".run-pick .run-id { color: var(--steel); font-size: var(--fs-xs); }" in (UI / "css" / "app.css").read_text()
+
+
+# -- fix round 4 -----------------------------------------------------------------------------------------------
+def test_r4_still_dots_and_longer_timeouts():
+    assert '<span class="stat-dot idle"></span>' in (UI / "pages" / "devices.js").read_text()
+    html = (APP_DIR / "templates" / "ui.html").read_text()
+    assert '<b id="status-text"><span class="stat-dot idle"></span>Starting</b>' in html and "}, 30000);" in html
+    net = (UI / "net.js").read_text()
+    assert "withTimeout(120000" in net and "'slow'" in net
+    assert "The report is taking longer than usual." in (UI / "pages" / "reports.js").read_text()
+
+
+def test_r4_a_possible_only_drawer_has_its_own_advice_and_heading():
+    frame = (UI / "frame.js").read_text()
+    assert "Check the installed package against the distribution's security notice. Update it only if the notice says it is not yet patched." in frame
+    assert "'Devices where this may apply'" in frame and "firm.length ? esc(fixFor(" in frame

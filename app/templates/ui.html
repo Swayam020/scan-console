@@ -27,7 +27,7 @@
       <select id="site"></select>
     </div>
     <div class="status" id="status" data-testid="phase" aria-live="polite">
-      <div class="status-row"><b id="status-text"><span class="live-dot"></span>Starting</b><span id="status-pct">0%</span></div>
+      <div class="status-row"><b id="status-text"><span class="stat-dot idle"></span>Starting</b><span id="status-pct">0%</span></div>
       <div class="bar"><i id="status-bar"></i></div>
     </div>
     <span class="top-gap"></span>
@@ -39,7 +39,7 @@
 <div class="toast" id="toast" role="status"></div>
 <div class="tip" id="tip" role="tooltip"></div>
 <script type="module" src="/static/ui/frame.js"></script>
-<script>/* watchdog: if the frame never signalled ready after 15 s (a stalled request, a failed module), say so; a page that rendered is never overwritten */
-setTimeout(function () { if (window.__draft && window.__draft.ready) return; var m = document.getElementById('main'); if (m && !m.firstElementChild) m.textContent = 'The console could not load this page. Reload to try again.'; }, 15000);</script>
+<script>/* watchdog: if the frame never signalled ready after 30 s (a stalled request, a failed module), say so; a page that rendered is never overwritten */
+setTimeout(function () { if (window.__draft && window.__draft.ready) return; var m = document.getElementById('main'); if (m && !m.firstElementChild) m.textContent = 'The console could not load this page. Reload to try again.'; }, 30000);</script>
 </body>
 </html>

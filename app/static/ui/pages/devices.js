@@ -14,7 +14,7 @@ export function mount(host, feed, ctx) {
   const ST = [
     { id: 'done', label: 'Checked', hint: 'Probed and matched against known vulnerabilities' },
     { id: 'checking', label: 'Being checked', hint: 'Found, results still coming in' },
-    { id: 'not-checked', label: 'Not checked', get hint() { const rs = feed.state.run.state; return ['done', 'imported'].includes(rs) ? 'Not checked for known vulnerabilities in this scan' : 'The scan ended before this device was checked'; } },
+    { id: 'not-checked', label: 'Not checked', get hint() { return model.capFirst(model.uncheckedWhy(feed.state)); } },
     { id: 'fragile', label: 'Left alone on purpose', hint: 'Fragile devices are found but never probed' },
   ];
   const f = { cls: 'all', kev: false, lvl: '', st: '', q: '' };
@@ -61,7 +61,7 @@ export function mount(host, feed, ctx) {
 
     const st = Object.fromEntries(ST.map((x) => [x.id, rows.filter((r) => r.st === x.id).length]));
     const stBar = ST.map((x) => st[x.id] ? `<i class="st-${x.id}" style="flex-grow:${st[x.id]}" title="${esc(x.label)}: ${st[x.id]}"></i>` : '').join('');
-    const stHTML = ST.map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? '<span class="live-dot"></span>' : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${fmt(st[x.id])}</b></button>`).join('');
+    const stHTML = ST.map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? (feed.state.phase?.live ? '<span class="live-dot"></span>' : '<span class="stat-dot idle"></span>') : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${fmt(st[x.id])}</b></button>`).join('');
 
     $('#dv-sum').innerHTML = `
       <section class="panel"><div class="panel-h"><h2>By type</h2><span class="muted small">select to filter</span></div><div class="panel-b">${typeHTML}</div></section>

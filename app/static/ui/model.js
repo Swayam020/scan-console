@@ -42,6 +42,10 @@ const vulnsWord = (state) => state.coverage?.vulns?.word ?? null;
 /** Has the knowledge-base matching step finished for this run (whatever its outcome)? */
 export const matchingDone = (state) => { const w = vulnsWord(state); return w !== 'being checked' && w !== 'waiting'; };
 /** Did matching actually RUN? (false when it was skipped, failed, stopped or could not be read: "not checked in this scan") */
+/** Why the vulnerability check has no result, in one clause (lower case, no full stop): the one wording every page uses.
+ *  A run that finished or was imported simply did not check; any other end (stopped, interrupted, partial, failed) ended before it. */
+export const uncheckedWhy = (state) => (['done', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before that check ran');
+export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export const matchingRan = (state) => { const w = vulnsWord(state); return w === 'checked' || w === 'partly checked'; };
 
 /** 'fragile' | 'checking' | 'done' | 'not-checked'
@@ -156,7 +160,7 @@ export function clientPhase(state) {
 /** Engine text shown to a client, with tool names turned into plain words (BRIEF §3.4). */
 /** Engine text shown to a client. On LAN the server's client_text has already run, so this is the identity there. On the
  *  loopback console the analyst bundle's toolwords.js (never served to the LAN) turns tool names into plain words. */
-const ON_LAN = document.querySelector('meta[name="scan-shape"]')?.content === 'lan';
+export const ON_LAN = document.querySelector('meta[name="scan-shape"]')?.content === 'lan';
 export let clientText = (s) => String(s ?? '');
 if (!ON_LAN) { try { clientText = (await import('/static/ui/analyst/toolwords.js')).clientText; } catch { /* keep the identity */ } }
 /** What to do about one row: the one fixed line (the product is the group the fix applies to, see fixTarget). */
