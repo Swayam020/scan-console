@@ -45,6 +45,8 @@ class CoverItem:
     allow: tuple[str, ...]
     deny_lines: int
     fragile_lines: int
+    deny: tuple[str, ...]              # the CIDRs of scope.deny / scope.fragile, for the new site's union
+    fragile: tuple[str, ...]
     managed: bool
     exact: bool                       # a key site whose acknowledgement holds this CIDR + this MAC
     use_ok: bool                      # scope.allow is exactly the network
@@ -168,11 +170,12 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
         else:
             use_ok, why = True, None
         created, kind = _created(d)
+        deny, fragile = _lines(d / "scope.deny", name), _lines(d / "scope.fragile", name)
         items.append(CoverItem(
             site=name, display_name=site.display_name if site else name, created=created, created_kind=kind,
             last_scan=_last_scan(runs_root / name), allow=tuple(lines),
-            deny_lines=_count(d / "scope.deny") if unparseable else len(_lines(d / "scope.deny", name)),
-            fragile_lines=_count(d / "scope.fragile") if unparseable else len(_lines(d / "scope.fragile", name)),
+            deny_lines=len(deny), fragile_lines=len(fragile),
+            deny=tuple(str(n) for n in deny), fragile=tuple(str(n) for n in fragile),
             managed=any((d / "engagements").glob("*.yml")) if (d / "engagements").is_dir() else False,
             exact=exact, use_ok=use_ok, why=why, confirmed_at=confirmed))
     return items

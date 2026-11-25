@@ -586,3 +586,73 @@ def test_the_discover_estimate_is_the_default_intensity_estimate(fresh, monkeypa
     resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
     assert doc["proposal"]["discover_estimate_s"] == estimate.estimate(
         "discover", {"targets": 253 + 253}, resolved)
+
+
+# -- QSPN-COVER-SCOPE-25N: a new site starts with the deny + fragile lines of every covering site ----------
+
+PLC, HOST_DENY = "192.0.2.50/32", "192.0.2.9/32"
+
+
+def test_new_site_starts_with_the_union_of_covering_sites_deny_and_fragile_each_labelled(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    runs = quiet_network(monkeypatch)
+    hand_site(fresh, "local", deny=(HOST_DENY,), fragile=(PLC,))
+    hand_site(fresh, "other", fragile=(PLC, "192.0.2.77/32"))
+    before = {p: p.read_bytes() for p in (fresh / "sites").rglob("*") if p.is_file()}
+    rc, doc, err = call(capsys, "--new-site", "--run-id", R1)
+    new = doc["site"]
+    assert doc["status"] == "ask" and new == KEY
+    fragile = (fresh / "sites" / new / "scope.fragile").read_text()
+    deny = (fresh / "sites" / new / "scope.deny").read_text()
+    assert f"# from site local, other\n{PLC}\n" in fragile and "# from site other\n192.0.2.77/32\n" in fragile
+    assert f"# from site local\n{HOST_DENY}\n" in deny
+    assert doc["screen"]["binds"]["fragile"] == [PLC, "192.0.2.77/32"]       # the token hashes what is there
+    assert doc["screen"]["binds"]["deny"] == [HOST_DENY]
+    lines = "\n".join(doc["screen"]["lines"])
+    assert f"fragile {PLC} (from site local, other)" in lines and f"deny {HOST_DENY} (from site local)" in lines
+    assert {p: p.read_bytes() for p in (fresh / "sites").rglob("*") if p.is_file() and new not in p.parts
+            and p.parts[-3] != new} == before                          # the covering sites are untouched
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1, "--i-am-authorised", doc["screen"]["token"])
+    assert doc["status"] == "ran" and doc["site"] == new
+    assert PLC in {str(n) for n in runs[0].scope.fragile} and HOST_DENY in {str(n) for n in runs[0].scope.deny}
+
+
+def test_new_site_ask_is_idempotent_with_a_union_block(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    hand_site(fresh, "local", deny=(HOST_DENY,), fragile=(PLC,))
+    rc, d1, _ = call(capsys, "--new-site", "--run-id", R1)
+    files = {p.name: p.read_bytes() for p in (fresh / "sites" / KEY).iterdir() if p.is_file()}
+    rc, d2, _ = call(capsys, "--new-site", "--run-id", R1)
+    assert d2["site"] == KEY == d1["site"] and d2["screen"]["token"] == d1["screen"]["token"]
+    assert {p.name: p.read_bytes() for p in (fresh / "sites" / KEY).iterdir() if p.is_file()} == files
+
+
+def test_no_covering_site_means_no_union_block(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    rc, doc, _ = call(capsys)
+    assert doc["screen"]["binds"]["deny"] == [] and doc["screen"]["binds"]["fragile"] == []
+    assert "from site" not in (key_dir(fresh) / "scope.fragile").read_text()
+
+
+def test_an_unreadable_deny_file_of_a_covering_site_refuses_naming_it(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    d = hand_site(fresh, "local")
+    (d / "scope.deny").write_text("not a cidr\n")
+    before = tree(fresh)
+    rc, doc, err = call(capsys, "--new-site")
+    assert rc == 2 and doc["status"] == "refused" and "local" in err and tree(fresh) == before
+
+
+def test_an_exact_winner_shows_the_other_sites_lines_as_a_warning_and_its_files_stay_byte_identical(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
+    hand_site(fresh, "local", deny=(HOST_DENY,), fragile=(PLC,))
+    own = {p.name: p.read_bytes() for p in key_dir(fresh).iterdir() if p.is_file()}
+    rc, doc, _ = call(capsys, "--run-id", R2)
+    assert doc["site"] == KEY and doc["cover"] is None and doc["status"] == "ask"
+    lines = "\n".join(doc["screen"]["lines"])
+    assert "warning" in lines and "local" in lines and HOST_DENY in lines and PLC in lines
+    assert doc["screen"]["binds"]["fragile"] == [] and doc["screen"]["binds"]["deny"] == []   # not applied
+    assert {p.name: p.read_bytes() for p in key_dir(fresh).iterdir() if p.is_file()} == own

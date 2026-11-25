@@ -190,3 +190,16 @@ def test_a_runs_folder_without_its_site_folder_is_in_use(roots):
     sites, runs = roots
     (runs / "net-gone" / "20261125_100000").mkdir(parents=True)
     assert site_state(sites, runs, "net-gone") == "in_use"
+
+
+def test_an_orphan_with_a_labelled_union_block_is_still_an_orphan_a_bare_added_line_is_not(roots):
+    from scanengine.sitekey import write_union
+    sites, runs = roots
+    d = machine_written(sites, "net-u")
+    write_union(d, {"scope.fragile": {"192.0.2.50/32": ["local"]}, "scope.deny": {"192.0.2.9/32": ["a", "b"]}})
+    assert "# from site a, b\n192.0.2.9/32\n" in (d / "scope.deny").read_text()
+    assert site_state(sites, runs, "net-u") == "orphan"
+    write_union(d, {"scope.fragile": {"192.0.2.50/32": ["local"]}, "scope.deny": {"192.0.2.9/32": ["a", "b"]}})
+    assert (d / "scope.fragile").read_text().count("192.0.2.50/32") == 1              # rewriting is idempotent
+    (d / "scope.deny").write_text((d / "scope.deny").read_text() + "192.0.2.10/32\n")  # unlabelled: a hand edit
+    assert site_state(sites, runs, "net-u") == "in_use"

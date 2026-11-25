@@ -1562,8 +1562,11 @@ def _site_per_network(args, out: dict | None) -> int:
     if selection.kind == "list":
         return _cover_ask(args, out, host, network, selection.items)
     if selection.kind == "exact":    # the one confirmed site for this network and gateway: used as it stands
-        also = tuple(f"  also covers this network, not used: {i.site} ({', '.join(i.allow) or 'unreadable'})"
-                     for i in selection.others)
+        also = tuple(line for i in selection.others for line in (
+            f"  also covers this network, not used: {i.site} ({', '.join(i.allow) or 'unreadable'})",
+            *([f"  warning:   site {i.site} holds deny {', '.join(i.deny) or 'none'} and fragile "
+               f"{', '.join(i.fragile) or 'none'}: not applied to this site, whose own confirmed scope is used"]
+              if i.deny or i.fragile else [])))
         return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also)
     key = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
     if key is None:
@@ -1575,7 +1578,7 @@ def _site_per_network(args, out: dict | None) -> int:
         print(f"site {key}: created {d}")
         if out is not None:
             out["site_created"] = True
-    return _scan_site(args, out, host, network, key, write_scope=True)
+    return _scan_site(args, out, host, network, key, write_scope=True, cover_items=items)
 
 
 def _cover_ask(args, out: dict | None, host, network, items) -> int:
@@ -1637,7 +1640,7 @@ def _cover_ask(args, out: dict | None, host, network, items) -> int:
 
 
 def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope: bool,
-               extra: tuple[str, ...] = ()) -> int:
+               extra: tuple[str, ...] = (), cover_items=()) -> int:
     """From a chosen site on (spec §5): the scope is written only for a site we made (`write_scope`; a
     covering site is used as it stands), the call ALWAYS shows the screen and stops unless the token
     is that screen's own, and only then runs. `site` is set in the object the moment it is known."""
@@ -1656,6 +1659,17 @@ def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope:
         if rc:
             return rc
         held = [ipaddress.IPv4Network(c) for c in getattr(propose_args, "replaced", [])]
+        # QSPN-COVER-SCOPE-25N: the new site starts with every covering site's deny and fragile lines,
+        # each labelled with its source and shown on the screen (the token hashes what is written)
+        union: dict[str, dict[str, list[str]]] = {"scope.deny": {}, "scope.fragile": {}}
+        for it in cover_items:
+            for fname, lines in (("scope.deny", it.deny), ("scope.fragile", it.fragile)):
+                for cidr in lines:
+                    union[fname].setdefault(cidr, []).append(it.site)
+        sitekey.write_union(site.dir, union)
+        extra = (*extra, *(f"  copied:    {kind} {cidr} (from site {', '.join(sorted(set(src)))})"
+                           for kind, fname in (("deny", "scope.deny"), ("fragile", "scope.fragile"))
+                           for cidr, src in sorted(union[fname].items())))
     reasons = []                              # why a site acknowledged before is asked again
     try:
         ack = authorisation.load_acknowledgement(site)
