@@ -104,7 +104,7 @@ def _web_targets(run_dir) -> set:
     return out
 
 
-def stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
+def _stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
     """The stage's give-up counts, read from its logs after it ended; None when none of its logs is
     there (the tool did not run: no claim either way). `tools` is run.json's `tools` (name ->
     {"version": ...}). A tool version other than the regexes' gives `give_up_check` and no number.
@@ -188,3 +188,13 @@ def _carried_counts(run_dir) -> tuple[dict, list] | None:
         elif rec.get("gave_up") is None:
             unknown += 1
     return {"gave_up_carried": len(rows), "gave_up_unknown_carried": unknown}, rows
+
+
+def stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
+    """The stage's give-up counts (see _stage_counts). The web stage also says httpx's give-ups are
+    not visible: under our flags it never printed its skip line, with or without -silent (the
+    25 Nov loopback check, plan Task 0), so the report must not read "none" for them."""
+    counts = _stage_counts(run_dir, stage, tools)
+    if stage == "web" and any(run_dir.glob("httpx*.log")):
+        counts = (counts or {}) | {"httpx_give_ups": "not visible"}
+    return counts

@@ -114,3 +114,14 @@ def test_a_reader_error_never_fails_the_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(giveups, "stage_counts", lambda *a, **k: 1 / 0)
     state = _pipeline(tmp_path, lambda ctx: StageResult("done"))
     assert state.stages["web"].state == "done" and "gave_up" not in state.stages["web"].counts
+
+
+def test_web_counts_say_httpx_give_ups_are_not_visible(tmp_path):
+    # Task 0 (25 Nov): httpx never printed its skip line under our flags, with or without -silent
+    d = run_dir(tmp_path)
+    (d / "httpx.log").write_text("")
+    assert giveups.stage_counts(d, "web", TOOLS)["httpx_give_ups"] == "not visible"
+    (d / "web-pass-a.log").write_text("[INF] ok\n")
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert c["httpx_give_ups"] == "not visible" and c["gave_up"] == 0
+    assert "httpx_give_ups" not in (giveups.stage_counts(d, "ports", TOOLS) or {})
