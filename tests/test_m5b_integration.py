@@ -160,6 +160,27 @@ def test_the_vulns_step_never_writes_to_the_kb(tmp_path, no_network):
     assert hashlib.sha256(kb.read_bytes()).hexdigest() == before
 
 
+def test_the_vulns_step_print_omits_counts_no_reader_prints(tmp_path, monkeypatch, capsys):
+    """rebuild/import print uses the same COUNTS_NOT_SHOWN filter as stage_line: a hidden key
+    in the counts never reaches the screen, a normal key still does."""
+    from scanengine import cli
+    from scanengine.run import RunState
+    from scanengine.stages import StageResult
+    run = plant_run(tmp_path / "run")
+    RunState(id="run", range="192.0.2.0/24", profile="standard",
+             started="2026-11-13T10:00:00+05:30", scanner_ip=None, privileged=False,
+             stages={}, state="done").save(run)
+    monkeypatch.setattr(cli.vulns, "run_vulns",
+                        lambda *_a, **_k: StageResult("done",
+                                                      counts={"matches": 5, "estimate_basis": "exact"}))
+    monkeypatch.setattr(cli.inventory, "build", lambda *_a, **_k: [])
+    monkeypatch.setattr(cli.cdn, "load", lambda *_a, **_k: {})
+    cli._vulns_step(run, SCOPE, {})
+    out = capsys.readouterr().out
+    assert "matches" in out and "5" in out
+    assert "estimate_basis" not in out
+
+
 def _pipeline(tmp_path, kb, stages=("vulns", "analyse")):
     import shutil
     from helpers import make_ctx

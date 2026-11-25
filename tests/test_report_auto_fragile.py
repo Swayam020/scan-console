@@ -113,9 +113,22 @@ def test_ping_note(tmp_path, ping, word):
     assert f"Ping was {word}, so no host was judged by its TTL." in text
 
 
-@pytest.mark.parametrize("ping", ["used", "no live hosts", "names only"])
+def test_names_only_ping_note_has_its_own_sentence(tmp_path):
+    """Every live address is in scope only by name, and names are never pinged: its own sentence,
+    not the 'Ping was {word}' template, which does not fit."""
+    ctx, page = build(tmp_path, auto={}, ping="names only")
+    note = ("Ping was not used: every live host is in scope only by name, and names are never "
+            "pinged, so no host was judged by its TTL.")
+    assert ctx["method"]["auto_fragile"]["ping"] == note
+    assert note in method_text(page)
+
+
+@pytest.mark.parametrize("ping", ["used", "no live hosts"])
 def test_no_ping_note_when_ttl_data_exists_or_nothing_was_asked(tmp_path, ping):
-    assert "Ping was" not in method_text(build(tmp_path, auto={}, ping=ping)[1])
+    """`used` has TTL data, so no note; `no live hosts` asked nothing, so nothing to explain."""
+    ctx, page = build(tmp_path, auto={}, ping=ping)
+    assert ctx["method"]["auto_fragile"]["ping"] is None
+    assert "Ping was" not in method_text(page)
 
 
 def test_known_gaps_text(tmp_path):
