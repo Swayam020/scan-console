@@ -98,3 +98,29 @@ def test_the_installed_tree_list_covers_everything_pass_a_pass_b_and_as_could_re
     assert set(OUTSIDE_FETCH_TEMPLATES) <= got and len(got) > 1000
     assert "http/exposures/tokens/stripe/stripe-secret-key.yaml" in got
     assert "http/technologies/tech-detect.yaml" not in got                        # its interactsh is a matcher word
+
+
+def test_a_template_edited_in_place_changes_the_key_even_with_no_release_or_folder_change(tmp_path):
+    root = tree(tmp_path, http__a__x_yaml=GOOD)
+    (root / "http/a/x_yaml").rename(root / "http/a/x.yaml")
+    first = REAL(root, tmp_path / "cache")
+    (root / "http/a/x.yaml").write_text(BAD)                                      # same name, same folder, new bytes
+    second = REAL(root, tmp_path / "cache")
+    assert second != first and "http/a/x.yaml" in lines(second)
+
+
+def test_an_escaped_url_in_a_template_is_found_because_the_parsed_request_is_read_not_the_text(tmp_path):
+    """A text prefilter would miss `"\\x68ttps://..."`: YAML decodes it to https://."""
+    from scanengine.nuclei_pass_a import outside_hosts
+    f = tmp_path / "esc.yaml"
+    f.write_text('id: e\ninfo: {name: e, severity: info, tags: t}\nhttp:\n  - method: GET\n    path:\n'
+                 '      - "\\x68ttps://evil.example.net/x"\n')
+    assert outside_hosts(f) == {"evil.example.net"}
+
+
+def test_a_truncated_or_tampered_cache_file_is_rebuilt_not_trusted(tmp_path):
+    root = tree(tmp_path)
+    first = REAL(root, tmp_path / "cache")
+    first.write_text("")                                                           # emptied: would exclude nothing
+    again = REAL(root, tmp_path / "cache")
+    assert set(OUTSIDE_FETCH_TEMPLATES) <= set(lines(again))

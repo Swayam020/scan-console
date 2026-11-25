@@ -20,7 +20,6 @@ from scanengine.run import private_mkdir
 
 DETECTOR = "outside-hosts/1"          # bump when outside_hosts changes what it flags: the cache then rebuilds
 HEADER = "# scan-console outside-fetch exclusions ({key}): one template path per line, relative to the templates dir\n"
-SCAN_DIRS = None                      # every folder of the tree; templates are *.yaml/*.yml wherever they are
 
 
 class OutsideFetchError(Exception):
@@ -33,14 +32,32 @@ def default_cache_dir() -> Path:
 
 def tree_key(root: Path) -> str:
     """What identifies this tree's contents cheaply: its own `.checksum` (nuclei-templates writes one per release), the
-    modification time of the root and of each top-level folder (a template added without a release moves one of them),
-    the folders' names, and the detector's version."""
+    size and modification time of every template (a template added or edited without a release changes the key; one stat
+    each, no parse), and the detector's version."""
     h = hashlib.sha256(f"{DETECTOR}|{root}".encode())
     checksum = root / ".checksum"
     h.update(checksum.read_bytes() if checksum.is_file() else b"no-checksum")
-    for entry in sorted(root.iterdir(), key=lambda p: p.name):
-        h.update(f"|{entry.name}|{entry.stat().st_mtime_ns}".encode())
+    for rel, st in sorted(_templates(root)):               # every template: its path, size and mtime (a stat each, no parse)
+        h.update(f"|{rel}|{st.st_size}|{st.st_mtime_ns}".encode())
     return h.hexdigest()[:20]
+
+
+def _templates(root: Path):
+    """(relative path, stat) of every template file of the tree."""
+    for suffix in ("*.yaml", "*.yml"):
+        for p in root.rglob(suffix):
+            if p.is_file():
+                yield p.relative_to(root).as_posix(), p.stat()
+
+
+def _valid(target: Path, key: str) -> bool:
+    """A cached list is reused only when it is whole: its header names this key and the pinned floor is in it."""
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    body = set(text.splitlines())
+    return text.startswith(HEADER.format(key=key)) and set(OUTSIDE_FETCH_TEMPLATES) <= body
 
 
 def exclusion_file(templates_dir, cache_dir=None) -> Path:
@@ -52,13 +69,13 @@ def exclusion_file(templates_dir, cache_dir=None) -> Path:
         key = tree_key(root)
         cache = Path(cache_dir) if cache_dir is not None else default_cache_dir()
         target = cache / f"outside-fetch-{key}.list"
-        if target.is_file():
+        if _valid(target, key):
             return target
-        files = [p for suffix in ("*.yaml", "*.yml") for p in root.rglob(suffix) if p.is_file()]
+        files = [rel for rel, _st in _templates(root)]
         if not files:
             raise OutsideFetchError(f"the nuclei templates directory {root} holds no template: nothing to build "
                                     "the outside-fetch exclusions from")
-        found = {p.relative_to(root).as_posix() for p in files if outside_hosts(p)}
+        found = {rel for rel in files if outside_hosts(root / rel)}
         entries = sorted(found | set(OUTSIDE_FETCH_TEMPLATES))
         private_mkdir(cache, exist_ok=True)
         os.chmod(cache, 0o700)
