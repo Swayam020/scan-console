@@ -656,3 +656,23 @@ def test_an_exact_winner_shows_the_other_sites_lines_as_a_warning_and_its_files_
     assert "warning" in lines and "local" in lines and HOST_DENY in lines and PLC in lines
     assert doc["screen"]["binds"]["fragile"] == [] and doc["screen"]["binds"]["deny"] == []   # not applied
     assert {p.name: p.read_bytes() for p in key_dir(fresh).iterdir() if p.is_file()} == own
+
+
+# -- T7: the contract and the help say what the flag does (spec §6.3) -------------------------------------
+
+CONTRACT = Path(__file__).resolve().parents[1] / "docs" / "superpowers" / "specs" / "2026-11-24-quickstart-json.md"
+
+
+def test_contract_lists_the_flag_contract():
+    text = CONTRACT.read_text(encoding="utf-8")
+    for needle in ("--site-per-network", "--use-site", "--new-site", "`cover`", "`cover_new`", "`created_kind`",
+                   "`why`", "QSPN-KEYS", "never a status", "screen.token", "from site", "runs/<site>/<ID>/",
+                   "QSPN-BIND", "write no folder", "under the flag only"):
+        assert needle in text, needle
+    assert "site` may be null" in text and "`binds` gains `site`" in text
+
+
+def test_help_says_the_flag_asks_on_every_call():
+    doc = " ".join(cli.__doc__.split())             # the help wraps lines
+    assert "--site-per-network" in doc and "--use-site" in doc and "--new-site" in doc
+    assert "Never asks per scan, except under --site-per-network: every call there asks" in doc

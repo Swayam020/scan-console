@@ -30,14 +30,19 @@
                                       acknowledgement (scan site authorise) of the one network
                                       this machine is on now; it scans scope.allow's one CIDR (or
                                       a --range inside it), names refused, for at most 8 h
-  scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]
-                  [--run-id ID] [--json]
+  scan quickstart [--site NAME | --site-per-network [--use-site NAME | --new-site]]
+                  [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN] [--run-id ID] [--json]
                                       one command from a fresh machine to a report (Z0.4): the site
                                       (default `local`) made if missing, this machine's network
                                       proposed and written as its scope.allow, the one-time
                                       acknowledgement screen and token when the network is not
                                       acknowledged yet (exit 2 until the token is given back), then
-                                      a free run and the report's path. Never asks per scan.
+                                      a free run and the report's path. Never asks per scan, except under
+                                      --site-per-network: every call there asks (a fresh screen and token),
+                                      detects the network first, files the scan under that network's own
+                                      site (net-<hash of CIDR + gateway MAC>), lists any other site that
+                                      already covers it (--use-site NAME uses one as it stands; --new-site
+                                      makes another) and copies their deny/fragile lines into a new site.
                                       --run-id: the run's id, as `scan run --run-id` (the console
                                       picks it to watch the folder); --json: stdout carries one
                                       JSON object at exit and nothing else (the console's P3
