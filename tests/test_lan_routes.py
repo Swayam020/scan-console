@@ -303,3 +303,11 @@ def test_lan_never_serves_the_analyst_bundle(lan_app, path):
     status, _ctype, body = _raw_get(lan_app, path)
     readme = (APP_DIR / "static_analyst" / "README").read_bytes()
     assert status == 404 and readme not in body, (status, body)
+
+
+def test_lan_segment_cap_is_the_run_id_cap():
+    """NEXT 74: one 128 cap, defined once (scanengine.run.RUN_ID_MAX), so the two never drift apart."""
+    from app import security
+    from scanengine import run
+    assert security.LAN_SEGMENT_MAX == run.RUN_ID_MAX
+    assert "RUN_ID_MAX" in vars(security)                 # imported, not a second literal
