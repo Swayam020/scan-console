@@ -8,7 +8,8 @@ Two pure functions, the pipeline's hand-off (Z5) and the ports stage (Z3) call t
   site), no built-in signature at all, no OUI table while on-link hosts exist, a table that names
   no maker of 5 or more on-link MACs (RZ-11), or a run folder whose
   hosts.json / ports.json cannot be read raises AutoFragileError and classifies nothing.
-- extra_ports(): the ports stage's one extra call's list: the profile's extra ports, the site's
+- extra_ports(): the ports stage's extra call's list (since DQ1 for the hosts the site does not
+  list fragile): the profile's extra ports, the site's
   `ports: extra:`, then every port of a built-in signature (27), once each; none for `full` with
   naabu, which lists every port already. A broken ruleset raises: the list would be short.
 - own_extra_ports(): the profile's and the site's part of that list alone, no signature port they

@@ -336,7 +336,11 @@ def test_full_with_naabu_still_makes_no_extra_call(tmp_path):
     result = run(tmp_path, guard, PROFILES["full"])
     for name in (*FIRST_FILES, *FRAG_FILES):
         assert calls_into(guard, name) == []
-    assert [tool for tool, _ in guard.calls] == ["naabu", "nmap", "nmap"]   # today: two confirmations
+    # naabu listed every port on every host, so the union reaches no host on a port it was not
+    # listed on: main's one confirmation, no site-fragile split (review m2)
+    confirm, = [args for tool, args in guard.calls if tool == "nmap"]
+    assert confirm[-2:] == ["-oX", "ports.xml"] and hosts_of(confirm) == [A, B, C, D]
+    assert [tool for tool, _ in guard.calls] == ["naabu", "nmap"]
     assert result.state == "done" and "extra_ports_fragile" not in result.counts
 
 
@@ -383,3 +387,49 @@ def test_derive_reads_the_site_fragile_confirmation_and_extra_xml(tmp_path):
     (tmp_path / "ports-extra-fragile.xml").write_text(xml_for([(C, 11434), (D, 7860)]))
     ports.derive(tmp_path)
     assert saved(tmp_path) == {A: [22, 9100], C: [3389, 11434], D: [7860]}
+
+
+# --- review fix round ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("intensity", [TODAY, SCALE], ids=["today", "scale"])
+def test_a_stray_row_for_a_site_fragile_host_in_the_first_file_is_never_confirmed(tmp_path,
+                                                                                  intensity):
+    """S1: the first extra call's file holds a row for site-fragile C on 502, an address that
+    call was not given. Only the addresses a call was given are merged, so no nmap call lists
+    502 for C and ports.json does not hold it."""
+    setup(tmp_path)
+    inner = world_guard(tmp_path).handler
+
+    def handler(tool, args, log):
+        rc = inner(tool, args, log)
+        if tool == "naabu" and "naabu-extra.json" in args:
+            with (tmp_path / "naabu-extra.json").open("a") as f:
+                f.write(naabu_lines([(C, 502)]))
+        return rc
+    guard = FakeGuard(tmp_path, handler=handler)
+    result = run(tmp_path, guard, PROFILES["standard"], intensity=intensity)
+    for tool, args in guard.calls:
+        if tool == "nmap" and C in hosts_of(args):
+            assert 502 not in listed(args), args
+    assert 502 not in saved(tmp_path)[C]
+    assert result.state == "done"
+
+
+def test_a_failed_confirmation_group_and_a_failed_fragile_call_keep_both_reasons(tmp_path):
+    """m5: the confirmation group's reason (PORTS-FAIL-1) is kept, the site-fragile call's is
+    added after it, and the failed groups stay in the counts."""
+    setup(tmp_path)
+    inner = world_guard(tmp_path, plays={FRAG_FILES[0]: [1, 1]}).handler
+
+    def handler(tool, args, log):
+        if tool == "nmap" and A in hosts_of(args):     # A's confirmation group fails
+            return 2
+        return inner(tool, args, log)
+    result = run(tmp_path, FakeGuard(tmp_path, handler=handler), PROFILES["standard"],
+                 intensity=SCALE)
+    assert result.state == "partial"
+    first, _, second = result.reason.partition("; the profile's and the site's extra ports")
+    assert first.startswith("nmap confirmation failed for 1 port group(s)")
+    assert second and "site-fragile" in second
+    assert result.counts["failed_groups"] and result.counts["extra_ports_fragile"].startswith("failed:")
+    assert "auto_fragile_fallback" not in result.counts

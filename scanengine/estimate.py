@@ -109,9 +109,11 @@ def _ports(c: dict, i: Intensity) -> int | None:
     if ports is None:
         return None
     confirm = hosts * CONFIRM_S_PER_LIVE_HOST
-    # the extra call: its ports on every live host, same rate. An upper bound since DQ1: the site's
-    # fragile hosts get only the profile's and the site's ports (their own call, one more tool
-    # start when it runs, not billed), so the split only removes probes
+    # the extra call: its ports on every live host, same rate. Since DQ1 an upper bound on the
+    # probe count, not strictly on time: the site-fragile hosts' own call (the profile's and the
+    # site's ports only) runs after the first one at its per-device rate (naabu_rate of its few
+    # hosts), plus one tool start (and under `today` one more nmap confirmation start). Small and
+    # not billed.
     extra = _int(c, "extra") or 0
     if c.get("naabu", True):
         rate = naabu_rate(i, hosts)

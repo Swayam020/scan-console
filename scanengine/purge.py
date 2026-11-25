@@ -58,7 +58,8 @@ from scanengine.site import Retention, Site
 # every tool's raw XML, and the half-written `.tmp` an atomic save left behind (scanengine/run.py:55).
 RAW_SUFFIXES = (".xml", ".log", ".tmp")
 RAW_DIRS = ("tls/", "ssh/", ".nxc/")      # a raw tool's own working directory (plan §1)
-RAW_NAMES = ("arp.txt", "naabu.json", "httpx.json", "nuclei.jsonl", "nuclei-pass-a.jsonl",
+RAW_NAMES = ("arp.txt", "naabu.json", "naabu-extra.json", "naabu-extra-fragile.json",
+             "httpx.json", "nuclei.jsonl", "nuclei-pass-a.jsonl",
              "nuclei-pass-b.jsonl", "nuclei-carried.jsonl", "wazuh_agents.txt",
              "wazuh_agents.json", "tool-pgids", "engine.pid")
 # Derived is a name list and nothing else, so a new tool's output is never deleted by accident

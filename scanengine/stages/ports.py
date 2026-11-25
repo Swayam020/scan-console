@@ -8,12 +8,14 @@ Without naabu (missing, or rejected by the identity check): the M1 nmap scan, un
 
 extra_ports (AI1): an AI tool's default port is nowhere near nmap's top 1000 (Ollama 11434,
 Gradio/Langflow 7860, ComfyUI 8188, MCP Inspector 6274, Qdrant 6333), so a profile can name ports
-to look for on top of the top-N list: ONE more guarded call for exactly those ports, into the same
-two files (naabu-extra.json / ports-extra.xml) and the same merge. A site's `ports: extra:`
-(run.json `ports_extra`) joins that same call: the one extra call scans the union of the two lists,
-so a site and a profile can never write the same files twice. A second call that fails keeps
-everything the first call found — the counts say `extra_ports: failed: <tool> exited N` — but since
-Z3 it is no longer harmless (below).
+to look for on top of the top-N list: one more guarded call for exactly those ports, into its own
+files (naabu-extra.json / ports-extra.xml) and the same merge. A site's `ports: extra:`
+(run.json `ports_extra`) joins that same call: it scans the union of the two lists, so a site and a
+profile can never write the same files twice. Since DQ1 (below) it covers the live addresses the
+site does not list fragile, and the site-fragile ones get a call of their own with the same two
+lists and no signature-only port. An extra call that fails keeps everything the top-N call found
+— the counts say `extra_ports: failed: <tool> exited N` — but since Z3 it is no longer harmless
+(below).
 
 Signature ports (Z0 Z3, RZ-4): the auto-fragile signatures' TCP ports (autofragile.extra_ports, 27
 today) join that one extra call for every profile, `full` without naabu included (nmap caps it at
@@ -48,7 +50,8 @@ fragile already, so all that is lost is the AI/site port listing on them. The co
 site-fragile hosts are confirmed in their own call (ports-fragile.xml), so the one-call union of
 the others' open ports never reaches them. With no site-fragile live host every argv, file and
 count is the same as before. `full` with naabu is unchanged: no extra call at all (naabu lists
-1-65535 on every host by design). A broken ruleset leaves only the profile's and the site's ports,
+1-65535 on every host by design) and main's one confirmation, since every port was listed on
+every host already and the split would buy nothing. A broken ruleset leaves only the profile's and the site's ports,
 the list a site-fragile host may get anyway: one call over every live address, as before. Time:
 the estimate keeps its upper bound (every live host times the whole extra list); the split only
 removes probes (site-fragile hosts x the signature-only ports), and the second call, when it runs,
@@ -144,8 +147,9 @@ def run(ctx: StageContext) -> StageResult:
 
 def _site_fragile(scope: Scope, ip: str) -> bool:
     """Whether `ip` is inside a network of the SITE's fragile list (scope.fragile), never the
-    auto-fragile set (DQ1). An address that is not a dotted quad counts as fragile: the stricter
-    side, fewer probes (the guard refuses such a target anyway) [J]."""
+    auto-fragile set (DQ1). An address that is not a dotted quad counts as fragile; that branch is
+    unreachable, since the grammar (target_ip / target_ip_list, Scope.allows) refuses such a host
+    in the top-N call, which runs first and fails the stage."""
     addr = parse_ipv4(ip)
     return addr is None or any(addr in net for net in scope.fragile)
 
@@ -274,11 +278,14 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     # profile's and the site's ports alone (none: no call), merged the same way
     rest = _split(ips, frag)
     outcome = _naabu_extra(ctx, rest, extra, privileged, found) if extra and rest else None
+    # no extra list (`full` with naabu): every port was listed on every host, so the today split
+    # of the confirmation buys nothing and main's one call stays (review m2)
+    split = frag if extra else []
     frag_outcome = (_naabu_extra(ctx, frag, own, privileged, found, FRAG)
                     if own and frag else None)
     failed_groups: list[dict] = []
     if found:
-        failed, confirmed, failed_groups = _confirm(ctx, found, frag)
+        failed, confirmed, failed_groups = _confirm(ctx, found, split)
         if failed is not None:
             return failed, None
     else:
@@ -326,7 +333,8 @@ def _confirm_calls(ctx: StageContext, found: dict[str, list[int]],
     find open on it (ports/<n>.xml, groups in port-list order).
     DQ1, one slot: when both site-fragile (`frag`) and other hosts have an open port, two calls, so
     the union of the others' ports (signature ports included) never reaches a site-fragile host:
-    the others into ports.xml, the site-fragile ones on their own union into ports-fragile.xml."""
+    the others into ports.xml, the site-fragile ones on their own union into ports-fragile.xml.
+    The caller passes no `frag` for `full` with naabu (every port listed on every host already)."""
     if slots_of(ctx.intensity, "nmap") <= 1:
         fragile = set(frag)
         parts = [[ip for ip in found if ip not in fragile], [ip for ip in found if ip in fragile]]
