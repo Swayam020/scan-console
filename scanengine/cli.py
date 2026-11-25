@@ -197,7 +197,7 @@ from scanengine.run import (COUNTS_NOT_SHOWN, PROBLEM_STATES, RUN_ID_RE, RunStat
 from scanengine.scope import NameMap, host_bits_refusal, load_cidrs
 from scanengine.site import (NAME_RE, Retention, Site, SiteError, load_site, scope_sha256,
                              sites_dir)
-from scanengine.sitelock import LockHeld, acquire
+from scanengine.sitelock import LockHeld, acquire, acquire_print
 from scanengine.stages import StageContext, discover, ports, versions
 
 # a name target's resolver, and the resolution itself: module attributes so a test can swap in an
@@ -777,13 +777,20 @@ def cmd_report(args) -> int:
         return _refused(error)
     try:
         try:
-            html_path, pdf_path = report.generate(run_dir, load_site(name),
-                                                  datetime.now().astimezone())
-        except report.ReportError as exc:
-            return _refused(str(exc))
-        print(html_path)
-        print(pdf_path)
-        return 0
+            printing = acquire_print(run_dir)       # one print per run, whichever process asks (NEXT 104)
+        except LockHeld as held:
+            return _refused(f"scan report: {held}")
+        try:
+            try:
+                html_path, pdf_path = report.generate(run_dir, load_site(name),
+                                                      datetime.now().astimezone())
+            except report.ReportError as exc:
+                return _refused(str(exc))
+            print(html_path)
+            print(pdf_path)
+            return 0
+        finally:
+            printing.release()
     finally:
         lock.release()
 
