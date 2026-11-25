@@ -27,6 +27,7 @@ a `.quickstart/<id>.pid` marker names, or a run reading `running` whose engine.p
 "an engine" meaning exactly `quickstart_launch.is_engine_argv` of that pid's argv (M5). A call's files
 start in `runs/.quickstart/`; once its run folder appears the log moves to the classic
 `runs/<site>/.<id>.engine.log` (M2), and the rest is deleted once the child is gone (M1)."""
+import fcntl
 import json
 import logging
 import os
@@ -36,6 +37,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -112,6 +114,7 @@ ANSWER_MAX = 4 * 1024 * 1024        # an answer file larger than this is no answ
 # a widening is shown on the one `ask` screen (QSPN-WIDEN-2)
 ANSWER_STATUSES = ("ask", "choose", "refused", "ran")
 CALL_SUFFIXES = (".engine.log", ".json", ".pid")    # a call's three files in .quickstart/ (call_paths)
+SLOT_LOCK = ".slot.lock"            # in .quickstart/: one start at a time across consoles (NIT-7)
 TAIL_LINES = 20                     # what a call with no answer shows of its log, as `_watch` does
 TAIL_BYTES = 64 * 1024
 
@@ -448,7 +451,7 @@ class ScanManager:
         form left empty is no range — an empty `--range` would be a CIDR of "" to the CLI — and
         every hostname is its own `--target`, which the engine resolves itself. It refuses while
         any scan runs, the quickstart kind's and one this process did not start (`_busy_locked`)."""
-        with self._lock:
+        with self._lock, self._slot_flock():
             current = self._busy_locked()
             if current is not None:
                 raise RunInProgress(current[0], current[1])
@@ -486,11 +489,11 @@ class ScanManager:
             return (req.site, run_id)
 
     def _watch(self, site: str, run_id: str, proc: subprocess.Popen, log_path: Path) -> None:
-        """One thread per child: reap it, free the slot, and keep a refusal's stderr."""
+        """One thread per child: reap it, keep a refusal's stderr, free the slot. The refusal is
+        set in the same locked section that frees the slot, so nobody sees the slot free before
+        the reason the run never started is there to read."""
         proc.wait()
-        with self._lock:
-            if self._active is not None and self._active["proc"] is proc:
-                self._active = None
+        error = None
         if not (self.runs_root / site / run_id).exists():
             # no run folder at all: the engine got as far as printing why, at most
             try:
@@ -499,23 +502,38 @@ class ScanManager:
                 lines = []
             # a child that died before it wrote a line leaves an empty tail, and an empty error is
             # a failure the page shows with nothing said about it (audit item 16)
-            self.last_error = ("\n".join(lines[-20:])
-                               or f"the engine exited without writing anything to {log_path}")
+            error = ("\n".join(lines[-20:])
+                     or f"the engine exited without writing anything to {log_path}")
+        with self._lock:
+            ours = self._active is not None and self._active["proc"] is proc
+            if error is not None and (ours or self._active is None):   # never a newer run's
+                self.last_error = error
+            if ours:
+                self._active = None
 
     # -- the quickstart kind of start ----------------------------------------------------------
 
     def start_quickstart(self, action: str, *, ack: str | None = None, cidr: str | None = None,
-                         site: str | None = None) -> str:
+                         site: str | None = None, answer: str | None = None) -> str:
         """Launch one `scan quickstart --json --site-per-network` call for this click and return its
         run id at once; its answer arrives in `last_answer` when the child exits.
 
-        Under the one lock, in this order: `RunInProgress` while any scan runs (`_busy_locked`); the
+        Under the one lock, in this order: a click on an answer (every action but `start`) names
+        that answer's run id in `answer`, and one that is not the held call's is a StaleAnswer
+        (P3-ANSWER-BIND-25N: a form replayed after a newer ask with the same token binds to
+        nothing); `RunInProgress` while any scan runs (`_busy_locked`); the
         click checked against the held answer (`_bind_locked`, StaleAnswer and nothing launched when
         it does not match); `.quickstart/` pruned to the held call's files; a run id from the console
         clock that no site and no call has used; the argv (a part build_argv refuses is a stale
         click too); the launch; the child's pid written as the busy marker (0600). The console never
-        names the scan's site: the engine files it under the network's own site (spec §5.4)."""
-        with self._lock:
+        names the scan's site: the engine files it under the network's own site (spec §5.4). The
+        busy check, the launch and the marker are made under `.quickstart/.slot.lock` too, so a
+        second console on the same runs root sees this call's marker before it checks (NIT-7)."""
+        with self._lock, self._slot_flock():
+            if action != "start":
+                held = self.last_answer
+                if not (isinstance(answer, str) and isinstance(held, dict) and answer == held.get("run_id")):
+                    raise StaleAnswer()
             current = self._busy_locked()
             if current is not None:
                 raise RunInProgress(current[0], current[1])
@@ -558,10 +576,11 @@ class ScanManager:
             if cover is not None:
                 raise StaleAnswer(CHOOSE_A_LISTED_SITE)
             screen = obj.get("screen")
-            if not _same_token(ack, screen.get("token") if isinstance(screen, dict) else None):
+            token = screen.get("token") if isinstance(screen, dict) else None
+            if not _same_token(ack, token):
                 raise StaleAnswer()
             return {"remove": remove, "use_site": None, "new_site": held.get("new_site") is True,
-                    "token": ack}
+                    "token": token}                    # the held screen's own, never the form's
         if action == "choose" and status == "choose" and isinstance(cidr, str):
             choices = obj.get("choices")
             for choice in choices if isinstance(choices, list) else ():
@@ -614,34 +633,55 @@ class ScanManager:
         except OSError as exc:
             LOG.warning("could not write the busy marker %s: %s", path, exc)
 
+    @contextmanager
+    def _slot_flock(self):
+        """`.quickstart/.slot.lock`, held exclusively: two consoles on one runs root make their busy
+        check, launch and marker write one at a time (NIT-7). Released when the fd closes."""
+        qdir = self.runs_root / QUICKSTART_DIR
+        private_mkdir(qdir, exist_ok=True)                 # owner-only (SAFE3)
+        fd = os.open(qdir / SLOT_LOCK, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
     def _watch_quickstart(self, slot: dict) -> None:
         """One thread per quickstart child: reap it, read its answer into `last_answer`, put its
         files where they belong, free the slot. All of it under the lock, so a click can never see
-        the slot free before the answer it must be checked against is held. Never raises."""
+        the slot free before the answer it must be checked against is held. A wait that raises
+        while the child may still run leaves the slot as it is (MINOR-3): busy is the safe side.
+        Never raises."""
         proc, run_id = slot["proc"], slot["run_id"]
+        exited_site = self._site_before_reap(run_id, proc.pid)
         try:
             proc.wait()
         except Exception:                                  # noqa: BLE001 — a watcher must not die
             LOG.exception("quickstart call %s: waiting for the child failed", run_id)
+            if proc.poll() is None:
+                return                  # it may still run: the slot stays, never freed on an error
         with self._lock:
             held = None
             try:
                 paths = call_paths(self.runs_root, run_id)
                 obj = _read_answer(paths.answer)
+                # the pid is reaped and may be anyone's now: the site is the slot's, the one found
+                # before the reap, or the answer's run_dir; never a pid match from here on (NIT-2)
+                site = slot["site"] or exited_site or self._site_from_answer(run_id, obj)
                 log_tail = None
                 if obj is None:
-                    log, found = slot["log"], self._site_by_pid(run_id, proc.pid)
-                    if not log.exists() and found is not None:     # moved by another console
-                        log = self.runs_root / found / f".{run_id}.engine.log"
+                    log = slot["log"]
+                    if not log.exists() and site is not None:      # moved by another console
+                        log = self.runs_root / site / f".{run_id}.engine.log"
                     log_tail = _call_log_tail(log)
-                site = obj.get("site") if obj is not None else None
-                held = {"run_id": run_id, "site": site if isinstance(site, str) and site else None,
+                said = obj.get("site") if obj is not None else None
+                held = {"run_id": run_id, "site": said if isinstance(said, str) and said else site,
                         "object": obj, "rc": proc.returncode, "finished_at": now_iso(),
                         "remove": slot["remove"], "new_site": slot["new_site"],
                         "use_site": slot["use_site"], "token": slot["token"], "log_tail": log_tail}
                 # the answer is read: now it and the marker go, and the log moves if a run folder
                 # exists (this call is still the current one here, so a log with none is kept)
-                self._settle_call(run_id, child_dead=True, pid=proc.pid, answer=obj)
+                self._settle_call(run_id, child_dead=True, answer=obj, site=site, match_pid=False)
             except Exception:                              # noqa: BLE001 — a watcher must not die
                 LOG.exception("quickstart call %s: reading its answer failed", run_id)
             finally:
@@ -649,6 +689,17 @@ class ScanManager:
                     self._active = None
                 if held is not None:           # last: whoever sees the answer sees its files settled
                     self.last_answer = held
+
+    def _site_before_reap(self, run_id: str, pid: int) -> str | None:
+        """The pid match, made once the child has exited but before it is reaped (waitid WNOWAIT
+        leaves the zombie, so the pid cannot be anyone else's yet): a call that died with no answer
+        and no poll still has its log moved into its run's site. None when the pid is no child of
+        this process any more (already reaped by a poll, which resolves the slot first)."""
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        except (ChildProcessError, OSError, AttributeError, ValueError):
+            return None
+        return self._site_by_pid(run_id, pid)
 
     def running_run(self) -> dict | None:
         """`{site, run_id, here}` of the scan that makes a start a refusal: this process's slot
@@ -880,13 +931,13 @@ class ScanManager:
         active = self._active
         if active is None:
             return None
+        if active.get("kind") == "quickstart" and active["site"] is None:
+            self._resolve_slot_site_locked(active)     # before poll() can reap the pid it matches by
         if active["proc"].poll() is not None:              # dead: free the slot (watcher agrees)
             if active.get("kind") == "quickstart":
                 return None             # its watcher frees the slot once it has read the answer
             self._active = None
             return None
-        if active.get("kind") == "quickstart" and active["site"] is None:
-            self._resolve_slot_site_locked(active)
         return (active["site"], active["run_id"])
 
     # -- the busy rule and a quickstart call's files (spec §5.1, §5.5) -------------------------------
@@ -980,7 +1031,8 @@ class ScanManager:
                 or (self._active is not None and self._active["run_id"] == run_id))
 
     def _settle_call(self, run_id: str, *, child_dead: bool, pid: int | None = None,
-                     answer: dict | None = None) -> str | None:
+                     answer: dict | None = None, site: str | None = None,
+                     match_pid: bool = True) -> str | None:
         """Put one call's files where they belong, and return the site of its run folder or None
         (M2). The folder is found by the pid match (`pid`, else the call's marker) or, once the child
         is gone, by the answer's `run_dir`. When there is one, the log moves to the classic
@@ -988,9 +1040,11 @@ class ScanManager:
         that is all that happens while the child lives (M1: its stdout is still open on the answer
         file; deleting it would orphan the `ran` written into it). With `child_dead`, the answer and
         the marker go, and with no run folder the log goes too, unless it is the held or current
-        call's. So a real run's log is never deleted and a live child's answer is never removed."""
+        call's. So a real run's log is never deleted and a live child's answer is never removed.
+        `site`: the caller already knows it; `match_pid` False: no pid match (a reaped pid)."""
         paths = call_paths(self.runs_root, run_id)
-        site = self._site_by_pid(run_id, pid if pid is not None else _read_pid(paths.pid))
+        if site is None and match_pid:
+            site = self._site_by_pid(run_id, pid if pid is not None else _read_pid(paths.pid))
         if site is None and child_dead:
             site = self._site_from_answer(run_id, answer if answer is not None else _read_answer(paths.answer))
         if site is not None and paths.log.exists():
@@ -1006,15 +1060,26 @@ class ScanManager:
         return site
 
     def _prune_calls_locked(self) -> None:
-        """Settle every call in .quickstart/ but the held and the current one: a call whose marker
-        is missing or names no live engine is gone (child_dead); a live one only has its log moved
-        once its run folder exists. So an ask's or a refusal's raw output (client addresses) never
-        outlives the next call, and a run's log is never lost (M2, M6)."""
+        """Settle every call in .quickstart/ but the held and the current one: a call whose child
+        is gone (`_call_is_gone`) has its files settled for good; a live one, or one whose command
+        line cannot be read (MINOR-2), only has its log moved once its run folder exists. So an
+        ask's or a refusal's raw output (client addresses) never outlives the next call, and a
+        run's log is never lost (M2, M6)."""
         for run_id in _call_ids(self.runs_root / QUICKSTART_DIR):
             if self._held_or_current(run_id):
                 continue
             pid = _read_pid(call_paths(self.runs_root, run_id).pid)
-            self._settle_call(run_id, child_dead=pid is None or not self._is_engine(pid), pid=pid)
+            self._settle_call(run_id, child_dead=self._call_is_gone(pid), pid=pid)
+
+    @staticmethod
+    def _call_is_gone(pid: int | None) -> bool:
+        """Whether a call's child is gone, so its files may be deleted: no marker, a pid that is not
+        alive, or a command line that is read and is not an engine. A command line that cannot be
+        read proves nothing, and never leads to a delete (MINOR-2); it still refuses no start (M5)."""
+        if pid is None or not _pid_alive(pid):
+            return True
+        argv = _proc_argv(pid)
+        return argv is not None and not quickstart_launch.is_engine_argv(argv)
 
     def _run_dir(self, site, run_id) -> Path | None:
         """runs_root/<site>/<run id>, but only for names that cannot climb or smuggle: the engine's
