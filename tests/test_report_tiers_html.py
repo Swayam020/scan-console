@@ -599,3 +599,14 @@ def test_the_host_counts_agree_with_the_tiles_for_a_low_no_fix_kev_row():
     web = _host(ctx, WEB)
     assert web["counts"]["confirmed"] == 1 and web["kev"] == 1
     assert len([r for s in web["services"] for r in s["rows"]]) == 1
+
+
+def test_next94_mc_the_report_says_most_likely_beside_the_likely_tier():
+    # NEXT 94 m-c (client text): "likely patched" next to the Likely tier tile read as that tier; the report says "most likely"
+    # everywhere it means the distro's own fix, as report.html:173 does
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report.html").read_text()
+    import re
+    assert not re.search(r"(?<!most )likely (patched|backported)", text)
+    assert "Appendix H — CVE matches the distro has most likely patched (distro-patched, unverified)" in text
+

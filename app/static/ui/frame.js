@@ -131,12 +131,12 @@ async function probeReport() {
   report.pdf = flag.pdf === true ? await headOk(`${runBase()}/report.pdf`) : false;
   updateStatus(); window.dispatchEvent(new CustomEvent('report-probed'));
 }
-async function markReport() {
+async function markReport(made) {             // made: the Make report POST answered 2xx, so report.html exists (NEXT 94 m-a)
   if (!boot.snapshot) return;
   try {
     const fresh = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`);
     feed.meta.run = { ...feed.meta.run, report: fresh?.run?.report || {} };
-  } catch { /* the flags stay as they were; the probe below still runs */ }
+  } catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true } }; }
   return probeReport();
 }
 let toastTimer;

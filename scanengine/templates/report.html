@@ -155,7 +155,7 @@ annotated is unknown:</p>
 {% elif vulns.status != "done" %}
 <p class="note">CVEs were not looked up in this run ({{ vulns.status }}): {{ vulns.note }}.</p>
 {% else %}
-<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}</p>
+<p class="quiet">CVEs matched from the local vulnerability knowledge base against each service's product, version and CPE. Confidence says how: <b>banner (not confirmed)</b> is a match on the version a service announces, which a distro may have patched without changing it; <b>distro</b> is a match on the exact Ubuntu package version; <b>no fix released</b> means the package is affected and its distro has not shipped a fix yet; <b>distro-patched, unverified</b> is a distro-named banner whose package version could not be checked (the distro has most likely patched it): those are listed in Appendix H, not in these tables. <b>CVSS unknown</b> means the CVE has no CVSS score yet.{% if vulns.unverified %} {{ vulns.unverified }} unverified, see Appendix H.{% endif %}</p>
 {% if vulns.tiers %}
 {# Every CVE this run's lookup decided, by verdict: Checked is the four tiers added, and a tile's
    strip bands that tile's own count. The two verdicts no table below shows are explained here, in
@@ -621,8 +621,8 @@ run.json, so the build each tool ran as is not available here.</p>
 {% if vulns.appendix_nofix.more %}<p class="quiet">… and {{ vulns.appendix_nofix.more }} more.</p>{% endif %}
 {% endif %}
 {% if vulns and vulns.appendix_unverified and vulns.appendix_unverified.rows %}
-<h2 class="pb">Appendix H — CVE matches the distro has likely patched (distro-patched, unverified)</h2>
-<p class="quiet">Left out of section 2b, its cards and every rule: the service banner names a distro (for example Ubuntu) but carries no package revision, so the installed package could not be checked and the distro has likely backported the fix. Confirm on the host before acting. One row per device and product; every CVE id is listed.</p>
+<h2 class="pb">Appendix H — CVE matches the distro has most likely patched (distro-patched, unverified)</h2>
+<p class="quiet">Left out of section 2b, its cards and every rule: the service banner names a distro (for example Ubuntu) but carries no package revision, so the installed package could not be checked and the distro has most likely backported the fix. Confirm on the host before acting. One row per device and product; every CVE id is listed.</p>
 <table class="grid unverified">
 <thead><tr><th>Device</th><th>Port / product</th><th>CVEs</th><th>Highest CVSS</th><th>Known exploited (KEV)</th><th>CVE ids</th></tr></thead>
 <tbody>
