@@ -59,11 +59,11 @@ def test_the_new_fields_are_the_last_fields_of_the_dataclass():
     # each new field is APPENDED, so a run.json written by an older version still loads:
     # `pre_run_gaps` (the doctor's gate), then the two `targets*` fields scanengine.resolve records
     # and `ports_extra` (the site's optional `ports:` block), then D-23, the resolved intensity and
-    # Z0.2's auto-fragile set (schema 1.2), then D-24a's free-run `authorisation` (1.3), the most recent
-    assert [f.name for f in dataclasses.fields(RunState)][-17:] == [
+    # Z0.2's auto-fragile set (schema 1.2), then D-24a's free-run `authorisation` (1.3), then GIVEUP-1's `scan_link` (1.4), the most recent
+    assert [f.name for f in dataclasses.fields(RunState)][-18:] == [
         "site", "engagement", "scope_sha256", "tools", "full_web", "ranges",
         "engagement_checksum", "pre_run_gaps", "targets", "targets_refused", "ports_extra", "engine_commit",
-        "profile_definition", "profile_sha256", "intensity", "auto_fragile", "authorisation"]
+        "profile_definition", "profile_sha256", "intensity", "auto_fragile", "authorisation", "scan_link"]
 
 
 def test_the_profile_record_round_trips_and_an_older_run_json_reads_none(tmp_path):

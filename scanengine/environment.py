@@ -505,3 +505,45 @@ def confirm(site_dir: Path, kind: str, operator: str, now: datetime) -> Descript
     out = replace(d, facts=facts)
     write(site_dir, out)
     return out
+
+
+# GIVEUP-1 (spec §4): is the scanner's link to the first target a wireless one? Three-way, read through
+# Probes (a file read each, no process). `None` = not known, never "wired": a VM guest (whatever its
+# driver: QEMU/VMware/VirtualBox emulate e1000/e1000e on a Wi-Fi laptop), a virtual device (veth,
+# bridge, tun/wg: no `device/`), a paravirtual or tethering driver, or an unreadable file.
+PARAVIRTUAL_DRIVERS = frozenset({"virtio_net", "vmxnet3", "hv_netvsc", "xen-netfront"})
+TETHER_DRIVERS = frozenset({"cdc_ether", "cdc_ncm", "rndis_host", "ipheth"})
+
+
+def _is_vm_guest(probes: Probes) -> bool:
+    if _read(probes, "/sys/hypervisor/type") is not None:
+        return True
+    cpuinfo = _read(probes, "/proc/cpuinfo")
+    return cpuinfo is not None and any(
+        line.startswith("flags") and "hypervisor" in line.split() for line in cpuinfo.splitlines())
+
+
+def link_is_wireless(probes: Probes, iface: str | None) -> bool | None:
+    if not iface or "/" in iface or iface.startswith("."):
+        return None
+    base = f"/sys/class/net/{iface}"
+    uevent = _read(probes, f"{base}/uevent")
+    if uevent is None:
+        return None
+    if "DEVTYPE=wlan" in uevent.splitlines():
+        return True
+    if _is_vm_guest(probes):
+        return None
+    device = _read(probes, f"{base}/device/uevent")
+    if device is None:
+        return None
+    driver = next((line.split("=", 1)[1].strip() for line in device.splitlines()
+                   if line.startswith("DRIVER=")), None)
+    if not driver or driver in PARAVIRTUAL_DRIVERS or driver in TETHER_DRIVERS:
+        return None
+    return False
+
+
+def scan_link(iface: str | None, probes: Probes) -> dict | None:
+    """run.json's `scan_link` for the interface the first target is reached by; None = no interface."""
+    return {"iface": iface, "wireless": link_is_wireless(probes, iface)} if iface else None

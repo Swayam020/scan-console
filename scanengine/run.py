@@ -134,6 +134,8 @@ class RunState:
     # network it ran on: {"id", "checksum", "cidr", "gateway_mac", "no_gateway_reason", "by_user", "on_host", "at"}
     # (scanengine.authority). None for an engagement run, an import and a run.json older than 1.3.
     authorisation: dict | None = None
+    # GIVEUP-1 (schema 1.4): the link to the FIRST target: {"iface": name, "wireless": true|false|null}
+    scan_link: dict | None = None
 
     def save(self, run_dir: Path) -> None:
         tmp = run_dir / "run.json.tmp"
@@ -208,9 +210,19 @@ def parse_route_src(text: str) -> str | None:
     return match.group(1) if match else None
 
 
-def scanner_ip_for(target: str, run=hostnet.run) -> str | None:
+def parse_route_dev(text: str) -> str | None:
+    match = re.search(r"\bdev (\S+)", text)
+    return match.group(1) if match else None
+
+
+def scanner_route_for(target: str, run=hostnet.run) -> tuple[str | None, str | None]:
+    """(source address, interface) the routing table picks for `target`, from ONE `ip route get`."""
     out = run(["ip", "-4", "route", "get", target], capture_output=True, text=True).stdout
-    return parse_route_src(out)
+    return parse_route_src(out), parse_route_dev(out)
+
+
+def scanner_ip_for(target: str, run=hostnet.run) -> str | None:
+    return scanner_route_for(target, run)[0]
 
 
 def local_ips(run=hostnet.run) -> set[str]:

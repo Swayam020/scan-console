@@ -238,6 +238,10 @@ def run_pipeline(state: RunState, ctx: StageContext, oui_table: dict,
         _attempt(stage, lambda: registry[name](ctx))
         stage.finished = now_iso()
         stage.counts = dict(stage.counts or {}) | extra
+        if name == "ports" and (stage.counts or {}).get("scanner") == "naabu+nmap":
+            # GIVEUP-1: the sweep mode naabu ran in (the guard passes -s s when it is privileged)
+            stage.counts["naabu_mode"] = \
+                "syn" if (state.tools.get("naabu") or {}).get("privileged") else "connect"
         if name in ("web", "ports", "versions"):    # GIVEUP-1: what the tools said they gave up on
             try:
                 stage.counts |= giveups.stage_counts(ctx.run_dir, name, state.tools) or {}

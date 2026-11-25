@@ -443,6 +443,11 @@ def _scan_gaps(run: RunState) -> dict | None:
             "unmapped_templates": tally("pass_b_unmapped_templates"),
             "as_fallback": tally("pass_b_as_fallback")}      # PASSB-3: name -> devices that ran -as
     gaps |= _give_up_gaps(counts)
+    link = run.scan_link if isinstance(run.scan_link, dict) else None
+    mode = counts("ports").get("naabu_mode")
+    gaps["wireless_syn"] = bool(link and link.get("wireless") is True and mode == "syn")
+    # a recorded "could not tell" is said once, here; a run with no scan_link (older, imported) says nothing
+    gaps["link_unknown"] = bool(link and link.get("wireless") is None)
     if not any(gaps.values()):
         return None
     from scanengine.nuclei_pass_b import PASS_B_TAG_MAX
