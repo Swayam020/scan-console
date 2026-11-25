@@ -191,3 +191,20 @@ def test_a_raising_lock_release_does_not_strand_the_print_key(tmp_path, monkeypa
         pass
     monkeypatch.setattr(web_runs, "acquire", real)
     assert post(client, app).status_code == 303
+
+
+def test_a_purge_and_another_print_both_holding_gives_the_purges_409(tmp_path, monkeypatch):
+    """NEXT 107: the console takes the site lock before the print lock, so with a purge on the site AND another
+    process printing the run the answer is the purge's, never 'a report is being made'."""
+    from scanengine.sitelock import acquire, acquire_print
+    app, _l, client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch)
+    printing = acquire_print(run_dir)                      # another process (any holder) prints this run
+    purge = acquire(tmp_path / "runs" / SITE, shared=False)
+    try:
+        resp = post(client, app, headers={"Accept": "*/*"})
+    finally:
+        purge.release()
+        printing.release()
+    assert resp.status_code == 409 and "purge" in resp.json()["detail"] and "being made" not in resp.json()["detail"]
