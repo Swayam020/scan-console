@@ -301,15 +301,243 @@ def test_reuse_keeps_deny_and_fragile_bytes_added_lines_pass_removed_lines_ask(f
     assert deny.read_bytes() == plain
 
 
-def test_a_changed_gateway_does_not_make_a_new_site_until_the_cover_ask_exists(fresh, monkeypatch, capsys):
-    """Interim (T5): the old site still covers the network, so the call is the named refusal and creates
-    no second site."""
+# -- T6: the cover ask, --use-site, --new-site (spec §4.2 step 2, §4.3) ------------------------------------
+
+def hand_site(fresh, name, allow=("192.0.2.0/24",), deny=(), fragile=(), engagement=False):
+    """A site a person made: the template's files, scope written by hand (no PROPOSED_MARK)."""
+    d = new_site(fresh / "sites", SiteDraft(name=name, display_name=f"Hand {name}", timezone="UTC",
+                                            siem_type="none", nuclei_templates="~/nuclei-templates"),
+                 template=EXAMPLE)
+    for fname, lines in (("scope.allow", allow), ("scope.deny", deny), ("scope.fragile", fragile)):
+        (d / fname).write_text("# by hand\n" + "".join(f"{x}\n" for x in lines))
+    if engagement:
+        (d / "engagements" / "e1.yml").write_text("id: e1\n")
+    return d
+
+
+def sites_of(fresh):
+    return sorted(p.name for p in (fresh / "sites").iterdir())
+
+
+def item(doc, name):
+    (it,) = [c for c in doc["cover"] if c["site"] == name]
+    return it
+
+
+def test_cover_ask_lists_the_hand_site_use_scans_it_as_it_stands_and_creates_nothing(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    runs = quiet_network(monkeypatch)
+    hand_site(fresh, "local", fragile=("192.0.2.50/32",))
+    before = tree(fresh)
+    rc, doc, err = call(capsys, "--run-id", R1)
+    assert rc == 2 and doc["status"] == "ask" and doc["site"] is None and doc["screen"]["token"] is None
+    (it,) = doc["cover"]
+    assert it["site"] == "local" and it["display_name"] == "Hand local" and it["why"] is None
+    assert it["created_kind"] == "modified" and it["last_scan"] is None
+    assert it["scope"] == {"allow": [NET_A], "deny_lines": 0, "fragile_lines": 1}
+    assert it["use"]["token"] and it["use"]["binds"]["site"] == "local"
+    assert "--use-site local" in it["use"]["again"] and it["use"]["token"] in it["use"]["again"]
+    assert doc["cover_new"]["again"].endswith("--new-site") and tree(fresh) == before
+    rc, doc, _ = call(capsys, "--run-id", R1, "--use-site", "local", "--i-am-authorised", it["use"]["token"])
+    assert rc == 0 and doc["status"] == "ran" and doc["site"] == "local"
+    assert sites_of(fresh) == ["local"] and (fresh / "runs" / "local" / R1).is_dir()
+    assert "192.0.2.50/32" in {str(n) for n in runs[0].scope.fragile}          # its fragile line is honoured
+
+
+def test_a_managed_covering_site_refuses_even_with_new_site(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    hand_site(fresh, "mgd", engagement=True)
+    before = tree(fresh)
+    for argv in ([], ["--new-site"]):
+        rc, doc, err = call(capsys, *argv)
+        assert rc == 2 and doc["status"] == "refused" and doc["site"] == "mgd" and "managed" in err
+        assert tree(fresh) == before
+
+
+def test_a_changed_gateway_reaches_the_cover_ask_for_the_old_site(fresh, monkeypatch, capsys):
     on_host(monkeypatch, texts(**A))
     quiet_network(monkeypatch)
     ask_then_confirm(capsys, R1)
-    before = sorted(p.name for p in (fresh / "sites").iterdir())
+    before = sites_of(fresh)
     on_host(monkeypatch, texts(**A, mac=MAC2))
+    rc, doc, _ = call(capsys, "--run-id", R2)
+    assert rc == 2 and doc["status"] == "ask" and [c["site"] for c in doc["cover"]] == [KEY]
+    assert any("gateway changed" in r for r in doc["asked_again"]) and sites_of(fresh) == before
+    assert item(doc, KEY)["use"] is not None and doc["cover_new"] is not None
+
+
+def test_new_site_is_idempotent_and_its_confirm_lands_on_the_same_site(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    hand_site(fresh, "local")
+    rc, doc, err = call(capsys, "--new-site", "--remove", NET_B, "--run-id", R1) if False else \
+        call(capsys, "--new-site", "--run-id", R1)
+    assert rc == 2 and doc["status"] == "ask" and doc["cover"] is None and doc["site"] == KEY
+    assert doc["again"].endswith("--new-site") and "--site-per-network" in doc["again"]
+    t2, made = doc["screen"]["token"], sites_of(fresh)
+    assert made == sorted(["local", KEY]) and not (fresh / "runs" / KEY).exists()
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)                     # asked again: same site
+    assert doc["site"] == KEY and sites_of(fresh) == made and doc["screen"]["token"] == t2
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1, "--i-am-authorised", t2)
+    assert rc == 0 and doc["status"] == "ran" and doc["site"] == KEY and sites_of(fresh) == made
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R2)                      # confirmed: the NEXT n
+    assert doc["site"] == site_key(NET_A, MAC1, 1) and doc["status"] == "ask"
+    assert (fresh / "runs" / KEY / R1).is_dir() and not (fresh / "runs" / doc["site"]).exists()
+
+
+@pytest.mark.parametrize("state", ["ack_no_run", "run_no_ack", "hand_deny", "hand_fragile", "hand_allow"])
+def test_new_site_takes_the_next_n_and_leaves_the_old_site_byte_identical(fresh, monkeypatch, capsys, state):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    if state == "ack_no_run":
+        ask_then_confirm(capsys, R1)
+        import shutil
+        shutil.rmtree(fresh / "runs" / KEY)
+    else:
+        d = new_site(fresh / "sites", SiteDraft(name=KEY, display_name="old", timezone="UTC", siem_type="none",
+                                                nuclei_templates="~/nuclei-templates"), template=EXAMPLE)
+        write_proposed_scope(d, (NET_A,), replace=False)
+        if state == "run_no_ack":
+            (fresh / "runs" / KEY / R3).mkdir(parents=True)
+        elif state == "hand_deny":
+            (d / "scope.deny").write_text((d / "scope.deny").read_text() + "192.0.2.9/32\n")
+        elif state == "hand_fragile":
+            (d / "scope.fragile").write_text((d / "scope.fragile").read_text() + "192.0.2.50/32\n")
+        else:
+            (d / "scope.allow").write_text("192.0.2.0/24\n")                   # no PROPOSED_MARK
+    before = tree(fresh)
+    old = {p: p.read_bytes() for p in (fresh / "sites" / KEY).rglob("*") if p.is_file()}
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R2)
+    assert doc["status"] == "ask" and doc["site"] == site_key(NET_A, MAC1, 1)
+    assert {p: p.read_bytes() for p in (fresh / "sites" / KEY).rglob("*") if p.is_file()} == old
+
+
+def test_the_cap_refuses_a_call_that_must_create_and_still_lists_covering_sites(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    for n in range(10):
+        k = site_key(NET_A, MAC1, n)
+        d = new_site(fresh / "sites", SiteDraft(name=k, display_name=f"k{n}", timezone="UTC", siem_type="none",
+                                                nuclei_templates="~/nuclei-templates"), template=EXAMPLE)
+        write_proposed_scope(d, (NET_A,), replace=False)
+        (fresh / "runs" / k / R3).mkdir(parents=True)
+    before = tree(fresh)
+    rc, doc, err = call(capsys, "--new-site")
+    assert rc == 2 and doc["status"] == "refused" and "too many sites" in err and tree(fresh) == before
+    rc, doc, err = call(capsys)
+    assert rc == 2 and doc["status"] == "ask" and len(doc["cover"]) == 10 and doc["cover_new"] is None
+    assert "scan run --site" in err and tree(fresh) == before
+
+
+def test_use_site_with_a_stale_token_or_another_site_answers_a_fresh_cover_ask(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    runs = quiet_network(monkeypatch)
+    hand_site(fresh, "aaa")
+    hand_site(fresh, "bbb")
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    ta, tb = item(doc, "aaa")["use"]["token"], item(doc, "bbb")["use"]["token"]
+    assert ta != tb                                                          # only the site name separates them
+    before = tree(fresh)
+    for argv in (["--use-site", "aaa", "--i-am-authorised", "00000000"],      # stale
+                 ["--use-site", "aaa", "--i-am-authorised", tb],              # B's token on A
+                 ["--use-site", "nope", "--i-am-authorised", ta],             # not a listed site
+                 ["--i-am-authorised", ta]):                                  # plain confirm on a cover ask
+        rc, doc, _ = call(capsys, "--run-id", R1, *argv)
+        assert rc == 2 and doc["status"] == "ask" and len(doc["cover"]) == 2 and doc["acknowledged"] is None
+        assert tree(fresh) == before and runs == []
+
+
+def test_use_site_after_the_network_changed_and_nothing_covers_is_a_plain_call(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**B))                                         # B: nothing covers it
+    quiet_network(monkeypatch)
+    hand_site(fresh, "local")                                                # covers A only
+    rc, doc, _ = call(capsys, "--use-site", "local", "--i-am-authorised", "00000000")
+    assert rc == 2 and doc["status"] == "ask" and doc["cover"] is None and doc["site"] != "local"
+    assert not (fresh / "runs").exists()
+
+
+def test_a_cidr_only_collision_takes_n1_and_a_key_site_that_no_longer_covers_is_skipped(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(ip="192.0.2.10", gw=None))                   # no gateway: a CIDR-only key
+    quiet_network(monkeypatch)
+    k0, k1 = site_key(NET_A, None), site_key(NET_A, None, 1)
+    ask_then_confirm(capsys, R1)                                             # the first client: CIDR-only key
+    assert sites_of(fresh) == [k0]
+    rc, doc, _ = call(capsys, "--run-id", R2)                                # identity not established: listed
+    assert doc["status"] == "ask" and [c["site"] for c in doc["cover"]] == [k0] and doc["site"] is None
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R2)
+    assert doc["site"] == k1 and doc["status"] == "ask"
+    (fresh / "sites" / k0 / "scope.allow").write_text("198.51.100.0/24\n")   # k0 no longer covers; k1 is an orphan
+    rc, doc, _ = call(capsys, "--run-id", R3)
+    assert doc["site"] == k1 and doc["status"] == "ask" and doc["cover"] is None
+
+
+def test_exact_winner_lists_the_others_as_also_covers_not_used(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
+    hand_site(fresh, "local")
     rc, doc, err = call(capsys, "--run-id", R2)
-    assert rc == 2 and doc["status"] == "refused" and "not implemented yet" in err
-    assert sorted(p.name for p in (fresh / "sites").iterdir()) == before
-    assert not (fresh / "runs" / KEY / R2).exists()
+    assert doc["site"] == KEY and doc["cover"] is None and doc["status"] == "ask"
+    assert any("also covers" in l and "local" in l and "not used" in l for l in doc["screen"]["lines"])
+
+
+def test_two_exact_matches_are_listed_never_silently_reused(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
+    call(capsys, "--new-site", "--run-id", R2)
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R2, "--i-am-authorised",
+                      call(capsys, "--new-site", "--run-id", R2)[1]["screen"]["token"])
+    k1 = site_key(NET_A, MAC1, 1)
+    assert doc["status"] == "ran" and doc["site"] == k1                      # a second client behind one MAC
+    before = tree(fresh)
+    rc, doc, _ = call(capsys, "--run-id", R3)
+    assert rc == 2 and doc["status"] == "ask" and {c["site"] for c in doc["cover"]} == {KEY, k1}
+    assert doc["site"] is None and tree(fresh) == before
+    a, b = item(doc, KEY), item(doc, k1)
+    assert a["use"]["token"] != b["use"]["token"]
+    rc, doc, _ = call(capsys, "--run-id", R3, "--use-site", KEY, "--i-am-authorised", b["use"]["token"])
+    assert doc["status"] == "ask" and tree(fresh) == before                  # B's token never confirms A
+    rc, doc, _ = call(capsys, "--run-id", R3, "--use-site", KEY, "--i-am-authorised", a["use"]["token"])
+    assert doc["status"] == "ran" and doc["site"] == KEY and (fresh / "runs" / KEY / R3).is_dir()
+
+
+def test_unusable_coverers_are_listed_with_why_and_the_call_is_not_refused(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    hand_site(fresh, "small", allow=("192.0.2.0/25",))
+    hand_site(fresh, "big", allow=("192.0.0.0/16",))
+    hand_site(fresh, "odd", allow=("not a cidr",))
+    hand_site(fresh, "usable")
+    rc, doc, _ = call(capsys)
+    assert rc == 2 and doc["status"] == "ask" and doc["cover_new"] is not None
+    for name in ("small", "big", "odd"):
+        it = item(doc, name)
+        assert it["use"] is None and it["why"] and it["created_kind"] == "modified"
+        assert datetime.fromisoformat(it["created"]).utcoffset() is not None
+    assert item(doc, "usable")["use"] is not None and item(doc, "usable")["why"] is None
+
+
+def test_plain_confirms_never_scan_on_a_cover_ask_or_after_new_site(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    runs = quiet_network(monkeypatch)
+    hand_site(fresh, "local")
+    rc, doc, _ = call(capsys, "--new-site", "--run-id", R1)
+    t2 = doc["screen"]["token"]
+    before = tree(fresh)
+    rc, doc, _ = call(capsys, "--run-id", R1, "--i-am-authorised", t2)       # T2 without --new-site
+    assert rc == 2 and doc["status"] == "ask" and doc["cover"] is not None and doc["acknowledged"] is None
+    assert tree(fresh) == before and runs == []
+
+
+def test_the_held_remove_set_rides_on_every_again_and_the_repeat_does_not_choose_again(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, with_iface(texts(**A), "eth1", "198.51.100.10/24"))
+    runs = quiet_network(monkeypatch)
+    hand_site(fresh, "local")
+    rc, doc, _ = call(capsys, "--remove", NET_B, "--run-id", R1)
+    assert doc["status"] == "ask" and doc["cover"] is not None
+    held = f"--remove {NET_B}"
+    assert held in doc["cover"][0]["use"]["again"] and held in doc["cover_new"]["again"]
+    rc, doc2, _ = call(capsys, "--remove", NET_B, "--run-id", R1, "--use-site", "local",
+                       "--i-am-authorised", doc["cover"][0]["use"]["token"])
+    assert doc2["status"] == "ran" and doc2["site"] == "local"
+    rc, doc3, _ = call(capsys, "--remove", NET_B, "--new-site", "--run-id", R2)
+    assert doc3["status"] == "ask" and held in doc3["again"]

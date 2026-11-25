@@ -53,6 +53,9 @@ def test_a_token_hashed_before_the_site_bind_asks_once_more_through_quickstart(f
     runs = quiet_network(monkeypatch)
     rc, doc, _ = quick_json(capsys)
     new = doc["screen"]["token"]
+    anchor = hashlib.sha256(json.dumps(doc["screen"]["binds"], sort_keys=True,
+                                       separators=(",", ":")).encode()).hexdigest()[:8]
+    assert anchor == new                                  # the formula: the token IS the hash of `binds`
     old = {k: v for k, v in doc["screen"]["binds"].items() if k != "site"}
     old_token = hashlib.sha256(json.dumps(old, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:8]
     assert old_token != new and "site" in doc["screen"]["binds"]

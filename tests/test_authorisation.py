@@ -998,6 +998,8 @@ def test_pre_upgrade_screen_token_asks_once_more(env, monkeypatch, capsys):
     sites, runs = env
     site = make_site(sites, name="lab")
     hashed = snapshot(site, net(**A)).hashed()
+    assert hashlib.sha256(json.dumps(hashed, sort_keys=True, separators=(",", ":")).encode()
+                          ).hexdigest()[:8] == network_token(site, net(**A))   # the formula the old token leaves
     old = {k: v for k, v in hashed.items() if k != "site"}
     old_token = hashlib.sha256(json.dumps(old, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:8]
     assert old_token != network_token(site, net(**A))
