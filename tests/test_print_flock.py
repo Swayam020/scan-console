@@ -109,3 +109,18 @@ def test_scan_report_gives_the_print_lock_back_so_a_second_in_process_call_is_no
     assert cli.main(["report", str(run_dir)]) == 0
     assert cli.main(["report", str(run_dir)]) == 0
     acquire_print(run_dir).release()
+
+
+def test_the_scan_report_refusal_keeps_the_page_prefix_and_says_how_to_find_an_orphaned_chrome(
+        site, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """NEXT 109 N1: PRINT_BUSY stays the prefix (net.js matches it); the recovery hint follows."""
+    run_dir = _analysed_run(tmp_path)
+    _fake_print(monkeypatch)
+    held = acquire_print(run_dir)
+    capsys.readouterr()
+    try:
+        assert cli.main(["report", str(run_dir)]) == 2
+    finally:
+        held.release()
+    err = capsys.readouterr().err
+    assert f"scan report: {PRINT_BUSY}" in err and "pgrep -f" in err and "the resolved run folder" in err

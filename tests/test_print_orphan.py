@@ -65,7 +65,7 @@ def test_a_purge_keeps_a_run_whose_print_lock_is_held_even_with_no_site_lock_any
     try:
         plan = purge.build_plan(site, d, policy=site.retention, filters={}, now=NOW)
         assert [e.site_rel for e in plan.entries if e.run_id == old] == []          # nothing of it is planned
-        assert plan.protected.get(old) == purge.RUNNING if hasattr(plan, "protected") else True
+        assert any(k.site_rel == old and k.cls == purge.RUN_CLASS and k.reason == purge.RUNNING for k in plan.kept)
     finally:
         orphan.release()
     again = purge.build_plan(site, d, policy=site.retention, filters={}, now=NOW)
@@ -121,6 +121,9 @@ def test_the_registered_fd_is_found_through_a_relative_or_symlinked_path_and_gon
 def test_render_pdf_passes_exactly_the_lock_fd_when_the_pdf_path_is_symlinked_in(tmp_path, page_files):  # noqa: F811
     from test_report_render import FakeChrome
     html_path, pdf_path = page_files
+    other = tmp_path / "other"
+    other.mkdir()
+    pdf_path.symlink_to(other / "report.pdf")         # report.pdf is a link: its resolved folder is NOT the locked one
     lock = acquire_print(pdf_path.parent)
     try:
         printed = FakeChrome()
@@ -128,3 +131,25 @@ def test_render_pdf_passes_exactly_the_lock_fd_when_the_pdf_path_is_symlinked_in
         assert printed.calls[0][1]["pass_fds"] == (lock.fd,)
     finally:
         lock.release()
+
+
+def test_print_held_fails_closed_when_it_cannot_tell(tmp_path, monkeypatch):
+    """NEXT 109 M1: a delete decision never reads 'unknown' as 'not printing'."""
+    import errno
+    import fcntl
+    import os
+    from scanengine import sitelock
+    run = tmp_path / "run"
+    run.mkdir()
+    assert sitelock.print_held(tmp_path / "nowhere") is False                    # no such folder: nothing to protect
+
+    def denied(*a, **k):
+        raise PermissionError(errno.EACCES, "denied")
+    monkeypatch.setattr(os, "open", denied)
+    assert sitelock.print_held(run) is True
+    monkeypatch.undo()
+
+    def no_locks(*a, **k):
+        raise OSError(errno.ENOLCK, "no locks available")
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    assert sitelock.print_held(run) is True

@@ -76,7 +76,7 @@ def acquire(site_dir: Path, *, shared: bool, block: bool = False) -> SiteLock:
 
 PRINT_BUSY = "a report is being made for this run; try again when it is done"
 PRINT_ORPHAN_HINT = ("a print that stays held after the engine died is an orphaned Chrome still holding the lock: "
-                     "find it with pgrep -f -- '--user-data-dir=<run folder>/.chrome-' and kill it")
+                     "find it with pgrep -f -- '--user-data-dir=<the resolved run folder>/.chrome-' and kill it")
 
 
 def acquire_print(run_dir: Path) -> SiteLock:
@@ -125,14 +125,14 @@ def print_held(run_dir: Path) -> bool:
     dashboard must not call it, because a probe could make a concurrent console print answer PRINT_BUSY."""
     try:
         fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except (FileNotFoundError, NotADirectoryError):
+        return False                          # the folder is not there (or not a folder): nothing to print into
     except OSError:
-        return False                          # no such folder: nothing to be printing into
+        return True                           # EACCES, EMFILE ...: cannot tell, and a purge deletes: keep the run
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
     except OSError:
-        return False
+        return True                           # BlockingIOError is 'held'; ENOLCK, EINTR ... cannot tell: keep the run
     finally:
         os.close(fd)                           # closing releases a lock the probe itself took
     return False
