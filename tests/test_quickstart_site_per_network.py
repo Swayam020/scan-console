@@ -7,13 +7,17 @@ RFC 5737 addresses only. An autouse fixture makes `hostnet.run` raise, so nothin
 import hashlib
 import json
 from argparse import Namespace
+from datetime import datetime
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scanengine import cli, hostnet, scopeprop
-from test_authorisation import texts
-from test_quickstart import NET_A, NET_B, SITE, fresh, run_calls  # noqa: F401  (fresh is a fixture)
+from scanengine.onboarding import PROPOSED_MARK, SiteDraft, new_site, write_proposed_scope
+from scanengine.sitekey import site_key
+from test_authorisation import MAC1, MAC2, texts
+from test_quickstart import NET_A, NET_B, SITE, fresh, quiet_network, run_calls  # noqa: F401  (fresh is a fixture)
 from test_quickstart_json import FLAG_KEYS, KEYS, quick_json
 from test_run_free_mode import A, B, on_host, with_iface
 
@@ -131,16 +135,6 @@ def test_a_run_id_that_exists_under_any_site_is_refused_before_anything_is_writt
     assert tree(fresh) == before and doc["site"] is None and not (fresh / "sites" / "local").exists()
 
 
-def test_the_one_network_path_fails_closed_until_the_flow_is_built(fresh, monkeypatch, capsys):
-    """Interim stub (plan T4): a named refusal, nothing written, never a scan and never the old path."""
-    on_host(monkeypatch, texts(**A))
-    called = run_calls(monkeypatch)
-    rc, doc, err = quick_json(capsys, *FLAG)
-    assert rc == 2 and doc["status"] == "refused" and "not implemented yet" in err
-    assert called == [] and doc["screen"] is None
-    writes_nothing(fresh, doc)
-
-
 def test_host_is_read_once_per_call(fresh, monkeypatch, capsys):
     reads = []
     real = scopeprop.read_host
@@ -159,3 +153,163 @@ def test_without_the_flag_nothing_changes_site_defaults_to_local_and_keys_stay(f
     assert doc["site"] == "local" == SITE and set(doc) == KEYS and "cover" not in doc
     rc, doc, _ = quick_json(capsys, "--site", "lab")
     assert doc["site"] == "lab" and set(doc) == KEYS
+
+
+# -- T5: selection, create/reuse, always-confirm, widened (spec §3 step 7, §4.2, §5) ----------------------
+
+KEY = site_key(NET_A, MAC1)
+R1, R2, R3 = "20261125_120001", "20261125_120002", "20261125_120003"
+EXAMPLE = Path(__file__).resolve().parents[1] / "sites" / "example"
+
+
+def call(capsys, *argv):
+    """A flag-mode call: one shared assertion for the whole file, no answer has the `widened` status."""
+    rc, doc, err = quick_json(capsys, *FLAG, *argv)
+    assert doc["status"] != "widened"
+    return rc, doc, err
+
+
+def key_dir(fresh) -> Path:
+    return fresh / "sites" / KEY
+
+
+def ask_then_confirm(capsys, run_id):
+    rc, doc, _ = call(capsys, "--run-id", run_id)
+    assert rc == 2 and doc["status"] == "ask"
+    rc, doc, _ = call(capsys, "--run-id", run_id, "--i-am-authorised", doc["screen"]["token"])
+    assert rc == 0 and doc["status"] == "ran"
+    return doc
+
+
+def test_first_call_makes_the_key_site_asks_and_leaves_no_run_folder(fresh, monkeypatch, capsys):
+    reads = []
+    on_host(monkeypatch, texts(**A))
+    inner = scopeprop.read_host
+    monkeypatch.setattr(scopeprop, "read_host", lambda *a, **k: (reads.append(1), inner())[1])
+    called = run_calls(monkeypatch)
+    rc, doc, err = call(capsys, "--run-id", R1)
+    assert rc == 2 and doc["status"] == "ask" and doc["site"] == KEY and doc["site_created"] is True
+    assert KEY.startswith("net-") and "192" not in KEY and doc["cover"] is None and doc["cover_new"] is None
+    assert doc["screen"]["token"] and doc["screen"]["binds"]["site"] == KEY
+    assert doc["proposal"]["site"] == KEY and doc["proposal"]["written"] is True
+    assert called == [] and not (fresh / "runs").exists()                    # a site folder, no run folder
+    cfg = yaml.safe_load((key_dir(fresh) / "site.yml").read_text())
+    assert cfg["display_name"] == f"Network {NET_A}" and cfg["siem"] == {"type": "none"}
+    assert datetime.fromisoformat(cfg["created"]).utcoffset() is not None
+    assert (key_dir(fresh) / "scope.allow").read_text().splitlines()[0] == PROPOSED_MARK
+    assert len(reads) == 1
+
+
+def test_confirming_runs_in_runs_site_run_id_with_the_id_unchanged(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    doc = ask_then_confirm(capsys, R1)
+    assert doc["site"] == KEY and doc["site_created"] is False and doc["run_id"] == R1
+    assert Path(doc["run_dir"]) == fresh / "runs" / KEY / R1 and (fresh / "runs" / KEY / R1).is_dir()
+
+
+def test_always_confirm_even_for_an_acknowledged_unchanged_network(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
+    rc, doc, _ = call(capsys, "--run-id", R2)                      # same network, same gateway, acknowledged
+    assert rc == 2 and doc["status"] == "ask" and doc["asked_again"] == [] and doc["site"] == KEY
+    token = doc["screen"]["token"]
+    assert not (fresh / "runs" / KEY / R2).exists()
+    rc, doc, _ = call(capsys, "--run-id", R2, "--i-am-authorised", "00000000")      # a stale token
+    assert rc == 2 and doc["status"] == "ask" and doc["screen"]["token"] == token
+    assert not (fresh / "runs" / KEY / R2).exists()
+    rc, doc, _ = call(capsys, "--run-id", R2, "--i-am-authorised", token)
+    assert rc == 0 and doc["status"] == "ran" and (fresh / "runs" / KEY / R2).is_dir()
+
+
+def test_widened_is_one_screen_with_a_widened_field_and_line_then_scans(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    d = new_site(fresh / "sites", SiteDraft(name=KEY, display_name="x", timezone="UTC", siem_type="none",
+                                            nuclei_templates="~/nuclei-templates"), template=EXAMPLE)
+    write_proposed_scope(d, ("192.0.2.0/25",), replace=False)          # machine-written, smaller: an orphan
+    rc, doc, err = call(capsys, "--run-id", R1)
+    assert rc == 2 and doc["status"] == "ask" and doc["site"] == KEY
+    assert doc["widened"] == {"was": ["192.0.2.0/25"], "now": NET_A}
+    assert any(l.strip().startswith("widened:") for l in doc["screen"]["lines"]) and "widened:" in err
+    rc, doc, _ = call(capsys, "--run-id", R1, "--i-am-authorised", doc["screen"]["token"])
+    assert rc == 0 and doc["status"] == "ran"                          # one click: the second call scans
+
+
+def test_refusals_after_the_choice_carry_the_site(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    # a managed site that covers the network
+    rc, doc, _ = call(capsys)
+    (key_dir(fresh) / "engagements" / "e1.yml").write_text("id: e1\n")
+    rc, doc, err = call(capsys)
+    assert rc == 2 and doc["status"] == "refused" and doc["site"] == KEY and "managed" in err
+    (key_dir(fresh) / "engagements" / "e1.yml").unlink()
+    # a covering site that will not load
+    broken = fresh / "sites" / "broken"
+    broken.mkdir()
+    (broken / "scope.allow").write_text("192.0.2.0/24\n")
+    (broken / "site.yml").write_text("name: [broken\n")
+    rc, doc, err = call(capsys)
+    assert rc == 2 and doc["status"] == "refused" and doc["site"] == "broken" and "broken" in err
+
+
+def test_the_cmd_run_run_id_race_carries_the_site(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    token = doc["screen"]["token"]
+    real = cli.cmd_run
+
+    def racing(args):
+        (fresh / "runs" / KEY / R1).mkdir(parents=True)               # another caller won the id
+        return real(args)
+    monkeypatch.setattr(cli, "cmd_run", racing)
+    rc, doc, err = call(capsys, "--run-id", R1, "--i-am-authorised", token)
+    assert rc == 2 and doc["status"] != "ran" and doc["site"] == KEY and "already exists" in err
+
+
+def test_an_exact_winner_whose_allow_is_not_the_network_is_refused_and_never_rewritten(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
+    allow = key_dir(fresh) / "scope.allow"
+    allow.write_text(f"{PROPOSED_MARK}\n192.0.2.0/25\n")           # marked, hand-narrowed
+    before = allow.read_bytes()
+    rc, doc, err = call(capsys, "--run-id", R2)
+    assert rc == 2 and doc["status"] == "refused" and doc["site"] == KEY and "192.0.2.0/25" in err
+    assert allow.read_bytes() == before and not (fresh / "runs" / KEY / R2).exists()
+
+
+def test_reuse_keeps_deny_and_fragile_bytes_added_lines_pass_removed_lines_ask(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
+    deny = key_dir(fresh) / "scope.deny"
+    plain = deny.read_bytes()
+    deny.write_bytes(plain + b"192.0.2.9/32\n")
+    added = deny.read_bytes()
+    rc, doc, _ = call(capsys, "--run-id", R2)
+    assert doc["asked_again"] == [] and deny.read_bytes() == added               # an added line passes
+    ask = doc["screen"]["token"]
+    rc, doc, _ = call(capsys, "--run-id", R2, "--i-am-authorised", ask)
+    assert doc["status"] == "ran"
+    deny.write_bytes(plain)                                                      # the line is removed
+    rc, doc, _ = call(capsys, "--run-id", R3)
+    assert doc["status"] == "ask" and any("scope.deny" in r for r in doc["asked_again"])
+    assert deny.read_bytes() == plain
+
+
+def test_a_changed_gateway_does_not_make_a_new_site_until_the_cover_ask_exists(fresh, monkeypatch, capsys):
+    """Interim (T5): the old site still covers the network, so the call is the named refusal and creates
+    no second site."""
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
+    before = sorted(p.name for p in (fresh / "sites").iterdir())
+    on_host(monkeypatch, texts(**A, mac=MAC2))
+    rc, doc, err = call(capsys, "--run-id", R2)
+    assert rc == 2 and doc["status"] == "refused" and "not implemented yet" in err
+    assert sorted(p.name for p in (fresh / "sites").iterdir()) == before
+    assert not (fresh / "runs" / KEY / R2).exists()
