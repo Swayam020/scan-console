@@ -36,6 +36,13 @@ NO_AUTHORITY = (f"no engagement and no acknowledgement: run scan quickstart --si
 NAMES_REFUSED = "free mode scans the detected network only; names need an engagement"
 
 
+@pytest.fixture(autouse=True)
+def _no_host_route(monkeypatch, host_backstop):
+    """Run start's `ip -4 route get` (cli.scanner_route_for, cli.py:552) is never the real host's; and any
+    command that still reaches `hostnet.subprocess` fails loudly and is asserted empty at teardown."""
+    monkeypatch.setattr(cli, "scanner_route_for", lambda *a, **k: ("192.0.2.10", "eth0"))
+
+
 def on_link(ip, dev="eth0", src="192.0.2.10"):
     """The kernel's `ip -4 route get IP` answer for an address on `dev`'s own link."""
     return f"{ip} dev {dev} src {src} uid 0\n    cache\n"

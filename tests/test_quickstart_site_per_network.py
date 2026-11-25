@@ -580,11 +580,11 @@ def test_the_held_remove_set_is_in_every_choice_and_stderr_line_and_not_duplicat
 
 
 def test_a_gateway_lladdr_that_is_not_a_mac_is_a_named_refusal_with_nothing_written(fresh, monkeypatch, capsys):
-    on_host(monkeypatch, texts(**A, mac="10.0.0.2"))                  # a gre1-style neighbour
+    on_host(monkeypatch, texts(**A, mac="198.51.100.2"))                  # a gre1-style neighbour
     before = tree(fresh)
     rc, doc, err = call(capsys)
     assert rc == 2 and doc["status"] == "refused" and doc["site"] is None and tree(fresh) == before
-    assert doc["refusals"] == ["quickstart: the gateway's link-layer address '10.0.0.2' is not a MAC address; nothing written"]
+    assert doc["refusals"] == ["quickstart: the gateway's link-layer address '198.51.100.2' is not a MAC address; nothing written"]
     assert "Traceback" not in err
 
 
@@ -617,6 +617,29 @@ def test_the_estimate_counts_only_the_networks_left_after_remove(fresh, monkeypa
     assert doc["status"] == "choose"
     assert doc["proposal"]["discover_estimate_s"] == estimate.estimate("discover", {"targets": 253 + 253}, resolved)
     assert doc["proposal"]["discover_estimate_s"] != estimate.estimate("discover", {"targets": 3 * 253}, resolved)
+
+
+def test_this_networks_own_drafts_that_hold_lines_are_not_listed_as_coverers(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    (key_dir(fresh) / "scope.fragile").write_text((key_dir(fresh) / "scope.fragile").read_text() + PLC2 + "\n")
+    rc, doc, _ = call(capsys, "--run-id", R1)                          # same family: reused as it stands
+    assert doc["cover"] is None and doc["site"] == KEY and sites_of(fresh) == [KEY]
+
+
+def test_an_emptied_draft_with_a_comment_line_counts_as_edited_a_bare_one_does_not(fresh, monkeypatch, capsys):
+    from scanengine.sitekey import holds_lines
+    on_host(monkeypatch, texts(**A))
+    call(capsys, "--run-id", R1)
+    f = key_dir(fresh) / "scope.fragile"
+    header = f.read_text()
+    assert not holds_lines(key_dir(fresh))                              # bare header: not yet unioned
+    f.write_text(header + "# kept empty on purpose\n")
+    assert holds_lines(key_dir(fresh))                                  # a comment line = edited, never re-unioned
+    before = f.read_bytes()
+    hand_site(fresh, "local", fragile=(PLC2,))
+    call(capsys, "--run-id", R1)
+    assert f.read_bytes() == before
 
 
 def test_a_confirmed_run_makes_no_host_call(fresh, monkeypatch, capsys):
@@ -926,7 +949,7 @@ def test_contract_lists_the_flag_contract():
                    "null on a cover `ask`", "`# from site a, b`", "`binds.deny`", "Naming no site", "the key cap",
                    "`\"<site>: <reason>\"`", "until a site is chosen", "sites with no confirmation follow, by name",
                    "[--profile P]", "`proposal.site` under the flag", "A draft is reused as it stands", "may EQUAL the token", "never resends a token", "the lines it lacks",
-                   "a bad or taken `--run-id`"):
+                   "a bad or taken `--run-id`", "to keep an emptied draft emptied, leave a comment line"):
         assert needle in text, needle
     assert "site` is null until a site is chosen" in text and "`binds` gains `site`" in text
 
