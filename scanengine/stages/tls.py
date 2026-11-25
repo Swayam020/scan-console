@@ -339,7 +339,7 @@ def _finish_counts(ctx, todo, issues, checked, failed, skipped, errors, skip_rea
 def run(ctx: StageContext) -> StageResult:
     result = _run(ctx)
     if result.state != "skipped":
-        # run.json records where the parallelism came from (the warning only reaches a log)
+        # run.json records where the parallelism came from (no run warning says it, NEXT 76)
         result.counts["parallel_source"] = ctx.tls_parallel_source
     return result
 

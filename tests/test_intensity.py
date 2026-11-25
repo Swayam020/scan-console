@@ -60,7 +60,7 @@ def test_resolve_min_of_site_and_engagement():
 def test_resolve_engagement_higher_than_site_does_not_raise():
     got, notes = resolve_intensity(Intensity(40, 8), Intensity(80, 20))
     assert (got.web_rps, got.web_concurrency) == (40, 8)
-    assert [n for n in notes if "tls_parallel" not in n] == []   # min() keeps the site; no cap
+    assert notes == []                                           # min() keeps the site; no cap
 
 
 def test_resolve_site_above_ceiling_is_clamped_and_noted():
