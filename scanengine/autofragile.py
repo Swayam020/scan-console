@@ -8,9 +8,12 @@ Two pure functions, the pipeline's hand-off (Z5) and the ports stage (Z3) call t
   site), no built-in signature at all, no OUI table while on-link hosts exist, a table that names
   no maker of 5 or more on-link MACs (RZ-11), or a run folder whose
   hosts.json / ports.json cannot be read raises AutoFragileError and classifies nothing.
-- extra_ports(): the ports stage's one extra call's list: the profile's extra ports, the site's
+- extra_ports(): the ports stage's extra call's list (since DQ1 for the hosts the site does not
+  list fragile): the profile's extra ports, the site's
   `ports: extra:`, then every port of a built-in signature (27), once each; none for `full` with
   naabu, which lists every port already. A broken ruleset raises: the list would be short.
+- own_extra_ports(): the profile's and the site's part of that list alone, no signature port they
+  do not name themselves: what a host the site lists fragile gets (DQ1, ports stage).
 - extra_ports_or_why(): the same list from the rules files themselves, never raising: on a ruleset
   that cannot be loaded or checked, (what the ports stage will really scan: the profile's and the
   site's ports alone, the reason). The ports stage (Z3) and the estimate (Z4) both call it, so the
@@ -108,6 +111,16 @@ def signature_ports(ruleset: RuleSet) -> list[int]:
                               for key in ("ports_any", "ports_all") for p in s.when.get(key, [])))
 
 
+def own_extra_ports(profile: dict, ports_extra, naabu: bool) -> list[int]:
+    """The profile's extra ports then the site's `ports: extra:`, once each, in that order; [] for
+    a `full` profile with naabu. A signature port is in it only when one of the two names it: the
+    list a host the site lists fragile gets (DQ1), and the whole list when the ruleset is broken."""
+    if profile.get("top_ports", 100) == "full" and naabu:
+        return []
+    return list(dict.fromkeys([*(int(p) for p in (profile.get("extra_ports") or [])),
+                               *(int(p) for p in (ports_extra or ()))]))
+
+
 def extra_ports(profile: dict, ports_extra, ruleset: RuleSet, naabu: bool) -> list[int]:
     """The ports stage's extra list (RZ-4): the profile's, the site's, then the signature ports;
     [] for a `full` profile with naabu (it lists 1-65535). `full` without naabu is capped at nmap's
@@ -115,8 +128,7 @@ def extra_ports(profile: dict, ports_extra, ruleset: RuleSet, naabu: bool) -> li
     _check_ruleset(ruleset)
     if profile.get("top_ports", 100) == "full" and naabu:
         return []
-    return list(dict.fromkeys([*(int(p) for p in (profile.get("extra_ports") or [])),
-                               *(int(p) for p in (ports_extra or ())),
+    return list(dict.fromkeys([*own_extra_ports(profile, ports_extra, naabu),
                                *signature_ports(ruleset)]))
 
 
@@ -131,7 +143,4 @@ def extra_ports_or_why(profile: dict, ports_extra, config_dir: Path, site_rules:
                                                              site_rules), naabu), None
     except Exception as exc:            # fail closed, never a crash: the caller records the reason
         why = f"{type(exc).__name__}: {exc}"
-    if profile.get("top_ports", 100) == "full" and naabu:
-        return [], why
-    return list(dict.fromkeys([*(int(p) for p in (profile.get("extra_ports") or [])),
-                               *(int(p) for p in (ports_extra or ()))])), why
+    return own_extra_ports(profile, ports_extra, naabu), why

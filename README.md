@@ -60,7 +60,8 @@ refused, each naming its run.
   tool, rates and limits injected by the guard (an engagement can only lower them), every call in
   the site's `audit.jsonl`.
 - **Fragile hosts** (`scope.fragile`) get discovery and port listing only: no version, SMB, web, TLS
-  or SSH probe.
+  or SSH probe. Hosts the site lists fragile also get no signature-only ports (the auto-fragile
+  signatures' OT and device ports), only the profile's and the site's extra ports.
 - **The scanner also finds fragile hosts itself** (auto-fragile): right after port listing and
   before any deep probe, a host that matches a built-in or site signature (its open ports, its ping
   reply and, for a host on the local network, its network card's maker) is treated as
@@ -301,7 +302,10 @@ ports and not on 80/443. `ports: {extra: cdn}` names a list `config/ports.yml` h
 site's own list. Those ports get a **second** call of the ports stage's own — naabu with `-p` and
 its own `naabu-extra.json`, whose open ports nmap confirms together with the first call's, or,
 with no naabu, a second nmap scan writing `ports-extra.xml` — so a site with no `ports:` block
-scans exactly the ports it scans today. `run.json` records the list as `ports_extra` at run start,
+scans exactly the ports it scans today. That call also lists the auto-fragile signature ports, so
+it covers only the hosts the site does not list fragile; the site-fragile ones get a call of
+their own (`naabu-extra-fragile.json` / `ports-extra-fragile.xml`) with the profile's and the
+site's ports alone. `run.json` records the list as `ports_extra` at run start,
 and the ports counts carry `extra_ports`. An unknown key inside `ports:`, a preset name
 `config/ports.yml` does not list, a port that is not a plain integer 1-65535, or an empty list is
 a site load error.

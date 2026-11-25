@@ -29,6 +29,7 @@ LOCAL = datetime.now().astimezone().tzinfo      # run_id_time reads an id as loc
 # `.log` / `.xml` / `.tmp` bulk is raw by pattern, the output a tool handed us is raw by name, and
 # a raw tool's whole working directory (`.nxc/`) is raw by its prefix.
 RAW = ("discover.xml", "discover.log", "ports.xml", "ports.log", "naabu.json", "naabu.log",
+       "naabu-extra.json", "naabu-extra-fragile.json", "ports-extra-fragile.failed.xml",
        "versions.xml", "versions.log", "smb.log", "httpx.json", "httpx.log",
        "web-pass-a.log", "web-pass-b.log", "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl",
        "nuclei.jsonl", "nuclei-carried.jsonl", "run.json.tmp", "vulns.json.tmp",

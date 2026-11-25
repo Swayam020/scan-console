@@ -8,12 +8,14 @@ Without naabu (missing, or rejected by the identity check): the M1 nmap scan, un
 
 extra_ports (AI1): an AI tool's default port is nowhere near nmap's top 1000 (Ollama 11434,
 Gradio/Langflow 7860, ComfyUI 8188, MCP Inspector 6274, Qdrant 6333), so a profile can name ports
-to look for on top of the top-N list: ONE more guarded call for exactly those ports, into the same
-two files (naabu-extra.json / ports-extra.xml) and the same merge. A site's `ports: extra:`
-(run.json `ports_extra`) joins that same call: the one extra call scans the union of the two lists,
-so a site and a profile can never write the same files twice. A second call that fails keeps
-everything the first call found — the counts say `extra_ports: failed: <tool> exited N` — but since
-Z3 it is no longer harmless (below).
+to look for on top of the top-N list: one more guarded call for exactly those ports, into its own
+files (naabu-extra.json / ports-extra.xml) and the same merge. A site's `ports: extra:`
+(run.json `ports_extra`) joins that same call: it scans the union of the two lists, so a site and a
+profile can never write the same files twice. Since DQ1 (below) it covers the live addresses the
+site does not list fragile, and the site-fragile ones get a call of their own with the same two
+lists and no signature-only port. An extra call that fails keeps everything the top-N call found
+— the counts say `extra_ports: failed: <tool> exited N` — but since Z3 it is no longer harmless
+(below).
 
 Signature ports (Z0 Z3, RZ-4): the auto-fragile signatures' TCP ports (autofragile.extra_ports, 27
 today) join that one extra call for every profile, `full` without naabu included (nmap caps it at
@@ -29,12 +31,39 @@ address with none of 22, 445 or 3389 confirmed is recorded in the counts as
 prints `auto_fragile_fallback_count`) and the stage is partial. This stage cannot widen the scope:
 the hand-off after `ports` reads that field. A guard refusal or a tool that cannot start (Refused,
 OSError) still fails the stage, unretried (RZ-12): no deep stage runs after a failed `ports`.
+
+Site-fragile hosts (DQ1, PEN-RECS-24N-2): a live address inside any network of the site's own
+`scope.fragile` (ctx.scope.fragile, read directly: never is_fragile, whose auto-fragile set the Z5
+hand-off fills only after this stage, so a change to when it fills cannot widen this) gets no
+signature-only port. The signature ports are there so classification can spot UNKNOWN fragile
+devices; a host the site already lists needs none, so poking its OT ports (502, 102, 44818, ...) is
+exposure with no use. So the extra call above runs on the other live addresses only (none left: no
+call), and a second guarded extra call runs on the site-fragile ones with only the profile's and
+the site's extra ports, in that order (autofragile.own_extra_ports; a signature port one of those
+two lists names stays in). It runs only when both its hosts and that list are non-empty (`quick`
+names no port, so with no site extras the site-fragile hosts get no extra call at all), has its own
+files (naabu-extra-fragile.json / .log, ports-extra-fragile.xml / .log / .failed.xml) and merges
+the same way (into naabu's open ports before the confirmation; through derive without naabu). It
+is retried like the first (_one_retry), but its failure is NOT the fallback: those hosts are
+fragile already, so all that is lost is the AI/site port listing on them. The counts say
+`extra_ports_fragile: failed: ...` and the stage is partial. Under one nmap slot (`today`) the
+site-fragile hosts are confirmed in their own call (ports-fragile.xml), so the one-call union of
+the others' open ports never reaches them. With no site-fragile live host every argv, file and
+count is the same as before. `full` with naabu is unchanged: no extra call at all (naabu lists
+1-65535 on every host by design) and main's one confirmation, since every port was listed on
+every host already and the split would buy nothing. A broken ruleset leaves only the profile's and the site's ports,
+the list a site-fragile host may get anyway: one call over every live address, as before. Time:
+the estimate keeps its upper bound (every live host times the whole extra list); the split only
+removes probes (site-fragile hosts x the signature-only ports), and the second call, when it runs,
+adds one tool start (plus, under `today`, one more nmap start for the confirmation). Its own
+ceiling (NAABU_TIMEOUT / NMAP_TIMEOUT, retry included) bounds it, like the first call's.
 """
 import json
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 from xml.etree.ElementTree import ParseError
 
 from scanengine import autofragile
@@ -42,7 +71,7 @@ from scanengine.grammar import Refused
 from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
 from scanengine.parsers import jsonl, parse_naabu, parse_nmap
-from scanengine.scope import ip_key
+from scanengine.scope import Scope, ip_key, parse_ipv4
 from scanengine.stages import StageContext, StageResult, confirmed_only, timeout_reason, usable
 
 NMAP_TOP_MAX = 1000          # the nmap grammar's --top-ports ceiling
@@ -50,6 +79,30 @@ CAPPED = f"full range needs naabu; nmap scanned the top {NMAP_TOP_MAX}"
 EXTRA_JSON, EXTRA_XML = "naabu-extra.json", "ports-extra.xml"    # the extra_ports call's own files
 EXTRA_LOG, EXTRA_XML_LOG = "naabu-extra.log", "ports-extra.log"
 EXTRA_XML_FAILED = "ports-extra.failed.xml"     # a failed extra call's output, kept as raw, never merged
+
+
+class _Extra(NamedTuple):
+    """One extra call's files (naabu path: json, log; nmap path: xml, xml_log, xml_failed) and the
+    count keys it reports under (its outcome, the first try's failure, naabu's torn lines)."""
+    json: str
+    log: str
+    xml: str
+    xml_log: str
+    xml_failed: str
+    count: str
+    retry: str
+    unparsed: str
+
+
+# the extra call on every live address the site does not list fragile (AI1 + site + signatures)
+FIRST = _Extra(EXTRA_JSON, EXTRA_LOG, EXTRA_XML, EXTRA_XML_LOG, EXTRA_XML_FAILED,
+               "extra_ports", "extra_retry", "extra_unparsed")
+# DQ1: the call on the site-fragile ones, the profile's and the site's ports alone
+FRAG = _Extra("naabu-extra-fragile.json", "naabu-extra-fragile.log", "ports-extra-fragile.xml",
+              "ports-extra-fragile.log", "ports-extra-fragile.failed.xml",
+              "extra_ports_fragile", "extra_fragile_retry", "extra_fragile_unparsed")
+# DQ1, one nmap slot (`today`): the site-fragile hosts' own confirmation call
+CONFIRM_FRAG_XML, CONFIRM_FRAG_LOG = "ports-fragile.xml", "ports-fragile.log"
 # how long each tool may take before the stage gives up on it (audit 8): naabu lists ports fast,
 # nmap's connect scan of the found ones is the slower half, and neither may hang the run
 NAABU_TIMEOUT = 30 * 60
@@ -75,16 +128,49 @@ def run(ctx: StageContext) -> StageResult:
     # could not be read: the same helper the estimate bills from (Z4)
     extra, broken = autofragile.extra_ports_or_why(ctx.profile, ctx.ports_extra, ctx.config_dir,
                                                    ctx.site_rules, naabu is not None)
+    # DQ1: the site-fragile live addresses get the profile's and the site's ports alone. With a
+    # broken ruleset `extra` already is exactly that list (extra_ports_or_why), so splitting would
+    # only add a tool start for the same ports: one call over every address stays, as before [J].
+    own = autofragile.own_extra_ports(ctx.profile, ctx.ports_extra, naabu is not None)
+    frag = [] if broken is not None else [ip for ip in ips if _site_fragile(ctx.scope, ip)]
     if naabu is not None:
-        result, extra_failed = _naabu_then_nmap(ctx, ips, top, naabu.privileged, extra)
+        result, extra_failed = _naabu_then_nmap(ctx, ips, top, naabu.privileged, extra, frag, own)
     else:
-        result, extra_failed = _nmap_only(ctx, ips, top, extra)
+        result, extra_failed = _nmap_only(ctx, ips, top, extra, frag, own)
     if result.state == "failed":
         return result
     if broken is not None:
         result.counts["signature_ports"] = f"failed: {broken}"
     why = broken if broken is not None else extra_failed
     return result if why is None else _fail_closed(ctx.run_dir, ips, result, why)
+
+
+def _site_fragile(scope: Scope, ip: str) -> bool:
+    """Whether `ip` is inside a network of the SITE's fragile list (scope.fragile), never the
+    auto-fragile set (DQ1). An address that is not a dotted quad counts as fragile; that branch is
+    unreachable, since the grammar (target_ip / target_ip_list, Scope.allows) refuses such a host
+    in the top-N call, which runs first and fails the stage."""
+    addr = parse_ipv4(ip)
+    return addr is None or any(addr in net for net in scope.fragile)
+
+
+def _split(ips: list[str], frag: list[str]) -> list[str]:
+    """The live addresses that are not site-fragile, in their order."""
+    fragile = set(frag)
+    return [ip for ip in ips if ip not in fragile]
+
+
+def _note_fragile(result: StageResult, outcome, hosts: int) -> StageResult:
+    """The site-fragile call's outcome into the counts (extra_ports_fragile, ...). A failure makes
+    the stage partial with a reason, never the fallback: those hosts are fragile already (DQ1)."""
+    failed = _note_extra(result, outcome, FRAG)
+    if failed is None:
+        return result
+    reason = (f"the profile's and the site's extra ports were not listed on {hosts} site-fragile "
+              f"host(s) ({failed}); they stay fragile, so no fallback")
+    if result.state == "partial" and result.reason:
+        reason = f"{result.reason}; {reason}"
+    return StageResult("partial", result.counts, reason)
 
 
 def _fail_closed(run_dir: Path, ips: list[str], result: StageResult, why: str) -> StageResult:
@@ -104,8 +190,8 @@ def _fail_closed(run_dir: Path, ips: list[str], result: StageResult, why: str) -
     return StageResult("partial", counts, reason)
 
 
-def _nmap_only(ctx: StageContext, ips: list[str], top: str,
-               extra: list[int]) -> tuple[StageResult, str | None]:
+def _nmap_only(ctx: StageContext, ips: list[str], top: str, extra: list[int], frag: list[str],
+               own: list[int]) -> tuple[StageResult, str | None]:
     # "full" is naabu's word; the grammar's -p would take 1-65535, but an unprivileged nmap
     # connect scan of every port on a /24 is the 12 Nov stall many times over, so it is capped
     capped = top == "full"
@@ -120,30 +206,36 @@ def _nmap_only(ctx: StageContext, ips: list[str], top: str,
         return StageResult("failed", reason=f"nmap exited {rc}"), None
     # the extra list (AI1 + the signature ports, Z3): a second call for those ports alone, its own
     # XML merged in by derive. `full` here is capped at the top 1000, so it gets the call too.
-    outcome = _nmap_extra(ctx, ips, extra) if extra else None
+    # DQ1: on the addresses the site does not list fragile; the site-fragile ones get their own
+    # call with the profile's and the site's ports alone (none: no call)
+    rest = _split(ips, frag)
+    outcome = _nmap_extra(ctx, rest, extra, FIRST) if extra and rest else None
+    frag_outcome = _nmap_extra(ctx, frag, own, FRAG) if own and frag else None
     result = derive(ctx.run_dir)
     result.counts["scanner"] = "nmap"
     if capped:
         result.counts["capped"] = CAPPED
-    return result, _note_extra(result, outcome)
+    failed = _note_extra(result, outcome)
+    return _note_fragile(result, frag_outcome, len(frag)), failed
 
 
-def _note_extra(result: StageResult, outcome) -> str | None:
-    """Put the extra call's outcome (count or "failed: ...", plus its own counts: extra_retry,
-    extra_unparsed) into the counts; the failure, or None."""
+def _note_extra(result: StageResult, outcome, spec: _Extra = FIRST) -> str | None:
+    """Put an extra call's outcome (count or "failed: ...", plus its own counts: the retry and
+    unparsed keys of `spec`) into the counts under spec.count; the failure, or None."""
     if outcome is None:
         return None
     said, more = outcome
-    result.counts["extra_ports"] = said
+    result.counts[spec.count] = said
     result.counts |= more
     return said if isinstance(said, str) else None
 
 
-def _one_retry(tool: str, attempt, timeout: float) -> tuple[str | None, dict]:
+def _one_retry(tool: str, attempt, timeout: float,
+               retry_key: str = FIRST.retry) -> tuple[str | None, dict]:
     """Run `attempt(n, timeout)` (one guarded call, its exit code), once more if it exits non-zero
     (Z3), given only what the first try left of `timeout`; with under RETRY_FLOOR left, no retry. A
     timeout is final, never retried. So the two tries together never run past one `timeout`.
-    (None on success or "failed: <why>", counts: extra_retry = the first try's failure)."""
+    (None on success or "failed: <why>", counts: retry_key = the first try's failure)."""
     started = _clock()
     try:
         rc = attempt(0, timeout)
@@ -158,14 +250,15 @@ def _one_retry(tool: str, attempt, timeout: float) -> tuple[str | None, dict]:
     try:
         rc = attempt(1, left)
     except subprocess.TimeoutExpired:
-        return f"failed: {timeout_reason(timeout)} (first try and retry)", {"extra_retry": first}
+        return f"failed: {timeout_reason(timeout)} (first try and retry)", {retry_key: first}
     if rc == 0:
-        return None, {"extra_retry": first}
-    return f"failed: {tool} exited {rc}", {"extra_retry": first}
+        return None, {retry_key: first}
+    return f"failed: {tool} exited {rc}", {retry_key: first}
 
 
 def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bool,
-                     extra: list[int]) -> tuple[StageResult, str | None]:
+                     extra: list[int], frag: list[str],
+                     own: list[int]) -> tuple[StageResult, str | None]:
     try:
         rc = ctx.guard.call("naabu", ["-host", ",".join(ips), "-top-ports", top,
                                       "-s", "s" if privileged else "c",
@@ -180,11 +273,19 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
     found = {ip: ps for ip, ps in parse_naabu(ctx.run_dir / "naabu.json").items() if ip in wanted}
     unparsed = jsonl(ctx.run_dir / "naabu.json")[1]
     # merged before the confirmation, so nmap confirms an AI or signature port naabu found no other
-    # way (AI1, Z3); `full` lists every port already and extra_ports gives it none
-    outcome = _naabu_extra(ctx, ips, extra, privileged, found, wanted) if extra else None
+    # way (AI1, Z3); `full` lists every port already and extra_ports gives it none. DQ1: on the
+    # addresses the site does not list fragile; the site-fragile ones get their own call with the
+    # profile's and the site's ports alone (none: no call), merged the same way
+    rest = _split(ips, frag)
+    outcome = _naabu_extra(ctx, rest, extra, privileged, found) if extra and rest else None
+    # no extra list (`full` with naabu): every port was listed on every host, so the today split
+    # of the confirmation buys nothing and main's one call stays (review m2)
+    split = frag if extra else []
+    frag_outcome = (_naabu_extra(ctx, frag, own, privileged, found, FRAG)
+                    if own and frag else None)
     failed_groups: list[dict] = []
     if found:
-        failed, confirmed, failed_groups = _confirm(ctx, found)
+        failed, confirmed, failed_groups = _confirm(ctx, found, split)
         if failed is not None:
             return failed, None
     else:
@@ -204,7 +305,8 @@ def _naabu_then_nmap(ctx: StageContext, ips: list[str], top: str, privileged: bo
                              f"{names}; naabu's open ports kept, unconfirmed, and given no version, web, "
                              "TLS, SMB or SSH check")
         result.counts["failed_groups"] = failed_groups
-    return result, _note_extra(result, outcome)
+    failed = _note_extra(result, outcome)
+    return _note_fragile(result, frag_outcome, len(frag)), failed
 
 
 def _unconfirmed(port: int) -> dict:
@@ -223,14 +325,27 @@ def _confirm_argv(ports: list[int], hosts: list[str], out: str) -> list[str]:
             "--stats-every", "30s", *sorted(hosts, key=ip_key), "-oX", out]
 
 
-def _confirm_calls(ctx: StageContext, found: dict[str, list[int]]) -> list[tuple[list[str], str, str, list[str]]]:
+def _confirm_calls(ctx: StageContext, found: dict[str, list[int]],
+                   frag: list[str] = ()) -> list[tuple[list[str], str, str, list[str]]]:
     """(argv, log name, xml name, hosts) per confirmation call. With one nmap slot (`today`) it is main's
     single call over the union of the open ports and every host that has one; with more, one call
     per group of hosts sharing the same port list, so no host is probed on a port naabu did not
-    find open on it (ports/<n>.xml, groups in port-list order)."""
+    find open on it (ports/<n>.xml, groups in port-list order).
+    DQ1, one slot: when both site-fragile (`frag`) and other hosts have an open port, two calls, so
+    the union of the others' ports (signature ports included) never reaches a site-fragile host:
+    the others into ports.xml, the site-fragile ones on their own union into ports-fragile.xml.
+    The caller passes no `frag` for `full` with naabu (every port listed on every host already)."""
     if slots_of(ctx.intensity, "nmap") <= 1:
-        union = sorted({p for ps in found.values() for p in ps})
-        return [(_confirm_argv(union, list(found), "ports.xml"), "ports.log", "ports.xml", list(found))]
+        fragile = set(frag)
+        parts = [[ip for ip in found if ip not in fragile], [ip for ip in found if ip in fragile]]
+        if not all(parts):                    # main's one call over every host with an open port
+            parts = [list(found)]
+        names = [("ports.log", "ports.xml"), (CONFIRM_FRAG_LOG, CONFIRM_FRAG_XML)]
+        calls = []
+        for hosts, (log, xml) in zip(parts, names):
+            union = sorted({p for ip in hosts for p in found[ip]})
+            calls.append((_confirm_argv(union, hosts, xml), log, xml, hosts))
+        return calls
     (ctx.run_dir / "ports").mkdir(exist_ok=True)
     groups: dict[tuple[int, ...], list[str]] = {}
     for ip, ps in found.items():
@@ -239,13 +354,14 @@ def _confirm_calls(ctx: StageContext, found: dict[str, list[int]]) -> list[tuple
              f"ports/{n}.xml", sorted(groups[key], key=ip_key)) for n, key in enumerate(sorted(groups))]
 
 
-def _confirm(ctx: StageContext, found: dict[str, list[int]]):
+def _confirm(ctx: StageContext, found: dict[str, list[int]], frag: list[str] = ()):
     """Run the confirmation calls (concurrently, as many as the nmap slots; the guard's budget
     keeps one call per address at a time); (a failed StageResult or None, ip -> confirmed ports,
-    the failed groups). One call (`today`): its failure fails the stage, as on main. Grouped
+    the failed groups). One slot (`today`: one call, or two with site-fragile hosts, DQ1): a
+    call's failure fails the stage, as on main. Grouped
     (scale): a group that times out, exits non-zero, is refused or cannot start (OSError) is
     recorded and the others' results stand (PORTS-FAIL-1); a stop still propagates."""
-    calls = _confirm_calls(ctx, found)
+    calls = _confirm_calls(ctx, found, frag)
     grouped = slots_of(ctx.intensity, "nmap") > 1
     failed_groups: list[dict] = []
     pool = ThreadPoolExecutor(max_workers=max(1, min(slots_of(ctx.intensity, "nmap"), len(calls))))
@@ -282,41 +398,44 @@ def _confirm(ctx: StageContext, found: dict[str, list[int]]):
 
 
 def _naabu_extra(ctx: StageContext, ips: list[str], extra: list[int], privileged: bool,
-                 found: dict[str, list[int]], wanted: set[str]):
-    """The extra_ports call (retried once on a non-zero exit), merged into `found` in place; (what
+                 found: dict[str, list[int]], spec: _Extra = FIRST):
+    """An extra call (FIRST, or DQ1's FRAG on the site-fragile hosts) over `ips`, retried once on
+    a non-zero exit, merged into `found` in place (only the addresses this call was given); (what
     run.counts should say about it, the first try's failure when it was retried)."""
+    wanted = set(ips)
     def attempt(n: int, timeout: float) -> int:
         if n:                                        # a retry starts from no file, not the failed one's
-            (ctx.run_dir / EXTRA_JSON).unlink(missing_ok=True)
+            (ctx.run_dir / spec.json).unlink(missing_ok=True)
         return ctx.guard.call("naabu", ["-host", ",".join(ips), "-p", ",".join(map(str, extra)),
                                         "-s", "s" if privileged else "c",
-                                        "-json", "-silent", "-nc", "-o", EXTRA_JSON], EXTRA_LOG,
+                                        "-json", "-silent", "-nc", "-o", spec.json], spec.log,
                               timeout=timeout)
-    failed, counts = _one_retry("naabu", attempt, NAABU_TIMEOUT)
-    if failed is not None:                           # the top-N result stands; the caller fails closed
+    failed, counts = _one_retry("naabu", attempt, NAABU_TIMEOUT, spec.retry)
+    if failed is not None:                           # the top-N result stands; the caller decides
         return failed, counts
-    unparsed = jsonl(ctx.run_dir / EXTRA_JSON)[1]
+    unparsed = jsonl(ctx.run_dir / spec.json)[1]
     if unparsed:                    # a torn line may have held a signature port: not listed, then
-        return f"failed: {unparsed} unparsed line(s)", counts | {"extra_unparsed": unparsed}
-    more = {ip: ps for ip, ps in parse_naabu(ctx.run_dir / EXTRA_JSON).items() if ip in wanted}
+        return f"failed: {unparsed} unparsed line(s)", counts | {spec.unparsed: unparsed}
+    more = {ip: ps for ip, ps in parse_naabu(ctx.run_dir / spec.json).items() if ip in wanted}
     for ip, ps in more.items():
         found[ip] = sorted(set(found.get(ip, ())) | set(ps))
     return sum(len(ps) for ps in more.values()), counts    # open ports, on this run's addresses only
 
 
-def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
-    """The same call for the no-naabu path (retried once on a non-zero exit), into ports-extra.xml;
-    derive merges the two XMLs. (count or "failed: ...", the first try's failure when retried)."""
+def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int], spec: _Extra = FIRST):
+    """The same call for the no-naabu path (retried once on a non-zero exit), into spec.xml
+    (ports-extra.xml, or DQ1's ports-extra-fragile.xml); derive merges the XMLs. (count or
+    "failed: ...", the first try's failure when retried)."""
     def set_aside() -> None:
         # whatever a failed call wrote is set aside, never merged by derive
-        if (ctx.run_dir / EXTRA_XML).exists():
-            (ctx.run_dir / EXTRA_XML).replace(ctx.run_dir / EXTRA_XML_FAILED)
+        if (ctx.run_dir / spec.xml).exists():
+            (ctx.run_dir / spec.xml).replace(ctx.run_dir / spec.xml_failed)
 
     def attempt(_n: int, timeout: float) -> int:
         try:
             rc = ctx.guard.call("nmap", ["-sT", "-Pn", "-n", "-p", ",".join(map(str, extra)),
                                          "--max-retries", "1", "--stats-every", "30s",
-                                         *ips, "-oX", EXTRA_XML], EXTRA_XML_LOG,
+                                         *ips, "-oX", spec.xml], spec.xml_log,
                                 timeout=timeout, exclusive=True)  # alone, after the top-ports call
         except subprocess.TimeoutExpired:
             set_aside()
@@ -324,13 +443,13 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
         if rc != 0:
             set_aside()
         return rc
-    failed, counts = _one_retry("nmap", attempt, NMAP_TIMEOUT)
-    if failed is not None:                            # the top-1000 result stands; the caller fails closed
+    failed, counts = _one_retry("nmap", attempt, NMAP_TIMEOUT, spec.retry)
+    if failed is not None:                            # the top-1000 result stands; the caller decides
         return failed, counts
-    if not (ctx.run_dir / EXTRA_XML).exists():        # nmap wrote nothing: it found nothing
+    if not (ctx.run_dir / spec.xml).exists():         # nmap wrote nothing: it found nothing
         return 0, counts
     try:
-        parsed = parse_nmap(ctx.run_dir / EXTRA_XML)
+        parsed = parse_nmap(ctx.run_dir / spec.xml)
     except ParseError:              # a 0 exit and no readable XML: never merged, the call failed
         set_aside()
         return "failed: unreadable XML", counts
@@ -338,8 +457,10 @@ def _nmap_extra(ctx: StageContext, ips: list[str], extra: list[int]):
 
 
 def derive(run_dir: Path) -> StageResult:
-    """ports.json from ports.xml (and the per-group ports/<n>.xml), and from ports-extra.xml too when the profile named extra ports
-    (AI1): per address the two listings are merged, de-duplicated by port number, lowest first.
+    """ports.json from ports.xml (and the per-group ports/<n>.xml, and DQ1's ports-fragile.xml),
+    and from ports-extra.xml (and DQ1's ports-extra-fragile.xml, on disjoint addresses) too when
+    the profile named extra ports (AI1): per address the listings are merged, de-duplicated by port
+    number, lowest first.
 
     Reads XML only. ports.json now also holds unconfirmed ports that no XML has (PORTS-FAIL-1: a failed
     confirmation group keeps naabu's ports, marked unconfirmed), so a future re-derive (for example in
@@ -347,7 +468,12 @@ def derive(run_dir: Path) -> StageResult:
     parsed = parse_nmap(run_dir / "ports.xml") if (run_dir / "ports.xml").exists() else {}
     for part in sorted((run_dir / "ports").glob("*.xml"), key=lambda f: int(f.stem)):
         parsed |= parse_nmap(part)             # one call per port-list group: disjoint addresses
-    extra = parse_nmap(run_dir / EXTRA_XML) if (run_dir / EXTRA_XML).exists() else {}
+    if (run_dir / CONFIRM_FRAG_XML).exists():  # DQ1, one slot: the site-fragile hosts' own call
+        parsed |= parse_nmap(run_dir / CONFIRM_FRAG_XML)
+    extra = {}
+    for name in (EXTRA_XML, FRAG.xml):         # the two extra calls' addresses are disjoint (DQ1)
+        if (run_dir / name).exists():
+            extra |= parse_nmap(run_dir / name)
     for ip, host in extra.items():
         first = parsed.get(ip)
         if first is None:                       # only the extra call answered for this address
