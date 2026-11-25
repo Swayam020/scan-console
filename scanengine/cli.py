@@ -1087,7 +1087,8 @@ def _new_site(args) -> Path:
                                  nuclei_templates=(args.nuclei_templates
                                                    or onboarding.DEFAULT_NUCLEI_TEMPLATES),
                                  siem_host=args.siem_host, credential_file=args.credential_file,
-                                 report_org=args.report_org, report_footer=args.report_footer)
+                                 report_org=args.report_org, report_footer=args.report_footer,
+                                 created=datetime.now().astimezone().isoformat(timespec="seconds"))
     return onboarding.new_site(sites_dir(), draft)     # where sites live, read at call time
 
 
