@@ -2286,10 +2286,20 @@ def _kb_store(args):
     return args
 
 
+class _StrictParser(argparse.ArgumentParser):
+    """No abbreviated long flags (NEXT 97): `--new` must never quietly mean `--new-site`. Subparsers are made
+    by the parent's class, so every `add_parser` below is strict too (the parent's setting does not carry over
+    by itself; the class does)."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The one parser every `scan` argv goes through; `scan quickstart` builds the argv of the
     commands it chains with it too, so each gets exactly the defaults a typed command gets."""
-    p = argparse.ArgumentParser(prog="scan", description="Deterministic, scope-guarded network scan engine")
+    p = _StrictParser(prog="scan", description="Deterministic, scope-guarded network scan engine")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--site", required=True)
