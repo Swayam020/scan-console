@@ -1122,3 +1122,93 @@ def test_nuclei_is_refused_not_run_unexcluded_when_the_list_cannot_be_built(ctx,
         g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
     assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
     g.vet("httpx", ["-u", "http://192.0.2.5:80"]) if "httpx" in g.tool_paths else None   # other tools are not affected
+
+
+# NEXT 105: nuclei, httpx and naabu read $XDG_CONFIG_HOME/<tool>/config.yaml (else ~/.config/...) IN ADDITION to any
+# -config flag, so a `proxy:` or `dashboard:` key there would route target traffic or upload results with no variable
+# set. The guard moves the default's place to an engine-owned folder holding an empty config.yaml.
+CONFIG_TOOLS = ["nuclei", "httpx", "naabu"]
+
+
+@pytest.mark.parametrize("tool", CONFIG_TOOLS)
+def test_a_config_reading_tool_starts_with_an_engine_owned_empty_config_home(ctx, tmp_path, monkeypatch, tool):
+    operator = tmp_path / "operator-config"
+    (operator / tool).mkdir(parents=True)
+    (operator / tool / "config.yaml").write_text("proxy: http://proxy.example.com:3128\ndashboard: true\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
+    env = Guard.env(make_guard(ctx, tmp_path, {}, {}), tool)
+    home = ctx.run_dir / ".tool-config"
+    assert env["XDG_CONFIG_HOME"] == str(home) != str(operator)
+    config = (home / tool / "config.yaml").read_text()
+    assert config.startswith("#") and not [l for l in config.splitlines() if l and not l.startswith("#")]   # no key at all
+    assert (operator / tool / "config.yaml").read_text().startswith("proxy:")          # the operator's file is not touched
+
+
+@pytest.mark.parametrize("tool", ["nmap", "nxc", "testssl-mass", "ssh-audit"])
+def test_other_tools_keep_the_operators_config_home(ctx, tmp_path, monkeypatch, tool):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "operator-config"))
+    env = Guard.env(make_guard(ctx, tmp_path, {}, {}), tool)
+    assert env["XDG_CONFIG_HOME"] == str(tmp_path / "operator-config")
+    assert not (ctx.run_dir / ".tool-config").exists()
+
+
+def test_nuclei_keeps_its_templates_path_and_skip_list_but_not_its_config(ctx, tmp_path, monkeypatch):
+    operator = tmp_path / "operator-config"
+    (operator / "nuclei").mkdir(parents=True)
+    (operator / "nuclei" / ".templates-config.json").write_text('{"nuclei-templates-directory": "/t"}')
+    (operator / "nuclei" / ".nuclei-ignore").write_text("# skip\n")
+    (operator / "nuclei" / "config.yaml").write_text("dashboard: true\n")
+    (operator / "nuclei" / "reporting-config.yaml").write_text("jira: {}\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
+    Guard.env(make_guard(ctx, tmp_path, {}, {}), "nuclei")
+    pinned = ctx.run_dir / ".tool-config" / "nuclei"
+    assert (pinned / ".templates-config.json").read_text() == '{"nuclei-templates-directory": "/t"}'
+    assert (pinned / ".nuclei-ignore").read_text() == "# skip\n"
+    assert "dashboard" not in (pinned / "config.yaml").read_text()
+    assert not (pinned / "reporting-config.yaml").exists()
+
+
+def test_a_started_config_tool_sees_the_pinned_home(ctx, tmp_path, monkeypatch, dump_env_tool):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "operator-config"))
+    g = make_guard(ctx, tmp_path, {"httpx": dump_env_tool}, {"httpx": Grammar(positional=target_ip)})
+    assert g.call("httpx", ["192.0.2.5"], "env.log") == 0
+    seen = dict(line.split("=", 1) for line in (ctx.run_dir / "env.log").read_text().splitlines() if "=" in line)
+    assert seen["XDG_CONFIG_HOME"] == str(ctx.run_dir / ".tool-config")
+
+
+def test_the_pinned_config_home_is_absolute_even_for_a_relative_run_dir(tmp_path, monkeypatch):
+    """NEXT 105 MAJOR-1: a tool runs in its own working directory, so a relative XDG_CONFIG_HOME would point
+    somewhere else (or nowhere) there and the operator's config could be read again."""
+    from pathlib import Path
+    monkeypatch.chdir(tmp_path)
+    rel = Path("runs/lab/20261125_100000")
+    rel.mkdir(parents=True)
+    from dataclasses import replace
+    c = Ctx(run_dir=rel, scope=make_scope(allow=["192.0.2.0/24"]), names=NameMap(), templates_dir=tmp_path)
+    env = Guard.env(make_guard(c, tmp_path, {}, {}), "httpx")
+    assert Path(env["XDG_CONFIG_HOME"]).is_absolute()
+    assert env["XDG_CONFIG_HOME"] == str((tmp_path / rel / ".tool-config").resolve())
+
+
+def test_the_pinned_config_folders_are_private_and_a_stale_config_is_rewritten(ctx, tmp_path, monkeypatch):
+    """NEXT 105 MINOR-2: 0700 at every level the engine makes, copied data files 0600, a changed config.yaml replaced."""
+    import stat
+    operator = tmp_path / "operator-config"
+    (operator / "nuclei").mkdir(parents=True)
+    (operator / "nuclei" / ".templates-config.json").write_text("{}")
+    (operator / "nuclei" / ".nuclei-ignore").write_text("# x\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
+    old = os.umask(0)                                   # a shell with umask 000 must not make these world-readable
+    try:
+        g = make_guard(ctx, tmp_path, {}, {})
+        Guard.env(g, "nuclei")
+    finally:
+        os.umask(old)
+    home = ctx.run_dir / ".tool-config"
+    for d in (home, home / "nuclei"):
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700, d
+    for name in (".templates-config.json", ".nuclei-ignore", "config.yaml"):
+        assert stat.S_IMODE((home / "nuclei" / name).stat().st_mode) == 0o600, name
+    (home / "nuclei" / "config.yaml").write_text("proxy: http://x:1\n")        # tampered between two calls
+    Guard.env(g, "nuclei")
+    assert "proxy" not in (home / "nuclei" / "config.yaml").read_text()

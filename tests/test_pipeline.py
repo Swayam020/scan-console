@@ -265,3 +265,61 @@ def test_a_partial_upstream_stage_still_lets_its_dependants_run(tmp_path):
     state = run_pipeline(new_state(["discover", "ports", "versions"]), make_ctx(run), {}, registry)
     assert ran == ["versions"] and state.stages["versions"].state == "done"
     assert state.stages["ports"].state == "partial"
+
+
+def _report_stage_run(tmp_path, monkeypatch, generate):
+    from scanengine import analyst, report
+    monkeypatch.setattr(report, "generate", generate)
+    run = setup(tmp_path)
+    state = new_state(["discover"])
+    state.stages |= {"report": StageState()}
+    return run, run_pipeline(state, make_ctx(run), {}, {"discover": ok()}), report
+
+
+def test_the_report_stage_fails_cleanly_while_another_print_holds_the_run(tmp_path, monkeypatch):
+    """NEXT 108: `scan report RUN` (or a console) printing this run beside the engine's own report stage must not
+    double-print: the stage takes the run's print lock and, refused, is a failed stage with the lock's words."""
+    from scanengine import report
+    from scanengine.sitelock import PRINT_BUSY, acquire_print
+    calls = []
+    monkeypatch.setattr(report, "generate", lambda *a, **k: calls.append(1))
+    run = setup(tmp_path)
+    state = new_state(["discover"])
+    state.stages |= {"report": StageState()}
+    holder = acquire_print(run)                               # another print of this run is under way
+    try:
+        finished = run_pipeline(state, make_ctx(run), {}, {"discover": ok()})
+    finally:
+        holder.release()
+    assert finished.stages["report"].state == "failed" and finished.stages["report"].reason.startswith(PRINT_BUSY)
+    assert calls == [] and finished.state == "done"          # a failed advisory stage never fails the scan
+
+
+def test_the_report_stage_gives_the_print_lock_back_on_every_end(tmp_path, monkeypatch):
+    from scanengine.sitelock import acquire_print
+    run, finished, _ = _report_stage_run(tmp_path, monkeypatch, lambda run_dir, site, now, chrome=None: (None, None))
+    assert finished.stages["report"].state == "done"
+    acquire_print(run).release()                              # not left held after a good print
+
+    def boom(*a, **k):
+        raise RuntimeError("chrome fell over")
+    (tmp_path / "again").mkdir()
+    run2, finished2, _ = _report_stage_run(tmp_path / "again", monkeypatch, boom)
+    assert finished2.stages["report"].state == "failed" and "chrome fell over" in finished2.stages["report"].reason
+    acquire_print(run2).release()                             # nor after a bad one
+
+
+def test_the_report_stage_is_refused_by_a_print_in_another_process(tmp_path, monkeypatch):
+    from scanengine import report
+    from scanengine.sitelock import PRINT_BUSY
+    from test_print_flock import hold_in_another_process, let_go
+    monkeypatch.setattr(report, "generate", lambda *a, **k: (_ for _ in ()).throw(AssertionError("printed twice")))
+    run = setup(tmp_path)
+    state = new_state(["discover"])
+    state.stages |= {"report": StageState()}
+    p = hold_in_another_process(run)
+    try:
+        finished = run_pipeline(state, make_ctx(run), {}, {"discover": ok()})
+    finally:
+        let_go(p)
+    assert finished.stages["report"].state == "failed" and finished.stages["report"].reason.startswith(PRINT_BUSY)
