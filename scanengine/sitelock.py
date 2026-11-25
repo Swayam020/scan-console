@@ -18,6 +18,7 @@ caller that retries a busy site in a loop leaks nothing. This is the only place 
 """
 import fcntl
 import os
+import threading
 from pathlib import Path
 
 from scanengine.run import private_mkdir
@@ -93,4 +94,30 @@ def acquire_print(run_dir: Path) -> SiteLock:
     except BaseException:
         os.close(fd)
         raise
-    return SiteLock(fd, run_dir)
+    lock = _PrintLock(fd, run_dir)
+    with _HELD_GUARD:
+        _HELD[str(Path(run_dir).resolve())] = lock
+    return lock
+
+
+_HELD: dict[str, "_PrintLock"] = {}      # run folder -> this process's print lock on it (NEXT 109)
+_HELD_GUARD = threading.Lock()
+
+
+class _PrintLock(SiteLock):
+    """A print lock, remembered by folder while held, so the print can hand its descriptor to the browser."""
+
+    def release(self) -> None:
+        with _HELD_GUARD:
+            if _HELD.get(str(Path(self.path).resolve())) is self:
+                del _HELD[str(Path(self.path).resolve())]
+        super().release()
+
+
+def print_lock_fd(run_dir: Path) -> int | None:
+    """The descriptor of the print lock this process holds on `run_dir`, or None. Chrome runs in a session of its own
+    and outlives an engine that is killed mid-print (SIGKILL, OOM): handed this descriptor it keeps the flock, so the
+    folder stays 'being printed' for as long as the browser can still write into it (NEXT 109)."""
+    with _HELD_GUARD:
+        lock = _HELD.get(str(Path(run_dir).resolve()))
+        return lock.fd if lock is not None else None

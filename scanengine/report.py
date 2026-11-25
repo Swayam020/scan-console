@@ -45,6 +45,7 @@ from scanengine.rules import SEVERITIES
 from scanengine.run import COUNTS_NOT_SHOWN, RunState
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
+from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 
@@ -1024,9 +1025,11 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
     profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX, dir=str(target.parent))
     argv = [chrome, *PDF_FLAGS, f"--user-data-dir={profile}", f"--print-to-pdf={target}",
             PDF_BUDGET, html_path.resolve().as_uri()]
+    held = print_lock_fd(target.parent)          # the browser keeps the run's print lock if the engine dies (NEXT 109)
+    extra = {"pass_fds": (held,)} if held is not None else {}
     try:
         printed = run(argv, capture_output=True, text=True, timeout=timeout,
-                      stdin=subprocess.DEVNULL, env=scrubbed_environ())   # no shell proxy (NEXT 105)
+                      stdin=subprocess.DEVNULL, env=scrubbed_environ(), **extra)   # no shell proxy (NEXT 105)
     except subprocess.TimeoutExpired as exc:
         raise PrintError(f"{target}: Chrome did not finish in {timeout} s") from exc
     except OSError as exc:
