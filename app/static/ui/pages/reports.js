@@ -15,7 +15,7 @@ export function mount(host, feed, ctx) {
   host.classList.add('pg-reports');
   host.innerHTML = '<div class="page"><div id="rp"></div></div>';
   const root = host.querySelector('#rp');
-  let dirty = true, last = '';
+  let dirty = true, last = '', making = false;          // making: a print is running (NEXT 95 m-b1)
   const plural = (n, a, b) => (n == null ? `— ${b}` : `${n} ${n === 1 ? a : b}`);
   const fmtN = (n) => (n == null ? '—' : String(n));
   const PROFILE = { standard: 'Standard', external: 'Internet-facing', quick: 'Quick', deep: 'Deep' };
@@ -27,16 +27,20 @@ export function mount(host, feed, ctx) {
   const actions = (what, current = true) => {
     if (!current) return '<div class="row rp-act"><button class="btn small ghost" data-soon="Comparing two scans comes with a later release.">Compare</button></div>';
     const pdf = have.pdf ? `<a class="btn small" href="${base}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
-    const mk = ctx.lan || have.html === null ? '' : `<button class="btn small primary" data-make-report>${svgIcon('reports')}Make report</button>`;
+    const mk = ctx.lan || have.html === null ? '' : `<button class="btn small primary" data-make-report${making ? ' disabled' : ''}>${svgIcon('reports')}Make report</button>`;
     const rep = have.html ? `<a class="btn small primary" href="${base}/report" target="_blank" rel="noopener">${svgIcon('reports')}Report</a>${pdf}` : have.html === false ? `${mk}<span class="muted small rp-none-yet">No report yet</span>` : '';
     return `<div class="row rp-act">${rep}<button class="btn small ghost" data-soon="Comparing two scans comes with a later release.">Compare</button></div>`;
   };
   async function makeReport() {                          // loopback only: the form token goes in the POST body
-    const body = new URLSearchParams({ token: ctx.token });
-    const ok = await postForm(`/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/report`, body);
-    ctx.toast(ok === 'slow' ? '<b>The report is taking longer than usual.</b> This page checks again in a minute.' : ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
-    await ctx.markReport(ok === true);                     // every outcome: a failed print may still have written report.html
-    if (ok === 'slow') setTimeout(() => ctx.markReport(false), 60000);   // the server may still be printing after the 120 s abort (NEXT 94 m-b)
+    if (making) return;                                  // a second click must not start a second print
+    making = true; last = ''; dirty = true;              // the button reads disabled at once
+    try {
+      const body = new URLSearchParams({ token: ctx.token });
+      const ok = await postForm(`/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/report`, body);
+      ctx.toast(ok === 'slow' ? '<b>The report is taking longer than usual.</b> This page checks again in a minute.' : ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
+      await ctx.markReport(ok === true);                 // every outcome: a failed print may still have written report.html
+      if (ok === 'slow') setTimeout(() => ctx.markReport(false), 60000);   // the server may still be printing after the 120 s abort (NEXT 94 m-b)
+    } finally { making = false; last = ''; dirty = true; }   // success, failure and abort all enable it again
   }
   const onClick = (e) => { if (e.target.closest('[data-make-report]')) { e.preventDefault(); makeReport(); } };
   host.addEventListener('click', onClick);
