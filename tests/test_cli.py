@@ -24,7 +24,7 @@ from scanengine.environment import ENV_FILE, Probes
 from scanengine.nuclei_pass_a import PASS_A_RULE
 from scanengine.nuclei_pass_b import PASS_B_AS_RULE
 from scanengine.rulestats import STATS_FILE
-from scanengine.run import RUN_ID_RE, RunState, StageState
+from scanengine.run import RUN_ID_RE, RUN_SCHEMA, RunState, StageState
 from scanengine.site import load_site, scope_sha256
 from scanengine.sitelock import LOCK_FILE
 from scanengine.vulnkb.update import ALL_FEEDS
@@ -873,7 +873,7 @@ def test_a_run_from_a_newer_major_engine_is_refused_in_one_line(tmp_path, capsys
     assert cli.main([command, str(run)]) == 2
     err = capsys.readouterr().err
     assert err.startswith("scan:") and "Traceback" not in err and len(err.strip().splitlines()) == 1
-    assert str(run / "run.json") in err and "2.0" in err and "1.3" in err, err
+    assert str(run / "run.json") in err and "2.0" in err and RUN_SCHEMA in err, err
 
 
 def test_summary_without_analysis_says_so(tmp_path):

@@ -19,7 +19,7 @@ from scanengine import pipeline
 from scanengine.estimate import TLS_S_PER_LONE, TLS_S_PER_MASS_WAVE, estimate, over_twice
 from scanengine.intensity import SCALE, TODAY
 from scanengine.pipeline import run_pipeline
-from scanengine.run import RunState, StageState
+from scanengine.run import RUN_SCHEMA, RunState, StageState
 from scanengine.stages import StageResult
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -210,7 +210,7 @@ def test_schema_and_readers_accept_the_new_keys(tmp_path):
     raw = json.loads((run / "run.json").read_text())
     check_schema(raw, run / "run.json")
     assert RunState.load(run).stages["discover"].counts["live"] == 3
-    assert raw["schema_version"] == "1.3"     # the estimate keys added none; 1.2 is auto_fragile, 1.3 authorisation
+    assert raw["schema_version"] == RUN_SCHEMA     # the estimate keys added none; 1.2 is auto_fragile, 1.3 authorisation
 
 
 # --- the words -----------------------------------------------------------------------------------

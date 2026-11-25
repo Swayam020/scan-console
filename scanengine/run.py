@@ -39,8 +39,9 @@ COMPLETE = ("done", "partial", "imported")
 # stage counts run.json keeps but no reader prints as a count (the console's stage table and the client
 # report's): an address list (Z3's ports fallback; its _count is shown instead), the estimate's basis
 # and its fallback reason (Z4). One tuple, so the two readers cannot drift (Z0 final review S1).
-COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error")
-RUN_SCHEMA = "1.3"   # 1.1: `intensity` added; 1.2: `auto_fragile` added; 1.3: `authorisation` added
+COUNTS_NOT_SHOWN = ("estimate_basis", "auto_fragile_fallback", "estimate_extra_error",
+                     "gave_up_hosts")   # GIVEUP-1: the per-service give-up rows; the stage shows the number
+RUN_SCHEMA = "1.4"   # 1.1: `intensity`; 1.2: `auto_fragile`; 1.3: `authorisation`; 1.4: `scan_link`, give-up counts (GIVEUP-1)
 SCHEMA_RE = re.compile(r"([0-9]+)\.([0-9]+)")   # fullmatch only; ASCII digits
 
 

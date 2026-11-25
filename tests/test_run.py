@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scanengine.run import (RunState, StageState, local_ips, new_run_dir, parse_route_src,
+from scanengine.run import (RUN_SCHEMA, RunState, StageState, local_ips, new_run_dir, parse_route_src,
                             private_mkdir, scanner_ip_for)
 
 
@@ -297,7 +297,7 @@ def test_save_writes_the_schema_version_this_engine_reads(tmp_path):
     from scanengine.run import RUN_SCHEMA
     _state().save(tmp_path)
     raw = json.loads((tmp_path / "run.json").read_text())
-    assert raw["schema_version"] == RUN_SCHEMA == "1.3"
+    assert raw["schema_version"] == RUN_SCHEMA == "1.4"
     assert list(raw)[0] == "schema_version"               # first, so a reader sees it before anything
     assert RunState.load(tmp_path) == _state()
 
@@ -324,7 +324,7 @@ def test_a_newer_major_is_refused_naming_the_file_and_both_versions(tmp_path):
     with pytest.raises(SchemaError) as exc:
         RunState.load(tmp_path)
     msg = str(exc.value)
-    assert str(tmp_path / "run.json") in msg and "2.0" in msg and "1.3" in msg, msg
+    assert str(tmp_path / "run.json") in msg and "2.0" in msg and RUN_SCHEMA in msg, msg
     assert "\n" not in msg
     assert issubclass(SchemaError, ValueError)            # every caller's `except ValueError` holds
 

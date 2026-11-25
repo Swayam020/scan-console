@@ -246,7 +246,7 @@ def test_free_run_scans_the_acknowledged_network(acked, tmp_path, monkeypatch):
     assert ctx.guard.ctx.scope is ctx.scope                # the guard vets against the narrowed scope
     saved = json.loads((ctx.run_dir / "run.json").read_text())
     a = load_acknowledgement(acked)
-    assert saved["schema_version"] == RUN_SCHEMA == "1.3"
+    assert saved["schema_version"] == RUN_SCHEMA == RUN_SCHEMA
     assert saved["engagement"] is None and saved["engagement_checksum"] is None
     assert saved["range"] == NETWORK and saved["ranges"] == [NETWORK]
     (entry,) = a.networks
@@ -342,7 +342,7 @@ def test_engagement_run_unchanged(tmp_path, monkeypatch):
     seen = stub_pipeline(monkeypatch, lambda ctx: ctx.guard.vet("nmap", ["-Pn", "-p", "22", "192.0.2.2"]))
     assert cli.main(run_args()) == 0
     saved = json.loads((seen["ctx"].run_dir / "run.json").read_text())
-    assert saved["schema_version"] == "1.3"
+    assert saved["schema_version"] == RUN_SCHEMA
     assert saved["engagement"] == EID and saved["engagement_checksum"]
     assert saved["ranges"] == [COVERS] and saved["authorisation"] is None
     assert seen["ctx"].scope.limit == (ipaddress.IPv4Network(COVERS),)
