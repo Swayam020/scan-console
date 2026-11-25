@@ -46,7 +46,7 @@ FIXTURE_SELECTED = [
 
 
 def test_pass_a_rule_is_versioned_a_recommended():
-    assert PASS_A_RULE == "A-recommended/v2"
+    assert PASS_A_RULE == "A-recommended/v5"
     assert PASS_A_EXPOSURE_DIRS == (
         "http/exposures/files",
         "http/exposures/configs",

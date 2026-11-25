@@ -13,6 +13,8 @@ out again before that branch merged (18 Nov) — the set that runs is v2's, so t
 The split adds PASS_A_DETECT to every call and records A-recommended/v4 (TECHWAF-1, 24 Nov).
 Any rule change makes `webcarry.load_baseline` refuse an existing baseline once, which is the
 point of the bump.
+NEXT 93 (25 Nov) takes open-proxy-external out of the list and excludes OUTSIDE_FETCH_TEMPLATES from every call: the
+full set is now A-recommended/v5 and the split A-recommended/v6 (webcarry.PASS_A_SPLIT_RULE).
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import yaml
 
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
-PASS_A_RULE = "A-recommended/v2"
+PASS_A_RULE = "A-recommended/v5"
 # The split (B2) is the rule A-recommended/v4 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
 # under `scale`): v3 plus PASS_A_DETECT (TECHWAF-1, 24 Nov). This constant stays v2, which is what
 # `today` and the scale fallback run: their Pass B is nuclei -as, which already runs both detect templates.
