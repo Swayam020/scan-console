@@ -15,9 +15,10 @@ the tests' fakes-only guard (tests/conftest.py, P3-C2-25N) both use it.
 import ipaddress
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Protocol
 
 from scanengine.run import private_mkdir, run_id_ok
@@ -34,10 +35,10 @@ TEST_FAKES = ("fake_quickstart.py", "fake_engine.py")    # tests/<name> inside t
 _JOINED_M = re.compile(r"^-[A-Za-z]*?m(?P<module>.*)$")
 
 
-def _repo_root() -> Path:
-    # read at call time: app.manager will import this module, so a top-level import would be circular
-    from app.manager import REPO_ROOT
-    return REPO_ROOT
+REPO_ROOT = Path(__file__).resolve().parents[1]        # the engine is launched from the repo root
+ENGINE_FILE = ("scanengine", "cli.py")          # the module's own file run as a script
+SHELL_PUNCTUATION = "();<>|&"                   # shlex's punctuation_chars: what glues shell words
+SHELL_DEPTH = 4                                 # text inside text (sh -c "sh -c '…'"): looked into this deep
 
 
 def build_argv(python: str, run_id: str, *, remove: tuple[str, ...] = (), use_site: str | None = None,
@@ -55,9 +56,11 @@ def build_argv(python: str, run_id: str, *, remove: tuple[str, ...] = (), use_si
         if not isinstance(cidr, str):
             raise ValueError(f"not a CIDR: {cidr!r}")
         try:
-            ipaddress.ip_network(cidr, strict=True)
+            canonical = str(ipaddress.ip_network(cidr, strict=True))
         except ValueError as exc:
             raise ValueError(f"not a CIDR: {cidr!r}") from exc
+        if canonical != cidr:                   # only the text the engine itself prints is sent
+            raise ValueError(f"not a CIDR as written: {cidr!r} (the engine writes {canonical})")
     if token is not None and (not isinstance(token, str) or not token
                               or any(c.isspace() for c in token)):
         raise ValueError(f"not a token: {token!r}")
@@ -110,7 +113,7 @@ def launch(argv: list[str], out_path: Path, log_path: Path, env: dict) -> subpro
     private_mkdir(out_path.parent, exist_ok=True)
     with open(out_path, "wb") as out, open(log_path, "ab") as log:   # Popen dups the fds
         return subprocess.Popen(argv, stdout=out, stderr=log, stdin=subprocess.DEVNULL,
-                                start_new_session=True, cwd=_repo_root(), env=env)
+                                start_new_session=True, cwd=REPO_ROOT, env=env)
 
 
 def _text(item) -> str:
@@ -121,20 +124,44 @@ def _text(item) -> str:
         return str(item)
 
 
-def is_engine_argv(argv: list[str]) -> bool:
-    """True when `argv` would run the engine CLI, or names it: the items `-m`, `scanengine.cli`
-    next to each other anywhere (also joined short flags, `-Im scanengine.cli`, `-mscanengine.cli`),
-    or an item whose basename is `scan` followed by `run` or `quickstart`. The fakes' argv
-    (`python tests/fake_quickstart.py -m scanengine.cli …`) counts too, on purpose: the manager's
-    identity check must see a fake child as an engine."""
+def _shell_words(text: str) -> list[str]:
+    """`text` as a shell reads it into words, punctuation split off (`scan run>log`, `(scan run)`,
+    `cd x&&scan run`); an unbalanced quote still gives its whitespace words."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=SHELL_PUNCTUATION)
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return text.split()
+
+
+def is_engine_argv(argv: list[str], _depth: int = 0) -> bool:
+    """True when `argv` would run the engine CLI, or names it:
+    - the items `-m`, `scanengine.cli` next to each other anywhere (also joined short flags,
+      `-Im scanengine.cli`, `-mscanengine.cli`);
+    - an item that is the module's own file, `…/scanengine/cli.py` (`python scanengine/cli.py run`);
+    - an item whose basename is `scan` followed by `run` or `quickstart`;
+    - any of these inside an item that is shell text (`sh -c "…"`, a shell=True command), read as
+      the shell would split it, punctuation included.
+    The fakes' argv (`python tests/fake_quickstart.py -m scanengine.cli …`) counts too, on purpose:
+    the manager's identity check must see a fake child as an engine. Erring to "engine" only ever
+    blocks a start or refuses a test's launch; nothing is killed on it."""
     items = [_text(a) for a in argv]
     for i, item in enumerate(items):
         nxt = items[i + 1] if i + 1 < len(items) else None
         joined = _JOINED_M.match(item) if not item.startswith("--") else None
         if joined and (joined["module"] == ENGINE_MODULE or (joined["module"] == "" and nxt == ENGINE_MODULE)):
             return True
+        if PurePath(item).parts[-2:] == ENGINE_FILE:
+            return True
         if os.path.basename(item) == ENGINE_SCRIPT and nxt in ENGINE_COMMANDS:
             return True
+    if _depth < SHELL_DEPTH:
+        for item in items:
+            if any(c.isspace() or c in SHELL_PUNCTUATION for c in item):
+                words = _shell_words(item)
+                if words != [item] and is_engine_argv(words, _depth + 1):
+                    return True
     return False
 
 
@@ -147,7 +174,7 @@ def is_test_fake_argv(argv: list[str], cwd: str | Path | None = None) -> bool:
     script = Path(os.fsdecode(argv[1]))
     if not script.is_absolute():
         script = Path(cwd if cwd is not None else os.getcwd()) / script
-    tests = _repo_root() / "tests"
+    tests = REPO_ROOT / "tests"
     try:
         resolved = script.resolve()
     except (OSError, RuntimeError):

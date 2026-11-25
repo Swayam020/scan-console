@@ -35,6 +35,10 @@ SCREEN_KEYS = {"lines", "binds", "preset", "token"}
 COVER_KEYS = {"site", "display_name", "created", "created_kind", "last_scan", "why", "scope", "use"}
 TOKEN_RE = re.compile(r"^[0-9a-f]{8}$")
 SITE_RE = re.compile(r"^net-[0-9a-f]{10}$")
+BINDS_KEYS = {"cidr", "site", "gateway_mac", "no_gateway_reason", "deny", "fragile", "intensity",
+              "statement_sha256", "version"}                       # R's Snapshot.hashed()
+STATUSES = {"ask", "choose", "ran", "refused"}                      # never widened under the flag
+REACK = "acknowledge again (scan site authorise)"
 
 
 # --- build_argv ------------------------------------------------------------------------------
@@ -64,7 +68,10 @@ def test_build_argv_keeps_the_remove_order_and_never_a_profile():
 
 @pytest.mark.parametrize("bad", [{"run_id": "../x"}, {"remove": ("198.51.100.1/24",)}, {"remove": ("192.0.2.0/24 --x",)},
                                  {"token": ""}, {"token": "a b"}, {"use_site": "Acme Ltd", "token": "ab12"},
-                                 {"use_site": "acme"}, {"use_site": "acme", "new_site": True, "token": "ab12"}])
+                                 {"use_site": "acme"}, {"use_site": "acme", "new_site": True, "token": "ab12"},
+                                 # parsed, but not as written: only the canonical CIDR text is sent
+                                 {"remove": ("192.0.2.0",)}, {"remove": ("192.0.2.0/255.255.255.0",)},
+                                 {"remove": ("2001:DB8::/32",)}])
 def test_build_argv_refuses(bad, monkeypatch):
     launched = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: launched.append(a))
@@ -121,7 +128,19 @@ def test_launch_files_not_pipes(tmp_path, monkeypatch):
     assert stat.S_IMODE(paths.answer.parent.stat().st_mode) == 0o700
 
 
+def test_the_launcher_has_its_own_repo_root():
+    import app.quickstart_launch as ql
+    assert ql.REPO_ROOT == REPO_ROOT
+    tree = ast.parse(Path(ql.__file__).read_text())
+    imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert "app.manager" not in imported
+
+
 # --- the engine-identity check and the guard (pinned 13) --------------------------------------
+
+# taken while this module is imported, i.e. during collection: the guard is already in place then
+GUARDED_AT_COLLECTION = getattr(subprocess.Popen._execute_child, "__qualname__", "")
 
 def test_is_engine_argv():
     py = sys.executable
@@ -133,6 +152,16 @@ def test_is_engine_argv():
     assert is_engine_argv([py, "/venv/bin/scan", "quickstart"])
     assert is_engine_argv([py, "-Im", "scanengine.cli", "run"])             # combined short flags
     assert is_engine_argv([py, "-mscanengine.cli", "run"])
+    assert is_engine_argv([py, "scanengine/cli.py", "run"])                 # the module's file as a script
+    assert is_engine_argv([py, str(REPO_ROOT / "scanengine" / "cli.py"), "quickstart"])
+    assert is_engine_argv(["sh", "-c", "scan run --site lab"])              # shell text
+    assert is_engine_argv(["bash", "-lc", f"{py} -m scanengine.cli quickstart"])
+    assert is_engine_argv(["sh", "-c", "scan run>log"])                     # punctuation glued on
+    assert is_engine_argv(["sh", "-c", "(scan run)"])
+    assert is_engine_argv(["sh", "-c", "cd x&&scan run"])
+    assert is_engine_argv(["sh", "-c", "sh -c 'scan quickstart'"])          # nested
+    assert not is_engine_argv(["sh", "-c", "echo scan; echo run"])
+    assert not is_engine_argv([py, "scanengine/report.py"])
     assert not is_engine_argv([py, "-m", "scanengine.report"])
     assert not is_engine_argv(["/venv/bin/scan", "doctor"])
     assert not is_engine_argv(["/venv/bin/scan-console"])
@@ -153,26 +182,130 @@ def test_is_test_fake_argv(tmp_path):
     assert not is_test_fake_argv([py])
 
 
-def test_the_guard_refuses_a_real_engine_launch(tmp_path):
+def _assert_refused(tmp_path, args, **kwargs):
+    """Start `args` the way a regressed guard would let it run, and require the guard's refusal. A
+    live round never fires (MAJOR-2, pen R1): the program run is always /bin/false (the guard reads
+    the argv, `executable` replaces what runs), from a temp folder, with every engine root a temp
+    folder, and a child that did start is waited for before the test fails."""
+    env = {"PATH": os.environ.get("PATH", ""), "SCAN_SITES_DIR": str(tmp_path / "sites"),
+           "SCAN_RUNS_DIR": str(tmp_path / "runs"), "HOME": str(tmp_path)}
+    try:
+        proc = subprocess.Popen(args, executable="/bin/false", cwd=tmp_path, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, **kwargs)
+    except RuntimeError as exc:
+        assert str(exc) == GUARD_MSG
+        return
+    proc.wait(timeout=30)
+    pytest.fail(f"the guard let {args!r} start")
+
+
+REFUSED_FORMS = [
+    [sys.executable, "-m", "scanengine.cli", "quickstart", "--json", "--site-per-network", "--run-id", RUN_ID],
+    [sys.executable, "-m", "scanengine.cli", "run", "--site", "lab"],
+    [sys.executable, "-I", "-m", "scanengine.cli", "run"],
+    [sys.executable, str(Path(sys.prefix) / "bin" / "scan"), "quickstart"],
+    [sys.executable, "scanengine/cli.py", "run"],                          # the module's file (MINOR-3)
+    ["sh", "-c", "scan run --site lab"],                                   # shell text in an argv
+    ["bash", "-lc", f"{sys.executable} -m scanengine.cli quickstart"],
+    iter([sys.executable, "-m", "scanengine.cli", "run"]),                 # an iterator argv
+]
+
+
+@pytest.mark.parametrize("args", REFUSED_FORMS, ids=lambda a: " ".join(map(str, a)) if isinstance(a, list) else "iter")
+def test_the_guard_refuses_a_real_engine_launch(tmp_path, args):
+    _assert_refused(tmp_path, args)
+
+
+def test_the_guard_refuses_engine_shell_text(tmp_path):
     py = sys.executable
-    for argv in ([py, "-m", "scanengine.cli", "quickstart", "--json", "--site-per-network", "--run-id", RUN_ID],
-                 [py, "-m", "scanengine.cli", "run", "--site", "lab"],
-                 [py, "-I", "-m", "scanengine.cli", "run"],
-                 [py, str(Path(sys.prefix) / "bin" / "scan"), "quickstart"]):
-        with pytest.raises(RuntimeError, match=re.escape(GUARD_MSG)):
-            subprocess.Popen(argv, cwd=REPO_ROOT, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with pytest.raises(RuntimeError, match=re.escape(GUARD_MSG)):         # run() is Popen too
-        subprocess.run([py, "-m", "scanengine.cli", "quickstart"], cwd=REPO_ROOT)
-    with pytest.raises(RuntimeError, match=re.escape(GUARD_MSG)):         # a shell gets no fake pass
-        subprocess.Popen(f"{py} {FAKE} -m scanengine.cli; {py} -m scanengine.cli run",
-                         shell=True, cwd=REPO_ROOT)
-    with pytest.raises(RuntimeError, match=re.escape(GUARD_MSG)):         # a shell list is one command too
-        subprocess.Popen([f"{py} -m scanengine.cli run"], shell=True, cwd=REPO_ROOT)
-    with pytest.raises(RuntimeError, match=re.escape(GUARD_MSG)):         # an iterator argv is checked too
-        subprocess.Popen(iter([py, "-m", "scanengine.cli", "run"]), cwd=REPO_ROOT)
-    # the fake form is allowed: it starts, and (no --run-id, no dirs) the fake refuses with exit 2
-    proc = subprocess.run([py, FAKE, "-m", "scanengine.cli", "quickstart"], cwd=REPO_ROOT,
+    _assert_refused(tmp_path, f"{py} {FAKE} -m scanengine.cli; {py} -m scanengine.cli run", shell=True)
+    _assert_refused(tmp_path, [f"{py} -m scanengine.cli run"], shell=True)     # a shell list is one command
+    for text in ("scan run>log", "(scan run)", "cd x&&scan run", "true;scan quickstart"):
+        _assert_refused(tmp_path, text, shell=True)                            # punctuation glued on
+
+
+def test_the_guard_checks_the_executable_too(tmp_path):
+    # `executable` is what runs: [executable, *argv[1:]] is checked as well. The "scan" here is
+    # /bin/false under that name, so a regressed guard still starts nothing real.
+    scan = tmp_path / "bin" / "scan"
+    scan.parent.mkdir()
+    scan.symlink_to("/bin/false")
+    try:
+        proc = subprocess.Popen(["anything", "quickstart"], executable=str(scan), cwd=tmp_path,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except RuntimeError as exc:
+        assert str(exc) == GUARD_MSG
+    else:
+        proc.wait(timeout=30)
+        pytest.fail("the guard let the scan executable start")
+
+
+# The os module's own starters bypass Popen. Each row's program is /bin/false, its argv only names
+# the engine, so a regressed guard runs nothing real; exec* runs in a forked child, where a refusal
+# exits 0 and a /bin/false that did start exits 1.
+FALSE_ARGV = ["/bin/false", "-m", "scanengine.cli", "run"]
+OS_FORMS = {
+    "system": lambda: os.system("/bin/false -m scanengine.cli run"),
+    "posix_spawn": lambda: os.waitpid(os.posix_spawn("/bin/false", FALSE_ARGV, {}), 0),
+    "posix_spawnp": lambda: os.waitpid(os.posix_spawnp("false", ["false", "-m", "scanengine.cli"], {}), 0),
+    "spawnv": lambda: os.spawnv(os.P_WAIT, "/bin/false", FALSE_ARGV),
+    "spawnve": lambda: os.spawnve(os.P_WAIT, "/bin/false", FALSE_ARGV, {}),
+    "spawnvp": lambda: os.spawnvp(os.P_WAIT, "false", FALSE_ARGV),
+    "spawnvpe": lambda: os.spawnvpe(os.P_WAIT, "false", FALSE_ARGV, {}),
+    "spawnl": lambda: os.spawnl(os.P_WAIT, "/bin/false", *FALSE_ARGV),
+    "spawnle": lambda: os.spawnle(os.P_WAIT, "/bin/false", *FALSE_ARGV, {}),
+    "spawnlp": lambda: os.spawnlp(os.P_WAIT, "false", *FALSE_ARGV),
+    "spawnlpe": lambda: os.spawnlpe(os.P_WAIT, "false", *FALSE_ARGV, {}),
+}
+EXEC_FORMS = {                     # run in a fresh python (exec replaces the process that calls it)
+    "execv": 'os.execv("/bin/false", ARGV)',
+    "execve": 'os.execve("/bin/false", ARGV, {})',
+    "execvp": 'os.execvp("false", ARGV)',
+    "execvpe": 'os.execvpe("false", ARGV, {})',
+    "execl": 'os.execl("/bin/false", *ARGV)',
+    "execle": 'os.execle("/bin/false", *ARGV, {})',
+    "execlp": 'os.execlp("false", *ARGV)',
+    "execlpe": 'os.execlpe("false", *ARGV, {})',
+}
+EXEC_CHILD = """
+import os, sys
+sys.path[:0] = [{tests!r}, {repo!r}]
+import pytest, conftest
+conftest._fakes_only_install(pytest.MonkeyPatch())
+ARGV = {argv!r}
+try:
+    {call}
+except RuntimeError as exc:
+    os._exit(0 if str(exc) == conftest.REAL_ENGINE_REFUSED else 3)
+os._exit(5)
+"""
+
+
+@pytest.mark.parametrize("name", sorted(OS_FORMS))
+def test_the_guard_covers_the_os_starters(name):
+    with pytest.raises(RuntimeError, match=re.escape(GUARD_MSG)):
+        OS_FORMS[name]()
+
+
+@pytest.mark.parametrize("name", sorted(EXEC_FORMS))
+def test_the_guard_covers_os_exec(name, tmp_path):
+    # a fresh single-threaded python with the same guard installed (no fork from a threaded worker):
+    # refused = exit 0; a regressed guard execs /bin/false = exit 1
+    code = EXEC_CHILD.format(tests=str(REPO_ROOT / "tests"), repo=str(REPO_ROOT), argv=FALSE_ARGV,
+                             call=EXEC_FORMS[name])
+    proc = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, timeout=60,
+                          env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)})
+    assert proc.returncode == 0, proc.stderr.decode()[-400:]
+
+
+def test_the_guard_is_in_place_from_collection_on():
+    assert "fakes_only" in GUARDED_AT_COLLECTION
+
+
+def test_the_guard_passes_the_fake_form():
+    # the fake starts, and (no --run-id, no dirs) refuses with exit 2: argparse, no object
+    proc = subprocess.run([sys.executable, FAKE, "-m", "scanengine.cli", "quickstart"], cwd=REPO_ROOT,
                           env={"PATH": os.environ.get("PATH", "")}, capture_output=True, timeout=60)
     assert proc.returncode == 2 and proc.stdout == b""
     assert isinstance(subprocess.Popen, type)                             # Popen stays a class
@@ -213,9 +346,9 @@ class Fake:
         self.net = net
         self.net_file.write_text(json.dumps(net))
 
-    def start(self, *, env=None, **kwargs) -> tuple[subprocess.Popen, str]:
+    def start(self, *, env=None, run_id=None, **kwargs) -> tuple[subprocess.Popen, str]:
         self.count += 1
-        run_id = f"20261125_1500{self.count:02d}"
+        run_id = run_id or f"20261125_1500{self.count:02d}"
         argv = build_argv(sys.executable, run_id, **kwargs)
         argv = [argv[0], FAKE, *argv[1:]]
         paths = call_paths(self.runs, run_id)
@@ -229,17 +362,9 @@ class Fake:
     def answer(self, proc, run_id, timeout=60) -> dict:
         proc.wait(timeout=timeout)
         text = call_paths(self.runs, run_id).answer.read_text()
-        obj = json.loads(text)
-        assert text.count("\n") <= 1                                      # exactly one object
-        assert set(obj) == CONTRACT_KEYS, set(obj) ^ CONTRACT_KEYS
-        assert obj["rc"] == proc.returncode
-        assert obj["status"] != "widened"                                 # never under the flag
-        if obj["screen"] is not None:
-            assert set(obj["screen"]) == SCREEN_KEYS
-            assert "site" in obj["screen"]["binds"]
-            assert any(line.startswith("site") for line in obj["screen"]["lines"])
-        if obj["cover"] is None:
-            assert obj["cover_new"] is None
+        obj, end = json.JSONDecoder().raw_decode(text)                    # one object (indent=1: many lines)
+        assert text[end:].strip() == ""
+        check_contract(obj, proc.returncode)
         return obj
 
     def call(self, *, env=None, **kwargs) -> tuple[dict, str]:
@@ -263,18 +388,49 @@ def fake(tmp_path):
     f.close()
 
 
-def _check_plain_ask(obj, site):
+def check_contract(obj, returncode):
+    """Every object the fake prints, against the engine's shapes (R's cli.py; pen ruling 1a)."""
+    assert set(obj) == CONTRACT_KEYS, set(obj) ^ CONTRACT_KEYS
+    assert obj["rc"] == returncode
+    assert obj["status"] in STATUSES
+    assert isinstance(obj["asked_again"], list) and all(isinstance(r, str) for r in obj["asked_again"])
+    assert isinstance(obj["choices"], list) and isinstance(obj["refusals"], list)
+    if obj["status"] != "choose":
+        assert obj["choices"] == []
+    if obj["proposal"] is not None:
+        assert all(isinstance(c, str) for c in obj["proposal"]["removed"])
+    if obj["cover"] is None:
+        assert obj["cover_new"] is None
+    screen = obj["screen"]
+    if screen is not None:
+        assert set(screen) == SCREEN_KEYS
+        stripped = [line.strip() for line in screen["lines"]]
+        assert any(line.startswith("site") for line in stripped)
+        if obj["cover"] is not None:                                  # the cover ask: no single screen
+            assert screen["binds"] is None and screen["preset"] is None and screen["token"] is None
+        else:
+            assert set(screen["binds"]) == BINDS_KEYS and screen["binds"]["site"] == obj["site"]
+            assert f"site:      {obj['site']}" in stripped
+            if screen["token"] is not None:
+                assert stripped[-1] == f"token: {screen['token']}"
+
+
+def _lines(obj):
+    return [line.strip() for line in obj["screen"]["lines"]]
+
+
+def _check_plain_ask(obj, site, *, key_site=True):
     assert obj["status"] == "ask" and obj["rc"] == 2
     assert obj["site"] == site and SITE_RE.fullmatch(site)
     screen = obj["screen"]
     assert TOKEN_RE.fullmatch(screen["token"])
-    assert screen["lines"][-1] == f"token: {screen['token']}"
-    assert f"site: {site}" in screen["lines"]
+    assert _lines(obj)[-1] == f"token: {screen['token']}"
+    assert f"site:      {site}" in _lines(obj)
     assert screen["binds"]["site"] == site and screen["binds"]["cidr"] == NET["cidr"]
-    assert screen["binds"]["fragile"] == []
-    assert screen["preset"] == "standard"
+    assert screen["preset"] == "scale"                                # the resolved intensity preset
     assert obj["cover"] is None and obj["cover_new"] is None
     assert obj["again"].startswith("scan quickstart --site-per-network")
+    assert obj["proposal"]["site"] == (site if key_site else None)   # (f): the key site's own scope write
     return screen["token"]
 
 
@@ -282,17 +438,18 @@ def test_fake_quickstart_honours_the_contract(fake):
     first, run_a = fake.call()
     site = first["site"]
     token = _check_plain_ask(first, site)
-    assert first["asked_again"] is None and first["site_created"] is True
-    assert first["proposal"]["site"] is None and first["proposal"]["networks"][0]["cidr"] == NET["cidr"]
-    loaded = load_site(site, root=fake.sites)                            # a site load_site accepts
-    assert loaded.display_name == f"Network {NET['cidr']}"
-    assert fake.run_folders(run_a) == []                                  # ask: site folder, no run folder
+    assert first["asked_again"] == [] and first["site_created"] is True     # (a): [] by default
+    assert first["choices"] == [] and first["proposal"]["removed"] == []     # (e), (c)
+    assert first["screen"]["binds"]["gateway_mac"] == NET["mac"]
+    assert first["screen"]["binds"]["fragile"] == [] and first["screen"]["binds"]["deny"] == []
+    assert load_site(site, root=fake.sites).display_name == f"Network {NET['cidr']}"
+    assert fake.run_folders(run_a) == []                                     # ask: site folder, no run folder
 
-    again, run_b = fake.call()                                            # nothing changed: same token
+    again, run_b = fake.call()                                               # nothing changed: same token
     assert _check_plain_ask(again, site) == token and again["site_created"] is False
     assert fake.run_folders(run_b) == []
 
-    wrong, run_c = fake.call(token=STALE)                            # a stale token never scans
+    wrong, run_c = fake.call(token=STALE)                                    # a stale token never scans
     assert _check_plain_ask(wrong, site) == token and wrong["acknowledged"] is None
     assert fake.run_folders(run_c) == []
 
@@ -304,15 +461,27 @@ def test_fake_quickstart_honours_the_contract(fake):
     assert state["state"] == "done" and state["site"] == site and len(state["stages"]) == 2
     assert int((fake.runs / site / run_d / "engine.pid").read_text()) == fake.procs[-1].pid
 
-    repeat, run_e = fake.call()                                           # a second ask, unchanged
-    assert _check_plain_ask(repeat, site) == token
-    assert repeat["asked_again"] == []
-    assert fake.run_folders(run_e) == []
+    repeat, run_e = fake.call()                                              # a second ask, unchanged
+    assert _check_plain_ask(repeat, site, key_site=False) == token           # now an exact key match
+    assert repeat["asked_again"] == [] and fake.run_folders(run_e) == []
 
-    fake.set_net(**{**NET, "gateway": "192.0.2.254"})                     # a changed network: new token
-    changed, _ = fake.call()
-    assert _check_plain_ask(changed, site) != token
-    assert changed["asked_again"] == ["gateway"]
+    fake.set_net(**{**NET, "gateway": "192.0.2.254"})                        # same MAC, new IP: same token
+    moved, _ = fake.call()
+    assert _check_plain_ask(moved, site, key_site=False) == token and moved["asked_again"] == []
+
+    (fake.sites / site / "scope.fragile").write_text("192.0.2.50/32\n")     # RF5: a scope.fragile edit
+    edited, _ = fake.call()
+    token2 = _check_plain_ask(edited, site, key_site=False)
+    assert token2 != token and edited["asked_again"] == []                   # adding a fragile line passes
+    assert edited["screen"]["binds"]["fragile"] == ["192.0.2.50/32"]
+    assert "fragile:   192.0.2.50/32" in _lines(edited)
+    done, _ = fake.call(token=token2, env={"FAKE_FINISH": "1"})
+    assert done["status"] == "ran"
+    (fake.sites / site / "scope.fragile").write_text("")                     # removing it is a widening
+    widened, _ = fake.call()
+    assert widened["asked_again"] == [
+        f"192.0.2.50/32 was in scope.fragile when {NET['cidr']} was acknowledged and is not fragile now: "
+        f"a widening needs a new acknowledgement; {REACK}"]
 
 
 def test_fake_cover_ask_honours_the_contract(fake):
@@ -321,8 +490,10 @@ def test_fake_cover_ask_honours_the_contract(fake):
         {"site": "old", "allow": "192.0.2.0/25", "created": None}])
     ask, run_a = fake.call()
     assert ask["status"] == "ask" and ask["rc"] == 2 and ask["site"] is None
+    assert ask["screen"]["binds"] is None and ask["screen"]["preset"] is None     # (b), pen ruling 1b
     assert ask["screen"]["token"] is None and ask["again"] is None
-    assert "--new-site" in ask["cover_new"]["again"]
+    assert ask["asked_again"] == [] and ask["choices"] == []
+    assert ask["cover_new"] == {"again": "scan quickstart --site-per-network --new-site"}
     assert [item["site"] for item in ask["cover"]] == ["acme", "old"]
     for item in ask["cover"]:
         assert set(item) == COVER_KEYS
@@ -331,22 +502,24 @@ def test_fake_cover_ask_honours_the_contract(fake):
         assert item["created_kind"] in {"created", "modified"}
         assert datetime.fromisoformat(item["created"]).tzinfo is not None
         assert (item["why"] is None) == (item["use"] is not None)
-        assert any(line.startswith(f"site {item['site']} (") for line in ask["screen"]["lines"])
+        assert any(line.startswith(f"site {item['site']} (") for line in _lines(ask))
     acme, old = ask["cover"]
     assert acme["created_kind"] == "created" and old["created_kind"] == "modified"
     assert datetime.fromisoformat(acme["last_scan"]).utcoffset() is not None
     assert old["last_scan"] is None
     assert acme["scope"]["allow"] == ["192.0.2.0/24"] and old["scope"]["allow"] == ["192.0.2.0/25"]
-    assert TOKEN_RE.fullmatch(acme["use"]["token"]) and acme["use"]["binds"]["site"] == "acme"
-    assert f"--use-site acme --i-am-authorised {acme['use']['token']}" in acme["use"]["again"]
+    assert TOKEN_RE.fullmatch(acme["use"]["token"])
+    assert set(acme["use"]["binds"]) == BINDS_KEYS and acme["use"]["binds"]["site"] == "acme"
+    assert acme["use"]["again"] == ("scan quickstart --site-per-network --use-site acme "
+                                    f"--i-am-authorised {acme['use']['token']}")
+    assert f"token: {acme['use']['token']}" in _lines(ask) and "site:      acme" in _lines(ask)
     assert old["why"] == ("scope.allow 192.0.2.0/25 is not exactly 192.0.2.0/24: "
                           "this site cannot be used for this network")
-    assert old["why"] in ask["screen"]["lines"]
+    assert f"cannot be used: {old['why']}" in _lines(ask)
     assert fake.run_folders(run_a) == []
-    key_sites = [p.name for p in fake.sites.iterdir() if p.name.startswith("net-")]
-    assert key_sites == []                                                # a cover ask writes no site
+    assert [p.name for p in fake.sites.iterdir() if p.name.startswith("net-")] == []   # no site written
 
-    plain, run_b = fake.call(token=acme["use"]["token"])                  # F8: a plain confirm, cover again
+    plain, run_b = fake.call(token=acme["use"]["token"])                     # F8: a plain confirm, cover again
     assert plain["cover"] == ask["cover"] and fake.run_folders(run_b) == []
     unusable, run_c = fake.call(use_site="old", token=STALE)
     assert unusable["cover"] is not None and fake.run_folders(run_c) == []
@@ -356,38 +529,90 @@ def test_fake_cover_ask_honours_the_contract(fake):
     used, run_e = fake.call(use_site="acme", token=acme["use"]["token"], env={"FAKE_FINISH": "1"})
     assert used["status"] == "ran" and used["site"] == "acme"
     assert used["run_dir"] == str(fake.runs / "acme" / run_e)
+    after, _ = fake.call()                                                   # acknowledged: unchanged, same token
+    assert after["cover"][0]["use"]["token"] == acme["use"]["token"] and after["asked_again"] == []
 
     capped, _ = fake.call(env={"FAKE_QS_CAP": "1"})
     assert capped["cover"] is not None and capped["cover_new"] is None
+    assert any(line.startswith("no more sites can be made") for line in _lines(capped))
+    refused, _ = fake.call(new_site=True, env={"FAKE_QS_CAP": "1"})        # NIT: --new-site under the cap
+    assert refused["status"] == "refused" and refused["site"] is None
+    assert "too many sites for this network" in refused["refusals"][-1]
+    assert [p.name for p in fake.sites.iterdir() if p.name.startswith("net-")] == []
+
+
+def test_fake_token_binds_the_site(fake):
+    fake.env["FAKE_QS_COVERED"] = json.dumps([{"site": "acme", "allow": "192.0.2.0/24"},
+                                              {"site": "beta", "allow": "192.0.2.0/24"}])
+    ask, _ = fake.call()
+    acme, beta = ask["cover"]
+    assert acme["use"]["token"] != beta["use"]["token"]
+    assert {k: v for k, v in acme["use"]["binds"].items() if k != "site"} == \
+           {k: v for k, v in beta["use"]["binds"].items() if k != "site"}   # only the site differs
+    stray, run_id = fake.call(use_site="beta", token=acme["use"]["token"])  # A's token never confirms B
+    assert stray["cover"] is not None and fake.run_folders(run_id) == []
 
 
 def test_fake_new_site_holds_the_remove_and_scans_only_on_its_own_token(fake):
-    fake.env["FAKE_QS"] = "choose"                                        # two networks; OTHER is removed
+    fake.env["FAKE_QS"] = "choose"                                           # two networks; OTHER is removed
     fake.env["FAKE_QS_COVERED"] = json.dumps([{"site": "acme", "allow": "192.0.2.0/24"}])
     held = (OTHER,)
     new, run_a = fake.call(remove=held, new_site=True)
     site = new["site"]
     token = _check_plain_ask(new, site)
-    assert "--new-site" in new["again"] and f"--remove {OTHER}" in new["again"]
+    assert new["again"] == f"scan quickstart --site-per-network --remove {OTHER} --new-site"
+    assert new["proposal"]["removed"] == [OTHER]                             # (c): CIDR strings
     assert (fake.sites / site / "site.yml").is_file() and fake.run_folders(run_a) == []
 
-    plain, run_b = fake.call(remove=held, token=token)                    # T2 without --new-site: cover ask
+    plain, run_b = fake.call(remove=held, token=token)                       # T2 without --new-site: cover ask
     assert plain["cover"] is not None and fake.run_folders(run_b) == []
+    assert all(" --remove " + OTHER in item["use"]["again"] for item in plain["cover"])
+    assert plain["cover_new"]["again"] == f"scan quickstart --site-per-network --remove {OTHER} --new-site"
 
     ran, run_c = fake.call(remove=held, new_site=True, token=token, env={"FAKE_FINISH": "1"})
     assert ran["status"] == "ran" and ran["site"] == site
     assert ran["run_dir"] == str(fake.runs / site / run_c)
 
-    exact, _ = fake.call(remove=held)                                     # now an exact key match
-    assert _check_plain_ask(exact, site) == token
-    assert any(line.startswith("also covers this network, not used: acme") for line in exact["screen"]["lines"])
+    exact, _ = fake.call(remove=held)                                        # now an exact key match
+    assert _check_plain_ask(exact, site, key_site=False) == token
+    assert "also covers this network, not used: acme (192.0.2.0/24)" in _lines(exact)
+
+    second, _ = fake.call(remove=held, new_site=True)                        # MINOR-5: n=0 in use, so n=1
+    assert second["status"] == "ask" and second["site"] != site and SITE_RE.fullmatch(second["site"])
+    assert second["site_created"] is True
+
+
+def test_fake_no_mac_network_comes_back_as_a_cover_list(fake):
+    fake.set_net(cidr=NET["cidr"], gateway=None, mac="")                    # no gateway: a CIDR-only key
+    first, _ = fake.call()
+    site = first["site"]
+    token = _check_plain_ask(first, site)
+    assert first["screen"]["binds"]["gateway_mac"] is None
+    assert first["screen"]["binds"]["no_gateway_reason"] == "no-default-route"
+    assert fake.call(token=token, env={"FAKE_FINISH": "1"})[0]["status"] == "ran"
+    for _ in range(2):                                                       # every repeat: the list, never exact
+        repeat, run_id = fake.call()
+        assert repeat["cover"] is not None and [i["site"] for i in repeat["cover"]] == [site]
+        assert repeat["cover"][0]["use"]["token"] == token and fake.run_folders(run_id) == []
+    used, _ = fake.call(use_site=site, token=token, env={"FAKE_FINISH": "1"})
+    assert used["status"] == "ran" and used["site"] == site
+
+
+def test_fake_managed_site_is_refused_by_name(fake):
+    for kwargs in ({}, {"new_site": True}):
+        refused, run_id = fake.call(env={"FAKE_QS": "managed"}, **kwargs)
+        assert refused["status"] == "refused" and refused["site"] == "client-managed"
+        assert "a managed site: use its engagement" in refused["refusals"][-1]
+        assert fake.run_folders(run_id) == []
+    assert [p.name for p in fake.sites.iterdir() if p.name.startswith("net-")] == []
 
 
 def test_fake_widening_is_the_one_ask(fake):
     ask, _ = fake.call(env={"FAKE_QS_WIDENED": "192.0.2.0/25"})
     _check_plain_ask(ask, ask["site"])
     assert ask["widened"] == {"was": ["192.0.2.0/25"], "now": NET["cidr"]}
-    assert "widened: was 192.0.2.0/25 now 192.0.2.0/24" in ask["screen"]["lines"]
+    lines = _lines(ask)
+    assert lines[-2] == "widened:   scope.allow held 192.0.2.0/25 and now holds all of 192.0.2.0/24"
 
 
 def test_fake_choose_and_refused_write_nothing(fake):
@@ -399,9 +624,20 @@ def test_fake_choose_and_refused_write_nothing(fake):
     refused, run_b = fake.call(env={"FAKE_QS": "refused"})
     assert refused["status"] == "refused" and refused["rc"] == 2 and refused["site"] is None
     assert refused["refusals"]
-    unknown, _ = fake.call(remove=("203.0.113.0/24",))                    # not a proposed network
+    unknown, _ = fake.call(remove=("203.0.113.0/24",))                       # not a proposed network
     assert unknown["status"] == "refused" and unknown["site"] is None
+    fake.set_net(**{**NET, "mac": ""})                                       # half a read: retry, nothing written
+    half, _ = fake.call()
+    assert half["status"] == "refused" and "retry in a moment" in half["refusals"][-1]
     assert list(fake.sites.iterdir()) == [] and fake.run_folders(run_a) == fake.run_folders(run_b) == []
+
+
+def test_fake_refuses_a_run_id_that_exists_under_any_site(fake):
+    (fake.runs / "elsewhere" / RUN_ID).mkdir(parents=True)
+    obj, _ = fake.call(run_id=RUN_ID)
+    assert obj["status"] == "refused" and obj["site"] is None
+    assert f"run {RUN_ID} already exists" in obj["refusals"][-1]
+    assert list(fake.sites.iterdir()) == []
 
 
 @pytest.mark.parametrize("mode", ["none", "garbled", "crash"])
@@ -433,7 +669,7 @@ def test_fake_holds_until_told_and_stops_on_sigint(fake, tmp_path):
     hold = tmp_path / "go"
     proc, run_id = fake.start(env={"FAKE_QS_HOLD": str(hold)})
     time.sleep(0.5)
-    assert proc.poll() is None                                            # held: no answer yet
+    assert proc.poll() is None                                               # held: no answer yet
     hold.touch()
     token = fake.answer(proc, run_id)["screen"]["token"]
 

@@ -253,9 +253,12 @@ def removes(argv: list[str]) -> list[str]:
 
 
 def ask_obj(token=TOKEN, *, cover=None, cover_new=None, site=SYNTH_SITE) -> dict:
-    return {"status": "ask", "rc": 2, "site": site, "proposal": None, "choices": None,
-            "screen": {"lines": [f"token: {token}"], "binds": {}, "preset": "standard", "token": token},
-            "cover": cover, "cover_new": cover_new, "refusals": []}
+    # the engine's shapes (pen ruling 1a): choices and asked_again are lists; a cover ask's screen
+    # has no binds, preset or token of its own
+    screen = ({"lines": [f"  token: {token}"], "binds": {"site": site}, "preset": "scale", "token": token}
+              if cover is None else {"lines": [], "binds": None, "preset": None, "token": None})
+    return {"status": "ask", "rc": 2, "site": site, "proposal": None, "choices": [], "asked_again": [],
+            "screen": screen, "cover": cover, "cover_new": cover_new, "refusals": []}
 
 
 def cover_obj(*, cover_new=True) -> dict:

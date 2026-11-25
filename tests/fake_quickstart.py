@@ -5,48 +5,56 @@ engine; tests/conftest.py refuses any other engine argv). The launcher puts it i
 `python tests/fake_quickstart.py -m scanengine.cli quickstart --json …`, so the guard passes it and
 the manager's engine-identity check (app.quickstart_launch.is_engine_argv) still sees
 `-m scanengine.cli` in its cmdline. It drops that leading `-m scanengine.cli quickstart`, takes the
-flags app.quickstart_launch.build_argv makes (any other flag: exit 2, no object) and prints exactly
-one JSON object to stdout at exit, with the keys of the quickstart JSON contract
-(docs/superpowers/specs/2026-11-24-quickstart-json.md) and R's 65ec382 §4.3, §4.4, §6.3. It reads
-the network it "detects" from a file, imports nothing from scanengine.cli or the scope proposer and
-touches no network. Everything it writes is under SCAN_SITES_DIR and SCAN_RUNS_DIR (both required:
-either missing is exit 2, no object).
+flags app.quickstart_launch.build_argv makes (any other flag: exit 2, no object) and prints one JSON
+object to stdout at exit, `json.dumps(out, indent=1)` as the engine does.
 
-What it answers (P3 design §5.4 (a)-(g)):
-- the network's site is `net-` + the first 10 hex of sha256("<cidr>|<mac>") (R §3 step 6);
-- the token is the first 8 hex of sha256 over the bound values {site, cidr, gateway, deny, fragile}
-  as sorted-key compact JSON (as scanengine/authorisation.py hashes them; no run id), so an
-  unchanged network gives the same token and a changed one a new one;
-- no `--i-am-authorised`, or a token that is not the current one: `ask` (rc 2) on the key site,
-  whose folder (a site.yml load_site accepts, display name "Network <cidr>") it writes; no run
-  folder. `asked_again` = the fields of the site's stored `.ack` that differ now (null: no `.ack`);
-- the current token: `.ack` written, `SCAN_RUNS_DIR/<site>/<run_id>/` made (run.json running, two
-  stages, engine.pid = this pid, one `sleep` tool as tests/fake_engine.py starts), then it waits
-  for SIGINT (stopped, rc 1) unless FAKE_FINISH=1 (done, rc 0); at exit `status: ran`;
-- covering sites (FAKE_QS_COVERED): a cover `ask` (site null, screen.token null, again null, one
-  `cover` item per site in the given order, `cover_new` = the `--new-site` line). `--use-site NAME
-  --i-am-authorised T` scans NAME only when it is listed, usable and T is its token, else the
-  cover ask again; a plain `--i-am-authorised` answers the cover ask again (F8); with no covering
-  site `--use-site` is answered as a plain call without a token. `--new-site` answers a plain ask on
-  the key site (its `again` = the `--new-site` line with the held `--remove`), `--new-site
-  --i-am-authorised T2` scans it. A key site whose `.ack` holds this CIDR (and the network has a
-  MAC) is an exact match: a plain ask on it, naming the other covering sites ("also covers").
+The engine is the authority (pen ruling 1a): every shape here is copied from builder R's engine
+(scan-console-qspn-build: scanengine/cli.py `cmd_quickstart`, `_site_per_network`, `_cover_ask`,
+`_scan_site`; scanengine/sitekey.py; scanengine/sitecover.py; scanengine/authorisation.py `Snapshot`,
+`screen`, `check_ack`). It imports nothing from scanengine.cli or the scope proposer and touches no
+network: the network it "detects" comes from a file. Everything it writes is under SCAN_SITES_DIR
+and SCAN_RUNS_DIR (both required: either missing is exit 2, no object).
+
+What it models, as the engine does:
+- detection first: `--remove` must be a proposed CIDR; two networks left = `choose` (`choices`);
+  none = refused; a gateway known by address but not by MAC = refused (retry); a run id that
+  exists under any site = refused; nothing written for any of these (`site` null);
+- the key `net-` + 10 hex of sha256("<cidr>|<mac>" + "|<n>" for n >= 1) (sitekey.site_key), the
+  lowest n whose site is absent or an orphan (never confirmed, no run folder) (`free_key`);
+- covering sites: every site folder whose scope.allow overlaps the network, except the template
+  and orphan key sites. A managed one (engagements/*.yml) = refused naming it. Exactly one key
+  site whose acknowledgement holds this CIDR and MAC = exact: a plain ask on it, the others named
+  ("also covers"). Otherwise a cover `ask` listing every one (newest confirmation first, then by
+  name), `screen` = {lines, binds: null, preset: null, token: null}, each item its own `use`
+  (token and `again`) or a `why`; `cover_new` = the `--new-site` line, or null at the cap.
+  No MAC = never exact: a confirmed key site comes back as a cover list on every repeat;
+- the token: 8 hex of sha256 over sorted compact JSON of the Snapshot's bound values {cidr, site,
+  gateway_mac, no_gateway_reason, deny, fragile, intensity, statement_sha256, version}, deny and
+  fragile read from the site's own scope files, so a gateway-IP change with the same MAC keeps it
+  and a scope.fragile edit changes it; `asked_again` = the engine's reason sentences ([] if none);
+- the confirm screen's lines in the engine's shapes ("  site:      <name>", last "  token: <t>");
+  a token that is the current one: the acknowledgement (`.ack`), `SCAN_RUNS_DIR/<site>/<run_id>/`
+  (run.json running, two stages, engine.pid = this pid, one `sleep` tool as tests/fake_engine.py
+  starts), then it waits for SIGINT (stopped, rc 1) unless FAKE_FINISH=1 (done, rc 0): `ran`.
 
 Env switches (set by the test's launcher):
-  FAKE_QS_NET=FILE      JSON {"cidr", "gateway", "mac"}: the network it detects, read on every call
-                        (absent: 192.0.2.0/24, gateway 192.0.2.1)
+  FAKE_QS_NET=FILE      JSON {"cidr", "gateway", "mac"} read on every call (absent: 192.0.2.0/24,
+                        gateway 192.0.2.1). "gateway": null = no gateway (no MAC: a CIDR-only key);
+                        a gateway with "mac": "" = half a read (refused, retry)
   FAKE_QS=MODE          ask (default) | choose: the host has a second network (198.51.100.0/24, or
                         203.0.113.0/24 when that is the first), so a call that removes neither
                         answers `choose` and one that removes one goes on with the other |
-                        refused: a detection-time refusal, nothing written | none: no object at
-                        all, exit 0 | garbled: a cut-off object, exit 2 | crash: a traceback, exit 1
-                        (never `widened`: QSPN-WIDEN-2)
-  FAKE_QS_WIDENED=CIDR  the key site's ask carries widened {was: [CIDR], now: cidr} and its line
-  FAKE_QS_COVERED=JSON  covering sites, e.g. [{"site": "acme", "allow": "192.0.2.0/24"}]; optional
-                        "display_name", "last_scan" (ISO time: one finished run folder with that
-                        start) and "created" (ISO time; null = no created: key, so the item reads
-                        the site.yml mtime, created_kind "modified"); folders made when missing
-  FAKE_QS_CAP=1         the site cap: cover_new null, and `--new-site` is refused
+                        managed: a managed site (`client-managed`) covers the network, so the call
+                        is refused after the choice, naming it | refused: a detection-time refusal,
+                        nothing written | none: no object at all, exit 0 | garbled: a cut-off
+                        object, exit 2 | crash: a traceback, exit 1 (never `widened`: QSPN-WIDEN-2)
+  FAKE_QS_WIDENED=CIDR  every call that writes the key site's scope shows the widening: `widened`
+                        {was: [CIDR], now: cidr} and its line; the token is still judged
+  FAKE_QS_COVERED=JSON  sites to plant before the call, e.g. [{"site": "acme", "allow": "192.0.2.0/24"}];
+                        optional "display_name", "last_scan" (ISO time: one finished run folder
+                        with that start), "created" (ISO time; null = no created: key, so the item
+                        reads the site.yml mtime, created_kind "modified"), "managed": true
+  FAKE_QS_CAP=1         every key n is taken: cover_new null, and a call that must make a site is refused
   FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else
   FAKE_FINISH=1         a confirmed scan is done at once
 """
@@ -64,23 +72,48 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # the repo root, for scanengine
 
-from scanengine.run import RunState, StageState, now_iso, private_mkdir, run_id_ok   # noqa: E402
-from scanengine.site import NAME_RE                                                  # noqa: E402
+from scanengine.estimate import duration_text, estimate                               # noqa: E402
+from scanengine.intensity import DEFAULT_INTENSITY, KEYS, resolve_intensity           # noqa: E402
+from scanengine.run import RunState, StageState, now_iso, private_mkdir, run_id_ok    # noqa: E402
+from scanengine.scope import load_cidrs                                               # noqa: E402
+from scanengine.site import NAME_RE                                                   # noqa: E402
 
 ENGINE_PREFIX = ["-m", "scanengine.cli", "quickstart"]
 DEFAULT_NET = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "mac": "02:00:5e:00:00:01"}
 SECOND_NETS = ("198.51.100.0/24", "203.0.113.0/24")
 SECOND_MAC = "02:00:5e:00:00:02"
-COVER_RUN_ID = "20261101_090000"            # the one run folder a covering site's last_scan gets
-PROFILE = "standard"
+MANAGED_SITE = "client-managed"
+COVER_RUN_ID = "20261101_090000"            # the one run folder a planted site's last_scan gets
+PROFILE = "standard"                        # cli.QUICKSTART_PROFILE
 STAGES = ("discover", "ports")
-BOUND = ("site", "cidr", "gateway", "deny", "fragile")
-CONTRACT_KEYS = ("status", "rc", "site", "profile", "site_created", "proposal", "choices", "asked_again",
-                 "screen", "again", "acknowledged", "widened", "run_id", "run_dir", "report", "refusals",
-                 "cover", "cover_new")
-CREATED_RE = re.compile(r'^created: "(?P<at>[^"]+)"$', re.M)
+MAX_N = 9                                   # sitekey.MAX_N
+TEMPLATE_SITE = "example"
+ACK_FILE = ".ack"                           # the fake's acknowledgement (the engine's is authorisation.yml)
+ACK_VERSION = 2
+KEY_RE = re.compile(r"net-[0-9a-f]{10}")
+NG_NO_ROUTE = "no-default-route"
+# the engine's words (scanengine/authorisation.py, scanengine/cli.py), so the screens read the same
+STATEMENT = ("I am authorised by the owner of these networks to scan them, and I accept that a "
+             "scan can slow or wake devices on them.")
+AUTO_FRAGILE_LINE = ("devices the scan itself finds fragile are added as fragile at run time: "
+                     "they are not part of this acknowledgement")
+NOT_ACKNOWLEDGED = ("this network is not acknowledged (or its gateway changed): "
+                    "run scan quickstart or scan site authorise")
+GATEWAY_RETRY = "gateway not in the neighbour table yet: retry in a moment"
+MANAGED = "a managed site: use its engagement"
+REACK = "acknowledge again (scan site authorise)"
+NO_GATEWAY_LINE = "no gateway recorded: a move is detected by the address range only"
+TOKEN_MISMATCH = "the token does not match: the screen changed"
+QUICKSTART_STOPPED = "no acknowledgement written; nothing scanned"
+ONE_NETWORK = "more than one network: choose one"
+
+
+class Stop(Exception):
+    """A refusal: `refused` (or, with `status` set first, an ask/choose), rc 2."""
 
 
 def parse(argv):
@@ -97,21 +130,219 @@ def parse(argv):
     return p.parse_args(argv)
 
 
-def answer(**fields) -> dict:
-    obj = dict.fromkeys(CONTRACT_KEYS)
-    obj.update(profile=PROFILE, site_created=False, refusals=[])
-    obj.update(fields)
-    return obj
+def new_out() -> dict:
+    """The engine's object, key for key (cmd_quickstart, flag mode)."""
+    return {"status": "refused", "site": None, "profile": PROFILE, "site_created": False, "proposal": None,
+            "choices": [], "asked_again": [], "screen": None, "again": None, "acknowledged": None,
+            "widened": None, "run_id": None, "run_dir": None, "report": None, "cover": None,
+            "cover_new": None}
 
 
-def refused(line: str, **fields) -> dict:
-    return answer(status="refused", rc=2, refusals=[f"scan: {line}"], **fields)
+class Call:
+    def __init__(self, args, sites: Path, runs: Path):
+        self.args, self.sites, self.runs = args, sites, runs
+        self.out = new_out()
+        self.refusals: list[str] = []
 
+    def refuse(self, line: str) -> int:
+        self.refusals.append(line)
+        return 2
 
-def line(remove: list[str], extra: str | None = None) -> str:
-    """The `again` text a person would type: no --site, the held --remove set on every repeat."""
-    text = "scan quickstart --site-per-network" + "".join(f" --remove {c}" for c in remove)
-    return f"{text} {extra}" if extra else text
+    def line(self, *, new_site=None, use_site=None) -> str:
+        """cli._quickstart_line: the line that repeats this call, the held --remove set each once."""
+        parts = ["scan", "quickstart", "--site-per-network"]
+        for cidr in dict.fromkeys(self.args.remove):
+            parts += ["--remove", cidr]
+        if self.args.new_site if new_site is None else new_site:
+            parts.append("--new-site")
+        use = self.args.use_site if use_site is None else use_site
+        if use:
+            parts += ["--use-site", use]
+        return " ".join(parts)
+
+    # --- the call ------------------------------------------------------------------------------
+
+    def run(self) -> int:
+        args, mode = self.args, os.environ.get("FAKE_QS", "ask")
+        if not run_id_ok(args.run_id):
+            return self.refuse(f"quickstart: --run-id {args.run_id!r} is not a run id; nothing written")
+        if mode == "refused":
+            return self.refuse("scope propose: no network to propose (fake refusal); nothing written")
+        first = read_net()
+        proposed = [first, second_net(first["cidr"])] if mode == "choose" else [first]
+        known = [n["cidr"] for n in proposed]
+        for cidr in args.remove:
+            if cidr not in known:
+                return self.refuse(f"scope propose: --remove {cidr} is not in the proposal "
+                                   f"({', '.join(known)}); nothing written")
+        networks = [n for n in proposed if n["cidr"] not in args.remove]
+        self.proposed = proposed
+        self.out["proposal"] = proposal(proposed, args.remove, site=None)
+        if not networks:
+            return self.refuse("scope propose: every proposed network was removed: no network to write")
+        if len(networks) > 1:
+            for keep in networks:
+                others = [n["cidr"] for n in networks if n is not keep]
+                self.out["choices"].append({"cidr": keep["cidr"],
+                                            "remove": list(dict.fromkeys([*args.remove, *others]))})
+            self.out["status"] = "choose"
+            return self.refuse(f"scope propose: {ONE_NETWORK}")
+        (net,) = networks
+        if net["gateway"] is not None and not net["mac"]:
+            return self.refuse(f"quickstart: {GATEWAY_RETRY}")
+        taken = sorted(self.runs.glob(f"*/{args.run_id}"))
+        if taken:
+            return self.refuse(f"quickstart: run {args.run_id} already exists under {taken[0].parent}; "
+                               "nothing written")
+        plant(self.sites, self.runs, net, mode)
+        items = covering_sites(self.sites, self.runs, net)
+        kind, chosen = select(items)
+        if args.new_site:            # the user chose a new site: other coverers ignored, a managed one is not
+            managed = sorted(i["site"] for i in items if i["managed"])
+            kind, chosen = ("refused", (managed[0], f"site {managed[0]}: {MANAGED}: a free scan never runs on it")) \
+                if managed else ("none", None)
+        if kind == "refused":
+            self.out["site"] = chosen[0]
+            return self.refuse(f"quickstart: {chosen[1]}; nothing written")
+        if kind == "list":
+            return self.cover_ask(net, chosen)
+        if kind == "exact":
+            winner, others = chosen
+            also = tuple(f"  also covers this network, not used: {i['site']} ({', '.join(i['allow']) or 'unreadable'})"
+                         for i in others)
+            return self.scan_site(net, winner["site"], write_scope=False, extra=also)
+        key = free_key(self.sites, self.runs, net)
+        if key is None:
+            return self.refuse(f"quickstart: too many sites for this network ({MAX_N + 1} keys are in use); "
+                               "nothing written")
+        created = not (self.sites / key).exists()
+        if created:
+            write_site(self.sites / key, key, f"Network {net['cidr']}", "", now_iso())
+            self.out["site_created"] = True
+        return self.scan_site(net, key, write_scope=True)
+
+    def cover_ask(self, net: dict, items: list[dict]) -> int:
+        """cli._cover_ask: every covering site listed with its own use and token; no single token."""
+        base = self.line(new_site=False, use_site="")
+        cover, lines, reasons, tokens = [], [], [], {}
+        for it in items:
+            when = it["created"][:16].replace("T", " ") + (" (modified)" if it["created_kind"] == "modified" else "")
+            scan = it["last_scan"][:16].replace("T", " ") if it["last_scan"] else "none"
+            lines += [f"site {it['site']} ({it['display_name']}, created {when}, last scan {scan}) already covers "
+                      "this network",
+                      f"  its own scope applies as it stands: scope.allow {', '.join(it['allow']) or 'unreadable'}, "
+                      f"scope.deny {it['deny_lines']} lines, scope.fragile {it['fragile_lines']} lines",
+                      "  nothing is written to it"]
+            use = None
+            if it["why"] is None:
+                binds, preset = snapshot(self.sites / it["site"], it["site"], net)
+                token = token_of(binds)
+                lines += screen(it["site"], net, binds, preset)
+                tokens[it["site"]] = token
+                use = {"again": f"{base} --use-site {it['site']} --i-am-authorised {token}",
+                       "token": token, "binds": binds}
+                reasons += [f"{it['site']}: {p}" for p in check_ack(self.sites / it["site"], binds) or []]
+            else:
+                lines.append(f"  cannot be used: {it['why']}")
+            cover.append({"site": it["site"], "display_name": it["display_name"], "created": it["created"],
+                          "created_kind": it["created_kind"], "last_scan": it["last_scan"], "why": it["why"],
+                          "scope": {"allow": list(it["allow"]), "deny_lines": it["deny_lines"],
+                                    "fragile_lines": it["fragile_lines"]}, "use": use})
+        args = self.args
+        if args.use_site is not None and tokens.get(args.use_site) is not None and args.token == tokens[args.use_site]:
+            return self.scan_site(net, args.use_site, write_scope=False)
+        can_make = free_key(self.sites, self.runs, net) is not None
+        lines.append(f"new site: a new site for this network: {base} --new-site" if can_make else
+                     "no more sites can be made for this network: use one of the sites above "
+                     "(scan run --site <name>), or remove an old site")
+        lines.append("cancel: do nothing; nothing has been written")
+        self.out.update(status="ask", cover=cover, cover_new={"again": f"{base} --new-site"} if can_make else None,
+                        asked_again=list(reasons), again=None,
+                        screen={"lines": lines, "binds": None, "preset": None, "token": None})
+        return self.refuse(f"quickstart: {len(items)} site(s) already cover this network: choose one, or make a "
+                           "new site; nothing scanned")
+
+    def scan_site(self, net: dict, name: str, *, write_scope: bool, extra: tuple[str, ...] = ()) -> int:
+        """cli._scan_site: scope written only for a site we made; ALWAYS the screen, and a scan only
+        on that screen's own token."""
+        self.out["site"] = name
+        d = self.sites / name
+        wrote = False
+        if write_scope:
+            allow = d / "scope.allow"
+            before = allow.read_bytes() if allow.is_file() else None
+            if before != f"{net['cidr']}\n".encode():
+                allow.write_text(f"{net['cidr']}\n")
+            wrote = allow.read_bytes() != before
+            was = os.environ.get("FAKE_QS_WIDENED")
+            self.out["proposal"] = proposal(self.proposed, self.args.remove, site=name, written=wrote,
+                                            replaced=[was] if was else [])
+            if was:
+                extra = (*extra, f"  widened:   scope.allow held {was} and now holds all of {net['cidr']}")
+                self.out["widened"] = {"was": [was], "now": net["cidr"]}
+        binds, preset = snapshot(d, name, net)
+        reasons = check_ack(d, binds) or []
+        self.out["asked_again"] = list(reasons)
+        token = None if wrote else self.args.token
+        lines = screen(name, net, binds, preset)
+        lines = [*lines[:-1], *extra, lines[-1]]
+        token_now = token_of(binds)
+        self.out["screen"] = {"lines": lines, "binds": binds, "preset": preset,
+                              "token": token_now if token != token_now else None}
+        if token != token_now:
+            self.out["status"], self.out["again"] = "ask", self.line()
+            if token is None:
+                return self.refuse(f"quickstart: {QUICKSTART_STOPPED}; to acknowledge this network and scan it, "
+                                   f"run {self.line()} --i-am-authorised {token_now}")
+            return self.refuse(f"quickstart: {TOKEN_MISMATCH}; {QUICKSTART_STOPPED}. To acknowledge the screen "
+                               f"above, run {self.line()} --i-am-authorised {token_now}")
+        ack = acknowledge(d, name, binds)
+        self.out["acknowledged"] = str(ack)
+        return self.run_scan(net, name)
+
+    def run_scan(self, net: dict, site: str) -> int:
+        """The run folder, then fake_engine's wait for the stop."""
+        stop = []
+        if os.environ.get("FAKE_FINISH") != "1":
+            # before the run folder exists: a stop sent the moment it appears still finds this handler
+            signal.signal(signal.SIGINT, lambda *_: stop.append(True))
+        run_id = self.args.run_id
+        run_dir = self.runs / site / run_id
+        private_mkdir(run_dir)
+        (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")
+        stages = {name: StageState() for name in STAGES}
+        stages[STAGES[0]].state, stages[STAGES[0]].started = "running", now_iso()
+        state = RunState(id=run_id, range=net["cidr"], profile=PROFILE, started=now_iso(),
+                         scanner_ip=network_item(net)["scanner_ip"], privileged=False, stages=stages,
+                         state="running", site=site, engagement=None, scope_sha256=None,
+                         tools={"sleep": {"path": shutil.which("sleep") or "/bin/sleep",
+                                          "version": None, "privileged": False}})
+        state.save(run_dir)
+        self.out.update(status="ran", run_id=run_id, run_dir=str(run_dir), report=None)
+        if os.environ.get("FAKE_FINISH") == "1":
+            state.state, state.finished = "done", now_iso()
+            for stage in state.stages.values():
+                stage.state = "done"
+            state.save(run_dir)
+            return 0
+        # one tool-like child in its own session (pid == pgid), recorded as the guard records it
+        tool = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        with open(run_dir / "tool-pgids", "a") as pgids:
+            pgids.write(f"{tool.pid}\n")
+        while not stop:
+            time.sleep(0.1)
+        try:
+            os.killpg(tool.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        tool.wait()
+        state.state, state.finished = "stopped", now_iso()
+        for stage in state.stages.values():
+            if stage.state == "running":
+                stage.state, stage.reason = "stopped", "interrupted"
+        state.save(run_dir)
+        return 1
 
 
 # --- the network ------------------------------------------------------------------------------
@@ -119,7 +350,9 @@ def line(remove: list[str], extra: str | None = None) -> str:
 def read_net() -> dict:
     path = os.environ.get("FAKE_QS_NET")
     net = json.loads(Path(path).read_text()) if path else dict(DEFAULT_NET)
-    return {"cidr": net["cidr"], "gateway": net.get("gateway"), "mac": net.get("mac") or ""}
+    gateway = net.get("gateway")
+    return {"cidr": str(ipaddress.IPv4Network(net["cidr"])), "gateway": gateway,
+            "mac": (net.get("mac") or "").lower() if gateway else ""}
 
 
 def second_net(first: str) -> dict:
@@ -128,103 +361,83 @@ def second_net(first: str) -> dict:
 
 
 def network_item(net: dict) -> dict:
+    """scopeprop.Network as the siteless proposal prints it."""
     n = ipaddress.ip_network(net["cidr"])
     scanner = n.network_address + (10 if n.num_addresses > 12 else 1)
     return {"cidr": net["cidr"], "iface": "eth0", "scanner_ip": str(scanner), "gateway_ip": net["gateway"],
             "gateway_mac": net["mac"] or None, "address_count": max(n.num_addresses - 3, 0),
-            "no_gateway_reason": None if net["gateway"] else "no default route"}
+            "no_gateway_reason": None if net["gateway"] else NG_NO_ROUTE}
 
 
-def proposal(networks: list[dict], removed: list[dict]) -> dict:
-    """The siteless proposal of R §6.1."""
-    return {"site": None, "networks": [network_item(n) for n in networks],
-            "removed": [network_item(n) for n in removed], "excluded": [], "notes": [],
-            "discover_estimate_s": 30, "discover_estimate": "about 30 s", "written": False,
-            "unchanged": False, "replaced": []}
+def discover_text(net: dict) -> tuple[int | None, str]:
+    resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
+    seconds = estimate("discover", {"targets": network_item(net)["address_count"]}, resolved)
+    return seconds, duration_text(seconds) if seconds is not None else "unknown"
 
 
-def key_site(net: dict) -> str:
-    return "net-" + hashlib.sha256(f"{net['cidr']}|{net['mac']}".encode()).hexdigest()[:10]
+def proposal(proposed: list[dict], remove: list[str], *, site: str | None, written: bool = False,
+             replaced: list[str] = ()) -> dict:
+    """cli._siteless_proposal (site null), or the propose object of the key site's scope write."""
+    networks = [n for n in proposed if n["cidr"] not in remove]
+    seconds, text = discover_text(networks[0]) if networks else (None, "unknown")
+    return {"site": site, "networks": [network_item(n) for n in networks],
+            "removed": [n["cidr"] for n in proposed if n["cidr"] in remove], "excluded": [],
+            "notes": [ONE_NETWORK] if len(networks) > 1 else [], "discover_estimate_s": seconds,
+            "discover_estimate": text, "written": written, "unchanged": site is not None and not written,
+            "replaced": list(replaced)}
 
 
-def binds_for(site: str | None, net: dict) -> dict:
-    return {"site": site, "cidr": net["cidr"], "gateway": net["gateway"], "deny": [], "fragile": []}
+# --- keys, sites, the acknowledgement ----------------------------------------------------------
+
+def site_key(cidr: str, mac: str, n: int = 0) -> str:
+    """sitekey.site_key: `net-` + 10 hex of sha256("<cidr>|<mac>" + "|<n>" for n >= 1)."""
+    cidr = str(ipaddress.IPv4Network(cidr))
+    text = f"{cidr}|{(mac or '').lower()}" + (f"|{n}" if n else "")
+    return "net-" + hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
-def token_of(binds: dict) -> str:
-    text = json.dumps(binds, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest()[:8]
+def site_state(sites: Path, runs: Path, name: str) -> str:
+    """sitekey.site_state, minus the allow-file check: absent, orphan (never confirmed), in_use."""
+    d = sites / name
+    if not d.is_dir():
+        return "in_use" if (runs / name).exists() else "absent"
+    if (d / ACK_FILE).exists() or (runs / name).exists():
+        return "in_use"
+    if (d / "engagements").is_dir() and any((d / "engagements").glob("*.yml")):
+        return "in_use"
+    return "orphan"
 
 
-def bound_lines(binds: dict) -> list[str]:
-    def shown(value):
-        if isinstance(value, list):
-            return ", ".join(value) or "none"
-        return "none" if value is None else str(value)
-    return [f"{key}: {shown(binds[key])}" for key in BOUND]
+def free_key(sites: Path, runs: Path, net: dict) -> str | None:
+    if os.environ.get("FAKE_QS_CAP") == "1":
+        return None
+    for n in range(MAX_N + 1):
+        key = site_key(net["cidr"], net["mac"], n)
+        if site_state(sites, runs, key) != "in_use":
+            return key
+    return None
 
-
-# --- sites ------------------------------------------------------------------------------------
 
 def write_site(d: Path, name: str, display: str, allow: str, created: str | None) -> None:
-    """A minimal site load_site accepts (siem none), its scope.allow, empty deny and fragile."""
+    """A minimal site load_site accepts (siem none), its scope.allow, deny and fragile with no lines."""
     private_mkdir(d, exist_ok=True)
-    text = (f"name: {name}\ndisplay_name: \"{display}\"\ntimezone: UTC\nsiem: {{type: none}}\n"
-            f"nuclei_templates: ~/nuclei-templates\nreport: {{org: \"{display}\", footer: \"{display}\"}}\n")
+    cfg = {"name": name, "display_name": display, "timezone": "UTC", "siem": {"type": "none"},
+           "nuclei_templates": "~/nuclei-templates", "report": {"org": display, "footer": display}}
     if created is not None:
-        text += f'created: "{created}"\n'
-    (d / "site.yml").write_text(text)
-    (d / "scope.allow").write_text(f"{allow}\n")
-    (d / "scope.deny").write_text("")
-    (d / "scope.fragile").write_text("")
+        cfg["created"] = created
+    (d / "site.yml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    (d / "scope.allow").write_text(f"{allow}\n" if allow else "")
+    (d / "scope.deny").write_text("# one CIDR per line\n")
+    (d / "scope.fragile").write_text("# one CIDR per line\n")
 
 
-def ensure_key_site(sites: Path, site: str, net: dict) -> bool:
-    """The key site's folder; True when this call made it."""
-    d = sites / site
-    if (d / "site.yml").is_file():
-        return False
-    write_site(d, site, f"Network {net['cidr']}", net["cidr"], now_iso())
-    return True
-
-
-def read_ack(site_dir: Path) -> dict | None:
-    try:
-        return json.loads((site_dir / ".ack").read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def asked_again(site_dir: Path, net: dict) -> list[str] | None:
-    ack = read_ack(site_dir)
-    if ack is None:
-        return None
-    return [key for key in ("cidr", "gateway") if ack.get(key) != net[key]]
-
-
-def created_of(d: Path) -> tuple[str, str]:
-    found = CREATED_RE.search((d / "site.yml").read_text())
-    if found:
-        return found["at"], "created"
-    mtime = (d / "site.yml").stat().st_mtime
-    return datetime.fromtimestamp(mtime).astimezone().isoformat(timespec="seconds"), "modified"
-
-
-def last_scan_of(runs: Path, name: str) -> str | None:
-    starts = []
-    for run_json in (runs / name).glob("*/run.json"):
-        try:
-            starts.append(json.loads(run_json.read_text())["started"])
-        except (OSError, ValueError, KeyError):
-            continue
-    return max(starts, key=datetime.fromisoformat) if starts else None
-
-
-def covering(sites: Path, runs: Path, net: dict, remove: list[str]) -> list[dict]:
-    """FAKE_QS_COVERED's sites as `cover` items, their folders made when missing."""
+def plant(sites: Path, runs: Path, net: dict, mode: str) -> None:
+    """FAKE_QS_COVERED's sites (and FAKE_QS=managed's), made when missing."""
     raw = os.environ.get("FAKE_QS_COVERED")
-    items = []
-    for entry in json.loads(raw) if raw else []:
+    entries = json.loads(raw) if raw else []
+    if mode == "managed":
+        entries.append({"site": MANAGED_SITE, "allow": net["cidr"], "managed": True})
+    for entry in entries:
         name = entry["site"]
         if not NAME_RE.fullmatch(name):
             raise ValueError(f"FAKE_QS_COVERED: not a site name: {name!r}")
@@ -232,6 +445,9 @@ def covering(sites: Path, runs: Path, net: dict, remove: list[str]) -> list[dict
         if not (d / "site.yml").is_file():
             write_site(d, name, entry.get("display_name", f"Site {name}"), entry["allow"],
                        entry.get("created", now_iso()))
+            if entry.get("managed"):
+                (d / "engagements").mkdir()
+                (d / "engagements" / "approval.yml").write_text("id: approval\n")
         if entry.get("last_scan") and not (runs / name / COVER_RUN_ID).exists():
             run_dir = runs / name / COVER_RUN_ID
             private_mkdir(run_dir)
@@ -239,175 +455,176 @@ def covering(sites: Path, runs: Path, net: dict, remove: list[str]) -> list[dict
                      scanner_ip="192.0.2.6", privileged=False,
                      stages={s: StageState(state="done") for s in STAGES}, state="done", site=name,
                      engagement=None, scope_sha256=None).save(run_dir)
-        created, created_kind = created_of(d)
-        allow = [ln.strip() for ln in (d / "scope.allow").read_text().splitlines()
-                 if ln.strip() and not ln.strip().startswith("#")]
-        if allow == [net["cidr"]]:
-            binds = binds_for(name, net)
-            token = token_of(binds)
-            use = {"again": line(remove, f"--use-site {name} --i-am-authorised {token}"),
-                   "token": token, "binds": binds}
-            why = None
+
+
+def read_ack(d: Path) -> dict | None:
+    try:
+        return json.loads((d / ACK_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def acknowledge(d: Path, name: str, binds: dict) -> Path:
+    """One entry per CIDR, as the engine's acknowledgement file binds it."""
+    ack = read_ack(d) or {"site": name, "version": ACK_VERSION, "networks": []}
+    entry = {k: binds[k] for k in ("cidr", "gateway_mac", "no_gateway_reason", "deny", "fragile", "intensity")}
+    entry["at"] = now_iso()
+    ack["networks"] = [e for e in ack["networks"] if e["cidr"] != binds["cidr"]] + [entry]
+    (d / ACK_FILE).write_text(json.dumps(ack, indent=1))
+    return d / ACK_FILE
+
+
+def check_ack(d: Path, binds: dict) -> list[str] | None:
+    """authorisation.check_ack's reasons for this network, None with no acknowledgement at all."""
+    ack = read_ack(d)
+    if ack is None:
+        return None
+    entries = [e for e in ack["networks"] if e["cidr"] == binds["cidr"]
+               and e["gateway_mac"] == binds["gateway_mac"] and e["no_gateway_reason"] == binds["no_gateway_reason"]]
+    if not entries:
+        return [NOT_ACKNOWLEDGED]
+    (entry,) = entries
+    cidr = entry["cidr"]
+    problems = [f"{x} was in scope.deny when {cidr} was acknowledged and is not denied now: "
+                f"a widening needs a new acknowledgement; {REACK}" for x in entry["deny"] if x not in binds["deny"]]
+    problems += [f"{x} was in scope.fragile when {cidr} was acknowledged and is not fragile now: "
+                 f"a widening needs a new acknowledgement; {REACK}" for x in entry["fragile"]
+                 if x not in binds["fragile"]]
+    return problems
+
+
+def canon(nets) -> list[str]:
+    return [str(n) for n in sorted({ipaddress.IPv4Network(str(n)) for n in nets})]
+
+
+def snapshot(d: Path, name: str, net: dict) -> tuple[dict, str]:
+    """authorisation.Snapshot.hashed() of this site and network, and the preset label."""
+    resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
+    binds = {"cidr": net["cidr"], "site": name, "gateway_mac": net["mac"] or None,
+             "no_gateway_reason": None if net["mac"] else (None if net["gateway"] else NG_NO_ROUTE),
+             "deny": canon(load_cidrs(d / "scope.deny")), "fragile": canon(load_cidrs(d / "scope.fragile")),
+             "intensity": {k: getattr(resolved, k) for k in KEYS},
+             "statement_sha256": hashlib.sha256(STATEMENT.encode()).hexdigest(), "version": ACK_VERSION}
+    return binds, resolved.preset
+
+
+def token_of(binds: dict) -> str:
+    text = json.dumps(binds, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+
+def screen(name: str, net: dict, binds: dict, preset: str) -> list[str]:
+    """authorisation.screen's lines, the token line last."""
+    item = network_item(net)
+    if binds["gateway_mac"]:
+        gateway = f"{net['gateway']} ({binds['gateway_mac']})"
+    else:
+        gateway = f"{NO_GATEWAY_LINE} (why: {binds['no_gateway_reason']})"
+    _, estimate_text = discover_text(net)
+    return [f"site {name}: acknowledge this network once, for every scan of it without an engagement",
+            f"  statement: {STATEMENT}",
+            f"  site:      {binds['site']}",
+            f"  network:   {binds['cidr']} on {item['iface']} (this machine {item['scanner_ip']})",
+            f"  gateway:   {gateway}",
+            f"  addresses: {item['address_count']}",
+            f"  discover estimate: {estimate_text}",
+            f"  deny:      {', '.join(binds['deny']) or 'none'}",
+            f"  fragile:   {', '.join(binds['fragile']) or 'none'}",
+            f"  intensity: {', '.join(f'{k} {v}' for k, v in sorted(binds['intensity'].items()))} "
+            f"(the {preset} preset)",
+            f"  also:      {AUTO_FRAGILE_LINE}",
+            f"  form:      acknowledgement version {binds['version']}",
+            f"  token: {token_of(binds)}"]
+
+
+# --- covering sites (sitecover) ----------------------------------------------------------------
+
+def _created(d: Path) -> tuple[str, str]:
+    try:
+        value = yaml.safe_load((d / "site.yml").read_text()).get("created")
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value)
+        if isinstance(value, datetime) and value.utcoffset() is not None:
+            return value.isoformat(timespec="seconds"), "created"
+    except (OSError, ValueError, AttributeError, yaml.YAMLError):
+        pass
+    mtime = (d / "site.yml").stat().st_mtime
+    return datetime.fromtimestamp(mtime).astimezone().isoformat(timespec="seconds"), "modified"
+
+
+def _last_scan(runs: Path) -> str | None:
+    best, best_dt = None, None
+    for run_json in (runs.glob("*/run.json") if runs.is_dir() else ()):
+        try:
+            started = json.loads(run_json.read_text())["started"]
+            when = datetime.fromisoformat(started)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if when.utcoffset() is not None and (best_dt is None or when > best_dt):
+            best, best_dt = started, when
+    return best
+
+
+def covering_sites(sites: Path, runs: Path, net: dict) -> list[dict]:
+    network = ipaddress.IPv4Network(net["cidr"])
+    keys = {site_key(net["cidr"], net["mac"], n) for n in range(MAX_N + 1)}
+    items = []
+    for d in sorted(p for p in sites.iterdir() if p.is_dir() and NAME_RE.fullmatch(p.name)):
+        name = d.name
+        if name == TEMPLATE_SITE or (KEY_RE.fullmatch(name) and site_state(sites, runs, name) == "orphan"):
+            continue
+        unparseable = None
+        try:
+            allow = load_cidrs(d / "scope.allow")
+        except ValueError as exc:
+            allow, unparseable = [], str(exc)
+        if unparseable is None and not any(a.overlaps(network) for a in allow):
+            continue
+        lines = [str(a) for a in allow]
+        if unparseable is not None:
+            why = f"scope.allow does not parse ({unparseable}): this site cannot be used"
+        elif lines != [net["cidr"]]:
+            why = f"scope.allow {', '.join(lines)} is not exactly {net['cidr']}: this site cannot be used for this network"
         else:
-            use = None
-            why = (f"scope.allow {' '.join(allow) or '(empty)'} is not exactly {net['cidr']}: "
-                   "this site cannot be used for this network")
-        items.append({"site": name, "display_name": entry.get("display_name", f"Site {name}"),
-                      "created": created, "created_kind": created_kind,
-                      "last_scan": last_scan_of(runs, name), "why": why,
-                      "scope": {"allow": allow, "deny_lines": 0, "fragile_lines": 0}, "use": use})
+            why = None
+        ack = read_ack(d)
+        entries = [e for e in (ack["networks"] if ack else ()) if e["cidr"] == net["cidr"]]
+        try:
+            display = yaml.safe_load((d / "site.yml").read_text())["display_name"]
+        except (OSError, KeyError, TypeError, yaml.YAMLError):
+            display = name
+        created, kind = _created(d)
+        deny, fragile = load_cidrs(d / "scope.deny"), load_cidrs(d / "scope.fragile")
+        items.append({"site": name, "display_name": display, "created": created, "created_kind": kind,
+                      "last_scan": _last_scan(runs / name), "allow": lines, "deny_lines": len(deny),
+                      "fragile_lines": len(fragile), "why": why,
+                      "managed": (d / "engagements").is_dir() and any((d / "engagements").glob("*.yml")),
+                      "exact": bool(net["mac"]) and name in keys
+                      and any(e["gateway_mac"] == net["mac"] for e in entries),
+                      "confirmed_at": max((datetime.fromisoformat(e["at"]) for e in entries), default=None)})
     return items
 
 
-def cover_ask(items: list[dict], net: dict, remove: list[str], prop: dict, cap: bool) -> dict:
-    """R §4.3: every covering site listed, each its own "use"; no single token."""
-    lines = []
-    for item in items:
-        lines += [f"site {item['site']} ({item['display_name']}, created {item['created']}, last scan "
-                  f"{item['last_scan'] or 'none'}) already covers this network",
-                  f"its own scope applies as it stands: scope.allow {' '.join(item['scope']['allow'])}, "
-                  "scope.deny 0 lines, scope.fragile 0 lines",
-                  "nothing is written to it"]
-        if item["use"] is not None:
-            lines += bound_lines(item["use"]["binds"])
-            lines += [f"site: {item['site']} (existing; its deny and fragile lines apply)",
-                      f"token: {item['use']['token']}"]
-        else:
-            lines += [f"site: {item['site']}", item["why"]]
-    new_line = line(remove, "--new-site")
-    if not cap:
-        lines.append(f"new site: make a new site for this network ({new_line})")
-    lines.append("cancel: nothing is written")
-    return answer(status="ask", rc=2, proposal=prop, cover=items,
-                  cover_new=None if cap else {"again": new_line},
-                  screen={"lines": lines, "binds": binds_for(None, net), "preset": PROFILE, "token": None})
+def select(items: list[dict]):
+    """sitecover.select: managed refused first; one exact wins; else the list, newest confirmation first."""
+    managed = sorted(i["site"] for i in items if i["managed"])
+    if managed:
+        return "refused", (managed[0], f"site {managed[0]}: {MANAGED}: a free scan never runs on it")
+    exact = [i for i in items if i["exact"]]
+    if len(exact) == 1:
+        (w,) = exact
+        if w["why"] is not None:
+            return "refused", (w["site"], f"site {w['site']}: {w['why']}")
+        return "exact", (w, order(i for i in items if i is not w))
+    if not items:
+        return "none", None
+    return "list", order(items)
 
 
-def site_ask(site: str, sites: Path, net: dict, remove: list[str], prop: dict, *, created: bool,
-             new_site: bool, also: list[dict] = (), existing: bool = False) -> dict:
-    """The plain ask on one site: every bound value, then the token line."""
-    binds = binds_for(site, net)
-    token = token_of(binds)
-    lines = bound_lines(binds)
-    widened = None
-    was = os.environ.get("FAKE_QS_WIDENED")
-    if was and not existing:
-        widened = {"was": [was], "now": net["cidr"]}
-        lines.append(f"widened: was {was} now {net['cidr']}")
-    if existing:
-        lines.append(f"site: {site} (existing; its deny and fragile lines apply)")
-    lines += [f"also covers this network, not used: {item['site']} ({' '.join(item['scope']['allow'])})"
-              for item in also]
-    lines.append(f"token: {token}")
-    return answer(status="ask", rc=2, site=site, site_created=created, proposal=prop,
-                  asked_again=asked_again(sites / site, net), widened=widened,
-                  again=line(remove, "--new-site" if new_site else None),
-                  screen={"lines": lines, "binds": binds, "preset": PROFILE, "token": token})
-
-
-# --- the scan ---------------------------------------------------------------------------------
-
-def scan(site: str, sites: Path, runs: Path, run_id: str, net: dict, prop: dict, created: bool) -> dict:
-    """The confirmed call: the acknowledgement, the run folder, then fake_engine's wait."""
-    stop = []
-    if os.environ.get("FAKE_FINISH") != "1":
-        # before the run folder exists: a stop sent the moment it appears still finds this handler
-        signal.signal(signal.SIGINT, lambda *_: stop.append(True))
-    ack = sites / site / ".ack"
-    ack.write_text(json.dumps({"cidr": net["cidr"], "gateway": net["gateway"]}))
-    run_dir = runs / site / run_id
-    private_mkdir(run_dir)
-    (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")
-    stages = {name: StageState() for name in STAGES}
-    stages[STAGES[0]].state, stages[STAGES[0]].started = "running", now_iso()
-    state = RunState(id=run_id, range=net["cidr"], profile=PROFILE, started=now_iso(),
-                     scanner_ip=network_item(net)["scanner_ip"], privileged=False, stages=stages,
-                     state="running", site=site, engagement=None, scope_sha256=None,
-                     tools={"sleep": {"path": shutil.which("sleep") or "/bin/sleep",
-                                      "version": None, "privileged": False}})
-    state.save(run_dir)
-    ran = dict(status="ran", site=site, site_created=created, proposal=prop, acknowledged=str(ack),
-               run_id=run_id, run_dir=str(run_dir), report=None)
-    if os.environ.get("FAKE_FINISH") == "1":
-        state.state, state.finished = "done", now_iso()
-        for stage in state.stages.values():
-            stage.state = "done"
-        state.save(run_dir)
-        return answer(rc=0, **ran)
-    # one tool-like child in its own session (pid == pgid), recorded as the guard records it
-    tool = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True)
-    with open(run_dir / "tool-pgids", "a") as pgids:
-        pgids.write(f"{tool.pid}\n")
-    while not stop:
-        time.sleep(0.1)
-    try:
-        os.killpg(tool.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    tool.wait()
-    state.state, state.finished = "stopped", now_iso()
-    for stage in state.stages.values():
-        if stage.state == "running":
-            stage.state, stage.reason = "stopped", "interrupted"
-    state.save(run_dir)
-    return answer(rc=1, **ran)
-
-
-# --- the call ---------------------------------------------------------------------------------
-
-def decide(args, sites: Path, runs: Path) -> dict:
-    mode = os.environ.get("FAKE_QS", "ask")
-    if not run_id_ok(args.run_id):
-        return refused(f"not a run id: {args.run_id!r}")
-    if mode == "refused":
-        return refused("no network to propose (fake refusal)")
-    first = read_net()
-    proposed = [first, second_net(first["cidr"])] if mode == "choose" else [first]
-    known = [n["cidr"] for n in proposed]
-    for cidr in args.remove:
-        if cidr not in known:
-            return refused(f"--remove {cidr} is not a proposed network (proposed: {', '.join(known)})")
-    networks = [n for n in proposed if n["cidr"] not in args.remove]
-    removed = [n for n in proposed if n["cidr"] in args.remove]
-    prop = proposal(networks, removed)
-    if not networks:
-        return refused("every proposed network was removed", proposal=prop)
-    if len(networks) > 1:
-        return answer(status="choose", rc=2, proposal=prop,
-                      choices=[{"cidr": n["cidr"], "remove": [*args.remove, *(o["cidr"] for o in networks if o is not n)]}
-                               for n in networks])
-    net = networks[0]
-    if any(runs.glob(f"*/{args.run_id}")):
-        return refused(f"run {args.run_id} already exists", proposal=prop)
-
-    items = covering(sites, runs, net, args.remove)
-    cap = os.environ.get("FAKE_QS_CAP") == "1"
-    site = key_site(net)
-    ack = read_ack(sites / site)
-    exact = bool(net["mac"]) and ack is not None and ack.get("cidr") == net["cidr"]
-    token = args.token
-
-    if args.new_site:
-        if cap:
-            return refused("too many sites for this network: " + ", ".join(i["site"] for i in items),
-                           proposal=prop)
-    elif args.use_site is not None and items:
-        chosen = next((i for i in items if i["site"] == args.use_site and i["use"] is not None), None)
-        if chosen is not None and token == chosen["use"]["token"]:
-            return scan(chosen["site"], sites, runs, args.run_id, net, prop, created=False)
-        return cover_ask(items, net, args.remove, prop, cap)
-    elif args.use_site is not None:
-        token = None                    # nothing covers the network now: a plain call, never a scan
-    elif items and not exact:
-        return cover_ask(items, net, args.remove, prop, cap)      # a plain token included (F8)
-
-    created = ensure_key_site(sites, site, net)
-    if token is not None and token == token_of(binds_for(site, net)):
-        return scan(site, sites, runs, args.run_id, net, prop, created)
-    also = items if (exact and not args.new_site) else []
-    return site_ask(site, sites, net, args.remove, prop, created=created, new_site=args.new_site,
-                    also=also, existing=bool(also))
+def order(items) -> list[dict]:
+    items = list(items)
+    dated = sorted((i for i in items if i["confirmed_at"]), key=lambda i: (-i["confirmed_at"].timestamp(), i["site"]))
+    return dated + sorted((i for i in items if not i["confirmed_at"]), key=lambda i: i["site"])
 
 
 def main(argv) -> int:
@@ -426,13 +643,19 @@ def main(argv) -> int:
         print("fake quickstart: no object (FAKE_QS=none)", file=sys.stderr)
         return 0
     if mode == "garbled":
-        sys.stdout.write('{"status": "ask", "rc": 2, "scr')
+        sys.stdout.write('{\n "status": "ask",\n "rc": 2,\n "scr')
         return 2
     if mode == "crash":
         raise RuntimeError("fake quickstart: crash (FAKE_QS=crash)")
-    obj = decide(args, Path(os.environ["SCAN_SITES_DIR"]), Path(os.environ["SCAN_RUNS_DIR"]))
-    print(json.dumps(obj), flush=True)
-    return obj["rc"]
+    call = Call(args, Path(os.environ["SCAN_SITES_DIR"]), Path(os.environ["SCAN_RUNS_DIR"]))
+    try:
+        rc = call.run()
+    except (ValueError, OSError) as exc:          # main()'s one-line refusals still give the object
+        rc = call.refuse(f"scan: {exc}")
+    out = call.out
+    out.update(rc=rc, refusals=call.refusals)
+    print(json.dumps(out, indent=1), flush=True)
+    return rc
 
 
 if __name__ == "__main__":

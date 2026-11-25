@@ -55,46 +55,90 @@ def _no_real_vulnkb(monkeypatch, tmp_path_factory):
 
 
 REAL_ENGINE_REFUSED = "tests never launch the real engine (P3-C2-25N)"
+_FAKES_ONLY = pytest.MonkeyPatch()
 
 
-@pytest.fixture(autouse=True)
-def _fakes_only(monkeypatch):
-    """No test starts the real scan engine (P3-C2-25N): every child process a test starts goes
-    through Popen._execute_child (subprocess.run, check_output and asyncio's subprocesses too), and
-    one whose argv is the engine's (`-m scanengine.cli`, the `scan run|quickstart` console script,
-    app.quickstart_launch.is_engine_argv) is refused before it exists, unless argv[1] is one of the
-    repo's fakes (tests/fake_quickstart.py, tests/fake_engine.py). A shell command gets no fake
-    pass: `fake …; real …` is one string. Popen itself stays the class, so isinstance and
-    subclasses keep working."""
+def _argv_text(items) -> list[str]:
+    import os
+    return [os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in items]
+
+
+def _fakes_only_install(patch: pytest.MonkeyPatch) -> None:
+    """No test starts the real scan engine (P3-C2-25N). Every child process goes through one of:
+    Popen._execute_child (subprocess.run, check_output, os.popen and asyncio's subprocesses too), or
+    the os module's own starters (system, posix_spawn[p], spawn*, exec*). A call whose argv names
+    the engine (app.quickstart_launch.is_engine_argv: `-m scanengine.cli`, `scanengine/cli.py`,
+    the `scan run|quickstart` console script, any of these inside shell text) is refused before a
+    child exists. Popen also checks `[executable, *argv[1:]]`, what really runs. The one pass is a
+    Popen argv whose argv[1] is one of the repo's fakes (tests/fake_quickstart.py,
+    tests/fake_engine.py), with no shell and no `executable`: `fake …; real …` is one shell string.
+    Popen itself stays the class, so isinstance and subclasses keep working. Installed at configure
+    time, before collection, so module-level code and every fixture scope run guarded."""
     import inspect
     import os
-    import shlex
     import subprocess
     from app.quickstart_launch import is_engine_argv, is_test_fake_argv
 
     original = subprocess.Popen._execute_child
     signature = inspect.signature(original)
 
-    def guarded(self, args, *rest, **kwargs):
+    def _fakes_only_execute_child(self, args, *rest, **kwargs):
         bound = signature.bind(self, args, *rest, **kwargs).arguments
-        shell, cwd = bound.get("shell", False), bound.get("cwd")
+        shell, cwd, executable = bound.get("shell", False), bound.get("cwd"), bound.get("executable")
         if isinstance(args, (str, bytes, os.PathLike)):
-            argv = [os.fsdecode(args)]
+            argv = _argv_text([args])
         else:
             args = list(args)                        # an iterator is read once, here and below alike
-            argv = [os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args]
-        if shell:                                    # the shell reads it as words: so does the check
-            text = " ".join(argv)
-            try:
-                argv = shlex.split(text)
-            except ValueError:                       # an unbalanced quote: still look at the words
-                argv = text.split()
-        child_cwd = None if cwd is None else os.fsdecode(cwd)
-        if is_engine_argv(argv) and (shell or not is_test_fake_argv(argv, cwd=child_cwd)):
-            raise RuntimeError(REAL_ENGINE_REFUSED)
+            argv = _argv_text(args)
+        forms = [argv] if executable is None else [argv, [*_argv_text([executable]), *argv[1:]]]
+        if any(is_engine_argv(form) for form in forms):
+            child_cwd = None if cwd is None else os.fsdecode(cwd)
+            if shell or executable is not None or not is_test_fake_argv(argv, cwd=child_cwd):
+                raise RuntimeError(REAL_ENGINE_REFUSED)
         return original(self, args, *rest, **kwargs)
 
-    monkeypatch.setattr(subprocess.Popen, "_execute_child", guarded)
+    patch.setattr(subprocess.Popen, "_execute_child", _fakes_only_execute_child)
+
+    def guard_os(name, split):
+        """Wrap os.<name>; `split(args)` gives (path, argv) of the call, path None for os.system."""
+        real = getattr(os, name, None)
+        if real is None:
+            return
+
+        def _fakes_only_os(*args, **kwargs):
+            path, argv = split(args)
+            argv = _argv_text(argv)
+            forms = [argv] if path is None else [argv, [*_argv_text([path]), *argv[1:]]]
+            if any(is_engine_argv(form) for form in forms):
+                same = path is not None and argv and _argv_text([path])[0] == argv[0]
+                if not (same and is_test_fake_argv(argv)):
+                    raise RuntimeError(REAL_ENGINE_REFUSED)
+            return real(*args, **kwargs)
+
+        _fakes_only_os.__name__ = f"_fakes_only_{name}"
+        patch.setattr(os, name, _fakes_only_os)
+
+    guard_os("system", lambda a: (None, [a[0]]))
+    for name in ("posix_spawn", "posix_spawnp", "execv", "execve", "execvp", "execvpe"):
+        guard_os(name, lambda a: (a[0], a[1]))                             # (path, argv, ...)
+    for name in ("spawnv", "spawnve", "spawnvp", "spawnvpe"):
+        guard_os(name, lambda a: (a[1], a[2]))                             # (mode, path, argv, ...)
+    for name in ("execl", "execlp"):
+        guard_os(name, lambda a: (a[0], a[1:]))                            # (path, *argv)
+    for name in ("execle", "execlpe"):
+        guard_os(name, lambda a: (a[0], a[1:-1]))                          # (path, *argv, env)
+    for name in ("spawnl", "spawnlp"):
+        guard_os(name, lambda a: (a[1], a[2:]))                            # (mode, path, *argv)
+    for name in ("spawnle", "spawnlpe"):
+        guard_os(name, lambda a: (a[1], a[2:-1]))                          # (mode, path, *argv, env)
+
+
+def pytest_configure(config):
+    _fakes_only_install(_FAKES_ONLY)
+
+
+def pytest_unconfigure(config):
+    _FAKES_ONLY.undo()
 
 
 @pytest.hookimpl(wrapper=True)
