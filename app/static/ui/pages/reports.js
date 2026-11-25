@@ -37,8 +37,9 @@ export function mount(host, feed, ctx) {
     try {
       const body = new URLSearchParams({ token: ctx.token });
       const ok = await postForm(`/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/report`, body);
-      ctx.toast(ok === 'slow' ? '<b>The report is taking longer than usual.</b> This page checks again in a minute.' : ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
+      ctx.toast(ok === 'busy' ? '<b>A report is already being made for this run.</b> This page checks again in a minute.' : ok === 'slow' ? '<b>The report is taking longer than usual.</b> This page checks again in a minute.' : ok ? '<b>Report made.</b> It is ready to open.' : '<b>The report could not be made.</b> Try again, or check the scan.');
       await ctx.markReport(ok === true);                 // every outcome: a failed print may still have written report.html
+      if (ok === 'busy') setTimeout(() => ctx.markReport(false), 60000);   // another print (a second tab) is under way
       if (ok === 'slow') setTimeout(() => ctx.markReport(false), 60000);   // the server may still be printing after the 120 s abort (NEXT 94 m-b)
     } finally { making = false; last = ''; dirty = true; }   // success, failure and abort all enable it again
   }

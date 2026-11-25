@@ -469,24 +469,25 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
     key = str(run_dir.resolve())
     with _PRINTING_GUARD:                          # exclusive and non-blocking, per run: a second print would
         busy = key in _PRINTING                    # unlink files under the first (report.py) and start a second Chrome
-        _PRINTING.add(key)
+        if not busy:
+            _PRINTING.add(key)
     if busy:
         raise HTTPException(status_code=409, detail="a report is being made for this run; try again when it is done")
-    try:
-        lock = acquire(run_dir.parent, shared=True)     # the run's own site, the purge's territory
-    except LockHeld:
-        with _PRINTING_GUARD:
-            _PRINTING.discard(key)
-        raise HTTPException(status_code=409,
-                            detail=f"site {site} is busy: a purge holds {run_dir.parent}")
-    try:
-        report.generate(run_dir, loaded, datetime.now().astimezone())
-    except report.PrintError as exc:
-        return _run_page(request, site, run_id, report_error=str(exc), status_code=503)
-    except report.ReportError as exc:
-        return _run_page(request, site, run_id, report_error=str(exc), status_code=409)
+    try:                                           # opened right after the add: whatever happens below gives the key back
+        try:
+            lock = acquire(run_dir.parent, shared=True)     # the run's own site, the purge's territory
+        except LockHeld:
+            raise HTTPException(status_code=409,
+                                detail=f"site {site} is busy: a purge holds {run_dir.parent}")
+        try:
+            report.generate(run_dir, loaded, datetime.now().astimezone())
+        except report.PrintError as exc:
+            return _run_page(request, site, run_id, report_error=str(exc), status_code=503)
+        except report.ReportError as exc:
+            return _run_page(request, site, run_id, report_error=str(exc), status_code=409)
+        finally:
+            lock.release()                         # freed whichever way the print went
     finally:
-        lock.release()                             # freed whichever way the print went
         with _PRINTING_GUARD:
             _PRINTING.discard(key)
     return RedirectResponse(url=f"/runs/{site}/{run_id}", status_code=303)

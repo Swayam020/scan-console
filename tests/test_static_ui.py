@@ -910,3 +910,16 @@ def test_next95_a1_the_2xx_fallback_also_says_a_pdf_exists():
     mark = frame[frame.index("async function markReport(made)"):]
     mark = mark[:mark.index("\n}\n")]
     assert "html: true, pdf: true" in mark
+
+
+def test_next101_m3_a_409_is_its_own_toast_not_could_not_be_made():
+    # NEXT 101 M3: a print already under way (a second tab, the 'slow' re-enable) is 409; say so
+    net = (UI / "net.js").read_text()
+    post = net[net.index("export const postForm"):]
+    assert "r.status === 409 ? 'busy'" in post and "r.ok ? true" in post
+    reports = (UI / "pages" / "reports.js").read_text()
+    make = reports[reports.index("async function makeReport()"):]
+    make = make[:make.index("\n  }\n")]
+    assert "ok === 'busy' ? '<b>A report is already being made for this run.</b>" in make
+    assert make.index("ok === 'busy'") < make.index("could not be made")          # before the generic failure line
+    assert "if (ok === 'busy') setTimeout(() => ctx.markReport(false)" in make

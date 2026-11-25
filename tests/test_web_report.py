@@ -131,3 +131,62 @@ def test_the_print_lock_is_released_whichever_way_the_print_went(tmp_path, monke
     fake_print(monkeypatch)
     assert post(client, app).status_code == 303          # not stuck on "a report is being made"
     assert post(client, app).status_code == 303
+
+
+def test_a_purge_holding_the_site_is_409_and_the_next_print_after_it_releases_is_303(tmp_path, monkeypatch):
+    """NEXT 101 M2: the refused print gives its per-run key back (it never ran), so it is not stuck on 'being made'."""
+    from scanengine.sitelock import acquire
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch)
+    holder = acquire(tmp_path / "runs" / SITE, shared=False)         # a purge holds the site
+    try:
+        busy = post(client, app)
+    finally:
+        holder.release()
+    assert busy.status_code == 409 and "purge" in busy.text and "being made" not in busy.text
+    assert post(client, app).status_code == 303
+
+
+def test_an_oserror_from_the_site_lock_does_not_strand_the_print_key(tmp_path, monkeypatch):
+    """NEXT 101 M1: EMFILE/EACCES from the lock open is a 500 once, never a permanent 'a report is being made'."""
+    from app import web_runs
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch)
+    real = web_runs.acquire
+
+    def boom(*a, **kw):
+        raise OSError(24, "Too many open files")
+    monkeypatch.setattr(web_runs, "acquire", boom)
+    try:
+        client.post(f"/runs/{SITE}/{DONE_ID}/report", follow_redirects=False,
+                    data={"token": app.state.console.token})
+    except OSError:
+        pass                                              # the test client re-raises the server error
+    monkeypatch.setattr(web_runs, "acquire", real)
+    resp = post(client, app)
+    assert resp.status_code == 303, resp.text
+
+
+def test_a_raising_lock_release_does_not_strand_the_print_key(tmp_path, monkeypatch):
+    from app import web_runs
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    fake_print(monkeypatch)
+    real = web_runs.acquire
+
+    class Bad:
+        def __init__(self, lock):
+            self.lock = lock
+
+        def release(self):
+            self.lock.release()
+            raise OSError(5, "I/O error")
+    monkeypatch.setattr(web_runs, "acquire", lambda *a, **kw: Bad(real(*a, **kw)))
+    try:
+        post(client, app)
+    except OSError:
+        pass
+    monkeypatch.setattr(web_runs, "acquire", real)
+    assert post(client, app).status_code == 303

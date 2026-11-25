@@ -16,5 +16,5 @@ export const getJSON = (url) => withTimeout(12000, async (signal) => {
 /** Does this URL answer a HEAD request with a 2xx? (false on any failure) */
 export const headOk = (url) => withTimeout(8000, async (signal) => { try { return (await fetch(url, { method: 'HEAD', signal })).ok; } catch { return false; } });
 
-/** POST a form body; resolves true (2xx), false (any failure) or 'slow' (no answer within 120 s: the server may still finish). */
-export const postForm = (url, body) => withTimeout(120000, async (signal) => { try { return (await fetch(url, { method: 'POST', body, signal })).ok; } catch (e) { return e && e.name === 'AbortError' ? 'slow' : false; } });
+/** POST a form body; resolves true (2xx), 'busy' (409: the server is already making it), false (any failure) or 'slow' (no answer within 120 s: the server may still finish). */
+export const postForm = (url, body) => withTimeout(120000, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal }); return r.ok ? true : r.status === 409 ? 'busy' : false; } catch (e) { return e && e.name === 'AbortError' ? 'slow' : false; } });
