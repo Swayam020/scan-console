@@ -880,7 +880,7 @@ def test_next94_ma_a_made_report_shows_even_when_the_re_read_fails():
     frame = (UI / "frame.js").read_text()
     mark = frame[frame.index("async function markReport(made)"):]
     mark = mark[:mark.index("\n}\n")]
-    assert "catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true } }; }" in mark
+    assert "catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true, pdf: true } }; }" in mark
     reports = (UI / "pages" / "reports.js").read_text()
     assert "await ctx.markReport(ok === true);" in reports
 
@@ -892,3 +892,22 @@ def test_next94_mb_the_slow_toast_promises_only_what_the_page_does():
     assert "The report is taking longer than usual.</b> This page checks again in a minute." in reports
     assert "if (ok === 'slow') setTimeout(() => ctx.markReport(false), 60000);" in reports
 
+
+
+def test_next95_b1_make_report_is_disabled_while_a_print_runs_and_comes_back_on_every_end():
+    # NEXT 95 m-b1: during the slow wait the button stayed live, so a second click started a second print
+    reports = (UI / "pages" / "reports.js").read_text()
+    assert "last = '', making = false" in reports and "data-make-report${making ? ' disabled' : ''}" in reports
+    make = reports[reports.index("async function makeReport()"):]
+    make = make[:make.index("\n  }\n")]
+    assert "if (making) return;" in make and "making = true;" in make
+    assert "try {" in make and "} finally { making = false;" in make          # success, failure and abort all re-enable it
+    assert make.index("making = true;") < make.index("await postForm")
+
+
+def test_next95_a1_the_2xx_fallback_also_says_a_pdf_exists():
+    # NEXT 95 m-a1: a 2xx means render_pdf succeeded (it raises on a missing or empty PDF, report.py:1037-1038)
+    frame = (UI / "frame.js").read_text()
+    mark = frame[frame.index("async function markReport(made)"):]
+    mark = mark[:mark.index("\n}\n")]
+    assert "html: true, pdf: true" in mark

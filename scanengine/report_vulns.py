@@ -5,7 +5,7 @@ shown as they are. A banner-confidence row is labelled "not confirmed" everywher
 can raise a row's confidence. "Vulnerable, no fix released" rows are labelled. Every no-fix row is counted
 and shown in the cards and the main tables, and Appendix G also lists them in one place; a row with
 no CVSS is "CVSS unknown" (unknown never becomes low). "Distro-patched,
-unverified" rows (a distro-named banner the distro has likely patched) never reach the cards or
+unverified" rows (a distro-named banner the distro has most likely patched) never reach the cards or
 the main tables: they are counted and listed in Appendix H, one row per device, port and product
 with every CVE id of that group, so a banner with 168 matches is one row and not 168 (item G1).
 The count that announces Appendix H stays the number of CVE rows, grouped or not. Long tables show

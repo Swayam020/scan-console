@@ -312,7 +312,7 @@ def _names(device: dict) -> list[str]:
 def _vuln_row_ok(row: dict, when: dict, critical: bool) -> bool:
     confidence = row.get("confidence")
     if row.get("status") == UNVERIFIED:
-        return False                      # distro-named banner, likely backported: no rule fires
+        return False                      # distro-named banner, most likely backported: no rule fires
     if critical and confidence not in ("distro", "authenticated"):
         return False                      # a banner (or unverified) row never makes a critical
     if "vuln_kev" in when and bool(row.get("kev")) is not when["vuln_kev"]:

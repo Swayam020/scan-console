@@ -136,7 +136,7 @@ async function markReport(made) {             // made: the Make report POST answ
   try {
     const fresh = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`);
     feed.meta.run = { ...feed.meta.run, report: fresh?.run?.report || {} };
-  } catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true } }; }
+  } catch { if (made) feed.meta.run = { ...feed.meta.run, report: { ...reportFlag(), html: true, pdf: true } }; }
   return probeReport();
 }
 let toastTimer;

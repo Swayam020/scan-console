@@ -601,12 +601,31 @@ def test_the_host_counts_agree_with_the_tiles_for_a_low_no_fix_kev_row():
     assert len([r for s in web["services"] for r in s["rows"]]) == 1
 
 
+def unmodified_likely(text):
+    """Every `likely patched|backported` not directly preceded by `most` (any case, any whitespace)."""
+    import re
+    return [m.group(0) for m in re.finditer(r"(?:(\w+)\s+)?likely\s+(?:patched|backported)", text, re.I)
+            if not (m.group(1) and m.group(1).lower() == "most")]
+
+
+def test_next95_c1_the_most_likely_pin_is_case_insensitive_and_allows_any_whitespace():
+    assert unmodified_likely("most likely patched") == []
+    assert unmodified_likely("Most  likely\npatched") == []
+    assert unmodified_likely("Likely patched") and unmodified_likely("the distro has likely\nbackported it")
+    assert unmodified_likely("LIKELY PATCHED") and unmodified_likely("most\n\nLIKELY patched") == []
+
+
+def test_next95_internal_wording_also_says_most_likely():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "scanengine"
+    for name in ("report_vulns.py", "rules.py"):
+        assert unmodified_likely((root / name).read_text()) == [], name
+
+
 def test_next94_mc_the_report_says_most_likely_beside_the_likely_tier():
     # NEXT 94 m-c (client text): "likely patched" next to the Likely tier tile read as that tier; the report says "most likely"
     # everywhere it means the distro's own fix, as report.html:173 does
     from pathlib import Path
     text = (Path(__file__).resolve().parents[1] / "scanengine" / "templates" / "report.html").read_text()
-    import re
-    assert not re.search(r"(?<!most )likely (patched|backported)", text)
+    assert unmodified_likely(text) == []
     assert "Appendix H — CVE matches the distro has most likely patched (distro-patched, unverified)" in text
-
