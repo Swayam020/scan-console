@@ -156,16 +156,29 @@ def test_no_note_when_use_site_is_the_key_site_itself(fresh, monkeypatch, capsys
 
 def test_a_covering_site_with_a_bad_checksum_or_another_sites_name_in_its_acknowledgement_refuses(
         fresh, monkeypatch, capsys):
-    import hashlib
+    """A real acknowledgement, then tampered: the refusal is the checksum's or the copied file's, not the parse's."""
+    import json
     import yaml
-    from scanengine.authorisation import ACK_STATEMENT, ACK_VERSION
+    from datetime import datetime, timezone
+    from scanengine import authorisation
+    from scanengine.authorisation import acknowledge, network_token
+    from scanengine.site import load_site
     from test_authorisation import rehash
+    from test_authorisation import net as auth_net
     on_host(monkeypatch, texts(**A))
+    monkeypatch.setenv("SUDO_USER", "operator")
+    monkeypatch.setattr(authorisation, "_uid", lambda: 0)
     d = hand_site(fresh, "local")
-    base = {"site": "local", "version": ACK_VERSION, "networks": [],
-            "statement_sha256": hashlib.sha256(ACK_STATEMENT.encode()).hexdigest()}
-    for doc in ({**rehash(dict(base)), "checksum": "0" * 64}, rehash({**base, "site": "other"})):
+    site = load_site("local", root=d.parent)
+    n = auth_net(**A)
+    acknowledge(site, n, token=network_token(site, n), now=datetime(2026, 11, 24, 10, 30, tzinfo=timezone.utc))
+    good = yaml.safe_load((d / "authorisation.yml").read_text())
+    assert good["networks"]                                                        # a real one: the parse accepts it
+    cases = (({**good, "checksum": "0" * 64}, "edited after it was acknowledged"),
+             (rehash({**good, "site": "other"}), "an acknowledgement of site other, not local"))
+    for doc, why in cases:
         (d / "authorisation.yml").write_text(yaml.safe_dump(doc))
         before = tree(fresh)
         rc, out, err = call(capsys)
         assert rc == 2 and out["status"] == "refused" and out["site"] == "local" and tree(fresh) == before
+        assert why in json.dumps(out), out
