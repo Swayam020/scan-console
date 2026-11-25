@@ -268,7 +268,7 @@ def test_a_partial_upstream_stage_still_lets_its_dependants_run(tmp_path):
 
 
 def _report_stage_run(tmp_path, monkeypatch, generate):
-    from scanengine import analyst, report
+    from scanengine import report
     monkeypatch.setattr(report, "generate", generate)
     run = setup(tmp_path)
     state = new_state(["discover"])

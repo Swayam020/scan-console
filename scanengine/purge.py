@@ -51,7 +51,7 @@ import yaml
 from scanengine.auditlog import AUDIT, ROTATED_GLOB
 from scanengine.engagement import EngagementError, _engagement_path
 from scanengine.run import COMPLETE, RUN_ID_RE, RunState, now_iso
-from scanengine.sitelock import LOCK_FILE
+from scanengine.sitelock import LOCK_FILE, print_held
 from scanengine.site import Retention, Site
 
 # Raw is a pattern first, because that is how roadmap §5 :123 defines the class: every stage's log,
@@ -388,13 +388,15 @@ def _references(site_dir: Path, run: RunDir) -> set[str]:
 
 
 def protected(site_dir: Path, runs: list[RunDir], *, site: Site,
-              now: datetime) -> dict[str, str]:
+              now: datetime, check_print: bool = False) -> dict[str, str]:
     """{run id: the reason a whole run is never touched}, for the runs `run_dirs` enumerated. The
     rules, in order; the first that applies decides the reason, and that reason is the line the dry
     run prints:
 
-    1. `running` — its `run.json` says so, or its `engine.pid` is a live process. Never deleted at
-       any age (D1), and the pid is what decides when the two disagree.
+    1. `running` — its `run.json` says so, or its `engine.pid` is a live process, or (`check_print`, which
+       only a caller holding the site exclusive passes: `build_plan`) a print lock is held on its folder, as it
+       is by a browser that outlived its engine. Never deleted at any age (D1), and the pid is what decides
+       when the two disagree.
     2. `legal_hold` — the approval this run recorded holds it (`_legal_hold`).
     3. `keep_last` — the newest runs of its own profile that the site's quota keeps.
     4. `baseline of <run>` — a run a surviving run still names as its diff baseline or its carry
@@ -412,7 +414,8 @@ def protected(site_dir: Path, runs: list[RunDir], *, site: Site,
     kept: dict[str, str] = {}
     for r in runs:
         here = site_dir / r.id               # the folder as this site's, not as the RunDir names it
-        writing = (r.state is not None and r.state.state == "running") or _engine_alive(here)
+        writing = ((r.state is not None and r.state.state == "running") or _engine_alive(here)
+                   or (check_print and print_held(here)))          # a browser outliving its engine still writes (NEXT 109)
         if writing:
             kept[r.id] = RUNNING                                      # rule 1
         elif r.state is None:
@@ -593,7 +596,7 @@ def build_plan(site: Site, site_dir: Path, *, policy: Retention, filters: dict,
     named = [r for r in runs if r.id == want["run"]]
     if want["run"] is not None and (not named or named[0].state is None):
         raise ValueError(NO_RUN_JSON.format(run_id=want["run"], site=site.name))
-    held = protected(site_dir, runs, site=site, now=at)
+    held = protected(site_dir, runs, site=site, now=at, check_print=True)   # the caller holds the site exclusive
     entries, kept, unclassified = _sweep(site_dir, runs, held, policy=policy, want=want, at=at)
     for run_id, reason in held.items():
         kept.append(Kept(site_rel=run_id, cls=RUN_CLASS, reason=reason))

@@ -18,6 +18,7 @@ caller that retries a busy site in a loop leaks nothing. This is the only place 
 """
 import fcntl
 import os
+import threading
 from pathlib import Path
 
 from scanengine.run import private_mkdir
@@ -74,6 +75,8 @@ def acquire(site_dir: Path, *, shared: bool, block: bool = False) -> SiteLock:
 
 
 PRINT_BUSY = "a report is being made for this run; try again when it is done"
+PRINT_ORPHAN_HINT = ("a print that stays held after the engine died is an orphaned Chrome still holding the lock: "
+                     "find it with pgrep -f -- '--user-data-dir=<the resolved run folder>/.chrome-' and kill it")
 
 
 def acquire_print(run_dir: Path) -> SiteLock:
@@ -82,8 +85,11 @@ def acquire_print(run_dir: Path) -> SiteLock:
     Chrome profile under a running print. A directory has no bytes to leave behind: no lock file to litter the run
     or the site, to be classified as a stray by a purge, or to be unlinked by the report. Like `acquire` it opens
     the folder every call, so two acquires contend inside one process too. A purge holds the site lock exclusive
-    and a print holds it shared, so the folder is never moved while this lock is held. Raises LockHeld, whose text
-    starts with `PRINT_BUSY` (the console's 409 detail, which the page's net.js matches by prefix)."""
+    and a print holds it shared, so the folder is not moved while the engine that is printing lives. Should that
+    engine die (SIGKILL, OOM), the browser keeps THIS lock (`print_lock_fd`, NEXT 109) and a purge reads it with
+    `print_held`, so a purge still leaves the run alone while the browser can write into it. Fail closed by design:
+    an orphaned browser that hangs holds the lock until it is killed (`PRINT_ORPHAN_HINT`). Raises LockHeld, whose
+    text starts with `PRINT_BUSY` (the console's 409 detail, which the page's net.js matches by prefix)."""
     fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -93,4 +99,51 @@ def acquire_print(run_dir: Path) -> SiteLock:
     except BaseException:
         os.close(fd)
         raise
-    return SiteLock(fd, run_dir)
+    lock = _PrintLock(fd, run_dir)
+    with _HELD_GUARD:
+        _HELD[str(Path(run_dir).resolve())] = lock
+    return lock
+
+
+_HELD: dict[str, "_PrintLock"] = {}      # run folder -> this process's print lock on it (NEXT 109)
+_HELD_GUARD = threading.Lock()
+
+
+class _PrintLock(SiteLock):
+    """A print lock, remembered by folder while held, so the print can hand its descriptor to the browser."""
+
+    def release(self) -> None:
+        with _HELD_GUARD:
+            if _HELD.get(str(Path(self.path).resolve())) is self:
+                del _HELD[str(Path(self.path).resolve())]
+        super().release()
+
+
+def print_held(run_dir: Path) -> bool:
+    """Is a print lock held on `run_dir` by anyone (a live print, or a browser that outlived its engine)? A probe: it
+    takes the flock and lets go at once, and never registers anything. For a purge that holds the site exclusive; the
+    dashboard must not call it, because a probe could make a concurrent console print answer PRINT_BUSY."""
+    try:
+        fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except (FileNotFoundError, NotADirectoryError):
+        return False                          # the folder is not there (or not a folder): nothing to print into
+    except OSError:
+        return True                           # EACCES, EMFILE ...: cannot tell, and a purge deletes: keep the run
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True                           # BlockingIOError is 'held'; ENOLCK, EINTR ... cannot tell: keep the run
+    finally:
+        os.close(fd)                           # closing releases a lock the probe itself took
+    return False
+
+
+def print_lock_fd(run_dir: Path) -> int | None:
+    """The descriptor of the print lock this process holds on `run_dir`, or None. Chrome runs in a session of its own
+    and outlives an engine that is killed mid-print (SIGKILL, OOM): handed this descriptor it keeps the flock, so the
+    folder stays 'being printed' for as long as the browser can still write into it (NEXT 109). Valid only on the
+    thread of the holder, which is the one that prints: the descriptor can be closed and reused by another thread
+    once the lock is released."""
+    with _HELD_GUARD:
+        lock = _HELD.get(str(Path(run_dir).resolve()))
+        return lock.fd if lock is not None else None
