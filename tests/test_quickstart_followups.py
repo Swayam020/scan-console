@@ -1,0 +1,87 @@
+"""NEXT 100 (fix/qspn-followups): a --use-site that no longer applies is never silently replaced by a scan
+of another site (M1); a covering site with an older-version acknowledgement is listed, not refused (M2);
+an edited draft of this network's family is reused before a fresh lower key is made (laptop minor)."""
+import pytest
+
+from scanengine import cli
+from scanengine.sitekey import free_key, site_key
+from test_authorisation import MAC1, texts
+from test_quickstart import NET_A, fresh, quiet_network  # noqa: F401
+from test_quickstart_site_per_network import (KEY, PLC2, R1, R2, ask_then_confirm, call, hand_site, item,  # noqa: F401
+                                              key_dir, no_host, tree)
+from test_run_free_mode import A, on_host
+from test_sitekey import machine_written, roots  # noqa: F401  (roots is a fixture)
+
+CIDR = "192.0.2.0/24"
+
+
+# -- M1 -----------------------------------------------------------------------------------------------------
+
+def test_use_site_that_the_exact_selection_no_longer_lists_gets_a_fresh_cover_ask_naming_it(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)                       # the key site is now an exact winner
+    hand_site(fresh, "gone")                           # covers, but another site is the exact winner
+    (fresh / "sites" / "gone" / "scope.allow").write_text("198.51.100.0/24\n")   # ...and then stops covering
+    before = tree(fresh)
+    rc, doc, err = call(capsys, "--use-site", "gone", "--i-am-authorised", "00000000", "--run-id", R2)
+    assert rc == 2 and doc["status"] == "ask" and tree(fresh) == before          # never scanned, nothing written
+    assert doc["cover"] is not None and [c["site"] for c in doc["cover"]] == [KEY]
+    assert any("--use-site gone" in r and "not used" in r for r in doc["asked_again"])
+    assert "--use-site gone" not in (doc["again"] or "")
+    assert not (fresh / "runs" / KEY / R2).exists()
+
+
+def test_use_site_with_nothing_left_to_list_answers_the_normal_screen_and_drops_it_from_again(fresh, monkeypatch,
+                                                                                               capsys):
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    hand_site(fresh, "local", allow=("198.51.100.0/24",))                     # covers another network only
+    rc, doc, _ = call(capsys, "--use-site", "local", "--i-am-authorised", "00000000", "--run-id", R1)
+    assert rc == 2 and doc["status"] == "ask" and doc["cover"] is None and doc["site"] == KEY
+    assert any("--use-site local" in r and "not used" in r for r in doc["asked_again"])
+    assert "--use-site" not in doc["again"] and not (fresh / "runs").exists()
+
+
+# -- M2 -----------------------------------------------------------------------------------------------------
+
+def old_ack(d, version=1):
+    (d / "authorisation.yml").write_text(f"version: {version}\nnetworks: []\n")
+
+
+def test_a_covering_site_with_an_older_version_acknowledgement_is_listed_with_a_reason_not_refused(
+        fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    d = hand_site(fresh, "local")
+    old_ack(d)
+    before = tree(fresh)
+    rc, doc, err = call(capsys)
+    assert rc == 2 and doc["status"] == "ask" and doc["cover"] is not None
+    assert item(doc, "local")["use"] is not None and any(r.startswith("local:") for r in doc["asked_again"])
+    assert tree(fresh) == before
+    rc, doc2, _ = call(capsys, "--use-site", "local", "--i-am-authorised", item(doc, "local")["use"]["token"])
+    assert doc2["status"] in ("ran", "ask")                                  # asked again on the old path, never refused
+
+
+def test_a_corrupt_acknowledgement_of_a_covering_site_still_refuses_naming_it(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A))
+    d = hand_site(fresh, "local")
+    (d / "authorisation.yml").write_text("version: 2\nnot: [valid")
+    before = tree(fresh)
+    rc, doc, err = call(capsys)
+    assert rc == 2 and doc["status"] == "refused" and doc["site"] == "local" and tree(fresh) == before
+
+
+# -- free_key -----------------------------------------------------------------------------------------------
+
+def test_free_key_reuses_the_lowest_edited_draft_before_a_fresh_lower_key(roots):
+    sites, runs = roots
+    k0, k1, k2 = (site_key(CIDR, MAC1, n) for n in range(3))
+    machine_written(sites, k1)
+    (sites / k1 / "scope.fragile").write_text((sites / k1 / "scope.fragile").read_text() + PLC2 + "\n")   # edited
+    assert free_key(sites, runs, CIDR, MAC1) == k1          # k0 is absent, but the edited draft is not stranded
+    machine_written(sites, k0)                               # a bare draft below it: still the edited one wins
+    assert free_key(sites, runs, CIDR, MAC1) == k1
+    machine_written(sites, k2)
+    (sites / k2 / "scope.deny").write_text((sites / k2 / "scope.deny").read_text() + "192.0.2.9/32\n")
+    assert free_key(sites, runs, CIDR, MAC1) == k1          # the LOWEST edited one

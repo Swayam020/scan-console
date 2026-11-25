@@ -16,7 +16,8 @@ from pathlib import Path
 import yaml
 
 from scanengine import onboarding
-from scanengine.authorisation import GATEWAY_RETRY, MANAGED, AuthorisationError, load_acknowledgement
+from scanengine.authorisation import (GATEWAY_RETRY, MANAGED, AuthorisationError, load_acknowledgement,
+                                      previous_version)
 from scanengine.scope import load_cidrs
 from scanengine.scopeprop import Network
 from scanengine.site import NAME_RE, SiteError, load_site
@@ -52,6 +53,7 @@ class CoverItem:
     use_ok: bool                      # scope.allow is exactly the network
     why: str | None                   # non-null exactly when use_ok is False
     confirmed_at: datetime | None     # the newest acknowledgement entry for this CIDR (any gateway)
+    ack_note: str | None = None       # an older-version acknowledgement: no ack, asked again (reason text)
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,7 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
             raise CoverRefused(name, f"scope.allow cannot be read: {exc}") from exc
         if template_allow.is_file() and data == template_allow.read_bytes():
             continue                           # still the template's own copy: nothing of this network
-        unparseable = None
+        unparseable, ack_note = None, None
         try:
             allow = load_cidrs(allow_file)
         except ValueError as exc:
@@ -152,8 +154,15 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
         else:
             try:
                 site = load_site(name, root=sites_root)
+            except (SiteError, OSError, ValueError) as exc:
+                raise CoverRefused(name, f"covers this network but cannot be loaded: {exc}") from exc
+            try:
                 ack = load_acknowledgement(site)
-            except (SiteError, AuthorisationError, OSError, ValueError) as exc:
+            except AuthorisationError as exc:
+                if previous_version(site) is None:      # edited, unreadable, copied: a refusal, as in scan run
+                    raise CoverRefused(name, f"covers this network but cannot be loaded: {exc}") from exc
+                ack, ack_note = None, str(exc)           # another engine's file: the old path (no ack + a reason)
+            except (OSError, ValueError) as exc:
                 raise CoverRefused(name, f"covers this network but cannot be loaded: {exc}") from exc
         entries = [e for e in (ack.networks if ack else ()) if e.cidr == network.cidr]
         exact = bool(mac) and name in keys and any((e.gateway_mac or "").lower() == mac for e in entries)
@@ -176,7 +185,7 @@ def covering_sites(sites_root: Path, runs_root: Path, network: Network) -> list[
             fragile=() if _is_template_copy(d / "scope.fragile") else tuple(str(n) for n in fragile),   # the
             # template's documentation addresses are counted (they apply on --use-site) but never copied or warned
             managed=any((d / "engagements").glob("*.yml")) if (d / "engagements").is_dir() else False,
-            exact=exact, use_ok=use_ok, why=why, confirmed_at=confirmed))
+            exact=exact, use_ok=use_ok, why=why, confirmed_at=confirmed, ack_note=ack_note))
     return items
 
 
