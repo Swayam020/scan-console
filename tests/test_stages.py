@@ -1338,10 +1338,11 @@ def test_no_stage_call_is_left_without_a_timeout():
 # vet passed instead of called). Paths are relative to the repo. Only these modules may start a
 # process: the guard (every scan tool), the CLI (host argv checks), hostnet (ip/arp reads), report
 # (Chrome for the PDF), tools (version probes), wazuh (the SIEM ssh), and the console's manager
-# (it starts the engine). Per-function lists inside them: a design question (NEXT 39).
+# (it starts the engine) and its quickstart launcher (app/quickstart_launch.py, P3: it starts the
+# quickstart engine). Per-function lists inside them: a design question (NEXT 39).
 PROCESS_MODULES = {"scanengine/guard.py", "scanengine/cli.py", "scanengine/hostnet.py",
                    "scanengine/report.py", "scanengine/tools.py", "scanengine/wazuh.py",
-                   "app/manager.py"}
+                   "app/manager.py", "app/quickstart_launch.py"}
 VET_MODULES = {"scanengine/guard.py", "scanengine/grammar.py", "scanengine/wazuh.py"}
 _EXEC = ("exec", "spawn", "posix_spawn")
 _STARTERS = {           # per module: the attributes that start a process

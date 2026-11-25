@@ -1,4 +1,5 @@
-"""Suite-wide isolation: no test reads the machine's real vulnerability KB; and every call a
+"""Suite-wide isolation: no test reads the machine's real vulnerability KB; no test starts the real
+scan engine (only the fakes, P3-C2-25N); and every call a
 FakeGuard records is one the real allow-only grammar takes (the hooks at the end).
 
 The vulns step (scanengine/vulns.py) defaults to ~/.local/share/scan-console/vulnkb.sqlite; every
@@ -51,6 +52,49 @@ def _stub_outside_fetch(monkeypatch, tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _no_real_vulnkb(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("SCAN_VULNKB", str(tmp_path_factory.getbasetemp() / "no-real-vulnkb.sqlite"))
+
+
+REAL_ENGINE_REFUSED = "tests never launch the real engine (P3-C2-25N)"
+
+
+@pytest.fixture(autouse=True)
+def _fakes_only(monkeypatch):
+    """No test starts the real scan engine (P3-C2-25N): every child process a test starts goes
+    through Popen._execute_child (subprocess.run, check_output and asyncio's subprocesses too), and
+    one whose argv is the engine's (`-m scanengine.cli`, the `scan run|quickstart` console script,
+    app.quickstart_launch.is_engine_argv) is refused before it exists, unless argv[1] is one of the
+    repo's fakes (tests/fake_quickstart.py, tests/fake_engine.py). A shell command gets no fake
+    pass: `fake …; real …` is one string. Popen itself stays the class, so isinstance and
+    subclasses keep working."""
+    import inspect
+    import os
+    import shlex
+    import subprocess
+    from app.quickstart_launch import is_engine_argv, is_test_fake_argv
+
+    original = subprocess.Popen._execute_child
+    signature = inspect.signature(original)
+
+    def guarded(self, args, *rest, **kwargs):
+        bound = signature.bind(self, args, *rest, **kwargs).arguments
+        shell, cwd = bound.get("shell", False), bound.get("cwd")
+        if isinstance(args, (str, bytes, os.PathLike)):
+            argv = [os.fsdecode(args)]
+        else:
+            args = list(args)                        # an iterator is read once, here and below alike
+            argv = [os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args]
+        if shell:                                    # the shell reads it as words: so does the check
+            text = " ".join(argv)
+            try:
+                argv = shlex.split(text)
+            except ValueError:                       # an unbalanced quote: still look at the words
+                argv = text.split()
+        child_cwd = None if cwd is None else os.fsdecode(cwd)
+        if is_engine_argv(argv) and (shell or not is_test_fake_argv(argv, cwd=child_cwd)):
+            raise RuntimeError(REAL_ENGINE_REFUSED)
+        return original(self, args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "_execute_child", guarded)
 
 
 @pytest.hookimpl(wrapper=True)
