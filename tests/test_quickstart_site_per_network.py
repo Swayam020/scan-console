@@ -8,6 +8,7 @@ guards nothing); `on_host` overrides them per test, and a test that forgets it f
 """
 import hashlib
 import json
+import subprocess
 from argparse import Namespace
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +36,21 @@ def no_host(monkeypatch):
         raise AssertionError("a test read the host's interfaces: use on_host(monkeypatch, texts(...))")
     for obj, name in ((hostnet, "run"), (scopeprop, "read_host"), (authority, "route_get"), (cli, "local_ips")):
         monkeypatch.setattr(obj, name, refuse)
+    # a reader that captured `hostnet.run` at import (run.scanner_route_for) still ends in subprocess.run:
+    # the backstop below makes that fail loudly and logs it, and the teardown asserts nothing was logged
+    calls = []
+
+    class _NoSubprocess:
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+        def run(self, argv, *a, **k):
+            calls.append(argv)
+            raise AssertionError(f"a test ran a host command: {argv}")
+    monkeypatch.setattr(hostnet, "subprocess", _NoSubprocess())
+    monkeypatch.setattr(cli, "scanner_route_for", lambda *a, **k: ("192.0.2.10", "eth0"))   # run start's route
+    yield
+    assert calls == [], f"{len(calls)} host calls: {calls}"
 
 
 def test_a_test_that_forgets_on_host_fails_loudly_instead_of_reading_the_host(fresh, capsys):
@@ -578,6 +594,32 @@ def test_the_held_remove_set_is_in_every_choice_and_stderr_line_and_not_duplicat
         assert c["remove"].count(NET_C) == 1 and len(c["remove"]) == 2
     lines = [l for l in err.splitlines() if l.startswith("quickstart: to scan")]
     assert len(lines) == 2 and all(f"--remove {NET_C}" in l and l.count(f"--remove {NET_C}") == 1 for l in lines)
+
+
+def test_a_gateway_lladdr_that_is_not_a_mac_is_a_named_refusal_with_nothing_written(fresh, monkeypatch, capsys):
+    on_host(monkeypatch, texts(**A, mac="10.0.0.2"))                  # a gre1-style neighbour
+    before = tree(fresh)
+    rc, doc, err = call(capsys)
+    assert rc == 2 and doc["status"] == "refused" and doc["site"] is None and tree(fresh) == before
+    assert doc["refusals"] == ["quickstart: '10.0.0.2' is not a MAC address; nothing written"]
+    assert "Traceback" not in err
+
+
+def test_the_estimate_counts_only_the_networks_left_after_remove(fresh, monkeypatch, capsys):
+    host = with_iface(with_iface(texts(**A), "eth1", "198.51.100.10/24"), "eth2", "203.0.113.10/24")
+    on_host(monkeypatch, host)
+    _, doc, _ = call(capsys, "--remove", "203.0.113.0/24")
+    resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
+    assert doc["status"] == "choose"
+    assert doc["proposal"]["discover_estimate_s"] == estimate.estimate("discover", {"targets": 253 + 253}, resolved)
+    assert doc["proposal"]["discover_estimate_s"] != estimate.estimate("discover", {"targets": 3 * 253}, resolved)
+
+
+def test_a_confirmed_run_makes_no_host_call(fresh, monkeypatch, capsys):
+    """The teardown of the autouse fixture asserts the backstop logged nothing: a whole ask + confirm + run."""
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    ask_then_confirm(capsys, R1)
 
 
 def test_the_discover_estimate_is_the_default_intensity_estimate(fresh, monkeypatch, capsys):

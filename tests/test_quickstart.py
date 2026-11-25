@@ -44,6 +44,8 @@ def fresh(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))        # ~/nuclei-templates lands here
     monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(cli, "local_ips", lambda: set())
+    monkeypatch.setattr(cli, "scanner_route_for",     # run start's `ip route get`: never the real host
+                        lambda *a, **k: ("192.0.2.10", "eth0"))
     monkeypatch.setattr(cli.tools, "inventory",
                         lambda search=None, probe=False: dict(DOCTOR_INFOS))
     monkeypatch.setattr(oui, "DEFAULT_OUI", plant_oui(tmp_path / "oui.csv"))

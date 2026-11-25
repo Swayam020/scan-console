@@ -178,7 +178,7 @@ def test_a_name_that_is_not_a_site_name_is_in_use_never_a_path(roots):
 
 
 def test_key_normalises_the_cidr_validates_the_mac_and_maps_a_shared_mac_to_none():
-    assert site_key("192.0.2.0/24", MAC1) == site_key(str(__import__("ipaddress").IPv4Network("192.0.2.0/24")), MAC1)
+    assert site_key("192.0.2.0/24", MAC1) == site_key("192.0.2.0/255.255.255.0", MAC1)    # two spellings, one key
     with pytest.raises(ValueError):
         site_key("192.0.2.5/24", MAC1)                    # host bits set: not a network
     with pytest.raises(ValueError):

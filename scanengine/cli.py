@@ -1550,12 +1550,15 @@ def _site_per_network(args, out: dict | None) -> int:
             return _refused(f"quickstart: run {args.run_id} already exists under {taken.parent}; "
                             f"nothing written")
     try:
+        sitekey.site_key(network.cidr, network.gateway_mac)   # a gateway that is not a MAC: refused here, named
         items = sitecover.covering_sites(sites_dir(), runs_dir(), network)
         selection = sitecover.select(items, network)
     except sitecover.CoverRefused as exc:
         if out is not None:
-            out["site"] = exc.site
+            out["site"] = exc.site or None
         return _refused(f"quickstart: {exc}")
+    except ValueError as exc:
+        return _refused(f"quickstart: {exc}; nothing written")
     if args.new_site:                # the user chose a new site: other coverers are ignored, a managed one is not
         selection = sitecover.Selection("refused", site=min(i.site for i in items if i.managed),
                                         reason="a managed site covers this network") \
