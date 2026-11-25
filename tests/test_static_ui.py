@@ -916,7 +916,10 @@ def test_next101_m3_a_409_is_its_own_toast_not_could_not_be_made():
     # NEXT 101 M3: a print already under way (a second tab, the 'slow' re-enable) is 409; say so
     net = (UI / "net.js").read_text()
     post = net[net.index("export const postForm"):]
-    assert "r.status === 409 ? 'busy'" in post and "r.ok ? true" in post
+    # only the being-made 409 is 'busy': a purge, a still-running run or a ReportError 409 stays a failure
+    assert "if (r.status !== 409) return false;" in post and "r.json().catch(() => null)" in post
+    assert "j.detail.startsWith('a report is being made') ? 'busy' : false" in post
+    assert post.index("r.json()") < post.index("'busy'")
     reports = (UI / "pages" / "reports.js").read_text()
     make = reports[reports.index("async function makeReport()"):]
     make = make[:make.index("\n  }\n")]

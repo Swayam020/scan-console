@@ -18,8 +18,8 @@ def fake_print(monkeypatch, fail=None):
     monkeypatch.setattr(report, "render_pdf", fake)
 
 
-def post(client, app, run_id=DONE_ID, token=True):
-    return client.post(f"/runs/{SITE}/{run_id}/report", follow_redirects=False,
+def post(client, app, run_id=DONE_ID, token=True, headers=None):
+    return client.post(f"/runs/{SITE}/{run_id}/report", follow_redirects=False, headers=headers,
                        data={"token": app.state.console.token} if token else {})
 
 
@@ -108,7 +108,7 @@ def test_a_second_print_while_one_runs_is_a_409_and_does_not_touch_the_run_folde
     def fake(html_path, pdf_path, chrome=None, **kw):
         if not inner:                                    # the first print is running: ask for a second one now
             inner["resp"] = None
-            t = threading.Thread(target=lambda: inner.update(resp=post(client, app)))
+            t = threading.Thread(target=lambda: inner.update(resp=post(client, app, headers={"Accept": "*/*"})))   # fetch's default: JSON, not error.html
             t.start()
             t.join(20)
         pdf_path.write_bytes(b"%PDF-1.4 fake")
@@ -119,7 +119,8 @@ def test_a_second_print_while_one_runs_is_a_409_and_does_not_touch_the_run_folde
     first = post(client, app)
     assert first.status_code == 303 and (run_dir / "report.pdf").is_file()
     second = inner["resp"]
-    assert second.status_code == 409 and "a report is being made" in second.text
+    assert second.status_code == 409 and second.headers["content-type"].startswith("application/json")
+    assert second.json()["detail"].startswith("a report is being made")      # the page's net.js matches this prefix
     assert seen == [1]                                   # the second never reached the print
 
 
