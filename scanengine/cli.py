@@ -1302,7 +1302,7 @@ def _quickstart_line(args, *removed: str) -> str:
     parts += ["--site-per-network"] if args.site_per_network else ["--site", args.site]
     if args.profile != QUICKSTART_PROFILE:
         parts += ["--profile", args.profile]
-    for cidr in [*args.remove, *removed]:
+    for cidr in dict.fromkeys([*args.remove, *removed]):          # each once, in order
         parts += ["--remove", cidr]
     if getattr(args, "new_site", False):
         parts += ["--new-site"]
@@ -1385,6 +1385,8 @@ def _quickstart(args, out: dict | None) -> int:
     if args.site_per_network:
         return _site_per_network(args, out)
     if args.use_site is not None or args.new_site:
+        if out is not None:
+            out["site"] = None                   # no site is named by a refusal of the flag's own follow-ups
         return _refused("quickstart: --use-site and --new-site belong to --site-per-network; nothing written")
     # minor 1 (review): before the site is made, so "nothing written" holds for a new site too
     if args.run_id is not None and (runs_dir() / args.site / args.run_id).exists():
@@ -1509,6 +1511,8 @@ def _site_per_network(args, out: dict | None) -> int:
         return _refused("quickstart: choose one of --site and --site-per-network; nothing written")
     if args.use_site is not None and args.new_site:
         return _refused("quickstart: --use-site and --new-site exclude each other; nothing written")
+    if args.use_site is not None and not NAME_RE.fullmatch(args.use_site):
+        return _refused(f"quickstart: --use-site {args.use_site!r} is not a site name; nothing written")
     host = scopeprop.read_host()                      # one read: the proposal, and the screen later
     proposal = scopeprop.propose(*host)
     proposed = [n.cidr for n in proposal.networks]
@@ -1527,7 +1531,8 @@ def _site_per_network(args, out: dict | None) -> int:
             others = [n.cidr for n in networks if n is not keep]
             print(f"quickstart: to scan {keep.cidr}, run {_quickstart_line(args, *others)}", file=sys.stderr)
             if out is not None:
-                out["choices"].append({"cidr": keep.cidr, "remove": [*args.remove, *others]})
+                out["choices"].append({"cidr": keep.cidr,
+                                       "remove": list(dict.fromkeys([*args.remove, *others]))})
         if out is not None:
             out["status"] = "choose"
         return _refused(f"scope propose: {ONE_NETWORK}")
@@ -1535,7 +1540,8 @@ def _site_per_network(args, out: dict | None) -> int:
     if network.gateway_ip is not None and network.gateway_mac is None:
         return _refused(f"quickstart: {authorisation.GATEWAY_RETRY}")      # no stable key for half a read
     if args.run_id is not None:
-        for taken in sorted(runs_dir().glob(f"*/{args.run_id}")):
+        taken = next(iter(sorted(runs_dir().glob(f"*/{args.run_id}"))), None)
+        if taken is not None:
             return _refused(f"quickstart: run {args.run_id} already exists under {taken.parent}; "
                             f"nothing written")
     try:

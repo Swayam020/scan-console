@@ -2,7 +2,9 @@
 the detection phase and `choose`. Safety code: what is written, and what is not, before a network is chosen.
 
 Same fixtures as test_quickstart*.py: every site under tmp_path, every host text injected, no real tool.
-RFC 5737 addresses only. An autouse fixture makes `hostnet.run` raise, so nothing here can reach the host.
+RFC 5737 addresses only. An autouse fixture makes `scopeprop.read_host`, `authority.route_get`,
+`cli.local_ips` and `hostnet.run` raise (the first three bind `hostnet.run` at import, so patching it alone
+guards nothing); `on_host` overrides them per test, and a test that forgets it fails loudly.
 """
 import hashlib
 import json
@@ -13,7 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scanengine import cli, hostnet, scopeprop
+from scanengine import authority, cli, estimate, hostnet, onboarding, scopeprop
+from scanengine.intensity import DEFAULT_INTENSITY, resolve_intensity
 from scanengine.onboarding import PROPOSED_MARK, SiteDraft, new_site, write_proposed_scope
 from scanengine.sitekey import site_key
 from test_authorisation import MAC1, MAC2, texts
@@ -27,9 +30,16 @@ FLAG = ("--site-per-network",)
 
 @pytest.fixture(autouse=True)
 def no_host(monkeypatch):
+    """Nothing here may read this machine's interfaces: the three readers bind `hostnet.run` at import."""
     def refuse(*a, **k):
-        raise AssertionError("a test reached the host through hostnet.run")
-    monkeypatch.setattr(hostnet, "run", refuse)
+        raise AssertionError("a test read the host's interfaces: use on_host(monkeypatch, texts(...))")
+    for obj, name in ((hostnet, "run"), (scopeprop, "read_host"), (authority, "route_get"), (cli, "local_ips")):
+        monkeypatch.setattr(obj, name, refuse)
+
+
+def test_a_test_that_forgets_on_host_fails_loudly_instead_of_reading_the_host(fresh, capsys):
+    with pytest.raises(AssertionError, match="on_host"):
+        quick_json(capsys, "--site-per-network")
 
 
 def tree(root: Path) -> str:
@@ -88,16 +98,24 @@ def test_quickstart_line_under_the_flag_has_no_site_and_keeps_the_held_remove_se
         "scan quickstart --site-per-network --profile full --remove 203.0.113.0/24"
 
 
-@pytest.mark.parametrize("argv", [
-    ["--remove", "203.0.113.0/24"],                                    # not a proposed network
-    ["--run-id", "not-a-run-id"],
-    ["--site", "local"],                                               # --site together with the flag
-    ["--use-site", "net-aaaaaaaaaa", "--new-site"],                    # the two follow-ups exclude each other
+@pytest.mark.parametrize("argv, line", [
+    (["--remove", "203.0.113.0/24"],                                   # not a proposed network
+     "scope propose: --remove 203.0.113.0/24 is not in the proposal (192.0.2.0/24); nothing written"),
+    (["--run-id", "not-a-run-id"],
+     "quickstart: run id 'not-a-run-id' is not a run id: 20261112_145000, or 20261112_145000-2; "
+     "nothing written"),
+    (["--site", "local"],                                              # --site together with the flag
+     "quickstart: choose one of --site and --site-per-network; nothing written"),
+    (["--use-site", "../x"],                                           # never used as a path
+     "quickstart: --use-site '../x' is not a site name; nothing written"),
+    (["--use-site", "net-aaaaaaaaaa", "--new-site"],                   # the two follow-ups exclude each other
+     "quickstart: --use-site and --new-site exclude each other; nothing written"),
 ])
-def test_detection_refusals_write_nothing_and_name_no_site(fresh, monkeypatch, capsys, argv):
+def test_detection_refusals_write_nothing_and_name_no_site(fresh, monkeypatch, capsys, argv, line):
     on_host(monkeypatch, texts(**A))
     rc, doc, err = quick_json(capsys, *FLAG, *argv)
-    assert rc == 2 and doc["status"] == "refused" and doc["refusals"]
+    assert rc == 2 and doc["status"] == "refused" and doc["refusals"] == [line]
+    assert "not implemented" not in err
     writes_nothing(fresh, doc)
 
 
@@ -106,12 +124,20 @@ def test_follow_up_flags_without_the_flag_are_refused(fresh, monkeypatch, capsys
     on_host(monkeypatch, texts(**A))
     rc, doc, _ = quick_json(capsys, *argv)
     assert rc == 2 and doc["status"] == "refused" and tree(fresh) == EMPTY
+    assert doc["site"] is None and doc["refusals"] == [
+        "quickstart: --use-site and --new-site belong to --site-per-network; nothing written"]
 
 
 def test_no_network_all_removed_and_public_only_hosts_are_refused_with_nothing_written(fresh, monkeypatch, capsys):
     on_host(monkeypatch, texts(ip="100.64.0.10", gw="100.64.0.1"))      # shared/public space only: nothing to scan
     rc, doc, _ = quick_json(capsys, *FLAG)
     assert rc == 2 and doc["status"] == "refused" and doc["proposal"]["networks"] == []
+    assert doc["refusals"] == [f"scope propose: {onboarding.NO_NETWORK}"]
+    writes_nothing(fresh, doc)
+    on_host(monkeypatch, texts(ip="192.0.2.10", gw="192.0.2.1", iface="tun0"))   # a VPN interface: excluded
+    rc, doc, _ = quick_json(capsys, *FLAG)
+    assert rc == 2 and doc["proposal"]["networks"] == [] and doc["proposal"]["excluded"]
+    assert doc["refusals"] == [f"scope propose: {onboarding.NO_NETWORK}"]
     writes_nothing(fresh, doc)
     on_host(monkeypatch, texts(**A))
     rc, doc, err = quick_json(capsys, *FLAG, "--remove", NET_A)           # every proposed network removed
@@ -137,7 +163,6 @@ def test_a_run_id_that_exists_under_any_site_is_refused_before_anything_is_writt
 
 def test_host_is_read_once_per_call(fresh, monkeypatch, capsys):
     reads = []
-    real = scopeprop.read_host
     on_host(monkeypatch, with_iface(texts(**A), "eth1", "198.51.100.10/24"))
     inner = scopeprop.read_host
     monkeypatch.setattr(scopeprop, "read_host", lambda *a, **k: (reads.append(1), inner())[1])
@@ -541,3 +566,23 @@ def test_the_held_remove_set_rides_on_every_again_and_the_repeat_does_not_choose
     assert doc2["status"] == "ran" and doc2["site"] == "local"
     rc, doc3, _ = call(capsys, "--remove", NET_B, "--new-site", "--run-id", R2)
     assert doc3["status"] == "ask" and held in doc3["again"]
+
+
+def test_the_held_remove_set_is_in_every_choice_and_stderr_line_and_not_duplicated(fresh, monkeypatch, capsys):
+    NET_C = "203.0.113.0/24"
+    host = with_iface(with_iface(texts(**A), "eth1", "198.51.100.10/24"), "eth2", "203.0.113.10/24")
+    on_host(monkeypatch, host)
+    rc, doc, err = call(capsys, "--remove", NET_C, "--remove", NET_C)         # given twice
+    assert doc["status"] == "choose" and {c["cidr"] for c in doc["choices"]} == {NET_A, NET_B}
+    for c in doc["choices"]:
+        assert c["remove"].count(NET_C) == 1 and len(c["remove"]) == 2
+    lines = [l for l in err.splitlines() if l.startswith("quickstart: to scan")]
+    assert len(lines) == 2 and all(f"--remove {NET_C}" in l and l.count(f"--remove {NET_C}") == 1 for l in lines)
+
+
+def test_the_discover_estimate_is_the_default_intensity_estimate(fresh, monkeypatch, capsys):
+    two_networks(monkeypatch)
+    _, doc, _ = call(capsys)
+    resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
+    assert doc["proposal"]["discover_estimate_s"] == estimate.estimate(
+        "discover", {"targets": 253 + 253}, resolved)
