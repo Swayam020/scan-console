@@ -13,8 +13,11 @@ The route never retries or resends (QSPN-DRAFT-2): one POST is at most one launc
 
 `GET /api/scan/state` is the page's one poll: the phase (`quickstart_phase`), the held answer as the
 engine wrote it with its id while it is the phase's, the log tail of a call that left no answer, and
-the run (`manager.status`) once there is a run folder to read. Every answer, errors included, is
-`Cache-Control: no-store`, and strict JSON (a NaN anywhere becomes null)."""
+the run (`manager.status`) once there is a run folder to read. Every answer these handlers make,
+their own errors included, is `Cache-Control: no-store` and strict JSON (a NaN anywhere becomes
+null; an answer the body cannot be encoded with is not shown). The framework's own refusals before a
+handler runs (a 405, a 422 for a malformed form, the host guard's 400/403) are not these handlers'
+answers and carry no Cache-Control: none of them holds an answer or a run."""
 import json
 import logging
 
@@ -83,7 +86,7 @@ def _site_name(c: Console, site: str) -> str:
     """The site's display name, or its id when its site.yml does not give one."""
     try:
         return load_site(site, c.sites_root).display_name or site
-    except (SiteError, OSError, ValueError):
+    except (SiteError, OSError, ValueError, RecursionError):   # a site.yml nested past the limit too
         return site
 
 
@@ -108,7 +111,10 @@ def _run(c: Console, site: str | None, run_id: str | None) -> dict | None:
 
 def _phase_and_held(manager) -> tuple[dict, dict | None]:
     """The phase and, while it is `answered`, the held answer it names. Two reads, so a click between
-    them could start a new call; they are read again until the answer's id is the phase's."""
+    them could start a new call; they are read again until the answer's id is the phase's. When they
+    never agree, a new call is still being made: `starting` with no site (the page polls again in a
+    second), never an `answered` with nothing in it, which the page would read as a call that stopped
+    before answering, and stop polling on (T3 xhigh NIT-1)."""
     for _ in range(STATE_READS):
         phase = manager.quickstart_phase()
         if phase["phase"] != "answered":
@@ -116,7 +122,10 @@ def _phase_and_held(manager) -> tuple[dict, dict | None]:
         held = manager.last_answer
         if isinstance(held, dict) and held.get("run_id") == phase["run_id"]:
             return phase, held
-    return manager.quickstart_phase(), None
+    phase = manager.quickstart_phase()
+    if phase["phase"] == "answered":
+        phase = {**phase, "phase": "starting", "site": None}
+    return phase, None
 
 
 @router.get("/api/scan/state")
@@ -144,4 +153,18 @@ def state(request: Request):
     body = {"phase": phase["phase"], "site": phase.get("site"), "run_id": phase.get("run_id"),
             "here": phase.get("here") is True, "answer": obj, "answer_id": answer_id,
             "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id"))}
-    return _answer(200, body)
+    # the bytes really sent: _strict checks the answer at its own depth, with ASCII escapes, so a lone
+    # surrogate (an engine's os.fsdecode'd path, json.dumps'd) or an answer one level inside the
+    # nesting limit passes it and still fails here; the answer and the run are then not shown, rather
+    # than a 500 with no no-store on every poll (T3 xhigh MINOR-1). The class only: never the text.
+    try:
+        payload = _json(body)
+    except (ValueError, TypeError, RecursionError) as exc:
+        LOG.warning("quickstart state not encodable (%s): run %s", type(exc).__name__, answer_id)
+        body.update(answer=None, run=None, log_tail=NOT_SHOWN)
+        try:
+            payload = _json(body)
+        except (ValueError, TypeError, RecursionError):   # the site the engine's answer named, too
+            body["site"] = None
+            payload = _json(body)
+    return Response(payload, status_code=200, media_type="application/json", headers=NO_STORE)

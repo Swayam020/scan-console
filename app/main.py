@@ -52,11 +52,12 @@ DEFAULT_PORT = 8765
 
 def make_manager(runs_root: Path, launcher, clock: Callable[[], datetime], *,
                  sites_root: Path | None = None, quickstart_launcher=None):
-    """The ScanManager, once Task 3 adds app/manager.py; None until then, so the shell runs.
+    """The ScanManager (None only on a tree without app/manager.py, so the shell still runs).
 
     A launcher of None means "use the manager's default": passing None over a default argument
     would replace it, so it is only passed on when one was given. The same holds for the quickstart
-    launcher (None: the real `app.quickstart_launch.launch`; every test passes a fake). The sites root
+    launcher (None: the real `app.quickstart_launch.launch`; a test that starts a quickstart call passes
+    a fake, and tests/conftest.py refuses any real engine argv as the backstop). The sites root
     reaches both kinds of child as SCAN_SITES_DIR, so the engine writes the sites this console lists."""
     if importlib.util.find_spec("app.manager") is None:
         return None
@@ -139,7 +140,9 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
                lan_addr: str | None = None,
                lan_password: str | None = None,
                quickstart_launcher=None) -> FastAPI:
-    runs_root, sites_root = Path(runs_root), Path(sites_root)
+    # resolved once: both kinds of child run from REPO_ROOT, so a relative root would name another
+    # folder to them than the one this console lists and validates (T3 xhigh MINOR-2)
+    runs_root, sites_root = Path(runs_root).resolve(), Path(sites_root).resolve()
     manager = make_manager(runs_root, launcher, clock, sites_root=sites_root,
                            quickstart_launcher=quickstart_launcher)
     readonly = lan_addr is not None

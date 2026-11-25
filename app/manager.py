@@ -602,8 +602,6 @@ class ScanManager:
             paths = call_paths(self.runs_root, run_id)
             private_mkdir(paths.answer.parent, exist_ok=True)     # owner-only (SAFE3)
             proc = self.quickstart_launcher(argv, paths.answer, paths.log, self._child_env())
-            self.last_answer = None            # one "last thing that happened" at a time
-            self.last_error = None
             slot = {"kind": "quickstart", "site": None, "run_id": run_id, "proc": proc,
                     "remove": flags["remove"], "token": flags["token"], "new_site": flags["new_site"],
                     "use_site": flags["use_site"], "log": paths.log}
@@ -621,6 +619,10 @@ class ScanManager:
                 else:
                     threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
                 raise
+            # one "last thing that happened" at a time, cleared only once the start has succeeded: a
+            # launch that raises and a marker that cannot be written both keep it (6b6e26d re-read NIT)
+            self.last_answer = None
+            self.last_error = None
             threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
             return run_id
 

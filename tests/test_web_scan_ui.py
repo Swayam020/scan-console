@@ -13,9 +13,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app import web_scan_ui
 from app.main import create_app
 from app.manager import CHOOSE_A_LISTED_SITE, STALE_SCREEN
 from app.security import LAN_ROUTE_PATTERNS
+from app.web_scan_ui import NOT_SHOWN
 from test_manager import SITE, plant_run, wait_until
 from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, OTHER, STALE, THIRD,  # noqa: F401
                                      TOKEN, Plants, QsLauncher, Recorder, ask_obj, choose_obj, cover_obj,
@@ -173,9 +175,13 @@ def test_readonly_console_and_no_manager(rec_rig):
     c.readonly = True
     r = rec_rig.post("start")
     assert r.status_code == 404 and r.headers["cache-control"] == NO_STORE
+    r = rec_rig.client.get("/api/scan/state")          # the state route has its own guard (T3 xhigh MINOR-3)
+    assert r.status_code == 404 and r.headers["cache-control"] == NO_STORE
     c.readonly = False
     manager, c.manager = c.manager, None
     r = rec_rig.post("start")
+    assert r.status_code == 503 and r.headers["cache-control"] == NO_STORE
+    r = rec_rig.client.get("/api/scan/state")
     assert r.status_code == 503 and r.headers["cache-control"] == NO_STORE
     c.manager = manager
     assert rec_rig.launcher.calls == []
@@ -347,8 +353,9 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert (running["site"], running["run_id"], running["here"]) == (site, run_id, True)
     assert running["answer"] is None and running["answer_id"] is None
     assert set(running["run"]) == RUN_KEYS
-    assert running["run"]["state"] == "running" and running["run"]["site_name"]
-    assert 1 <= running["run"]["step"] <= running["run"]["steps"] == 2
+    assert running["run"]["state"] == "running"
+    assert running["run"]["site_name"] == f"Network {NET['cidr']}"     # the fake's site.yml display name
+    assert running["run"]["step"] == 1 and running["run"]["steps"] == 2   # stage 1 runs, stage 2 is queued
     assert lan_client.get("/api/scan/state").status_code == 404
     assert qs_rig.manager.stop(site, run_id)
     stopped = qs_rig.wait_phase("answered")
@@ -438,3 +445,170 @@ def test_a_busy_marker_that_cannot_be_written_is_a_500_and_no_child(qs_rig, tmp_
     assert r.json()["error"] == "failed" and "quickstart" not in r.text
     assert len(qs_rig.launcher.procs) == 1 and qs_rig.launcher.procs[0].poll() is not None
     assert qs_rig.manager.running_run() is None and qs_rig.manager.last_answer is None
+
+
+# --- the state route's answer as it is sent (T3 xhigh MINOR-1, MINOR-3, NIT-1, NIT-3) ------------
+
+def _refuse_constant(name):
+    raise ValueError(f"not strict JSON: {name}")
+
+
+def strict(r) -> dict:
+    return json.loads(r.text, parse_constant=_refuse_constant)
+
+
+def raw_client(rig: Rig) -> TestClient:
+    """A client that gets the 500 a handler's exception becomes, as the page would, not the exception."""
+    return TestClient(rig.app, base_url=LOOPBACK, raise_server_exceptions=False)
+
+
+def nested(depth: int) -> list:
+    deep: list = []
+    for _ in range(depth - 1):
+        deep = [deep]
+    return deep
+
+
+def test_state_nan_in_an_answer_is_a_strict_null(rec_rig):
+    hold(rec_rig, dict(ask_obj(TOKEN), proposal={"x": float("nan"), "y": float("inf"), "z": 1}))
+    r = rec_rig.client.get("/api/scan/state")
+    assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE
+    s = strict(r)
+    assert s["answer"]["proposal"] == {"x": None, "y": None, "z": 1} and s["log_tail"] is None
+    assert s["answer_id"] == HELD_ID
+
+
+def test_state_an_answer_strict_json_refuses_is_not_shown(rec_rig):
+    hold(rec_rig, dict(ask_obj(TOKEN), proposal={1, 2}))      # a value json cannot carry at all
+    r = rec_rig.client.get("/api/scan/state")
+    assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE
+    s = strict(r)
+    assert (s["phase"], s["answer"], s["log_tail"], s["answer_id"]) == ("answered", None, NOT_SHOWN, HELD_ID)
+
+
+def test_state_answer_with_a_lone_surrogate_is_not_shown(rec_rig):
+    """What the engine's json.dumps prints for an os.fsdecode'd non-UTF-8 path: strict JSON passes it, the
+    UTF-8 encode of the body does not. A 200 with no-store and NOT_SHOWN, never a 500."""
+    hold(rec_rig, dict(ask_obj(TOKEN), refusals=["scan: [Errno 2] No such file or directory: '/x/\udcff'"]))
+    r = raw_client(rec_rig).get("/api/scan/state")
+    assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE, (r.status_code, r.text[:80])
+    s = strict(r)
+    assert (s["answer"], s["log_tail"], s["run"], s["answer_id"]) == (None, NOT_SHOWN, None, HELD_ID)
+    hold(rec_rig, dict(ask_obj(TOKEN), site="net-\udcff"))       # the site the answer names: held as said
+    r = raw_client(rec_rig).get("/api/scan/state")
+    assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE, (r.status_code, r.text[:80])
+    s = strict(r)
+    assert (s["phase"], s["site"], s["answer"], s["log_tail"], s["answer_id"]) == ("answered", None, None, NOT_SHOWN, HELD_ID)
+
+
+def test_state_answer_one_level_inside_the_nesting_limit_is_not_shown(rec_rig):
+    """The body nests the answer one level deeper than the strict check does: at the depth where the check
+    passes and the body's encode fails (the reviewer's 9993), a 200 with NOT_SHOWN, never a 500. The depth is
+    found here, then every depth around it is held, so the one-level window is crossed whatever the thread."""
+    lo, hi = 10, 200_000                                 # json.dumps(nested(lo)) works, nested(hi) does not
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        try:
+            json.dumps(nested(mid))
+            lo = mid
+        except RecursionError:
+            hi = mid
+    c = raw_client(rec_rig)
+    kinds = []
+    for depth in range(lo - 60, lo + 60):
+        rec_rig.manager.last_answer = held({"status": "ask", "rc": 2, "deep": nested(depth)})
+        r = c.get("/api/scan/state")
+        assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE, (depth, r.status_code, r.text[:80])
+        if '"answer":{"status":"ask"' in r.text:
+            kinds.append("shown")
+        else:
+            assert '"answer":null' in r.text and f'"log_tail":"{NOT_SHOWN}"' in r.text, depth
+            kinds.append("not-shown")
+    assert kinds[0] == "shown" and kinds[-1] == "not-shown"
+    assert kinds == sorted(kinds, key=lambda k: k == "not-shown")        # shown, then not shown: one edge
+
+
+def test_state_a_site_yml_nested_too_deep_shows_the_site_id(rec_rig, roots):
+    """NIT-3: a site.yml whose YAML nests past the recursion limit is the site's id, not a 500."""
+    runs, sites = roots
+    plant_run(runs, HELD_ID, state="done")
+    (sites / SITE).mkdir()
+    (sites / SITE / "site.yml").write_text("[" * 3000 + "]" * 3000)
+    hold(rec_rig, dict(ask_obj(TOKEN), status="ran", site=SITE))
+    r = raw_client(rec_rig).get("/api/scan/state")
+    assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE, (r.status_code, r.text[:80])
+    assert strict(r)["run"]["site_name"] == SITE
+
+
+def test_relative_roots_reach_both_kinds_of_child_absolute(tmp_path, monkeypatch):
+    """MINOR-2: both children run from REPO_ROOT, so a relative root would be another folder to them; the
+    console resolves its roots once, and every child is given the folders this console lists."""
+    work = tmp_path / "elsewhere"
+    (work / "rel-runs").mkdir(parents=True)
+    (work / "rel-sites").mkdir()
+    monkeypatch.chdir(work)
+    launcher = LogRecorder()
+    try:
+        app = create_app(Path("rel-runs"), Path("rel-sites"), launcher=no_classic, quickstart_launcher=launcher,
+                         port=8765)
+        runs, sites = (work / "rel-runs").resolve(), (work / "rel-sites").resolve()
+        c, m = app.state.console, app.state.manager
+        assert (c.runs_root, c.sites_root, m.runs_root, m.sites_root) == (runs, sites, runs, sites)
+        env = m._child_env()                             # what both kinds of child are given
+        assert (env["SCAN_RUNS_DIR"], env["SCAN_SITES_DIR"]) == (str(runs), str(sites))
+        m.start_quickstart("start")
+        assert (launcher.envs[0]["SCAN_RUNS_DIR"], launcher.envs[0]["SCAN_SITES_DIR"]) == (str(runs), str(sites))
+        assert wait_until(lambda: m.running_run() is None and m.last_answer is not None, WAIT)
+    finally:
+        launcher.close()
+
+
+class FlipManager:
+    """A manager stand-in that interleaves its two reads exactly as a click between them would (the
+    reviewer's probe): `quickstart_phase` and `last_answer` hand out the next value of their own list."""
+
+    def __init__(self, phases, helds):
+        self.phases, self.helds = list(phases), list(helds)
+
+    def quickstart_phase(self) -> dict:
+        return self.phases.pop(0)
+
+    @property
+    def last_answer(self):
+        return self.helds.pop(0)
+
+    def status(self, site, run_id):
+        return None
+
+
+def answered_phase(run_id: str) -> dict:
+    return {"phase": "answered", "site": "net-a", "run_id": run_id, "here": True}
+
+
+def test_phase_and_held_reads_again_until_they_agree():
+    """MINOR-3: a phase naming A with B held is read again, and B is never shown under A."""
+    a, b = answered_phase("A"), answered_phase("B")
+    m = FlipManager([a, b], [{"run_id": "B"}, {"run_id": "B"}])
+    assert web_scan_ui._phase_and_held(m) == (b, {"run_id": "B"})
+    idle = {"phase": "idle", "site": None, "run_id": None, "here": False}
+    m = FlipManager([a, idle], [None])                      # A answered, then nothing held: the new phase
+    assert web_scan_ui._phase_and_held(m) == (idle, None)
+    assert m.phases == [] and m.helds == []
+
+
+def test_phase_and_held_run_out_is_not_answered_so_the_page_polls_again(rec_rig):
+    """NIT-1: three calls between three read pairs: no empty "answered" (the page would stop polling on
+    "stopped before answering"); a phase the page polls again on, with nothing in it."""
+    phases = [answered_phase(x) for x in "ABCD"]
+    m = FlipManager(phases, [{"run_id": x} for x in "BCD"])
+    phase, got = web_scan_ui._phase_and_held(m)
+    assert phase["phase"] == "starting" and got is None and phase["run_id"] == "D"
+    c = rec_rig.app.state.console
+    real, c.manager = c.manager, FlipManager([answered_phase(x) for x in "ABCD"], [{"run_id": x} for x in "BCD"])
+    try:
+        r = rec_rig.client.get("/api/scan/state")
+    finally:
+        c.manager = real
+    assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE
+    s = strict(r)
+    assert s["phase"] == "starting" and (s["answer"], s["answer_id"], s["log_tail"], s["run"]) == (None,) * 4

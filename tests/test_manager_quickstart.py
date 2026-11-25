@@ -16,6 +16,7 @@ import contextlib
 import fcntl
 import json
 import os
+import secrets
 import signal
 import stat
 import subprocess
@@ -58,10 +59,17 @@ class QsLauncher:
     """The quickstart seam on tests/fake_quickstart.py: the argv the manager built (checked to be the
     engine's own), with the fake put in as argv[1] so the guard passes it, started through Task 1's
     `launch` (stdout to the answer file, stderr to the log, own session, the env the manager gave
-    plus this test's FAKE_* switches)."""
+    plus this test's FAKE_* switches).
+
+    close() kills each child's group, then the group of every tool a call's run folder recorded
+    (tool-pgids): the fake's `sleep 300` leads its own session, as a real tool does, so the child's
+    group does not reach it, and a held test that fails before its stop would leave it running. A
+    recorded group is killed only while its leader carries this launcher's FAKE_QS_TAG (a recycled
+    pid is someone else's)."""
 
     def __init__(self, net_file: Path):
-        self.env = {"FAKE_QS_NET": str(net_file)}
+        self.tag = secrets.token_hex(8)
+        self.env = {"FAKE_QS_NET": str(net_file), "FAKE_QS_TAG": self.tag}
         self.calls: list[list[str]] = []
         self.envs: list[dict] = []
         self.procs: list[subprocess.Popen] = []
@@ -77,6 +85,32 @@ class QsLauncher:
     def close(self) -> None:
         for proc in self.procs:
             _kill(proc)
+        for pgid in self._tool_groups():
+            if _carries_tag(pgid, self.tag):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pgid, signal.SIGKILL)
+
+    def _tool_groups(self) -> set[int]:
+        """Every group a run folder under the runs roots these calls were given recorded."""
+        groups: set[int] = set()
+        for root in {env.get("SCAN_RUNS_DIR") for env in self.envs} - {None}:
+            for f in Path(root).glob("*/*/tool-pgids"):
+                with contextlib.suppress(OSError):
+                    groups.update(int(x) for x in f.read_text().split() if x.isdigit())
+        return groups - {os.getpgrp()}
+
+
+def _carries_tag(pid: int, tag: str) -> bool:
+    """Is `pid` a live process whose environment holds FAKE_QS_TAG=`tag`? (/proc; with no /proc, as
+    on macOS, `ps eww` prints the environment after the command.)"""
+    needle = f"FAKE_QS_TAG={tag}"
+    if Path("/proc").is_dir():
+        try:
+            return needle.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except OSError:
+            return False
+    out = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return needle in out.split()
 
 
 class Recorder:
@@ -772,6 +806,35 @@ def test_cover_actions_refused_where_the_contract_offers_none(rec_manager, recor
     m.last_answer = held(cover_obj(), remove=(OTHER,))
     run_id = m.start_quickstart("new_site", ack=ACME_ACK, answer=HELD_ID)
     assert recorder.calls[-1] == build_argv(sys.executable, run_id, remove=(OTHER,), new_site=True)
+
+
+# --- test infra: a held test that fails leaves no fake behind (pen 21:1x, brief (C)) -------------
+
+def test_a_failing_held_test_leaves_no_fake_tool(qs, runs_root):
+    """The fake's `sleep 300` is in its own session (pid == pgid, as a real tool is), so killing the fake's
+    group does not reach it: a held test that fails before it stops its scan must still leave nothing, and
+    QsLauncher.close() is the teardown every such test has."""
+    m = qs.build().manager
+    ask = call(m)
+    run_id = m.start_quickstart("confirm", ack=ask["object"]["screen"]["token"], answer=ask["run_id"])
+    run_dir = runs_root / ask["site"] / run_id
+    wait_run(run_dir)
+    tool = int((run_dir / "tool-pgids").read_text().split()[0])
+    engine = qs.launcher.procs[-1]
+    assert os.getpgid(tool) == tool != engine.pid and alive(tool)
+    try:
+        with pytest.raises(AssertionError):
+            try:
+                raise AssertionError("a held test fails before it stops its scan")
+            finally:
+                qs.launcher.close()                     # what the fixture's teardown runs
+        assert engine.poll() is not None
+        gone = wait_until(lambda: not alive(tool), 10)
+    finally:
+        if alive(tool):                                 # never leave it behind, even when this pin fails
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(tool, signal.SIGKILL)
+    assert gone, "the fake tool's own session outlived QsLauncher.close()"
 
 
 # --- restart and the last thing that happened (pinned 10) -------------------------------------
@@ -1495,6 +1558,19 @@ def test_a_quickstart_marker_that_cannot_be_written_stops_the_child(qs, tmp_path
     assert all(p.poll() is not None for p in qs.launcher.procs)
     assert not wait_until(lambda: m.last_answer is not None, 1.0)  # no watcher, nothing held
     assert "nothing read" not in caplog.text
+
+
+def test_a_failed_marker_write_keeps_the_held_answer(rec_manager, recorder, monkeypatch):
+    """6b6e26d re-read NIT: a start that fails keeps the last thing that happened, whether the launch
+    raised or the busy marker could not be written; only a start that succeeds clears it."""
+    m = rec_manager
+    before = held(ask_obj(TOKEN))
+    m.last_answer, m.last_error = before, "the last refusal (test)"
+    monkeypatch.setattr(m, "_write_marker", _no_quickstart_marker)
+    with pytest.raises(OSError):
+        m.start_quickstart("confirm", ack=TOKEN, answer=HELD_ID)
+    assert len(recorder.calls) == 1 and m._active is None
+    assert m.last_answer is before and m.last_error == "the last refusal (test)"
 
 
 class StubbornProc:

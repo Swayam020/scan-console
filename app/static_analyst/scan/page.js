@@ -234,9 +234,9 @@ function coverCard(item) {
     <p class="steel sc-sm"><span class="mono">${esc(list(sc.allow).join(', '))}</span>${countLine(sc.deny_lines, 'never-touched')}${countLine(sc.fragile_lines, 'fragile')}</p>
     ${item.use ? callBtn('I am authorised: scan with this site', { action: 'use_site', site: item.site, ack: item.use.token }, 'primary') : `<p class="sc-why">${esc(item.why)}</p>`}</div></div>`;
 }
-// " · 1 never-touched line", " · 2 fragile lines"; nothing when the engine sent no count
+// " · 1 never-touched line", " · 2 fragile lines"; nothing unless the engine sent a non-negative integer
 function countLine(n, word) {
-  return n == null || !Number.isFinite(Number(n)) ? '' : ` · ${esc(n)} ${esc(word)} ${Number(n) === 1 ? 'line' : 'lines'}`;
+  return Number.isInteger(n) && n >= 0 ? ` · ${esc(n)} ${esc(word)} ${n === 1 ? 'line' : 'lines'}` : '';
 }
 function pageHTML() {
   return `<div class="page sc-page" data-testid="scan-page"><div class="page-head"><div><h1>Scan this network</h1></div></div>
@@ -256,8 +256,16 @@ export function mount(host, ctx) {
     clickRefused = false;
     const next = [];
     building = next;
-    const html = screenHTML(st, refused);
-    const stepsHtml = stepsHTML(st, refused);
+    let html, stepsHtml;
+    try {
+      html = screenHTML(st, refused);
+      stepsHtml = stepsHTML(st, refused);
+    } catch (err) {
+      // a builder threw: one plain line and no call button (the old ones go with the old markup), no resend, no timer
+      console.warn('scan screen', err);
+      body.innerHTML = '<p class="steel">This screen could not be shown: reload the page.</p>';
+      return;
+    }
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
     body.innerHTML = html;

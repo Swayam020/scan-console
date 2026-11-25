@@ -236,7 +236,12 @@ def test_screen_lines_are_escaped():
     built = {m.group(1): page[m.end():_end_of_code(page, m.end(), ";", [])] for m in re.finditer(r"\bconst (\w+) = ", page)}
     ok = lambda r: _safe(r) or (re.fullmatch(r"\w+", r) is not None and len(re.findall(r"\bconst " + r + r" = ", page)) == 1
                                 and _safe(built.get(r, "")))
-    assert len(rhs) == 3 and all(ok(r) for r in rhs), rhs
+    # ... or a `let` local of draw, assigned once there by a safe builder (draw catches a builder that throws)
+    draw = _function_body(page, "draw")
+    lets = {m.group(1): draw[m.end():_end_of_code(draw, m.end(), ";", [])]
+            for m in re.finditer(r"(?<![\w.])(html|stepsHtml) = ", draw)}
+    ok_let = lambda r: r in lets and _safe(lets[r]) and len(re.findall(r"(?<![\w.])" + r + r"\s*=(?!=)", page)) == 1
+    assert len(rhs) == 4 and all(ok(r) or ok_let(r) for r in rhs), rhs
     for sink in ("outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
         assert sink not in page, sink
     assert "import { esc } from '/static/ui/model.js';" in page        # the frame's own esc (PAGE_CTX ui.esc)
@@ -352,13 +357,18 @@ def test_the_out_of_date_screen_says_to_reload_if_it_comes_back():
     assert stale.index("If this comes back, reload the page.") < stale.index("callBtn('Check again'")
 
 
+UNSHOWN = "This screen could not be shown: reload the page."
+
+
 def test_draw_builds_the_screen_before_it_assigns():
-    """calls, shownId and the two innerHTML sinks change together, after the markup is built, so a builder that throws
-    leaves the old buttons pointing at the old calls (pen opus nit 4)."""
+    """calls, shownId and the two innerHTML sinks change together, after the markup is built (pen opus nit 4); a
+    builder that throws leaves one plain line and no call button, never the old buttons left disabled with no timer
+    (T4 re-read nit 1): no resend, no timer, calls and shownId untouched."""
     page = _page()
     draw = _function_body(page, "draw")
-    order = ["const next = [];", "building = next;", "const html = screenHTML(st, refused);", "const stepsHtml = stepsHTML(st, refused);",
-             "calls = next;", "shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;", "body.innerHTML = html;",
+    order = ["const next = [];", "building = next;", "let html, stepsHtml;", "try {", "html = screenHTML(st, refused);",
+             "stepsHtml = stepsHTML(st, refused);", "} catch (err) {", f"body.innerHTML = '<p class=\"steel\">{UNSHOWN}</p>';",
+             "return;", "calls = next;", "shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;", "body.innerHTML = html;",
              "steps.innerHTML = stepsHtml;"]
     at = [draw.index(x) for x in order]
     assert at == sorted(at), order
@@ -368,11 +378,19 @@ def test_draw_builds_the_screen_before_it_assigns():
     assert len(assignments) == 1
     assert page.count("let shownId = null;") == 1 and draw.count("shownId =") == 1
     assert len(re.findall(r"(?<![\w.])(?<!let )calls\s*=(?!=)", page)) == 1 and draw.count("calls = next;") == 1
+    caught = draw[draw.index("} catch (err) {"):draw.index("return;")]
+    assert page.count(UNSHOWN) == 1 and "data-call" not in caught and "callBtn" not in caught
+    assert not re.search(r"\b(setTimeout|setInterval|send|refresh|readButton|disableCalls|calls|shownId)\b", caught), caught
+    for name in ("html", "stepsHtml"):                  # each built once, by a safe builder, only in draw
+        assert len(re.findall(r"(?<![\w.])" + name + r"\s*=(?!=)", page)) == 1, name
 
 
 def test_the_cover_counts_read_as_plain_words():
     """"1 never-touched line", "2 fragile lines", and no count at all when the engine sent none (pen opus nit 6)."""
     body = _function_body(_page(), "countLine")
-    assert "n == null || !Number.isFinite(Number(n))" in body and "Number(n) === 1 ? 'line' : 'lines'" in body
+    # a count is shown only for a non-negative integer: '' (" ·  … lines"), null, a string or a float show none
+    # (T4 re-read nit 2)
+    assert "return Number.isInteger(n) && n >= 0 ? ` · ${esc(n)} ${esc(word)} ${n === 1 ? 'line' : 'lines'}` : '';" in body
+    assert "Number(n)" not in body and "isFinite" not in body
     code = re.sub(r"(^|\s)//[^\n]*", r"\1", _page())
     assert "never-touched lines" not in code and "fragile lines" not in code
