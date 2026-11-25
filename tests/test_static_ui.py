@@ -276,7 +276,7 @@ def test_pin_r5_the_run_picker_links_the_date_and_words_every_state():
 def test_pin_r6_a_possible_cve_drawer_has_no_severity_and_no_patch():
     frame = (UI / "frame.js").read_text()
     assert "Possible: the distribution has most likely patched this." in frame
-    assert "model.tierOf(r) !== 'possible'" in frame and "firm.length ? `<div" in frame and "Patch all ${firm.length}" in frame
+    assert "model.tierOf(r) !== 'possible'" in frame and "firm.length ? `<div" in frame and "Patch all ${nDev(firm)}" in frame
 
 
 def test_pin_r7_the_subtitle_when_every_row_is_possible():
@@ -346,6 +346,7 @@ PHRASE_EXEMPT = (
     ("feed.js", "one or more checks did not finish", "the partial run's own phase word: true of a really partial run"),
     ("feed.js", "The scan was stopped before it finished", "the note of a run that really was stopped"),
     ("pages/changes.js", "This scan stopped before it could be compared", "gated on run state stopped or partial in the same expression"),
+    ("pages/monitoring.js", "Did not finish: not a full baseline", "said only for a failed or unreadable run (gated on its state)"),
     ("dash/flow-2d/main.js", "a run that did not finish on its own: the gate fills", "a code comment"),
 )
 
@@ -408,14 +409,19 @@ def _scan_js(text):
     return _quoted_with_substitution(text, balance=True)
 
 
+_REGEX_AFTER_WORD = ("return", "typeof", "in", "of", "case", "else", "do", "yield", "await", "void", "delete", "instanceof", "new")
+
+
 def _quoted_with_substitution(text, balance=False):
     """Line numbers where `${` sits inside a '...' or "..." string. A small scanner that follows comments, quotes, regex
     literals and template literals (with ${ } nesting), so a quote inside a template, a regex or a comment is not mistaken
     for a string. With balance=True it also returns whether every quote closes on its line, every template closes, and
-    every ( [ { is closed by its own kind."""
+    every ( [ { is closed by its own kind. A `/` is a regex literal where an expression may start: after an operator,
+    `(`, `,`, `=`, `:`, `[`, `!`, `&`, `|`, `?`, `{`, `}`, `;`, `=>`, at the start of a `${`, or after return, typeof and the like."""
     out, i, n, line = [], 0, len(text), 1
     stack = []                                   # open ( [ { and ${ (the template substitution): the closer each expects
-    mode, quote, ok, last = "code", "", True, ""
+    mode, quote, ok = "code", "", True
+    prev, word = "", ""                          # the last significant character, and the last identifier when prev ends one
     while i < n:
         c, two = text[i], text[i:i + 2]
         if c == "\n":
@@ -426,8 +432,8 @@ def _quoted_with_substitution(text, balance=False):
             if two == "/*":
                 j = text.find("*/", i + 2); j = n if j < 0 else j + 2
                 line += text.count("\n", i, j); i = j; continue
-            if c == "/" and last in ("", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "return"):   # a regex literal
-                j = i + 1; inclass = False
+            if c == "/" and (prev == "" or prev in "(,=:[!&|?{};+-*%<>~^" or (word in _REGEX_AFTER_WORD and (prev.isalnum() or prev == "_"))):
+                j, inclass = i + 1, False
                 while j < n and text[j] != "\n" and (text[j] != "/" or inclass):
                     if text[j] == "\\":
                         j += 1
@@ -436,7 +442,10 @@ def _quoted_with_substitution(text, balance=False):
                     elif text[j] == "]":
                         inclass = False
                     j += 1
-                i = j + 1; last = "x"; continue
+                if j < n and text[j] == "/":                           # a closed regex literal
+                    line += text.count("\n", i, j)
+                    i, prev, word = j + 1, "x", ""
+                    continue
             if c in "'\"":
                 mode, quote = "str", c
             elif c == "`":
@@ -446,21 +455,23 @@ def _quoted_with_substitution(text, balance=False):
             elif c in ")]}":
                 if stack and stack[-1] == c:
                     stack.pop()
-                    if c == "}" and False:
-                        pass
                 elif stack and stack[-1] == "tpl}" and c == "}":
                     stack.pop(); mode = "tpl"
                 else:
                     ok = False
+            if c.isalnum() or c == "_":
+                k = i
+                while k < n and (text[k].isalnum() or text[k] == "_"):
+                    k += 1
+                word, prev, i = text[i:k], "x", k
+                continue
             if not c.isspace():
-                last = c if not c.isalnum() else "x"
-                if text[i:i + 6] == "return":
-                    last = "return"
+                prev, word = c, ""
         elif mode == "str":
             if c == "\\":
                 i += 2; continue
             if c == quote:
-                mode = "code"; last = "x"
+                mode, prev, word = "code", "x", ""
             elif c == "\n":
                 mode = "code"; ok = False                        # a quote that never closed on its line
             elif two == "${":
@@ -469,9 +480,9 @@ def _quoted_with_substitution(text, balance=False):
             if c == "\\":
                 i += 2; continue
             if c == "`":
-                mode = "code"; last = "x"
+                mode, prev, word = "code", "x", ""
             elif two == "${":
-                stack.append("tpl}"); mode = "code"; i += 2; continue
+                stack.append("tpl}"); mode, prev, word = "code", "", ""; i += 2; continue
         i += 1
     if balance:
         return out, ok and mode == "code" and not stack
@@ -624,7 +635,8 @@ def test_5e_every_ui_file_balances_its_quotes_templates_and_braces():
     assert _scan_js("a = `x ${y` + 1;")[1] is False and _scan_js("a = {b: 1;")[1] is False
     for broken in ("x = 'It's broken';", "x = 'abc\ny = 1;", "f(a, b;", "f(a));", "a = [1, 2);"):
         assert _scan_js(broken)[1] is False, broken
-    for fine in ("x = /['\"]/.test(y);", "f(a, `${g(b)}`);", "x = a / b / c;", "y = s.replace(/\\s+/g, '');"):
+    for fine in ("x = a => /['\"]/.test(a);", "function f(s) { return /'/.test(s); }", "f(/\"/, 1);", "t = `${/\"/.test(s)}`;", "y = a ? /'/ : /\"/;",
+                 "x = /['\"]/.test(y);", "f(a, `${g(b)}`);", "x = a / b / c;", "y = s.replace(/\\s+/g, '');"):
         assert _scan_js(fine)[1] is True, fine
 
 
@@ -761,7 +773,7 @@ def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
     assert "const noDevs = ended && M.totals(s).devices == null;" in flow
     assert "${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}" in flow                        # the phone banks
     assert "if (noDevs) lab += `<text class=\"f2-tray-n\" x=\"${x}\" y=\"${cy + 4}\">Not checked in this scan</text>`;" in flow   # the folded levels line
-    assert "x + full - 14 <= room" in flow and "`at ${words.length} levels`" in flow              # the folded line fits or shortens
+    assert "x + full <= room" in flow and "None at the other levels" in flow              # the folded line fits or shortens
     assert "filter((n) => n.id !== 'external' && n.id !== 'other').length" in flow                  # item 13
 
 
@@ -807,15 +819,35 @@ def test_5e2_the_scanner_catches_what_the_reviewer_showed_passing():
 
 def test_5e2_monitoring_baseline_words_follow_the_run_state():
     mon = (UI / "pages" / "monitoring.js").read_text()
-    assert "stopped = !live && ['stopped', 'interrupted'].includes(feed.state.run.state)" in mon
+    assert "['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline'" in mon
 
 
 def test_5e2_a_possible_only_device_says_no_confirmed_or_likely_vulnerability():
     frame = (UI / "frame.js").read_text()
-    assert "v.possible.length ? 'No confirmed or likely vulnerability'" in frame and frame.count("No confirmed or likely vulnerability") == 2
+    assert "v.possible.length ? 'No confirmed or likely vulnerability'" in frame and frame.count("No confirmed or likely vulnerability") == 3
 
 
 def test_5e2_the_fallback_stubs_follow_the_page_rules():
     frame = (UI / "frame.js").read_text()
     assert "LAN ? '' : '<button class=\"btn small\" data-soon=\"Exports every match as a CSV file" in frame
-    assert "${fmt(totals(feed.state).devices)}</td>" in frame and "model.matchingRan(feed.state) ? 'None found' : 'Not checked'" in frame
+    assert "${fmt(totals(feed.state).devices)}</td>" in frame and "!model.matchingRan(feed.state) ? 'Not checked' : v.possible.length" in frame
+
+
+# -- Task 5e fix round 3 (5e-3) ------------------------------------------------------------------------------------
+def test_5e3_the_baseline_words_for_each_end_state():
+    mon = (UI / "pages" / "monitoring.js").read_text()
+    assert "['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline'" in mon
+    assert "['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : 'This scan is the baseline'" in mon
+    assert "${baseWord}" in mon and "stopped ? 'Stopped" not in mon
+
+
+def test_5e3_the_small_fixes():
+    frame, ledger, devices = (UI / "frame.js").read_text(), (UI / "ledger.js").read_text(), (UI / "pages" / "devices.js").read_text()
+    assert "'Devices: not checked in this scan.' : `${fmt(totals(feed.state).devices)}" in frame           # the stub head
+    assert "Patch all ${nDev(firm)}" in frame
+    assert "with known vulnerabilities ·" in ledger and "model.pl(t.devicesWithCve" not in ledger
+    assert "'Not checked in this scan.' : 'No device matches. Clear the filters or the search.'" in devices
+    assert "${noDev ? 'not checked' : ST.map(" in devices and "(noDev ? '' : chip('all', 'All'" in devices
+    assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'" in devices
+    assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}" in frame            # the minibar of the stub list
+    assert "'None at the other levels'" in (UI / "dash" / "flow-2d" / "main.js").read_text()

@@ -6,13 +6,15 @@ export function mount(host, feed, ctx) {
   const RULES = [['A new device joins the network', 'devices'], ['A new open port', 'ports'], ['A new critical or high vulnerability', 'vuln'], ['A vulnerability is added to the known-exploited list', 'vuln'], ['A certificate expires within 30 days', 'cert'], ['A device stops answering', 'devices']];
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   function render() {
-    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state), stopped = !live && ['stopped', 'interrupted'].includes(feed.state.run.state);   // a done or partial run is a full baseline
+    const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state), rs = feed.state.run.state,
+      // the baseline words follow the end state: only done, partial and imported are a baseline
+      baseWord = live ? 'This scan is still running' : ['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline' : ['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : 'This scan is the baseline';
     const base = [[t.devices, ctx.model.pl(t.devices, 'device', 'devices')], [t.ports, `open ${ctx.model.pl(t.ports, 'port', 'ports')}`], [ran ? t.matches : live ? 'Not yet' : 'Not checked', `vulnerability ${ctx.model.pl(t.matches, 'match', 'matches')}`], [ran ? t.kev : live ? 'Not yet' : 'Not checked', 'known exploited']];
     const loop = [['monitor', 'Scan again', 'On the schedule you set, inside the approved window.'], ['changes', 'Compare', 'Against the last scan: new devices, ports and vulnerabilities.'], ['lock', 'Alert', 'One alert per change, to the people you choose.']];
     host.innerHTML = `<div class="page pg-monitoring">${head('Monitoring', 'Scans that repeat on their own, and an alert when something changes.')}
       ${soonBanner('monitor', 'Coming soon: planned (the Continuous tier)', 'Scheduled scans run only inside the approved window, skip fragile devices and log each window. The first scheduled scan at a site needs your OK.')}
       <div class="mo-loop" aria-label="How monitoring works">${loop.map(([ic, h, p], i) => `<div class="mo-node"><span class="mo-ic">${svgIcon(ic)}</span><div><h3>${h}</h3><p>${p}</p></div></div>${i < 2 ? '<span class="mo-arrow" aria-hidden="true"></span>' : ''}`).join('')}</div>
-      <section class="panel mo-base"><div class="panel-h"><h2>What it would compare against</h2><span class="chip">${live ? 'This scan is still running' : stopped ? 'Stopped part way: not a full baseline' : 'This scan is the baseline'}</span></div>
+      <section class="panel mo-base"><div class="panel-h"><h2>What it would compare against</h2><span class="chip">${baseWord}</span></div>
         <div class="mo-nums">${base.map(([n, l]) => `<div><b class="${typeof n === 'string' ? 'mo-nc' : ''}">${typeof n === 'string' ? n : fmt(n)}</b><span>${l}</span></div>`).join('')}<div class="mo-none"><b>None yet</b><span>changes since the baseline</span></div></div></section>
       <div class="grid2"><section class="panel"><div class="panel-h"><h2>Schedule</h2><button class="btn small soon" data-soon="Pauses every scheduled scan for this site. Needs monitoring to be connected.">Pause all</button></div><div class="panel-b">
         <div class="mo-week" aria-label="Week, nothing scheduled yet">${DAYS.map((d) => `<div class="mo-day"><span>${d}</span><i></i></div>`).join('')}</div>

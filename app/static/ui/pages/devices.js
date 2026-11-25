@@ -69,7 +69,7 @@ export function mount(host, feed, ctx) {
       <section class="panel"><div class="panel-h"><h2>Worst level per device</h2><span class="muted small">checked devices</span></div><div class="panel-b">${lvlHTML}
         ${done.length ? '' : '<p class="dv-foot">No device has been checked yet, so there is no level to show. This is not the same as nothing found.</p>'}<p class="dv-foot"><span class="sw solid"></span>confirmed <span class="sw hatch"></span>not confirmed. "Nothing found" is not the same as safe: we cannot see inside a device.</p></div></section>
       <section class="panel"><div class="panel-h"><h2>Was it checked?</h2><span class="muted small">${noDev ? 'not checked' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device', 'devices')}`}</span></div><div class="panel-b">
-        <div class="dv-stack" role="img" aria-label="${ST.map((x) => `${st[x.id]} ${x.label.toLowerCase()}`).join(', ')}">${stBar}</div>${stHTML}</div></section>`;
+        <div class="dv-stack" role="img" aria-label="${noDev ? 'not checked' : ST.map((x) => `${st[x.id]} ${x.label.toLowerCase()}`).join(', ')}">${stBar}</div>${stHTML}</div></section>`;
 
     const note = $('#dv-note');
     const ended = ['stopped', 'partial'].includes(s.run.state) && !s.phase.live;
@@ -85,7 +85,8 @@ export function mount(host, feed, ctx) {
   function drawChips(rows) {
     const counts = Object.fromEntries(CLASSES.map((c) => [c.id, rows.filter((r) => r.cls === c.id).length]));
     const chip = (key, label, c, on) => `<button class="filter" data-f="${key}" aria-pressed="${on}">${label}${c == null ? '' : `<span class="c">${c}</span>`}</button>`;
-    $('#dv-chips').innerHTML = chip('all', 'All', rows.length, f.cls === 'all' && !f.kev)
+    const noDev = !feed.state.phase.live && model.totals(feed.state).devices == null;       // no device list: no "All 0" chip
+    $('#dv-chips').innerHTML = (noDev ? '' : chip('all', 'All', rows.length, f.cls === 'all' && !f.kev))
       + CLASSES.filter((c) => counts[c.id]).map((c) => chip(c.id, c.label, counts[c.id], f.cls === c.id)).join('')
       + chip('kev', 'Known exploited', null, f.kev);
     $('#dv-clear').hidden = f.cls === 'all' && !f.kev && !f.lvl && !f.st && !f.q;
@@ -97,9 +98,9 @@ export function mount(host, feed, ctx) {
       && (!q || `${nameOf(v)} ${v.ip} ${[...v.vulns, ...v.possible].map((r) => r.cve).join(' ')}`.toLowerCase().includes(q)))
       .sort((a, b) => LEVEL_RANK[b.mk.level] - LEVEL_RANK[a.mk.level] || b.v.vulns.length - a.v.vulns.length || a.v.ip.localeCompare(b.v.ip, 'en', { numeric: true }));
     $('#dv-rows').innerHTML = list.map(({ v, st, mk, cls }) => `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
-      st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? `${minibar(v)}${hasKev(v) ? ` ${kevTag()}` : ''}` : '<span class="muted">None found</span>'
+      st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? `${minibar(v)}${hasKev(v) ? ` ${kevTag()}` : ''}` : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
     }</td><td>${st === 'done' && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`).join('')
-      || '<tr><td colspan="6" class="steel">No device matches. Clear the filters or the search.</td></tr>';
+      || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Not checked in this scan.' : 'No device matches. Clear the filters or the search.'}</td></tr>`;
     $('#dv-sub').textContent = model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Devices: not checked in this scan.' : `${ui.fmt(model.totals(feed.state).devices)} device${model.totals(feed.state).devices === 1 ? '' : 's'} found${list.length !== rows.length ? `, ${list.length} shown` : ''}. Select one to see every known vulnerability on it.`;
     $('#dv-refresh').classList.remove('on');
   }

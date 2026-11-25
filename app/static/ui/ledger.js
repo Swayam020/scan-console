@@ -3,7 +3,7 @@
 // Data: feed only. One row per device; its CVEs only; chips worst first; unconfirmed chips dashed (UI-COLOUR-1).
 import * as model from './model.js';
 import { svgIcon } from './icons.js';
-const summary = (t) => `${model.figure(t.devices)} ${model.pl(t.devices, 'device', 'devices')} found · ${model.figure(t.devicesWithCve)} with known ${model.pl(t.devicesWithCve, 'vulnerability', 'vulnerabilities')} · ${model.figure(t.matches)} ${model.pl(t.matches, 'match', 'matches')}`;
+const summary = (t) => `${model.figure(t.devices)} ${model.pl(t.devices, 'device', 'devices')} found · ${model.figure(t.devicesWithCve)} with known vulnerabilities · ${model.figure(t.matches)} ${model.pl(t.matches, 'match', 'matches')}`;
 const { esc, levelOf, honesty, deviceStatus, deviceMark, classOf, nameOf, roleLabel, levelCounts, LEVELS, LEVEL_LABEL, matchingDone } = model;
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)' };
 const CHIPS = 8;

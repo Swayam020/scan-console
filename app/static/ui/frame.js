@@ -50,7 +50,7 @@ const kevTag = () => '<span class="kevtag" title="On the public CISA list of vul
 const conf = (row) => { const h = honesty(row); return `<span class="conf ${h.confirmed ? 'yes' : ''}">${esc(h.text)}</span>`; };
 const clsOf = (id) => CLASSES.find((c) => c.id === id) || CLASSES[CLASSES.length - 1];
 const minibar = (v) => {
-  if (!v.vulns.length) return `<span class="muted">${model.matchingRan(feed.state) ? 'None found' : 'Not checked'}</span>`;
+  if (!v.vulns.length) return `<span class="muted">${!model.matchingRan(feed.state) ? 'Not checked' : v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`;
   const c = levelCounts(v.vulns);
   return `<div class="devcell"><div class="minibar">${LEVELS.map((s) => c[s] ? `<i style="flex:${c[s]};background:${SEVC[s]}"></i>` : '').join('')}</div><span class="mono">${v.vulns.length}</span></div>`;
 };
@@ -204,7 +204,7 @@ function openCve(id) {
       ${r0.kev ? '<p class="steel">On the CISA list of vulnerabilities known to be exploited. That is a fact about the flaw, not proof that this network was attacked.</p>' : ''}
       ${firm.length ? `<h3>Devices with this vulnerability (${nDev(firm)})</h3>${devTable(firm)}` : ''}
       ${possible.length ? `<h3>${firm.length ? `Possible on ${nDev(possible)} ${model.pl(nDev(possible), 'device', 'devices')}: the distribution has most likely patched this` : `Devices where this may apply (${nDev(possible)})`}</h3>${devTable(possible)}` : ''}
-      ${firm.length ? `<div style="display:flex;gap:8px;margin-top:16px"><button class="btn small soon" data-soon="Patch every device with this CVE in one approved change.">${svgIcon('patch')}Patch all ${firm.length}</button></div>` : ''}
+      ${firm.length ? `<div style="display:flex;gap:8px;margin-top:16px"><button class="btn small soon" data-soon="Patch every device with this CVE in one approved change.">${svgIcon('patch')}Patch all ${nDev(firm)}</button></div>` : ''}
     </div>`);
   $('#drawer').removeAttribute('data-testid');
 }
@@ -232,7 +232,7 @@ const PAGES = {
         <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>
       </div></div><section class="panel ledger" id="ledger" data-testid="device-ledger" aria-label="Devices and their known vulnerabilities"></section>${coverageHTML()}</div>`,
   devices: () => { const ds = feed.devices(); const counts = Object.fromEntries(CLASSES.map((c) => [c.id, ds.filter((v) => classOf(v) === c.id).length]));
-    return `<div class="page">${totalsBlock()}${head('Devices', `${fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select one to see every known vulnerability on it.`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
+    return `<div class="page">${totalsBlock()}${head('Devices', totals(feed.state).devices == null && !feed.state.phase.live ? 'Devices: not checked in this scan.' : `${fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select one to see every known vulnerability on it.`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a name, an address or a CVE id" aria-label="Search devices">
         <button class="filter" data-f="all" aria-pressed="true">All<span class="c">${ds.length}</span></button>
         ${CLASSES.filter((c) => counts[c.id]).map((c) => `<button class="filter" data-f="${c.id}" aria-pressed="false">${c.label}<span class="c">${counts[c.id]}</span></button>`).join('')}

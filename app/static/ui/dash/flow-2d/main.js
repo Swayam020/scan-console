@@ -474,17 +474,15 @@ export function mount(el, feed, ctx) {
       const e = g.emptyLine, cy = e.y + e.h / 2;
       bg += `<rect class="f2-tray empty" x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="10"/>`;
       let x = e.x + 14;
-      const head = live || s.run.state === 'idle' ? 'None yet:' : 'None:', room = e.x + e.w - 14;
+      const yet = live || s.run.state === 'idle', head = yet ? 'None yet:' : 'None:', room = e.x + e.w - 14;
       if (noDevs) lab += `<text class="f2-tray-n" x="${x}" y="${cy + 4}">Not checked in this scan</text>`;
       else {
-        lab += `<text class="f2-tray-n" x="${x}" y="${cy + 4}">${head}</text>`;
-        x += measure(head, 'f2-tray-n') + 12;
-        const words = e.levels.map(trayLabel), full = words.reduce((n, w) => n + 13 + measure(w, 'f2-empty-l') + 14, 0);
-        if (x + full - 14 <= room) e.levels.forEach((t, i) => { lab += `${sevMark(t, x + 4, cy)}<text class="f2-empty-l" x="${x + 13}" y="${cy + 4}" style="fill:${LEVEL4.includes(t) ? C[t] : 'var(--steel)'}">${esc(words[i])}</text>`; x += 13 + measure(words[i], 'f2-empty-l') + 14; });
-        else {                                         // too narrow for the marks: the words alone, and when even those do not fit a count
-          const joined = words.join(', ');
-          lab += `<text class="f2-empty-l" x="${x}" y="${cy + 4}" style="fill:var(--steel)">${esc(x + measure(joined, 'f2-empty-l') <= room ? joined : `at ${words.length} levels`)}</text>`;
-        }
+        const words = e.levels.map(trayLabel), full = measure(head, 'f2-tray-n') + 12 + words.reduce((n, w) => n + 13 + measure(w, 'f2-empty-l') + 14, 0) - 14;
+        if (x + full <= room) {
+          lab += `<text class="f2-tray-n" x="${x}" y="${cy + 4}">${head}</text>`;
+          x += measure(head, 'f2-tray-n') + 12;
+          e.levels.forEach((t, i) => { lab += `${sevMark(t, x + 4, cy)}<text class="f2-empty-l" x="${x + 13}" y="${cy + 4}" style="fill:${LEVEL4.includes(t) ? C[t] : 'var(--steel)'}">${esc(words[i])}</text>`; x += 13 + measure(words[i], 'f2-empty-l') + 14; });
+        } else lab += `<text class="f2-tray-n" x="${x}" y="${cy + 4}">${yet ? 'None yet at the other levels' : 'None at the other levels'}</text>`;     // too narrow for the list: one short sentence
       }
     }
     G.bg.innerHTML = bg; G.gatel.innerHTML = gate; G.labels.innerHTML = lab;
