@@ -32,6 +32,9 @@ What it models, as the engine does:
   gateway_mac, no_gateway_reason, deny, fragile, intensity, statement_sha256, version}, deny and
   fragile read from the site's own scope files, so a gateway-IP change with the same MAC keeps it
   and a scope.fragile edit changes it; `asked_again` = the engine's reason sentences ([] if none);
+- the acknowledgement is the fake's own `.ack` (JSON), not the engine's authorisation.yml: no
+  console code (app/) reads that file (25 Nov: only `authorisation.site_refusal`, which looks at the
+  site's name and engagements/), so its format is never seen outside the fake;
 - the confirm screen's lines in the engine's shapes ("  site:      <name>", last "  token: <t>");
   a token that is the current one: the acknowledgement (`.ack`), `SCAN_RUNS_DIR/<site>/<run_id>/`
   (run.json running, two stages, engine.pid = this pid, one `sleep` tool as tests/fake_engine.py
@@ -48,12 +51,20 @@ Env switches (set by the test's launcher):
                         is refused after the choice, naming it | refused: a detection-time refusal,
                         nothing written | none: no object at all, exit 0 | garbled: a cut-off
                         object, exit 2 | crash: a traceback, exit 1 (never `widened`: QSPN-WIDEN-2)
-  FAKE_QS_WIDENED=CIDR  every call that writes the key site's scope shows the widening: `widened`
-                        {was: [CIDR], now: cidr} and its line; the token is still judged
+  FAKE_QS_WIDENED=CIDR  plants CIDR (narrower) into the key site's scope.allow once, so the next scope
+                        write really rewrites it: that call shows `widened` {was: [CIDR], now: cidr}
+                        and its line; with a token it is the ONE-STOP (below), never `ran`
+  FAKE_QS_ONESTOP=1     the first confirm whose token matches answers `ask` again with the same token
+                        and asked_again ["this call changed the scope: confirm this screen again"],
+                        no run folder; the next confirm scans (the engine's ONE-STOP: a call whose
+                        own writes changed scope bytes never accepts a token)
   FAKE_QS_COVERED=JSON  sites to plant before the call, e.g. [{"site": "acme", "allow": "192.0.2.0/24"}];
                         optional "display_name", "last_scan" (ISO time: one finished run folder
                         with that start), "created" (ISO time; null = no created: key, so the item
-                        reads the site.yml mtime, created_kind "modified"), "managed": true
+                        reads the site.yml mtime, created_kind "modified"), "managed": true,
+                        "deny"/"fragile" (lists of CIDRs for its scope files). A new key site
+                        copies every covering site's lines (`  copied:` lines, in binds); a site
+                        that holds lines another covering site lacks gets `  warning:` lines
   FAKE_QS_CAP=1         every key n is taken: cover_new null, and a call that must make a site is refused
   FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else
   FAKE_FINISH=1         a confirmed scan is done at once
@@ -109,7 +120,14 @@ REACK = "acknowledge again (scan site authorise)"
 NO_GATEWAY_LINE = "no gateway recorded: a move is detected by the address range only"
 TOKEN_MISMATCH = "the token does not match: the screen changed"
 QUICKSTART_STOPPED = "no acknowledgement written; nothing scanned"
-ONE_NETWORK = "more than one network: choose one"
+ONE_NETWORK = "one network per scan for now: drop the others with --remove CIDR"   # onboarding.ONE_NETWORK
+ONE_STOP = "this call changed the scope: confirm this screen again"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE_ALLOW = REPO_ROOT / "sites" / TEMPLATE_SITE / "scope.allow"
+HEADER = "# one CIDR per line\n"            # the fake's deny/fragile header (the engine's: the template's comments)
+LABEL = "# from site "                      # sitekey.LABEL: precedes every line copied from a covering site
+WIDENED_MARK = ".fake-widened"              # FAKE_QS_WIDENED planted its narrower allow here once
+ONESTOP_MARK = ".fake-onestop"              # FAKE_QS_ONESTOP stopped one confirm here
 
 
 class Stop(Exception):
@@ -199,7 +217,7 @@ class Call:
         kind, chosen = select(items)
         if args.new_site:            # the user chose a new site: other coverers ignored, a managed one is not
             managed = sorted(i["site"] for i in items if i["managed"])
-            kind, chosen = ("refused", (managed[0], f"site {managed[0]}: {MANAGED}: a free scan never runs on it")) \
+            kind, chosen = ("refused", (managed[0], "a managed site covers this network")) \
                 if managed else ("none", None)
         if kind == "refused":
             self.out["site"] = chosen[0]
@@ -208,8 +226,9 @@ class Call:
             return self.cover_ask(net, chosen)
         if kind == "exact":
             winner, others = chosen
-            also = tuple(f"  also covers this network, not used: {i['site']} ({', '.join(i['allow']) or 'unreadable'})"
-                         for i in others)
+            also = tuple(line for i in others for line in (
+                f"  also covers this network, not used: {i['site']} ({', '.join(i['allow']) or 'unreadable'})",
+                *warning(i, set(winner["deny"]), set(winner["fragile"]))))
             return self.scan_site(net, winner["site"], write_scope=False, extra=also)
         key = free_key(self.sites, self.runs, net)
         if key is None:
@@ -219,7 +238,7 @@ class Call:
         if created:
             write_site(self.sites / key, key, f"Network {net['cidr']}", "", now_iso())
             self.out["site_created"] = True
-        return self.scan_site(net, key, write_scope=True)
+        return self.scan_site(net, key, write_scope=True, cover_items=items)
 
     def cover_ask(self, net: dict, items: list[dict]) -> int:
         """cli._cover_ask: every covering site listed with its own use and token; no single token."""
@@ -262,26 +281,60 @@ class Call:
         return self.refuse(f"quickstart: {len(items)} site(s) already cover this network: choose one, or make a "
                            "new site; nothing scanned")
 
-    def scan_site(self, net: dict, name: str, *, write_scope: bool, extra: tuple[str, ...] = ()) -> int:
-        """cli._scan_site: scope written only for a site we made; ALWAYS the screen, and a scan only
-        on that screen's own token."""
+    def scan_site(self, net: dict, name: str, *, write_scope: bool, extra: tuple[str, ...] = (),
+                  cover_items=()) -> int:
+        """cli._scan_site (R e95b7fe): scope written only for a site we made; ALWAYS the screen, and a
+        scan only on that screen's own token, by a call whose own writes changed no scope bytes."""
         self.out["site"] = name
         d = self.sites / name
         wrote = False
+        held = []
         if write_scope:
+            widen = os.environ.get("FAKE_QS_WIDENED")
+            if widen and not (d / WIDENED_MARK).exists():      # plant the narrower allow once: a real rewrite
+                (d / "scope.allow").write_text(f"{widen}\n")
+                (d / WIDENED_MARK).write_text("")
+            before = scope_bytes(d)
+            if not holds_lines(d):
+                # QSPN-COVER-SCOPE-25N / QSPN-DRAFT-25N: a site with no deny or fragile lines of its own
+                # starts with every covering site's lines, each labelled with its source
+                union = {"scope.deny": {}, "scope.fragile": {}}
+                for it in cover_items:
+                    for fname, cidrs in (("scope.deny", it["deny"]), ("scope.fragile", it["fragile"])):
+                        for cidr in cidrs:
+                            union[fname].setdefault(cidr, []).append(it["site"])
+                write_union(d, union)
+                extra = (*extra, *(f"  copied:    {kind} {cidr} (from site {', '.join(sorted(set(src)))})"
+                                   for kind, fname in (("deny", "scope.deny"), ("fragile", "scope.fragile"))
+                                   for cidr, src in sorted(union[fname].items(),
+                                                           key=lambda kv: ipaddress.IPv4Network(kv[0]))))
             allow = d / "scope.allow"
-            before = allow.read_bytes() if allow.is_file() else None
-            if before != f"{net['cidr']}\n".encode():
+            try:
+                old = load_cidrs(allow)
+            except ValueError:
+                old = []
+            if allow.read_bytes() != f"{net['cidr']}\n".encode():   # scope propose --write: the one network
+                held = [str(n) for n in old if str(n) != net["cidr"]]
                 allow.write_text(f"{net['cidr']}\n")
-            wrote = allow.read_bytes() != before
-            was = os.environ.get("FAKE_QS_WIDENED")
-            self.out["proposal"] = proposal(self.proposed, self.args.remove, site=name, written=wrote,
-                                            replaced=[was] if was else [])
-            if was:
-                extra = (*extra, f"  widened:   scope.allow held {was} and now holds all of {net['cidr']}")
-                self.out["widened"] = {"was": [was], "now": net["cidr"]}
+            self.out["proposal"] = proposal(self.proposed, self.args.remove, site=name,
+                                            written=allow.read_bytes() != before[0], replaced=held)
+            own = {f: set(canon(load_cidrs(d / f))) for f in ("scope.deny", "scope.fragile")}
+            extra = (*extra, *(line for it in cover_items
+                               for line in warning(it, own["scope.deny"], own["scope.fragile"])))
+            wrote = scope_bytes(d) != before
         binds, preset = snapshot(d, name, net)
         reasons = check_ack(d, binds) or []
+        new = ipaddress.IPv4Network(net["cidr"])
+        was = [h for h in held if ipaddress.IPv4Network(h).subnet_of(new)]
+        if was:                                                   # QSPN-WIDEN-2: ONE screen, never a status
+            extra = (*extra, f"  widened:   scope.allow held {', '.join(was)} and now holds all of {new}")
+            self.out["widened"] = {"was": was, "now": str(new)}
+        if (not wrote and os.environ.get("FAKE_QS_ONESTOP") == "1" and self.args.token == token_of(binds)
+                and not (d / ONESTOP_MARK).exists()):
+            (d / ONESTOP_MARK).write_text("")                     # the first matching confirm only
+            wrote = True
+        if wrote and self.args.token:
+            reasons.append(ONE_STOP)
         self.out["asked_again"] = list(reasons)
         token = None if wrote else self.args.token
         lines = screen(name, net, binds, preset)
@@ -369,9 +422,10 @@ def network_item(net: dict) -> dict:
             "no_gateway_reason": None if net["gateway"] else NG_NO_ROUTE}
 
 
-def discover_text(net: dict) -> tuple[int | None, str]:
+def discover_text(networks: list[dict]) -> tuple[int | None, str]:
+    """The discover estimate over every network (the siteless proposal sums them)."""
     resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
-    seconds = estimate("discover", {"targets": network_item(net)["address_count"]}, resolved)
+    seconds = estimate("discover", {"targets": sum(network_item(n)["address_count"] for n in networks)}, resolved)
     return seconds, duration_text(seconds) if seconds is not None else "unknown"
 
 
@@ -379,7 +433,7 @@ def proposal(proposed: list[dict], remove: list[str], *, site: str | None, writt
              replaced: list[str] = ()) -> dict:
     """cli._siteless_proposal (site null), or the propose object of the key site's scope write."""
     networks = [n for n in proposed if n["cidr"] not in remove]
-    seconds, text = discover_text(networks[0]) if networks else (None, "unknown")
+    seconds, text = discover_text(networks)
     return {"site": site, "networks": [network_item(n) for n in networks],
             "removed": [n["cidr"] for n in proposed if n["cidr"] in remove], "excluded": [],
             "notes": [ONE_NETWORK] if len(networks) > 1 else [], "discover_estimate_s": seconds,
@@ -427,8 +481,8 @@ def write_site(d: Path, name: str, display: str, allow: str, created: str | None
         cfg["created"] = created
     (d / "site.yml").write_text(yaml.safe_dump(cfg, sort_keys=False))
     (d / "scope.allow").write_text(f"{allow}\n" if allow else "")
-    (d / "scope.deny").write_text("# one CIDR per line\n")
-    (d / "scope.fragile").write_text("# one CIDR per line\n")
+    (d / "scope.deny").write_text(HEADER)
+    (d / "scope.fragile").write_text(HEADER)
 
 
 def plant(sites: Path, runs: Path, net: dict, mode: str) -> None:
@@ -445,6 +499,9 @@ def plant(sites: Path, runs: Path, net: dict, mode: str) -> None:
         if not (d / "site.yml").is_file():
             write_site(d, name, entry.get("display_name", f"Site {name}"), entry["allow"],
                        entry.get("created", now_iso()))
+            for fname, key in (("scope.deny", "deny"), ("scope.fragile", "fragile")):
+                if entry.get(key):
+                    (d / fname).write_text(HEADER + "".join(f"{c}\n" for c in entry[key]))
             if entry.get("managed"):
                 (d / "engagements").mkdir()
                 (d / "engagements" / "approval.yml").write_text("id: approval\n")
@@ -455,6 +512,37 @@ def plant(sites: Path, runs: Path, net: dict, mode: str) -> None:
                      scanner_ip="192.0.2.6", privileged=False,
                      stages={s: StageState(state="done") for s in STAGES}, state="done", site=name,
                      engagement=None, scope_sha256=None).save(run_dir)
+
+
+def scope_bytes(d: Path) -> tuple:
+    return tuple((d / f).read_bytes() if (d / f).is_file() else None
+                 for f in ("scope.allow", "scope.deny", "scope.fragile"))
+
+
+def holds_lines(d: Path) -> bool:
+    """sitekey.holds_lines: deny or fragile holds anything beyond an empty file or the bare header."""
+    return any(not (d / f).is_file() or (d / f).read_bytes() not in (b"", HEADER.encode())
+               for f in ("scope.deny", "scope.fragile"))
+
+
+def write_union(d: Path, files: dict) -> None:
+    """sitekey.write_union: the header plus the labelled lines copied from covering sites."""
+    for fname in ("scope.deny", "scope.fragile"):
+        block = "".join(f"{LABEL}{', '.join(sorted(set(src)))}\n{cidr}\n"
+                        for cidr, src in sorted(files.get(fname, {}).items(),
+                                                key=lambda kv: ipaddress.IPv4Network(kv[0])))
+        if (d / fname).read_text() != HEADER + block:
+            (d / fname).write_text(HEADER + block)
+
+
+def warning(item: dict, own_deny: set, own_fragile: set) -> list[str]:
+    """cli._warning: the lines a covering site holds that this site lacks; never hashed."""
+    deny = [c for c in item["deny"] if c not in own_deny]
+    fragile = [c for c in item["fragile"] if c not in own_fragile]
+    if not (deny or fragile):
+        return []
+    return [f"  warning:   site {item['site']} holds deny {', '.join(deny) or 'none'} and fragile "
+            f"{', '.join(fragile) or 'none'}: not applied to this site, whose own scope is used"]
 
 
 def read_ack(d: Path) -> dict | None:
@@ -520,7 +608,7 @@ def screen(name: str, net: dict, binds: dict, preset: str) -> list[str]:
         gateway = f"{net['gateway']} ({binds['gateway_mac']})"
     else:
         gateway = f"{NO_GATEWAY_LINE} (why: {binds['no_gateway_reason']})"
-    _, estimate_text = discover_text(net)
+    _, estimate_text = discover_text([net])
     return [f"site {name}: acknowledge this network once, for every scan of it without an engagement",
             f"  statement: {STATEMENT}",
             f"  site:      {binds['site']}",
@@ -571,8 +659,14 @@ def covering_sites(sites: Path, runs: Path, net: dict) -> list[dict]:
     items = []
     for d in sorted(p for p in sites.iterdir() if p.is_dir() and NAME_RE.fullmatch(p.name)):
         name = d.name
-        if name == TEMPLATE_SITE or (KEY_RE.fullmatch(name) and site_state(sites, runs, name) == "orphan"):
+        if name == TEMPLATE_SITE:
             continue
+        if KEY_RE.fullmatch(name) and site_state(sites, runs, name) == "orphan" \
+                and (name in keys or not holds_lines(d)):
+            continue      # a draft of THIS network's family, or any untouched draft: not covering (QSPN-DRAFT-2)
+        if TEMPLATE_ALLOW.is_file() and (d / "scope.allow").is_file() \
+                and (d / "scope.allow").read_bytes() == TEMPLATE_ALLOW.read_bytes():
+            continue      # still the template's own copy: nothing of this network
         unparseable = None
         try:
             allow = load_cidrs(d / "scope.allow")
@@ -597,6 +691,7 @@ def covering_sites(sites: Path, runs: Path, net: dict) -> list[dict]:
         deny, fragile = load_cidrs(d / "scope.deny"), load_cidrs(d / "scope.fragile")
         items.append({"site": name, "display_name": display, "created": created, "created_kind": kind,
                       "last_scan": _last_scan(runs / name), "allow": lines, "deny_lines": len(deny),
+                      "deny": canon(deny), "fragile": canon(fragile),
                       "fragile_lines": len(fragile), "why": why,
                       "managed": (d / "engagements").is_dir() and any((d / "engagements").glob("*.yml")),
                       "exact": bool(net["mac"]) and name in keys

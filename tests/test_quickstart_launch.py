@@ -189,10 +189,12 @@ def _assert_refused(tmp_path, args, **kwargs):
     folder, and a child that did start is waited for before the test fails."""
     env = {"PATH": os.environ.get("PATH", ""), "SCAN_SITES_DIR": str(tmp_path / "sites"),
            "SCAN_RUNS_DIR": str(tmp_path / "runs"), "HOME": str(tmp_path)}
+    kwargs.setdefault("executable", "/bin/false")
+    if kwargs["executable"] is None:                      # the plain path: argv[0] itself is what runs
+        del kwargs["executable"]
     try:
-        proc = subprocess.Popen(args, executable="/bin/false", cwd=tmp_path, env=env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, **kwargs)
+        proc = subprocess.Popen(args, cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
     except RuntimeError as exc:
         assert str(exc) == GUARD_MSG
         return
@@ -223,6 +225,26 @@ def test_the_guard_refuses_engine_shell_text(tmp_path):
     _assert_refused(tmp_path, [f"{py} -m scanengine.cli run"], shell=True)     # a shell list is one command
     for text in ("scan run>log", "(scan run)", "cd x&&scan run", "true;scan quickstart"):
         _assert_refused(tmp_path, text, shell=True)                            # punctuation glued on
+
+
+# MAJOR-A (pen R2): the plain launch path, as launch() and the manager take it: no executable, no
+# shell, so argv[0] is what runs. Here argv[0] is /bin/false, so a regressed guard still runs nothing.
+PLAIN_REFUSED = [["/bin/false", "-m", "scanengine.cli", "run"],
+                 ["/bin/false", "scanengine/cli.py", "run"]]
+
+
+@pytest.mark.parametrize("args", PLAIN_REFUSED, ids=" ".join)
+def test_the_guard_refuses_the_plain_launch_path(tmp_path, args):
+    _assert_refused(tmp_path, args, executable=None)
+
+
+@pytest.mark.parametrize("text", ["false -m scanengine.cli run", "false tests/fake_quickstart.py -m scanengine.cli"])
+def test_the_guard_refuses_plain_shell_text(tmp_path, text):
+    _assert_refused(tmp_path, text, shell=True, executable=None)           # a shell gets no fake pass
+
+
+def test_the_fake_form_with_an_executable_is_refused(tmp_path):
+    _assert_refused(tmp_path, [sys.executable, FAKE, "-m", "scanengine.cli"])   # executable=/bin/false
 
 
 def test_the_guard_checks_the_executable_too(tmp_path):
@@ -364,6 +386,7 @@ class Fake:
         text = call_paths(self.runs, run_id).answer.read_text()
         obj, end = json.JSONDecoder().raw_decode(text)                    # one object (indent=1: many lines)
         assert text[end:].strip() == ""
+        assert "\n" in text.strip()                                     # indent=1: the multi-line reader is used
         check_contract(obj, proc.returncode)
         return obj
 
@@ -599,10 +622,10 @@ def test_fake_no_mac_network_comes_back_as_a_cover_list(fake):
 
 
 def test_fake_managed_site_is_refused_by_name(fake):
-    for kwargs in ({}, {"new_site": True}):
+    for kwargs, text in (({}, "a managed site: use its engagement"), ({"new_site": True}, "a managed site covers")):
         refused, run_id = fake.call(env={"FAKE_QS": "managed"}, **kwargs)
         assert refused["status"] == "refused" and refused["site"] == "client-managed"
-        assert "a managed site: use its engagement" in refused["refusals"][-1]
+        assert text in refused["refusals"][-1]
         assert fake.run_folders(run_id) == []
     assert [p.name for p in fake.sites.iterdir() if p.name.startswith("net-")] == []
 
@@ -687,3 +710,96 @@ def test_fake_holds_until_told_and_stops_on_sigint(fake, tmp_path):
     obj = fake.answer(proc, run_id)
     assert obj["status"] == "ran" and obj["rc"] != 0
     assert json.loads(run_json.read_text())["state"] == "stopped"
+
+
+# --- fix round 2 (pen opus-high R2): ONE-STOP, copied/warning lines, cover listing ---------------
+
+ONE_STOP = "this call changed the scope: confirm this screen again"           # R e95b7fe cli.py
+
+
+def _key(cidr, mac):
+    import hashlib
+    return "net-" + hashlib.sha256(f"{cidr}|{mac}".encode()).hexdigest()[:10]
+
+
+def test_fake_copies_covering_lines_into_a_new_site(fake):
+    fake.env["FAKE_QS_COVERED"] = json.dumps([
+        {"site": "acme", "allow": NET["cidr"], "deny": ["192.0.2.250/32"], "fragile": ["192.0.2.50/32"]},
+        {"site": "beta", "allow": NET["cidr"], "fragile": ["192.0.2.60/32", "192.0.2.50/32"]}])
+    ask, _ = fake.call()
+    assert [(i["site"], i["scope"]["deny_lines"], i["scope"]["fragile_lines"]) for i in ask["cover"]] == [
+        ("acme", 1, 1), ("beta", 0, 2)]
+    new, run_id = fake.call(new_site=True)
+    _check_plain_ask(new, new["site"])
+    assert new["screen"]["binds"]["deny"] == ["192.0.2.250/32"]
+    assert new["screen"]["binds"]["fragile"] == ["192.0.2.50/32", "192.0.2.60/32"]
+    lines = _lines(new)
+    copied = [line for line in lines if line.startswith("copied:")]
+    assert copied == ["copied:    deny 192.0.2.250/32 (from site acme)",
+                      "copied:    fragile 192.0.2.50/32 (from site acme, beta)",
+                      "copied:    fragile 192.0.2.60/32 (from site beta)"]
+    assert not any(line.startswith("warning:") for line in lines)              # all copied: nothing lacking
+    assert (fake.sites / new["site"] / "scope.fragile").read_text().count("# from site ") == 2
+    assert fake.run_folders(run_id) == []
+
+
+def test_fake_exact_winner_warns_of_lines_it_lacks(fake):
+    fake.env["FAKE_QS_COVERED"] = json.dumps([{"site": "acme", "allow": NET["cidr"]}])
+    token = fake.call(new_site=True)[0]["screen"]["token"]
+    site = fake.call(new_site=True, token=token, env={"FAKE_FINISH": "1"})[0]["site"]
+    (fake.sites / "acme" / "scope.fragile").write_text("192.0.2.70/32\n")       # a line the winner lacks
+    exact, _ = fake.call()
+    assert exact["site"] == site and exact["cover"] is None
+    lines = _lines(exact)
+    at = lines.index("also covers this network, not used: acme (192.0.2.0/24)")
+    assert lines[at + 1] == ("warning:   site acme holds deny none and fragile 192.0.2.70/32: "
+                             "not applied to this site, whose own scope is used")
+    assert exact["screen"]["binds"]["fragile"] == []                              # never hashed
+
+
+def test_fake_one_stop_asks_once_more_with_the_same_token(fake):
+    token = fake.call()[0]["screen"]["token"]
+    stop, run_a = fake.call(token=token, env={"FAKE_QS_ONESTOP": "1"})
+    assert stop["status"] == "ask" and stop["screen"]["token"] == token
+    assert stop["asked_again"] == [ONE_STOP] and fake.run_folders(run_a) == []
+    ran, _ = fake.call(token=token, env={"FAKE_QS_ONESTOP": "1", "FAKE_FINISH": "1"})
+    assert ran["status"] == "ran"
+
+
+def test_fake_widening_on_a_confirm_is_one_stop_never_ran(fake):
+    first = fake.call()[0]
+    token = first["screen"]["token"]
+    assert first["widened"] is None                                            # no rewrite, no widening
+    stop, run_a = fake.call(token=token, env={"FAKE_QS_WIDENED": "192.0.2.0/25"})  # plants the /25, rewrites it
+    assert stop["status"] == "ask" and stop["widened"] == {"was": ["192.0.2.0/25"], "now": NET["cidr"]}
+    assert stop["asked_again"] == [ONE_STOP] and stop["screen"]["token"] == token
+    assert fake.run_folders(run_a) == []
+    ran, _ = fake.call(token=token, env={"FAKE_QS_WIDENED": "192.0.2.0/25", "FAKE_FINISH": "1"})
+    assert ran["status"] == "ran" and ran["widened"] is None                    # planted once: nothing rewritten now
+
+
+def test_fake_cover_listing_drafts_and_template_copies(fake):
+    other = _key(NET["cidr"], "02:00:5e:00:00:99")                             # another gateway's family
+    untouched = _key(NET["cidr"], "02:00:5e:00:00:98")
+    for name, fragile in ((other, "192.0.2.50/32\n"), (untouched, "")):
+        d = fake.sites / name
+        d.mkdir()
+        (d / "site.yml").write_text(f"name: {name}\ndisplay_name: Network {NET['cidr']}\n")
+        (d / "scope.allow").write_text(f"{NET['cidr']}\n")
+        (d / "scope.deny").write_text("")
+        (d / "scope.fragile").write_text(fragile)
+    tmpl = fake.sites / "tmpl-copy"
+    tmpl.mkdir()
+    (tmpl / "site.yml").write_text("name: tmpl-copy\ndisplay_name: Copy\n")
+    (tmpl / "scope.allow").write_bytes((REPO_ROOT / "sites" / "example" / "scope.allow").read_bytes())
+    ask, _ = fake.call()
+    assert [i["site"] for i in ask["cover"]] == [other]                        # QSPN-DRAFT-2: a draft with lines
+
+
+def test_fake_texts_match_the_engine(fake):
+    choose, _ = fake.call(env={"FAKE_QS": "choose"})
+    assert "one network per scan for now: drop the others with --remove CIDR" in choose["proposal"]["notes"]
+    one, _ = fake.call(remove=(OTHER,), env={"FAKE_QS": "choose"})
+    assert choose["proposal"]["discover_estimate_s"] > one["proposal"]["discover_estimate_s"]   # summed
+    refused, _ = fake.call(new_site=True, env={"FAKE_QS": "managed"})
+    assert refused["refusals"][-1] == "quickstart: a managed site covers this network; nothing written"
