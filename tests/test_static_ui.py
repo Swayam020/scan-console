@@ -501,3 +501,9 @@ def test_5c_known_exploited_fixes_read_a_dash_when_the_check_did_not_run():
 
 def test_5c_the_helper_names_the_check():
     assert "this scan ended before the check for known vulnerabilities ran" in (UI / "model.js").read_text()
+
+
+def test_5c_the_prefix_does_not_repeat_the_area():
+    assert "`<p class=\"steel\">Not checked: ${esc(model.uncheckedWhy(feed.state))}." in (UI / "frame.js").read_text()
+    assert "Not checked: ${esc(model.uncheckedWhy(feed.state))}</span>`" in (UI / "ledger.js").read_text()
+    assert "lan = feed.devices()" not in (UI / "pages" / "fix.js").read_text()

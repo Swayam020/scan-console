@@ -39,7 +39,7 @@ export function mount(host, feed, ctx) {
   function render() {
     const s = feed.state, { items, info } = build();
     const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
-    const ranRan = matchingRan(s), lan = feed.devices().filter((v) => !v.fragile).length, fragile = feed.devices().filter((v) => v.fragile).length;
+    const ranRan = matchingRan(s), fragile = feed.devices().filter((v) => v.fragile).length;
     const kevN = items.filter((x) => x.kev).length;
     // cumulative reach of the first fixes
     const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });

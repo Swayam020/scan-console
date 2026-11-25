@@ -162,7 +162,7 @@ function openDevice(id) {
     <div class="drawer-b">
       ${st === 'fragile' ? '<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.</p>' : ''}
       ${st === 'checking' ? '<p class="steel"><span class="live-dot"></span>Still being checked. Its known vulnerabilities appear here as soon as they are matched.</p>' : ''}
-      ${st === 'not-checked' ? `<p class="steel">Not checked for known vulnerabilities: ${esc(model.uncheckedWhy(feed.state))}.${LAN ? '' : ' The next full scan will check it.'}</p>` : ''}
+      ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(model.uncheckedWhy(feed.state))}.${LAN ? '' : ' The next full scan will check it.'}</p>` : ''}
       <dl class="kv">
         <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
