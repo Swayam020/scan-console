@@ -13,6 +13,7 @@ here (scanengine/pipeline.py defines the same tuple; keep them in sync) and the 
 read through the engine's own loader, `engagement.load_profiles`, so a profile the CLI would refuse
 is refused here as well."""
 import ipaddress
+import logging
 from datetime import datetime
 from pathlib import Path
 
@@ -39,6 +40,11 @@ PROFILES_FILE = REPO_ROOT / "config" / "profiles.yml"
 # The same tuple scanengine/pipeline.py defines; see the docstring for why it is copied here.
 STAGE_ORDER = ("discover", "ports", "versions", "smb", "web", "tls", "ssh", "wazuh")
 PREVIEW_LIST_LIMIT = 1024          # a wider range than this is counted, not listed host by host
+LOG = logging.getLogger("scan-console.scans")
+# a refusal with no run to link (pen xhigh R3, MINOR-2): a SlotBusy, or another console's marker
+# before its engine has a run folder
+ANOTHER_CONSOLE = "another console's scan is starting: one scan at a time"
+START_FAILED = "the scan could not be started: see the console's log"
 PREVIEW_NAMED = 8                  # excluded addresses named on the line before "… N more"
 
 
@@ -369,6 +375,15 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
             analyst=analyst is not None or chosen is None or chosen.analyst is None,
             full_web=full_web is not None, allow_gaps=allow_gaps is not None))
     except RunInProgress as exc:
+        if exc.site is None or exc.run_id is None:     # no run to name or link: never "None · None"
+            errors.append(ANOTHER_CONSOLE)
+            return re_render(409)
         return re_render(409, running={"site": exc.site, "run_id": exc.run_id,
                                        "link": f"/runs/{exc.site}/{exc.run_id}"})
+    except OSError as exc:              # the launch, or a busy marker that could not be written (NIT-2)
+        LOG.error("scan on %s could not be started: %s", site, exc)
+        errors.append(START_FAILED)
+        failed = re_render(500)
+        failed.headers["Cache-Control"] = "no-store"
+        return failed
     return RedirectResponse(url=f"/runs/{site_name}/{run_id}", status_code=303)

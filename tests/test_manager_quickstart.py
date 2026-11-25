@@ -12,6 +12,7 @@ form is tests/fake_quickstart.py held by FAKE_QS_HOLD on a file that never appea
 console-script form (`python …/bin/scan run …`) is tests/fake_engine.py started through a symlink
 named `scan`, which the guard resolves to the fake. Synthetic data only (RFC 5737 ranges)."""
 import ast
+import contextlib
 import fcntl
 import json
 import os
@@ -1210,3 +1211,266 @@ def test_a_replayed_form_after_a_new_ask_is_refused(rec_manager, recorder):
     with pytest.raises(StaleAnswer):
         rec_manager.start_quickstart("confirm", ack=TOKEN, answer=earlier)  # the form of the earlier one
     assert recorder.calls == [] and recorder.procs == []
+
+
+# --- pen xhigh review of bae2aad (re-review 3) ---------------------------------------------------
+
+def _qs_held_plant_launcher(plants):
+    """A quickstart launcher whose child is a held engine-shaped fake (Plants.module_form)."""
+    def launcher(argv, out_path, log_path, env):
+        private_mkdir(Path(out_path).parent, exist_ok=True)
+        Path(out_path).write_text("")
+        Path(log_path).write_text("scan: b's call (test)\n")
+        return plants.module_form()
+    return launcher
+
+
+def _hold_slot_flock(runs_root: Path) -> int:
+    private_mkdir(runs_root / QDIR, exist_ok=True)
+    fd = os.open(runs_root / QDIR / ".slot.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def test_a_late_classic_watcher_never_unlinks_another_consoles_marker(plants, recorder, runs_root,
+                                                                       monkeypatch):
+    """The reviewer's deterministic collision (MAJOR-1), turned around: A's classic refusal is reaped,
+    its watcher late; console B, in the same frozen second, prunes A's dead marker and starts a call;
+    A's watcher must leave B's marker, and console C is refused."""
+    a = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    _, a_id = a.start(request())
+    try:
+        assert entered.wait(10)                            # A's child reaped, A's watcher not done
+        b = ScanManager(runs_root, launcher=_short_child_launcher(),
+                        quickstart_launcher=_qs_held_plant_launcher(plants), clock=CLOCK)
+        b_id = b.start_quickstart("start")
+        b_child = plants.procs[-1]
+        marker = call_paths(runs_root, b_id).pid
+        assert marker.read_text().strip() == str(b_child.pid)
+    finally:
+        gate.set()
+    assert wait_until(lambda: a._active is None, 10)
+    assert marker.read_text().strip() == str(b_child.pid)     # B's marker survives A's watcher
+    classic = []
+
+    def c_launcher(argv, log_path, env):
+        classic.append(argv)
+        return subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
+
+    c = ScanManager(runs_root, launcher=c_launcher, quickstart_launcher=recorder, clock=CLOCK)
+    for start in (lambda: c.start(request()), lambda: c.start_quickstart("start"),
+                  lambda: a.start(request())):
+        with pytest.raises(RunInProgress) as refused:
+            start()
+        assert refused.value.run_id == b_id
+    assert classic == [] and recorder.calls == []
+
+
+def test_a_quickstart_watcher_settles_nothing_another_console_rewrote(harness, stubs, plants, runs_root,
+                                                                      tmp_path):
+    """Its marker names another pid by the time it settles: it reads no answer by that name and
+    unlinks neither the answer nor the marker (MAJOR-1)."""
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ask_obj())).manager
+    run_id = m.start_quickstart("start")
+    other = plants.module_form()
+    paths = call_paths(runs_root, run_id)
+    paths.pid.write_text(f"{other.pid}\n")                 # another console's call by now
+    theirs = json.dumps(choose_obj([{"cidr": NET["cidr"], "remove": []}]))
+    paths.answer.write_text(theirs)
+    stubs[0].go.set()
+    assert wait_until(lambda: m._active is None, 30)
+    assert paths.pid.read_text().strip() == str(other.pid)
+    assert paths.answer.read_text() == theirs              # neither read as ours nor removed
+    ans = m.last_answer
+    assert ans is not None and ans["run_id"] == run_id and ans["object"] is None
+    with pytest.raises(RunInProgress) as refused:
+        m.start_quickstart("start")
+    assert refused.value.run_id == run_id and refused.value.site is None
+
+
+def test_a_classic_watcher_leaves_a_marker_that_names_another_pid(plants, runs_root, monkeypatch):
+    """MAJOR-1 on the classic watcher alone: by the time it settles, the marker under its id names
+    another console's live child (pruned and rewritten meanwhile); it is left, and it still refuses."""
+    m = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    _, run_id = m.start(request())
+    marker = call_paths(runs_root, run_id).pid
+    try:
+        assert entered.wait(10)
+        other = plants.module_form()
+        marker.write_text(f"{other.pid}\n")
+    finally:
+        gate.set()
+    assert wait_until(lambda: m._active is None, 10)
+    assert marker.read_text().strip() == str(other.pid)
+    with pytest.raises(RunInProgress) as refused:
+        m.start(request())
+    assert refused.value.run_id == run_id
+
+
+def test_a_watcher_that_cannot_take_the_slot_flock_leaves_the_marker(runs_root, monkeypatch, caplog):
+    m = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    m.slot_lock_wait = 0.2
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    _, run_id = m.start(request())
+    marker = call_paths(runs_root, run_id).pid
+    fd = None
+    try:
+        assert entered.wait(10)
+        fd = _hold_slot_flock(runs_root)                   # another console holds the slot lock
+        gate.set()
+        assert wait_until(lambda: m._active is None, 10)
+    finally:
+        gate.set()
+        if fd is not None:
+            os.close(fd)
+    assert marker.exists()                                 # a dead pid: it blocks nothing
+    assert m.last_error == "scan: refused (test)" and m.running_run() is None
+
+
+def test_a_quickstart_watcher_without_the_slot_flock_still_reads_its_answer(harness, stubs, runs_root,
+                                                                            tmp_path):
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ask_obj())).manager
+    m.slot_lock_wait = 0.2
+    run_id = m.start_quickstart("start")
+    fd = _hold_slot_flock(runs_root)
+    try:
+        stubs[0].go.set()
+        ans = answered(m, 30)
+    finally:
+        os.close(fd)
+    assert ans["run_id"] == run_id and ans["object"]["status"] == "ask"
+    assert call_paths(runs_root, run_id).pid.exists()     # left: a dead pid blocks nothing
+
+
+class _LogRecorder(Recorder):
+    """The Recorder plus the call's log file, as `launch` opens it: a settled call keeps its log."""
+
+    def __call__(self, argv, out_path, log_path, env) -> subprocess.Popen:
+        proc = super().__call__(argv, out_path, log_path, env)
+        Path(log_path).touch()
+        return proc
+
+
+def test_a_run_id_is_never_reissued_after_its_files_are_pruned(harness, tmp_path, runs_root):
+    """P3-RUNID-1: three calls in one frozen second, the first one's files pruned by the third start:
+    three ids, and a form with call 1's answer id is stale against call 3's answer."""
+    (tmp_path / "sites").mkdir()
+    rec = _LogRecorder()
+    try:
+        rec.answer = json.dumps(ask_obj()).encode()
+        m = harness(sites_root=tmp_path / "sites", quickstart_launcher=rec).manager
+        ids = [call(m)["run_id"] for _ in range(3)]
+        assert len(set(ids)) == 3, ids
+        assert ids[0] not in call_ids(runs_root)          # pruned by the third start
+        with pytest.raises(StaleAnswer):
+            m.start_quickstart("confirm", ack=TOKEN, answer=ids[0])
+        assert len(rec.calls) == 3
+    finally:
+        rec.close()
+
+
+def test_a_classic_start_never_reissues_a_settled_calls_id(rec_manager, recorder, runs_root):
+    first = call(rec_manager)["run_id"]                    # settled: no file of it is left
+    assert first not in call_ids(runs_root)
+    assert rec_manager.start(request())[1] != first
+
+
+def test_an_id_pruned_from_another_console_is_never_issued(rec_manager, recorder, runs_root):
+    paths = call_paths(runs_root, RUN_ID)                  # another console's dead call, this second
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{dead_pid()}\n")
+    run_id = rec_manager.start_quickstart("start")
+    assert not paths.answer.exists()                       # pruned
+    assert run_id != RUN_ID
+
+
+def test_a_classic_marker_is_written_under_the_slot_flock(plants, runs_root, monkeypatch):
+    """M2b: the marker exists at the moment the start lets the slot lock go."""
+    m = ScanManager(runs_root, launcher=lambda argv, log_path, env: plants.module_form(), clock=CLOCK)
+    real = m._slot_flock
+    seen = []
+
+    @contextlib.contextmanager
+    def spy():
+        with real():
+            yield
+            seen.append(sorted(p.name for p in (runs_root / QDIR).glob("*.pid")))
+
+    deferred = []
+
+    class LaterThread(threading.Thread):                   # the watcher runs only after start returns
+        def start(self):
+            deferred.append(self)
+
+    monkeypatch.setattr(m, "_slot_flock", spy)
+    monkeypatch.setattr(manager_module, "threading", SimpleNamespace(Thread=LaterThread))
+    _, run_id = m.start(request())
+    assert seen and seen[0] == [f"{run_id}.pid"]
+    for thread in deferred:
+        threading.Thread.start(thread)
+
+
+def test_recover_that_cannot_take_the_slot_flock_skips_the_prune(rec_manager, runs_root, caplog):
+    """M8, M8b: recover() with the slot lock held elsewhere returns, says so, and prunes nothing."""
+    rec_manager.slot_lock_wait = 0.2
+    paths = call_paths(runs_root, OLD_ID)
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{dead_pid()}\n")
+    fd = _hold_slot_flock(runs_root)
+    try:
+        with caplog.at_level("WARNING"):
+            assert rec_manager.recover() == []
+    finally:
+        os.close(fd)
+    assert "not pruned this time" in caplog.text
+    assert paths.answer.exists() and paths.pid.exists()
+
+
+def test_a_classic_marker_that_cannot_be_written_stops_the_child(plants, runs_root, monkeypatch):
+    """NIT-2: fail closed. The child is stopped, the slot is free, and the start raises."""
+    m = ScanManager(runs_root, launcher=lambda argv, log_path, env: plants.module_form(), clock=CLOCK)
+    real_open = os.open
+
+    def no_marker(path, *args, **kwargs):
+        if str(path).endswith(".pid") and f"/{QDIR}/" in str(path):
+            raise OSError(28, "No space left on device (test)")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", no_marker)
+    with pytest.raises(OSError):
+        m.start(request())
+    child = plants.procs[-1]
+    assert child.poll() is not None                        # stopped and reaped before the raise
+    assert m._active is None and m.running_run() is None
+
+
+def test_an_id_seen_in_a_busy_check_is_never_issued(rec_manager, recorder, runs_root):
+    """P3-RUNID-1, seen: a poll meets another console's call; its files go (that console pruned
+    them); this console's next id is still another."""
+    paths = call_paths(runs_root, RUN_ID)
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{dead_pid()}\n")
+    assert rec_manager.running_run() is None               # seen; a dead pid blocks nothing
+    paths.answer.unlink()
+    paths.pid.unlink()
+    assert rec_manager.start_quickstart("start") != RUN_ID
+
+
+def test_an_id_recover_pruned_is_never_issued(rec_manager, recorder, runs_root):
+    """P3-RUNID-1, pruned: recover() takes another console's dead call; the id stays taken."""
+    paths = call_paths(runs_root, RUN_ID)
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{dead_pid()}\n")
+    rec_manager.recover()
+    assert not paths.answer.exists() and not paths.pid.exists()
+    assert rec_manager.start_quickstart("start") != RUN_ID

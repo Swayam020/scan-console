@@ -340,10 +340,11 @@ def test_a_new_start_clears_the_refusal_of_the_run_before_it(harness, runs_root)
     h.manager.start(request())
     assert wait_until(lambda: bool(h.manager.last_error)), "the refusal left no record"
     h.env = {"FAKE_RUNS": str(runs_root), "FAKE_FINISH": "1"}    # this child runs and finishes
-    assert h.manager.start(request()) == (SITE, RUN_ID)          # the same id: the refusal wrote nothing
+    # the refusal wrote nothing, and still its id is never issued again (P3-RUNID-1)
+    assert h.manager.start(request()) == (SITE, f"{RUN_ID}-2")
     assert h.manager.last_error is None                # a new run is not the old run's refusal
     assert wait_until(lambda: h.manager.active() is None)
-    assert (runs_root / SITE / RUN_ID).is_dir()
+    assert (runs_root / SITE / f"{RUN_ID}-2").is_dir() and not (runs_root / SITE / RUN_ID).exists()
 
 
 def test_a_run_that_finishes_clears_the_active_slot_and_reports_done(harness, runs_root):

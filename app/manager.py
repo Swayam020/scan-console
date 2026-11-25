@@ -37,7 +37,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -106,6 +106,8 @@ class SlotBusy(RunInProgress):
 
 
 SLOT_LOCK_WAIT = 3.0                # seconds a start waits for another console's slot lock
+# the log tail of a call whose marker another console took over before its watcher settled it
+CALL_TAKEN = "another console took over this call's files before its answer was read"
 
 
 STALE_SCREEN = "This screen is out of date: ask again"
@@ -452,6 +454,10 @@ class ScanManager:
         # its flags and its log path, its site None until its run folder is found, and stays until
         # its watcher has read the answer
         self._active: dict | None = None
+        # every run id this console has issued, seen or pruned in .quickstart/ (P3-RUNID-1): never
+        # issued again, so an answer id names one call only, and a dead call another console's
+        # prune removed is never this console's next id (pen xhigh R3); under the lock
+        self._issued_ids: set[str] = set()
 
     # -- starting and stopping ---------------------------------------------------------------
 
@@ -470,10 +476,13 @@ class ScanManager:
                 raise RunInProgress(current[0], current[1])
             base = self.clock().strftime("%Y%m%d_%H%M%S")
             run_id, n = base, 1
-            # nor a quickstart call's id: the busy marker below shares .quickstart/<id>.pid
-            while (self.runs_root / req.site / run_id).exists() or self._call_files_exist(run_id):
+            # nor a quickstart call's id: the busy marker below shares .quickstart/<id>.pid; nor
+            # any id this console has issued or seen (P3-RUNID-1)
+            while ((self.runs_root / req.site / run_id).exists() or self._call_files_exist(run_id)
+                   or run_id in self._issued_ids):
                 n += 1
                 run_id = f"{base}-{n}"
+            self._issued_ids.add(run_id)
             argv = [self.python, "-m", "scanengine.cli", "run",
                     "--site", req.site]
             if req.engagement is not None:             # "" is still passed, and the engine refuses it
@@ -497,13 +506,39 @@ class ScanManager:
             self.last_error = None             # this run is not the last one's refusal
             self.last_answer = None            # nor the last quickstart call's answer
             proc = self.launcher(argv, log_path, env)
-            self._active = {"site": req.site, "run_id": run_id, "proc": proc}
             # the busy marker, as a quickstart call has: the engine writes its engine.pid only
-            # seconds later (after its doctor), and another console must see this run before then
-            self._write_marker(call_paths(self.runs_root, run_id).pid, proc.pid)
+            # seconds later (after its doctor), and another console must see this run before then.
+            # One that cannot be written is fail closed (NIT-2): the child is stopped and the start
+            # raises; a child that will not die keeps this slot, watched, until it does
+            try:
+                self._write_marker(call_paths(self.runs_root, run_id).pid, proc.pid)
+            except OSError as exc:
+                LOG.error("run %s/%s: could not write its busy marker, stopping it: %s",
+                          req.site, run_id, exc)
+                if not self._stop_unmarked(proc):
+                    self._active = {"site": req.site, "run_id": run_id, "proc": proc}
+                    threading.Thread(target=self._watch, daemon=True,
+                                     args=(req.site, run_id, proc, log_path)).start()
+                raise
+            self._active = {"site": req.site, "run_id": run_id, "proc": proc}
             threading.Thread(target=self._watch, daemon=True,
                              args=(req.site, run_id, proc, log_path)).start()
             return (req.site, run_id)
+
+    @staticmethod
+    def _stop_unmarked(proc) -> bool:
+        """Kill a child whose busy marker could not be written (its session, then itself) and reap
+        it; False when it is still not gone after the wait."""
+        _kill_group(proc.pid)                              # own session: pgid == pid
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
 
     def _watch(self, site: str, run_id: str, proc: subprocess.Popen, log_path: Path) -> None:
         """One thread per child: reap it, keep a refusal's stderr, take its busy marker, free the
@@ -523,7 +558,7 @@ class ScanManager:
             error = ("\n".join(lines[-20:])
                      or f"the engine exited without writing anything to {log_path}")
         with self._lock:
-            _unlink(call_paths(self.runs_root, run_id).pid)            # its busy marker
+            self._unlink_own_marker_locked(run_id, proc.pid)          # its busy marker, if still its
             if self._active is not None and self._active["proc"] is proc:   # never a newer run's
                 if error is not None:
                     self.last_error = error
@@ -573,7 +608,10 @@ class ScanManager:
                     "remove": flags["remove"], "token": flags["token"], "new_site": flags["new_site"],
                     "use_site": flags["use_site"], "log": paths.log}
             self._active = slot
-            self._write_marker(paths.pid, proc.pid)
+            try:
+                self._write_marker(paths.pid, proc.pid)
+            except OSError as exc:
+                LOG.warning("could not write the busy marker %s: %s", paths.pid, exc)
             threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
             return run_id
 
@@ -627,9 +665,10 @@ class ScanManager:
         and no `.quickstart/<id>.*` (`start()` checks its own site only; this call has no site yet)."""
         base = self.clock().strftime("%Y%m%d_%H%M%S")
         run_id, n = base, 1
-        while self._run_id_taken(run_id):
+        while run_id in self._issued_ids or self._run_id_taken(run_id):     # P3-RUNID-1
             n += 1
             run_id = f"{base}-{n}"
+        self._issued_ids.add(run_id)
         return run_id
 
     def _call_files_exist(self, run_id: str) -> bool:
@@ -647,14 +686,29 @@ class ScanManager:
 
     @staticmethod
     def _write_marker(path: Path, pid: int) -> None:
-        """The busy marker: the child's pid, owner-only. A marker that cannot be written leaves the
-        child running and watched by this process; only a restarted console would miss it (§5.5)."""
+        """The busy marker: the child's pid, owner-only. Raises OSError when it cannot be written:
+        the classic start then stops its child (NIT-2); a quickstart call is left running and
+        watched by this process, its answer then not read by name (MAJOR-1)."""
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(f"{pid}\n")
+
+    def _unlink_own_marker_locked(self, run_id: str, pid: int) -> bool:
+        """Take `.quickstart/<run_id>.pid` only while it still names `pid`, the check and the unlink
+        under the slot flock (MAJOR-1): another console may have pruned this dead call's marker and
+        written its own under the same id. True when the marker was this child's. Without the slot
+        flock (SlotBusy, OSError) the marker is left: a dead pid blocks nothing and keeps the id
+        taken."""
+        marker = call_paths(self.runs_root, run_id).pid
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(fd, "w") as handle:
-                handle.write(f"{pid}\n")
-        except OSError as exc:
-            LOG.warning("could not write the busy marker %s: %s", path, exc)
+            with self._slot_flock():
+                if _read_pid(marker) != pid:
+                    return False
+                _unlink(marker)
+                return True
+        except (SlotBusy, OSError) as exc:
+            LOG.warning("run %s: busy marker left in place: %s", run_id, exc)
+            return False
 
     @contextmanager
     def _slot_flock(self):
@@ -698,24 +752,10 @@ class ScanManager:
             held = None
             try:
                 paths = call_paths(self.runs_root, run_id)
-                obj = _read_answer(paths.answer)
-                # the pid is reaped and may be anyone's now: the site is the slot's, the one found
-                # before the reap, or the answer's run_dir; never a pid match from here on (NIT-2)
-                site = slot["site"] or exited_site or self._site_from_answer(run_id, obj)
-                log_tail = None
-                if obj is None:
-                    log = slot["log"]
-                    if not log.exists() and site is not None:      # moved by another console
-                        log = self.runs_root / site / f".{run_id}.engine.log"
-                    log_tail = _call_log_tail(log)
-                said = obj.get("site") if obj is not None else None
-                held = {"run_id": run_id, "site": said if isinstance(said, str) and said else site,
-                        "object": obj, "rc": proc.returncode, "finished_at": now_iso(),
-                        "remove": slot["remove"], "new_site": slot["new_site"],
-                        "use_site": slot["use_site"], "token": slot["token"], "log_tail": log_tail}
-                # the answer is read: now it and the marker go, and the log moves if a run folder
-                # exists (this call is still the current one here, so a log with none is kept)
-                self._settle_call(run_id, child_dead=True, answer=obj, site=site, match_pid=False)
+                stack = ExitStack()
+                flocked = self._enter_slot_flock(stack, run_id)
+                with stack:
+                    held = self._read_own_call_locked(slot, paths, exited_site, flocked)
             except Exception:                              # noqa: BLE001 — a watcher must not die
                 LOG.exception("quickstart call %s: reading its answer failed", run_id)
             finally:
@@ -723,6 +763,52 @@ class ScanManager:
                     self._active = None
                 if held is not None:           # last: whoever sees the answer sees its files settled
                     self.last_answer = held
+
+    def _enter_slot_flock(self, stack: ExitStack, run_id: str) -> bool:
+        """The slot flock, entered on `stack`; False (and a warning) when it cannot be had."""
+        try:
+            stack.enter_context(self._slot_flock())
+        except (SlotBusy, OSError) as exc:
+            LOG.warning("quickstart call %s: its files are left in place, no slot lock: %s", run_id, exc)
+            return False
+        return True
+
+    def _read_own_call_locked(self, slot: dict, paths, exited_site: str | None, flocked: bool) -> dict:
+        """The held answer of a reaped call, read and settled only while `.quickstart/<id>.pid` still
+        names this child (MAJOR-1). A marker that is gone or names another pid means another console
+        pruned this dead call and may have reused its id: nothing is read or settled by that name.
+        With the slot flock the check, the read and the settle are one step; without it (SlotBusy)
+        the answer is read only if the marker still names this child after the read (a prune
+        unlinks the answer before the marker, and a reuse writes a new answer only after both), and
+        nothing is settled: a dead pid blocks nothing, and the next prune takes the files."""
+        proc, run_id = slot["proc"], slot["run_id"]
+        taken = {"run_id": run_id, "site": slot["site"], "object": None, "rc": proc.returncode,
+                 "finished_at": now_iso(), "remove": slot["remove"], "new_site": slot["new_site"],
+                 "use_site": slot["use_site"], "token": slot["token"], "log_tail": CALL_TAKEN}
+        if _read_pid(paths.pid) != proc.pid:
+            LOG.warning("quickstart call %s: its marker is another console's now; nothing read", run_id)
+            return taken
+        obj = _read_answer(paths.answer)
+        # the pid is reaped and may be anyone's now: the site is the slot's, the one found
+        # before the reap, or the answer's run_dir; never a pid match from here on (NIT-2)
+        site = slot["site"] or exited_site or self._site_from_answer(run_id, obj)
+        log_tail = None
+        if obj is None:
+            log = slot["log"]
+            if not log.exists() and site is not None:      # moved by another console
+                log = self.runs_root / site / f".{run_id}.engine.log"
+            log_tail = _call_log_tail(log)
+        said = obj.get("site") if obj is not None else None
+        held = {"run_id": run_id, "site": said if isinstance(said, str) and said else site,
+                "object": obj, "rc": proc.returncode, "finished_at": now_iso(),
+                "remove": slot["remove"], "new_site": slot["new_site"],
+                "use_site": slot["use_site"], "token": slot["token"], "log_tail": log_tail}
+        if not flocked:
+            return held if _read_pid(paths.pid) == proc.pid else taken
+        # the answer is read: now it and the marker go, and the log moves if a run folder
+        # exists (this call is still the current one here, so a log with none is kept)
+        self._settle_call(run_id, child_dead=True, answer=obj, site=site, match_pid=False)
+        return held
 
     def _site_before_reap(self, run_id: str, pid: int) -> str | None:
         """The pid match, made once the child has exited but before this watcher reaps it (waitid
@@ -1007,6 +1093,7 @@ class ScanManager:
         (a call a restarted console left, M6: the child writes its site before any run folder), else
         a run reading `running` whose engine.pid is a live engine (a CLI run, or one a restart left)."""
         for run_id in _call_ids(self.runs_root / QUICKSTART_DIR):
+            self._issued_ids.add(run_id)                   # seen: never this console's id (P3-RUNID-1)
             pid = _read_pid(call_paths(self.runs_root, run_id).pid)
             if pid is not None and self._is_engine(pid):
                 return {"site": self._site_by_pid(run_id, pid), "run_id": run_id, "here": False}
@@ -1103,6 +1190,7 @@ class ScanManager:
         ask's or a refusal's raw output (client addresses) never outlives the next call, and a
         run's log is never lost (M2, M6)."""
         for run_id in _call_ids(self.runs_root / QUICKSTART_DIR):
+            self._issued_ids.add(run_id)                   # seen or pruned: never issued (P3-RUNID-1)
             if self._held_or_current(run_id):
                 continue
             pid = _read_pid(call_paths(self.runs_root, run_id).pid)

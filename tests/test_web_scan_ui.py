@@ -410,3 +410,16 @@ def test_scan_routes_are_no_store(rec_rig):
     for r in answers:
         assert r.headers["cache-control"] == NO_STORE, (r.status_code, r.text)
     assert {r.status_code for r in answers} >= {200, 400, 403, 409, 202}
+
+
+def test_an_os_error_on_start_is_a_500_never_cached(rec_rig, monkeypatch):
+    """Pen xhigh R3 item 3: start_quickstart raising an OS error is a 500 with no-store, and the
+    error's own text (a path) is not in it."""
+    def broken(*args, **kwargs):
+        raise OSError(28, "No space left on device (test)", "/runs/.quickstart/x.pid")
+
+    monkeypatch.setattr(rec_rig.manager, "start_quickstart", broken)
+    r = rec_rig.post("start")
+    assert r.status_code == 500 and r.headers["cache-control"] == NO_STORE
+    assert r.json()["error"] == "failed" and "quickstart" not in r.text
+    assert rec_rig.launcher.calls == []

@@ -34,6 +34,7 @@ NO_QUERY = "this route takes no query"
 NO_MANAGER = "this console cannot start scans"
 NOT_FOUND = "not found"
 NOT_SHOWN = "the engine's answer could not be shown"
+START_FAILED = "the scan could not be started: see the console's log"
 UNFINISHED = ("queued", "running")          # a stage in either is not one of the finished steps
 STATE_READS = 3                             # a phase and its held answer, read until they agree
 
@@ -72,6 +73,9 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
         # the names, never the text: a SlotBusy (another console's start) has neither, and its
         # message would read "site None is already running" (null here is "not known")
         return _answer(409, {"error": "running", "site": exc.site, "run_id": exc.run_id})
+    except OSError as exc:                  # the launch failed: never cached, the path not shown
+        LOG.error("quickstart call could not be started: %s", exc)
+        return _answer(500, {"error": "failed", "detail": START_FAILED})
     return _answer(202, {"run_id": run_id})
 
 
