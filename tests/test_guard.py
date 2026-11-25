@@ -1064,3 +1064,29 @@ def test_a_started_tool_sees_no_phone_home_variable(ctx, tmp_path, monkeypatch, 
     assert g.call("nmap", ["192.0.2.5"], "env.log") == 0
     seen = {line.split("=", 1)[0] for line in (ctx.run_dir / "env.log").read_text().splitlines() if "=" in line}
     assert not seen & set(PHONE_HOME), sorted(seen & set(PHONE_HOME))
+
+
+# NEXT 96: a scan tool never routes through, or leaks target traffic to, a proxy from the operator's shell.
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY")
+
+
+@pytest.mark.parametrize("tool", ["nmap", "nxc", "testssl-mass"])
+def test_no_tool_inherits_a_proxy_variable_in_either_case(ctx, tmp_path, monkeypatch, tool):
+    for name in PROXY_VARS:
+        monkeypatch.setenv(name, "http://proxy.example.com:3128")
+        monkeypatch.setenv(name.lower(), "http://proxy.example.com:3128")
+    monkeypatch.setenv("Http_Proxy", "http://proxy.example.com:3128")       # any spelling of the name
+    monkeypatch.setenv("KEEP_ME", "yes")
+    env = Guard.env(make_guard(ctx, tmp_path, {}, {}), tool)
+    assert not [n for n in env if n.upper() in PROXY_VARS], sorted(env)
+    assert env["KEEP_ME"] == "yes"
+
+
+def test_a_started_tool_sees_no_proxy_variable(ctx, tmp_path, monkeypatch, dump_env_tool):
+    for name in PROXY_VARS:
+        monkeypatch.setenv(name, "http://proxy.example.com:3128")
+        monkeypatch.setenv(name.lower(), "http://proxy.example.com:3128")
+    g = make_guard(ctx, tmp_path, {"nmap": dump_env_tool}, {"nmap": Grammar(positional=target_ip)})
+    assert g.call("nmap", ["192.0.2.5"], "env.log") == 0
+    seen = {line.split("=", 1)[0] for line in (ctx.run_dir / "env.log").read_text().splitlines() if "=" in line}
+    assert not [n for n in seen if n.upper() in PROXY_VARS], sorted(seen)
