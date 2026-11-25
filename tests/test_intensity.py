@@ -44,12 +44,10 @@ def test_parse_rejects_non_positive_and_unknown():
 
 def test_resolve_defaults_unchanged():
     got, notes = resolve_intensity(parse_intensity({"preset": "today"}, "s", required=True))
-    # item 9: the only note is where tls_parallel came from
-    assert got == TODAY and notes == ["tls_parallel 4 = product default, not set in "
-                                      "site or engagement"]
+    # nothing capped or clamped, so no notes (NEXT 76: no default tls_parallel note either)
+    assert got == TODAY and notes == []
     got, notes = resolve_intensity(DEFAULT_INTENSITY)
-    assert got == SCALE and notes == ["tls_parallel 8 = scale preset, not set in "
-                                      "site or engagement"]
+    assert got == SCALE and notes == []
 
 
 def test_resolve_min_of_site_and_engagement():
@@ -62,7 +60,7 @@ def test_resolve_min_of_site_and_engagement():
 def test_resolve_engagement_higher_than_site_does_not_raise():
     got, notes = resolve_intensity(Intensity(40, 8), Intensity(80, 20))
     assert (got.web_rps, got.web_concurrency) == (40, 8)
-    assert [n for n in notes if "tls_parallel" not in n] == []   # min() keeps the site; no cap
+    assert notes == []                                           # min() keeps the site; no cap
 
 
 def test_resolve_site_above_ceiling_is_clamped_and_noted():
@@ -139,21 +137,17 @@ def test_tls_parallel_of_never_exceeds_the_ceiling():
     assert tls_parallel_of(Intensity(50, 10, 1)) == 1
 
 
-TLS_DEFAULT_NOTE = "tls_parallel 4 = product default, not set in site or engagement"
-
-
-def test_item9_a_product_default_tls_parallel_is_noted():
-    """Spark item 9: an engagement approved before tls_parallel existed gets 4 silently; the run
-    record (the engine's warnings) must say where the 4 came from."""
-    _, notes = resolve_intensity(parse_intensity({"preset": "today"}, "s", required=True))
-    assert TLS_DEFAULT_NOTE in notes
-    _, notes = resolve_intensity(Intensity(50, 10), Intensity(40, 10))   # neither sets it
-    assert TLS_DEFAULT_NOTE in notes
-
-
-def test_item9_no_default_note_when_site_or_engagement_set_it():
-    assert TLS_DEFAULT_NOTE not in resolve_intensity(Intensity(50, 10, 4))[1]
-    assert TLS_DEFAULT_NOTE not in resolve_intensity(Intensity(50, 10), Intensity(50, 10, 2))[1]
+def test_no_note_says_where_a_default_tls_parallel_came_from():
+    """NEXT 76: run.json's tls parallel_source says where tls_parallel came from, so
+    resolve_intensity never adds a note for a value neither the site nor the engagement set
+    (Spark item 9's note had no production caller left after NEXT 55 d)."""
+    for site, eng in ((parse_intensity({"preset": "today"}, "s", required=True), None),
+                      (Intensity(50, 10), Intensity(40, 10)), (Intensity(50, 10), None),
+                      (Intensity(50, 10, 4), None), (Intensity(50, 10), Intensity(50, 10, 2))):
+        _, notes = resolve_intensity(site, eng)
+        assert [n for n in notes if "tls_parallel" in n and "not set" in n] == [], notes
+    with pytest.raises(TypeError):
+        resolve_intensity(Intensity(50, 10), note_default=False)        # the switch is gone
 
 
 def test_item9_the_guards_ceiling_clamp_stays_quiet():

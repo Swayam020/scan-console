@@ -157,7 +157,7 @@ def snapshot(site: Site, network: Network) -> Snapshot:
     except ValueError as exc:
         raise AuthorisationError(f"site {site.name}: {exc}; nothing can be acknowledged until it "
                                  "is fixed") from exc
-    resolved, _ = resolve_intensity(site.intensity, note_default=False)
+    resolved, _ = resolve_intensity(site.intensity)
     return Snapshot(cidr=network.cidr, gateway_mac=_mac(network.gateway_mac),
                     # decided by the MAC, as `_entry` reads it back: a MAC, no reason; none, the reason
                     no_gateway_reason=None if network.gateway_mac is not None else network.no_gateway_reason,
@@ -322,7 +322,7 @@ def _this_user() -> str:
 
 
 def _resolved_intensity(site: Site) -> dict:
-    resolved, _ = resolve_intensity(site.intensity, note_default=False)
+    resolved, _ = resolve_intensity(site.intensity)
     return {k: getattr(resolved, k) for k in KEYS}
 
 
@@ -553,7 +553,7 @@ def screen(site: Site, network: Network, snap: Snapshot | None = None) -> list[s
     printed here. A gateway known by address but not yet in the neighbour table gets
     the retry line and no token [R2:N4]: a token for half a read would acknowledge the wrong network."""
     snap = snap if snap is not None else snapshot(site, network)
-    resolved, _ = resolve_intensity(site.intensity, note_default=False)
+    resolved, _ = resolve_intensity(site.intensity)
     seconds = estimate("discover", {"targets": network.address_count}, resolved)
     half_read = network.gateway_ip is not None and network.gateway_mac is None
     lines = [f"site {site.name}: acknowledge this network once, for every scan of it without an engagement",
