@@ -48,13 +48,13 @@ export function mount(host, feed, ctx) {
   function levelBar(st, ran) {
     if (!ran) return '<p class="rp-none">Not checked. The check for known vulnerabilities did not run in this scan. That is not the same as nothing found.</p>';
     const sum = LEVELS.reduce((n, x) => n + st.c[x], 0) + (st.c.unknown || 0) || 1;
-    return `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${st.c[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${st.c[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
-      <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${st.c[x]}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${st.c.unknown ? `<span class="sev info"><b>${st.c.unknown}</b>no score</span>` : ''}</div>`;
+    return `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${fmtN(st.c[x])} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${st.c[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
+      <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmtN(st.c[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${st.c.unknown ? `<span class="sev info"><b>${fmtN(st.c.unknown)}</b>no score</span>` : ''}</div>`;
   }
   function confBar(st, ran) {
     if (!ran || !st.rows) return `<p class="rp-none">${ran ? 'No matches to confirm.' : 'Nothing to confirm: the known-vulnerability check did not run.'}</p>`;
-    return `<div class="rp-conf" role="img" aria-label="${st.sure} confirmed, ${st.unsure} not confirmed"><i class="yes" style="flex-grow:${st.sure}"></i><i class="no" style="flex-grow:${st.unsure}"></i></div>
-      <div class="rp-conf-key"><span><i class="yes"></i><b>${st.sure}</b> confirmed by the installed version</span><span><i class="no"></i><b>${st.unsure}</b> not confirmed, from the version a service shows</span></div>`;
+    return `<div class="rp-conf" role="img" aria-label="${fmtN(st.sure)} confirmed, ${fmtN(st.unsure)} not confirmed"><i class="yes" style="flex-grow:${Number(st.sure) || 0}"></i><i class="no" style="flex-grow:${Number(st.unsure) || 0}"></i></div>
+      <div class="rp-conf-key"><span><i class="yes"></i><b>${fmtN(st.sure)}</b> confirmed by the installed version</span><span><i class="no"></i><b>${fmtN(st.unsure)}</b> not confirmed, from the version a service shows</span></div>`;
   }
 
   function render() {
@@ -73,17 +73,17 @@ export function mount(host, feed, ctx) {
       <div class="rp-card-h"><div><span class="rp-eyebrow">This scan · your networks</span><h2>${esc(fmtTime(run.started))}</h2></div>${result}</div>
       <div class="rp-card-b">
         <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv('Finished', ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${took}</span>` : '') : '<span class="muted">Not yet</span>')}
-          ${kv('Devices', `${fmtN(lan.n)}${lan.fragile ? ` <span class="muted">· ${lan.fragile} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? '— <span class="muted">not checked in this scan</span>' : fmtN(lan.ports))}${kv('Known exploited', live ? `${lan.kev} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${lan.kev}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
-        <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${lan.cves == null ? '—' : lan.cves} different CVEs)</small></span>` : ''}</h3>${levelBar(lan, ran)}</div>
+          ${kv('Devices', `${fmtN(lan.n)}${lan.fragile ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? '— <span class="muted">not checked in this scan</span>' : fmtN(lan.ports))}${kv('Known exploited', live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
+        <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different CVEs)</small></span>` : ''}</h3>${levelBar(lan, ran)}</div>
           <div><h3>Confirmed or not</h3>${confBar(lan, ran)}</div></div>
       </div>
-      ${lan.possible ? `<p class="rp-together">${lan.possible} possible: the distribution has most likely patched these.</p>` : ''}
+      ${lan.possible ? `<p class="rp-together">${fmtN(lan.possible)} possible: the distribution has most likely patched these.</p>` : ''}
       <div class="rp-card-f">${actions('this scan\'s')}<span class="muted small">${live ? 'The report is written as the scan runs and is ready when it finishes.' : 'The report lists every device and every match, with what to do.'}</span></div>
     </section>`;
 
     const pv = s.diff && s.diff.previous, pvStamp = pv ? (/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)/.exec(pv) || []) : [];
     const pvText = pvStamp.length ? new Date(Date.UTC(+pvStamp[1], +pvStamp[2] - 1, +pvStamp[3], +pvStamp[4], +pvStamp[5])).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) : '';
-    const rows = [`<tr><td class="name">${esc(fmtTime(run.started))}<div class="muted small">This scan</div></td><td>${esc(profile(run.profile))}</td><td class="num">${fmtN(lan.n)}</td><td class="num hide-sm">${ran ? lan.rows : '<span class="muted">Not checked</span>'}</td><td>${result}</td><td class="rp-r">${actions('this scan\'s')}</td></tr>`];
+    const rows = [`<tr><td class="name">${esc(fmtTime(run.started))}<div class="muted small">This scan</div></td><td>${esc(profile(run.profile))}</td><td class="num">${fmtN(lan.n)}</td><td class="num hide-sm">${ran ? fmtN(lan.rows) : '<span class="muted">Not checked</span>'}</td><td>${result}</td><td class="rp-r">${actions('this scan\'s')}</td></tr>`];
     if (pvText) rows.push(`<tr><td class="name">${esc(pvText)}<div class="muted small">Previous scan</div></td><td class="muted">—</td><td class="num muted">—</td><td class="num hide-sm muted">—</td><td><span class="muted">Compared on the <a href="#/changes" class="rp-tlink">Changes</a> page</span></td><td class="rp-r">${actions('previous', false)}</td></tr>`);
     const history = `<section class="panel rp-hist"><div class="panel-h"><h2>Scans in this view</h2><button class="btn small" data-soon="Comparing two scans comes with a later release.">Compare two scans</button></div>
       <div class="table-wrap"><table class="t"><thead><tr><th>Scan</th><th>Profile</th><th class="num">Devices</th><th class="num hide-sm">Matches</th><th>Result</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table></div>

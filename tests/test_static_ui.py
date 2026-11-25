@@ -354,7 +354,7 @@ def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
     for f in _ui_files(".js", ".css", ".html"):
         rel = f.relative_to(UI).as_posix()
         for no, line in enumerate(f.read_text().splitlines(), 1):
-            if not re.search(r"stopped before|ended before|did not finish", line):
+            if not re.search(r"stopped before|ended before|did not finish", line, re.I):   # "Ended before…" at a sentence start too
                 continue
             if rel == "model.js" and line.startswith("export const uncheckedWhy = "):
                 continue                                         # the one helper body
@@ -548,7 +548,9 @@ def test_5d_f2_every_totals_read_goes_through_model_totals():
     for f in _ui_files(".js"):
         if f.name == "model.js" and f.parent == UI:
             continue
-        hits = re.findall(r"\b(?:state|snapshot|snap)\.totals\s*(?:\??\.|\[)", f.read_text())
+        if f.name == "feed.js" and f.parent == UI:
+            continue                                             # feed.js only hands snapshot.totals to the state
+        hits = re.findall(r"\.totals\s*(?:\??\.|\[)", f.read_text())        # any alias: s.totals.kev, feed.state.totals?.x
         assert not hits, (f, hits)
 
 
@@ -569,3 +571,13 @@ def test_5d_f4_stage_and_run_states_in_attributes_are_known_words():
     for want in ('data-s="${stKey(st)}"', 'class="ap-br ${stKey(s.state)}"', 'class="ap-br0 ${stKey(s.state)}"',
                  'data-s="${stKey(s.state)}"', "data-s=\"${s.skipPending != null ? 'skipped' : stKey(s.state)}\""):
         assert want in main, want
+
+
+# -- Task 5d follow-up ------------------------------------------------------------------------------------------
+def test_5d_reports_numbers_go_through_the_dash_formatter():
+    """A live run with vulns not yet run has null totals: the Reports page prints "—", never "null"."""
+    rp = (UI / "pages" / "reports.js").read_text()
+    assert "const fmtN = (n) => (n == null ? '—' : String(n));" in rp
+    assert "live ? `${fmtN(lan.kev)} <span class=\"muted\">so far</span>`" in rp
+    assert not re.findall(r"\$\{(?:lan|st|T|t)\.[\w.\[\]]+\}", rp), re.findall(r"\$\{(?:lan|st|T|t)\.[\w.\[\]]+\}", rp)
+    assert "${lan.cves == null ? '—' : lan.cves}" not in rp and "${ran ? lan.rows :" not in rp
