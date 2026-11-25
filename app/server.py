@@ -31,7 +31,7 @@ LOOPBACK = "127.0.0.1"
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="scan-console",
+    parser = argparse.ArgumentParser(prog="scan-console", allow_abbrev=False,
                                      description="Scan console (loopback by default; "
                                                  "--lan ADDR starts a read-only instance)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="default %(default)s")
