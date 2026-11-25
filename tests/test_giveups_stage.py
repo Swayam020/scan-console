@@ -215,3 +215,85 @@ def test_pipeline_a_stage_that_raises_still_gets_its_counts(tmp_path):
         raise RuntimeError("stage bug")
     state = _pipe(tmp_path, broken)
     assert state.stages["web"].state == "failed" and state.stages["web"].counts["gave_up"] == 1
+
+
+# --- whole-branch review daa9b8c: M1 name services, m1 unparsable token, m2 carried rows ------------------
+
+NAME_URL = "https://www.example.test:443"
+
+
+def name_run(tmp_path, extra_services=None):
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "hosts.json").write_text(json.dumps([{"ip": "192.0.2.5"}]))
+    (d / "ports.json").write_text(json.dumps({"192.0.2.5": [{"port": 443}]}))
+    services = {NAME_URL: {"carried_from": None, "gave_up": None}} | (extra_services or {})
+    (d / "web-services.json").write_text(json.dumps(services))
+    return d
+
+
+def test_name_service_is_marked_gave_up_from_the_name_log(tmp_path):
+    # name jobs pass `-u <ip_url>` + `-H Host: nm`: nuclei's token is ip:port, the service is keyed by name
+    d = name_run(tmp_path)
+    (d / "web-pass-a-www.example.test.log").write_text(SKIP.format(ip="192.0.2.5", port=443))
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert c["gave_up"] == 1 and "unattributed" not in c
+    assert c["gave_up_hosts"][0]["name"] == "www.example.test" and c["gave_up_hosts"][0]["port"] == 443
+    assert json.loads((d / "web-services.json").read_text())[NAME_URL]["gave_up"] is True
+
+
+def test_name_service_with_a_clean_log_is_false(tmp_path):
+    d = name_run(tmp_path)
+    (d / "web-pass-a-www.example.test.log").write_text("[INF] fine\n")
+    giveups.stage_counts(d, "web", TOOLS)
+    assert json.loads((d / "web-services.json").read_text())[NAME_URL]["gave_up"] is False
+
+
+def test_per_device_name_log_is_tied_to_its_name(tmp_path):
+    d = name_run(tmp_path)
+    (d / "nuclei").mkdir()
+    (d / "nuclei" / "192.0.2.5-www.example.test-b.log").write_text(SKIP.format(ip="192.0.2.5", port=443))
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert c["gave_up"] == 1
+    assert json.loads((d / "web-services.json").read_text())[NAME_URL]["gave_up"] is True
+
+
+def test_a_name_record_with_no_log_is_not_known_never_false(tmp_path):
+    other = "https://other.example.test:443"
+    d = name_run(tmp_path, {other: {"carried_from": None, "gave_up": None}})
+    (d / "web-pass-a-www.example.test.log").write_text("[INF] fine\n")      # nothing for other.example.test
+    giveups.stage_counts(d, "web", TOOLS)
+    saved = json.loads((d / "web-services.json").read_text())
+    assert saved[NAME_URL]["gave_up"] is False and saved[other]["gave_up"] is None
+
+
+def test_a_plain_record_without_its_log_is_not_known_in_per_device_mode(tmp_path):
+    d = name_run(tmp_path, {"http://192.0.2.5:80": {"carried_from": None, "gave_up": None},
+                            "http://192.0.2.6:80": {"carried_from": None, "gave_up": None}})
+    (d / "nuclei").mkdir()
+    (d / "nuclei" / "192.0.2.5-a.log").write_text("[INF] fine\n")
+    giveups.stage_counts(d, "web", TOOLS)
+    saved = json.loads((d / "web-services.json").read_text())
+    assert saved["http://192.0.2.5:80"]["gave_up"] is False and saved["http://192.0.2.6:80"]["gave_up"] is None
+
+
+def test_a_token_with_no_port_or_unparsable_is_unattributed(tmp_path):
+    d = run_dir(tmp_path)
+    (d / "web-pass-a.log").write_text(
+        "Skipped http://192.0.2.4 from target list as found unresponsive 30 times\n"
+        "Skipped garbage!! from target list as found unresponsive 30 times\n")
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert c["gave_up"] == 0 and c["unattributed"] == 2
+
+
+def test_version_mismatch_and_no_list_still_carry_the_carried_rows(tmp_path):
+    d = run_dir(tmp_path, services={"http://192.0.2.5:80": {"carried_from": "r1", "gave_up": True}})
+    (d / "web-pass-a.log").write_text("[INF] x\n")
+    c = giveups.stage_counts(d, "web", {"nuclei": {"version": "9.9.9"}})
+    assert c["give_up_check"] and c["gave_up_carried"] == 1
+    assert c["gave_up_hosts"] == [{"ip": "192.0.2.5", "port": 80, "tool": "nuclei", "carried_from": "r1"}]
+    (d / "web-services.json").write_text(json.dumps({"http://192.0.2.5:80": {"carried_from": "r1", "gave_up": True}}))
+    (d / "ports.json").unlink()
+    (d / "web-services.json").write_text("not json")
+    c = giveups.stage_counts(d, "web", TOOLS)
+    assert "give_up_check" in c

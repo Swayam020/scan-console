@@ -39,9 +39,11 @@ def parse_nuclei_rows(text: str) -> list[tuple[str, int, int | str | None]]:
     the error count, "permanent" for the one-permanent-error variant, None when the line has neither."""
     out = []
     for m in NUCLEI_GIVEUP.finditer(text):
+        times = int(m.group(2)) if m.group(2) else "permanent" if m.group(3) else None
         hp = _host_port(m.group(1))
-        if hp:
-            out.append((*hp, int(m.group(2)) if m.group(2) else "permanent" if m.group(3) else None))
+        # a token with no port, or one that does not parse, is kept with port None: it can name no
+        # target, so the stage counts it as unattributed and never drops it silently
+        out.append((*hp, times) if hp else (m.group(1), None, times))
     return out
 
 
@@ -142,6 +144,23 @@ def _host_ips(run_dir, name: str) -> set | None:
     return set(data) if isinstance(data, dict) else None
 
 
+_PLAIN_LOG = re.compile(r"^web-pass-[ab](?:-(?P<name>.+))?\.log$")
+_DEVICE_LOG = re.compile(r"^nuclei/(?P<ip>\d{1,3}(?:\.\d{1,3}){3})(?:-(?P<name>.+))?-[ab]\.log$")
+
+
+def _log_scope(run_dir, path) -> tuple[str | None, str | None]:
+    """(address, site name) a nuclei log belongs to, from its file name: web-pass-[ab].log = every plain
+    address in one call; web-pass-[ab]-<name>.log = that name's call; nuclei/<ip>[-<name>]-[ab].log = one device
+    (and name). A name job passes `-u <ip url>` + `-H Host: name`, so the Skipped token is the ADDRESS even
+    though the service is keyed by the name's URL: the log name is what ties them."""
+    rel = path.relative_to(run_dir).as_posix()
+    m = _PLAIN_LOG.match(rel)
+    if m:
+        return None, m.group("name")
+    m = _DEVICE_LOG.match(rel)
+    return (m.group("ip"), m.group("name")) if m else (None, None)
+
+
 def _stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
     """The stage's give-up counts, read from its logs after it ended; None when none of its logs is
     there (the tool did not run: no claim either way). `tools` is run.json's `tools` (name ->
@@ -157,21 +176,33 @@ def _stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
     recorded = ((tools or {}).get(tool) or {}).get("version")
     said = version_check(tool, recorded)
     if said:
-        return {"give_up_check": said} | (carried[0] if carried else {})
+        return {"give_up_check": said} | (carried[0] | {"gave_up_hosts": carried[1]} if carried else {})
+    carried_rows = carried[1] if carried else []
     texts = [p.read_text(encoding="utf-8", errors="replace") for p in logs]
     if tool == "nuclei":
-        found = [row for t in texts for row in parse_nuclei_rows(t)]
-        targets = _web_targets(run_dir)
+        services = _services(run_dir)
+        if services:
+            targets = {(urlsplit(u).hostname, _url_port(u)) for u in services} - {(None, None)}
+        else:
+            targets = _web_targets(run_dir)
         if targets is None:
-            return {"give_up_check": "not checked: no readable list of the web targets"}
-        rows, unattributed = attribute([(ip, port) for ip, port, _ in found], targets)
-        times = {}
-        for ip, port, n in found:
-            times.setdefault((ip, port), n)
-        hosts = [{"ip": ip, "port": port, "tool": tool}
-                 | ({"times": times[(ip, port)]} if times[(ip, port)] is not None else {})
-                 for ip, port in rows]
-        _record_scanned(run_dir, set(rows))
+            return {"give_up_check": "not checked: no readable list of the web targets"} \
+                | ({"gave_up_hosts": carried_rows} if carried_rows else {}) | (carried[0] if carried else {})
+        found = []        # (key host, port, address, name, times): key host is the NAME for a name job
+        for path, text in zip(logs, texts):
+            _, name = _log_scope(run_dir, path)
+            for host, port, n in parse_nuclei_rows(text):
+                found.append((name or host, port, host, name, n))
+        rows, unattributed = attribute([(k, port) for k, port, *_ in found], targets)
+        first = {}
+        for k, port, host, name, n in found:
+            first.setdefault((k, port), (host, name, n))
+        hosts = []
+        for k, port in rows:
+            host, name, n = first[(k, port)]
+            hosts.append({"ip": host, "port": port, "tool": tool}
+                         | ({"name": name} if name else {}) | ({"times": n} if n is not None else {}))
+        _record_scanned(run_dir, set(rows), logs, run_dir)
     else:
         # ports: the stage's INPUT (hosts.json, always there); versions: ports.json (its input)
         known = _host_ips(run_dir, "hosts.json" if stage == "ports" else "ports.json")
@@ -199,23 +230,38 @@ def _services(run_dir) -> dict:
     return {u: r for u, r in table.items() if isinstance(r, dict)} if isinstance(table, dict) else {}
 
 
-def _record_scanned(run_dir, gave_up: set) -> None:
-    """Fill `gave_up` (true/false) in this run's web-services.json for the services this run scanned
-    (carried_from null); a carried service keeps the value service_records copied from its baseline."""
+def _url_port(url: str) -> int | None:
+    parts = urlsplit(url)
+    try:
+        return parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return None
+
+
+def _record_scanned(run_dir, gave_up: set, logs, base) -> None:
+    """Fill `gave_up` in this run's web-services.json for the services this run scanned (carried_from null;
+    a carried service keeps the value service_records copied from its baseline). True: nuclei said it gave
+    up on it. False: a log of the call that covered it exists and says nothing. None (not known): no log
+    ties to it (a name or device whose call left none), never False."""
     table = _json(run_dir / "web-services.json")
     if not isinstance(table, dict):
         return
     import json
+    scopes = [_log_scope(base, p) for p in logs]
+    plain_all = any(ip is None and name is None for ip, name in scopes)
+    names = {name for _, name in scopes if name}
+    addresses = {ip for ip, name in scopes if ip and not name}
     changed = False
     for url, rec in table.items():
-        if isinstance(rec, dict) and rec.get("carried_from") is None:
-            parts = urlsplit(url)
-            try:
-                port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
-            except ValueError:
-                continue
-            rec["gave_up"] = (parts.hostname, port) in gave_up
-            changed = True
+        if not isinstance(rec, dict) or rec.get("carried_from") is not None:
+            continue
+        host, port = urlsplit(url).hostname, _url_port(url)
+        if host is None or port is None:
+            continue
+        is_ip = re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host) is not None
+        covered = (plain_all or host in addresses) if is_ip else host in names
+        rec["gave_up"] = True if (host, port) in gave_up else (False if covered else None)
+        changed = True
     if changed:
         _write_atomic(run_dir / "web-services.json", json.dumps(table, indent=1))
 
