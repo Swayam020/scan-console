@@ -16,7 +16,8 @@ isolated lab acknowledged with no default route. A gateway answering with a shar
 
 The token commits to what the screen shows (ONECLICK-4 (b)(d)): `snapshot` reads the site's deny,
 fragile and intensity once, in canonical form; the screen prints those values, the token hashes them
-with the network, its gateway, the statement and the file version, and `acknowledge` binds the very
+with the site's own name (QSPN-BIND-25N: one site's token never acknowledges another), the network, its
+gateway, the statement and the file version, and `acknowledge` binds the very
 tuples it hashed. The token is not a secret: anyone can compute it from what the screen shows. It
 proves "this exact state", not that a person read it; the human step is the confirm (the console's
 confirm screen, or typing the flag).
@@ -556,6 +557,9 @@ def screen(site: Site, network: Network, snap: Snapshot | None = None) -> list[s
     printed here. A gateway known by address but not yet in the neighbour table gets
     the retry line and no token [R2:N4]: a token for half a read would acknowledge the wrong network."""
     snap = snap if snap is not None else snapshot(site, network)
+    if snap.site != site.name or snap.cidr != network.cidr:
+        raise AuthorisationError(f"screen for site {site.name} / {network.cidr} was given the snapshot of "
+                                 f"site {snap.site} / {snap.cidr}: never shown")
     resolved, _ = resolve_intensity(site.intensity)
     seconds = estimate("discover", {"targets": network.address_count}, resolved)
     half_read = network.gateway_ip is not None and network.gateway_mac is None

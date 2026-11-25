@@ -655,6 +655,7 @@ def test_screen_prints_exactly_what_the_token_hashes(env):
         assert set(hashed) == {"cidr", "site", "gateway_mac", "no_gateway_reason", "deny", "fragile",
                                "intensity", "statement_sha256", "version"}
         assert f"network:   {hashed['cidr']} " in text
+        assert f"  site:      {hashed['site']}" in lines
         assert (hashed["gateway_mac"] or hashed["no_gateway_reason"]) in text
         assert f"deny:      {', '.join(hashed['deny'])}" in text and hashed["deny"] == ["192.0.2.1/32",
                                                                                          "192.0.2.9/32"]
@@ -974,6 +975,17 @@ def test_token_binds_the_site(env):
     assert not (b.dir / ACK_FILE).exists()
 
 
+def test_screen_refuses_a_snapshot_of_another_site_or_network(env):
+    """A cover-screen mix-up (T5/T6) is caught where it would be shown: never print site A's token under B."""
+    sites, _ = env
+    a, b = make_site(sites, name="lab"), make_site(sites, name="lab2")
+    with pytest.raises(AuthorisationError, match="never shown"):
+        authorisation.screen(b, net(**A), snapshot(a, net(**A)))
+    with pytest.raises(AuthorisationError, match="never shown"):
+        authorisation.screen(a, net(**B), snapshot(a, net(**A)))
+    assert authorisation.screen(a, net(**A), snapshot(a, net(**A)))
+
+
 def test_screen_shows_the_site_label(env):
     sites, _ = env
     site = make_site(sites, name="lab")
@@ -991,7 +1003,8 @@ def test_pre_upgrade_screen_token_asks_once_more(env, monkeypatch, capsys):
     assert old_token != network_token(site, net(**A))
     before = sorted(p.name for p in site.dir.iterdir())
     rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", old_token)
-    assert rc == 2 and "token" in capsys.readouterr().err
+    cap = capsys.readouterr()
+    assert rc == 2 and f"  token: {network_token(site, net(**A))}" in cap.out      # the new token is shown
     assert sorted(p.name for p in site.dir.iterdir()) == before and audit_lines(runs) == []
 
 
