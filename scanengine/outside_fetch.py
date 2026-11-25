@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
+import threading
 from pathlib import Path
 
 from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES, outside_hosts
 from scanengine.run import private_mkdir
 
-DETECTOR = "outside-hosts/3"          # bump when outside_hosts changes what it flags: the cache then rebuilds
+DETECTOR = "outside-hosts/4"          # bump when outside_hosts changes what it flags: the cache then rebuilds
 HEADER = "# scan-console outside-fetch exclusions ({key}): one template path per line, relative to the templates dir\n"
 
 
@@ -50,18 +52,38 @@ def _templates(root: Path):
                 yield p.relative_to(root).as_posix(), p.stat()
 
 
+def _entries_text(entries) -> str:
+    return "".join(f"{rel}\n" for rel in entries)
+
+
+def _trailer(entries) -> str:
+    body = _entries_text(entries)
+    return f"# end {len(entries)} {hashlib.sha256(body.encode()).hexdigest()}\n"
+
+
 def _valid(target: Path, key: str) -> bool:
-    """A cached list is reused only when it is whole: its header names this key and the pinned floor is in it."""
+    """A cached list is reused only when it is whole: its header names this key, its trailer's count and hash match the
+    entries above it (a tail cut off, or an entry taken out, fails), and the pinned floor is in it."""
     try:
         text = target.read_text(encoding="utf-8")
     except OSError:
         return False
-    body = set(text.splitlines())
-    return text.startswith(HEADER.format(key=key)) and set(OUTSIDE_FETCH_TEMPLATES) <= body
+    header = HEADER.format(key=key)
+    if not text.startswith(header):
+        return False
+    lines = text[len(header):].splitlines()
+    if not lines or not lines[-1].startswith("# end "):
+        return False
+    entries = lines[:-1]
+    return lines[-1] + "\n" == _trailer(entries) and set(OUTSIDE_FETCH_TEMPLATES) <= set(entries)
+
+
+_BUILD_LOCK = threading.Lock()      # one build at a time per process: the first asker builds, the rest wait (NEXT 110 F1)
 
 
 def exclusion_file(templates_dir, cache_dir=None) -> Path:
     """The cached exclusion list for this tree, built when the tree has changed. Raises OutsideFetchError."""
+    tmp = None
     try:
         root = Path(templates_dir).resolve()
         if not root.is_dir():
@@ -71,24 +93,35 @@ def exclusion_file(templates_dir, cache_dir=None) -> Path:
         target = cache / f"outside-fetch-{key}.list"
         if _valid(target, key):
             return target
-        files = [rel for rel, _st in _templates(root)]
-        if not files:
-            raise OutsideFetchError(f"the nuclei templates directory {root} holds no template: nothing to build "
-                                    "the outside-fetch exclusions from")
-        found = {rel for rel in files if outside_hosts(root / rel)}
-        entries = sorted(found | set(OUTSIDE_FETCH_TEMPLATES))
-        private_mkdir(cache, exist_ok=True)
-        os.chmod(cache, 0o700)
-        tmp = cache / f".{target.name}.{os.getpid()}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write(HEADER.format(key=key) + "".join(f"{rel}\n" for rel in entries))
-        os.replace(tmp, target)                       # atomic: a second run never reads half a list
-        return target
+        with _BUILD_LOCK:
+            if _valid(target, key):                     # another thread built it while this one waited
+                return target
+            files = [rel for rel, _st in _templates(root)]
+            if not files:
+                raise OutsideFetchError(f"the nuclei templates directory {root} holds no template: nothing to build "
+                                        "the outside-fetch exclusions from")
+            found = {rel for rel in files if outside_hosts(root / rel)}
+            entries = sorted(found | set(OUTSIDE_FETCH_TEMPLATES))
+            private_mkdir(cache, exist_ok=True)
+            os.chmod(cache, 0o700)
+            fd, tmp = tempfile.mkstemp(dir=cache, prefix=".outside-fetch-", suffix=".tmp")      # 0600, its own name
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(HEADER.format(key=key) + _entries_text(entries) + _trailer(entries))
+                out.flush()
+                os.fsync(out.fileno())                  # on disk before the name points at it
+            os.replace(tmp, target)                     # atomic: a second run never reads half a list
+            tmp = None
+            return target
     except OutsideFetchError:
         raise
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError, TypeError) as exc:
         raise OutsideFetchError(f"the outside-fetch exclusion list cannot be built ({type(exc).__name__}: {exc})") from exc
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)                          # a failed write leaves no temp file behind
+            except OSError:
+                pass
 
 
 real_exclusion_file = exclusion_file    # the test suite replaces `exclusion_file` with a stub; its own tests use this

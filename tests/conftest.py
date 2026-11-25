@@ -37,10 +37,14 @@ def _stub_outside_fetch(monkeypatch, tmp_path_factory):
     from scanengine import outside_fetch
     from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
 
+    calls = []
+
     def stub(templates_dir, cache_dir=None):
+        calls.append(templates_dir)                # tests can see which tree the guard asked about
         f = tmp_path_factory.getbasetemp() / "outside-fetch-stub.list"
         f.write_text("".join(f"{rel}\n" for rel in OUTSIDE_FETCH_TEMPLATES))
         return f
+    stub.calls = calls
     monkeypatch.setattr(outside_fetch, "exclusion_file", stub)
 
 

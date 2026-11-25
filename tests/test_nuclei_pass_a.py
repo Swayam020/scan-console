@@ -445,3 +445,55 @@ def test_real_local_hosts_stay_unflagged_with_or_without_a_port(tmp_path):
     for host in ("localhost", "localhost:8080", "127.0.0.1", "127.0.0.1:9", "127.1.2.3", "0.0.0.0", "[::1]:80"):
         body = f"http:\n  - method: GET\n    path:\n      - \"{{{{BaseURL}}}}/x?u=http://{host}/\"\n"
         assert _a.outside_hosts(_template(tmp_path, "l.yaml", body)) == set(), host
+
+
+# NEXT 110 xhigh verdict (41cd92f): F2 performance, F3 target-as-proxy templates, F4 unreadable templates are excluded
+def test_the_detector_is_linear_on_a_huge_blob_of_letters(tmp_path):
+    """F2: the scheme pattern was quadratic: 20 kB of letters took 4.5 s. 200 kB must stay far under a second."""
+    import time
+    blob = "a" * 200_000
+    f = _template(tmp_path, "blob.yaml", f"http:\n  - method: POST\n    path:\n      - \"{{{{BaseURL}}}}/x\"\n    body: \"{blob}\"\n")
+    t = time.perf_counter()
+    assert _a.outside_hosts(f) == set()
+    assert time.perf_counter() - t < 0.5
+
+
+PROXY_SHAPES = {
+    "absolute-form-payload-host": "http:\n  - raw:\n      - |\n        GET http://{{hostval}}/latest/meta-data/ HTTP/1.1\n"
+                                  "        Host: {{hostval}}\n    payloads:\n      hostval:\n        - aws.oast.online\n",
+    "at-host-variable": "http:\n  - raw:\n      - |\n        @Host: http://{{hostval}}\n        GET / HTTP/1.1\n"
+                        "        Host: {{hostval}}\n",
+    "path-scheme-variable": "http:\n  - method: GET\n    path:\n      - \"http://{{hostval}}/x\"\n",
+}
+
+
+@_pytest.mark.parametrize("shape", sorted(PROXY_SHAPES))
+def test_a_request_aimed_at_a_host_the_target_does_not_own_is_flagged(tmp_path, shape):
+    """F3: the target is asked to be a proxy to a payload host (OAST, nip.io): the same class as open-proxy-external."""
+    assert _a.outside_hosts(_template(tmp_path, f"{shape}.yaml", PROXY_SHAPES[shape])), shape
+
+
+def test_requests_aimed_at_the_targets_own_variables_and_bare_payload_hosts_are_not_flagged(tmp_path):
+    own = {
+        "baseurl-absolute": "http:\n  - raw:\n      - |\n        GET {{BaseURL}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
+        "rooturl-at-host": "http:\n  - raw:\n      - |\n        @Host: {{RootURL}}\n        GET / HTTP/1.1\n        Host: {{Hostname}}\n",
+        "https-hostname": "http:\n  - raw:\n      - |\n        GET https://{{Hostname}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
+        "payload-host-header-only": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{vhost}}\n"
+                                    "    payloads:\n      vhost:\n        - admin\n        - dev\n",
+    }
+    for name, body in own.items():
+        assert _a.outside_hosts(_template(tmp_path, f"{name}.yaml", body)) == set(), name
+
+
+def test_a_template_the_detector_cannot_read_is_excluded_not_allowed(tmp_path):
+    """F4: PyYAML refuses what nuclei's Go yaml loads (a stray `---`); not being able to read it is not 'no outside host'."""
+    stray = tmp_path / "stray.yaml"
+    stray.write_text("id: a\ninfo: {name: a}\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n---\n")
+    assert _a.outside_hosts(stray) == {_a.UNREADABLE}
+    binary = tmp_path / "bin.yaml"
+    binary.write_bytes(b"id: a\n\xff\xfe\x00bad")
+    assert _a.outside_hosts(binary) == {_a.UNREADABLE}
+    listdoc = tmp_path / "list.yaml"
+    listdoc.write_text("- a\n- b\n")
+    assert _a.outside_hosts(listdoc) == {_a.UNREADABLE}
+    assert _a.outside_hosts(tmp_path / "missing.yaml") == {_a.UNREADABLE}

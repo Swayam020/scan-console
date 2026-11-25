@@ -239,7 +239,12 @@ _LOCAL_HOST = re.compile(r"^(localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|::1)$", re.I
 _SKIP_TOP = frozenset({"id", "info"})          # everything else of a template is read: a block a new nuclei adds is too
 _HOST_KEYS = frozenset({"host", "hosts", "address", "server", "hostname", "domain"})
 _NOT_A_REQUEST = frozenset({"matchers", "extractors", "matchers-condition"})      # the response's words, never sent
-_URL_HOST = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^/\s@]*@)?(\[[0-9a-f:]+\]|[^/\s:\"'<>?#{}\\]+)", re.IGNORECASE)
+_URL_HOST = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://(?:[^/\s@?#\\]{0,200}@)?(\[[0-9a-f:.%a-z0-9]{1,100}\]|[^/\s:\"'<>?#{}\\]+)", re.IGNORECASE)
+# an absolute-form request line, an `@Host:` override or a URL whose host is a template variable that is not the target's own
+_VAR_HOST = re.compile(r"(?:^[ \t]*@Host:[ \t]*(?:https?://)?|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://)"
+                       r"\{\{[ \t]*([A-Za-z_][\w-]*)", re.IGNORECASE | re.MULTILINE)      # (`GET {{path}}` has no scheme: a path)
+_TARGET_VARS = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme", "path", "interactsh-url"})
+UNREADABLE = "<unreadable>"        # a template the detector cannot read or parse is excluded: nuclei may load what PyYAML refuses
 _HOST_LINE = re.compile(r"^\s*@?Host:\s*(?:https?://)?([^\s:{/]+)(?::\d+)?\s*$", re.IGNORECASE | re.MULTILINE)
 _AFTER_VARIABLE = re.compile(r"\}\}\.([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
 _BARE_DOMAIN = re.compile(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:?\d*$")
@@ -282,13 +287,15 @@ def outside_hosts(path: Path) -> set[str]:
     in `variables`, a dns resolver, and interactsh anywhere. A matcher or extractor word is the response's, never a
     request, and `{{BaseURL}}`-style hosts are the target's own. A structure cannot tell a target that fetches a URL
     from one that only redirects to it, so both are flagged: the safe default is to exclude (NEXT 93 review m2, NEXT 110).
-    Empty for an unreadable template."""
+    A template that cannot be read or parsed gives `{UNREADABLE}`: it is excluded (fail closed)."""
     try:
-        data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
-    except (OSError, yaml.YAMLError, UnicodeDecodeError):
-        return set()
+        data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except (OSError, yaml.YAMLError, UnicodeDecodeError, ValueError, RecursionError):
+        return {UNREADABLE}                        # fail closed (NEXT 110 F4): excluded, not allowed
+    if data is None:
+        return set()                               # an empty file is no template at all
     if not isinstance(data, dict):
-        return set()
+        return {UNREADABLE}
     parts = [kv for key, value in data.items() if str(key) not in _SKIP_TOP for kv in _leaves(value, str(key))]
     found: set[str] = set()
     for key, text in parts:
@@ -297,6 +304,9 @@ def outside_hosts(path: Path) -> set[str]:
         for host in (*_URL_HOST.findall(text), *_HOST_LINE.findall(text), *_after_variable(text)):
             if _outside(host):
                 found.add(host)
+        for var in _VAR_HOST.findall(text):                  # NEXT 110 F3: the target as a proxy to a payload host
+            if var.lower() not in _TARGET_VARS:
+                found.add("{{" + var + "}}")
         names = key.lower().split("/")
         if names[-1] in _HOST_KEYS and _BARE_HOST.match(text.strip()):
             host = text.strip().split(":")[0] if not text.strip().startswith("[") else text.strip().split("]")[0]

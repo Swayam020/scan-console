@@ -1172,7 +1172,9 @@ def test_nuclei_keeps_its_templates_path_and_skip_list_but_not_its_config(ctx, t
     monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
     Guard.env(make_guard(ctx, tmp_path, {}, {}), "nuclei")
     pinned = ctx.run_dir / ".tool-config" / "nuclei"
-    assert (pinned / ".templates-config.json").read_text() == '{"nuclei-templates-directory": "/t"}'
+    import json
+    cfg = json.loads((pinned / ".templates-config.json").read_text())
+    assert cfg == {"nuclei-templates-directory": str(ctx.templates_dir.resolve())}      # F5: this guard's own tree
     assert (pinned / ".nuclei-ignore").read_text() == "# skip\n"
     assert "dashboard" not in (pinned / "config.yaml").read_text()
     assert not (pinned / "reporting-config.yaml").exists()
@@ -1222,3 +1224,34 @@ def test_the_pinned_config_folders_are_private_and_a_stale_config_is_rewritten(c
     (home / "nuclei" / "config.yaml").write_text("proxy: http://x:1\n")        # tampered between two calls
     Guard.env(g, "nuclei")
     assert "proxy" not in (home / "nuclei" / "config.yaml").read_text()
+
+
+# NEXT 110 xhigh verdict: F1 (once per guard), F5 (pinned templates dir), F6 (dns/whois), G4 (the right tree)
+def test_the_guard_asks_for_the_list_of_its_own_templates_dir_once_not_on_every_vet(ctx, tmp_path):
+    """G4 + F1: the stub sees its argument; two vets of one call, and a second call, ask once."""
+    from scanengine import outside_fetch
+    g = nuclei_guard(ctx, tmp_path)
+    for _ in range(3):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert outside_fetch.exclusion_file.calls == [ctx.templates_dir]
+
+
+def test_the_pinned_templates_config_points_at_the_guards_own_templates_dir(ctx, tmp_path, monkeypatch):
+    """F5: nuclei resolves -t, -et and -as against that file's directory; the list is built from ctx.templates_dir."""
+    import json
+    operator = tmp_path / "operator-config"
+    (operator / "nuclei").mkdir(parents=True)
+    (operator / "nuclei" / ".templates-config.json").write_text(json.dumps(
+        {"nuclei-templates-directory": "/somewhere/else", "nuclei-templates-version": "v1"}))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
+    ctx.templates_dir.mkdir(exist_ok=True)
+    Guard.env(make_guard(ctx, tmp_path, {}, {}), "nuclei")
+    pinned = json.loads((ctx.run_dir / ".tool-config" / "nuclei" / ".templates-config.json").read_text())
+    assert pinned["nuclei-templates-directory"] == str(ctx.templates_dir.resolve())
+    assert pinned["nuclei-templates-version"] == "v1"                              # the rest is kept as data
+
+
+def test_nuclei_always_excludes_the_dns_and_whois_protocols(ctx, tmp_path):
+    """F6: nuclei's built-in resolvers would carry the scanned IPs (PTR lookups of internal addresses) off the network."""
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert argv[argv.index("-ept") + 1] == "dns,whois"

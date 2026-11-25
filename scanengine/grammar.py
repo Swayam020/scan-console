@@ -176,6 +176,8 @@ def out_path(value: str, ctx: Ctx) -> str:
 
 
 def template(value: str, ctx: Ctx) -> str:
+    if "," in value:                      # nuclei splits -t on commas: `a.yaml,/tmp/x.yaml` names a template outside the tree
+        raise Refused(f"template path {value!r} holds a comma")
     root = ctx.templates_dir.resolve()
     resolved = (root / value).resolve()
     if resolved == root or not resolved.is_relative_to(root):
@@ -392,7 +394,7 @@ GRAMMARS: dict[str, Grammar] = {
         # Callers can never pass them. -per-host-rate-limit is also refused: in nuclei
         # v3.11.1 it makes the global rate limit unlimited, and there is no numeric
         # per-host cap flag.
-        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc")),
+        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois")),
 }
 
 GRAMMARS.update({

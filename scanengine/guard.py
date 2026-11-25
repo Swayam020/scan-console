@@ -73,6 +73,7 @@ the same ALLOWED/REFUSED audit line as every other tool, and wazuh.py runs exact
 back. `siem_ssh_argv` is that grammar with no audit line, for the one caller that has no run to
 audit into (the doctor's `--probe`).
 """
+import json
 import os
 import shutil
 import signal
@@ -178,6 +179,8 @@ class Guard:
         self.budget = Budget({f: slots_of(self.intensity, f) for f in SLOTTED})
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
+        self._exclusion_lock = threading.Lock()
+        self._exclusion: str | None = None      # the outside-fetch list, asked for once per guard (NEXT 110)
         # audit I/O is serialised by _audit_lock (then auditlog's own lock) and never runs under
         # _lock or the budget's lock
         self._audit_lock = threading.Lock()
@@ -321,11 +324,41 @@ class Guard:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
         if "-et" in final:
             raise Refused("nuclei's template exclusions are injected by the guard and cannot appear in the call")
-        try:        # NEXT 110: every template of the tree that fetches outside, one list file; no list, no nuclei
-            excluded = ["-et", str(outside_fetch.exclusion_file(self.ctx.templates_dir))]
-        except outside_fetch.OutsideFetchError as exc:
-            raise Refused(f"nuclei not run: {exc}")
-        return [*final, *excluded, "-rl", str(nuclei_rl(capped)), "-c", str(capped.web_concurrency)]
+        return [*final, "-et", self._exclusion_list(), "-rl", str(nuclei_rl(capped)), "-c", str(capped.web_concurrency)]
+
+    def _point_templates_config(self, config: Path) -> None:
+        """nuclei resolves -t, -et and -as against `nuclei-templates-directory` of this file, while the exclusion list is
+        built from this guard's own templates dir: the two are made the same (NEXT 110 F5). The rest is kept as data."""
+        want = str(self.ctx.templates_dir.resolve())
+        try:
+            data = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if data.get("nuclei-templates-directory") != want:
+            data["nuclei-templates-directory"] = want
+            config.write_text(json.dumps(data), encoding="utf-8")
+            os.chmod(config, 0o600)
+
+    def _exclusion_list(self) -> str:
+        """The path of the outside-fetch exclusion list for this guard's templates dir, built or checked ONCE per guard
+        (a run), however many nuclei calls and threads ask: the first asker builds, the rest wait on this lock. No list,
+        no nuclei: an OutsideFetchError (or any error) is a refusal."""
+        with self._exclusion_lock:
+            if self._exclusion is None:
+                try:
+                    self._exclusion = str(outside_fetch.exclusion_file(self.ctx.templates_dir))
+                except outside_fetch.OutsideFetchError as exc:
+                    raise Refused(f"nuclei not run: {exc}")
+            return self._exclusion
+
+    def prewarm_outside_fetch(self) -> float:
+        """Build or check the list now, before any nuclei slot is waiting on it; the seconds it took (the web stage logs
+        them). A refusal is raised to the stage like any other."""
+        started = time.monotonic()
+        self._exclusion_list()
+        return round(time.monotonic() - started, 2)
 
     def _httpx_limits(self, final: list[str]) -> list[str]:
         """httpx takes the run's caps too (audit 5): -rl/-t, min(run web caps, httpx's own 50/10).
@@ -419,6 +452,7 @@ class Guard:
                 if src.is_file() and not dst.exists():
                     shutil.copyfile(src, dst)
                     os.chmod(dst, 0o600)
+            self._point_templates_config(folder / ".templates-config.json")
         return home
 
     def window_left(self) -> float | None:
