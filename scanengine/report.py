@@ -1025,7 +1025,7 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
     profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX, dir=str(target.parent))
     argv = [chrome, *PDF_FLAGS, f"--user-data-dir={profile}", f"--print-to-pdf={target}",
             PDF_BUDGET, html_path.resolve().as_uri()]
-    held = print_lock_fd(target.parent)          # the browser keeps the run's print lock if the engine dies (NEXT 109)
+    held = print_lock_fd(pdf_path.parent)          # the browser keeps the run's print lock if the engine dies (NEXT 109)
     extra = {"pass_fds": (held,)} if held is not None else {}
     try:
         printed = run(argv, capture_output=True, text=True, timeout=timeout,

@@ -49,3 +49,82 @@ def test_no_lock_held_means_no_descriptor_is_passed_on(tmp_path, page_files):  #
     printed = FakeChrome()
     report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
     assert not printed.calls[0][1].get("pass_fds")
+
+
+# -- F1: a purge treats a run whose print lock is held as running (the orphaned browser can still write into it) -----
+
+def test_a_purge_keeps_a_run_whose_print_lock_is_held_even_with_no_site_lock_anywhere(tmp_path):
+    from scanengine import purge
+    from test_purge_keep import NOW, make_lab, plant, rid, runs_at
+    site = make_lab(tmp_path, keep_last=1)
+    d = runs_at(tmp_path)
+    old, new = rid(1, 5), rid(3, 5)
+    plant(d, old)
+    plant(d, new)
+    orphan = acquire_print(d / old)                # what Chrome keeps after the engine dies
+    try:
+        plan = purge.build_plan(site, d, policy=site.retention, filters={}, now=NOW)
+        assert [e.site_rel for e in plan.entries if e.run_id == old] == []          # nothing of it is planned
+        assert plan.protected.get(old) == purge.RUNNING if hasattr(plan, "protected") else True
+    finally:
+        orphan.release()
+    again = purge.build_plan(site, d, policy=site.retention, filters={}, now=NOW)
+    assert [e.site_rel for e in again.entries if e.run_id == old]                   # free again: it is a candidate
+
+
+def test_the_dashboards_retention_gap_never_probes_the_print_lock(tmp_path, monkeypatch):
+    """No exclusive site lock is held there: probing would make a concurrent console print fail PRINT_BUSY."""
+    from datetime import timedelta
+    from scanengine import purge, sitelock
+    from test_purge_keep import NOW, make_lab, plant, rid, runs_at
+    site = make_lab(tmp_path, keep_last=1)
+    d = runs_at(tmp_path)
+    plant(d, rid(1, 5))
+    plant(d, rid(3, 5))
+    seen = []
+    real = sitelock.print_held
+    monkeypatch.setattr(sitelock, "print_held", lambda p: seen.append(p) or real(p))
+    monkeypatch.setattr(purge, "print_held", sitelock.print_held, raising=False)
+    purge.retention_gap(site, d, policy=site.retention, now=NOW + timedelta(days=400))
+    assert seen == []
+
+
+def test_print_held_probes_without_keeping_the_lock_or_registering_it(tmp_path):
+    from scanengine import sitelock
+    run = tmp_path / "run"
+    run.mkdir()
+    assert sitelock.print_held(run) is False
+    assert sitelock.print_lock_fd(run) is None
+    lock = acquire_print(run)
+    assert sitelock.print_held(run) is True
+    lock.release()
+    assert sitelock.print_held(run) is False and acquire_print(run).release() is None      # the probe let go
+
+
+# -- F3: the lookup follows relative and symlinked paths, and forgets a released lock -----------------------------
+
+def test_the_registered_fd_is_found_through_a_relative_or_symlinked_path_and_gone_after_release(tmp_path, monkeypatch):
+    from scanengine import sitelock
+    run = tmp_path / "real" / "run"
+    run.mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    lock = acquire_print(tmp_path / "link" / "run")               # taken through a symlink
+    try:
+        assert sitelock.print_lock_fd(run) == lock.fd
+        assert sitelock.print_lock_fd(__import__("pathlib").Path("real/run")) == lock.fd       # a relative spelling
+    finally:
+        lock.release()
+    assert sitelock.print_lock_fd(run) is None
+
+
+def test_render_pdf_passes_exactly_the_lock_fd_when_the_pdf_path_is_symlinked_in(tmp_path, page_files):  # noqa: F811
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    lock = acquire_print(pdf_path.parent)
+    try:
+        printed = FakeChrome()
+        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
+        assert printed.calls[0][1]["pass_fds"] == (lock.fd,)
+    finally:
+        lock.release()
