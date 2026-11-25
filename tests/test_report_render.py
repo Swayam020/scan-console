@@ -1265,3 +1265,15 @@ def test_appendices_d_and_e_say_nothing_was_found_or_not_checked(tmp_path, site,
         body = section(html, heading)
         says_nothing(body)
         assert "not checked" not in body
+
+
+def test_chrome_starts_without_a_shell_proxy(page_files, monkeypatch):
+    """NEXT 105 (laptop NIT): the print inherited HTTP(S)_PROXY from the operator's shell."""
+    for name in ("HTTP_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.example.com:3128")
+    monkeypatch.setenv("KEEP_ME", "yes")
+    html_path, pdf_path = page_files
+    printed = FakeChrome()
+    render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
+    env = printed.calls[0][1]["env"]
+    assert not [n for n in env if n.upper().endswith("_PROXY")] and env["KEEP_ME"] == "yes"

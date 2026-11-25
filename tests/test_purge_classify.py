@@ -33,7 +33,7 @@ RAW = ("discover.xml", "discover.log", "ports.xml", "ports.log", "naabu.json", "
        "versions.xml", "versions.log", "smb.log", "httpx.json", "httpx.log",
        "web-pass-a.log", "web-pass-b.log", "nuclei-pass-a.jsonl", "nuclei-pass-b.jsonl",
        "nuclei.jsonl", "nuclei-carried.jsonl", "run.json.tmp", "vulns.json.tmp",
-       "arp.txt", "tool-pgids", "engine.pid", ".nxc/hosts.db",
+       "arp.txt", "tool-pgids", "engine.pid", ".nxc/hosts.db", ".tool-config/nuclei/config.yaml", ".tool-config/uncover/provider-config.yaml",
        "tls/targets.txt", "tls/testssl-mass.log", "tls/192.0.2.1_443.log",
        "tls/192.0.2.1_443.json", "ssh/192.0.2.1_22.log", "wazuh_agents.txt",
        "wazuh_agents.json")

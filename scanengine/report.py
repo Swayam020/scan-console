@@ -45,6 +45,7 @@ from scanengine.rules import SEVERITIES
 from scanengine.run import COUNTS_NOT_SHOWN, RunState
 from scanengine.scope import ip_key, parse_ipv4
 from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
+from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
@@ -1025,7 +1026,7 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
             PDF_BUDGET, html_path.resolve().as_uri()]
     try:
         printed = run(argv, capture_output=True, text=True, timeout=timeout,
-                      stdin=subprocess.DEVNULL)
+                      stdin=subprocess.DEVNULL, env=scrubbed_environ())   # no shell proxy (NEXT 105)
     except subprocess.TimeoutExpired as exc:
         raise PrintError(f"{target}: Chrome did not finish in {timeout} s") from exc
     except OSError as exc:
