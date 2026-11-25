@@ -95,8 +95,11 @@ def test_the_wheel_carries_the_static_ui():
 REQUEST_API = re.compile(
     r"""\b(?:fetch|XMLHttpRequest|EventSource|WebSocket|sendBeacon|importScripts|Worker|SharedWorker|Reflect|defaultView)\b"""
     r"""|\bnew\s+Image\b|\.src\s*=|setAttribute\(\s*['"`]src|\[[^\]]*['"`]\s*\+|\b(?:window|globalThis|self|top|parent|frames)\s*\[""")
+REQUEST_API = re.compile(REQUEST_API.pattern + r"""|\bnew\s+Audio\b|\blocation\s*(?:\.\s*(?:href|assign|replace)\b)?\s*(?:=(?!=)|\()|\[[^\]]*\.concat\(|\.submit\s*\(""")
 # A UI file that really needs one of these gets its name here, with the reason. None does today.
 REQUEST_API_ALLOWED = {}
+# Exact statements a file may keep although the scan would flag them, with the reason.
+ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();"]}      # the site picker reloads the page on the same origin with ?site=
 HELPERS = ("getJSON", "headOk", "postForm")
 # the exact URL templates a helper may be called with (loopback-only ones are the report POST and the analyst imports)
 URL_OK = (r"'/api/sites'",
@@ -159,7 +162,11 @@ def test_every_request_goes_through_net_js_with_an_allow_listed_url():
             assert text.count("fetch(") == 3, "net.js holds exactly the three helpers' fetch calls"
             continue
         if f.name not in REQUEST_API_ALLOWED:
-            assert not REQUEST_API.search(text), (f, "a request API outside net.js")
+            scanned = text
+            for snip in ALLOWED_SNIPPETS.get(f.name, []):
+                assert scanned.count(snip) == 1, (f, snip)
+                scanned = scanned.replace(snip, "")
+            assert not REQUEST_API.search(scanned), (f, "a request API outside net.js")
         assert not _helper_misuse(text), (f, _helper_misuse(text))
         for arg in re.findall(r"\bimport\(\s*([^)]+)\)", text):
             assert any(re.fullmatch(p, arg.strip()) for p in IMPORT_OK), (f, arg)
@@ -169,7 +176,7 @@ def test_every_request_goes_through_net_js_with_an_allow_listed_url():
 
 def test_the_request_scan_itself_catches_the_dodges():
     for bad in ('fetch("/x")', "fetch ('/x')", "window['fetch']('/x')", "new EventSource('/x')", "navigator.sendBeacon('/x')", "globalThis.fetch",
-                "Reflect.get(globalThis,'fe'+'tch')", "document.defaultView['fe'+'tch']", "new Image().src='/x'", "img.src = '/x'", "new Worker('/x')"):
+                "Reflect.get(globalThis,'fe'+'tch')", "new Audio('/x')", "location = '/x'", "location.href = '/x'", "location.assign('/x')", "window.location.assign('/x')", "w[a.concat(b)]('/x')", "form.submit()", "document.defaultView['fe'+'tch']", "new Image().src='/x'", "img.src = '/x'", "new Worker('/x')"):
         assert REQUEST_API.search(bad), bad
     imp = "import { getJSON } from './net.js';\n"
     assert not _helper_misuse(imp + "await getJSON('/api/sites');")
@@ -374,3 +381,64 @@ def test_r4_a_possible_only_drawer_has_its_own_advice_and_heading():
     frame = (UI / "frame.js").read_text()
     assert "Check the installed package against the distribution's security notice. Update it only if the notice says it is not yet patched." in frame
     assert "'Devices where this may apply'" in frame and "firm.length ? esc(fixFor(" in frame
+
+
+# -- fix round 5 ----------------------------------------------------------------------------------------------
+SUBST_STRING_ALLOWED = {}      # file name -> reason, for a real quoted literal that needs ${ (none today)
+
+
+def _quoted_with_substitution(text):
+    """Line numbers where `${` sits inside a '...' or "..." string. A small scanner that follows comments, quotes and
+    template literals (with ${ } nesting), so a quote inside a template or a comment is not mistaken for a string."""
+    out, i, n, line = [], 0, len(text), 1
+    stack = []                                   # one entry per open template substitution: the brace depth inside it
+    mode, depth = "code", 0
+    while i < n:
+        c, two = text[i], text[i:i + 2]
+        if c == "\n":
+            line += 1
+        if mode == "code":
+            if two == "//":
+                j = text.find("\n", i); i = n if j < 0 else j; continue
+            if two == "/*":
+                j = text.find("*/", i + 2); j = n if j < 0 else j + 2
+                line += text.count("\n", i, j); i = j; continue
+            if c in "'\"":
+                mode, quote = "str", c
+            elif c == "`":
+                mode = "tpl"
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                if stack and depth == stack[-1]:
+                    stack.pop(); mode = "tpl"
+                else:
+                    depth -= 1
+        elif mode == "str":
+            if c == "\\":
+                i += 2; continue
+            if c == quote or c == "\n":
+                mode = "code"
+            elif two == "${":
+                out.append(line)
+        else:                                     # template literal
+            if c == "\\":
+                i += 2; continue
+            if c == "`":
+                mode = "code"
+            elif two == "${":
+                stack.append(depth); mode = "code"; i += 2; continue
+        i += 1
+    return out
+
+
+def test_no_quoted_string_holds_a_template_substitution():
+    for f in list((UI).rglob("*.js")) + list((APP_DIR / "static_analyst").rglob("*.js")):
+        if f.name in SUBST_STRING_ALLOWED:
+            continue
+        assert not _quoted_with_substitution(f.read_text()), (f, _quoted_with_substitution(f.read_text()))
+    assert _quoted_with_substitution("a = 'x ${y} z';") == [1]
+    assert _quoted_with_substitution('a = "x ${y} z";') == [1]
+    assert not _quoted_with_substitution("a = `x ${y ? 'a' : 'b'} z`;")
+    assert _quoted_with_substitution("a = `${q ? 'x' : 'y ${z}'}`;") == [1]
+    assert not _quoted_with_substitution("// it's ${x}\nb = `${f(`${g}`)}`;")
