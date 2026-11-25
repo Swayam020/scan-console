@@ -1582,7 +1582,6 @@ def _site_per_network(args, out: dict | None) -> int:
             # a --use-site that no longer applies is never silently replaced by a scan of another site, and its
             # token is never carried into the scan that replaces it: the call stops on the screen it shows
             note = f"--use-site {args.use_site} not used: it does not cover this network now"
-            free = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)   # once, reused below
             dropped = {**vars(args), "use_site": None, "i_am_authorised": None}
             if selection.kind == "exact":
                 if args.use_site not in {i.site for i in selection.others}:   # no such covering site: choose again
@@ -1591,6 +1590,7 @@ def _site_per_network(args, out: dict | None) -> int:
                          f"site for this network and gateway",)
                 args = argparse.Namespace(**dropped)
             elif selection.kind == "none":                    # nothing to list: the normal screen, line without it
+                free = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)   # once, reused below
                 if args.use_site != free:
                     notes = (note,)
                     args = argparse.Namespace(**dropped)

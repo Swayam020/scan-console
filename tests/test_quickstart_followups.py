@@ -3,7 +3,7 @@ of another site (M1); a covering site with an older-version acknowledgement is l
 an edited draft of this network's family is reused before a fresh lower key is made (laptop minor)."""
 import pytest
 
-from scanengine import cli
+from scanengine import cli, sitekey
 from scanengine.sitekey import free_key, site_key
 from test_authorisation import MAC1, texts
 from test_quickstart import NET_A, fresh, quiet_network  # noqa: F401
@@ -198,3 +198,17 @@ def test_the_templates_own_allow_line_is_never_counted_as_replaced_so_a_containi
     rc, doc, err = call(capsys, "--run-id", R1)
     assert doc["status"] == "ask" and doc["widened"] is None, (doc["refusals"], err)
     assert not any(l.strip().startswith("widened:") for l in doc["screen"]["lines"])
+
+
+def test_the_key_is_read_once_on_the_none_path_so_a_changed_state_cannot_split_the_screen_from_the_token(
+        fresh, monkeypatch, capsys):
+    """NEXT 103 NIT-4: free_key answers KEY, then another key; --use-site KEY with KEY's token must scan KEY."""
+    on_host(monkeypatch, texts(**A))
+    quiet_network(monkeypatch)
+    rc, doc, _ = call(capsys, "--run-id", R1)
+    tk = doc["screen"]["token"]
+    other = site_key(NET_A, MAC1, 1)
+    answers = iter([KEY, other, other, other])
+    monkeypatch.setattr(sitekey, "free_key", lambda *a: next(answers))
+    rc, doc, _ = call(capsys, "--run-id", R1, "--use-site", KEY, "--i-am-authorised", tk)
+    assert doc["status"] == "ran" and doc["site"] == KEY
