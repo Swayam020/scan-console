@@ -115,6 +115,9 @@ def has_raw_caps(path: str, run=subprocess.run) -> bool:
 #     Not covered here: nuclei still reads its default config under HOME (kept), so a `dashboard: true`
 #     written there would turn upload on with no variable set (NEXT: pin the config or check it in doctor).
 #   PHONE_OUT: testssl's CRL/OCSP fetches (testssl.sh:155).
+#   Proxies (NEXT 96): HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY and FTP_PROXY, in any case. A scan
+#     tool must never route through, or leak target traffic to, a proxy that happens to be in the
+#     operator's shell (curl-like tools and nmap's scripts read them; a tool that reads none loses nothing).
 # Everything else is inherited. Guard.env (every scan call) and _output (every version probe) use it.
 PHONE_HOME_PREFIXES = ("PDCP_",)
 PHONE_HOME_NAMES = frozenset({"ENABLE_CLOUD_UPLOAD", "ENABLE_CLOUD_UPLOADS", "PHONE_OUT",
@@ -122,10 +125,15 @@ PHONE_HOME_NAMES = frozenset({"ENABLE_CLOUD_UPLOAD", "ENABLE_CLOUD_UPLOADS", "PH
                               "AWS_TEMPLATE_BUCKET", "AZURE_CONTAINER_NAME", "NUCLEI_CONFIG_DIR"})
 
 
+PROXY_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY"})
+
+
 def scrubbed_environ() -> dict[str, str]:
-    """The engine's environment without any phone-home variable, as a fresh dict per call."""
+    """The engine's environment without any phone-home or proxy variable (a proxy name in any case), as a
+    fresh dict per call. Every tool and every version probe starts with this one."""
     return {name: value for name, value in os.environ.items()
-            if name not in PHONE_HOME_NAMES and not name.startswith(PHONE_HOME_PREFIXES)}
+            if name not in PHONE_HOME_NAMES and not name.startswith(PHONE_HOME_PREFIXES)
+            and name.upper() not in PROXY_NAMES}
 
 
 def _output(path: str, argv: list[str], run) -> str | None:

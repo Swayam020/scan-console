@@ -311,3 +311,23 @@ def test_testssl_mass_runs_the_testssl_binary_only_when_testssl_is_usable(tmp_pa
     bad = {"testssl": tools.ToolInfo("testssl", "/opt/testssl.sh", False, None, "not testssl")}
     assert tools.paths(bad) == {}
     assert set(tools.TOOL_ALIASES) == {"testssl-mass"}
+
+
+def test_scrubbed_environ_drops_every_proxy_variable_in_either_case_and_keeps_the_rest(monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy", "Http_Proxy"):
+        monkeypatch.setenv(name, "http://proxy.example.com:3128")
+    monkeypatch.setenv("KEEP_ME", "yes")
+    monkeypatch.setenv("PROXYLESS_NAME", "kept")                 # only the named variables, not a prefix match
+    env = tools.scrubbed_environ()
+    assert [n for n in env if n.upper() in tools.PROXY_NAMES] == []
+    assert tools.PROXY_NAMES == frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY"})
+    assert env["KEEP_ME"] == "yes" and env["PROXYLESS_NAME"] == "kept"
+
+
+@pytest.mark.parametrize("name", sorted(tools.VERSION_ARGS))
+def test_a_version_probe_starts_without_a_proxy_variable(name, monkeypatch):
+    monkeypatch.setenv("https_proxy", "http://proxy.example.com:3128")
+    run, calls = recorder("")
+    tools.version(name, f"/usr/bin/{name}", run=run)
+    assert "https_proxy" not in calls[0][1]["env"]
