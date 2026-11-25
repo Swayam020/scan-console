@@ -849,6 +849,13 @@ def run(ctx: StageContext) -> StageResult:
                     failures_b.append((job, rc))
 
     try:
+        # NEXT 110 F1: build or check the outside-fetch list once, here, so no nuclei slot sits
+        # waiting on a cold build; a refusal (no list, no nuclei) ends the stage like a refused
+        # call. Inside the try, so the stats watcher is stopped either way. A FakeGuard has none.
+        prewarm = getattr(ctx.guard, "prewarm_outside_fetch", None)
+        if prewarm is not None:
+            counts["outside_fetch_prewarm_s"] = prewarm()
+            ctx.report_counts(dict(counts))
         if per_device:      # one pool task per device, as many at once as the run's nuclei slots
             with ThreadPoolExecutor(max_workers=slots_of(ctx.intensity, "nuclei"),
                                     thread_name_prefix="nuclei-device") as pool:

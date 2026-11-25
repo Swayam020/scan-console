@@ -498,3 +498,52 @@ def test_a_passb3_as_device_drops_them_from_its_pass_a(tmp_path, monkeypatch):
     assert set(PASS_A_DETECT) <= set(calls["192.0.2.4"])
     assert not set(PASS_A_DETECT) & set(calls["192.0.2.7"])
     assert result.counts["pass_b_as_fallback"]
+
+
+class PrewarmGuard(FakeGuard):
+    """A FakeGuard with the real Guard's NEXT 110 F1 pre-warm: it notes when it was asked (before or
+    after which nuclei call) and says it took `seconds`, or raises `raises`."""
+
+    def __init__(self, run_dir, handler, seconds=3.21, raises=None):
+        super().__init__(run_dir, handler=handler)
+        self.seconds, self.raises = seconds, raises
+        self.prewarmed_after: list[int] = []        # how many nuclei calls had run at each pre-warm
+
+    def prewarm_outside_fetch(self) -> float:
+        self.prewarmed_after.append(sum(1 for t, _a in self.calls if t == "nuclei"))
+        if self.raises is not None:
+            raise self.raises
+        return self.seconds
+
+
+def run_web_prewarm(tmp_path, play, intensity=SCALE, **kw):
+    versions_json(tmp_path, {ip: TABLE[ip] for ip in ("192.0.2.4", "192.0.2.7")})
+    guard = PrewarmGuard(tmp_path, play, **kw)
+    ctx = make_ctx(tmp_path, guard, scope=SCOPE, profile={"nuclei": True},
+                   tools=tool_infos("nuclei", "httpx"), intensity=intensity,
+                   templates_dir=pass_tree(tmp_path / "tpl"))
+    return guard, web.run(ctx)
+
+
+@pytest.mark.parametrize("intensity", [SCALE, TODAY], ids=["scale", "today"])
+def test_the_outside_fetch_list_is_prewarmed_once_before_any_nuclei_call(tmp_path, intensity):
+    """NEXT 110 F1: the web stage builds or checks the outside-fetch list once, before the first
+    nuclei call (so no nuclei slot waits on a cold build), and its seconds are in the counts."""
+    play = Play(tmp_path)
+    guard, result = run_web_prewarm(tmp_path, play, intensity=intensity)
+    assert nuclei_calls(play)
+    assert guard.prewarmed_after == [0]
+    assert result.counts["outside_fetch_prewarm_s"] == 3.21
+    # the stage looks the method up by name (a FakeGuard has none): the real guard must have it
+    from scanengine.guard import Guard
+    assert callable(getattr(Guard, "prewarm_outside_fetch", None))
+
+
+def test_a_refused_prewarm_ends_the_stage_before_any_nuclei_call(tmp_path):
+    """NEXT 110 F1: a pre-warm the guard refuses (no list, no nuclei) is raised like a refused call,
+    and no nuclei call runs."""
+    from scanengine.grammar import Refused
+    play = Play(tmp_path)
+    with pytest.raises(Refused, match="nuclei not run"):
+        run_web_prewarm(tmp_path, play, raises=Refused("nuclei not run: test"))
+    assert nuclei_calls(play) == []
