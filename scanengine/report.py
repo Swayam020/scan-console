@@ -382,6 +382,37 @@ def _stage_times(run: RunState) -> list[dict]:
     return rows
 
 
+def _give_up_gaps(counts) -> dict:
+    """GIVEUP-1: what the tools gave up on, from the stage counts (web: services; ports and versions:
+    devices, a device in both counted once). A key that is absent or odd gives nothing; a clean check
+    (gave_up 0) gives nothing either. `give_up_not_checked` says a tool version was not checked."""
+    def rows(stage: str, key: str = "gave_up_hosts") -> list[dict]:
+        got = counts(stage).get(key)
+        return [r for r in got if isinstance(r, dict) and isinstance(r.get("ip"), str)] \
+            if isinstance(got, list) else []
+
+    def num(stage: str, key: str) -> int:
+        v = counts(stage).get(key)
+        return v if type(v) is int and v > 0 else 0
+
+    web = [r for r in rows("web") if not r.get("carried_from") and type(r.get("port")) is int]
+    carried = [r for r in rows("web") if r.get("carried_from") and type(r.get("port")) is int]
+    machines = sorted({r["ip"] for stage in ("ports", "versions") for r in rows(stage)},
+                      key=lambda ip: tuple(int(x) if x.isdigit() else 0 for x in ip.split(".")))
+    unchecked = [(label, counts(stage)["give_up_check"])
+                 for stage, label in (("web", "Web check"), ("ports", "Port check"),
+                                      ("versions", "Version check"))
+                 if isinstance(counts(stage).get("give_up_check"), str)]
+    return {"give_up_services": [f"{r['ip']}:{r['port']}" for r in web],
+            "give_up_service_devices": len({r["ip"] for r in web}),
+            "give_up_carried": [f"{r['ip']}:{r['port']}" for r in carried],
+            "give_up_unknown_carried": num("web", "gave_up_unknown_carried"),
+            "give_up_devices": machines,
+            "give_up_not_checked": unchecked,
+            "give_up_unattributed": sum(num(s, "unattributed") for s in ("web", "ports", "versions")),
+            "httpx_blind": counts("web").get("httpx_give_ups") == "not visible"}
+
+
 def _scan_gaps(run: RunState) -> dict | None:
     """The appendix's "What the scan could not check": version calls that failed (versions counts
     `failed`: ip + reason), port groups whose nmap confirmation failed (ports counts
@@ -411,6 +442,7 @@ def _scan_gaps(run: RunState) -> dict | None:
             "unmapped_tech": tally("pass_b_unmapped_tech"),
             "unmapped_templates": tally("pass_b_unmapped_templates"),
             "as_fallback": tally("pass_b_as_fallback")}      # PASSB-3: name -> devices that ran -as
+    gaps |= _give_up_gaps(counts)
     if not any(gaps.values()):
         return None
     from scanengine.nuclei_pass_b import PASS_B_TAG_MAX
