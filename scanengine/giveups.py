@@ -112,17 +112,20 @@ def stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
     found none; `gave_up_hosts` the rows (hidden count); `unattributed` only when non-zero."""
     tool, patterns = _STAGE_LOGS[stage]
     logs = sorted({p for pat in patterns for p in run_dir.glob(pat) if p.is_file()})
+    carried = _carried_counts(run_dir) if stage == "web" else None
     if not logs:
-        return None
+        # the tool did not run: no claim either way; carried gaps still stand
+        return carried[0] | {"gave_up_hosts": carried[1]} if carried else None
     recorded = ((tools or {}).get(tool) or {}).get("version")
     said = version_check(tool, recorded)
     if said:
-        return {"give_up_check": said}
+        return {"give_up_check": said} | (carried[0] if carried else {})
     texts = [p.read_text(encoding="utf-8", errors="replace") for p in logs]
     if tool == "nuclei":
         found = [hp for t in texts for hp in parse_nuclei(t)]
         rows, unattributed = attribute(found, _web_targets(run_dir))
         hosts = [{"ip": ip, "port": port, "tool": tool} for ip, port in rows]
+        _record_scanned(run_dir, set(rows))
     else:
         table = _json(run_dir / "ports.json")
         known = set(table) if isinstance(table, dict) else set()
@@ -132,4 +135,56 @@ def stage_counts(run_dir, stage: str, tools: dict | None) -> dict | None:
     counts = {"gave_up": len(rows), "gave_up_hosts": hosts}
     if unattributed:
         counts["unattributed"] = unattributed
+    if tool == "nuclei":
+        c = _carried_counts(run_dir)        # after _record_scanned, so the scanned answers are in
+        if c:
+            counts |= c[0]
+            counts["gave_up_hosts"] = hosts + c[1]
     return counts
+
+
+def _services(run_dir) -> dict:
+    table = _json(run_dir / "web-services.json")
+    return {u: r for u, r in table.items() if isinstance(r, dict)} if isinstance(table, dict) else {}
+
+
+def _record_scanned(run_dir, gave_up: set) -> None:
+    """Fill `gave_up` (true/false) in this run's web-services.json for the services this run scanned
+    (carried_from null); a carried service keeps the value service_records copied from its baseline."""
+    table = _json(run_dir / "web-services.json")
+    if not isinstance(table, dict):
+        return
+    import json
+    changed = False
+    for url, rec in table.items():
+        if isinstance(rec, dict) and rec.get("carried_from") is None:
+            parts = urlsplit(url)
+            try:
+                port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+            except ValueError:
+                continue
+            rec["gave_up"] = (parts.hostname, port) in gave_up
+            changed = True
+    if changed:
+        (run_dir / "web-services.json").write_text(json.dumps(table, indent=1))
+
+
+def _carried_counts(run_dir) -> tuple[dict, list] | None:
+    """(counts, gave_up_hosts rows) for the carried services: the gap the baseline recorded, or not
+    known where it did not. None when the run carried nothing."""
+    carried = {u: r for u, r in _services(run_dir).items() if r.get("carried_from")}
+    if not carried:
+        return None
+    rows, unknown = [], 0
+    for url, rec in sorted(carried.items()):
+        if rec.get("gave_up") is True:
+            parts = urlsplit(url)
+            try:
+                port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+            except ValueError:
+                continue
+            rows.append({"ip": parts.hostname, "port": port, "tool": "nuclei",
+                         "carried_from": rec["carried_from"]})
+        elif rec.get("gave_up") is None:
+            unknown += 1
+    return {"gave_up_carried": len(rows), "gave_up_unknown_carried": unknown}, rows

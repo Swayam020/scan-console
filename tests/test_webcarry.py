@@ -319,7 +319,7 @@ def test_chained_carry_keeps_the_original_check(tmp_path):
     recs = webcarry.service_records("20261113_120000", NOW.isoformat(), fps, plan, base)
     assert recs[U80] == {"fingerprint": fps[U80], "checked_in": "20261110_090000",
                          "checked_at": "2026-11-10T09:00:00+05:30",
-                         "carried_from": "20261113_100000"}
+                         "carried_from": "20261113_100000", "gave_up": None}
     # three days later than that first check it is still carried; after 7 it is not
     assert webcarry.plan_carry([U80], fps, base,
                                datetime.fromisoformat("2026-11-17T10:00:00+05:30"),
@@ -331,7 +331,7 @@ def test_scanned_service_records_this_run(tmp_path):
     plan = webcarry.plan_carry([U80], fps, None, NOW, current_macs=MACS)
     assert webcarry.service_records("20261113_120000", NOW.isoformat(), fps, plan, None) == {
         U80: {"fingerprint": "f", "checked_in": "20261113_120000",
-              "checked_at": NOW.isoformat(), "carried_from": None}}
+              "checked_at": NOW.isoformat(), "carried_from": None, "gave_up": None}}
 
 
 # --- a name service: keyed by its name url, carried on its address's MAC (domain targets Task 6) -

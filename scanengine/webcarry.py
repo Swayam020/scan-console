@@ -299,9 +299,13 @@ def load_baseline(run_dir: Path, target_range: str, profile: str | None,
             if isinstance(rec, dict) and all(isinstance(rec.get(k), str)
                                              for k in ("checked_in", "checked_at")):
                 services[url] = {"fingerprint": rec.get("fingerprint"),
-                                 "checked_in": rec["checked_in"], "checked_at": rec["checked_at"]}
+                                 "checked_in": rec["checked_in"], "checked_at": rec["checked_at"],
+                                 # GIVEUP-1: did the tool give up on it in the run that last checked
+                                 # it; absent (an older run) or odd = None = not known
+                                 "gave_up": rec["gave_up"] if isinstance(rec.get("gave_up"), bool) else None}
     elif (prev / "httpx.json").is_file():   # a run from before this file: fully scanned then
-        services = {url: {"fingerprint": fp, "checked_in": prev.name, "checked_at": state.started}
+        services = {url: {"fingerprint": fp, "checked_in": prev.name, "checked_at": state.started,
+                          "gave_up": None}
                     for url, fp in current_fingerprints(prev / "httpx.json").items()}
     else:
         return None, f"run {prev.name} has no httpx.json"
@@ -432,9 +436,11 @@ def service_records(run_id: str, started: str, fingerprints: dict[str, str | Non
     out = {}
     for url in plan.scan:
         out[url] = {"fingerprint": fingerprints.get(url), "checked_in": run_id,
-                    "checked_at": started, "carried_from": None}
+                    "checked_at": started, "carried_from": None,
+                    "gave_up": None}     # GIVEUP-1: the web stage's reader fills this after nuclei ran
     for url in plan.carried:
         base = baseline.services[url]
         out[url] = {"fingerprint": fingerprints.get(url), "checked_in": base["checked_in"],
-                    "checked_at": base["checked_at"], "carried_from": baseline.run_id}
+                    "checked_at": base["checked_at"], "carried_from": baseline.run_id,
+                    "gave_up": base.get("gave_up")}     # the gap follows the carry chain like checked_in
     return out
