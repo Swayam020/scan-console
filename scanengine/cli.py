@@ -1246,6 +1246,9 @@ def cmd_scope_propose(args, host_texts: tuple[str, str, str] | None = None,
                 old = [str(c) for c in load_cidrs(files[0])]
             except ValueError:
                 old = []                    # a hand file that does not load: only --replace gets here
+            template_allow = onboarding.TEMPLATE_DIR / "scope.allow"
+            if before[0] is not None and template_allow.is_file() and before[0] == template_allow.read_bytes():
+                old = []                    # the template's own documentation line is nobody's scope: not `replaced` (NEXT 102)
             try:
                 onboarding.write_proposed_scope(site.dir, tuple(n.cidr for n in networks),
                                                 replace=args.replace)

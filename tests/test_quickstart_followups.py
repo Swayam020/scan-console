@@ -184,3 +184,17 @@ def test_a_covering_site_with_a_bad_checksum_or_another_sites_name_in_its_acknow
         rc, out, err = call(capsys)
         assert rc == 2 and out["status"] == "refused" and out["site"] == "local" and tree(fresh) == before
         assert why in json.dumps(out), out
+
+
+# -- NEXT 102 -------------------------------------------------------------------------------------------------
+
+def test_the_templates_own_allow_line_is_never_counted_as_replaced_so_a_containing_network_is_not_widened(
+        fresh, monkeypatch, capsys):
+    """A new key site starts with the template's documentation line 192.0.2.0/24; a first call for a network that
+    strictly contains it (192.0.2.0/23) must not show `widened` for a line the operator never wrote."""
+    monkeypatch.setattr("scanengine.scopeprop._is_private", lambda net: True)   # 192.0.2.0/23 is not RFC 1918
+    on_host(monkeypatch, texts(ip="192.0.2.10", prefix=23, gw="192.0.2.1"))
+    quiet_network(monkeypatch)
+    rc, doc, err = call(capsys, "--run-id", R1)
+    assert doc["status"] == "ask" and doc["widened"] is None, (doc["refusals"], err)
+    assert not any(l.strip().startswith("widened:") for l in doc["screen"]["lines"])
