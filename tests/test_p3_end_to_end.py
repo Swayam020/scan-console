@@ -491,10 +491,11 @@ def test_the_render_kit_kills_only_its_own_tool_groups(tmp_path, monkeypatch):
         assert not carries_env(other.pid, render_kit.KIT_TAG_VAR, kit.tag)
         run_dir = runs / "net-x" / "20261125_100000"
         run_dir.mkdir(parents=True)
-        (run_dir / "tool-pgids").write_text(f"{tagged.pid}\n{other.pid}\nnot-a-pid\n")
+        (run_dir / "tool-pgids").write_text(f"{other.pid}\n{tagged.pid}\nnot-a-pid\n")   # other first: most time to die if killed
         kit.close()
         assert tagged.wait(timeout=WAIT) == -signal.SIGKILL
-        assert other.poll() is None                     # not the kit's: never killed
+        with pytest.raises(subprocess.TimeoutExpired):  # not the kit's: never killed (a wait, not a poll that
+            other.wait(timeout=0.5)                     # could run before a SIGKILL lands)
     finally:
         for proc in (tagged, other):
             if proc.poll() is None:

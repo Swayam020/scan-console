@@ -271,7 +271,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--lan-port", type=int, default=None, help="also serve the LAN shape on 127.0.0.1:PORT")
     p.add_argument("--fixture", default="full", help=f"ui_fixture kind ({', '.join(ui_fixture.KINDS)}) or none")
     p.add_argument("--elsewhere", action="store_true", help="plant a running run this console did not start")
-    p.add_argument("--net", default=DEFAULT_NET["cidr"], help="the detected network (default %(default)s; a /22: 198.18.0.0/22, RFC 2544, pen ruling R24)")
+    p.add_argument("--net", default=DEFAULT_NET["cidr"], help="the detected network (default %(default)s; a /22: 192.0.4.0/22, inside ONECLICK-FINAL-1's 192.0.0.0/16 and outside the lab site's 192.0.2.0/24)")
     p.add_argument("--gateway", default=None, help="its gateway (default: the network's first address)")
     p.add_argument("--mac", default=DEFAULT_NET["mac"], help="the gateway's MAC")
     p.add_argument("--no-gateway", action="store_true", help="no gateway: a CIDR-only key")
