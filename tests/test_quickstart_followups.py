@@ -150,8 +150,10 @@ def test_no_note_when_use_site_is_the_key_site_itself(fresh, monkeypatch, capsys
     on_host(monkeypatch, texts(**A))
     quiet_network(monkeypatch)
     rc, doc, _ = call(capsys, "--run-id", R1)
-    rc, doc, _ = call(capsys, "--run-id", R1, "--use-site", KEY)
-    assert not any("not used" in r for r in doc["asked_again"])
+    tk = doc["screen"]["token"]
+    rc, doc, _ = call(capsys, "--run-id", R1, "--use-site", KEY, "--i-am-authorised", tk)
+    assert not any("not used" in r for r in doc["asked_again"] or [])
+    assert doc["status"] == "ran" and doc["site"] == KEY                         # the token was kept and accepted
 
 
 def test_a_covering_site_with_a_bad_checksum_or_another_sites_name_in_its_acknowledgement_refuses(

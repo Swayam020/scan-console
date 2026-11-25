@@ -1572,12 +1572,14 @@ def _site_per_network(args, out: dict | None) -> int:
             out["site"] = selection.site
         return _refused(f"quickstart: {selection.reason}; nothing written")
     notes: tuple[str, ...] = ()
+    free = None                      # the key, computed once when --use-site no longer applies
     if args.use_site is not None and not (selection.kind == "exact" and selection.winner.site == args.use_site):
         listed = {i.site for i in selection.items} if selection.kind == "list" else set()
         if args.use_site not in listed:
             # a --use-site that no longer applies is never silently replaced by a scan of another site, and its
             # token is never carried into the scan that replaces it: the call stops on the screen it shows
             note = f"--use-site {args.use_site} not used: it does not cover this network now"
+            free = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)   # once, reused below
             dropped = {**vars(args), "use_site": None, "i_am_authorised": None}
             if selection.kind == "exact":
                 if args.use_site not in {i.site for i in selection.others}:   # no such covering site: choose again
@@ -1586,7 +1588,7 @@ def _site_per_network(args, out: dict | None) -> int:
                          f"site for this network and gateway",)
                 args = argparse.Namespace(**dropped)
             elif selection.kind == "none":                    # nothing to list: the normal screen, line without it
-                if args.use_site != sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac):
+                if args.use_site != free:
                     notes = (note,)
                     args = argparse.Namespace(**dropped)
     if selection.kind == "list":
@@ -1600,7 +1602,7 @@ def _site_per_network(args, out: dict | None) -> int:
             f"  also covers this network, not used: {i.site} ({', '.join(i.allow) or 'unreadable'})",
             *_warning(i, set(w.deny), set(w.fragile))))
         return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also, notes=notes)
-    key = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
+    key = free or sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
     if key is None:
         return _refused(f"quickstart: too many sites for this network ({sitekey.MAX_N + 1} keys are in "
                         f"use); nothing written")
