@@ -244,7 +244,14 @@ def test_the_guard_refuses_plain_shell_text(tmp_path, text):
 
 
 def test_the_fake_form_with_an_executable_is_refused(tmp_path):
-    _assert_refused(tmp_path, [sys.executable, FAKE, "-m", "scanengine.cli"])   # executable=/bin/false
+    # the absolute path, so is_test_fake_argv says yes from any cwd and only the executable clause refuses
+    _assert_refused(tmp_path, [sys.executable, str(REPO_ROOT / FAKE), "-m", "scanengine.cli"])   # executable=/bin/false
+
+
+def test_the_fake_form_through_a_shell_list_is_refused(tmp_path):
+    # a list argv whose argv[1] is the real fake: only the shell clause refuses it (a broken guard
+    # runs `sh -c false`, nothing else)
+    _assert_refused(tmp_path, ["false", str(REPO_ROOT / FAKE), "-m", "scanengine.cli"], shell=True, executable=None)
 
 
 def test_the_guard_checks_the_executable_too(tmp_path):
@@ -779,21 +786,81 @@ def test_fake_widening_on_a_confirm_is_one_stop_never_ran(fake):
 
 
 def test_fake_cover_listing_drafts_and_template_copies(fake):
-    other = _key(NET["cidr"], "02:00:5e:00:00:99")                             # another gateway's family
-    untouched = _key(NET["cidr"], "02:00:5e:00:00:98")
-    for name, fragile in ((other, "192.0.2.50/32\n"), (untouched, "")):
-        d = fake.sites / name
-        d.mkdir()
-        (d / "site.yml").write_text(f"name: {name}\ndisplay_name: Network {NET['cidr']}\n")
-        (d / "scope.allow").write_text(f"{NET['cidr']}\n")
-        (d / "scope.deny").write_text("")
-        (d / "scope.fragile").write_text(fragile)
+    # MINOR-E: the drafts are the fake's own (another gateway's key sites, never confirmed)
+    for mac in ("02:00:5e:00:00:99", "02:00:5e:00:00:98", "02:00:5e:00:00:97"):
+        fake.set_net(**{**NET, "mac": mac})
+        assert fake.call()[0]["site"] == _key(NET["cidr"], mac)
+    with_line, untouched, emptied = (_key(NET["cidr"], m) for m in ("02:00:5e:00:00:99", "02:00:5e:00:00:98",
+                                                                     "02:00:5e:00:00:97"))
+    with (fake.sites / with_line / "scope.fragile").open("a") as f:
+        f.write("192.0.2.50/32\n")
+    (fake.sites / emptied / "scope.fragile").write_text("")                    # empty is not the header: holds lines
     tmpl = fake.sites / "tmpl-copy"
     tmpl.mkdir()
     (tmpl / "site.yml").write_text("name: tmpl-copy\ndisplay_name: Copy\n")
     (tmpl / "scope.allow").write_bytes((REPO_ROOT / "sites" / "example" / "scope.allow").read_bytes())
+    fake.set_net(**NET)
     ask, _ = fake.call()
-    assert [i["site"] for i in ask["cover"]] == [other]                        # QSPN-DRAFT-2: a draft with lines
+    assert sorted(i["site"] for i in ask["cover"]) == sorted([with_line, emptied])   # QSPN-DRAFT-2
+    assert untouched not in [i["site"] for i in ask["cover"]]
+
+
+def test_fake_new_site_warns_when_its_draft_already_holds_lines(fake):
+    # MINOR-D: the second --new-site reuses the draft, which holds the copied lines now: no new union,
+    # a warning for what the covering site holds beyond them, in that file's own order
+    fake.env["FAKE_QS_COVERED"] = json.dumps([{"site": "acme", "allow": NET["cidr"], "fragile": ["192.0.2.50/32"]}])
+    first, _ = fake.call(new_site=True)
+    assert "copied:    fragile 192.0.2.50/32 (from site acme)" in _lines(first)
+    (fake.sites / "acme" / "scope.fragile").write_text("192.0.2.50/32\n192.0.2.70/32\n192.0.2.65/32\n")
+    again, _ = fake.call(new_site=True)
+    assert again["site"] == first["site"]
+    lines = _lines(again)
+    assert not any(line.startswith("copied:") for line in lines)
+    assert ("warning:   site acme holds deny none and fragile 192.0.2.70/32, 192.0.2.65/32: "
+            "not applied to this site, whose own scope is used") in lines
+    assert again["screen"]["binds"]["fragile"] == ["192.0.2.50/32"]
+
+
+NO_GATEWAY_NOTE = ("the default route (192.0.2.1 on eth0) does not lead through eth1: no gateway recorded for "
+                   "198.51.100.0/24 (a move is detected by the address range only)")
+
+
+def test_fake_choose_second_network_is_the_engines(fake):
+    choose, _ = fake.call(env={"FAKE_QS": "choose"})
+    second = choose["proposal"]["networks"][1]
+    assert (second["cidr"], second["iface"], second["gateway_ip"], second["gateway_mac"],
+            second["no_gateway_reason"]) == (OTHER, "eth1", None, None, "route-on-other-interface")
+    assert choose["proposal"]["notes"] == [NO_GATEWAY_NOTE,
+                                           "one network per scan for now: drop the others with --remove CIDR"]
+    picked, _ = fake.call(remove=(NET["cidr"],), env={"FAKE_QS": "choose"})     # the no-gateway one
+    assert picked["status"] == "ask" and picked["screen"]["binds"]["gateway_mac"] is None
+    assert picked["screen"]["binds"]["no_gateway_reason"] == "route-on-other-interface"
+    assert picked["site"] == _key(OTHER, "")
+
+
+def test_fake_ran_names_the_report(fake):
+    token = fake.call()[0]["screen"]["token"]
+    ran, run_id = fake.call(token=token, env={"FAKE_FINISH": "1"})
+    assert ran["report"] == str(fake.runs / ran["site"] / run_id / "report.html")
+    assert Path(ran["report"]).is_file()
+
+
+def test_fake_no_network_is_the_engines_refusal(fake):
+    obj, _ = fake.call(env={"FAKE_QS": "refused"})
+    assert obj["status"] == "refused" and obj["site"] is None
+    prop = obj["proposal"]
+    assert prop["site"] is None and prop["networks"] == [] and prop["removed"] == []
+    assert prop["excluded"] == [{"interface": "eth0 203.0.113.10/24",
+                                 "reason": "public address: external scans use their own path"}]
+    assert (prop["discover_estimate_s"], prop["discover_estimate"]) == (0, "0 s")
+    assert obj["refusals"][-1] == ("scope propose: no network to propose: connect this machine to the "
+                                   "network you want to scan")
+    assert list(fake.sites.iterdir()) == []
+
+
+def test_fake_widened_lists_every_held_line(fake):
+    ask, _ = fake.call(env={"FAKE_QS_WIDENED": "192.0.2.0/25,203.0.113.0/24"})
+    assert ask["widened"] == {"was": ["192.0.2.0/25", "203.0.113.0/24"], "now": NET["cidr"]}
 
 
 def test_fake_texts_match_the_engine(fake):

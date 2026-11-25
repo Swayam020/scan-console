@@ -45,14 +45,16 @@ Env switches (set by the test's launcher):
                         gateway 192.0.2.1). "gateway": null = no gateway (no MAC: a CIDR-only key);
                         a gateway with "mac": "" = half a read (refused, retry)
   FAKE_QS=MODE          ask (default) | choose: the host has a second network (198.51.100.0/24, or
-                        203.0.113.0/24 when that is the first), so a call that removes neither
+                        203.0.113.0/24 when that is the first) on eth1 with no gateway (the default
+                        route leads through eth0: propose's note), so a call that removes neither
                         answers `choose` and one that removes one goes on with the other |
                         managed: a managed site (`client-managed`) covers the network, so the call
-                        is refused after the choice, naming it | refused: a detection-time refusal,
-                        nothing written | none: no object at all, exit 0 | garbled: a cut-off
+                        is refused after the choice, naming it | refused: no network to propose (a
+                        siteless proposal of nothing, one public interface excluded), nothing written | none: no object at all, exit 0 | garbled: a cut-off
                         object, exit 2 | crash: a traceback, exit 1 (never `widened`: QSPN-WIDEN-2)
-  FAKE_QS_WIDENED=CIDR  plants CIDR (narrower) into the key site's scope.allow once, so the next scope
-                        write really rewrites it: that call shows `widened` {was: [CIDR], now: cidr}
+  FAKE_QS_WIDENED=CIDR[,CIDR…]  plants these lines into the key site's scope.allow once, so the next
+                        scope write really rewrites it: when any is inside the network, that call
+                        shows `widened` {was: [every planted line], now: cidr}
                         and its line; with a token it is the ONE-STOP (below), never `ran`
   FAKE_QS_ONESTOP=1     the first confirm whose token matches answers `ask` again with the same token
                         and asked_again ["this call changed the scope: confirm this screen again"],
@@ -122,6 +124,14 @@ TOKEN_MISMATCH = "the token does not match: the screen changed"
 QUICKSTART_STOPPED = "no acknowledgement written; nothing scanned"
 ONE_NETWORK = "one network per scan for now: drop the others with --remove CIDR"   # onboarding.ONE_NETWORK
 ONE_STOP = "this call changed the scope: confirm this screen again"
+NO_NETWORK = "no network to propose: connect this machine to the network you want to scan"   # onboarding
+NG_OTHER_IFACE = "route-on-other-interface"
+NO_NETWORK_EXCLUDED = [{"interface": "eth0 203.0.113.10/24",
+                        "reason": "public address: external scans use their own path"}]
+PROPOSED_MARK = "# written by scan scope propose"            # onboarding.PROPOSED_MARK: a scope.allow ours
+PROPOSED_NOTE = ("# This machine's own network, as scan scope propose found it. One CIDR per line; '#' starts\n"
+                 "# a comment. Deny beats allow. To keep a hand edit, delete the first line: scan scope\n"
+                 "# propose --write then refuses this file without --replace.\n")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_ALLOW = REPO_ROOT / "sites" / TEMPLATE_SITE / "scope.allow"
 HEADER = "# one CIDR per line\n"            # the fake's deny/fragile header (the engine's: the template's comments)
@@ -184,10 +194,11 @@ class Call:
         args, mode = self.args, os.environ.get("FAKE_QS", "ask")
         if not run_id_ok(args.run_id):
             return self.refuse(f"quickstart: --run-id {args.run_id!r} is not a run id; nothing written")
-        if mode == "refused":
-            return self.refuse("scope propose: no network to propose (fake refusal); nothing written")
+        if mode == "refused":                     # no network: a siteless proposal of nothing (the engine's)
+            self.out["proposal"] = proposal([], [], site=None, excluded=NO_NETWORK_EXCLUDED)
+            return self.refuse(f"scope propose: {NO_NETWORK}")
         first = read_net()
-        proposed = [first, second_net(first["cidr"])] if mode == "choose" else [first]
+        proposed = [first, second_net(first)] if mode == "choose" else [first]
         known = [n["cidr"] for n in proposed]
         for cidr in args.remove:
             if cidr not in known:
@@ -292,7 +303,7 @@ class Call:
         if write_scope:
             widen = os.environ.get("FAKE_QS_WIDENED")
             if widen and not (d / WIDENED_MARK).exists():      # plant the narrower allow once: a real rewrite
-                (d / "scope.allow").write_text(f"{widen}\n")
+                (d / "scope.allow").write_text(allow_text(widen.split(",")))
                 (d / WIDENED_MARK).write_text("")
             before = scope_bytes(d)
             if not holds_lines(d):
@@ -313,9 +324,9 @@ class Call:
                 old = load_cidrs(allow)
             except ValueError:
                 old = []
-            if allow.read_bytes() != f"{net['cidr']}\n".encode():   # scope propose --write: the one network
+            if allow.read_bytes() != allow_text([net["cidr"]]).encode():   # scope propose --write: one network
                 held = [str(n) for n in old if str(n) != net["cidr"]]
-                allow.write_text(f"{net['cidr']}\n")
+                allow.write_text(allow_text([net["cidr"]]))
             self.out["proposal"] = proposal(self.proposed, self.args.remove, site=name,
                                             written=allow.read_bytes() != before[0], replaced=held)
             own = {f: set(canon(load_cidrs(d / f))) for f in ("scope.deny", "scope.fragile")}
@@ -325,7 +336,8 @@ class Call:
         binds, preset = snapshot(d, name, net)
         reasons = check_ack(d, binds) or []
         new = ipaddress.IPv4Network(net["cidr"])
-        was = [h for h in held if ipaddress.IPv4Network(h).subnet_of(new)]
+        # R: once any held line is inside the new network, every held line is named
+        was = held if any(ipaddress.IPv4Network(h).subnet_of(new) for h in held) else []
         if was:                                                   # QSPN-WIDEN-2: ONE screen, never a status
             extra = (*extra, f"  widened:   scope.allow held {', '.join(was)} and now holds all of {new}")
             self.out["widened"] = {"was": was, "now": str(new)}
@@ -377,6 +389,9 @@ class Call:
             for stage in state.stages.values():
                 stage.state = "done"
             state.save(run_dir)
+            report = run_dir / "report.html"
+            report.write_text("<!doctype html><title>fake report</title>\n")
+            self.out["report"] = str(report)
             return 0
         # one tool-like child in its own session (pid == pgid), recorded as the guard records it
         tool = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -405,21 +420,28 @@ def read_net() -> dict:
     net = json.loads(Path(path).read_text()) if path else dict(DEFAULT_NET)
     gateway = net.get("gateway")
     return {"cidr": str(ipaddress.IPv4Network(net["cidr"])), "gateway": gateway,
-            "mac": (net.get("mac") or "").lower() if gateway else ""}
+            "mac": (net.get("mac") or "").lower() if gateway else "", "iface": "eth0",
+            "reason": None if gateway else NG_NO_ROUTE, "note": None}
 
 
-def second_net(first: str) -> dict:
-    cidr = next(c for c in SECOND_NETS if c != first)
-    return {"cidr": cidr, "gateway": str(ipaddress.ip_network(cidr).network_address + 1), "mac": SECOND_MAC}
+def second_net(first: dict) -> dict:
+    """The host's second network as the engine reads it: on eth1, no gateway, because the default
+    route leads through the first network's interface (with propose's note saying so)."""
+    cidr = next(c for c in SECOND_NETS if c != first["cidr"])
+    if first["gateway"] is None:
+        return {"cidr": cidr, "gateway": None, "mac": "", "iface": "eth1", "reason": NG_NO_ROUTE, "note": None}
+    note = (f"the default route ({first['gateway']} on {first['iface']}) does not lead through eth1: no gateway "
+            f"recorded for {cidr} (a move is detected by the address range only)")
+    return {"cidr": cidr, "gateway": None, "mac": "", "iface": "eth1", "reason": NG_OTHER_IFACE, "note": note}
 
 
 def network_item(net: dict) -> dict:
     """scopeprop.Network as the siteless proposal prints it."""
     n = ipaddress.ip_network(net["cidr"])
     scanner = n.network_address + (10 if n.num_addresses > 12 else 1)
-    return {"cidr": net["cidr"], "iface": "eth0", "scanner_ip": str(scanner), "gateway_ip": net["gateway"],
+    return {"cidr": net["cidr"], "iface": net["iface"], "scanner_ip": str(scanner), "gateway_ip": net["gateway"],
             "gateway_mac": net["mac"] or None, "address_count": max(n.num_addresses - 3, 0),
-            "no_gateway_reason": None if net["gateway"] else NG_NO_ROUTE}
+            "no_gateway_reason": None if net["mac"] else net["reason"]}
 
 
 def discover_text(networks: list[dict]) -> tuple[int | None, str]:
@@ -430,13 +452,14 @@ def discover_text(networks: list[dict]) -> tuple[int | None, str]:
 
 
 def proposal(proposed: list[dict], remove: list[str], *, site: str | None, written: bool = False,
-             replaced: list[str] = ()) -> dict:
+             replaced: list[str] = (), excluded: list[dict] = ()) -> dict:
     """cli._siteless_proposal (site null), or the propose object of the key site's scope write."""
     networks = [n for n in proposed if n["cidr"] not in remove]
     seconds, text = discover_text(networks)
     return {"site": site, "networks": [network_item(n) for n in networks],
-            "removed": [n["cidr"] for n in proposed if n["cidr"] in remove], "excluded": [],
-            "notes": [ONE_NETWORK] if len(networks) > 1 else [], "discover_estimate_s": seconds,
+            "removed": [n["cidr"] for n in proposed if n["cidr"] in remove], "excluded": list(excluded),
+            "notes": [n["note"] for n in proposed if n["note"]] + ([ONE_NETWORK] if len(networks) > 1 else []),
+            "discover_estimate_s": seconds,
             "discover_estimate": text, "written": written, "unchanged": site is not None and not written,
             "replaced": list(replaced)}
 
@@ -459,7 +482,23 @@ def site_state(sites: Path, runs: Path, name: str) -> str:
         return "in_use"
     if (d / "engagements").is_dir() and any((d / "engagements").glob("*.yml")):
         return "in_use"
+    allow = d / "scope.allow"
+    if not (allow.is_file() and ours_to_rewrite(allow)):
+        return "in_use"
     return "orphan"
+
+
+def ours_to_rewrite(allow: Path) -> bool:
+    """onboarding._ours_to_rewrite: empty, the template's own copy, or first line PROPOSED_MARK."""
+    data = allow.read_bytes()
+    if not data.strip() or (TEMPLATE_ALLOW.is_file() and data == TEMPLATE_ALLOW.read_bytes()):
+        return True
+    return data.decode(errors="replace").splitlines()[0].strip() == PROPOSED_MARK
+
+
+def allow_text(cidrs) -> str:
+    """scope.allow as scope propose --write leaves it: marked ours, then the network."""
+    return f"{PROPOSED_MARK}\n{PROPOSED_NOTE}" + "".join(f"{c}\n" for c in cidrs)
 
 
 def free_key(sites: Path, runs: Path, net: dict) -> str | None:
@@ -520,8 +559,8 @@ def scope_bytes(d: Path) -> tuple:
 
 
 def holds_lines(d: Path) -> bool:
-    """sitekey.holds_lines: deny or fragile holds anything beyond an empty file or the bare header."""
-    return any(not (d / f).is_file() or (d / f).read_bytes() not in (b"", HEADER.encode())
+    """sitekey.holds_lines: deny or fragile holds anything beyond the bare header (an empty file holds lines)."""
+    return any(not (d / f).is_file() or (d / f).read_bytes() != HEADER.encode()
                for f in ("scope.deny", "scope.fragile"))
 
 
@@ -589,7 +628,7 @@ def snapshot(d: Path, name: str, net: dict) -> tuple[dict, str]:
     """authorisation.Snapshot.hashed() of this site and network, and the preset label."""
     resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
     binds = {"cidr": net["cidr"], "site": name, "gateway_mac": net["mac"] or None,
-             "no_gateway_reason": None if net["mac"] else (None if net["gateway"] else NG_NO_ROUTE),
+             "no_gateway_reason": None if net["mac"] else net["reason"],
              "deny": canon(load_cidrs(d / "scope.deny")), "fragile": canon(load_cidrs(d / "scope.fragile")),
              "intensity": {k: getattr(resolved, k) for k in KEYS},
              "statement_sha256": hashlib.sha256(STATEMENT.encode()).hexdigest(), "version": ACK_VERSION}
@@ -691,7 +730,7 @@ def covering_sites(sites: Path, runs: Path, net: dict) -> list[dict]:
         deny, fragile = load_cidrs(d / "scope.deny"), load_cidrs(d / "scope.fragile")
         items.append({"site": name, "display_name": display, "created": created, "created_kind": kind,
                       "last_scan": _last_scan(runs / name), "allow": lines, "deny_lines": len(deny),
-                      "deny": canon(deny), "fragile": canon(fragile),
+                      "deny": [str(n) for n in deny], "fragile": [str(n) for n in fragile],   # file order
                       "fragile_lines": len(fragile), "why": why,
                       "managed": (d / "engagements").is_dir() and any((d / "engagements").glob("*.yml")),
                       "exact": bool(net["mac"]) and name in keys
