@@ -35,7 +35,7 @@ STOPPED = "no acknowledgement written; nothing scanned"
 
 
 @pytest.fixture
-def fresh(tmp_path, monkeypatch):
+def fresh(tmp_path, monkeypatch, host_backstop):
     """A machine with no site yet: sites, runs, config, tools, the vendor table, the timezone link
     and the environment probes all under tmp_path. Nothing of this machine is read."""
     sites = tmp_path / "sites"
@@ -44,6 +44,8 @@ def fresh(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))        # ~/nuclei-templates lands here
     monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(cli, "local_ips", lambda: set())
+    monkeypatch.setattr(cli, "scanner_route_for",     # run start's `ip route get`: never the real host
+                        lambda *a, **k: ("192.0.2.10", "eth0"))
     monkeypatch.setattr(cli.tools, "inventory",
                         lambda search=None, probe=False: dict(DOCTOR_INFOS))
     monkeypatch.setattr(oui, "DEFAULT_OUI", plant_oui(tmp_path / "oui.csv"))
@@ -56,6 +58,15 @@ def fresh(tmp_path, monkeypatch):
     link.symlink_to(f"/usr/share/zoneinfo/{ZONE}")
     monkeypatch.setattr(onboarding, "LOCALTIME", link)
     return tmp_path
+
+
+def test_fresh_refuses_a_host_command_through_hostnet_subprocess(fresh, request):
+    from scanengine import hostnet
+    with pytest.raises(AssertionError, match="host command"):
+        hostnet.subprocess.run(["true"])
+    calls = request.getfixturevalue("host_backstop")          # the one `fresh` itself installed
+    assert calls == [["true"]]
+    calls.clear()
 
 
 def quiet_network(monkeypatch) -> list:

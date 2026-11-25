@@ -652,9 +652,10 @@ def test_screen_prints_exactly_what_the_token_hashes(env):
         lines = authorisation.screen(site, n, snap)
         text = "\n".join(lines)
         hashed = snap.hashed()
-        assert set(hashed) == {"cidr", "gateway_mac", "no_gateway_reason", "deny", "fragile", "intensity",
-                               "statement_sha256", "version"}
+        assert set(hashed) == {"cidr", "site", "gateway_mac", "no_gateway_reason", "deny", "fragile",
+                               "intensity", "statement_sha256", "version"}
         assert f"network:   {hashed['cidr']} " in text
+        assert f"  site:      {hashed['site']}" in lines
         assert (hashed["gateway_mac"] or hashed["no_gateway_reason"]) in text
         assert f"deny:      {', '.join(hashed['deny'])}" in text and hashed["deny"] == ["192.0.2.1/32",
                                                                                          "192.0.2.9/32"]
@@ -951,13 +952,62 @@ def test_token_commits_to_the_version(env, monkeypatch):
 
 
 def test_token_is_canonical(env):
-    """(d) comments, blank lines, duplicates and order change nothing; the parsed values do."""
+    """(d) comments, blank lines, duplicates and order change nothing; the parsed values do. ONE site:
+    the site is part of every token (QSPN-BIND-25N), so two sites can never share one."""
     sites, _ = env
     a = make_site(sites, name="lab", deny=("192.0.2.1/32", "192.0.2.9/32"))
-    b = make_site(sites, name="lab2", deny=("192.0.2.9/32", "192.0.2.1/32", "192.0.2.1/32"))
-    (b.dir / "scope.deny").write_text((b.dir / "scope.deny").read_text() + "\n# a note\n\n")
-    assert network_token(a, net(**A)) == network_token(b, net(**A))
-    assert snapshot(b, net(**A)).deny == ("192.0.2.1/32", "192.0.2.9/32")
+    before = network_token(a, net(**A))
+    (a.dir / "scope.deny").write_text("# test scope\n192.0.2.9/32\n192.0.2.1/32\n192.0.2.1/32\n"
+                                      "# a note\n\n")
+    assert network_token(a, net(**A)) == before
+    assert snapshot(a, net(**A)).deny == ("192.0.2.1/32", "192.0.2.9/32")
+
+
+def test_token_binds_the_site(env):
+    """QSPN-BIND-25N: A's token never acknowledges an otherwise identical site B."""
+    sites, _ = env
+    a = make_site(sites, name="lab")
+    b = make_site(sites, name="lab2")
+    assert snapshot(a, net(**A)).site == "lab" and snapshot(b, net(**A)).site == "lab2"
+    assert network_token(a, net(**A)) != network_token(b, net(**A))
+    with pytest.raises(AuthorisationError, match="token"):
+        acknowledge(b, net(**A), token=network_token(a, net(**A)), now=NOW)
+    assert not (b.dir / ACK_FILE).exists()
+
+
+def test_screen_refuses_a_snapshot_of_another_site_or_network(env):
+    """A cover-screen mix-up (T5/T6) is caught where it would be shown: never print site A's token under B."""
+    sites, _ = env
+    a, b = make_site(sites, name="lab"), make_site(sites, name="lab2")
+    with pytest.raises(AuthorisationError, match="never shown"):
+        authorisation.screen(b, net(**A), snapshot(a, net(**A)))
+    with pytest.raises(AuthorisationError, match="never shown"):
+        authorisation.screen(a, net(**B), snapshot(a, net(**A)))
+    assert authorisation.screen(a, net(**A), snapshot(a, net(**A)))
+
+
+def test_screen_shows_the_site_label(env):
+    sites, _ = env
+    site = make_site(sites, name="lab")
+    assert "  site:      lab" in authorisation.screen(site, net(**A))
+
+
+def test_pre_upgrade_screen_token_asks_once_more(env, monkeypatch, capsys):
+    """A token hashed WITHOUT `site` (a screen opened before the upgrade): rc 2, a new token, nothing
+    written."""
+    sites, runs = env
+    site = make_site(sites, name="lab")
+    hashed = snapshot(site, net(**A)).hashed()
+    assert hashlib.sha256(json.dumps(hashed, sort_keys=True, separators=(",", ":")).encode()
+                          ).hexdigest()[:8] == network_token(site, net(**A))   # the formula the old token leaves
+    old = {k: v for k, v in hashed.items() if k != "site"}
+    old_token = hashlib.sha256(json.dumps(old, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:8]
+    assert old_token != network_token(site, net(**A))
+    before = sorted(p.name for p in site.dir.iterdir())
+    rc = run_cli(monkeypatch, texts(**A), "--site", "lab", "--i-am-authorised", old_token)
+    cap = capsys.readouterr()
+    assert rc == 2 and f"  token: {network_token(site, net(**A))}" in cap.out      # the new token is shown
+    assert sorted(p.name for p in site.dir.iterdir()) == before and audit_lines(runs) == []
 
 
 def test_bad_scope_line_refuses(env, monkeypatch, capsys):

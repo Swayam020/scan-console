@@ -30,14 +30,19 @@
                                       acknowledgement (scan site authorise) of the one network
                                       this machine is on now; it scans scope.allow's one CIDR (or
                                       a --range inside it), names refused, for at most 8 h
-  scan quickstart [--site NAME] [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN]
-                  [--run-id ID] [--json]
+  scan quickstart [--site NAME | --site-per-network [--use-site NAME | --new-site]]
+                  [--profile standard] [--remove CIDR]… [--i-am-authorised TOKEN] [--run-id ID] [--json]
                                       one command from a fresh machine to a report (Z0.4): the site
                                       (default `local`) made if missing, this machine's network
                                       proposed and written as its scope.allow, the one-time
                                       acknowledgement screen and token when the network is not
                                       acknowledged yet (exit 2 until the token is given back), then
-                                      a free run and the report's path. Never asks per scan.
+                                      a free run and the report's path. Never asks per scan, except under
+                                      --site-per-network: every call there asks (a screen and token; a cover ask has a token per listed site, none of its own),
+                                      detects the network first, files the scan under that network's own
+                                      site (net-<hash of CIDR + gateway MAC>), lists any other site that
+                                      already covers it (--use-site NAME --i-am-authorised <that site's token> uses one as it stands; --new-site
+                                      makes another) and copies their deny/fragile lines into a new site.
                                       --run-id: the run's id, as `scan run --run-id` (the console
                                       picks it to watch the folder); --json: stdout carries one
                                       JSON object at exit and nothing else (the console's P3
@@ -182,7 +187,8 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
-from scanengine.intensity import (approval_intensity, resolve_intensity, speed_summary,
+from scanengine import sitecover, sitekey
+from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
                                   tls_parallel_source)
 from scanengine.inventory import agent_active
 from scanengine.pipeline import POST_STAGES, STAGE_ORDER, run_pipeline
@@ -1087,7 +1093,8 @@ def _new_site(args) -> Path:
                                  nuclei_templates=(args.nuclei_templates
                                                    or onboarding.DEFAULT_NUCLEI_TEMPLATES),
                                  siem_host=args.siem_host, credential_file=args.credential_file,
-                                 report_org=args.report_org, report_footer=args.report_footer)
+                                 report_org=args.report_org, report_footer=args.report_footer,
+                                 created=datetime.now().astimezone().isoformat(timespec="seconds"))
     return onboarding.new_site(sites_dir(), draft)     # where sites live, read at call time
 
 
@@ -1108,7 +1115,8 @@ QUICKSTART_STOPPED = "no acknowledgement written; nothing scanned"
 
 
 def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, label: str,
-                 again: str, scans: bool = False, out: dict | None = None) -> int:
+                 again: str, scans: bool = False, out: dict | None = None,
+                 extra: tuple[str, ...] = ()) -> int:
     """`scan site authorise`'s screen and write, for `scan quickstart` too: one
     `authorisation.snapshot` read after the scope is written, its `screen` printed, and only that
     snapshot's token acknowledges (ONECLICK-4). 0 = acknowledged; 2 = stopped, nothing written,
@@ -1116,11 +1124,16 @@ def _acknowledge(site: Site, network: scopeprop.Network, token: str | None, *, l
     by address but not yet by MAC gets the retry line and no token [R2:N4]. `scans` says the
     caller would scan next, so a stop says nothing was scanned either. `out` (quickstart --json)
     gets the screen's lines, the values the token hashes, the preset label and, only when this call
-    stops to ask, the token it will check on the next call; and the file when one is written."""
+    stops to ask, the token it will check on the next call; and the file when one is written. `extra`
+    is shown, and put in `screen.lines`, just before the token line: words only, never hashed (the
+    `widened:` line of `--site-per-network`)."""
     if network.gateway_ip is not None and network.gateway_mac is None:
         return _refused(f"{label}: {authorisation.GATEWAY_RETRY}")   # no token for half a read
     snap = authorisation.snapshot(site, network)     # one read: what the screen prints is what is hashed
     lines = authorisation.screen(site, network, snap)
+    if extra:
+        at = len(lines) - 1 if lines and lines[-1].lstrip().startswith("token:") else len(lines)
+        lines = [*lines[:at], *extra, *lines[at:]]
     for line in lines:
         print(line)
     token_now = snap.token
@@ -1290,11 +1303,16 @@ QUICKSTART_PROFILE = "standard"
 def _quickstart_line(args, *removed: str) -> str:
     """The exact `scan quickstart` line that repeats this one (its site, a profile other than the
     default, every --remove, plus `removed`), for a stop to print as what to type next."""
-    parts = ["scan", "quickstart", "--site", args.site]
+    parts = ["scan", "quickstart"]
+    parts += ["--site-per-network"] if args.site_per_network else ["--site", args.site]
     if args.profile != QUICKSTART_PROFILE:
         parts += ["--profile", args.profile]
-    for cidr in [*args.remove, *removed]:
+    for cidr in dict.fromkeys([*args.remove, *removed]):          # each once, in order
         parts += ["--remove", cidr]
+    if getattr(args, "new_site", False):
+        parts += ["--new-site"]
+    if getattr(args, "use_site", None):
+        parts += ["--use-site", args.use_site]
     return " ".join(parts)
 
 
@@ -1326,12 +1344,16 @@ def cmd_quickstart(args) -> int:
     A ValueError or OSError (main()'s one-line refusals) still gives the object; any other error
     gives none, and a caller reads no object as a failure."""
     global _REFUSALS
+    if args.site is None and not args.site_per_network:
+        args.site = QUICKSTART_SITE              # the old path's default, resolved before anything reads it
     if not args.json:
         return _quickstart(args, None)
-    out = {"status": "refused", "site": args.site, "profile": args.profile,
+    out = {"status": "refused", "site": None if args.site_per_network else args.site, "profile": args.profile,
            "site_created": False, "proposal": None, "choices": [], "asked_again": [],
            "screen": None, "again": None, "acknowledged": None, "widened": None,
            "run_id": None, "run_dir": None, "report": None}
+    if args.site_per_network:                    # QSPN-KEYS-25N: on every flag-mode object, on none without
+        out.update(cover=None, cover_new=None)
     real = sys.stdout
     _REFUSALS = refusals = []
     try:
@@ -1367,6 +1389,12 @@ def _quickstart(args, out: dict | None) -> int:
     if args.run_id is not None and not run_id_ok(args.run_id):
         return _refused(f"quickstart: run id {args.run_id!r} is not a run id: 20261112_145000, "
                         f"or 20261112_145000-2; nothing written")
+    if args.site_per_network:
+        return _site_per_network(args, out)
+    if args.use_site is not None or args.new_site:
+        if out is not None:
+            out["site"] = None                   # no site is named by a refusal of the flag's own follow-ups
+        return _refused("quickstart: --use-site and --new-site belong to --site-per-network; nothing written")
     # minor 1 (review): before the site is made, so "nothing written" holds for a new site too
     if args.run_id is not None and (runs_dir() / args.site / args.run_id).exists():
         return _refused(f"quickstart: run {args.run_id} already exists under "
@@ -1441,7 +1469,13 @@ def _quickstart(args, out: dict | None) -> int:
                             f"scope.allow, delete its first line, then use scan run --site {site.name}")
         if args.i_am_authorised is not None:
             print("already acknowledged: --i-am-authorised not used")
-    argv = ["run", "--site", args.site, "--profile", args.profile]
+    return _run_and_report(args, out, args.site)
+
+
+def _run_and_report(args, out: dict | None, site_name: str) -> int:
+    """Step 4-5 of quickstart for `site_name`: `scan run` in free mode (its own gate judges the
+    acknowledgement again), then the report's path."""
+    argv = ["run", "--site", site_name, "--profile", args.profile]
     if args.run_id is not None:
         argv += ["--run-id", args.run_id]
     run = build_parser().parse_args(argv)
@@ -1457,6 +1491,256 @@ def _quickstart(args, out: dict | None) -> int:
         html = run_dir / "report.html"
         print(f"report: {html}" if html.is_file() else f"no report in {run_dir}: its run.json says why")
     return rc
+
+
+def _siteless_proposal(proposal, remove) -> dict:
+    """`scan scope propose --json`'s object built with no site (spec §6.1): the default intensity for the
+    discover estimate, `site` null, nothing written. For `choose` and the 0-network refusal."""
+    networks = [n for n in proposal.networks if n.cidr not in remove]
+    notes = list(proposal.notes) + ([ONE_NETWORK] if len(networks) > 1 else [])
+    resolved, _ = resolve_intensity(DEFAULT_INTENSITY)
+    seconds = estimate.estimate("discover", {"targets": sum(n.address_count for n in networks)}, resolved)
+    return {"site": None,
+            "networks": [{**asdict(n), "gateway_mac": n.gateway_mac and n.gateway_mac.lower()}
+                         for n in networks],
+            "removed": [n.cidr for n in proposal.networks if n.cidr in remove],
+            "excluded": [{"interface": what, "reason": why} for what, why in proposal.excluded],
+            "notes": notes, "discover_estimate_s": seconds,
+            "discover_estimate": estimate.duration_text(seconds) if seconds is not None else "unknown",
+            "written": False, "unchanged": False, "replaced": []}
+
+
+def _site_per_network(args, out: dict | None) -> int:
+    """`scan quickstart --site-per-network`, (spec §3-§5): detection first (steps 1-5), nothing is written until
+    one network is chosen; then the cover scan and the chosen site (`_cover_ask`, `_scan_site`). Every call
+    that would scan stops at its own screen and token. The run-id SHAPE was checked by the caller."""
+    if args.site is not None:
+        return _refused("quickstart: choose one of --site and --site-per-network; nothing written")
+    if args.use_site is not None and args.new_site:
+        return _refused("quickstart: --use-site and --new-site exclude each other; nothing written")
+    if args.use_site is not None and not NAME_RE.fullmatch(args.use_site):
+        return _refused(f"quickstart: --use-site {args.use_site!r} is not a site name; nothing written")
+    host = scopeprop.read_host()                      # one read: the proposal, and the screen later
+    proposal = scopeprop.propose(*host)
+    proposed = [n.cidr for n in proposal.networks]
+    for cidr in args.remove:
+        if cidr not in proposed:
+            return _refused(f"scope propose: --remove {cidr} is not in the proposal "
+                            f"({', '.join(proposed) or 'no network'}); nothing written")
+    networks = [n for n in proposal.networks if n.cidr not in args.remove]
+    if out is not None:
+        out["proposal"] = _siteless_proposal(proposal, args.remove)
+    if not networks:
+        return _refused("scope propose: " + ("every proposed network was removed: no network to write"
+                                             if proposal.networks else onboarding.NO_NETWORK))
+    if len(networks) > 1:
+        for keep in networks:
+            others = [n.cidr for n in networks if n is not keep]
+            print(f"quickstart: to scan {keep.cidr}, run {_quickstart_line(args, *others)}", file=sys.stderr)
+            if out is not None:
+                out["choices"].append({"cidr": keep.cidr,
+                                       "remove": list(dict.fromkeys([*args.remove, *others]))})
+        if out is not None:
+            out["status"] = "choose"
+        return _refused(f"scope propose: {ONE_NETWORK}")
+    (network,) = networks
+    if network.gateway_ip is not None and network.gateway_mac is None:
+        return _refused(f"quickstart: {authorisation.GATEWAY_RETRY}")      # no stable key for half a read
+    if args.run_id is not None:
+        taken = next(iter(sorted(runs_dir().glob(f"*/{args.run_id}"))), None)
+        if taken is not None:
+            return _refused(f"quickstart: run {args.run_id} already exists under {taken.parent}; "
+                            f"nothing written")
+    try:
+        sitekey.site_key(network.cidr, network.gateway_mac)   # a gateway that is not a MAC: refused here, named
+    except ValueError:
+        return _refused(f"quickstart: the gateway's link-layer address {network.gateway_mac!r} is not a "
+                        f"MAC address; nothing written")
+    try:
+        items = sitecover.covering_sites(sites_dir(), runs_dir(), network)
+        selection = sitecover.select(items, network)
+    except sitecover.CoverRefused as exc:
+        if out is not None:
+            out["site"] = exc.site or None
+        return _refused(f"quickstart: {exc}")
+    if args.new_site:                # the user chose a new site: other coverers are ignored, a managed one is not
+        selection = sitecover.Selection("refused", site=min(i.site for i in items if i.managed),
+                                        reason="a managed site covers this network") \
+            if any(i.managed for i in items) else sitecover.Selection("none")
+    if selection.kind == "refused":
+        if out is not None:
+            out["site"] = selection.site
+        return _refused(f"quickstart: {selection.reason}; nothing written")
+    if selection.kind == "list":
+        return _cover_ask(args, out, host, network, selection.items)
+    if selection.kind == "exact":    # the one confirmed site for this network and gateway: used as it stands
+        w = selection.winner
+        also = tuple(line for i in selection.others for line in (
+            f"  also covers this network, not used: {i.site} ({', '.join(i.allow) or 'unreadable'})",
+            *_warning(i, set(w.deny), set(w.fragile))))
+        return _scan_site(args, out, host, network, selection.winner.site, write_scope=False, extra=also)
+    key = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac)
+    if key is None:
+        return _refused(f"quickstart: too many sites for this network ({sitekey.MAX_N + 1} keys are in "
+                        f"use); nothing written")
+    created = not (sites_dir() / key).exists()
+    if created:
+        d = _new_site(build_parser().parse_args(
+            ["site", "new", key, "--display-name", f"Network {network.cidr}"]))
+        print(f"site {key}: created {d}")
+        if out is not None:
+            out["site_created"] = True
+    return _scan_site(args, out, host, network, key, write_scope=True, cover_items=items)
+
+
+def _cover_ask(args, out: dict | None, host, network, items) -> int:
+    """The cover ask (spec §4.3): every covering site listed with its own "use" and token, plus new site
+    and cancel; one `ask`, `screen.token` null. `--use-site NAME` with that site's own fresh token scans
+    that site as it stands; anything else (a stale token, another site's token, an unlisted name, a plain
+    --i-am-authorised) answers this ask again: no scan, no acknowledgement, nothing written."""
+    base = _quickstart_line(argparse.Namespace(**{**vars(args), "new_site": False, "use_site": None}))
+    cover, lines, reasons, tokens = [], [], [], {}
+    for it in items:
+        when = it.created[:16].replace("T", " ") + (" (modified)" if it.created_kind == "modified" else "")
+        scan = it.last_scan[:16].replace("T", " ") if it.last_scan else "none"
+        lines += [f"site {it.site} ({it.display_name}, created {when}, last scan {scan}) already covers "
+                  f"this network",
+                  f"  its own scope applies as it stands: scope.allow {', '.join(it.allow) or 'unreadable'}, "
+                  f"scope.deny {it.deny_lines} lines, scope.fragile {it.fragile_lines} lines",
+                  "  nothing is written to it"]
+        use = None
+        if it.use_ok:
+            site = load_site(it.site)
+            try:
+                snap = authorisation.snapshot(site, network)
+                ack = authorisation.load_acknowledgement(site)
+            except authorisation.AuthorisationError as exc:
+                if out is not None:
+                    out["site"] = it.site
+                return _refused(f"quickstart: site {it.site}: {exc}")
+            lines += authorisation.screen(site, network, snap)
+            tokens[it.site] = snap.token
+            use = {"again": f"{base} --use-site {it.site} --i-am-authorised {snap.token}",
+                   "token": snap.token, "binds": snap.hashed()}
+            if ack is not None:
+                reasons += [f"{it.site}: {p}" for p in authorisation.check_ack(ack, site, network)
+                            if p != authorisation.GATEWAY_RETRY]
+        else:
+            lines.append(f"  cannot be used: {it.why}")
+        cover.append({"site": it.site, "display_name": it.display_name, "created": it.created,
+                      "created_kind": it.created_kind, "last_scan": it.last_scan, "why": it.why,
+                      "scope": {"allow": list(it.allow), "deny_lines": it.deny_lines,
+                                "fragile_lines": it.fragile_lines}, "use": use})
+    if args.use_site is not None and tokens.get(args.use_site) is not None \
+            and args.i_am_authorised == tokens[args.use_site]:
+        return _scan_site(args, out, host, network, args.use_site, write_scope=False)
+    can_make = sitekey.free_key(sites_dir(), runs_dir(), network.cidr, network.gateway_mac) is not None
+    cover_new = {"again": f"{base} --new-site"} if can_make else None
+    lines.append(f"new site: a new site for this network: {base} --new-site" if can_make else
+                 "no more sites can be made for this network: use one of the sites above "
+                 "(scan run --site <name>), or remove an old site")
+    lines.append("cancel: do nothing; nothing has been written")
+    for line in lines:
+        print(line)
+    for reason in reasons:
+        print(f"quickstart: asks again: {reason}")
+    if out is not None:
+        out.update(status="ask", cover=cover, cover_new=cover_new, asked_again=list(reasons), again=None,
+                   screen={"lines": lines, "binds": None, "preset": None, "token": None})
+    return _refused(f"quickstart: {len(items)} site(s) already cover this network: choose one, or make a "
+                    f"new site; nothing scanned")
+
+
+def _scope_bytes(site_dir: Path) -> tuple:
+    """The bytes of the three scope files a call can write (None for a missing one)."""
+    return tuple((site_dir / f).read_bytes() if (site_dir / f).is_file() else None
+                 for f in ("scope.allow", "scope.deny", "scope.fragile"))
+
+
+def _warning(item, own_deny: set, own_fragile: set) -> list[str]:
+    """`warning:` for the lines a covering site holds that this site lacks (set difference); none when
+    it lacks nothing. Never hashed: the site's own confirmed scope is what is used."""
+    deny = [c for c in item.deny if c not in own_deny]
+    fragile = [c for c in item.fragile if c not in own_fragile]
+    if not (deny or fragile):
+        return []
+    return [f"  warning:   site {item.site} holds deny {', '.join(deny) or 'none'} and fragile "
+            f"{', '.join(fragile) or 'none'}: not applied to this site, whose own scope is used"]
+
+
+def _scan_site(args, out: dict | None, host, network, name: str, *, write_scope: bool,
+               extra: tuple[str, ...] = (), cover_items=()) -> int:
+    """From a chosen site on (spec §5): the scope is written only for a site we made (`write_scope`; a
+    covering site is used as it stands), the call ALWAYS shows the screen and stops unless the token
+    is that screen's own, and only then runs. `site` is set in the object the moment it is known."""
+    if out is not None:
+        out["site"] = name
+    site = load_site(name)
+    held = []
+    wrote = False                  # this call's own writes changed scope bytes: it never accepts a token
+    if write_scope:
+        before = _scope_bytes(site.dir)
+        if not sitekey.holds_lines(site.dir):
+            # QSPN-COVER-SCOPE-25N / QSPN-DRAFT-25N: a site with no deny or fragile lines of its own (just made,
+            # or never unioned) starts with every covering site's lines, each labelled with its source. Written
+            # BEFORE propose, so a call that dies after this keeps it; a draft that holds lines is reused as is.
+            union: dict[str, dict[str, list[str]]] = {"scope.deny": {}, "scope.fragile": {}}
+            for it in cover_items:
+                for fname, lines in (("scope.deny", it.deny), ("scope.fragile", it.fragile)):
+                    for cidr in lines:
+                        union[fname].setdefault(cidr, []).append(it.site)
+            sitekey.write_union(site.dir, union)
+            extra = (*extra, *(f"  copied:    {kind} {cidr} (from site {', '.join(sorted(set(src)))})"
+                               for kind, fname in (("deny", "scope.deny"), ("fragile", "scope.fragile"))
+                               for cidr, src in sorted(union[fname].items(),
+                                                       key=lambda kv: ipaddress.IPv4Network(kv[0]))))
+        argv = ["scope", "propose", "--site", name, "--write"]
+        for cidr in args.remove:
+            argv += ["--remove", cidr]
+        propose_args = build_parser().parse_args(argv)
+        rc = cmd_scope_propose(propose_args, host_texts=host, show_next=False)
+        if out is not None:
+            out["proposal"] = getattr(propose_args, "proposal", None)
+        if rc:
+            return rc
+        held = [ipaddress.IPv4Network(c) for c in getattr(propose_args, "replaced", [])]
+        own = {f: {str(n) for n in load_cidrs(site.dir / f)} for f in ("scope.deny", "scope.fragile")}
+        extra = (*extra, *(line for it in cover_items for line in
+                           _warning(it, own["scope.deny"], own["scope.fragile"])))
+        wrote = _scope_bytes(site.dir) != before
+    reasons = []                              # why a site acknowledged before is asked again
+    try:
+        ack = authorisation.load_acknowledgement(site)
+    except authorisation.AuthorisationError as exc:
+        if authorisation.previous_version(site) is None:
+            raise                             # edited, unreadable, copied: a refusal, as in scan run
+        ack, reasons = None, [str(exc)]       # another engine's file: replaced whole by a new one
+    if ack is not None:
+        reasons += [p for p in authorisation.check_ack(ack, site, network)
+                    if p != authorisation.GATEWAY_RETRY]
+    for reason in reasons:
+        print(f"quickstart: asks again: {reason}")
+    new = ipaddress.IPv4Network(network.cidr)
+    if any(h.subnet_of(new) and h != new for h in held):   # QSPN-WIDEN-2: ONE screen, never a status
+        was = [str(h) for h in held]
+        extra = (*extra, f"  widened:   scope.allow held {', '.join(was)} and now holds all of {new}")
+        if out is not None:
+            out["widened"] = {"was": was, "now": str(new)}
+    if wrote and args.i_am_authorised:
+        reasons.append("this call changed the scope: confirm this screen again")
+        print("quickstart: this call changed the scope: confirm this screen again")
+    if out is not None:
+        out["asked_again"] = list(reasons)
+    rc = _acknowledge(site, network, None if wrote else args.i_am_authorised, label="quickstart",
+                      again=_quickstart_line(args), scans=True, out=out, extra=extra)
+    if rc:
+        if out is not None and (out["screen"] or {}).get("token"):
+            out["status"], out["again"] = "ask", _quickstart_line(args)
+        return rc
+    return _run_and_report(args, out, name)
+
+
+
 
 
 def cmd_engagement_new(args) -> int:
@@ -2059,7 +2343,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_scope_propose)
     # Z0.4: one command from a fresh machine to a report, through the commands above and `run`
     q = sub.add_parser("quickstart")
-    q.add_argument("--site", default=QUICKSTART_SITE)
+    q.add_argument("--site", default=None)            # None = not given: QUICKSTART_SITE without the flag
+    q.add_argument("--site-per-network", dest="site_per_network", action="store_true")   # QSPN
+    q.add_argument("--use-site", dest="use_site", metavar="NAME")    # only with the flag (QSPN-LIST-25N)
+    q.add_argument("--new-site", dest="new_site", action="store_true")
     q.add_argument("--profile", choices=("quick", "standard", "full"), default=QUICKSTART_PROFILE)
     q.add_argument("--remove", action="append", default=[], metavar="CIDR",
                    help="drop a proposed network; repeatable (nobody types a range)")

@@ -5,7 +5,29 @@ The vulns step (scanengine/vulns.py) defaults to ~/.local/share/scan-console/vul
 test gets SCAN_VULNKB pointed at a path that does not exist, so a rebuild, an import or a pipeline
 run skips the step unless the test builds a synthetic KB and points SCAN_VULNKB (or ctx.vulnkb) at it.
 """
+import subprocess
+
 import pytest
+
+
+@pytest.fixture
+def host_backstop(monkeypatch):
+    """Backstop under every fixture that fakes the host: a reader that bound `hostnet.run` at import
+    still ends in `hostnet.subprocess.run`, which logs and raises here; teardown asserts the log is
+    empty. Returns the log (a test that makes a call on purpose clears it)."""
+    from scanengine import hostnet
+    calls = []
+
+    class _NoSubprocess:
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+        def run(self, argv, *a, **k):
+            calls.append(argv)
+            raise AssertionError(f"a test ran a host command: {argv}")
+    monkeypatch.setattr(hostnet, "subprocess", _NoSubprocess())
+    yield calls
+    assert calls == [], f"{len(calls)} host calls: {calls}"
 
 
 @pytest.fixture(autouse=True)

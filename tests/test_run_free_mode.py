@@ -6,21 +6,25 @@ Gate code. Every site is made under tmp_path, every host text is injected (`scop
 patched, never `hostnet.run`), the pipeline is the recorder `test_cli` uses, so no tool runs. RFC 5737
 addresses, MACs from 00:00:5e:00:53:xx and example.com only; no network.
 """
+import hashlib
 import ipaddress
 import json
+import socket
 from datetime import datetime, timedelta
 
 import pytest
+import yaml
 
 from scanengine import authority, cli, doctor, scopeprop
-from scanengine.authorisation import (ACK_FILE, AuthorisationError, acknowledge,
+from scanengine.authorisation import (ACK_FILE, ACK_STATEMENT, ACK_VERSION, AuthorisationError, acknowledge,
+                                      check_ack, snapshot,
                                       load_acknowledgement, network_token)
 from scanengine.engagement import new_engagement
 from scanengine.intensity import Intensity
 from scanengine.scope import Scope
 from scanengine.grammar import Refused
 from scanengine.run import RUN_SCHEMA
-from test_authorisation import MAC1, MAC2, NOT_ACKED, RETRY, net, texts
+from test_authorisation import MAC1, MAC2, NOT_ACKED, RETRY, net, rehash, texts
 from test_cli import (APPROVER, COVERS, DOCTOR_INFOS, EID, NOW, SITE, approve, audit_lines, run_args,
                       said, stub_pipeline, use_site)
 
@@ -30,6 +34,13 @@ NETWORK = "192.0.2.0/24"
 NO_AUTHORITY = (f"no engagement and no acknowledgement: run scan quickstart --site {SITE} "
                 "(free/internal) or pass --engagement ID")
 NAMES_REFUSED = "free mode scans the detected network only; names need an engagement"
+
+
+@pytest.fixture(autouse=True)
+def _no_host_route(monkeypatch, host_backstop):
+    """Run start's `ip -4 route get` (cli.scanner_route_for, cli.py:552) is never the real host's; and any
+    command that still reaches `hostnet.subprocess` fails loudly and is asserted empty at teardown."""
+    monkeypatch.setattr(cli, "scanner_route_for", lambda *a, **k: ("192.0.2.10", "eth0"))
 
 
 def on_link(ip, dev="eth0", src="192.0.2.10"):
@@ -227,6 +238,27 @@ def test_free_run_on_managed_site_without_ack_says_managed(tmp_path, monkeypatch
 
 
 # -- the run ----------------------------------------------------------------------------------------
+
+def test_pre_upgrade_acknowledgement_still_passes_check_ack(acked, monkeypatch):
+    """GUARD (spec test 17, QSPN-BIND-25N): an acknowledgement written BY HAND in the file shape of 7c6614e
+    (5 top-level keys, 9 per entry, no `site` in an entry, no token) still loads, passes `check_ack`, and
+    `scan run` returns 0. Goes red if a later unit adds `site` to `_ENTRY_KEYS` or `_payload`."""
+    n = net(**A)
+    snap = snapshot(acked, n)
+    entry = {"cidr": n.cidr, "gateway_mac": MAC1, "no_gateway_reason": None, "deny": list(snap.deny),
+             "fragile": list(snap.fragile), "intensity": dict(snap.intensity),
+             "at": "2026-11-25T10:00:00+05:30", "by_user": "operator", "on_host": socket.gethostname()}
+    doc = rehash({"site": acked.name, "version": ACK_VERSION,
+                  "statement_sha256": hashlib.sha256(ACK_STATEMENT.encode()).hexdigest(),
+                  "networks": [entry]})
+    assert set(doc) == {"site", "version", "statement_sha256", "networks", "checksum"} and len(entry) == 9
+    (acked.dir / ACK_FILE).write_text(yaml.safe_dump(doc))
+    assert "token" not in (acked.dir / ACK_FILE).read_text()
+    assert load_acknowledgement(acked) is not None
+    assert check_ack(load_acknowledgement(acked), acked, n) == []
+    seen = stub_pipeline(monkeypatch)
+    assert cli.main(free_args()) == 0 and seen
+
 
 def test_free_run_scans_the_acknowledged_network(acked, tmp_path, monkeypatch):
     def calls(ctx):

@@ -26,19 +26,42 @@ KEYS = {"status", "site", "profile", "site_created", "proposal", "choices", "ask
         "again", "acknowledged", "widened", "run_id", "run_dir", "report", "rc", "refusals"}
 
 
-def one_object(text: str) -> dict:
-    """stdout is exactly one JSON object: json.loads of the whole text, never a line of it."""
+FLAG_KEYS = KEYS | {"cover", "cover_new"}      # QSPN-KEYS-25N: under --site-per-network only
+
+
+def one_object(text: str, flag: bool = False) -> dict:
+    """stdout is exactly one JSON object: json.loads of the whole text, never a line of it. Every
+    flag-mode object also carries `cover` and `cover_new`; no object without the flag does."""
     doc = json.loads(text)
-    assert isinstance(doc, dict) and set(doc) == KEYS
+    assert isinstance(doc, dict) and set(doc) == (FLAG_KEYS if flag else KEYS)
     return doc
 
 
 def quick_json(capsys, *argv: str) -> tuple[int, dict, str]:
     rc = cli.main(["quickstart", "--json", *argv])
     out = capsys.readouterr()
-    doc = one_object(out.out)
+    doc = one_object(out.out, flag="--site-per-network" in argv)
     assert doc["rc"] == rc
     return rc, doc, out.err
+
+
+def test_a_token_hashed_before_the_site_bind_asks_once_more_through_quickstart(fresh, monkeypatch, capsys):
+    """A screen opened before the upgrade (a token hashed WITHOUT `site`): status ask, a new token that is
+    not the old one, nothing scanned, no run folder."""
+    import hashlib
+    on_host(monkeypatch, texts(**A))
+    runs = quiet_network(monkeypatch)
+    rc, doc, _ = quick_json(capsys)
+    new = doc["screen"]["token"]
+    anchor = hashlib.sha256(json.dumps(doc["screen"]["binds"], sort_keys=True,
+                                       separators=(",", ":")).encode()).hexdigest()[:8]
+    assert anchor == new                                  # the formula: the token IS the hash of `binds`
+    old = {k: v for k, v in doc["screen"]["binds"].items() if k != "site"}
+    old_token = hashlib.sha256(json.dumps(old, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:8]
+    assert old_token != new and "site" in doc["screen"]["binds"]
+    rc, doc, _ = quick_json(capsys, "--i-am-authorised", old_token)
+    assert rc == 2 and doc["status"] == "ask" and doc["screen"]["token"] == new != old_token
+    assert runs == [] and run_folders(fresh) == [] and doc["acknowledged"] is None
 
 
 def test_fresh_site_asks_then_runs_with_the_chosen_id(fresh, monkeypatch, capsys):

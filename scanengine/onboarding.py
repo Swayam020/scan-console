@@ -85,6 +85,7 @@ class SiteDraft:
     credential_file: str | None = None
     report_org: str | None = None
     report_footer: str | None = None
+    created: str | None = None      # ISO 8601 with an offset; written to site.yml when set (QSPN-N5-25N)
 
 
 def _checked(draft: SiteDraft) -> None:
@@ -120,6 +121,8 @@ def site_yml_text(draft: SiteDraft) -> str:
     cfg = {"name": draft.name, "display_name": draft.display_name, "timezone": draft.timezone,
            "siem": siem, "nuclei_templates": draft.nuclei_templates,
            "report": {"org": org, "footer": draft.report_footer or org}}
+    if draft.created:
+        cfg["created"] = draft.created
     return SITE_YML_NOTE + yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False)
 
 
