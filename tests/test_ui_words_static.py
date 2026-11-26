@@ -34,3 +34,17 @@ def test_settings_says_logged_in_scan_and_cloud_are_not_set_up():
     st = (REPO / "app/static/ui/pages/settings.js").read_text()
     assert "<h2>Logged-in scan</h2><span class=\"chip\">Not set up</span>" in st and "Its password is never shown here." in st
     assert "<h2>Cloud accounts</h2><span class=\"chip\">Not connected</span>" in st
+
+
+def test_ai_and_mcp_services_come_from_engine_records_only():
+    """UI-TABS-26N (AE0's network half): open ports from the AI1 list and web-check findings naming them; not checked is said;
+    the web check's tests are claimed only when the web check ran."""
+    sv = (REPO / "app/static/ui/pages/services.js").read_text()
+    ai = sv[sv.index("function aiHTML() {"):sv.index("  const addOnOnly")]
+    assert "const AI_PORTS = { 11434: 'Ollama', 7860: 'Gradio or Langflow', 8188: 'ComfyUI', 6274: 'MCP Inspector', 6333: 'Qdrant' };" in sv
+    web = (REPO / "scanengine/stages/web.py").read_text()
+    assert "WEB_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8443, 8888, 11434, 7860, 8188, 6274, 6333}" in web   # the list it mirrors
+    assert "Not checked in this scan: the open ports were not checked." in ai
+    assert "const webRan = ['checked', 'partly checked'].includes(feed.state.coverage?.web?.word);" in ai
+    assert "the port ${esc(AI_PORTS[pt.port])} uses" in ai                   # a port is a hint, said as one
+    assert "${webRan ? ', and the web check" in ai and "${aiHTML()}" in sv

@@ -23,3 +23,8 @@
 .pg-services .sv-foot { margin: var(--s5) 0 0; font-size: var(--fs-sm); }
 @media (max-width: 900px) { .pg-services .sv-strip { grid-template-columns: 1fr 1fr 1fr; } .pg-services .sv-map { grid-column: 1 / -1; border-left: 0; padding-left: 0; border-top: 1px solid var(--rule); padding-top: var(--s3); } }
 @media (max-width: 520px) { .pg-services .sv-strip { padding: var(--s3); gap: var(--s3); } .pg-services .sv-tot b { font-size: 1.4rem; } }
+/* P2b: AI and MCP services seen by the scan */
+.sv-ai-panel { margin-bottom: var(--s4); }
+.sv-ai { list-style: none; margin: 0 0 var(--s3); padding: 0; display: grid; gap: var(--s2); }
+.sv-ai li { border-bottom: 1px solid var(--rule); padding-bottom: var(--s2); }
+.sv-ai li:last-child { border: 0; }

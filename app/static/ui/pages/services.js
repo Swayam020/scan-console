@@ -20,6 +20,26 @@ export function mount(host, feed, ctx) {
     if (s.name === 'External scanner') { const n = feed.devices().filter((v) => v.service === 'external').length; return n ? `<b>${fmt(n)}</b> internet-facing found` : ''; }
     return '';
   }
+  // P2b (UI-TABS-26N, AE0's network half): AI and MCP services the scan saw. Only what the engine recorded: an open port from the
+  // AI1 list (scanengine/stages/web.py WEB_PORTS: a port number is a hint, not proof, so it is said so) and the web check's
+  // findings that name such a service. Ports not checked: "not checked", never "none".
+  const AI_PORTS = { 11434: 'Ollama', 7860: 'Gradio or Langflow', 8188: 'ComfyUI', 6274: 'MCP Inspector', 6333: 'Qdrant' };
+  const AI_WORDS = /\b(mcp|ollama|gradio|langflow|comfyui|qdrant|litellm)\b/i;
+  function aiHTML() {
+    const ran = ctx.model.portsChecked(feed.state), { nameOf } = ctx.ui;
+    const webRan = ['checked', 'partly checked'].includes(feed.state.coverage?.web?.word);   // the web check's own tests ran in this scan
+    const hits = [];
+    for (const v of feed.devices()) for (const pt of v.ports) if (AI_PORTS[pt.port]) hits.push({ v, pt });
+    const finds = feed.state.findings.filter((f) => AI_WORDS.test(String(f.title || '')));
+    const rows = hits.map(({ v, pt }) => `<li><button class="linkish" data-dev="${esc(v.id)}"><b>${esc(nameOf(v))}</b></button> <span class="muted">port ${fmt(pt.port)}, the port ${esc(AI_PORTS[pt.port])} uses${pt.product ? ` · answers as ${esc(pt.product)}` : ''}</span></li>`)
+      .concat(finds.map((f) => `<li><b>${esc(f.title)}</b> <span class="muted">a finding of the web check · ${fmt((f.devices || []).length)} ${ctx.model.pl((f.devices || []).length, 'device', 'devices')}</span></li>`));
+    const body = !ran ? '<p class="steel">Not checked in this scan: the open ports were not checked.</p>'
+      : rows.length ? `<ul class="sv-ai">${rows.join('')}</ul>`
+        : webRan ? '<p class="steel">None found: no device answered on the ports these services use, and no finding named one.</p>'
+          : '<p class="steel">None found on the ports these services use. The web check did not run in this scan, so its tests for them were not made.</p>';
+    return `<section class="panel sv-ai-panel"><div class="panel-h"><h2>AI and MCP services</h2><span class="chip">${!ran ? 'Not checked' : rows.length ? `${fmt(rows.length)} seen` : 'None found'}</span></div><div class="panel-b">${body}
+      <p class="muted">What is checked: the ports Ollama, Gradio, Langflow, ComfyUI, MCP Inspector and Qdrant use${webRan ? ', and the web check\'s tests for MCP servers and AI services that answer without sign-in' : ''}.</p></div></section>`;
+  }
   const addOnOnly = (s) => s.name === 'Agent coverage' && feed.meta.siem === 'none';   // runs on the optional SIEM add-on (review 2)
   function card(s) {
     const planned = s.status === 'planned', f = fact(s);
@@ -40,6 +60,7 @@ export function mount(host, feed, ctx) {
     const seg = `<div class="sv-filter" role="group" aria-label="Show">${[['all', 'All'], ['live', 'Live'], ['preview', 'Preview'], ['planned', 'Coming soon']].map(([k, l]) => `<button class="btn small ${filter === k ? 'on' : ''}" data-f="${k}" aria-pressed="${filter === k}">${l}</button>`).join('')}</div>`;
     host.innerHTML = `<div class="page pg-services" data-testid="services">${head('Services', 'Everything the product does, and what is coming. Coming-soon services say what they need first.', seg)}
       ${strip}
+      ${aiHTML()}
       ${groups.map((g) => { const L = cat.filter((s) => s.group === g && (filter === 'all' || s.status === filter)); if (!L.length) return '';
         return `<section class="svc-group" id="sv-${esc(g.replace(/\W+/g, '-'))}"><h2>${esc(g)} <span class="muted">${L.length}</span></h2><div class="grid3">${L.map(card).join('')}</div></section>`; }).join('')
         || '<p class="steel">No services in this view.</p>'}
@@ -51,7 +72,7 @@ export function mount(host, feed, ctx) {
   };
   host.addEventListener('click', onClick);
   let last = '', timer = 0;
-  const sig = () => { const t = ctx.model.totals(feed.state); return [t.devices, t.ports, t.matches, t.notConfirmed].join('|'); };
+  const sig = () => { const t = ctx.model.totals(feed.state); return [t.devices, t.ports, t.matches, t.notConfirmed, feed.state.findings.length, ctx.model.portsChecked(feed.state)].join('|'); };
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device', 'vuln', 'update'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   last = sig(); render();
