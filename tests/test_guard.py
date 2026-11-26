@@ -1109,7 +1109,9 @@ def test_the_guard_refuses_to_stack_a_second_exclusion_if_a_grammar_ever_allowed
 
 
 
-@pytest.mark.parametrize("flag,extra", [("-fr", []), ("-dr", []), ("-mr", ["3"]), ("-fhr", [])])
+@pytest.mark.parametrize("flag,extra", [("-fr", []), ("-dr", []), ("-mr", ["3"]), ("-fhr", []), ("-follow-redirects", []),
+                                        ("-follow-host-redirects", []), ("-disable-redirects", []),
+                                        ("-max-redirects", ["3"])])
 def test_the_guard_refuses_a_final_list_that_already_holds_a_redirect_flag(ctx, tmp_path, flag, extra):
     """The belt (the real grammar already refuses these): a grammar change that let a caller's redirect flag through must not
     mean a second or conflicting redirect policy beside the guard's own (-fr with -fhr makes nuclei exit)."""

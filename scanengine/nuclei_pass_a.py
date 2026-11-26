@@ -21,6 +21,7 @@ full set is A-recommended/v7 and the split A-recommended/v8 (v6 was the NEXT 93 
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -331,7 +332,7 @@ def outside_hosts(path: Path) -> set[str]:
     if not isinstance(data, dict):
         return {UNREADABLE}
     try:
-        return _hosts_of(data)
+        return _hosts_of(data, path)
     except Exception:                              # NEXT 123 NEW-4: a RecursionError, or anything else, in ONE template's walk
         return {UNREADABLE}                        # excludes that template; it must not refuse every nuclei call of every run
 
@@ -348,8 +349,8 @@ _SCHEME_PREFIX = re.compile(r"^(?:[a-z][a-z0-9+.-]{0,30}|\{\{\s*Scheme\s*\}\}):/
 _URL_THEN_VAR = re.compile(rf"^{_URLV}\{{\{{\s*([A-Za-z_][\w-]*)\s*\}}\}}(?=[/?#]|$)", re.IGNORECASE)
 _REQUEST_LINE = re.compile(r"^[ \t]*[A-Za-z-]{3,10}[ \t]+(.+?)[ \t]+HTTP/", re.MULTILINE | re.IGNORECASE)
 _RAW_ODD_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x85\xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]")
-_AT_HOST_LINE = re.compile(r"^[ \t]*@Host:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
-_PLAIN_HOST_LINE = re.compile(r"^[ \t]*Host[ \t]*:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_AT_HOST_LINE = re.compile(r"^[ \t]*@Host:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)       # (.*)$: linear (callers strip)
+_PLAIN_HOST_LINE = re.compile(r"^[ \t]*Host[ \t]*:[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
 _TARGET_NAMES = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme"})   # a template may not define these
 _FLOW_CALL = re.compile(r"(?:http|dns|ssl|tcp|network|websocket|headless|javascript|file)\(\s?\d{0,3}\s?\)")   # no nested quantifiers
 _FLOW_MAX = 400
@@ -442,7 +443,80 @@ def _bad_definitions(data: dict, mark) -> None:
                     mark("extractor named", ex.get("name"))
 
 
-def _bad_origins(data: dict) -> set[str]:
+# NEXT 118 round 2 (NEXT118-RR2-26N), S1 (ii): nuclei evaluates `{{...}}` in the raw text BEFORE it parses the lines, so an
+# expression can add a header line (`@Host:` moves the connection, `Host:` steers -fhr). A regex over the text cannot see that
+# line, so these shapes are excluded: a header NAME with `{{` in it, a raw line that is only `{{...}}`, and any decode helper in
+# raw text, a header value or a payload value a raw block uses. Residual risk (an egress allow-list for the nuclei process is the
+# root-cause fix, NEXT 137): a DSL helper not on this list that builds a line break.
+_DECODE_HELPER = re.compile(r"\b(?:[a-z0-9_]*_decode|[a-z0-9_]*_unescape|unhex|unquote|from_json)\s*\(", re.IGNORECASE)
+_EXPRESSION = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+
+
+def _decodes(text: str) -> bool:
+    """A decode helper INSIDE a `{{...}}` expression (a PHP body's own base64_decode( is no DSL)."""
+    return any(_DECODE_HELPER.search(e) for e in _EXPRESSION.findall(text))
+
+
+_BARE_VARIABLE_LINE = re.compile(r"^[ \t]*\{\{[^\n]*\}\}[ \t]*$", re.MULTILINE)
+_TEMPLATED_HEADER_NAME = re.compile(r"^[ \t]*[^\n:{]*\{\{[^\n:]*\}\}[^\n:]*:", re.MULTILINE)
+
+
+# M1 (NEXT118-RR2-26N): a template with ANY JavaScript is excluded unless (file, sha256 of every code + pre-condition + init string
+# it holds) is in this reviewed table: a regex cannot prove JavaScript safe (the flow rule's own reason, 4215e612). The six rows are
+# the retained templates in the v10.5.2 tree on 26 Nov, each read by the builder; a template update that edits one drops it
+# (fails closed) until it is read again and re-pinned. A row that cannot be justified in one line stays out.
+_JS_FIELDS = ("code", "pre-condition", "init")
+_JS_PINNED = {
+    # reads template.http_all_headers, splits and filters the Set-Cookie lines; no module, reaches no host
+    "http/misconfiguration/cookies-without-httponly.yaml": "6c8b7fa0275c564a1749ea3514d5041a282d44e595bb954d97c2d01c677614c3",
+    # the same for the Secure attribute; no module, reaches no host
+    "http/misconfiguration/cookies-without-secure.yaml": "8b3e5b312c375a88d8870f37197e00da5daed92fcc2abc58ac787d1d16f72850",
+    # substring and regex on a base64-decoded response value passed as an arg; no module, reaches no host
+    "http/cves/2022/CVE-2022-24637.yaml": "2ec8b5f4449ab929110fd312d950a8755c05f7799b1e390cc5a758477d3d5a7c",
+    # sha256 prefix to a number from args built by the http blocks; no module, reaches no host
+    "http/cves/2023/CVE-2023-6329.yaml": "2cdeb844d002391ed67cc0444ca860072f66703b1a57127111faf84c89d1adcb",
+    # builds a byte payload from three args; requires only nuclei/bytes (a buffer), reaches no host
+    "http/cves/2025/CVE-2025-53770.yaml": "a20462cf97a425cc1248ff6d583a17e1de8ef9c49a8abe0fbc836d783ff03071",
+    # the same payload builder as CVE-2025-53770; requires only nuclei/bytes, reaches no host
+    "http/cves/2025/CVE-2025-53771.yaml": "a20462cf97a425cc1248ff6d583a17e1de8ef9c49a8abe0fbc836d783ff03071",
+}
+
+
+def js_fingerprint(data: dict) -> str | None:
+    """sha256 over every `code`, `pre-condition` and `init` string of every block of every protocol (the top-level `code:` protocol
+    is not JavaScript), in file order; None when one of them is not a string, or when the template has no JavaScript at all."""
+    parts: list[str] = []
+    has_js = isinstance(data.get("javascript"), list) or "javascript" in data
+    for key, blocks in data.items():
+        if key == "code" or not isinstance(blocks, list):
+            continue
+        for i, b in enumerate(blocks):
+            if not isinstance(b, dict):
+                continue
+            for field in _JS_FIELDS:
+                if field in b:
+                    has_js = True
+                    if not isinstance(b[field], str):
+                        return None
+                    parts.append(f"{key}\n{i}\n{field}\n{b[field]}\n")
+    if not has_js:
+        return None
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+
+def _has_js(data: dict) -> bool:
+    return "javascript" in data or any(
+        isinstance(blocks, list) and any(isinstance(b, dict) and any(f in b for f in _JS_FIELDS) for b in blocks)
+        for key, blocks in data.items() if key != "code")
+
+
+def _js_pinned(data: dict, path) -> bool:
+    sha = js_fingerprint(data)
+    posix = Path(path).as_posix()
+    return sha is not None and any(posix.endswith("/" + rel) and _JS_PINNED[rel] == sha for rel in _JS_PINNED)
+
+
+def _bad_origins(data: dict, path=None) -> set[str]:
     """`<origin ...>` markers for every request origin that is not provably the target (empty = all origins are)."""
     bad: set[str] = set()
 
@@ -450,6 +524,8 @@ def _bad_origins(data: dict) -> set[str]:
         bad.add(f"<origin {field}: {str(value).strip()[:60]}>")
 
     _bad_definitions(data, mark)
+    if _has_js(data) and not (path is not None and _js_pinned(data, path)):
+        mark("javascript", "not in the reviewed table")         # M1: allow-only by pin; a non-string field never pins
     for key in ("http", "requests", "network", "tcp", "ssl", "websocket", "headless", "javascript"):
         blocks = data.get(key)
         if blocks is None:
@@ -466,8 +542,16 @@ def _bad_origins(data: dict) -> set[str]:
                     elif not _url_origin_ok(p, payloads):
                         mark("path", p)
                 for k, v in (b.get("headers") or {}).items() if isinstance(b.get("headers"), dict) else []:
+                    if "{{" in str(k):
+                        mark("header name", k)                                  # S1 (ii): a name built from a variable
+                    if isinstance(v, str) and _decodes(v):
+                        mark("header value", v)                                 # S1 (ii)
                     if str(k).strip().lower() == "host" and not _plain_host_ok(v):
                         mark("Host header", v)
+                for vals in payloads.values():                                  # S1 (ii): a payload a raw block uses
+                    for v in vals if isinstance(vals, list) else []:
+                        if isinstance(v, str) and _decodes(v):
+                            mark("payload value", v)
                 for raw in b.get("raw") or []:
                     if not isinstance(raw, str):
                         mark("raw", "not a string")
@@ -475,9 +559,18 @@ def _bad_origins(data: dict) -> set[str]:
                     if _RAW_ODD_CHARS.search(raw):               # a control or line-separator character: nuclei and this
                         mark("raw request", "control character")  # split lines differently, so the origin is not provable
                         continue
+                    head = re.split(r"\r?\n[ \t]*\r?\n", raw, maxsplit=1)[0]       # the lines before the body: where a header can come from
+                    if _BARE_VARIABLE_LINE.search(head) or _TEMPLATED_HEADER_NAME.search(head):
+                        mark("raw request", "a header line built from a variable")      # S1 (ii)
+                        continue
+                    if _decodes(head):
+                        mark("raw request", "a decode helper in the request head")      # S1 (ii); a body cannot add a header line
+                        continue
                     lines = [ln.rstrip("\r") for ln in raw.split("\n")]    # nuclei splits on \n only (not splitlines())
                     first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("@")), "")
                     tokens = first.split()
+                    if "\t" in first:                                # nuclei splits this line on " ", str.split() on any space
+                        mark("request line", "a tab")
                     if first and len(tokens) < 2:                    # nuclei takes the second token of the first line
                         mark("request line", first)
                     targets = ([tokens[1]] if len(tokens) >= 2 else []) + _REQUEST_LINE.findall(raw)   # + any pipelined ones
@@ -527,7 +620,7 @@ def _bad_origins(data: dict) -> set[str]:
     return bad
 
 
-def _hosts_of(data: dict) -> set[str]:
+def _hosts_of(data: dict, path=None) -> set[str]:
     parts = [kv for key, value in data.items() if str(key) not in _SKIP_TOP for kv in _leaves(value, str(key))]
     found: set[str] = set()
     for key, text in parts:
@@ -550,7 +643,7 @@ def _hosts_of(data: dict) -> set[str]:
                 found.add(host)
         elif "resolvers" in names and _outside(text.strip().split(":")[0]):
             found.add(text.strip().split(":")[0])
-    return found or _bad_origins(data)      # the named hosts first (their reports are what people read); else the markers
+    return found or _bad_origins(data, path)      # the named hosts first (their reports are what people read); else the markers
 
 
 def _tags(path: Path) -> set[str]:

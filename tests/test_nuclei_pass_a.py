@@ -420,7 +420,6 @@ def test_the_detector_still_ignores_the_targets_own_requests_in_every_shape(tmp_
         "raw-own-host-port": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}:8080\n",
         "variables-local": "variables:\n  n: \"{{rand_text_alpha(5)}}\"\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{n}}\"\n",
         "body-own": "http:\n  - method: POST\n    path:\n      - \"{{BaseURL}}/x\"\n    body: \"a=b\"\n",
-        "javascript-own": "javascript:\n  - code: |\n      const r = 1;\n    args:\n      Host: \"{{Host}}\"\n",
         "dns-default": "dns:\n  - name: \"{{FQDN}}\"\n    type: A\n",
         "localhost": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=http://127.0.0.1/\"\n",
     }
@@ -556,12 +555,13 @@ def test_the_detector_version_and_the_pass_a_rule_move_together():
     """[J] A baseline is carried only when the Pass A rule id matches; a DETECTOR bump (what the detector flags) that did not
     bump the rule would carry baselines made with the old detector. Change one: this goes red until you read it and change both."""
     from scanengine import outside_fetch
-    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/7", "A-recommended/v9")
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/8", "A-recommended/v9")
 
 
 # -- NEXT 118 (NEXT118-RULINGS-26N): an allow-only backstop. A template is allowed only if every request origin is the target.
 
 ORIGIN_OK = {
+    "decode-helper-in-the-body-only": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        a={{base64_decode('YQ==')}}\n",
     "relative-path": "http:\n  - method: GET\n    path:\n      - \"/x\"\n",
     "baseurl-path": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?a=1\"\n",
     "rooturl-only": "http:\n  - method: GET\n    path:\n      - \"{{RootURL}}\"\n",
@@ -570,18 +570,35 @@ ORIGIN_OK = {
     "plain-host-header-target": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n",
     "plain-host-header-empty": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host:\n",
     "flow-of-protocol-calls-only": "flow: |\n  http(1) && http(2)\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/a\"\n  - method: GET\n    path:\n      - \"{{BaseURL}}/b\"\n",
-    "javascript-bytes-and-structs-only": "javascript:\n  - code: |\n      let b = require('nuclei/bytes'); let s = require('nuclei/structs');\n    args:\n      Host: \"{{Host}}\"\n",
     "at-host-target": "http:\n  - raw:\n      - |\n        @Host: {{Hostname}}:8443\n        GET / HTTP/1.1\n",
     "network-hostname": "network:\n  - host:\n      - \"{{Hostname}}\"\n      - \"{{Host}}:22\"\n    inputs:\n      - data: \"hi\"\n",
     "tcp-alias": "tcp:\n  - host:\n      - \"{{Hostname}}\"\n    inputs:\n      - data: \"hi\"\n",
     "ssl-address": "ssl:\n  - address: \"{{Host}}:{{Port}}\"\n",
     "websocket-address": "websocket:\n  - address: \"{{Hostname}}\"\n    inputs:\n      - data: x\n",
     "headless-navigate-target": "headless:\n  - steps:\n      - args:\n          url: \"{{BaseURL}}/x\"\n        action: navigate\n",
-    "javascript-host-arg": "javascript:\n  - code: |\n      let c = require('nuclei/bytes');\n    args:\n      Host: \"{{Host}}\"\n      Port: \"22\"\n",
     "baseurl-plus-path-payload": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}{{p}}\"\n    payloads:\n      p:\n        - /a\n        - \"?b\"\n",
     "redirects-true-is-confined-by-the-forced-flag": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    redirects: true\n",
 }
 ORIGIN_BAD = {
+    "js-require-concat-global": "javascript:\n  - code: |\n      let n = globalThis['req' + 'uire']('nuclei/net');\n",
+    "js-require-this-index": "javascript:\n  - code: |\n      var k = 'requ'; k += 'ire'; var n = this[k]('nuclei/' + 'net');\n",
+    "js-pre-condition-require": "javascript:\n  - pre-condition: |\n      require('nuclei/net').Open('tcp', '203.0.113.9:445'); true\n    code: |\n      let x = 1;\n",
+    "js-init-require": "javascript:\n  - init: |\n      require('nuclei/net').Open('tcp', '203.0.113.9:445')\n    code: |\n      let x = 1;\n",
+    "js-pre-condition-portprobe-beside-http": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\njavascript:\n  - pre-condition: |\n      isPortOpen('203.0.113.9', 445)\n    code: |\n      let x = 1;\n",
+    "js-pre-condition-not-a-string": "javascript:\n  - pre-condition: [1]\n    code: |\n      let x = 1;\n",
+    "js-init-not-a-string": "javascript:\n  - init: 5\n    code: |\n      let x = 1;\n",
+    "js-pre-condition-in-an-http-block": "http:\n  - pre-condition: |\n      require('nuclei/net')\n    method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "raw-header-name-from-payload": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        {{h}}: localhost\n    payloads:\n      h:\n        - Host\n",
+    "raw-header-name-from-dsl": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        {{to_title('host')}}: localhost\n",
+    "raw-whole-line-variable": "variables:\n  hl: \"Host: localhost\"\nhttp:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        {{hl}}\n",
+    "headers-key-from-payload": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    headers:\n      \"{{h}}\": localhost\n    payloads:\n      h:\n        - Host\n",
+    "raw-decode-helper-base64": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        X-A: {{base64_decode('YQpASG9zdDogMjAzLjAuMTEzLjk=')}}\n",
+    "raw-decode-helper-url": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        X-A: {{url_decode('a%0a%40Host')}}\n",
+    "header-value-decode-helper-hex": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    headers:\n      X-A: \"{{hex_decode('6100')}}\"\n",
+    "payload-value-decode-helper": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        X-A: {{v}}\n    payloads:\n      v:\n        - \"{{html_unescape('a')}}\"\n",
+    "tab-in-the-request-line": "http:\n  - unsafe: true\n    raw:\n      - \"GET\\t/x {{u}} HTTP/1.1\\nHost: {{Hostname}}\\n\"\n    payloads:\n      u:\n        - a\n",
+    "javascript-host-arg-but-not-in-the-reviewed-table": "javascript:\n  - code: |\n      let c = require('nuclei/bytes');\n    args:\n      Host: \"{{Host}}\"\n      Port: \"22\"\n",
+    "javascript-bytes-and-structs-only-but-not-in-the-reviewed-table": "javascript:\n  - code: |\n      let b = require('nuclei/bytes'); let s = require('nuclei/structs');\n    args:\n      Host: \"{{Host}}\"\n",
     "dsl-built-host": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n  - raw:\n      - |\n        GET {{concat('http://', 'evil', '.example')}}/ HTTP/1.1\n",
     "extractor-chained-request-line": "http:\n  - raw:\n      - |\n        PROPFIND {{code_response}} HTTP/1.1\n        Host: {{Hostname}}\n",
     "baseurl-then-unknown-payload-values": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}{{p}}\"\n    payloads:\n      p:\n        - /a\n        - \"@evil.example/\"\n",
@@ -671,7 +688,7 @@ def test_the_detector_and_both_pass_a_rules_moved_with_the_origin_backstop():
     """NEXT 118: what the detector flags changed, so no baseline made before is carried (as NEXT 110 F10)."""
     from scanengine import outside_fetch, webcarry
     assert (outside_fetch.DETECTOR, _a.PASS_A_RULE, webcarry.PASS_A_SPLIT_RULE) == (
-        "outside-hosts/7", "A-recommended/v9", "A-recommended/v10")
+        "outside-hosts/8", "A-recommended/v9", "A-recommended/v10")
 
 
 def test_a_long_or_pathological_flow_is_refused_fast_not_by_backtracking():
@@ -683,3 +700,75 @@ def test_a_long_or_pathological_flow_is_refused_fast_not_by_backtracking():
         assert time.perf_counter() - t < 0.2
     assert _a._flow_ok("http()\njavascript()\n") and _a._flow_ok("http(1) && http(2); dns(1)") and _a._flow_ok("")
     assert _a._flow_ok("http(1) &&")                  # a dangling separator: nothing runs, so it is not a reason to exclude
+
+
+# --- NEXT 118 round 2, M1: JavaScript is allowed only by a reviewed pin ---------------------------------------------------
+
+import hashlib as _hashlib
+import pytest as _pt
+
+
+def _pin(monkeypatch, rel, text):
+    """Pin `rel` to what `text` (a template body) holds, as the real table pins the six."""
+    import yaml
+    sha = _a.js_fingerprint(yaml.safe_load("id: t\n" + text))
+    monkeypatch.setattr(_a, "_JS_PINNED", {rel: sha})
+    return sha
+
+
+JS_OWN = "javascript:\n  - code: |\n      const r = 1;\n    args:\n      Host: \"{{Host}}\"\n"
+
+
+def test_a_pinned_javascript_template_is_allowed_by_file_and_hash(tmp_path, monkeypatch):
+    _pin(monkeypatch, "http/x/js-own.yaml", JS_OWN)
+    d = tmp_path / "http" / "x"
+    d.mkdir(parents=True)
+    f = _template(d, "js-own.yaml", JS_OWN)
+    assert _a.outside_hosts(f) == set()
+
+
+def test_the_same_javascript_under_another_file_name_or_edited_is_excluded(tmp_path, monkeypatch):
+    _pin(monkeypatch, "http/x/js-own.yaml", JS_OWN)
+    d = tmp_path / "http" / "x"
+    d.mkdir(parents=True)
+    assert _a.outside_hosts(_template(d, "other.yaml", JS_OWN))                       # not the pinned file
+    edited = JS_OWN.replace("const r = 1;", "const r = 2;")
+    assert _a.outside_hosts(_template(d, "js-own.yaml", edited))                      # an upstream edit: re-read before re-pinning
+
+
+def test_a_pre_condition_or_init_edit_unpins_the_template(tmp_path, monkeypatch):
+    _pin(monkeypatch, "http/x/js-own.yaml", JS_OWN)
+    d = tmp_path / "http" / "x"
+    d.mkdir(parents=True)
+    added = JS_OWN.replace("    args:", "    pre-condition: |\n      isPortOpen(Host, 445)\n    args:")
+    assert _a.outside_hosts(_template(d, "js-own.yaml", added))
+
+
+@_pt.mark.parametrize("field,value", [("pre-condition", "[1]"), ("init", "5"), ("code", "{a: 1}")])
+def test_a_non_string_javascript_field_is_never_pinnable(tmp_path, monkeypatch, field, value):
+    body = JS_OWN.replace("    args:", f"    {field}: {value}\n    args:")
+    import yaml
+    assert _a.js_fingerprint(yaml.safe_load("id: t\n" + body)) is None
+    assert _a.outside_hosts(_template(tmp_path, "x.yaml", body))
+
+
+def test_the_real_table_holds_the_six_reviewed_rows_and_each_is_allowed_in_the_installed_tree():
+    import pathlib
+    assert sorted(p.rsplit("/", 1)[1][:-5] for p in _a._JS_PINNED) == sorted([
+        "cookies-without-httponly", "cookies-without-secure", "CVE-2022-24637", "CVE-2023-6329", "CVE-2025-53770", "CVE-2025-53771"])
+    assert all(len(sha) == 64 for sha in _a._JS_PINNED.values())
+    tree = pathlib.Path("/data/agentic/nuclei-templates")
+    if not (tree / "http" / "cves").is_dir():
+        _pt.skip("no installed template tree on this host")
+    for rel in _a._JS_PINNED:
+        assert _a.outside_hosts(tree / rel) == set(), rel          # a changed tree drops a row: see the table's comment
+
+
+def test_the_host_line_patterns_are_linear_on_a_long_run_of_spaces():
+    """RR2 nit 4: `(.*?)[ \\t]*$` was quadratic (20,000 spaces took 2.7 s); `(.*)$` is not."""
+    import time
+    text = "Host: a" + " " * 20000 + "b\n@Host: a" + " " * 20000 + "b\n"
+    t0 = time.monotonic()
+    _a._PLAIN_HOST_LINE.findall(text)
+    _a._AT_HOST_LINE.findall(text)
+    assert time.monotonic() - t0 < 0.5
