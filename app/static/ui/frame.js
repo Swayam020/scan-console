@@ -505,6 +505,7 @@ let lastLoad = 0;
 const sinceQuery = () => (cursor ? `?since=${encodeURIComponent(cursor)}` : '');
 const following = () => !LAN && Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : LIVE.includes(boot.run.state));
 function afterLoad(first) {
+  stopBox?.update();
   if (first) { render(); return; }                     // the first good snapshot of a run whose first ask failed: draw the pages
   renderNav(); updateStatus(); drawScanCard();
   if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw();
@@ -527,8 +528,20 @@ async function poll() {
   if (following()) setTimeout(poll, POLL_MS);
 }
 
+// P2b item 5: the shown run's Stop on the top bar (loopback only; the analyst bundle, which LAN never mounts): P2's run-page
+// Stop with every pin, its failed-stop note from the state route, so a reload keeps it
+let stopBox = null;
+async function mountStop() {
+  if (LAN || !boot.site || !boot.run || !$('#scan-btn')) return;
+  try {
+    const mod = await import('/static/ui/analyst/scan/uistop.js');
+    stopBox = mod.mount($('#scan-btn'), { site: boot.site.site, runId: boot.run.id, token: TOKEN, live: () => feed.state.phase.live });
+  } catch (err) { console.warn('the Stop could not be loaded', err); }
+}
+
 feed.start();
 await render();
 probeReport();
+mountStop();
 if (following()) setTimeout(poll, POLL_MS);
 window.__draft.ready = true;

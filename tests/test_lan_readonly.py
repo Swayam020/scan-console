@@ -317,7 +317,8 @@ def test_get_scans_new_and_the_dashboard_are_closed_in_lan_mode(tmp_path):
 
 def test_loopback_instance_needs_no_password_and_still_offers_a_new_scan(tmp_path):
     _app, client = loopback_client(tmp_path)
-    resp = client.get("/")
+    assert client.get("/", follow_redirects=False).headers["location"] == "/ui"     # P2b: / opens the new console
+    resp = client.get("/classic")                                                  # the classic dashboard, kept by URL
     assert resp.status_code == 200
     assert "New scan" in resp.text
     assert 'href="/scans/new"' in resp.text

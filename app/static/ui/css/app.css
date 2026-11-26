@@ -396,3 +396,22 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
   .es-flow { grid-template-columns: 1fr; }
   .es-gate { order: -1; padding: var(--s4) 0; }
 }
+
+/* ---------- P2b: the Stop on the top bar (analyst bundle scan/uistop.js, loopback only) ---------- */
+.ui-stop { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+/* every line is toggled by `hidden`; .btn's display would otherwise win over it (render, 26 Nov: Stop scan beside Scan stopped) */
+.ui-stop [hidden] { display: none !important; }
+.ui-stop-btn { border-color: color-mix(in srgb, var(--bad) 55%, transparent); color: var(--bad); }
+.ui-stop-btn:hover { background: var(--bad-bg); }
+.ui-stop-line { color: var(--steel); font-size: var(--fs-sm); white-space: nowrap; }
+.ui-stop-line.busy::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-right: 6px; vertical-align: 1px; }
+.ui-stop-line.bad { color: var(--bad); }
+/* the top bar clips (overflow hidden): the confirm and the notes sit fixed under it, at its right */
+.ui-stop-pop { position: fixed; top: 72px; right: var(--s5); z-index: 30; max-width: 420px; background: var(--panel); border: 1px solid var(--rule-strong); border-radius: var(--r); box-shadow: var(--shadow-lg); padding: var(--s3) var(--s4); font-size: var(--fs-sm); color: var(--ink); }
+.ui-stop-pop p { margin: 0; line-height: 1.45; }
+.ui-stop-pop .row { display: flex; gap: var(--s2); margin-top: var(--s3); }
+.ui-stop-pop.bad { border-color: color-mix(in srgb, var(--bad) 60%, transparent); background: var(--bad-bg); }
+.ui-stop-pop code { font-family: var(--mono); font-size: var(--fs-xs); }
+.btn.danger { background: var(--bad); color: #1A0A0D; border-color: transparent; }
+.btn.danger:hover { filter: brightness(1.08); }
+@media (max-width: 860px) { .ui-stop-pop { left: var(--s3); right: var(--s3); top: auto; bottom: var(--s3); max-width: none; } }

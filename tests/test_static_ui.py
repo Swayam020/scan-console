@@ -112,7 +112,8 @@ URL_OK = (r"'/api/sites'",
           r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`",
           r"'/ui/scan'", r"'/api/scan/state'")             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
 IMPORT_OK = (r"'\./[A-Za-z0-9_./-]+\.js'", r"'\.\./[A-Za-z0-9_./-]+\.js'", r"`\./pages/\$\{route\}\.js`", r"`\./dash/\$\{VERSION\}/main\.js`",
-             r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'")
+             r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'",
+             r"'/static/ui/analyst/scan/uistop\.js'")                # P2b: the new console's Stop (loopback bundle)
 SCAN_PAGE_DIR = APP_DIR / "static_analyst" / "scan"      # P3 Task 4: the scan page, loopback only, scanned like the UI
 
 
@@ -992,4 +993,4 @@ def test_dashboard_card_links_to_the_live_dashboard():
     assert "data-call" not in own and "callBtn" not in own and "send(" not in own
     users = [f.name for f in list(UI.rglob("*.js")) + list(SCAN_PAGE_DIR.rglob("*.js"))
              if "postAnswer(" in f.read_text() and f.name != "net.js"]
-    assert users == ["runstop.js"], users
+    assert sorted(users) == ["runstop.js", "uistop.js"], users        # the run page's Stop and the new console's (P2b), both loopback bundle

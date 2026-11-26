@@ -44,7 +44,7 @@ RAW_BYTES = sum(len(b) for b in RAW_FILES.values())      # per run, and it is th
 PLANTED = {**RAW_FILES, "inventory.json": "[]\n", "notes.txt": "a note no class covers\n"}
 AGED = [CLOCK - timedelta(days=d) for d in (400, 300, 200)]
 RECENT = CLOCK - timedelta(days=1)                       # the newest complete run: keep_last's own
-DASH = "/"                                               # the page under test
+DASH = "/classic"                                        # the page under test (P2b: / opens /ui)
 
 
 def stamps(when):
