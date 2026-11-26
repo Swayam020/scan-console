@@ -30,6 +30,8 @@ Env switches (set by the test's launcher):
                             gaps between them)
   FAKE_DONE_ON_SIGINT=1     on SIGINT kill the tool, finish: every stage and the run `done`, exit 0
                             (a scan that finished while it was being stopped)
+  FAKE_ESTIMATE_S=SEC       the first stage's counts carry `estimate_s` SEC, as the pipeline records
+                            it at the stage's start (the step estimate's input, P2 §7.4)
 
 Without FAKE_LATE_HANDLER the handler is installed before the first stage starts, as the engine's is
 (scanengine/cli.py: install_stop_handler just before run_pipeline): a stop sent once a stage reads
@@ -62,6 +64,12 @@ def parse(argv):
     p.add_argument("--run-id", required=True)
     p.add_argument("--no-baseline", action="store_true")
     return p.parse_args(argv)
+
+
+def estimate_counts() -> dict:
+    """FAKE_ESTIMATE_S as the counts a stage starts with: `{"estimate_s": SEC}`, or nothing."""
+    value = os.environ.get("FAKE_ESTIMATE_S")
+    return {} if value is None else {"estimate_s": float(value)}
 
 
 def post_steps(state, run_dir, spec: str) -> None:
@@ -202,6 +210,7 @@ def main(argv) -> int:
         handler = stop_on_sigint
     signal.signal(signal.SIGINT, handler)           # before any stage starts (I-2)
     first.state, first.started = "running", now_iso()
+    first.counts.update(estimate_counts())
     state.save(run_dir)
     spawn_tool()
     if os.environ.get("FAKE_JUNK_PIDS") == "1":

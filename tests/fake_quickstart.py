@@ -88,6 +88,7 @@ Env switches (set by the test's launcher):
                         `stopped`, answer `ran` (the post-scan stages and the gaps between them)
   FAKE_DONE_ON_SIGINT=1 on SIGINT kill the tool, finish: every stage and the run `done`, answer `ran`
                         with rc 0 (a scan that finished while it was being stopped)
+  FAKE_ESTIMATE_S=SEC   the first stage's counts carry `estimate_s` SEC (tests/fake_engine.py's meaning)
 """
 import argparse
 import hashlib
@@ -113,7 +114,7 @@ from scanengine.run import RunState, StageState, now_iso, private_mkdir, run_id_
 from scanengine.scope import load_cidrs                                               # noqa: E402
 from scanengine.site import NAME_RE                                                   # noqa: E402
 from scanengine.text import plural                                                    # noqa: E402
-from fake_engine import post_steps        # noqa: E402  (the script's own folder: tests/)
+from fake_engine import estimate_counts, post_steps   # noqa: E402  (the script's own folder: tests/)
 
 ENGINE_PREFIX = ["-m", "scanengine.cli", "quickstart"]
 DEFAULT_NET = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "mac": "02:00:5e:00:00:01"}
@@ -429,6 +430,7 @@ class Call:
             if not finish:
                 signal.signal(signal.SIGINT, on_sigint)
         stages[STAGES[0]].state, stages[STAGES[0]].started = "running", now_iso()
+        stages[STAGES[0]].counts.update(estimate_counts())
         state.save(run_dir)
         self.out.update(status="ran", run_id=run_id, run_dir=str(run_dir), report=None)
         if finish:
