@@ -346,7 +346,8 @@ _ORIGIN_OK = re.compile(rf"^(?:{_URLV}|{_HOSTV}{_PORTV})(?=[/?#\\]|$)", re.IGNOR
 _HOST_ONLY = re.compile(rf"^{_HOSTV}{_PORTV}$", re.IGNORECASE)
 _SCHEME_PREFIX = re.compile(r"^(?:[a-z][a-z0-9+.-]{0,30}|\{\{\s*Scheme\s*\}\})://", re.IGNORECASE)
 _URL_THEN_VAR = re.compile(rf"^{_URLV}\{{\{{\s*([A-Za-z_][\w-]*)\s*\}}\}}(?=[/?#]|$)", re.IGNORECASE)
-_REQUEST_LINE = re.compile(r"^[ \t]*[A-Z]{3,10}[ \t]+(.+?)[ \t]+HTTP/", re.MULTILINE)
+_REQUEST_LINE = re.compile(r"^[ \t]*[A-Za-z-]{3,10}[ \t]+(.+?)[ \t]+HTTP/", re.MULTILINE | re.IGNORECASE)
+_RAW_ODD_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]")
 _AT_HOST_LINE = re.compile(r"^[ \t]*@Host:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _JS_ORIGIN_IN_CODE = re.compile(r"""["'](?:https?|wss?|ftp|tcp|udp|tls)://|\b(?:Open|Dial|fetch|Fetch|Get|Post)\(\s*["'][^"']""", re.IGNORECASE)
 _JS_HOST_ARGS = _HOST_KEYS | {"url", "target", "address"}
@@ -396,7 +397,11 @@ def _bad_origins(data: dict) -> set[str]:
                 for raw in b.get("raw") or []:
                     if not isinstance(raw, str):
                         continue
-                    first = next((ln for ln in raw.splitlines() if ln.strip() and not ln.lstrip().startswith("@")), "")
+                    if _RAW_ODD_CHARS.search(raw):               # a control or line-separator character: nuclei and this
+                        mark("raw request", "control character")  # split lines differently, so the origin is not provable
+                        continue
+                    lines = [ln.rstrip("\r") for ln in raw.split("\n")]    # nuclei splits on \n only (not splitlines())
+                    first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("@")), "")
                     tokens = first.split()
                     if first and len(tokens) < 2:                    # nuclei takes the second token of the first line
                         mark("request line", first)

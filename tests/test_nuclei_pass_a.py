@@ -605,6 +605,8 @@ ORIGIN_BAD = {
     "lowercase-method-absolute-form": "http:\n  - raw:\n      - |\n        get http://203.0.113.9/ HTTP/1.1\n        Host: x\n",
     "request-line-without-http-version": "http:\n  - raw:\n      - |\n        GET {{u}}\n",
     "odd-method-variable-target": "http:\n  - raw:\n      - |\n        M-SEARCH {{u}} HTTP/1.1\n",
+    "unicode-line-separator-in-raw": "http:\n  - raw:\n      - \"GET /x HTTP/1.1\\u2028GET http://203.0.113.9/ HTTP/1.1\\nHost: x\\n\"\n",
+    "control-character-in-raw": "http:\n  - raw:\n      - \"GET /x HTTP/1.1\\x0bHost: x\\n\"\n",
     "request-line-after-at-host": "http:\n  - raw:\n      - |\n        @timeout: 5s\n        GET {{u}} HTTP/1.1\n",
 }
 
