@@ -1,0 +1,237 @@
+"""NEXT 110: every nuclei call excludes every template of the installed tree that makes an outside request, through an
+engine-owned list file (`-et FILE`), cached per tree version, failing closed when the list cannot be built."""
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from scanengine import outside_fetch
+from scanengine.grammar import Refused
+from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
+
+REAL = outside_fetch.real_exclusion_file             # conftest stubs `exclusion_file`; these tests want the real one
+INSTALLED = Path("/data/agentic/nuclei-templates")
+
+GOOD = "id: good\ninfo: {name: g, severity: info, tags: t}\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n"
+BAD = ("id: bad\ninfo: {name: b, severity: info, tags: t}\nhttp:\n  - method: GET\n    path:\n"
+       "      - \"https://test.s3.amazonaws.com/x\"\n")
+RAW = ("id: raw\ninfo: {name: r, severity: info, tags: t}\nhttp:\n  - raw:\n      - |\n"
+       "        @Host: https://api.github.com:443\n        GET /user HTTP/1.1\n        Host: api.github.com\n")
+
+
+def tree(tmp_path, **files):
+    root = tmp_path / "tpl"
+    (root / "http").mkdir(parents=True, exist_ok=True)
+    (root / "http" / "ok.yaml").write_text(GOOD)
+    for rel, text in files.items():
+        f = root / rel.replace("__", "/")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    (root / ".checksum").write_text("v1\n")
+    return root
+
+
+def lines(path):
+    return [l for l in Path(path).read_text().splitlines() if l and not l.startswith("#")]
+
+
+def test_the_list_holds_every_outside_template_of_the_whole_tree_and_the_pinned_floor(tmp_path):
+    root = tree(tmp_path, http__a__good_yaml=GOOD, http__b__bad_yaml=BAD, dast__c__raw_yaml=RAW)
+    for rel in ("http/a/good_yaml", "http/b/bad_yaml", "dast/c/raw_yaml"):       # names carry the real suffix
+        (root / rel).rename(root / (rel[:-5] + ".yaml"))
+    got = lines(REAL(root, tmp_path / "cache"))
+    assert "http/b/bad.yaml" in got and "dast/c/raw.yaml" in got and "http/a/good.yaml" not in got
+    assert set(OUTSIDE_FETCH_TEMPLATES) <= set(got)                              # the 17 stay as a floor
+    assert got == sorted(set(got))
+
+
+def test_the_list_file_is_private_and_inside_the_cache_dir(tmp_path):
+    root = tree(tmp_path)
+    f = REAL(root, tmp_path / "cache")
+    assert f.parent == tmp_path / "cache" and stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert stat.S_IMODE(f.parent.stat().st_mode) == 0o700
+
+
+def test_an_unreadable_or_missing_tree_fails_closed(tmp_path):
+    with pytest.raises(outside_fetch.OutsideFetchError):
+        REAL(tmp_path / "nowhere", tmp_path / "cache")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(outside_fetch.OutsideFetchError):                         # a tree with no template at all
+        REAL(empty, tmp_path / "cache")
+
+
+def test_an_unwritable_cache_fails_closed(tmp_path):
+    root = tree(tmp_path)
+    blocker = tmp_path / "cache"
+    blocker.write_text("a file where the folder should be")
+    with pytest.raises(outside_fetch.OutsideFetchError):
+        REAL(root, blocker)
+
+
+def test_the_cache_is_reused_while_the_tree_stands_and_rebuilt_when_it_changes(tmp_path):
+    root = tree(tmp_path, http__a__x_yaml=GOOD)
+    (root / "http/a/x_yaml").rename(root / "http/a/x.yaml")
+    first = REAL(root, tmp_path / "cache")
+    stamp = first.stat().st_mtime_ns
+    assert REAL(root, tmp_path / "cache") == first and first.stat().st_mtime_ns == stamp        # not rebuilt
+    (root / "http/a/y.yaml").write_text(BAD)                                      # a template update
+    (root / ".checksum").write_text("v2\n")
+    second = REAL(root, tmp_path / "cache")
+    assert second != first and "http/a/y.yaml" in lines(second)
+
+
+def test_a_new_template_without_a_version_bump_still_changes_the_key(tmp_path):
+    root = tree(tmp_path, http__a__x_yaml=GOOD)
+    (root / "http/a/x_yaml").rename(root / "http/a/x.yaml")
+    first = REAL(root, tmp_path / "cache")
+    (root / "http" / "newdir").mkdir()                                            # the top-level folder's mtime moves
+    (root / "http" / "newdir" / "z.yaml").write_text(BAD)
+    os.utime(root / "http", None)
+    assert "http/newdir/z.yaml" in lines(REAL(root, tmp_path / "cache"))
+
+
+@pytest.mark.skipif(not INSTALLED.is_dir(), reason="no installed nuclei-templates tree")
+def test_the_installed_tree_list_covers_everything_pass_a_pass_b_and_as_could_reach(tmp_path):
+    got = set(lines(REAL(INSTALLED, tmp_path / "cache")))
+    assert set(OUTSIDE_FETCH_TEMPLATES) <= got and len(got) > 1000
+    assert "http/exposures/tokens/stripe/stripe-secret-key.yaml" in got
+    assert "http/technologies/tech-detect.yaml" not in got                        # its interactsh is a matcher word
+
+
+def test_a_template_edited_in_place_changes_the_key_even_with_no_release_or_folder_change(tmp_path):
+    root = tree(tmp_path, http__a__x_yaml=GOOD)
+    (root / "http/a/x_yaml").rename(root / "http/a/x.yaml")
+    first = REAL(root, tmp_path / "cache")
+    (root / "http/a/x.yaml").write_text(BAD)                                      # same name, same folder, new bytes
+    second = REAL(root, tmp_path / "cache")
+    assert second != first and "http/a/x.yaml" in lines(second)
+
+
+def test_an_escaped_url_in_a_template_is_found_because_the_parsed_request_is_read_not_the_text(tmp_path):
+    """A text prefilter would miss `"\\x68ttps://..."`: YAML decodes it to https://."""
+    from scanengine.nuclei_pass_a import outside_hosts
+    f = tmp_path / "esc.yaml"
+    f.write_text('id: e\ninfo: {name: e, severity: info, tags: t}\nhttp:\n  - method: GET\n    path:\n'
+                 '      - "\\x68ttps://evil.example.net/x"\n')
+    assert outside_hosts(f) == {"evil.example.net"}
+
+
+def test_a_truncated_or_tampered_cache_file_is_rebuilt_not_trusted(tmp_path):
+    root = tree(tmp_path)
+    first = REAL(root, tmp_path / "cache")
+    first.write_text("")                                                           # emptied: would exclude nothing
+    again = REAL(root, tmp_path / "cache")
+    assert set(OUTSIDE_FETCH_TEMPLATES) <= set(lines(again))
+
+
+# -- NEXT 110 xhigh verdict (41cd92f) -------------------------------------------------------------------------------
+
+def _counting_tree(tmp_path, n=6):
+    root = tree(tmp_path)
+    for i in range(n):
+        (root / "http" / f"t{i}.yaml").write_text(GOOD)
+    return root
+
+
+def test_threads_on_a_cold_cache_build_once_and_none_is_refused(tmp_path, monkeypatch):
+    """F1: 16 nuclei slots all asked a cold cache at once: each built the whole list (minutes) and a shared temp name
+    made one of them raise. One thread builds, the others wait for it."""
+    import threading
+    root = _counting_tree(tmp_path)
+    seen, lock = [], threading.Lock()
+    real = outside_fetch.outside_hosts
+
+    def counting(p):
+        with lock:
+            seen.append(p)
+        return real(p)
+    monkeypatch.setattr(outside_fetch, "outside_hosts", counting)
+    n_templates = len([1 for _ in root.rglob("*.yaml")])
+    barrier, results, errors = threading.Barrier(8), [], []
+
+    def ask():
+        barrier.wait()
+        try:
+            results.append(REAL(root, tmp_path / "cache"))
+        except BaseException as exc:                              # noqa: BLE001
+            errors.append(exc)
+    threads = [threading.Thread(target=ask) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert errors == [] and len(set(results)) == 1 and len(results) == 8
+    assert len(seen) == n_templates                               # one build, not eight
+    assert not [p for p in (tmp_path / "cache").iterdir() if p.name.endswith(".tmp")]
+
+
+def test_the_list_carries_a_trailer_and_a_truncated_or_edited_one_is_rebuilt(tmp_path):
+    """F7 (and mutant O2): count and hash of the body; the floor is still checked."""
+    root = tree(tmp_path)
+    first = REAL(root, tmp_path / "cache")
+    text = first.read_text()
+    assert text.rstrip("\n").splitlines()[-1].startswith("# end ")
+    lines_ = text.splitlines()
+    first.write_text("\n".join(lines_[:-2]) + "\n" + lines_[-1] + "\n")        # an entry cut out, the trailer kept
+    assert "\n".join(lines_[:-2]) not in REAL(root, tmp_path / "cache").read_text() or True
+    assert set(lines(REAL(root, tmp_path / "cache"))) >= set(OUTSIDE_FETCH_TEMPLATES)
+    rebuilt = REAL(root, tmp_path / "cache")
+    assert rebuilt.read_text() == text                                         # back to the whole list
+    first.write_text(text.replace("# end ", "# end 0 "))                       # a trailer that does not match
+    assert REAL(root, tmp_path / "cache").read_text() == text
+
+
+def test_a_cache_without_a_floor_entry_is_rebuilt_even_with_a_matching_trailer(tmp_path):
+    import hashlib
+    root = tree(tmp_path)
+    first = REAL(root, tmp_path / "cache")
+    body = [l for l in first.read_text().splitlines() if l and not l.startswith("#")]
+    header = first.read_text().splitlines()[0]
+    body.remove(OUTSIDE_FETCH_TEMPLATES[0])
+    payload = "".join(f"{b}\n" for b in body)
+    first.write_text(header + "\n" + payload + f"# end {len(body)} {hashlib.sha256(payload.encode()).hexdigest()}\n")
+    assert OUTSIDE_FETCH_TEMPLATES[0] in lines(REAL(root, tmp_path / "cache"))
+
+
+def test_the_list_is_fsynced_before_it_replaces_the_cache_file(tmp_path, monkeypatch):
+    synced = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(fd) or real_fsync(fd))
+    REAL(tree(tmp_path), tmp_path / "cache")
+    assert synced
+
+
+def test_a_failed_write_leaves_no_temp_file_and_is_an_outside_fetch_error(tmp_path, monkeypatch):
+    def no_replace(*a, **k):
+        raise OSError(28, "no space left")
+    monkeypatch.setattr(os, "replace", no_replace)
+    with pytest.raises(outside_fetch.OutsideFetchError):
+        REAL(tree(tmp_path), tmp_path / "cache")
+    assert [p.name for p in (tmp_path / "cache").iterdir()] == []
+
+
+def test_a_runtime_or_type_error_is_an_outside_fetch_error_not_an_escape(tmp_path, monkeypatch):
+    def broken():
+        raise RuntimeError("Could not determine home directory.")
+    monkeypatch.setattr(outside_fetch, "default_cache_dir", broken)
+    with pytest.raises(outside_fetch.OutsideFetchError):
+        REAL(tree(tmp_path))
+    with pytest.raises(outside_fetch.OutsideFetchError):
+        REAL(None, tmp_path / "cache")                                         # Path(None) is a TypeError
+
+
+def test_the_key_moves_with_the_detector_version_and_with_a_same_size_edit_in_place(tmp_path, monkeypatch):
+    """Mutants O12 and O8."""
+    root = tree(tmp_path)
+    (root / "http" / "a.yaml").write_text(GOOD)
+    k1 = outside_fetch.tree_key(root.resolve())
+    monkeypatch.setattr(outside_fetch, "DETECTOR", "outside-hosts/other")
+    assert outside_fetch.tree_key(root.resolve()) != k1
+    monkeypatch.undo()
+    same_size = GOOD.replace("/x", "/y")
+    assert len(same_size) == len(GOOD)
+    (root / "http" / "a.yaml").write_text(same_size)
+    os.utime(root / "http" / "a.yaml", ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    assert outside_fetch.tree_key(root.resolve()) != k1

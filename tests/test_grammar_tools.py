@@ -207,3 +207,11 @@ def test_a_name_line_in_the_mass_targets_file_is_refused(ctx):
     with pytest.raises(Refused) as got:
         GRAMMARS["testssl-mass"].vet(mass_args(path), ctx)
     assert "app.example.com" in str(got.value) and "not pinned" in str(got.value)
+
+
+def test_a_nuclei_template_value_with_a_comma_is_refused(ctx):
+    """F8: nuclei splits -t on commas, so `a.yaml,/tmp/x.yaml` names a template outside the tree."""
+    from scanengine.grammar import GRAMMARS, Refused
+    import pytest
+    with pytest.raises(Refused):
+        GRAMMARS["nuclei"].vet(["-u", "http://192.0.2.5:80", "-t", "http/a.yaml,/tmp/x.yaml"], ctx)

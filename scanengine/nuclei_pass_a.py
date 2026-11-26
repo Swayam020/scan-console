@@ -14,7 +14,10 @@ The split adds PASS_A_DETECT to every call and records A-recommended/v4 (TECHWAF
 Any rule change makes `webcarry.load_baseline` refuse an existing baseline once, which is the
 point of the bump.
 NEXT 93 (25 Nov) takes open-proxy-external out of the list and excludes OUTSIDE_FETCH_TEMPLATES from every call: the
-full set is now A-recommended/v5 and the split A-recommended/v6 (webcarry.PASS_A_SPLIT_RULE).
+full set was A-recommended/v5 and the split A-recommended/v6 (webcarry.PASS_A_SPLIT_RULE).
+NEXT 110 (25 Nov) excludes, from every nuclei call, every template of the installed tree that makes an
+outside request (outside_fetch.py), so a NEXT 93 baseline may hold findings no call can make now: the
+full set is A-recommended/v7 and the split A-recommended/v8 (v6 was the NEXT 93 split, so v7 is next).
 """
 from __future__ import annotations
 
@@ -25,9 +28,9 @@ import yaml
 
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
-PASS_A_RULE = "A-recommended/v5"
-# The split (B2) is the rule A-recommended/v4 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
-# under `scale`): v3 plus PASS_A_DETECT (TECHWAF-1, 24 Nov). This constant stays v2, which is what
+PASS_A_RULE = "A-recommended/v7"
+# The split (B2) is the rule A-recommended/v8 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
+# under `scale`): the split plus PASS_A_DETECT (TECHWAF-1, 24 Nov; v4 until NEXT 93, v6 until NEXT 110). This constant is v7, which is what
 # `today` and the scale fallback run: their Pass B is nuclei -as, which already runs both detect templates.
 
 # Whole-directory inclusions: leaked files/tokens/logs/backups/configs on any HTTP service.
@@ -53,7 +56,7 @@ PASS_A_API_DOCS = (
     "http/exposures/apis/wadl-api.yaml",
 )
 
-# Generic-named misconfig at the category root, plus the one generic proxy template and the
+# Generic-named misconfig at the category root, plus the
 # header disclosure a CDN-fronted application is judged on: the missing-security-headers check, so
 # it rides a name target's Pass A call like a plain one. F6 removed the x-powered-by tech path
 # from this list: no such file exists in an installed nuclei-templates v10.5.2 (measured 17 Nov),
@@ -164,7 +167,7 @@ def pass_a_template_paths(tech: list[str] | None = None,
     """The -t values Pass A hands nuclei.
 
     tech None (the `today` preset, or no httpx result): the full set, category dirs plus the
-    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v4; v3 + PASS_A_DETECT): the
+    explicit allowlists, exactly as main hands it over. tech a list (B2, A-recommended/v8; the split + PASS_A_DETECT): the
     selection is split at runtime by each template's tags: an exposure-dir template is "product" when its
     tags include a product tag of config/pass-b-tags.yml (not apache/microsoft/windows); every other one,
     and every explicit allowlist template whatever its tags (R20), is "generic". Generic always
@@ -233,33 +236,122 @@ def _yaml_under(root: Path, rel_dir: str) -> list[str]:
     return out
 
 
-_LOCAL_HOST = re.compile(r"^(localhost|127\.|0\.0\.0\.0|\[?::1)", re.IGNORECASE)
+_LOCAL_HOST = re.compile(r"^(localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|::1)$", re.IGNORECASE)   # the WHOLE host, port removed
+
+
+_SKIP_TOP = frozenset({"id", "info"})          # everything else of a template is read: a block a new nuclei adds is too
+_HOST_KEYS = frozenset({"host", "hosts", "address", "server", "hostname", "domain"})
+_NOT_A_REQUEST = frozenset({"matchers", "extractors", "matchers-condition"})      # the response's words, never sent
+# A URL is found from its `://` (a literal search), then the scheme is checked in the <= 31 characters before it: a
+# letter, then up to 30 of [a-z0-9+.-] (F2: the old `[a-z][a-z0-9+.-]*://` was quadratic on a long word). It is not
+# anchored to a word start: a scheme glued to a percent-escape or a long word (`ReturnUrl=%2f%2fhttp://x`) is still a URL.
+_SCHEME_BEFORE = re.compile(r"[a-z][a-z0-9+.-]{0,30}\Z", re.IGNORECASE)    # searched in the 31 characters before `://`
+_URL_AFTER_SCHEME = re.compile(r"(?:[^/\s@?#\\]{0,200}@)?(\[[0-9a-f:.%a-z0-9]{1,100}\]|[^/\s:\"'<>?#{}\\]+)", re.IGNORECASE)
+# a URL or `@Host:` override whose host is a template variable that is not the target's own (`GET {{path}}`: a path)
+_VAR_AFTER_SCHEME = re.compile(r"\{\{[ \t]*([A-Za-z_][\w-]*)")
+_VAR_AT_HOST = re.compile(r"^[ \t]*@Host:[ \t]*(?:https?://)?\{\{[ \t]*([A-Za-z_][\w-]*)", re.IGNORECASE | re.MULTILINE)
+
+
+def _after_schemes(text: str):
+    """The index just past every `://` in `text` that a scheme ends at."""
+    i = text.find("://")
+    while i != -1:
+        if _SCHEME_BEFORE.search(text, max(0, i - 31), i):
+            yield i + 3
+        i = text.find("://", i + 3)
+
+
+def _url_hosts(text: str) -> list[str]:
+    """The host of every URL in `text` (`[v6]` hosts keep their brackets)."""
+    return [m.group(1) for at in _after_schemes(text) if (m := _URL_AFTER_SCHEME.match(text, at))]
+
+
+def _var_hosts(text: str) -> list[str]:
+    """The variable named as the host of every URL or `@Host:` line in `text` (NEXT 110 F3)."""
+    return [*_VAR_AT_HOST.findall(text),
+            *(m.group(1) for at in _after_schemes(text) if (m := _VAR_AFTER_SCHEME.match(text, at)))]
+
+
+_TARGET_VARS = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme", "path", "interactsh-url"})
+UNREADABLE = "<unreadable>"        # a template the detector cannot read or parse is excluded: nuclei may load what PyYAML refuses
+_HOST_LINE = re.compile(r"^\s*@?Host:\s*(?:https?://)?([^\s:{/]+)(?::\d+)?\s*$", re.IGNORECASE | re.MULTILINE)
+_AFTER_VARIABLE = re.compile(r"\}\}\.([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
+_BARE_DOMAIN = re.compile(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:?\d*$")
+_BARE_HOST = re.compile(r"^(?:\[[0-9a-f:]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d+)?$", re.IGNORECASE)
+
+
+def _leaves(obj, key=""):
+    """(key path, text) of every string under `obj`, skipping the response-side keys (matchers, extractors)."""
+    if isinstance(obj, str):
+        yield key, obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k) not in _NOT_A_REQUEST:
+                yield from _leaves(v, f"{key}/{k}")
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _leaves(v, key)
+
+
+_FILE_SUFFIX = frozenset("js map css php html htm json xml txt yaml yml bak zip gz tar tgz git env log conf cfg ini sql db "
+                         "png jpg jpeg gif svg ico pdf asp aspx jsp do action cgi py rb sh bat exe dll jar war old orig".split())
+
+
+def _after_variable(text: str) -> list[str]:
+    """`{{Hostname}}.oast.me`: a literal domain right after a variable. A file name (`{{map}}.js.map`) is not one."""
+    return [h for h in _AFTER_VARIABLE.findall(text) if h.rsplit(".", 1)[-1].lower() not in _FILE_SUFFIX]
+
+
+def _outside(host: str) -> bool:
+    host = host.strip().strip("[]").lower()
+    return bool(host) and "{{" not in host and not _LOCAL_HOST.match(host)
 
 
 def outside_hosts(path: Path) -> set[str]:
-    """The hosts outside the target this template's REQUESTS name (`interactsh` for an out-of-band URL): a literal
-    host in a `path` entry, an `@Host:`/`Host:` line of a raw request, or interactsh in a path, raw, body, header or
-    payload. A matcher or extractor word is the response's, never a request, and `{{BaseURL}}`-style hosts are the
-    target's own. Empty for an unreadable template."""
+    """The hosts outside the target that this template's REQUESTS name (`interactsh` for an out-of-band URL). Every
+    request-side string of every protocol block (http/requests, javascript, dns, headless, network ...) is read after
+    parsing: path, raw, body, headers, payloads, `variables` (template-level too), javascript code and args, dns name and
+    resolvers. Found: a literal host in any URL (`https://x/`, an absolute-form request line, a URL in a query or body), an
+    `@Host:`/`Host:` line with or without a port, a URL or `@Host:` aimed at a template variable that is not the
+    target's own (`GET http://{{hostval}}/`: the target used as a proxy to a payload host, NEXT 110 F3), a literal domain after a variable (`{{Hostname}}.oast.me`), a bare domain
+    in `variables`, a dns resolver, and interactsh anywhere. A matcher or extractor word is the response's, never a
+    request, and `{{BaseURL}}`-style hosts are the target's own. A structure cannot tell a target that fetches a URL
+    from one that only redirects to it, so an open-redirect template whose payload is a plain outside URL is flagged
+    too (NEXT 93 review m2). Not every one is: a percent-encoded (`%2F%2Fevil.example`) or protocol-relative
+    (`//evil.example`) payload is no literal URL here (the NEXT 110 review counted 53 at 41cd92f; one whose scheme is
+    glued to an escape, `%2f%2fhttp://x`, is flagged since). That costs no outside request: the target only answers
+    with a Location header, and the only 2 of them that follow redirects stay on the target's own host.
+    A template that cannot be read or parsed gives `{UNREADABLE}`: it is excluded (fail closed)."""
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError, UnicodeDecodeError):
-        return set()
-    blocks = data.get("http") or data.get("requests") if isinstance(data, dict) else None
+        data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except (OSError, yaml.YAMLError, UnicodeDecodeError, ValueError, RecursionError):
+        return {UNREADABLE}                        # fail closed (NEXT 110 F4): excluded, not allowed
+    if data is None:
+        return set()                               # an empty file is no template at all
+    if not isinstance(data, dict):
+        return {UNREADABLE}
+    parts = [kv for key, value in data.items() if str(key) not in _SKIP_TOP for kv in _leaves(value, str(key))]
     found: set[str] = set()
-    for req in blocks if isinstance(blocks, list) else []:
-        if not isinstance(req, dict):
-            continue
-        texts = [str(p) for p in req.get("path") or []] + [str(r) for r in req.get("raw") or []]
-        sent = texts + [yaml.safe_dump(req.get(k)) for k in ("body", "headers", "payloads") if req.get(k)]
-        if any(re.search(r"interactsh", t, re.IGNORECASE) for t in sent):
+    for key, text in parts:
+        if re.search(r"interactsh", text, re.IGNORECASE):
             found.add("interactsh")
-        for text in texts:
-            for host in (*re.findall(r"^\s*(?:-\s*)?[\"']?https?://([^/\s:\"']+)", text, re.MULTILINE),
-                         *re.findall(r"^\s*@Host:\s*https?://([^/\s:]+)", text, re.MULTILINE),
-                         *re.findall(r"^\s*Host:\s*([^\s:{]+)\s*$", text, re.MULTILINE)):
-                if "{{" not in host and not _LOCAL_HOST.match(host):
-                    found.add(host)
+        for host in (*_url_hosts(text), *_HOST_LINE.findall(text), *_after_variable(text)):
+            if _outside(host):
+                found.add(host)
+        for var in _var_hosts(text):                  # NEXT 110 F3: the target as a proxy to a payload host
+            if var.lower() not in _TARGET_VARS:
+                found.add("{{" + var + "}}")
+        names = key.lower().split("/")
+        if names[-1] in _HOST_KEYS and _BARE_HOST.match(text.strip()):
+            host = text.strip().split(":")[0] if not text.strip().startswith("[") else text.strip().split("]")[0]
+            if _outside(host):
+                found.add(host.strip("[]"))
+        if ("variables" in names or "resolvers" in names) and _BARE_DOMAIN.match(text.strip()):
+            host = text.strip().split(":")[0]
+            if _outside(host):
+                found.add(host)
+        elif "resolvers" in names and _outside(text.strip().split(":")[0]):
+            found.add(text.strip().split(":")[0])
     return found
 
 

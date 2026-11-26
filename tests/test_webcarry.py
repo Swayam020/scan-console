@@ -733,6 +733,21 @@ def test_v2_baseline_not_carried_into_v3_run_nor_the_reverse(tmp_path):
         assert got is None and why in reason, (rule, sha, reason)
 
 
+@pytest.mark.parametrize("old", ["A-recommended/v5", "A-recommended/v6"])
+def test_a_next93_era_baseline_is_not_carried_into_a_next110_run(tmp_path, old):
+    """NEXT 110 F10: a baseline from before the outside-fetch list (NEXT 93's v5, its split v6) may
+    hold findings of templates every call now excludes, so no run of either rule carries from it."""
+    from scanengine.nuclei_pass_b import PASS_B_AS_RULE as B
+    counts = {"findings": 0, "pass_a_rule": old, "pass_b_rule": B, "pass_a_map_sha256": "m1"} | TPL
+    for rule, sha in ((PASS_A_RULE, None), (webcarry.PASS_A_SPLIT_RULE, "m1")):
+        root = tmp_path / rule.replace("/", "-")
+        make_run(root, "20261113_100000", httpx=[hx()], web_counts=counts)
+        got, reason = webcarry.load_baseline(
+            root / "20261113_110000", "192.0.2.0/29", "standard", NUCLEI, TPL, scope_sha256=SCOPE,
+            pass_a_rule=rule, pass_a_map_sha256=sha)
+        assert got is None and "another Pass A rule" in reason, (rule, reason)
+
+
 def test_v3_baseline_carries_into_a_v3_run_by_tree_count(tmp_path):
     """Under v3 pass_a_templates_selected is the union of the run's per-job picks (it moves with
     the tech seen); the template-set test uses the tree's own count, kept beside it."""

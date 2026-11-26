@@ -46,7 +46,11 @@ FIXTURE_SELECTED = [
 
 
 def test_pass_a_rule_is_versioned_a_recommended():
-    assert PASS_A_RULE == "A-recommended/v5"
+    # NEXT 110 F10: the outside-fetch list changed what Pass A runs, so both ids moved (v5 -> v7,
+    # split v6 -> v8; v6 is taken by the NEXT 93 split, so the full set skips it)
+    from scanengine.webcarry import PASS_A_SPLIT_RULE
+    assert PASS_A_RULE == "A-recommended/v7"
+    assert PASS_A_SPLIT_RULE == "A-recommended/v8"
     assert PASS_A_EXPOSURE_DIRS == (
         "http/exposures/files",
         "http/exposures/configs",
@@ -384,3 +388,144 @@ def test_every_selected_template_that_makes_an_outside_request_is_excluded_by_th
     assert outside <= set(_a.OUTSIDE_FETCH_TEMPLATES), sorted(outside - set(_a.OUTSIDE_FETCH_TEMPLATES))
     # the list holds nothing the engine could never select, so a template update that renames one is noticed
     assert all((INSTALLED / rel).is_file() for rel in _a.OUTSIDE_FETCH_TEMPLATES), "a pinned path is gone from the tree"
+
+
+# NEXT 110 (NEXT 93 review m2): the seven request shapes the first detector missed. Each is a template that makes a request
+# naming a host outside the target; the whole list of flagged shapes is excluded (open-redirect style ones included: a
+# structure cannot tell a target that fetches the URL from one that only redirects to it, so the safe default wins).
+SHAPES = {
+    "bare-host-header": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: api.example-vendor.io:443\n",
+    "absolute-form": "http:\n  - raw:\n      - |\n        GET http://collector.example-vendor.io/x HTTP/1.1\n        Host: {{Hostname}}\n",
+    "variables-host": "variables:\n  callback: \"collector.example-vendor.io\"\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u={{callback}}\"\n",
+    "url-in-body": "http:\n  - method: POST\n    path:\n      - \"{{BaseURL}}/x\"\n    body: \"url=http://oast.example-vendor.io/a\"\n",
+    "payload-host": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?h={{payload}}\"\n    payloads:\n      payload:\n        - \"{{Hostname}}.oast.example-vendor.io\"\n",
+    "javascript": "javascript:\n  - code: |\n      const r = fetch('https://api.example-vendor.io/v1');\n    args:\n      Host: \"{{Host}}\"\n",
+    "dns": "dns:\n  - name: \"{{FQDN}}\"\n    type: A\n    resolvers:\n      - \"resolver.example-vendor.io:53\"\n",
+}
+
+
+@_pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_the_detector_flags_every_request_shape_that_names_an_outside_host(tmp_path, shape):
+    f = _template(tmp_path, f"{shape}.yaml", SHAPES[shape])
+    assert _a.outside_hosts(f), f"{shape} was missed"
+
+
+def test_the_detector_still_ignores_the_targets_own_requests_in_every_shape(tmp_path):
+    own = {
+        "raw-own-host": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n",
+        "raw-own-host-port": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}:8080\n",
+        "variables-local": "variables:\n  n: \"{{rand_text_alpha(5)}}\"\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/{{n}}\"\n",
+        "body-own": "http:\n  - method: POST\n    path:\n      - \"{{BaseURL}}/x\"\n    body: \"a=b\"\n",
+        "javascript-own": "javascript:\n  - code: |\n      const r = 1;\n    args:\n      Host: \"{{Host}}\"\n",
+        "dns-default": "dns:\n  - name: \"{{FQDN}}\"\n    type: A\n",
+        "localhost": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=http://127.0.0.1/\"\n",
+    }
+    for name, body in own.items():
+        assert _a.outside_hosts(_template(tmp_path, f"{name}.yaml", body)) == set(), name
+
+
+# security review of 3f2f49b: lookalike local hosts, other schemes, other protocol blocks, host/address keys
+MORE_SHAPES = {
+    "lookalike-127": "http:\n  - method: GET\n    path:\n      - \"http://127.evil.example-vendor.io/x\"\n",
+    "lookalike-localhost": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=http://localhost.evil.example-vendor.io/\"\n",
+    "ftp-scheme": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=ftp://files.example-vendor.io/a\"\n",
+    "gopher-scheme": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?u=gopher://files.example-vendor.io:70/a\"\n",
+    "websocket": "websocket:\n  - address: \"wss://ws.example-vendor.io/x\"\n",
+    "whois": "whois:\n  - query: \"{{Host}}\"\n    server: \"whois.example-vendor.io\"\n",
+    "flow-block": "flow:\n  - url: \"https://api.example-vendor.io/x\"\n",
+    "network-host": "tcp:\n  - host:\n      - \"collector.example-vendor.io:9000\"\n    inputs:\n      - data: \"x\"\n",
+    "ssl-address": "ssl:\n  - address: \"{{Host}}:{{Port}}\"\n    host: \"collector.example-vendor.io\"\n",
+    "javascript-arg-host": "javascript:\n  - code: |\n      1\n    args:\n      Host: \"collector.example-vendor.io\"\n",
+    "unknown-block": "somethingnew:\n  - target: \"https://api.example-vendor.io/x\"\n",
+}
+
+
+@_pytest.mark.parametrize("shape", sorted(MORE_SHAPES))
+def test_the_detector_flags_the_review_shapes(tmp_path, shape):
+    assert _a.outside_hosts(_template(tmp_path, f"{shape}.yaml", MORE_SHAPES[shape])), f"{shape} was missed"
+
+
+def test_real_local_hosts_stay_unflagged_with_or_without_a_port(tmp_path):
+    for host in ("localhost", "localhost:8080", "127.0.0.1", "127.0.0.1:9", "127.1.2.3", "0.0.0.0", "[::1]:80"):
+        body = f"http:\n  - method: GET\n    path:\n      - \"{{{{BaseURL}}}}/x?u=http://{host}/\"\n"
+        assert _a.outside_hosts(_template(tmp_path, "l.yaml", body)) == set(), host
+
+
+# NEXT 110 xhigh verdict (41cd92f): F2 performance, F3 target-as-proxy templates, F4 unreadable templates are excluded
+def test_the_detector_is_linear_on_a_huge_blob_of_letters(tmp_path):
+    """F2: the scheme pattern was quadratic: 20 kB of letters took 4.5 s. 200 kB must stay far under a second."""
+    import time
+    blob = "a" * 200_000
+    f = _template(tmp_path, "blob.yaml", f"http:\n  - method: POST\n    path:\n      - \"{{{{BaseURL}}}}/x\"\n    body: \"{blob}\"\n")
+    t = time.perf_counter()
+    assert _a.outside_hosts(f) == set()
+    assert time.perf_counter() - t < 0.5
+
+
+# F2's first fix anchored the scheme with a lookbehind, which un-flagged 5 real templates (CVE-2011-5252's
+# `ReturnUrl=%2f%2fhttp://interact.sh%3f`): a scheme glued to a percent-escape or to a long word is still a URL
+GLUED_SCHEMES = {
+    "after-percent-escapes": "ReturnUrl=%2f%2fhttp://evil.example%3f",
+    "after-encoded-equals": "u%3dhttps://evil.example/x",
+    "after-encoded-quote": "%3Ca%20href=%22http://evil.example/x%22%3E",
+    "after-a-long-word": "x" * 40 + "https://evil.example/x",
+}
+
+
+@_pytest.mark.parametrize("query", GLUED_SCHEMES.values(), ids=GLUED_SCHEMES.keys())
+def test_a_url_glued_to_the_text_before_it_is_still_flagged(tmp_path, query):
+    f = _template(tmp_path, "glued.yaml", f"http:\n  - method: GET\n    path:\n      - \"{{{{BaseURL}}}}/?{query}\"\n")
+    # the host may keep a trailing escape (`evil.example%3f`): an encoded host must stay flagged, so `%` is a host character
+    assert {h.split("%")[0] for h in _a.outside_hosts(f)} == {"evil.example"}
+
+
+def test_the_detector_is_linear_on_near_miss_schemes(tmp_path):
+    """F2 without the lookbehind: 200 kB of words that almost start a URL (`aaa...:/`), or of long words each glued to
+    a `://` (every scheme check reads its whole 31-character window), stays fast too."""
+    import time
+    for name, blob in (("near", ("a" * 50 + ":/") * 4000), ("glued", ("x" * 40 + "://") * 4500)):
+        f = _template(tmp_path, f"{name}.yaml", f"http:\n  - method: POST\n    path:\n      - \"{{{{BaseURL}}}}/x\"\n    body: \"{blob}\"\n")
+        t = time.perf_counter()
+        _a.outside_hosts(f)
+        assert time.perf_counter() - t < 0.5, name
+
+
+PROXY_SHAPES = {
+    "absolute-form-payload-host": "http:\n  - raw:\n      - |\n        GET http://{{hostval}}/latest/meta-data/ HTTP/1.1\n"
+                                  "        Host: {{hostval}}\n    payloads:\n      hostval:\n        - aws.oast.online\n",
+    "at-host-variable": "http:\n  - raw:\n      - |\n        @Host: http://{{hostval}}\n        GET / HTTP/1.1\n"
+                        "        Host: {{hostval}}\n",
+    "path-scheme-variable": "http:\n  - method: GET\n    path:\n      - \"http://{{hostval}}/x\"\n",
+}
+
+
+@_pytest.mark.parametrize("shape", sorted(PROXY_SHAPES))
+def test_a_request_aimed_at_a_host_the_target_does_not_own_is_flagged(tmp_path, shape):
+    """F3: the target is asked to be a proxy to a payload host (OAST, nip.io): the same class as open-proxy-external."""
+    assert _a.outside_hosts(_template(tmp_path, f"{shape}.yaml", PROXY_SHAPES[shape])), shape
+
+
+def test_requests_aimed_at_the_targets_own_variables_and_bare_payload_hosts_are_not_flagged(tmp_path):
+    own = {
+        "baseurl-absolute": "http:\n  - raw:\n      - |\n        GET {{BaseURL}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
+        "rooturl-at-host": "http:\n  - raw:\n      - |\n        @Host: {{RootURL}}\n        GET / HTTP/1.1\n        Host: {{Hostname}}\n",
+        "https-hostname": "http:\n  - raw:\n      - |\n        GET https://{{Hostname}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
+        "payload-host-header-only": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{vhost}}\n"
+                                    "    payloads:\n      vhost:\n        - admin\n        - dev\n",
+    }
+    for name, body in own.items():
+        assert _a.outside_hosts(_template(tmp_path, f"{name}.yaml", body)) == set(), name
+
+
+def test_a_template_the_detector_cannot_read_is_excluded_not_allowed(tmp_path):
+    """F4: PyYAML refuses what nuclei's Go yaml loads (a stray `---`); not being able to read it is not 'no outside host'."""
+    stray = tmp_path / "stray.yaml"
+    stray.write_text("id: a\ninfo: {name: a}\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n---\n")
+    assert _a.outside_hosts(stray) == {_a.UNREADABLE}
+    binary = tmp_path / "bin.yaml"
+    binary.write_bytes(b"id: a\n\xff\xfe\x00bad")
+    assert _a.outside_hosts(binary) == {_a.UNREADABLE}
+    listdoc = tmp_path / "list.yaml"
+    listdoc.write_text("- a\n- b\n")
+    assert _a.outside_hosts(listdoc) == {_a.UNREADABLE}
+    assert _a.outside_hosts(tmp_path / "missing.yaml") == {_a.UNREADABLE}

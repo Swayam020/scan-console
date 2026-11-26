@@ -345,7 +345,7 @@ def pass_a_calls(play):
 
 def test_scale_pass_a_per_job_split(tmp_path):
     """scale: every call's Pass A -t list is pass_a_template_paths for that call's own tech; the
-    run says A-recommended/v6, the digest of the map it split with, and the union it selected."""
+    run says A-recommended/v8, the digest of the map it split with, and the union it selected."""
     from scanengine.nuclei_pass_b import load_tag_map, tag_map_sha256
     tag_map = load_tag_map()[0]
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
@@ -356,7 +356,7 @@ def test_scale_pass_a_per_job_split(tmp_path):
     assert calls["192.0.2.7"] == pass_a_template_paths(["Python"], tree, tag_map=tag_map)
     assert calls["192.0.2.4"] != calls["192.0.2.7"]
     counts = result.counts
-    assert counts["pass_a_rule"] == "A-recommended/v6"
+    assert counts["pass_a_rule"] == "A-recommended/v8"
     assert counts["pass_a_map_sha256"] == tag_map_sha256(tag_map)
     assert counts["pass_a_templates_selected"] == len(set(calls["192.0.2.4"]) | set(calls["192.0.2.7"]))
     assert result.state == "done"
@@ -368,7 +368,7 @@ def test_scale_fallback_uses_full_pass_a_and_v2(tmp_path, monkeypatch):
     play = Play(tmp_path, tech_by_ip=TWO_TECH)
     _g, result = run_web(tmp_path, play, table=TWO_DEVICES, tweak=with_products)
     assert all(t == [p for p in pass_a_template_paths()] for t in pass_a_calls(play).values())
-    assert result.counts["pass_a_rule"] == "A-recommended/v5"
+    assert result.counts["pass_a_rule"] == "A-recommended/v7"
     assert result.counts["pass_a_map_sha256"] is None
     assert result.counts["pass_b_fallback"]
 
@@ -391,7 +391,7 @@ def test_today_argv_unchanged(tmp_path):
     play = Play(tmp_path)
     _g, result = run_web(tmp_path, play, table=TWO_DEVICES, intensity=TODAY, tweak=with_products)
     assert [pass_a_t(a) for a, _l in play.nuclei if not nuclei_pass_b(a)] == [pass_a_template_paths()]
-    assert result.counts["pass_a_rule"] == "A-recommended/v5"
+    assert result.counts["pass_a_rule"] == "A-recommended/v7"
     assert result.counts["pass_a_map_sha256"] is None
 
 
@@ -467,7 +467,7 @@ def test_scale_split_runs_the_detect_templates_on_every_call(tmp_path):
     _g, result = run_web(tmp_path, play, table=TWO_DEVICES, tweak=with_products)
     calls = pass_a_calls(play)
     assert calls and all(set(PASS_A_DETECT) <= set(t) for t in calls.values())
-    assert result.counts["pass_a_rule"] == "A-recommended/v6"
+    assert result.counts["pass_a_rule"] == "A-recommended/v8"
 
 
 def test_today_and_the_fallback_leave_them_to_pass_b_as(tmp_path, monkeypatch):
@@ -498,3 +498,52 @@ def test_a_passb3_as_device_drops_them_from_its_pass_a(tmp_path, monkeypatch):
     assert set(PASS_A_DETECT) <= set(calls["192.0.2.4"])
     assert not set(PASS_A_DETECT) & set(calls["192.0.2.7"])
     assert result.counts["pass_b_as_fallback"]
+
+
+class PrewarmGuard(FakeGuard):
+    """A FakeGuard with the real Guard's NEXT 110 F1 pre-warm: it notes when it was asked (before or
+    after which nuclei call) and says it took `seconds`, or raises `raises`."""
+
+    def __init__(self, run_dir, handler, seconds=3.21, raises=None):
+        super().__init__(run_dir, handler=handler)
+        self.seconds, self.raises = seconds, raises
+        self.prewarmed_after: list[int] = []        # how many nuclei calls had run at each pre-warm
+
+    def prewarm_outside_fetch(self) -> float:
+        self.prewarmed_after.append(sum(1 for t, _a in self.calls if t == "nuclei"))
+        if self.raises is not None:
+            raise self.raises
+        return self.seconds
+
+
+def run_web_prewarm(tmp_path, play, intensity=SCALE, **kw):
+    versions_json(tmp_path, {ip: TABLE[ip] for ip in ("192.0.2.4", "192.0.2.7")})
+    guard = PrewarmGuard(tmp_path, play, **kw)
+    ctx = make_ctx(tmp_path, guard, scope=SCOPE, profile={"nuclei": True},
+                   tools=tool_infos("nuclei", "httpx"), intensity=intensity,
+                   templates_dir=pass_tree(tmp_path / "tpl"))
+    return guard, web.run(ctx)
+
+
+@pytest.mark.parametrize("intensity", [SCALE, TODAY], ids=["scale", "today"])
+def test_the_outside_fetch_list_is_prewarmed_once_before_any_nuclei_call(tmp_path, intensity):
+    """NEXT 110 F1: the web stage builds or checks the outside-fetch list once, before the first
+    nuclei call (so no nuclei slot waits on a cold build), and its seconds are in the counts."""
+    play = Play(tmp_path)
+    guard, result = run_web_prewarm(tmp_path, play, intensity=intensity)
+    assert nuclei_calls(play)
+    assert guard.prewarmed_after == [0]
+    assert result.counts["outside_fetch_prewarm_s"] == 3.21
+    # the stage looks the method up by name (a FakeGuard has none): the real guard must have it
+    from scanengine.guard import Guard
+    assert callable(getattr(Guard, "prewarm_outside_fetch", None))
+
+
+def test_a_refused_prewarm_ends_the_stage_before_any_nuclei_call(tmp_path):
+    """NEXT 110 F1: a pre-warm the guard refuses (no list, no nuclei) is raised like a refused call,
+    and no nuclei call runs."""
+    from scanengine.grammar import Refused
+    play = Play(tmp_path)
+    with pytest.raises(Refused, match="nuclei not run"):
+        run_web_prewarm(tmp_path, play, raises=Refused("nuclei not run: test"))
+    assert nuclei_calls(play) == []

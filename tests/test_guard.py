@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import os
 import sys
 import threading
@@ -10,6 +11,7 @@ from helpers import ECHO, make_scope
 from scanengine.grammar import Ctx, Grammar, Refused, int_between, target_ip
 from scanengine.guard import Guard, Stopped
 from scanengine.intensity import DEFAULT_INTENSITY, SCALE, TODAY, Intensity
+from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
 from scanengine.scope import NameMap
 
 
@@ -1092,18 +1094,44 @@ def test_a_started_tool_sees_no_proxy_variable(ctx, tmp_path, monkeypatch, dump_
     assert not [n for n in seen if n.upper() in PROXY_VARS], sorted(seen)
 
 
-def test_every_nuclei_call_excludes_the_outside_fetching_templates_before_its_limits(ctx, tmp_path):
-    """NEXT 93: -et for each pinned template (the nuclei -exclude-templates flag, relative to the templates dir)."""
-    from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES
-    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
-    excluded = [argv[i + 1] for i, a in enumerate(argv) if a == "-et"]
-    assert excluded == list(OUTSIDE_FETCH_TEMPLATES) and OUTSIDE_FETCH_TEMPLATES
-    assert argv[-4:] == ["-rl", "50", "-c", "10"] and max(i for i, a in enumerate(argv) if a == "-et") < argv.index("-rl")
+def test_the_guard_refuses_to_stack_a_second_exclusion_if_a_grammar_ever_allowed_one(ctx, tmp_path):
+    """The belt (the real grammar already refuses -et as an unknown flag): a grammar change that let a caller's -et through
+    must not mean a second exclusion list beside the guard's own."""
+    import dataclasses
+    from scanengine.grammar import GRAMMARS
+    real = GRAMMARS["nuclei"]
+    loose = {"nuclei": dataclasses.replace(real, valued={**real.valued, "-et": lambda value, c: value},
+                                           repeatable=real.repeatable | {"-et"})}
+    g = make_guard(ctx, tmp_path, {"nuclei": "/bin/true"}, loose)
+    with pytest.raises(Refused, match="exclusions are injected by the guard"):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-et", "http/x.yaml"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
 
 
-def test_a_caller_cannot_pass_its_own_exclusions_to_nuclei(ctx, tmp_path):
-    with pytest.raises(Refused):
-        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-et", "http/x.yaml"])
+
+# NEXT 110: one engine-owned exclusion FILE on every nuclei call, never ~1500 argv pairs; refused when it cannot be built.
+@pytest.mark.parametrize("args", [["-u", "http://192.0.2.5:80", "-as"],
+                                  ["-u", "http://192.0.2.5:80", "-t", "http/exposures/files"]])
+def test_every_nuclei_call_carries_the_exclusion_file_before_its_limits(ctx, tmp_path, args):
+    from scanengine import outside_fetch
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", args)
+    assert argv.count("-et") == 1
+    f = Path(argv[argv.index("-et") + 1])
+    assert f.is_file() and set(OUTSIDE_FETCH_TEMPLATES) <= set(f.read_text().splitlines())
+    assert argv[-4:] == ["-rl", "50", "-c", "10"] and argv.index("-et") < argv.index("-rl")
+
+
+def test_nuclei_is_refused_not_run_unexcluded_when_the_list_cannot_be_built(ctx, tmp_path, monkeypatch):
+    from scanengine import outside_fetch
+
+    def cannot(*a, **k):
+        raise outside_fetch.OutsideFetchError("the templates tree cannot be read")
+    monkeypatch.setattr(outside_fetch, "exclusion_file", cannot)
+    g = nuclei_guard(ctx, tmp_path)
+    with pytest.raises(Refused, match="cannot be read"):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+    g.vet("httpx", ["-u", "http://192.0.2.5:80"]) if "httpx" in g.tool_paths else None   # other tools are not affected
 
 
 # NEXT 105: nuclei, httpx and naabu read $XDG_CONFIG_HOME/<tool>/config.yaml (else ~/.config/...) IN ADDITION to any
@@ -1144,7 +1172,9 @@ def test_nuclei_keeps_its_templates_path_and_skip_list_but_not_its_config(ctx, t
     monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
     Guard.env(make_guard(ctx, tmp_path, {}, {}), "nuclei")
     pinned = ctx.run_dir / ".tool-config" / "nuclei"
-    assert (pinned / ".templates-config.json").read_text() == '{"nuclei-templates-directory": "/t"}'
+    import json
+    cfg = json.loads((pinned / ".templates-config.json").read_text())
+    assert cfg == {"nuclei-templates-directory": str(ctx.templates_dir.resolve())}      # F5: this guard's own tree
     assert (pinned / ".nuclei-ignore").read_text() == "# skip\n"
     assert "dashboard" not in (pinned / "config.yaml").read_text()
     assert not (pinned / "reporting-config.yaml").exists()
@@ -1194,3 +1224,34 @@ def test_the_pinned_config_folders_are_private_and_a_stale_config_is_rewritten(c
     (home / "nuclei" / "config.yaml").write_text("proxy: http://x:1\n")        # tampered between two calls
     Guard.env(g, "nuclei")
     assert "proxy" not in (home / "nuclei" / "config.yaml").read_text()
+
+
+# NEXT 110 xhigh verdict: F1 (once per guard), F5 (pinned templates dir), F6 (dns/whois), G4 (the right tree)
+def test_the_guard_asks_for_the_list_of_its_own_templates_dir_once_not_on_every_vet(ctx, tmp_path):
+    """G4 + F1: the stub sees its argument; two vets of one call, and a second call, ask once."""
+    from scanengine import outside_fetch
+    g = nuclei_guard(ctx, tmp_path)
+    for _ in range(3):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert outside_fetch.exclusion_file.calls == [ctx.templates_dir]
+
+
+def test_the_pinned_templates_config_points_at_the_guards_own_templates_dir(ctx, tmp_path, monkeypatch):
+    """F5: nuclei resolves -t, -et and -as against that file's directory; the list is built from ctx.templates_dir."""
+    import json
+    operator = tmp_path / "operator-config"
+    (operator / "nuclei").mkdir(parents=True)
+    (operator / "nuclei" / ".templates-config.json").write_text(json.dumps(
+        {"nuclei-templates-directory": "/somewhere/else", "nuclei-templates-version": "v1"}))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
+    ctx.templates_dir.mkdir(exist_ok=True)
+    Guard.env(make_guard(ctx, tmp_path, {}, {}), "nuclei")
+    pinned = json.loads((ctx.run_dir / ".tool-config" / "nuclei" / ".templates-config.json").read_text())
+    assert pinned["nuclei-templates-directory"] == str(ctx.templates_dir.resolve())
+    assert pinned["nuclei-templates-version"] == "v1"                              # the rest is kept as data
+
+
+def test_nuclei_always_excludes_the_dns_and_whois_protocols(ctx, tmp_path):
+    """F6: nuclei's built-in resolvers would carry the scanned IPs (PTR lookups of internal addresses) off the network."""
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert argv[argv.index("-ept") + 1] == "dns,whois"
