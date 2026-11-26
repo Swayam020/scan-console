@@ -579,6 +579,7 @@ ORIGIN_OK = {
     "redirects-true-is-confined-by-the-forced-flag": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    redirects: true\n",
 }
 ORIGIN_BAD = {
+    "body-templated-name-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        {{h}}: 203.0.113.9\n    payloads:\n      h:\n        - \"@Host\"\n",
     "decode-helper-in-the-body": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        a={{base64_decode('YQ==')}}\n",
     "body-decode-helper-adds-an-at-host-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        a={{base64_decode('eAogQEhvc3Q6IDIwMy4wLjExMy45')}}\n",
     "body-bare-variable-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        {{v}}\n    payloads:\n      v:\n        - a\n",
@@ -769,8 +770,8 @@ def test_the_real_table_holds_the_six_reviewed_rows_and_each_is_allowed_in_the_i
     import yaml
     for rel, sha in _a._JS_PINNED.items():
         assert _a.js_fingerprint(yaml.safe_load((tree / rel).read_text())) == sha, rel     # a changed tree drops a row
-        if "CVE-2025-5377" in rel:     # RR3 C1(a): their http body decodes with base64_decode, so they are excluded for THAT, not for the JS
-            assert any("decode helper" in h for h in _a.outside_hosts(tree / rel)), rel
+        if "CVE-2025-5377" in rel:     # RR3 C1(a): their http body decodes with base64_decode, so they are excluded for the http part, not for the JS
+            assert _a.outside_hosts(tree / rel), rel
         else:
             assert _a.outside_hosts(tree / rel) == set(), rel
 

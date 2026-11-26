@@ -592,7 +592,7 @@ def _bad_origins(data: dict, path=None) -> set[str]:
                     head, every = _raw_head_and_lines(raw)
                     # nuclei evaluates `{{...}}` before it parses, and its `@Host:` annotation is matched over the WHOLE request
                     # text (`(?m)^@Host:`), so a body line can add one too (NEXT118-RR3-26N, C1): check the whole raw.
-                    if any(_bare_variable_line(ln) for ln in every) or any(_templated_header_name(ln) for ln in head):
+                    if any(_bare_variable_line(ln) for ln in every) or any(_templated_header_name(ln) for ln in every):
                         mark("raw request", "a line built from a variable")            # S1 (ii)
                         continue
                     if _decodes(raw):
