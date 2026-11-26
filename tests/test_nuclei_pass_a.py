@@ -555,7 +555,7 @@ def test_the_detector_version_and_the_pass_a_rule_move_together():
     """[J] A baseline is carried only when the Pass A rule id matches; a DETECTOR bump (what the detector flags) that did not
     bump the rule would carry baselines made with the old detector. Change one: this goes red until you read it and change both."""
     from scanengine import outside_fetch
-    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/9", "A-recommended/v9")
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/10", "A-recommended/v9")
 
 
 # -- NEXT 118 (NEXT118-RULINGS-26N): an allow-only backstop. A template is allowed only if every request origin is the target.
@@ -584,6 +584,11 @@ ORIGIN_BAD = {
     "body-decode-helper-adds-an-at-host-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        a={{base64_decode('eAogQEhvc3Q6IDIwMy4wLjExMy45')}}\n",
     "body-bare-variable-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        {{v}}\n    payloads:\n      v:\n        - a\n",
     "body-bare-concat-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        {{concat('@Ho','st: 203.0.113.9')}}\n",
+    "payload-value-with-a-line-break-in-a-raw-block": "http:\n  - raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n    payloads:\n      p:\n        - \"a\\n@Host: 203.0.113.9\"\n",
+    "variable-value-with-a-line-break-in-a-raw-block": "variables:\n  p: \"a\\n@Host: 203.0.113.9\"\nhttp:\n  - raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n",
+    "block-variable-with-a-carriage-return-in-a-raw-block": "http:\n  - variables:\n      p: \"a\\r@Host: 203.0.113.9\"\n    raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n",
+    "variable-value-is-a-decode-expression": "variables:\n  p: \"{{base64_decode('YQpASG9zdDogMjAzLjAuMTEzLjk=')}}\"\nhttp:\n  - raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n",
+    "payload-with-a-line-break-and-a-section-marker": "http:\n  - raw:\n      - |\n        GET /?q=§p§ HTTP/1.1\n        Host: {{Hostname}}\n\n    payloads:\n      p:\n        - \"a\\n@Host: 203.0.113.9\"\n",
     "whitespace-line-then-decode-header": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n         \n        X-A: {{base64_decode('YQ==')}}\n",
     "whitespace-line-then-templated-name": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n         \n        {{h}}: x\n    payloads:\n      h:\n        - Host\n",
     "raw-expression-spans-the-blank-line": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        X-A: {{base64_decode('a\n\n        ')}}\n",
@@ -695,7 +700,7 @@ def test_the_detector_and_both_pass_a_rules_moved_with_the_origin_backstop():
     """NEXT 118: what the detector flags changed, so no baseline made before is carried (as NEXT 110 F10)."""
     from scanengine import outside_fetch, webcarry
     assert (outside_fetch.DETECTOR, _a.PASS_A_RULE, webcarry.PASS_A_SPLIT_RULE) == (
-        "outside-hosts/9", "A-recommended/v9", "A-recommended/v10")
+        "outside-hosts/10", "A-recommended/v9", "A-recommended/v10")
 
 
 def test_a_long_or_pathological_flow_is_refused_fast_not_by_backtracking():

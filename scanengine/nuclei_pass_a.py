@@ -543,6 +543,22 @@ def _js_pinned(data: dict, path) -> bool:
     return sha is not None and any(posix.endswith("/" + rel) and _JS_PINNED[rel] == sha for rel in _JS_PINNED)
 
 
+def _break_values(*holders) -> bool:
+    """NEXT118-RR4-26N: does any string value in these `variables` / `constants` / `payloads` hold a line break?
+    nuclei substitutes a value before it parses, so a mid-line `{{p}}` whose value holds `\n` can add an `@Host:` line."""
+    stack = list(holders)
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            if "\n" in v or "\r" in v or _decodes(v):      # a value that is itself a decode expression can build one
+                return True
+        elif isinstance(v, dict):
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+    return False
+
+
 def _bad_origins(data: dict, path=None) -> set[str]:
     """`<origin ...>` markers for every request origin that is not provably the target (empty = all origins are)."""
     bad: set[str] = set()
@@ -588,6 +604,10 @@ def _bad_origins(data: dict, path=None) -> set[str]:
                         continue
                     if any("\n" in e for e in _expressions(raw)):             # an expression across lines can cross the head/body edge
                         mark("raw request", "a {{...}} expression that spans lines")
+                        continue
+                    if _break_values(data.get("variables"), data.get("constants"), b.get("variables"),
+                                                 b.get("constants"), payloads):
+                        mark("raw request", "a value with a line break")                # RR4: a value can add an @Host: line
                         continue
                     head, every = _raw_head_and_lines(raw)
                     # nuclei evaluates `{{...}}` before it parses, and its `@Host:` annotation is matched over the WHOLE request
