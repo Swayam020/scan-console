@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tempfile
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
-from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES, outside_hosts
+from scanengine.nuclei_pass_a import OUTSIDE_FETCH_TEMPLATES, UNREADABLE, outside_hosts
 from scanengine.run import private_mkdir
 
 DETECTOR = "outside-hosts/11"          # bump when outside_hosts changes what it flags: the cache then rebuilds
@@ -27,6 +29,24 @@ HEADER = "# scan-console outside-fetch exclusions ({key}): one template path per
 
 class OutsideFetchError(Exception):
     """The exclusion list cannot be made: the caller refuses the nuclei call."""
+
+
+# NEXT 130 (1): a detector that fails on EVERYTHING (a bug, a new template format) would exclude every template and
+# leave nuclei running nothing while the stage reports done. A tree of at least MIN_TREE_FOR_CEILING templates whose list
+# would exclude more than MAX_EXCLUDED_SHARE of it, or hold more than MAX_UNREADABLE_SHARE unreadable ones, is refused
+# loudly instead (coverage, not safety). Real tree, 26 Nov: 15-16 % excluded, 0 unreadable.
+MIN_TREE_FOR_CEILING = 500
+MAX_EXCLUDED_SHARE = 0.5
+MAX_UNREADABLE_SHARE = 0.02
+_STATS_RE = re.compile(r"^# walked (\d+) unreadable (\d+)$")
+_HEADER_RE = re.compile(r"^# scan-console outside-fetch exclusions \(([0-9a-f]+)\): ")
+
+
+@dataclass(frozen=True)
+class ListStats:
+    entries: int
+    walked: int
+    unreadable: int
 
 
 def default_cache_dir() -> Path:
@@ -62,21 +82,41 @@ def _trailer(entries) -> str:
     return f"# end {len(entries)} {hashlib.sha256(body.encode()).hexdigest()}\n"
 
 
-def _valid(target: Path, key: str) -> bool:
-    """A cached list is reused only when it is whole: its header names this key, its trailer's count and hash match the
-    entries above it (a tail cut off, or an entry taken out, fails), and the pinned floor is in it."""
-    try:
-        text = target.read_text(encoding="utf-8")
-    except OSError:
-        return False
-    header = HEADER.format(key=key)
-    if not text.startswith(header):
-        return False
-    lines = text[len(header):].splitlines()
+def render_list(key: str, entries, walked: int = 0, unreadable: int = 0) -> str:
+    """The list file's text: header, entries, one `# walked N unreadable M` line, the trailer (count + hash of the entries)."""
+    return HEADER.format(key=key) + _entries_text(entries) + f"# walked {walked} unreadable {unreadable}\n" + _trailer(entries)
+
+
+def parse_list(text: str, key: str | None = None) -> ListStats:
+    """The list is whole, or an OutsideFetchError: its header (naming `key`, when one is given), exactly one stats line, a
+    trailer whose count and hash match the entries (a tail cut off or an entry taken out fails), and the pinned floor in it.
+    The same check serves the cache (reuse only when whole) and the guard (the bytes it copies into the run)."""
+    first, _nl, rest = text.partition("\n")
+    m = _HEADER_RE.match(first + "\n")
+    if not m or (key is not None and m.group(1) != key):
+        raise OutsideFetchError("the outside-fetch list has no valid header for this tree")
+    lines = rest.splitlines()
     if not lines or not lines[-1].startswith("# end "):
+        raise OutsideFetchError("the outside-fetch list has no trailer")
+    body = lines[:-1]
+    stats = [_STATS_RE.match(l) for l in body if l.startswith("# walked ")]
+    entries = [l for l in body if not l.startswith("#")]
+    if len(stats) != 1 or stats[0] is None or any(l.startswith("#") and not l.startswith("# walked ") for l in body):
+        raise OutsideFetchError("the outside-fetch list has no (or a malformed) size line")
+    if lines[-1] + "\n" != _trailer(entries):
+        raise OutsideFetchError("the outside-fetch list's trailer does not match its entries")
+    if not set(OUTSIDE_FETCH_TEMPLATES) <= set(entries):
+        raise OutsideFetchError("the outside-fetch list lacks a pinned template")
+    return ListStats(entries=len(entries), walked=int(stats[0].group(1)), unreadable=int(stats[0].group(2)))
+
+
+def _valid(target: Path, key: str) -> bool:
+    """A cached list is reused only when it is whole (`parse_list`)."""
+    try:
+        parse_list(target.read_text(encoding="utf-8"), key)
+    except (OSError, UnicodeDecodeError, OutsideFetchError):
         return False
-    entries = lines[:-1]
-    return lines[-1] + "\n" == _trailer(entries) and set(OUTSIDE_FETCH_TEMPLATES) <= set(entries)
+    return True
 
 
 _BUILD_LOCK = threading.Lock()      # one build at a time per process: the first asker builds, the rest wait (NEXT 110 F1)
@@ -101,13 +141,22 @@ def exclusion_file(templates_dir, cache_dir=None) -> Path:
             if not files:
                 raise OutsideFetchError(f"the nuclei templates directory {root} holds no template: nothing to build "
                                         "the outside-fetch exclusions from")
-            found = {rel for rel in files if outside_hosts(root / rel)}
+            hosts = {rel: outside_hosts(root / rel) for rel in files}
+            found = {rel for rel, h in hosts.items() if h}
+            unreadable = sum(1 for h in hosts.values() if UNREADABLE in h)
+            if len(files) >= MIN_TREE_FOR_CEILING:
+                if unreadable > MAX_UNREADABLE_SHARE * len(files):
+                    raise OutsideFetchError(f"{unreadable} of {len(files)} templates are unreadable to the detector "
+                                            "(a detector or template-format problem): not excluding them all")
+                if len(found) > MAX_EXCLUDED_SHARE * len(files):
+                    raise OutsideFetchError(f"{len(found)} of {len(files)} templates would be excluded "
+                                            "(a detector problem): not running nuclei on what is left")
             entries = sorted(found | set(OUTSIDE_FETCH_TEMPLATES))
             private_mkdir(cache, exist_ok=True)
             os.chmod(cache, 0o700)
             fd, tmp = tempfile.mkstemp(dir=cache, prefix=".outside-fetch-", suffix=".tmp")      # 0600, its own name
             with os.fdopen(fd, "w", encoding="utf-8") as out:
-                out.write(HEADER.format(key=key) + _entries_text(entries) + _trailer(entries))
+                out.write(render_list(key, entries, walked=len(files), unreadable=unreadable))
                 out.flush()
                 os.fsync(out.fileno())                  # on disk before the name points at it
             os.replace(tmp, target)                     # atomic: a second run never reads half a list

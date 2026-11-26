@@ -275,3 +275,11 @@ def test_nuclei_redirect_flags_are_the_guards_and_callers_cannot_pass_them(ctx, 
     args = ["-u", "http://192.0.2.5:80", "-as", flag] + (["3"] if flag == "-mr" else [])
     with pytest.raises(Refused):
         vet("nuclei", args, ctx)
+
+
+def test_nuclei_output_cannot_be_written_into_the_pinned_tool_config(ctx):
+    """NEXT 130 (5): .tool-config holds the exclusion list and the tools' pinned config; no output path may name it."""
+    with pytest.raises(Refused, match="pinned"):
+        vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-jle", ".tool-config/outside-fetch.list"], ctx)
+    with pytest.raises(Refused, match="pinned"):
+        vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", "-jle", ".tool-config/nuclei/config.yaml"], ctx)

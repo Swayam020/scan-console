@@ -1292,7 +1292,7 @@ def test_the_run_keeps_its_own_copy_of_the_list_so_a_deleted_cache_file_cannot_f
     assert again == copy and set(OUTSIDE_FETCH_TEMPLATES) <= set(again.read_text().splitlines())
 
 
-@pytest.mark.parametrize("damage", ["delete", "truncate", "edit", "dir"])
+@pytest.mark.parametrize("damage", ["delete", "truncate", "edit", "dir", "symlink"])
 def test_a_missing_or_changed_run_copy_of_the_list_is_a_refusal_not_a_nuclei_that_excludes_nothing(ctx, tmp_path, damage):
     g = nuclei_guard(ctx, tmp_path)
     copy = _et_file(g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"]))
@@ -1302,6 +1302,11 @@ def test_a_missing_or_changed_run_copy_of_the_list_is_a_refusal_not_a_nuclei_tha
         copy.write_text("")
     elif damage == "edit":
         copy.write_text(copy.read_text().replace(OUTSIDE_FETCH_TEMPLATES[0], "x/y.yaml"))
+    elif damage == "symlink":
+        twin = copy.with_name("twin.list")                       # the same bytes, behind a link
+        twin.write_bytes(copy.read_bytes())
+        copy.unlink()
+        copy.symlink_to(twin)
     else:
         copy.unlink()
         copy.mkdir()
@@ -1408,3 +1413,38 @@ def test_a_caller_cannot_pass_any_redirect_flag(ctx, tmp_path, flag):
     args = ["-u", "http://192.0.2.5:80", "-as", flag] + (["3"] if flag == "-mr" else [])
     with pytest.raises(Refused):
         nuclei_guard(ctx, tmp_path).vet("nuclei", args)
+
+
+# NEXT 130 (the NEXT 123 review)
+def test_the_guard_reports_the_lists_size_and_unreadable_count_for_the_stage_counts(ctx, tmp_path):
+    g = nuclei_guard(ctx, tmp_path)
+    g.prewarm_outside_fetch()
+    counts = g.outside_fetch_counts()
+    assert counts["outside_fetch_entries"] >= len(OUTSIDE_FETCH_TEMPLATES)
+    assert counts["outside_fetch_unreadable"] == 0 and counts["outside_fetch_walked"] >= 0
+
+
+def test_the_copy_is_validated_not_trusted_a_list_that_is_not_whole_is_refused(ctx, tmp_path, monkeypatch):
+    """Review nit 2: the bytes the guard copies are checked, not just the file the builder checked."""
+    from scanengine import outside_fetch
+
+    def not_whole(templates_dir, cache_dir=None):
+        f = tmp_path / "not-whole.list"
+        f.write_text("".join(f"{rel}\n" for rel in OUTSIDE_FETCH_TEMPLATES))     # no header, no trailer
+        return f
+    monkeypatch.setattr(outside_fetch, "exclusion_file", not_whole)
+    with pytest.raises(Refused, match="nuclei not run"):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+
+
+def test_a_prewarm_that_cannot_pin_the_config_is_an_audited_refusal(ctx, tmp_path, monkeypatch):
+    """Review nit 4: an OSError while pinning is a Refused with an audit line, not a bare OSError out of the stage."""
+    g = nuclei_guard(ctx, tmp_path)
+
+    def boom(tool):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(g, "_pinned_config_home", boom)
+    with pytest.raises(Refused, match="nuclei not run"):
+        g.prewarm_outside_fetch()
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "REFUSED" and "No space left" in rec["reason"]

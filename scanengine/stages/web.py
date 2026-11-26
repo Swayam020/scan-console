@@ -855,6 +855,7 @@ def run(ctx: StageContext) -> StageResult:
         prewarm = getattr(ctx.guard, "prewarm_outside_fetch", None)
         if prewarm is not None:
             counts["outside_fetch_prewarm_s"] = prewarm()
+            counts.update(getattr(ctx.guard, "outside_fetch_counts", dict)())      # NEXT 130 (1): the list's size is visible
             ctx.report_counts(dict(counts))
         if per_device:      # one pool task per device, as many at once as the run's nuclei slots
             with ThreadPoolExecutor(max_workers=slots_of(ctx.intensity, "nuclei"),

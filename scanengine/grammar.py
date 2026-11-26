@@ -166,12 +166,17 @@ def call_names(args: list[str], ctx: Ctx) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+PINNED_CONFIG_DIR = ".tool-config"     # the engine's own tool config and exclusion list (guard.py), never an output path
+
+
 def out_path(value: str, ctx: Ctx) -> str:
     root = ctx.run_dir.resolve()
     path = Path(value)
     resolved = (path if path.is_absolute() else root / path).resolve()
     if resolved == root or not resolved.is_relative_to(root):
         raise Refused(f"output {value!r} must be a file inside the run folder")
+    if resolved.is_relative_to(root / PINNED_CONFIG_DIR):      # NEXT 130 (5)
+        raise Refused(f"output {value!r} is inside the pinned tool config folder {PINNED_CONFIG_DIR}")
     return str(resolved)
 
 
