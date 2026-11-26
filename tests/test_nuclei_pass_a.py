@@ -389,7 +389,7 @@ def test_every_selected_template_that_makes_an_outside_request_is_excluded_by_th
     assert outside <= set(_a.OUTSIDE_FETCH_TEMPLATES), sorted(outside - set(_a.OUTSIDE_FETCH_TEMPLATES))
     # NEXT 118: the origin backstop also excludes a selected template whose origin cannot be proved; that costs few
     undecided = {rel for rel, hosts in found.items() if hosts and rel not in outside}
-    assert len(undecided) <= 5, sorted(undecided)
+    assert len(undecided) == 3, sorted(undecided)     # NEXT 118 N4: the measured cost: mcp-streamable-http-exposure, vtigercrm-data-exposed, x-backend-server-header-detect (extractor named hostname, M1); a new loss is seen
     # the list holds nothing the engine could never select, so a template update that renames one is noticed
     assert all((INSTALLED / rel).is_file() for rel in _a.OUTSIDE_FETCH_TEMPLATES), "a pinned path is gone from the tree"
 
@@ -515,8 +515,6 @@ def test_requests_aimed_at_the_targets_own_variables_and_bare_payload_hosts_are_
         "baseurl-absolute": "http:\n  - raw:\n      - |\n        GET {{BaseURL}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
         "rooturl-at-host": "http:\n  - raw:\n      - |\n        @Host: {{RootURL}}\n        GET / HTTP/1.1\n        Host: {{Hostname}}\n",
         "https-hostname": "http:\n  - raw:\n      - |\n        GET https://{{Hostname}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
-        "payload-host-header-only": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{vhost}}\n"
-                                    "    payloads:\n      vhost:\n        - admin\n        - dev\n",
     }
     for name, body in own.items():
         assert _a.outside_hosts(_template(tmp_path, f"{name}.yaml", body)) == set(), name
@@ -558,7 +556,7 @@ def test_the_detector_version_and_the_pass_a_rule_move_together():
     """[J] A baseline is carried only when the Pass A rule id matches; a DETECTOR bump (what the detector flags) that did not
     bump the rule would carry baselines made with the old detector. Change one: this goes red until you read it and change both."""
     from scanengine import outside_fetch
-    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/6", "A-recommended/v9")
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/7", "A-recommended/v9")
 
 
 # -- NEXT 118 (NEXT118-RULINGS-26N): an allow-only backstop. A template is allowed only if every request origin is the target.
@@ -569,15 +567,16 @@ ORIGIN_OK = {
     "rooturl-only": "http:\n  - method: GET\n    path:\n      - \"{{RootURL}}\"\n",
     "scheme-var-hostname-port": "http:\n  - method: GET\n    path:\n      - \"{{Scheme}}://{{Hostname}}:{{Port}}/x\"\n",
     "raw-absolute-form-target": "http:\n  - raw:\n      - |\n        GET {{BaseURL}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
-    "plain-host-header-is-no-origin": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{vhost}}\n"
-                                      "    payloads:\n      vhost:\n        - admin\n",
+    "plain-host-header-target": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n",
+    "plain-host-header-empty": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host:\n",
+    "javascript-bytes-and-structs-only": "javascript:\n  - code: |\n      let b = require('nuclei/bytes'); let s = require('nuclei/structs');\n    args:\n      Host: \"{{Host}}\"\n",
     "at-host-target": "http:\n  - raw:\n      - |\n        @Host: {{Hostname}}:8443\n        GET / HTTP/1.1\n",
     "network-hostname": "network:\n  - host:\n      - \"{{Hostname}}\"\n      - \"{{Host}}:22\"\n    inputs:\n      - data: \"hi\"\n",
     "tcp-alias": "tcp:\n  - host:\n      - \"{{Hostname}}\"\n    inputs:\n      - data: \"hi\"\n",
     "ssl-address": "ssl:\n  - address: \"{{Host}}:{{Port}}\"\n",
     "websocket-address": "websocket:\n  - address: \"{{Hostname}}\"\n    inputs:\n      - data: x\n",
     "headless-navigate-target": "headless:\n  - steps:\n      - args:\n          url: \"{{BaseURL}}/x\"\n        action: navigate\n",
-    "javascript-host-arg": "javascript:\n  - code: |\n      let c = require('nuclei/ssh');\n    args:\n      Host: \"{{Host}}\"\n      Port: \"22\"\n",
+    "javascript-host-arg": "javascript:\n  - code: |\n      let c = require('nuclei/bytes');\n    args:\n      Host: \"{{Host}}\"\n      Port: \"22\"\n",
     "baseurl-plus-path-payload": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}{{p}}\"\n    payloads:\n      p:\n        - /a\n        - \"?b\"\n",
     "redirects-true-is-confined-by-the-forced-flag": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    redirects: true\n",
 }
@@ -607,6 +606,35 @@ ORIGIN_BAD = {
     "odd-method-variable-target": "http:\n  - raw:\n      - |\n        M-SEARCH {{u}} HTTP/1.1\n",
     "unicode-line-separator-in-raw": "http:\n  - raw:\n      - \"GET /x HTTP/1.1\\u2028GET http://203.0.113.9/ HTTP/1.1\\nHost: x\\n\"\n",
     "control-character-in-raw": "http:\n  - raw:\n      - \"GET /x HTTP/1.1\\x0bHost: x\\n\"\n",
+    # M1 (NEXT118-FIX-26N): a template that DEFINES a target variable's name, or hides a value from the string checks
+    "payload-redefines-hostname": "http:\n  - method: GET\n    path:\n      - \"http://{{Hostname}}/x\"\n    payloads:\n      Hostname:\n        - \"{{base64_decode('MjAzLjAuMTEzLjk=')}}\"\n",
+    "payload-redefines-fqdn-lowercase": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    payloads:\n      fqdn:\n        - 203.0.113.9\n",
+    "variables-redefine-baseurl": "variables:\n  BaseURL: \"{{concat('http://', '203.0.113.9')}}\"\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "constants-redefine-fqdn": "constants:\n  FQDN: 203.0.113.9\nhttp:\n  - method: GET\n    path:\n      - \"http://{{FQDN}}/x\"\n",
+    "variables-redefine-case-insensitively": "variables:\n  baseurl: \"{{concat('http://', '203.0.113.9')}}\"\nhttp:\n  - method: GET\n    path:\n      - \"{{baseurl}}/x\"\n",
+    "extractor-named-hostname": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/a\"\n    extractors:\n      - type: regex\n        name: hostname\n        internal: true\n        regex: [\"h=(.+)\"]\n  - method: GET\n    path:\n      - \"http://{{hostname}}/b\"\n",
+    "flow-sets-a-target-name": "flow: |\n  set('port', '99')\n  http(1)\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "self-contained-top-level": "self-contained: true\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "self-contained-on-a-block": "http:\n  - self-contained: true\n    method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "binary-path-entry": "http:\n  - method: GET\n    path:\n      - !!binary aHR0cDovLzIwMy4wLjExMy45Lw==\n",
+    "binary-raw-entry": "http:\n  - raw:\n      - !!binary R0VUIGh0dHA6Ly8yMDMuMC4xMTMuOS8gSFRUUC8xLjEK\n",
+    "binary-javascript-code": "javascript:\n  - code: !!binary bGV0IHggPSAxOw==\n    args:\n      Host: \"{{Host}}\"\n",
+    "non-string-js-host-arg": "javascript:\n  - code: |\n      let x = 1;\n    args:\n      Host: [1, 2]\n",
+    "non-string-headless-url": "headless:\n  - steps:\n      - args:\n          url: !!binary aHR0cDovLzIwMy4wLjExMy45Lw==\n        action: navigate\n",
+    # S2, S3, N3 and the plain-Host rule
+    "unsafe-with-redirects": "http:\n  - unsafe: true\n    redirects: true\n    raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n",
+    "backslash-after-baseurl": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\\\\@203.0.113.9/\"\n",
+    "protocol-relative-path": "http:\n  - method: GET\n    path:\n      - \"//203.0.113.9/x\"\n",
+    "slash-backslash-path": "http:\n  - method: GET\n    path:\n      - \"/\\\\203.0.113.9/x\"\n",
+    "non-ascii-space-in-the-request-line": "http:\n  - raw:\n      - \"GET /x\\u00a0{{u}} HTTP/1.1\\nHost: {{Hostname}}\\n\"\n",
+    "plain-host-header-payload": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{vhost}}\n    payloads:\n      vhost:\n        - admin\n",
+    "plain-host-header-localhost": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: localhost\n",
+    "headers-host-not-target": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    headers:\n      Host: localhost\n",
+    # S1: JavaScript blocks may only require nuclei/bytes and nuclei/structs
+    "javascript-requires-net": "javascript:\n  - code: |\n      let n = require('nuclei/net'); let c = n.Open('tcp', Host + ':' + Port);\n    args:\n      Host: \"{{Host}}\"\n",
+    "javascript-port-probe": "javascript:\n  - code: |\n      let r = isPortOpen(Host, '445');\n    args:\n      Host: \"{{Host}}\"\n",
+    "javascript-requires-ssh": "javascript:\n  - code: |\n      let ssh = require('nuclei/ssh'); ssh.ConnectSSHInfoMode('203.0.113.9', 22);\n    args:\n      Host: \"{{Host}}\"\n",
+    "flow-requires-a-module": "flow: |\n  let n = require('nuclei/net')\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
     "request-line-after-at-host": "http:\n  - raw:\n      - |\n        @timeout: 5s\n        GET {{u}} HTTP/1.1\n",
 }
 
@@ -629,4 +657,4 @@ def test_the_detector_and_both_pass_a_rules_moved_with_the_origin_backstop():
     """NEXT 118: what the detector flags changed, so no baseline made before is carried (as NEXT 110 F10)."""
     from scanengine import outside_fetch, webcarry
     assert (outside_fetch.DETECTOR, _a.PASS_A_RULE, webcarry.PASS_A_SPLIT_RULE) == (
-        "outside-hosts/6", "A-recommended/v9", "A-recommended/v10")
+        "outside-hosts/7", "A-recommended/v9", "A-recommended/v10")

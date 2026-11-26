@@ -328,7 +328,11 @@ class Guard:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
         if "-et" in final:
             raise Refused("nuclei's template exclusions are injected by the guard and cannot appear in the call")
-        return [*final, "-et", self._exclusion_list(), "-rl", str(nuclei_rl(capped)), "-c", str(capped.web_concurrency)]
+        # redirects (NEXT 118, NEXT118-FIX-26N M2/M3): -fhr compares a redirect with the request's own Host, so a call that
+        # carries -H (a name call) follows none (-dr); every other call follows same-host redirects, at most 3 hops
+        redirects = ["-dr"] if "-H" in final else ["-fhr", "-mr", "3"]
+        return [*final, *redirects, "-et", self._exclusion_list(), "-rl", str(nuclei_rl(capped)),
+                "-c", str(capped.web_concurrency)]
 
     def _point_templates_config(self, config: Path) -> None:
         """nuclei resolves -t, -et and -as against `nuclei-templates-directory` of this file, while the exclusion list is

@@ -342,13 +342,18 @@ def outside_hosts(path: Path) -> set[str]:
 _HOSTV = r"\{\{\s*(?:Hostname|Host|FQDN)\s*\}\}"
 _URLV = r"\{\{\s*(?:BaseURL|RootURL)\s*\}\}"
 _PORTV = r"(?::(?:\d{1,5}|\{\{\s*Port\s*\}\}))?"
-_ORIGIN_OK = re.compile(rf"^(?:{_URLV}|{_HOSTV}{_PORTV})(?=[/?#\\]|$)", re.IGNORECASE)   # a target var, then the end or / ? #
+_ORIGIN_OK = re.compile(rf"^(?:{_URLV}|{_HOSTV}{_PORTV})(?=[/?#]|$)", re.IGNORECASE)   # a target var, then the end or / ? # (never \: `{{BaseURL}}\@host` is userinfo)
 _HOST_ONLY = re.compile(rf"^{_HOSTV}{_PORTV}$", re.IGNORECASE)
 _SCHEME_PREFIX = re.compile(r"^(?:[a-z][a-z0-9+.-]{0,30}|\{\{\s*Scheme\s*\}\})://", re.IGNORECASE)
 _URL_THEN_VAR = re.compile(rf"^{_URLV}\{{\{{\s*([A-Za-z_][\w-]*)\s*\}}\}}(?=[/?#]|$)", re.IGNORECASE)
 _REQUEST_LINE = re.compile(r"^[ \t]*[A-Za-z-]{3,10}[ \t]+(.+?)[ \t]+HTTP/", re.MULTILINE | re.IGNORECASE)
-_RAW_ODD_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]")
+_RAW_ODD_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x85\xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]")
 _AT_HOST_LINE = re.compile(r"^[ \t]*@Host:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_PLAIN_HOST_LINE = re.compile(r"^[ \t]*Host:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_TARGET_NAMES = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme"})   # a template may not define these
+_JS_SAFE_MODULES = frozenset({"nuclei/bytes", "nuclei/structs"})           # the only modules a retained JS block may require
+_JS_REQUIRE = re.compile(r"""require\s*\(\s*["']([^"']*)["']\s*\)""")
+_JS_PORT_PROBE = re.compile(r"\b(?:isPortOpen|isUDPPortOpen)\b")
 _JS_ORIGIN_IN_CODE = re.compile(r"""["'](?:https?|wss?|ftp|tcp|udp|tls)://|\b(?:Open|Dial|fetch|Fetch|Get|Post)\(\s*["'][^"']""", re.IGNORECASE)
 _JS_HOST_ARGS = _HOST_KEYS | {"url", "target", "address"}
 
@@ -361,6 +366,8 @@ def _path_values(values) -> bool:
 
 def _url_origin_ok(text: str, payloads: dict) -> bool:
     text = text.strip()
+    if text[:2] in ("//", "/\\"):
+        return False                                  # `//host/x`, `/\host/x`: an authority in path clothing (NEXT 118 S3)
     if text == "" or text[0] in "/?#":
         return True                                   # relative: no origin of its own
     if (m := _URL_THEN_VAR.match(text)) and _path_values(payloads.get(m.group(1))):
@@ -369,9 +376,54 @@ def _url_origin_ok(text: str, payloads: dict) -> bool:
     return bool(_ORIGIN_OK.match(rest))
 
 
+def _plain_host_ok(value) -> bool:
+    """A plain `Host:` header: empty, or the target (a name `-fhr` could be led to a redirect for is not)."""
+    text = str(value).strip().strip("'\"")
+    return text == "" or _host_form_ok(text)
+
+
 def _host_form_ok(text: str) -> bool:
     rest = _SCHEME_PREFIX.sub("", text.strip(), count=1)
     return bool(_HOST_ONLY.match(rest) or _ORIGIN_OK.match(rest))
+
+
+def _bad_definitions(data: dict, mark) -> None:
+    """NEXT118-FIX-26N M1/S2: what makes the target variables untrustworthy, or hides a value from the string checks.
+    A template that DEFINES `Hostname`, `BaseURL` ... itself (variables, constants, a payload, an extractor name, a flow
+    `set(...)`, in any case) is undecidable: nuclei gives payloads precedence over the target's own values. Also:
+    `self-contained` (no target at all), `unsafe` + `redirects` (rawhttp follows from the template's own field), and a flow
+    that requires a module."""
+    def names_of(obj):
+        return [str(k) for k in obj] if isinstance(obj, dict) else []
+
+    if data.get("self-contained") is True:
+        mark("self-contained", "true")
+    for field in ("variables", "constants"):
+        for name in names_of(data.get(field)):
+            if name.lower() in _TARGET_NAMES:
+                mark(f"defines {field}", name)
+    flow = data.get("flow")
+    if isinstance(flow, str):
+        for name in re.findall(r"""\bset\(\s*["']([^"']+)["']""", flow):
+            if name.lower() in _TARGET_NAMES:
+                mark("flow defines", name)
+        if "require(" in flow.replace(" ", ""):
+            mark("flow", "require(")
+    for key in ("http", "requests", "network", "tcp", "ssl", "websocket", "headless", "javascript"):
+        for b in data.get(key) or []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("self-contained") is True:
+                mark("self-contained", "block")
+            if b.get("unsafe") is True and b.get("redirects") is True:
+                mark("unsafe + redirects", "true")
+            for field in ("variables", "constants", "payloads"):
+                for name in names_of(b.get(field)):
+                    if name.lower() in _TARGET_NAMES:
+                        mark(f"defines {field}", name)
+            for ex in b.get("extractors") or []:
+                if isinstance(ex, dict) and str(ex.get("name", "")).lower() in _TARGET_NAMES:
+                    mark("extractor named", ex.get("name"))
 
 
 def _bad_origins(data: dict) -> set[str]:
@@ -381,6 +433,7 @@ def _bad_origins(data: dict) -> set[str]:
     def mark(field: str, value) -> None:
         bad.add(f"<origin {field}: {str(value).strip()[:60]}>")
 
+    _bad_definitions(data, mark)
     for key in ("http", "requests", "network", "tcp", "ssl", "websocket", "headless", "javascript"):
         blocks = data.get(key)
         if blocks is None:
@@ -392,10 +445,16 @@ def _bad_origins(data: dict) -> set[str]:
             if key in ("http", "requests"):
                 payloads = b.get("payloads") if isinstance(b.get("payloads"), dict) else {}
                 for p in b.get("path") or []:
-                    if isinstance(p, str) and not _url_origin_ok(p, payloads):
+                    if not isinstance(p, str):
+                        mark("path", "not a string")           # `!!binary` and the like: PyYAML and nuclei may read it differently
+                    elif not _url_origin_ok(p, payloads):
                         mark("path", p)
+                for k, v in (b.get("headers") or {}).items() if isinstance(b.get("headers"), dict) else []:
+                    if str(k).lower() == "host" and not _plain_host_ok(v):
+                        mark("Host header", v)
                 for raw in b.get("raw") or []:
                     if not isinstance(raw, str):
+                        mark("raw", "not a string")
                         continue
                     if _RAW_ODD_CHARS.search(raw):               # a control or line-separator character: nuclei and this
                         mark("raw request", "control character")  # split lines differently, so the origin is not provable
@@ -409,6 +468,9 @@ def _bad_origins(data: dict) -> set[str]:
                     for target in targets:
                         if not _url_origin_ok(target, payloads):
                             mark("request line", target)
+                    for host in _PLAIN_HOST_LINE.findall(raw):   # `-fhr` compares a redirect with the template's own Host (M2)
+                        if not _plain_host_ok(host):
+                            mark("Host", host)
                     for host in _AT_HOST_LINE.findall(raw):          # `@Host:` moves the connection; a plain `Host:` does not
                         if not _host_form_ok(host):
                             mark("@Host", host)
@@ -422,18 +484,27 @@ def _bad_origins(data: dict) -> set[str]:
                 for step in b.get("steps") or []:
                     args = step.get("args") if isinstance(step, dict) and isinstance(step.get("args"), dict) else {}
                     for k, v in args.items():
-                        if isinstance(v, str) and (str(k).lower() == "url" or "://" in v) and not _url_origin_ok(v, {}):
+                        if not isinstance(v, str):
+                            if str(k).lower() == "url":
+                                mark("headless", "url not a string")
+                        elif (str(k).lower() == "url" or "://" in v) and not _url_origin_ok(v, {}):
                             mark("headless", v)
             else:                                                    # javascript
                 args = b.get("args") if isinstance(b.get("args"), dict) else {}
                 for k, v in args.items():
-                    if isinstance(v, str) and str(k).lower() in _JS_HOST_ARGS and not _host_form_ok(v):
+                    if str(k).lower() in _JS_HOST_ARGS and not (isinstance(v, str) and _host_form_ok(v)):
                         mark("javascript arg " + str(k), v)
                     elif isinstance(v, str) and "://" in v and not _url_origin_ok(v, {}):
                         mark("javascript arg " + str(k), v)
                 code = b.get("code")
-                if isinstance(code, str) and _JS_ORIGIN_IN_CODE.search(code):
-                    mark("javascript code", "a literal origin")
+                if code is not None and not isinstance(code, str):
+                    mark("javascript code", "not a string")
+                elif isinstance(code, str):
+                    if _JS_ORIGIN_IN_CODE.search(code):
+                        mark("javascript code", "a literal origin")
+                    # S1: allow-only: a retained JS block may require nothing but bytes and structs, and probe no port
+                    if any(m not in _JS_SAFE_MODULES for m in _JS_REQUIRE.findall(code)) or _JS_PORT_PROBE.search(code):
+                        mark("javascript code", "requires a module that opens a socket")
     return bad
 
 

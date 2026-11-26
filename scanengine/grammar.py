@@ -394,10 +394,12 @@ GRAMMARS: dict[str, Grammar] = {
         # Callers can never pass them. -per-host-rate-limit is also refused: in nuclei
         # v3.11.1 it makes the global rate limit unlimited, and there is no numeric
         # per-host cap flag.
-        # -fhr: a template's own `redirects: true` follows a redirect to ANY host (nuclei 3.11.1, tested offline
-        # in a network namespace, NEXT 118); `-fhr` confines every redirect to the target's host. `-fr` and `-dr`
-        # are not in the grammar, and `-fr -fhr` together make nuclei exit.
-        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois", "-fhr")),
+        # Redirects are the guard's (guard.py `_nuclei_limits`): `-fr`, `-dr`, `-mr`, `-fhr` are not in this grammar. A
+        # template's own `redirects: true` follows ANY host, and `-fhr` compares a redirect with the request's own Host
+        # (nuclei 3.11.1, loopback tests of 26 Nov, /data/agentic/briefs/next118/design.md (f)(g)(h)): the guard forces
+        # `-fhr -mr 3` on a call with no -H and `-dr` on a call that carries -H, never both flags; `-fr -fhr` together
+        # make nuclei exit. `-ept javascript`: a JS template can open any socket (NEXT 118 S1).
+        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois,javascript")),
 }
 
 GRAMMARS.update({
