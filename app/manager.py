@@ -133,12 +133,14 @@ class ToolLeftRunning(RunInProgress):
     alive (P2-T2-RULINGS-26N, O-1): no new scan starts until it is gone. Memory only: a restarted
     console forgets it (P2 I-8, still Swayam's)."""
 
-    def __init__(self, site: str, run_id: str):
-        Exception.__init__(self, TOOL_LEFT_RUNNING)
+    def __init__(self, site: str, run_id: str, note: str | None = None):
+        Exception.__init__(self, note or TOOL_LEFT_RUNNING)
         self.site, self.run_id, self.here = site, run_id, True
 
 
 TOOL_LEFT_RUNNING = "a stopped scan left a tool running: stop it by hand"
+# the record cannot be checked (run.json or its tools unreadable): kept, never cleared on a guess (pen 26 Nov)
+TOOLS_UNCHECKED = "a stopped scan's tools cannot be checked: check by hand, or restart the console"
 
 
 SLOT_LOCK_WAIT = 3.0                # seconds a start waits for another console's slot lock
@@ -303,7 +305,10 @@ def _tool_exes(tools: dict) -> set[str]:
     for entry in (tools if isinstance(tools, dict) else {}).values():   # an old run.json may say null
         path = entry.get("path") if isinstance(entry, dict) else None
         if isinstance(path, str) and path:
-            exes.add(os.path.realpath(path))
+            try:
+                exes.add(os.path.realpath(path))
+            except (OSError, ValueError):      # a NUL in the path: no exe this check can resolve (F-5)
+                continue
     return exes
 
 
@@ -505,6 +510,9 @@ class ScanManager:
         # {site, run_id, kind} of this console's last stop that said not_stopped, kept while a checked
         # tool group of that run lives (O-1): it refuses starts and shows stop_failed; under the lock
         self.last_stop_failed: dict | None = None
+        # {site, run_id, kind} while a stop sequence of this console runs, slot freed or not: every
+        # start is refused until that stop has answered (F-1, P2-T1-FIX2-26N); under the lock
+        self._stop_running: dict | None = None
         self.slot_lock_wait = SLOT_LOCK_WAIT
         self._lock = threading.Lock()
         # {"site","run_id","proc"} while alive; a quickstart slot also carries "kind": "quickstart",
@@ -533,7 +541,7 @@ class ScanManager:
                 raise RunInProgress(*current)
             left = self._tool_left_locked()
             if left is not None:
-                raise ToolLeftRunning(left["site"], left["run_id"])
+                raise ToolLeftRunning(left["site"], left["run_id"], left["note"])
             base = self.clock().strftime("%Y%m%d_%H%M%S")
             run_id, n = base, 1
             # nor a quickstart call's id: the busy marker below shares .quickstart/<id>.pid; nor
@@ -654,7 +662,7 @@ class ScanManager:
                 raise RunInProgress(*current)
             left = self._tool_left_locked()
             if left is not None:
-                raise ToolLeftRunning(left["site"], left["run_id"])
+                raise ToolLeftRunning(left["site"], left["run_id"], left["note"])
             flags = self._bind_locked(action, ack=ack, cidr=cidr, site=site)
             self._prune_calls_locked()
             run_id = self._free_run_id_locked()
@@ -930,30 +938,37 @@ class ScanManager:
             return {"phase": "idle", "site": None, "run_id": None, "here": False, **left}
 
     def _tool_left_locked(self) -> dict | None:
-        """`last_stop_failed` while a checked tool group of that run is still alive, else None (and
-        the record dropped). Re-checked on every start and every phase read; no timer."""
+        """`last_stop_failed` plus its `note` while a checked tool group of that run is still alive
+        (TOOL_LEFT_RUNNING), or while that cannot be checked (TOOLS_UNCHECKED: run.json unreadable,
+        its `tools` no mapping, groups recorded but no exe to check them by, or the check raising:
+        never cleared on a guess, a restart is the way out, P2 I-8); else None, the record dropped.
+        Re-checked on every start and every phase read; no timer."""
         left = self.last_stop_failed
         if left is None:
             return None
         run_dir = self.runs_root / left["site"] / left["run_id"]
-        state = self._load_quiet(run_dir)
         try:
-            alive = bool(_live_tool_groups(run_dir, state.tools if state is not None else {}))
+            state = self._load_quiet(run_dir)
+            tools = state.tools if state is not None else None
+            if not isinstance(tools, dict) or (_tool_pgids(run_dir) and not _tool_exes(tools)):
+                return {**left, "note": TOOLS_UNCHECKED}
+            alive = bool(_live_tool_groups(run_dir, tools))
         except Exception:                                  # noqa: BLE001 — cannot tell: keep it
-            LOG.exception("run %s: left-tool check failed", left["run_id"])
-            alive = True
+            LOG.warning("run %s: left-tool check failed; the refusal stays", left["run_id"])
+            return {**left, "note": TOOLS_UNCHECKED}
         if not alive:
             self.last_stop_failed = None
             return None
-        return left
+        return {**left, "note": TOOL_LEFT_RUNNING}
 
     def _left_fields_locked(self) -> dict:
-        """NO_STOP_FIELDS, or, while a failed stop's tool lives on (O-1), that stop's kind and
-        stop_failed True: a reload or a second tab still shows the fail-closed line."""
+        """NO_STOP_FIELDS, or, while a failed stop's tool lives on or cannot be checked (O-1), that
+        stop's kind, stop_failed True and `stop_note` (the sentence): a reload or a second tab still
+        shows the fail-closed line."""
         left = self._tool_left_locked()
         if left is None:
             return dict(NO_STOP_FIELDS)
-        return {**NO_STOP_FIELDS, "kind": left["kind"], "stop_failed": True}
+        return {**NO_STOP_FIELDS, "kind": left["kind"], "stop_failed": True, "stop_note": left["note"]}
 
     def _stop_fields_locked(self, run: dict) -> dict:
         """The five stop fields of `run` when it is this console's own slot, else NO_STOP_FIELDS."""
@@ -1013,6 +1028,7 @@ class ScanManager:
             if not self._stoppable_locked(slot):
                 return "not_started"
             slot["stopping"] = slot["stopped_by_operator"] = True
+            self._stop_running = self._stop_record(slot)
             proc, run_dir = slot["proc"], self.runs_root / slot["site"] / run_id
         return self._run_stop_sequence(slot, proc, run_dir) or "not_stopped"
 
@@ -1033,28 +1049,35 @@ class ScanManager:
                 if slot.get("stopping"):
                     return True                            # one stop at a time: no second SIGINT
                 slot["stopping"] = slot["stopped_by_operator"] = True
+                self._stop_running = self._stop_record(slot)
                 proc = slot["proc"]
         if slot is None:
             return self._stop_dead_engine(site, run_id)
         self._run_stop_sequence(slot, proc, self.runs_root / site / run_id)
         return True
 
+    @staticmethod
+    def _stop_record(slot: dict) -> dict:
+        return {"site": slot["site"], "run_id": slot["run_id"],
+                "kind": "quickstart" if slot.get("kind") == "quickstart" else "classic"}
+
     def _run_stop_sequence(self, slot: dict, proc, run_dir: Path) -> str | None:
-        """`_stop_sequence`, with `stop_failed` set on the slot (under the lock) when it found the
-        run not stopped or raised (M-2): the state route then shows the fail-closed line."""
+        """`_stop_sequence`, then, in one locked step: `_stop_running` cleared (starts were refused
+        while it ran, F-1), and when it found the run not stopped or raised, `stop_failed` set on the
+        slot (M-2) and the run kept as `last_stop_failed` (O-1), so a start is never accepted between
+        the engine's exit and the stop's answer."""
         status = None
         try:
             status = self._stop_sequence(slot, proc, run_dir)
         finally:
-            if status is None:
-                with self._lock:
+            with self._lock:
+                record, self._stop_running = self._stop_running, None
+                if status is None:
                     slot["stop_failed"] = True
                     slot["stop_phase"] = None      # no stop runs any more: only the failure is shown (N-2)
                     # kept past the slot (its watcher may free it first): a tool of this run that
                     # is still alive refuses the next start and keeps stop_failed shown (O-1)
-                    self.last_stop_failed = {"site": run_dir.parent.name, "run_id": run_dir.name,
-                                             "kind": "quickstart" if slot.get("kind") == "quickstart"
-                                             else "classic"}
+                    self.last_stop_failed = record or self._stop_record(slot)
         return status
 
     def _set_stop_phase(self, slot: dict, phase: str) -> None:
@@ -1105,8 +1128,8 @@ class ScanManager:
             # stderr and the site's audit log are told, and the run says so in its own reason, so it
             # is never dropped in silence (audit 18)
             note = self._kill_tool_groups(run_dir)
-            self._mark_stopped(run_dir, f"{KILLED_BY_CONSOLE}; {note}" if note
-                               else KILLED_BY_CONSOLE)
+            self._mark_stopped_quiet(run_dir, f"{KILLED_BY_CONSOLE}; {note}" if note
+                                     else KILLED_BY_CONSOLE)
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:                  # SIGKILL cannot be ignored, only stalled
@@ -1114,14 +1137,24 @@ class ScanManager:
         # the engine is gone (or will not go): what it left is swept on either path (I-1); junk
         # lines the forced pass already reported are not reported twice
         note = self._kill_tool_groups(run_dir, report=not forced)
-        self._mark_stopped(run_dir, f"{GONE_STOPPED_BY_CONSOLE}; {note}" if note
-                           else GONE_STOPPED_BY_CONSOLE)   # a no-op unless still `running`
+        self._mark_stopped_quiet(run_dir, f"{GONE_STOPPED_BY_CONSOLE}; {note}" if note
+                                 else GONE_STOPPED_BY_CONSOLE)   # a no-op unless still `running`
         if proc.poll() is None or not self._tools_gone(run_dir):
             return None
         state = self._load_quiet(run_dir)
         if state is None or state.state == "running":
             return None
         return "done" if state.state == "done" else "stopped"
+
+    def _mark_stopped_quiet(self, run_dir: Path, reason: str) -> bool:
+        """`_mark_stopped` on the stop path: a run.json it cannot read or write (one that turned to
+        junk after the stop began) never aborts the reap and the after-exit sweep (F-6); the final
+        read then says not_stopped."""
+        try:
+            return self._mark_stopped(run_dir, reason)
+        except Exception:                                  # noqa: BLE001 — a kill must not abort
+            LOG.warning("run %s: run.json could not be marked stopped", run_dir.name)
+            return False
 
     def _post_scan_state(self, run_dir: Path) -> str:
         """What the engine, after its SIGINT, is doing, as the post-scan wait reads it:
@@ -1353,6 +1386,8 @@ class ScanManager:
         """The (site, run id, here) that makes a start of either kind a refusal, or None (pinned 2,
         2b, 2c); `here` only words the refusal (X NIT-5). Detection only: nothing is killed here."""
         run = self._running_locked()
+        if run is None and self._stop_running is not None:     # a stop still running (F-1)
+            return (self._stop_running["site"], self._stop_running["run_id"], True)
         return None if run is None else (run["site"], run["run_id"], run["here"] is True)
 
     def _running_locked(self) -> dict | None:

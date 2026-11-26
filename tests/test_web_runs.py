@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.manager import ScanRequest
 from scanengine.run import RunState, StageState
+from test_manager_quickstart import plants  # noqa: F401  (a live outside engine, T2 xhigh I-1)
 
 SITE = "lab"
 OTHER = "other"                             # a second site, for the run listing
@@ -768,7 +769,7 @@ def test_run_status_own_only_for_this_consoles_live_run(tmp_path, monkeypatch):
     plant_run(runs, DONE_ID)                                            # a finished run, same site
     (runs / OTHER).mkdir()
     plant_run(runs, RUNNING_ID, site=OTHER, state="running", stages=RUNNING_STAGES,
-              pid=os.getpid())                                          # a CLI run: a live engine.pid
+              pid=os.getpid())               # a run not this console's (this pid reads as no engine)
 
     own = client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"]
     assert own == {"kind": "classic", "stoppable": True, "stopping": False, "stop_failed": False,
@@ -824,3 +825,40 @@ def test_status_carries_progress_for_a_running_run(tmp_path, monkeypatch):
     plant_run(tmp_path / "runs", DONE_ID)
     assert client.get(f"/runs/{SITE}/{DONE_ID}/status").json()["progress"] == {
         "step_name": None, "step_pct": None, "step_over": False}
+
+
+def test_run_status_own_is_null_for_a_live_outside_run_a_held_answer_and_an_exited_child(tmp_path, monkeypatch,
+                                                                                        plants):
+    """T2 xhigh I-1, N-1: the cases that reach `_own`'s guards: a run whose engine is a live process this
+    console did not start; a held answer naming a finished run of this site (phase `answered`, here true);
+    this console's slot whose child has exited but is not reaped yet."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    runs, m = tmp_path / "runs", app.state.manager
+    engine = plants.module_form()                                       # a live outside engine
+    (runs / OTHER).mkdir()
+    plant_run(runs, RUNNING_ID, site=OTHER, state="running", stages=RUNNING_STAGES, pid=engine.pid)
+    assert m.quickstart_phase()["here"] is False                       # it is the phase's run
+    body = client.get(f"/runs/{OTHER}/{RUNNING_ID}/status").json()
+    assert body["state"] == "running" and body["own"] is None
+    engine.kill()
+    engine.wait(timeout=30)
+
+    plant_run(runs, DONE_ID)                                            # a held answer for a done run
+    m.last_answer = {"run_id": DONE_ID, "site": SITE, "object": {"status": "ran"}, "rc": 0,
+                     "finished_at": FINISHED, "remove": (), "new_site": False, "use_site": None,
+                     "token": None, "log_tail": None}
+    phase = m.quickstart_phase()
+    assert (phase["phase"], phase["here"], phase["site"], phase["run_id"]) == ("answered", True, SITE, DONE_ID)
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/status").json()["own"] is None
+    m.last_answer = None
+
+    class Exited:                                                       # exited, its watcher not run yet
+        pid = 424243
+
+        def poll(self):
+            return 0
+    plant_run(runs, RUN_ID, state="running", stages=RUNNING_STAGES)
+    m._active = {"site": SITE, "run_id": RUN_ID, "proc": Exited()}
+    assert m.quickstart_phase()["here"] is True and m.quickstart_phase()["kind"] == "classic"
+    assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"] is None
+    m._active = None

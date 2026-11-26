@@ -36,8 +36,12 @@
 {% endif %}
 {% if running %}
 <div class="notice notice-warn">
+  {% if running.note %}
+  <p>{{ running.note }}: <a href="{{ running.link }}">{{ running.site }} · {{ running.run_id }}</a>.</p>
+  {% else %}
   <p>A scan is already running: <a href="{{ running.link }}">{{ running.site }} ·
      {{ running.run_id }}</a>. One scan at a time — open it to watch or stop it.</p>
+  {% endif %}
 </div>
 {% endif %}
 

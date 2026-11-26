@@ -114,7 +114,9 @@ def _stop(c: Console, run: str, **others: str) -> Response:
     try:
         result = c.manager.stop_own(run)
     except Exception as exc:                # noqa: BLE001 — fail closed, the text never shown (M-13)
-        LOG.error("stop of run %r failed (%s)", run, type(exc).__name__)
+        # the operator must stop it by hand: the console's log keeps the whole trace (T2 xhigh M-1);
+        # the answer keeps its one fixed sentence
+        LOG.error("stop of run %r failed (%s)", run, type(exc).__name__, exc_info=True)
         result = "not_stopped"
     if result in STOPPED:
         return _answer(202, {"stopped": run, "status": result})
@@ -174,7 +176,8 @@ def _phase_and_held(manager) -> tuple[dict, dict | None]:
 def state(request: Request):
     """`{phase, site, run_id, here, answer, answer_id, log_tail, run}` (spec §5.2), plus this
     console's own slot's stop fields `kind, stoppable, stopping, stop_failed, stop_phase` (P2 §7.2;
-    for anything else None/False/False/False/None)."""
+    for anything else None/False/False/False/None), and `stop_note`: the sentence while a failed
+    stop's tool lives on or cannot be checked (O-1), else null."""
     if request.url.query:
         raise HTTPException(status_code=400, detail=NO_QUERY, headers=NO_STORE)
     c = console(request)
@@ -197,7 +200,7 @@ def state(request: Request):
     body = {"phase": phase["phase"], "site": phase.get("site"), "run_id": phase.get("run_id"),
             "here": phase.get("here") is True, "answer": obj, "answer_id": answer_id,
             "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id")),
-            **stop_fields(phase)}
+            **stop_fields(phase), "stop_note": phase.get("stop_note")}
     # the bytes really sent: _strict checks the answer at its own depth, with ASCII escapes, so a lone
     # surrogate (an engine's os.fsdecode'd path, json.dumps'd; a run.json's own string) or an answer
     # one level inside the nesting limit passes it and still fails here. Rather than a 500 with no

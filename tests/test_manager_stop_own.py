@@ -630,7 +630,8 @@ def test_phase_carries_kind_stoppable_stopping(kind, qs, plants, runs_root, owne
 @KINDS
 def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, sent):
     """I-1 (P2-T1-I1-26N): the engine saves run.json between vulns and analyse; a read in that gap
-    (no stage running) must not SIGKILL it. 0.3 s < BETWEEN_GRACE: waited on; 0.8 s: forced."""
+    (no stage running) must not SIGKILL it. 0.3 s < BETWEEN_GRACE: waited on; 1.2 s: forced. Two 0.3 s
+    gaps (0.6 s in all) with a stage between: waited on, the gap's clock starts again (F-2)."""
     o = Own(qs, kind, stop_grace=0.5)
     run = o.start({"FAKE_POST_STAGE": "vulns:1,between:0.3,analyse:1"})
     stop = stop_watching(o.m, run.run_id)
@@ -639,11 +640,16 @@ def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, 
     assert RunState.load(run.run_dir).stages["analyse"].reason == "interrupted"     # the fake's own end
     o.finished()
 
+    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:0.3,vulns:0.3,between:0.3,analyse:1"})
+    stop = stop_watching(o.m, run.run_id)
+    assert stop.result == "stopped" and killpgs(sent) == [], "the gap's clock did not start again"
+    o.finished()
+
     sent.clear()
-    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:0.8,analyse:30"})
+    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:1.2,analyse:30"})     # well past it (F-8)
     stop = stop_watching(o.m, run.run_id)
     assert stop.result == "stopped" and stop.took < 10
-    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent         # no stage for 0.8 s: forced (G6)
+    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent         # no stage for 1.2 s: forced (G6)
     o.finished()
 
 
@@ -712,7 +718,7 @@ def test_a_post_scan_check_that_raises_still_forces(kind, runs_root, owned, sent
 @KINDS
 def test_a_junk_run_json_is_not_stoppable_and_a_junk_tools_still_forces(kind, runs_root, owned, sent,
                                                                          monkeypatch):
-    """M-1: `stages: []` makes no poll raise (not stoppable); `tools: []` raises nowhere in the force
+    """M-1: `stages: []` makes no poll raise (not stoppable); `tools: ["x"]` raises nowhere in the force
     (it records no tool: a run in a scan stage is forced at stop_grace)."""
     run_dir = plant_post_scan_folder(runs_root, stages=[])
     sleeper = owned()
@@ -724,7 +730,7 @@ def test_a_junk_run_json_is_not_stoppable_and_a_junk_tools_still_forces(kind, ru
     shutil.rmtree(run_dir)                                   # a scan stage running, `tools: []`
     run_dir = plant_own_folder(runs_root)
     doc = json.loads((run_dir / "run.json").read_text())
-    doc["tools"] = []
+    doc["tools"] = ["x"]                    # no mapping: the pre-fix _tool_exes raised here (F-4)
     (run_dir / "run.json").write_text(json.dumps(doc))
     kills = recorded_kills(monkeypatch)
     assert m.quickstart_phase()["stoppable"] is True
@@ -814,3 +820,63 @@ def test_a_tool_a_failed_stop_left_alive_refuses_the_next_start(kind, qs, runs_r
     assert o.m.last_stop_failed is None                              # cleared on that read, no timer
     again = o.start()                                                # now a start is accepted
     assert o.m.stop_own(again.run_id) == "stopped"
+
+
+@KINDS
+def test_no_start_is_accepted_while_a_stop_still_runs(kind, qs, runs_root, sent, monkeypatch):
+    """F-1 (P2-T1-FIX2-26N): the watcher frees the slot when the engine exits; a start from a second
+    caller before the stop has answered is refused, and accepted once it has said "stopped"."""
+    o = Own(qs, kind, stop_grace=5)
+    run = o.start()
+    release = threading.Event()
+    real_gone = o.m._tools_gone
+
+    def held_gone(run_dir):
+        release.wait(30)                    # the stop's last check, held open by the test
+        return real_gone(run_dir)
+    monkeypatch.setattr(o.m, "_tools_gone", held_gone)
+    t, out = in_thread(o.m.stop_own, run.run_id)
+    assert wait_until(lambda: o.m._active is None, WAIT), "the watcher never freed the slot"
+    with pytest.raises(manager_module.RunInProgress) as refused:
+        if kind == "classic":
+            o.m.start(request())
+        else:
+            o.m.start_quickstart("start")
+    assert (refused.value.site, refused.value.run_id, refused.value.here) == (run.site, run.run_id, True)
+    release.set()
+    t.join(60)
+    assert out == ["stopped"]
+    assert o.m._stop_running is None and o.m.last_stop_failed is None
+    again = o.start()                                                # accepted now
+    assert o.m.stop_own(again.run_id) == "stopped"
+
+
+@KINDS
+@pytest.mark.parametrize("tools", [["x"], {"sleep": {"path": "/bin/sl\u0000eep"}}], ids=["no-mapping", "nul-path"])
+def test_a_failed_stops_tools_that_cannot_be_checked_keep_the_refusal(kind, tools, qs, runs_root, sent,
+                                                                       monkeypatch):
+    """Pen 26 Nov (with F-5): a run.json whose tools cannot be read, or name no exe a check can resolve,
+    never clears the record on a guess: starts stay refused with the "cannot be checked" sentence, and the
+    state says it, even once the group is gone; a restarted console (a new manager) forgets it (P2 I-8)."""
+    o = Own(qs, kind, stop_grace=1)
+    run = o.start({"FAKE_LEAVE_TOOL": "1"})
+    left = tool_pgids(run.run_dir)
+    monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")
+    assert o.m.stop_own(run.run_id) == "not_stopped"
+    o.finished()
+    doc = json.loads((run.run_dir / "run.json").read_text())
+    doc["tools"] = tools                              # json.dumps writes the NUL as an escape
+    (run.run_dir / "run.json").write_text(json.dumps(doc))
+    for pgid in left:
+        REAL_KILLPG(pgid, signal.SIGKILL)
+    assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
+    for _ in range(2):                                               # re-read: never cleared on a guess
+        phase = o.m.quickstart_phase()
+        assert phase["stop_failed"] is True and phase["stop_note"] == manager_module.TOOLS_UNCHECKED
+        with pytest.raises(manager_module.ToolLeftRunning) as refused:
+            if kind == "classic":
+                o.m.start(request())
+            else:
+                o.m.start_quickstart("start")
+        assert str(refused.value) == manager_module.TOOLS_UNCHECKED
+    assert ScanManager(runs_root, clock=CLOCK).last_stop_failed is None          # a restart forgets it

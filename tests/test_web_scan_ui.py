@@ -323,7 +323,7 @@ def test_use_site_with_an_unlisted_name_is_409(rec_rig):
 # --- GET /api/scan/state (pinned 7, 2b) ----------------------------------------------------------
 
 STOP_KEYS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}       # P2 Task 2
-STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run", *STOP_KEYS}
+STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run", *STOP_KEYS, "stop_note"}
 RUN_KEYS = {"state", "step", "steps", "started", "elapsed_s", "site_name", "step_name", "step_pct", "step_over"}
 
 
@@ -334,7 +334,7 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     assert idle == {"phase": "idle", "site": None, "run_id": None, "here": False, "answer": None,
                     "answer_id": None, "log_tail": None, "run": None,
                     "kind": None, "stoppable": False, "stopping": False, "stop_failed": False,
-                    "stop_phase": None}
+                    "stop_phase": None, "stop_note": None}
 
     gate = tmp_path / "go"
     qs_rig.launcher.env["FAKE_QS_HOLD"] = str(gate)
@@ -708,6 +708,9 @@ def test_stop_answers_202_only_when_stopped(rec_rig, stop_spy):
             assert "/" not in body["detail"]                       # plain words, never a path
     assert stop_spy.calls == [HELD_ID] * len(STOP_RESULTS)
     assert rec_rig.launcher.calls == []
+    stop_spy.answer = "something-new"                    # an answer the route does not know (T2 xhigh N-2)
+    r = rec_rig.post("stop", run=HELD_ID)
+    assert r.status_code == 409 and strict(r)["error"] == "not_stopped"
 
 
 def test_stop_without_a_manager_is_503(rec_rig):
@@ -758,9 +761,12 @@ def test_stop_needs_a_run_field(rec_rig, stop_spy):
     assert stop_spy.calls == [odd]
 
 
-def test_stop_on_the_lan_app(lan_client, rec_rig, stop_spy):
+def test_stop_on_the_lan_app(lan_client, rec_rig, stop_spy, monkeypatch):
+    lan_spy = StopSpy()                                  # the LAN app's own manager (T2 xhigh N-3)
+    monkeypatch.setattr(lan_client.app.state.manager, "stop_own", lan_spy)
     r = lan_client.post("/ui/scan", data={"action": "stop", "run": HELD_ID})
     assert r.status_code == 403
+    assert lan_spy.calls == []
     assert not any(p for p in LAN_ROUTE_PATTERNS if "scan" in p)
     c = rec_rig.app.state.console
     c.readonly = True                                    # the handler's own guard, by a direct call

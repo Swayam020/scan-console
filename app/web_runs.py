@@ -422,10 +422,11 @@ def run_status(request: Request, site: str, run_id: str):
 
 def _own(c, site: str, run_id: str) -> dict | None:
     """The run page's Stop source (P2-AFTER-START-26N): the five stop fields of `quickstart_phase()`
-    when it is this console's own slot (`here`, a `kind`) and names exactly this run; else None
-    (another console's run, a CLI run, a finished run, any other run). No pid, no path: only the
-    five fields."""
-    if c.manager is None:
+    when this console's live child runs exactly this run (`active()`) and the phase says so too
+    (`here` true, a non-null `kind`, this site and run id); else None (another console's run, a CLI
+    run, a finished run, a held answer, a child that has exited but is not reaped yet, any other
+    run). No pid, no path: only the five fields."""
+    if c.manager is None or c.manager.active() != (site, run_id):
         return None
     phase = c.manager.quickstart_phase()
     if (phase.get("here") is not True or phase.get("kind") is None

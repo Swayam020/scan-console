@@ -732,3 +732,35 @@ def test_a_start_that_fails_with_an_os_error_is_a_500_never_cached(tmp_path, mon
     resp = post(client, app)
     assert resp.status_code == 500 and resp.headers["cache-control"] == "no-store"
     assert "could not be started" in resp.text and ".quickstart" not in resp.text
+
+
+def test_a_start_while_a_failed_stops_tool_lives_shows_that_sentence(tmp_path, monkeypatch):
+    """P2 O-1 / fix-round F-3: the New-scan page names the run and says why, never "open it to stop it"."""
+    import os
+    import shutil
+    import signal
+    import subprocess
+
+    from app.manager import TOOL_LEFT_RUNNING
+    from scanengine.run import RunState, StageState
+    app, launcher, client = build(tmp_path, monkeypatch)
+    run_id = "20261112_100000"
+    run_dir = tmp_path / "runs" / SITE / run_id
+    run_dir.mkdir(parents=True)
+    RunState(id=run_id, range="192.0.2.0/29", profile="quick", started="2026-11-12T10:00:00+05:30",
+             scanner_ip="192.0.2.6", privileged=False, state="stopped", site=SITE, engagement=None,
+             scope_sha256=None, stages={"discover": StageState(state="stopped")},
+             tools={"sleep": {"path": shutil.which("sleep") or "/bin/sleep", "version": None,
+                              "privileged": False}}).save(run_dir)
+    tool = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        (run_dir / "tool-pgids").write_text(f"{tool.pid}\n")
+        app.state.manager.last_stop_failed = {"site": SITE, "run_id": run_id, "kind": "classic"}
+        resp = post(client, app)
+        assert resp.status_code == 409
+        assert TOOL_LEFT_RUNNING in resp.text and f"/runs/{SITE}/{run_id}" in resp.text
+        assert "open it to watch or stop it" not in resp.text
+        assert launcher.argvs == []
+    finally:
+        os.killpg(tool.pid, signal.SIGKILL)
+        tool.wait(timeout=30)
