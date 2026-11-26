@@ -559,6 +559,9 @@ def _bad_origins(data: dict, path=None) -> set[str]:
                     if _RAW_ODD_CHARS.search(raw):               # a control or line-separator character: nuclei and this
                         mark("raw request", "control character")  # split lines differently, so the origin is not provable
                         continue
+                    if any("\n" in e for e in _EXPRESSION.findall(raw)):        # an expression across lines can cross the head/body edge
+                        mark("raw request", "a {{...}} expression that spans lines")
+                        continue
                     head = re.split(r"\r?\n[ \t]*\r?\n", raw, maxsplit=1)[0]       # the lines before the body: where a header can come from
                     if _BARE_VARIABLE_LINE.search(head) or _TEMPLATED_HEADER_NAME.search(head):
                         mark("raw request", "a header line built from a variable")      # S1 (ii)

@@ -580,6 +580,7 @@ ORIGIN_OK = {
     "redirects-true-is-confined-by-the-forced-flag": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    redirects: true\n",
 }
 ORIGIN_BAD = {
+    "raw-expression-spans-the-blank-line": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        X-A: {{base64_decode('a\n\n        ')}}\n",
     "js-require-concat-global": "javascript:\n  - code: |\n      let n = globalThis['req' + 'uire']('nuclei/net');\n",
     "js-require-this-index": "javascript:\n  - code: |\n      var k = 'requ'; k += 'ire'; var n = this[k]('nuclei/' + 'net');\n",
     "js-pre-condition-require": "javascript:\n  - pre-condition: |\n      require('nuclei/net').Open('tcp', '203.0.113.9:445'); true\n    code: |\n      let x = 1;\n",
