@@ -1,0 +1,164 @@
+"""P2 Task 5: Stop and progress end to end from the run page (spec §8 E2E), and the render kit's stop
+knobs. The app as `create_app` builds it, over the fake engines of both kinds (tests/fake_engine.py,
+tests/fake_quickstart.py), through tests/test_p2_stop_end_to_end.py's `Rig`; signals are counted at
+the sender, one layer (tests/test_manager_stop_own.py's `sent`). Synthetic data only (RFC 5737), no
+network, no real scan."""
+import json
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+from app.feedview import AREA_STAGE, NOT_CHECKED
+from test_manager import runs_root, wait_until  # noqa: F401
+from test_manager_stop_own import sent, sigints  # noqa: F401
+from test_p2_stop_end_to_end import WAIT, rig_of, run_state  # noqa: F401
+
+KINDS = ("classic", "quickstart")
+STOP_FIELDS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}
+
+
+def run_page_status(rig, run) -> dict:
+    r = rig.client.get(f"/runs/{run.site}/{run.run_id}/status")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def stop_from_the_run_page(kind, rig_of, sent):  # noqa: F811
+    """Start a run of `kind`, read Stop's source the way the run page does (its `/status` `own`),
+    and POST the stop with that page's run id."""
+    rig = rig_of(kind)
+    run = rig.start()
+    own = run_page_status(rig, run)["own"]
+    assert set(own) == STOP_FIELDS
+    assert own["kind"] == kind and own["stoppable"] is True
+    assert own["stopping"] is False and own["stop_failed"] is False
+    r = rig.post(action="stop", run=run.run_id)              # the id the run page was opened on
+    assert r.status_code == 202, r.text
+    assert r.json() == {"stopped": run.run_id, "status": "stopped"}
+    assert len(sigints(sent)) == 1
+    assert run_state(run.run_dir) == "stopped"
+    # the P1 feed of that run: every area whose step did not finish reads "not checked in this scan"
+    feed = rig.client.get(f"/api/runs/{run.site}/{run.run_id}/feed")
+    assert feed.status_code == 200, feed.text
+    stages = json.loads((run.run_dir / "run.json").read_text())["stages"]
+    unfinished = [area for area, stage in AREA_STAGE.items()
+                  if stages.get(stage, {}).get("state") != "done"]
+    assert unfinished, stages
+    coverage = feed.json()["coverage"]
+    assert {area: coverage[area]["word"] for area in unfinished} == dict.fromkeys(unfinished, NOT_CHECKED)
+    # the console holds no live run again and no stop flag is set. A classic run leaves the state
+    # idle; a quickstart call's answer, printed before the stop, is held (`answered`, `ran`: spec S10,
+    # R4), never the "stopped before answering" screen
+    if kind == "classic":
+        assert wait_until(lambda: rig.state()["phase"] == "idle", WAIT), rig.state()
+        assert rig.state()["here"] is False
+    else:
+        assert wait_until(lambda: rig.state()["phase"] == "answered", WAIT), rig.state()
+        after = rig.state()
+        assert after["answer"]["status"] == "ran" and after["run"]["state"] == "stopped"
+    after = rig.state()
+    assert after["kind"] is None and after["stop_phase"] is None
+    assert {k: after[k] for k in ("stoppable", "stopping", "stop_failed")} == dict.fromkeys(
+        ("stoppable", "stopping", "stop_failed"), False)
+    assert run_page_status(rig, run)["own"] is None          # a finished run has no Stop
+
+
+def test_stop_a_classic_run_from_its_run_page(rig_of, sent):  # noqa: F811
+    stop_from_the_run_page("classic", rig_of, sent)
+
+
+def test_stop_a_quickstart_run_from_its_run_page(rig_of, sent):  # noqa: F811
+    stop_from_the_run_page("quickstart", rig_of, sent)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_progress_on_the_state_route(kind, rig_of, sent, monkeypatch):  # noqa: F811
+    """A fake whose running step carries `estimate_s` 100 (FAKE_ESTIMATE_S): the state route's run
+    and the run page's `/status` give the step's plain name and its percent, rising with the clock,
+    capped at 95, then `step_over`. The clock is progress's own, stepped from the stage's start."""
+    import app.scanprogress as scanprogress
+    rig = rig_of(kind)
+    run = rig.start({"FAKE_ESTIMATE_S": "100"})
+    stages = json.loads((run.run_dir / "run.json").read_text())["stages"]
+    name, stage = next((n, s) for n, s in stages.items() if s["state"] == "running")
+    assert stage["counts"]["estimate_s"] == 100
+    began = datetime.fromisoformat(stage["started"]).timestamp()
+    clock = [began]
+    monkeypatch.setattr(scanprogress, "time", SimpleNamespace(time=lambda: clock[0]))
+    seen = []
+    for elapsed in (10, 40, 99, 100, 500):
+        clock[0] = began + elapsed
+        card = rig.state()["run"]
+        page = run_page_status(rig, run)["progress"]
+        assert page == {k: card[k] for k in ("step_name", "step_pct", "step_over")}
+        seen.append((card["step_pct"], card["step_over"]))
+    from app.feedview import STAGE_CATALOG
+    assert card["step_name"] == STAGE_CATALOG[name]["plain"]
+    assert seen == [(10, False), (40, False), (95, False), (95, True), (95, True)]
+    clock[0] = began + 20                                      # a clock that steps back lowers nothing
+    assert (rig.state()["run"]["step_pct"], rig.state()["run"]["step_over"]) == (95, True)
+
+
+def test_progress_is_null_for_a_step_with_no_estimate(rig_of, sent):  # noqa: F811
+    rig = rig_of("classic")
+    rig.start()
+    card = rig.state()["run"]
+    assert card["step_pct"] is None and card["step_over"] is False
+    assert card["step_name"]                                   # the plain word is still shown
+
+
+# --- the render kit's stop knobs (Task 5: the renders of every stop state run on the kit) ---------
+
+def kit_knobs(*argv) -> dict:
+    import render_kit
+    return render_kit._knobs(render_kit._parser().parse_args(list(argv)))
+
+
+def test_the_kit_maps_its_stop_and_progress_flags_to_the_fakes_knobs():
+    assert kit_knobs("--ignore-sigint") == {"FAKE_IGNORE_SIGINT": "1"}
+    assert kit_knobs("--late-handler", "3") == {"FAKE_LATE_HANDLER": "3"}
+    assert kit_knobs("--post-stage", "20") == {"FAKE_POST_STAGE": "vulns:20,between:1,analyse:20"}
+    assert kit_knobs("--post-stage", "vulns:5,analyse:2") == {"FAKE_POST_STAGE": "vulns:5,analyse:2"}
+    assert kit_knobs("--estimate", "90") == {"FAKE_ESTIMATE_S": "90"}
+    assert kit_knobs() == {}
+    assert "--stop-fails" in render_kit_help()
+
+
+def render_kit_help() -> str:
+    import render_kit
+    return render_kit._parser().format_help()
+
+
+@pytest.mark.parametrize("bad", [("--late-handler", "-1"), ("--late-handler", "inf"), ("--post-stage", "x"),
+                                 ("--estimate", "0"), ("--estimate", "nan"), ("--post-stage", "vulns:"),
+                                 ("--post-stage", ":5")])
+def test_the_kit_refuses_a_knob_value_the_fakes_cannot_read(bad):
+    import render_kit
+    with pytest.raises(SystemExit):
+        render_kit._knobs(render_kit._parser().parse_args(list(bad)))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_kit_stop_fails_gives_not_stopped_and_stop_failed(kind, rig_of, sent):  # noqa: F811
+    """`--stop-fails`: at the stop the kit swaps the slot's child for tests/test_manager_stop_own.py's
+    StubProc (stuck) over a `sleep` the kit started, so the stop cannot confirm: 409 `not_stopped`
+    and `own.stop_failed`, the states the renders need. The fake engine itself is never signalled
+    by the stub (the stub records and drops); the kit reaps it."""
+    import render_kit
+    rig = rig_of(kind)
+    rig.manager.stop_grace = 0.2
+    held = render_kit.install_stop_fails(rig.manager)
+    try:
+        run = rig.start()
+        engine = rig.manager._active["proc"]
+        r = rig.post(action="stop", run=run.run_id)
+        assert r.status_code == 409 and r.json()["error"] == "not_stopped", r.text
+        own = run_page_status(rig, run)["own"]
+        assert own is not None and own["stop_failed"] is True and own["stoppable"] is False
+        assert held.engines == [engine]                       # the real child, kept for the kit to reap
+        assert engine.poll() is None                          # the stub's SIGINT never reached it
+        assert all(pid != engine.pid for _, pid, _ in sigints(sent))
+    finally:
+        held.close()
+    assert engine.poll() is not None
