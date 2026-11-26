@@ -98,3 +98,14 @@ def test_the_step_words_come_from_the_server_only():
     assert words.rstrip().endswith("return '';")
     frame = _code(FRAME.read_text())
     assert "[`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ')" in frame
+
+
+def test_the_analyst_pipeline_never_fakes_a_stop_on_a_real_run():
+    """P2b render, 26 Nov: on a live run the pipeline header showed its replay-only "Stop scan", which would only have marked
+    the picture stopped. A real run gets the pointer to the top bar's real Stop, and no analyst act is recorded."""
+    pipe = (REPO / "app" / "static_analyst" / "pipeline" / "main.js").read_text()
+    assert "const canAct = Boolean(meta.sample);" in pipe
+    head = next(l for l in pipe.splitlines() if l.strip().startswith("E.stopscan.innerHTML ="))
+    assert "st === 'running' ? (canAct ? `<button" in head and "'<span class=\"ap-dim\">Stop scan is on the top bar</span>'" in head
+    act = _between(pipe, "function doAction(kind, el) {", "\n  }\n")
+    assert act.index("const bail = ") < act.index("if (!canAct) return bail();") < act.index("if (kind === 'skip')")

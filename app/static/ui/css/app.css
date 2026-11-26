@@ -415,3 +415,5 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .btn.danger { background: var(--bad); color: #1A0A0D; border-color: transparent; }
 .btn.danger:hover { filter: brightness(1.08); }
 @media (max-width: 860px) { .ui-stop-pop { left: var(--s3); right: var(--s3); top: auto; bottom: var(--s3); max-width: none; } }
+.ui-stop-other { background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; font: inherit; font-size: var(--fs-sm); }
+.ui-stop-other:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }

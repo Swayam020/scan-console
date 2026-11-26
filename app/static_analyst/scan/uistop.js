@@ -24,6 +24,7 @@ const LINES = `
   <span class="ui-stop-line" data-stop-line="done" hidden>Scan finished before the stop took effect</span>
   <span class="ui-stop-line" data-stop-line="stale" hidden>This scan is no longer running</span>
   <span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>
+  <button class="ui-stop-line ui-stop-other" type="button" data-stop-other aria-expanded="false" hidden>Started by another console</button>
   <div class="ui-stop-pop" data-stop-confirm role="dialog" aria-label="Stop this scan" hidden>
     <p>Stop this scan? The steps not finished will read 'not checked'.</p>
     <div class="row"><button class="btn small danger" type="button" data-stop-yes>Yes, stop it</button><button class="btn small" type="button" data-stop-keep>Keep scanning</button></div>
@@ -52,6 +53,8 @@ export function mount(before, { site, runId, token, live }) {
   const note = box.querySelector('[data-stop-note]');
   const manual = box.querySelector('[data-stop-manual]');
   const byhand = box.querySelector('[data-stop-byhand]');
+  const other = box.querySelector('[data-stop-other]');
+  let manualOpen = false;     // the other console's how-to opens on a click, so it never sits over the page (render, 26 Nov)
   const pidfile = `runs/${site}/${runId}/engine.pid`;
   box.querySelectorAll('[data-stop-pidfile]').forEach((el) => { el.textContent = pidfile; });
   let pending = false;        // the POST is on its way: one click, one POST
@@ -72,7 +75,10 @@ export function mount(before, { site, runId, token, live }) {
     note.querySelector('[data-stop-note-text]').textContent = text;
     note.hidden = !text;
     // the manual line is for a live run this console is not running; never under this page's own stop
-    manual.hidden = !(own === null && !pending && !answered && live() && !text);
+    const outside = own === null && !pending && !answered && live() && !text;
+    other.hidden = !outside;
+    manual.hidden = !(outside && manualOpen);
+    other.setAttribute('aria-expanded', String(outside && manualOpen));
     if (answered || confirming) return;
     if (pending) { show(own && own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
     if (!own) { show(null); return; }
@@ -124,6 +130,7 @@ export function mount(before, { site, runId, token, live }) {
   open.addEventListener('click', () => { confirming = true; show(null); confirm.hidden = false; yes.disabled = false; keep.disabled = false; yes.focus(); });
   keep.addEventListener('click', () => { confirming = false; confirm.hidden = true; fromOwn(last); });
   yes.addEventListener('click', () => { stopNow(); });
+  other.addEventListener('click', () => { manualOpen = !manualOpen; fromOwn(last); });
   poll();
   return {
     update() { if (!timer && !gone) poll(); },        // the frame's feed changed: start asking again if the poll had ended

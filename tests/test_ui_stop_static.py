@@ -115,7 +115,9 @@ def test_the_failed_stop_note_comes_from_the_state_route_and_survives_a_reload()
 
 def test_another_consoles_run_shows_the_manual_line():
     code = _code(UISTOP.read_text())
-    assert "manual.hidden = !(own === null && !pending && !answered && live() && !text);" in code
+    assert "const outside = own === null && !pending && !answered && live() && !text;" in code
+    assert "other.hidden = !outside;" in code and "manual.hidden = !(outside && manualOpen);" in code     # opens on a click only
+    assert "other.addEventListener('click', () => { manualOpen = !manualOpen; fromOwn(last); });" in code
     assert "const pidfile = `runs/${site}/${runId}/engine.pid`;" in code
     assert "box.querySelectorAll('[data-stop-pidfile]').forEach((el) => { el.textContent = pidfile; });" in code
 

@@ -464,7 +464,9 @@ export function mount(host, feed, ctx) {
     } else if (st === 'idle') E.where.textContent = `${total} stages queued`;
     else E.where.textContent = `${V.stages.filter((s) => s.state === 'done').length} of ${total} stages done`;
     E.clock.textContent = clock(V.clock);
-    E.stopscan.innerHTML = st === 'running' ? `<button type="button" class="ap-btn stop" data-ask="scan" aria-expanded="${ui.confirm?.kind === 'scan'}">${markHTML('stopped', 11)}Stop scan</button>` : '';
+    // P2b: on a real run the one Stop is the top bar's (scan/uistop.js, the real stop); this header's button acts on a sample
+    // replay only, so a live run never shows a Stop that would only mark the picture stopped
+    E.stopscan.innerHTML = st === 'running' ? (canAct ? `<button type="button" class="ap-btn stop" data-ask="scan" aria-expanded="${ui.confirm?.kind === 'scan'}">${markHTML('stopped', 11)}Stop scan</button>` : '<span class="ap-dim">Stop scan is on the top bar</span>') : '';
     // the stop-scan confirm says what it will do before it does it
     if (ui.confirm?.kind === 'scan' && st === 'running') {
       const lc = run.map((s) => liveCmd(s.name)).filter(Boolean);
@@ -858,6 +860,7 @@ export function mount(host, feed, ctx) {
     buildView();
     const t = V.clock, at = clock(t), focus = focusName();
     const bail = () => { ui.confirm = null; all(); kick(true); };         // a stale or repeated click: nothing recorded
+    if (!canAct) return bail();                                           // P2b: a real run records no analyst act here (controls: ANALYST-CTL-1)
     let wasHeld = acts.held.length > 0;
     if (kind === 'skip') {
       const name = el.dataset.name, s = stg(name);
