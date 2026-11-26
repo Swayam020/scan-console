@@ -1,4 +1,4 @@
-// pages/internet.js: Internet-facing (UI-TABS-26N, UI-PICKS-26N option A): what the internet can see of this organisation.
+// The Internet-facing page (UI-TABS-26N, UI-PICKS-26N option A): what the internet can see of this organisation.
 // Today no outside scan exists on this console (X1's names are not in the feed yet: `external` is null), so the page says so
 // and what it will show, with the one real figure there is: the devices this scan found on approved public addresses
 // (the external scanner's own records, service 'external'). Option B (names, addresses, scope, services) lands with X1.
