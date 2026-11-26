@@ -160,11 +160,11 @@ export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.rol
 export function clientPhase(state) {
   if (state.run.state === 'idle') return 'Waiting to start';
   if (!state.phase.live) return state.phase.text;                       // "Scan complete", "… did not finish", "Scan stopped"
-  const st = state.current_stage;
-  if (!st) return matchingDone(state) ? 'Preparing your report' : state.devices.size && state.stages.some((x) => x.name !== 'discover' && x.state === 'done') ? 'Checking devices for known vulnerabilities' : 'Finding devices on your network';   // between two steps
-  if (st === 'discover' || st === 'ports') return 'Finding devices on your network';
-  if (['analyse', 'analyst', 'report'].includes(st)) return 'Preparing your report';
-  return 'Checking devices for known vulnerabilities';
+  // P2b (pen, 26 Nov: the client must never read the wrong step): ONE word list on both instances, the running step's own plain
+  // sentence from feedview's STAGE_CATALOG. Loopback reads it from the snapshot's stage catalogue (meta.stages), LAN gets it as
+  // progress.step_name, which the server lets through only from that same list. No step known (between steps): "Scanning".
+  const t = state.phase.text;
+  return t && t !== 'Working' ? t : 'Scanning';
 }
 /** Engine text shown to a client, with tool names turned into plain words (BRIEF §3.4). */
 /** Engine text shown to a client. On LAN the server's client_text has already run, so this is the identity there. On the
