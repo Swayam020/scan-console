@@ -11,9 +11,16 @@ them is a child the guard sees, so each is refused here by reading the source of
   so `is_engine_argv` passes it, and the code runs the engine;
 - a Popen subclass: one that overrides `_execute_child` replaces the guarded method for its own calls.
 
+Known gaps, accepted (NEXT 98 sonnet read, 26 Nov): code text built at run time (read from a file, joined in a loop,
+decoded); os.fork, os.posix_spawn and pty.fork (conftest wraps the os starters, so an engine argv there is still
+refused at run time); `_posixsubprocess` called directly; a class made by `types.new_class`; reaching a starter through
+`getattr`, `sys.modules` or `vars()`; and `-m scanengine.cli`, which is not this lint's job: `is_engine_argv` refuses it
+at run time in the fakes-only guard.
+
 ALLOWED is the list of legitimate uses: (the file's path from the repo, the rule) -> (how many uses, why). The count
-is exact, so a new use in an allowed file still fails. Checked 26 Nov on main 24f3159: two uses, both argv DATA that
-tests/test_quickstart_launch.py hands to the identity check and to the fakes-only guard to prove they are refused.
+is exact, so a new use in an allowed file still fails. Checked 26 Nov on main 24f3159: four uses. Two are argv DATA
+that tests/test_quickstart_launch.py hands to the identity check and to the fakes-only guard to prove they are
+refused; two are `-c` children that import one engine module each for an import check and a lock check.
 """
 import ast
 import re
@@ -28,14 +35,23 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
     ("tests/test_quickstart_launch.py", "dash-c-engine"): (
         2, "test_is_engine_argv (`bash -lc '<python> -m scanengine.cli quickstart'` must read as the engine) and "
            "REFUSED_FORMS (the same argv, which the fakes-only guard must refuse): data for the guard, never run"),
+    ("tests/test_engine_imports.py", "dash-c-engine"): (
+        1, "CODE imports scanengine.report, .rulestats, .unclassified and .roles in a clean interpreter and prints "
+           "whether the console's packages came along: an import check, no engine CLI, no scan"),
+    ("tests/test_print_flock.py", "dash-c-engine"): (
+        1, "HOLDER takes scanengine.sitelock.acquire_print on a tmp run folder in a second process so the test can "
+           "see the lock refuse: one lock call, no engine CLI, no scan"),
 }
 
 PROCESS_POOLS = {"ProcessPoolExecutor"}
 # a `-c` short-option cluster python takes: -c, -Ic, -IEc, -Sc …
 DASH_C = re.compile(r"-[A-Za-z]*c")
 # code text that reaches the engine CLI
-ENGINE_TEXT = re.compile(r"scanengine\s*\.\s*cli\b|scanengine/cli\.py"
-                         r"|from\s+scanengine\s+import\s+[^\n;]*\bcli\b")
+# S2: `-c` code naming any engine module, or loading a module by name, is flagged; the uses that are only an
+# import check (test_engine_imports) or a lock holder (test_print_flock) are ALLOWED, each with its reason
+ENGINE_TEXT = re.compile(r"scanengine|runpy|importlib|__import__")
+# S3: the module the process pool lives in, by any import path
+POOL_MODULE = "concurrent.futures.process"
 
 
 def _text(node, consts: dict[str, str]) -> str | None:
@@ -64,9 +80,30 @@ def _module_constants(tree: ast.Module) -> dict[str, str]:
     return consts
 
 
-def _is_popen(node) -> bool:
-    return ((isinstance(node, ast.Name) and node.id == "Popen")
+def _is_popen(node, aliases: frozenset[str] = frozenset()) -> bool:
+    """Popen by its own name, as any module's attribute, or under a name this file bound it to (S1)."""
+    return ((isinstance(node, ast.Name) and (node.id == "Popen" or node.id in aliases))
             or (isinstance(node, ast.Attribute) and node.attr == "Popen"))
+
+
+def _popen_aliases(tree: ast.Module) -> frozenset[str]:
+    """Every name this file binds to Popen: `from subprocess import Popen as P`, `B = subprocess.Popen` (S1), and a
+    name bound to one of those in turn."""
+    names: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            new: list[str] = []
+            if isinstance(node, ast.ImportFrom):
+                new = [a.asname for a in node.names if a.name == "Popen" and a.asname]
+            elif isinstance(node, ast.Assign) and _is_popen(node.value, frozenset(names)):
+                new = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            for name in new:
+                if name not in names:
+                    names.add(name)
+                    changed = True
+    return frozenset(names)
 
 
 def lint_uses(source: str, rel: str) -> list[str]:
@@ -74,6 +111,7 @@ def lint_uses(source: str, rel: str) -> list[str]:
     Popen subclass, as `rel:line rule: what`, less the ALLOWED ones."""
     tree = ast.parse(source)
     consts = _module_constants(tree)
+    popens = _popen_aliases(tree)
     found: list[tuple[int, str, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -81,11 +119,17 @@ def lint_uses(source: str, rel: str) -> list[str]:
                 root = alias.name.split(".")[0]
                 if root in ("runpy", "multiprocessing"):
                     found.append((node.lineno, root, f"import {alias.name}"))
+                if alias.name == POOL_MODULE or alias.name.startswith(POOL_MODULE + "."):
+                    found.append((node.lineno, "multiprocessing", f"import {alias.name}"))
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             root = module.split(".")[0]
             if root in ("runpy", "multiprocessing"):
                 found.append((node.lineno, root, f"from {module} import …"))
+            if module == POOL_MODULE or module.startswith(POOL_MODULE + "."):
+                found.append((node.lineno, "multiprocessing", f"from {module} import …"))
+            if module == "concurrent.futures" and any(a.name == "process" for a in node.names):
+                found.append((node.lineno, "multiprocessing", "from concurrent.futures import process"))
             for alias in node.names:
                 if alias.name in ("runpy", "multiprocessing"):
                     found.append((node.lineno, alias.name, f"from {module} import {alias.name}"))
@@ -96,6 +140,9 @@ def lint_uses(source: str, rel: str) -> list[str]:
                 found.append((node.lineno, node.attr, f"….{node.attr}"))
             if node.attr in PROCESS_POOLS:
                 found.append((node.lineno, "multiprocessing", f"….{node.attr}"))
+            if (node.attr == "process" and isinstance(node.value, ast.Attribute) and node.value.attr == "futures"
+                    and isinstance(node.value.value, ast.Name) and node.value.value.id == "concurrent"):
+                found.append((node.lineno, "multiprocessing", "concurrent.futures.process"))
         elif isinstance(node, ast.Call):
             func = node.func
             dynamic = ((isinstance(func, ast.Name) and func.id in ("__import__", "import_module"))
@@ -106,9 +153,10 @@ def lint_uses(source: str, rel: str) -> list[str]:
                     found.append((node.lineno, name, f"dynamic import of {name}"))
             # type("P", (subprocess.Popen,), {...}): a subclass built at run time
             if (isinstance(func, ast.Name) and func.id == "type" and len(node.args) == 3
-                    and isinstance(node.args[1], ast.Tuple) and any(_is_popen(b) for b in node.args[1].elts)):
+                    and isinstance(node.args[1], ast.Tuple)
+                    and any(_is_popen(b, popens) for b in node.args[1].elts)):
                 found.append((node.lineno, "popen-subclass", "type(…, (Popen,), …)"))
-        if isinstance(node, ast.ClassDef) and any(_is_popen(b) for b in node.bases):
+        if isinstance(node, ast.ClassDef) and any(_is_popen(b, popens) for b in node.bases):
             found.append((node.lineno, "popen-subclass", f"class {node.name}(…Popen)"))
         # `-c` then code naming the engine CLI, inside any one argv-shaped sequence or call
         seqs = []
@@ -122,7 +170,8 @@ def lint_uses(source: str, rel: str) -> list[str]:
                 if flag_text is not None and DASH_C.fullmatch(flag_text):
                     code_text = _text(code, consts) or ""
                     if ENGINE_TEXT.search(code_text):
-                        found.append((code.lineno, "dash-c-engine", f"{flag_text} <code naming scanengine.cli>"))
+                        found.append((code.lineno, "dash-c-engine",
+                                      f"{flag_text} <code naming scanengine, runpy or importlib>"))
     uses = [(line, rule, what) for line, rule, what in sorted(set(found))]
     kept = []
     for rule in sorted({r for _, r, _ in uses}):
@@ -179,17 +228,31 @@ def test_every_allowed_entry_still_names_a_use():
     "import subprocess\nclass Quiet(subprocess.Popen):\n    pass\n",
     "from subprocess import Popen\nclass Quiet(Popen):\n    def _execute_child(self, *a):\n        pass\n",
     "import subprocess\nQuiet = type('Quiet', (subprocess.Popen,), {})\n",
+    # S1 (sonnet read): Popen under another name
+    "from subprocess import Popen as P\nclass Q(P):\n    pass\n",
+    "import subprocess\nB = subprocess.Popen\nclass Q(B):\n    pass\n",
+    # S2: `-c` code that runs anything of the engine, or loads a module by name
+    "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import runpy; runpy.run_module(\"x\")'])\n",
+    "import subprocess, sys\n"
+    "subprocess.run([sys.executable, '-c', 'import importlib; importlib.import_module(\"x\")'])\n",
+    "import subprocess, sys\nsubprocess.run([sys.executable, '-c', '__import__(\"x\").main()'])\n",
+    "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import scanengine.pipeline'])\n",
+    # S3: the process pool's own module
+    "import concurrent.futures.process\n",
+    "from concurrent.futures.process import ProcessPoolExecutor as E\n",
+    "from concurrent.futures import process\n",
 ])
 def test_the_lint_catches_each_bypass_form(code):
     assert lint_uses(code, "tests/test_planted.py") != []
 
 
 def test_the_lint_passes_what_the_suite_really_does():
-    """Tool flags named -c (naabu, nuclei), python -c code that does not reach the engine CLI, a FakePopen class that
-    is not a Popen subclass, monkeypatching Popen, and a monkeypatch target string naming a cli attribute."""
+    """Tool flags named -c (naabu, nuclei), python -c code that names no engine module and loads none by name, a
+    FakePopen class that is not a Popen subclass, monkeypatching Popen, and a monkeypatch target string naming a cli
+    attribute."""
     ok = ("import subprocess, sys\n"
           "argv = ['-host', '192.0.2.5', '-c', '25']\n"
-          "subprocess.run([sys.executable, '-c', 'import scanengine.report, scanengine.roles'])\n"
+          "subprocess.run([sys.executable, '-c', 'import json; print(1)'])\n"
           "subprocess.Popen([sys.executable, '-c', 'pass'])\n"
           "class FakePopen:\n    pass\n"
           "def f(monkeypatch):\n    monkeypatch.setattr(subprocess, 'Popen', FakePopen)\n"
