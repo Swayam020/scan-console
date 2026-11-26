@@ -28,7 +28,7 @@ import yaml
 
 from scanengine.grammar import NUCLEI_EXCLUDED_TAGS
 
-PASS_A_RULE = "A-recommended/v7"
+PASS_A_RULE = "A-recommended/v9"
 # The split (B2) is the rule A-recommended/v8 (webcarry.PASS_A_SPLIT_RULE, recorded by the web stage
 # under `scale`): the split plus PASS_A_DETECT (TECHWAF-1, 24 Nov; v4 until NEXT 93, v6 until NEXT 110). This constant is v7, which is what
 # `today` and the scale fallback run: their Pass B is nuclei -as, which already runs both detect templates.
@@ -272,7 +272,7 @@ def _var_hosts(text: str) -> list[str]:
             *(m.group(1) for at in _after_schemes(text) if (m := _VAR_AFTER_SCHEME.match(text, at)))]
 
 
-_TARGET_VARS = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme", "path", "interactsh-url"})
+_TARGET_VARS = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme", "path"})   # NEXT 118: interactsh-url is an outside host
 UNREADABLE = "<unreadable>"        # a template the detector cannot read or parse is excluded: nuclei may load what PyYAML refuses
 _HOST_LINE = re.compile(r"^\s*@?Host:\s*(?:https?://)?([^\s:{/]+)(?::\d+)?\s*$", re.IGNORECASE | re.MULTILINE)
 _AFTER_VARIABLE = re.compile(r"\}\}\.([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
@@ -336,6 +336,96 @@ def outside_hosts(path: Path) -> set[str]:
         return {UNREADABLE}                        # excludes that template; it must not refuse every nuclei call of every run
 
 
+# NEXT 118 (NEXT118-RULINGS-26N): the allow-only backstop. The deny detector above names hosts it recognises; this names
+# every request ORIGIN (where a request is sent) and allows a template only if each one is provably the target. An origin
+# built from anything else (a DSL call, an extractor value, a payload, a literal host) is undecidable here and excluded.
+_HOSTV = r"\{\{\s*(?:Hostname|Host|FQDN)\s*\}\}"
+_URLV = r"\{\{\s*(?:BaseURL|RootURL)\s*\}\}"
+_PORTV = r"(?::(?:\d{1,5}|\{\{\s*Port\s*\}\}))?"
+_ORIGIN_OK = re.compile(rf"^(?:{_URLV}|{_HOSTV}{_PORTV})(?=[/?#\\]|$)", re.IGNORECASE)   # a target var, then the end or / ? #
+_HOST_ONLY = re.compile(rf"^{_HOSTV}{_PORTV}$", re.IGNORECASE)
+_SCHEME_PREFIX = re.compile(r"^(?:[a-z][a-z0-9+.-]{0,30}|\{\{\s*Scheme\s*\}\})://", re.IGNORECASE)
+_URL_THEN_VAR = re.compile(rf"^{_URLV}\{{\{{\s*([A-Za-z_][\w-]*)\s*\}}\}}(?=[/?#]|$)", re.IGNORECASE)
+_REQUEST_LINE = re.compile(r"^[ \t]*[A-Z]{3,10}[ \t]+(.+?)[ \t]+HTTP/", re.MULTILINE)
+_AT_HOST_LINE = re.compile(r"^[ \t]*@Host:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_JS_ORIGIN_IN_CODE = re.compile(r"""["'](?:https?|wss?|ftp|tcp|udp|tls)://|\b(?:Open|Dial|fetch|Fetch|Get|Post)\(\s*["'][^"']""", re.IGNORECASE)
+_JS_HOST_ARGS = _HOST_KEYS | {"url", "target", "address"}
+
+
+def _path_values(values) -> bool:
+    """A payload list whose every value is a literal that starts a path (`/`, `?`, `#`): appended to the target's URL it
+    can add no userinfo, no host. A payload read from a file, or any other value, is not provable."""
+    return isinstance(values, list) and bool(values) and all(isinstance(v, str) and v[:1] in ("/", "?", "#") for v in values)
+
+
+def _url_origin_ok(text: str, payloads: dict) -> bool:
+    text = text.strip()
+    if text == "" or text[0] in "/?#":
+        return True                                   # relative: no origin of its own
+    if (m := _URL_THEN_VAR.match(text)) and _path_values(payloads.get(m.group(1))):
+        return True                                   # `{{BaseURL}}{{p}}` with p a payload of paths (variant B)
+    rest = _SCHEME_PREFIX.sub("", text, count=1)
+    return bool(_ORIGIN_OK.match(rest))
+
+
+def _host_form_ok(text: str) -> bool:
+    rest = _SCHEME_PREFIX.sub("", text.strip(), count=1)
+    return bool(_HOST_ONLY.match(rest) or _ORIGIN_OK.match(rest))
+
+
+def _bad_origins(data: dict) -> set[str]:
+    """`<origin ...>` markers for every request origin that is not provably the target (empty = all origins are)."""
+    bad: set[str] = set()
+
+    def mark(field: str, value) -> None:
+        bad.add(f"<origin {field}: {str(value).strip()[:60]}>")
+
+    for key in ("http", "requests", "network", "tcp", "ssl", "websocket", "headless", "javascript"):
+        blocks = data.get(key)
+        if blocks is None:
+            continue
+        if not isinstance(blocks, list) or not all(isinstance(b, dict) for b in blocks):
+            mark(key, "unexpected shape")
+            continue
+        for b in blocks:
+            if key in ("http", "requests"):
+                payloads = b.get("payloads") if isinstance(b.get("payloads"), dict) else {}
+                for p in b.get("path") or []:
+                    if isinstance(p, str) and not _url_origin_ok(p, payloads):
+                        mark("path", p)
+                for raw in b.get("raw") or []:
+                    if not isinstance(raw, str):
+                        continue
+                    for target in _REQUEST_LINE.findall(raw):
+                        if not _url_origin_ok(target, payloads):
+                            mark("request line", target)
+                    for host in _AT_HOST_LINE.findall(raw):          # `@Host:` moves the connection; a plain `Host:` does not
+                        if not _host_form_ok(host):
+                            mark("@Host", host)
+            elif key in ("network", "tcp", "ssl", "websocket"):
+                values = b.get("address") if b.get("address") is not None else b.get("host")
+                for v in values if isinstance(values, list) else [values]:
+                    if v is not None and not (isinstance(v, str) and _host_form_ok(v)):
+                        mark(key, v)
+            elif key == "headless":
+                for step in b.get("steps") or []:
+                    args = step.get("args") if isinstance(step, dict) and isinstance(step.get("args"), dict) else {}
+                    for k, v in args.items():
+                        if isinstance(v, str) and (str(k).lower() == "url" or "://" in v) and not _url_origin_ok(v, {}):
+                            mark("headless", v)
+            else:                                                    # javascript
+                args = b.get("args") if isinstance(b.get("args"), dict) else {}
+                for k, v in args.items():
+                    if isinstance(v, str) and str(k).lower() in _JS_HOST_ARGS and not _host_form_ok(v):
+                        mark("javascript arg " + str(k), v)
+                    elif isinstance(v, str) and "://" in v and not _url_origin_ok(v, {}):
+                        mark("javascript arg " + str(k), v)
+                code = b.get("code")
+                if isinstance(code, str) and _JS_ORIGIN_IN_CODE.search(code):
+                    mark("javascript code", "a literal origin")
+    return bad
+
+
 def _hosts_of(data: dict) -> set[str]:
     parts = [kv for key, value in data.items() if str(key) not in _SKIP_TOP for kv in _leaves(value, str(key))]
     found: set[str] = set()
@@ -359,7 +449,7 @@ def _hosts_of(data: dict) -> set[str]:
                 found.add(host)
         elif "resolvers" in names and _outside(text.strip().split(":")[0]):
             found.add(text.strip().split(":")[0])
-    return found
+    return found or _bad_origins(data)      # the named hosts first (their reports are what people read); else the markers
 
 
 def _tags(path: Path) -> set[str]:

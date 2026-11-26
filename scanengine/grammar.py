@@ -394,7 +394,10 @@ GRAMMARS: dict[str, Grammar] = {
         # Callers can never pass them. -per-host-rate-limit is also refused: in nuclei
         # v3.11.1 it makes the global rate limit unlimited, and there is no numeric
         # per-host cap flag.
-        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois")),
+        # -fhr: a template's own `redirects: true` follows a redirect to ANY host (nuclei 3.11.1, tested offline
+        # in a network namespace, NEXT 118); `-fhr` confines every redirect to the target's host. `-fr` and `-dr`
+        # are not in the grammar, and `-fr -fhr` together make nuclei exit.
+        forced=("-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois", "-fhr")),
 }
 
 GRAMMARS.update({

@@ -37,7 +37,7 @@ from scanengine.nuclei_pass_b import PASS_B_AS_RULE, PASS_B_FALLBACK_RULE, PASS_
 from scanengine.parsers import SCANNED_TEXT_MAX, httpx_pairs, jsonl
 from scanengine.run import RunState
 
-PASS_A_SPLIT_RULE = "A-recommended/v8"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
+PASS_A_SPLIT_RULE = "A-recommended/v10"  # scale's Pass A, split per service by httpx tech (B2), + PASS_A_DETECT
 SERVICES_JSON = "web-services.json"     # this run's per-service record, written every nuclei run
 CARRIED_JSONL = "nuclei-carried.jsonl"  # the baseline lines carried into this run, tagged
 MAX_AGE = timedelta(days=7)

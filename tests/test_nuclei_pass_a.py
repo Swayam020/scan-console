@@ -49,8 +49,8 @@ def test_pass_a_rule_is_versioned_a_recommended():
     # NEXT 110 F10: the outside-fetch list changed what Pass A runs, so both ids moved (v5 -> v7,
     # split v6 -> v8; v6 is taken by the NEXT 93 split, so the full set skips it)
     from scanengine.webcarry import PASS_A_SPLIT_RULE
-    assert PASS_A_RULE == "A-recommended/v7"
-    assert PASS_A_SPLIT_RULE == "A-recommended/v8"
+    assert PASS_A_RULE == "A-recommended/v9"             # NEXT 118 moved them again (v7 -> v9, v8 -> v10)
+    assert PASS_A_SPLIT_RULE == "A-recommended/v10"
     assert PASS_A_EXPOSURE_DIRS == (
         "http/exposures/files",
         "http/exposures/configs",
@@ -378,14 +378,18 @@ def test_outside_hosts_finds_a_literal_host_a_raw_host_header_and_interactsh_but
     assert _a.outside_hosts(raw) == {"api.github.com"}
     oast = _template(tmp_path, "oast.yaml", "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n"
                      "    headers:\n      X: \"http://{{interactsh-url}}\"\n")
-    assert _a.outside_hosts(oast) == {"interactsh"}
+    assert _a.outside_hosts(oast) == {"interactsh", "{{interactsh-url}}"}      # NEXT 118: interactsh-url is no target variable either
 
 
 @_pytest.mark.skipif(not INSTALLED.is_dir(), reason="no installed nuclei-templates tree")
 def test_every_selected_template_that_makes_an_outside_request_is_excluded_by_the_pinned_list():
     selected = {*_a.list_pass_a(INSTALLED), *_a.detect_paths(INSTALLED)}
-    outside = {rel for rel in selected if _a.outside_hosts(INSTALLED / rel)}
+    found = {rel: _a.outside_hosts(INSTALLED / rel) for rel in selected}
+    outside = {rel for rel, hosts in found.items() if any(not h.startswith("<origin") for h in hosts)}   # named hosts
     assert outside <= set(_a.OUTSIDE_FETCH_TEMPLATES), sorted(outside - set(_a.OUTSIDE_FETCH_TEMPLATES))
+    # NEXT 118: the origin backstop also excludes a selected template whose origin cannot be proved; that costs few
+    undecided = {rel for rel, hosts in found.items() if hosts and rel not in outside}
+    assert len(undecided) <= 5, sorted(undecided)
     # the list holds nothing the engine could never select, so a template update that renames one is noticed
     assert all((INSTALLED / rel).is_file() for rel in _a.OUTSIDE_FETCH_TEMPLATES), "a pinned path is gone from the tree"
 
@@ -554,4 +558,68 @@ def test_the_detector_version_and_the_pass_a_rule_move_together():
     """[J] A baseline is carried only when the Pass A rule id matches; a DETECTOR bump (what the detector flags) that did not
     bump the rule would carry baselines made with the old detector. Change one: this goes red until you read it and change both."""
     from scanengine import outside_fetch
-    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/5", "A-recommended/v7")
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/6", "A-recommended/v9")
+
+
+# -- NEXT 118 (NEXT118-RULINGS-26N): an allow-only backstop. A template is allowed only if every request origin is the target.
+
+ORIGIN_OK = {
+    "relative-path": "http:\n  - method: GET\n    path:\n      - \"/x\"\n",
+    "baseurl-path": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?a=1\"\n",
+    "rooturl-only": "http:\n  - method: GET\n    path:\n      - \"{{RootURL}}\"\n",
+    "scheme-var-hostname-port": "http:\n  - method: GET\n    path:\n      - \"{{Scheme}}://{{Hostname}}:{{Port}}/x\"\n",
+    "raw-absolute-form-target": "http:\n  - raw:\n      - |\n        GET {{BaseURL}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
+    "plain-host-header-is-no-origin": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{vhost}}\n"
+                                      "    payloads:\n      vhost:\n        - admin\n",
+    "at-host-target": "http:\n  - raw:\n      - |\n        @Host: {{Hostname}}:8443\n        GET / HTTP/1.1\n",
+    "network-hostname": "network:\n  - host:\n      - \"{{Hostname}}\"\n      - \"{{Host}}:22\"\n    inputs:\n      - data: \"hi\"\n",
+    "tcp-alias": "tcp:\n  - host:\n      - \"{{Hostname}}\"\n    inputs:\n      - data: \"hi\"\n",
+    "ssl-address": "ssl:\n  - address: \"{{Host}}:{{Port}}\"\n",
+    "websocket-address": "websocket:\n  - address: \"{{Hostname}}\"\n    inputs:\n      - data: x\n",
+    "headless-navigate-target": "headless:\n  - steps:\n      - args:\n          url: \"{{BaseURL}}/x\"\n        action: navigate\n",
+    "javascript-host-arg": "javascript:\n  - code: |\n      let c = require('nuclei/ssh');\n    args:\n      Host: \"{{Host}}\"\n      Port: \"22\"\n",
+    "baseurl-plus-path-payload": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}{{p}}\"\n    payloads:\n      p:\n        - /a\n        - \"?b\"\n",
+    "redirects-true-is-confined-by-the-forced-flag": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    redirects: true\n",
+}
+ORIGIN_BAD = {
+    "dsl-built-host": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n  - raw:\n      - |\n        GET {{concat('http://', 'evil', '.example')}}/ HTTP/1.1\n",
+    "extractor-chained-request-line": "http:\n  - raw:\n      - |\n        PROPFIND {{code_response}} HTTP/1.1\n        Host: {{Hostname}}\n",
+    "baseurl-then-unknown-payload-values": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}{{p}}\"\n    payloads:\n      p:\n        - /a\n        - \"@evil.example/\"\n",
+    "baseurl-then-file-payload": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}{{p}}\"\n    payloads:\n      p: paths.txt\n",
+    "baseurl-then-undefined-var": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}{{p}}\"\n",
+    "baseurl-userinfo": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}@evil.example/\"\n",
+    "hostname-suffix": "http:\n  - method: GET\n    path:\n      - \"http://{{Hostname}}.evil.example/\"\n",
+    "path-starts-with-a-variable": "http:\n  - method: GET\n    path:\n      - \"{{target_url}}/x\"\n",
+    "at-host-variable-not-target": "http:\n  - raw:\n      - |\n        @Host: {{h}}\n        GET / HTTP/1.1\n",
+    "literal-host-in-path": "http:\n  - method: GET\n    path:\n      - \"https://203.0.113.9/x\"\n",
+    "interactsh-url-is-no-origin": "http:\n  - method: GET\n    path:\n      - \"http://{{interactsh-url}}/\"\n",
+    "network-variable-host": "network:\n  - host:\n      - \"{{peer}}\"\n    inputs:\n      - data: x\n",
+    "network-literal-host": "network:\n  - host:\n      - \"203.0.113.9:25\"\n    inputs:\n      - data: x\n",
+    "ssl-literal-address": "ssl:\n  - address: \"203.0.113.9:443\"\n",
+    "websocket-literal": "websocket:\n  - address: \"ws://203.0.113.9\"\n    inputs:\n      - data: x\n",
+    "headless-variable-navigate": "headless:\n  - steps:\n      - args:\n          url: \"{{scripturi}}\"\n        action: navigate\n",
+    "javascript-literal-origin-in-code": "javascript:\n  - code: |\n      let n = require('nuclei/net'); n.Open('tcp', '203.0.113.9:80');\n    args:\n      Host: \"{{Host}}\"\n",
+    "javascript-host-arg-not-target": "javascript:\n  - code: |\n      let c = 1;\n    args:\n      Host: \"203.0.113.9\"\n",
+    "a-protocol-block-of_an_unexpected_shape": "http: not-a-list\n",
+}
+
+
+@_pytest.mark.parametrize("shape", sorted(ORIGIN_OK))
+def test_a_template_whose_every_request_origin_is_the_target_is_allowed(tmp_path, shape):
+    assert _a.outside_hosts(_template(tmp_path, f"{shape}.yaml", ORIGIN_OK[shape])) == set(), shape
+
+
+@_pytest.mark.parametrize("shape", sorted(ORIGIN_BAD))
+def test_a_template_with_an_origin_that_is_not_provably_the_target_is_excluded(tmp_path, shape):
+    assert _a.outside_hosts(_template(tmp_path, f"{shape}.yaml", ORIGIN_BAD[shape])), shape
+
+
+def test_interactsh_url_is_not_a_target_variable():
+    assert "interactsh-url" not in _a._TARGET_VARS
+
+
+def test_the_detector_and_both_pass_a_rules_moved_with_the_origin_backstop():
+    """NEXT 118: what the detector flags changed, so no baseline made before is carried (as NEXT 110 F10)."""
+    from scanengine import outside_fetch, webcarry
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE, webcarry.PASS_A_SPLIT_RULE) == (
+        "outside-hosts/6", "A-recommended/v9", "A-recommended/v10")
