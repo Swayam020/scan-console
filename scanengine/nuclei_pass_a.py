@@ -396,17 +396,23 @@ def _bad_origins(data: dict) -> set[str]:
                 for raw in b.get("raw") or []:
                     if not isinstance(raw, str):
                         continue
-                    for target in _REQUEST_LINE.findall(raw):
+                    first = next((ln for ln in raw.splitlines() if ln.strip() and not ln.lstrip().startswith("@")), "")
+                    tokens = first.split()
+                    if first and len(tokens) < 2:                    # nuclei takes the second token of the first line
+                        mark("request line", first)
+                    targets = ([tokens[1]] if len(tokens) >= 2 else []) + _REQUEST_LINE.findall(raw)   # + any pipelined ones
+                    for target in targets:
                         if not _url_origin_ok(target, payloads):
                             mark("request line", target)
                     for host in _AT_HOST_LINE.findall(raw):          # `@Host:` moves the connection; a plain `Host:` does not
                         if not _host_form_ok(host):
                             mark("@Host", host)
             elif key in ("network", "tcp", "ssl", "websocket"):
-                values = b.get("address") if b.get("address") is not None else b.get("host")
-                for v in values if isinstance(values, list) else [values]:
-                    if v is not None and not (isinstance(v, str) and _host_form_ok(v)):
-                        mark(key, v)
+                for field in ("address", "host"):                    # BOTH keys, whichever is present
+                    values = b.get(field)
+                    for v in values if isinstance(values, list) else [values]:
+                        if v is not None and not (isinstance(v, str) and _host_form_ok(v)):
+                            mark(key, v)
             elif key == "headless":
                 for step in b.get("steps") or []:
                     args = step.get("args") if isinstance(step, dict) and isinstance(step.get("args"), dict) else {}

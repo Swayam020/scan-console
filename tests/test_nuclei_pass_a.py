@@ -601,6 +601,11 @@ ORIGIN_BAD = {
     "javascript-literal-origin-in-code": "javascript:\n  - code: |\n      let n = require('nuclei/net'); n.Open('tcp', '203.0.113.9:80');\n    args:\n      Host: \"{{Host}}\"\n",
     "javascript-host-arg-not-target": "javascript:\n  - code: |\n      let c = 1;\n    args:\n      Host: \"203.0.113.9\"\n",
     "a-protocol-block-of_an_unexpected_shape": "http: not-a-list\n",
+    "network-host-and-address-both-present": "network:\n  - address: \"{{Hostname}}\"\n    host:\n      - \"203.0.113.9\"\n    inputs:\n      - data: x\n",
+    "lowercase-method-absolute-form": "http:\n  - raw:\n      - |\n        get http://203.0.113.9/ HTTP/1.1\n        Host: x\n",
+    "request-line-without-http-version": "http:\n  - raw:\n      - |\n        GET {{u}}\n",
+    "odd-method-variable-target": "http:\n  - raw:\n      - |\n        M-SEARCH {{u}} HTTP/1.1\n",
+    "request-line-after-at-host": "http:\n  - raw:\n      - |\n        @timeout: 5s\n        GET {{u}} HTTP/1.1\n",
 }
 
 
