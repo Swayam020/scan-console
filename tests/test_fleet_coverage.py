@@ -431,7 +431,7 @@ def test_r2_the_console_findings_page_shows_the_agents_evidence(tmp_path):
 
 
 def test_r2_fix_next_on_the_dashboard_shows_the_agents_too(tmp_path):
-    body = _console(tmp_path).get("/").text
+    body = _console(tmp_path).get("/classic").text
     panel = body[body.index("Fix next"):]
     panel = panel[:panel.index("</section>")]
     assert "pc-inside" in panel and "192.0.2.20" in panel and "2 agents" in panel

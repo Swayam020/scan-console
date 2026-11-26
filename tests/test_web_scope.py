@@ -578,7 +578,7 @@ def test_the_dashboard_shows_the_newest_finished_runs_kpis(tmp_path):
     and not found — and the alerts wazuh.json counted for this scan."""
     runs_root, _sites, _cred, made = build(tmp_path)
     plant(runs_root, RUN_ID, devices=KPI_DEVICES, findings=KPI_FINDINGS, wazuh=KPI_WAZUH)
-    body = made.get("/").text
+    body = made.get("/classic").text
     strip = element_html(body, id=f"kpis-{SITE}")
     assert data_attr(strip, "data-devices") == "3"
     assert data_attr(strip, "data-addresses") == "4"       # DEV_B was merged under two addresses
@@ -602,7 +602,7 @@ def test_the_dashboard_says_not_checked_when_the_run_never_looked(tmp_path):
     runs_root, _sites, _cred, made = build(tmp_path)
     legacy = [dict(d, wazuh=None, wazuh_checked=False) for d in KPI_DEVICES]
     plant(runs_root, RUN_ID, devices=legacy, findings=KPI_FINDINGS)
-    body = made.get("/").text
+    body = made.get("/classic").text
     coverage = element_html(body, id=f"coverage-{SITE}")
     assert data_attr(coverage, "data-agents") is None
     assert "not checked" in visible(coverage)
@@ -621,7 +621,7 @@ def test_the_dashboard_uses_the_newest_finished_run_not_the_newest_run(tmp_path)
     plant(runs_root, RUN_ID, devices=KPI_DEVICES, findings=KPI_FINDINGS, wazuh=KPI_WAZUH)
     plant(runs_root, LIVE_ID, devices=[DEV_A, DEV_B, DEV_C, dict(DEV_A, id="192.0.2.30")],
           state="running")
-    strip = element_html(made.get("/").text, id=f"kpis-{SITE}")
+    strip = element_html(made.get("/classic").text, id=f"kpis-{SITE}")
     assert data_attr(strip, "data-devices") == "3"
     assert data_attr(strip, "data-addresses") == "4"
 
@@ -630,7 +630,7 @@ def test_the_dashboard_links_to_each_sites_scope_page(tmp_path):
     """The scope page is the only way to a site's approvals, tool status and audit log, and the
     dashboard is the only page that lists the sites."""
     _runs, _sites, _cred, made = build(tmp_path)
-    assert f'href="{SCOPE_URL}"' in made.get("/").text
+    assert f'href="{SCOPE_URL}"' in made.get("/classic").text
 
 
 def test_a_tool_that_is_not_installed_is_a_warning_on_the_dashboard(tmp_path, monkeypatch):
@@ -640,7 +640,7 @@ def test_a_tool_that_is_not_installed_is_a_warning_on_the_dashboard(tmp_path, mo
     _runs, _sites, _cred, made = build(tmp_path)
     found = ("nmap", "naabu", "httpx")
     fake_inventory(monkeypatch, found, raw=("nmap", "naabu"))
-    body = made.get("/").text
+    body = made.get("/classic").text
     warnings = element_html(body, id="tool-warnings")
     assert body.count('id="tool-warnings"') == 1           # one page-level line, not one per site
     words = visible(warnings).lower()
@@ -652,14 +652,14 @@ def test_a_tool_no_stage_calls_yet_is_not_a_warning(tmp_path, monkeypatch):
     """Tools the engine knows but no stage runs yet (M5's) would be a warning nobody can act on."""
     _runs, _sites, _cred, made = build(tmp_path)
     fake_inventory(monkeypatch, tuple(STAGE_TOOLS), raw=("nmap",))
-    assert not has_element(made.get("/").text, id="tool-warnings")
+    assert not has_element(made.get("/classic").text, id="tool-warnings")
 
 
 def test_no_tool_warning_when_every_tool_is_found(tmp_path, monkeypatch):
     """A console that warned about nothing would train nobody to read the warning."""
     _runs, _sites, _cred, made = build(tmp_path)
     fake_inventory(monkeypatch, tuple(BINARIES), raw=tuple(RAW_TOOLS))
-    assert not has_element(made.get("/").text, id="tool-warnings")
+    assert not has_element(made.get("/classic").text, id="tool-warnings")
 
 
 def test_an_engagement_file_with_bad_bytes_is_an_invalid_row_not_a_crash(tmp_path):

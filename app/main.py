@@ -174,8 +174,15 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.include_router(ui_router)                  # P1 Task 4: /ui, /api/sites, the run feed
     app.include_router(scan_ui_router)             # P3 Task 3: POST /ui/scan, GET /api/scan/state
 
-    @app.get("/")
+    @app.api_route("/", methods=["GET", "HEAD"])
+    def home():
+        """P2b (P2B-NOW-26N item 6): the new console is the one dashboard, so the loopback `/` opens it, as LAN `/`
+        already does (ReadOnlyLan answers LAN `/` before any route). A relative Location, like LAN's."""
+        return Response(status_code=303, headers={"Location": "/ui"})
+
+    @app.get("/classic")
     def dashboard(request: Request):
+        """The classic dashboard, kept reachable by its URL only (old links and tests); retiring it is Swayam's call."""
         c = console(request)
         overview = c.overview()
         for row in overview:                       # each site's own numbers, from its own files

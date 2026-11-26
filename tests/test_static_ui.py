@@ -100,12 +100,14 @@ REQUEST_API = re.compile(REQUEST_API.pattern + r"""|\bnew\s+Audio\b|\blocation\s
 REQUEST_API_ALLOWED = {}
 # Exact statements a file may keep although the scan would flag them, with the reason.
 ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();"],      # the site picker reloads the page on the same origin with ?site=
-                    # P2-AFTER-START-26N: the Scan page opens this console's own run page once (same origin, a GET)
-                    "page.js": ["location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));"]}
+                    # P2-AFTER-START-26N, P2b: the Scan page opens this console's own run on the live dashboard once (same origin, a GET)
+                    "page.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"]}
 HELPERS = ("getJSON", "headOk", "postForm", "postAnswer")     # postAnswer: P2's run-page Stop (loopback bundle only)
 # the exact URL templates a helper may be called with (loopback-only ones are the report POST and the analyst imports)
 URL_OK = (r"'/api/sites'",
           r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed`",
+          # P2b: the live poll, with its cursor (sinceQuery: '' or ?since=<the encoded cursor>, pinned in test_ui_live_static.py)
+          r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed\$\{sinceQuery\(\)\}`",
           r"`\$\{runBase\(\)\}/report`", r"`\$\{runBase\(\)\}/report\.pdf`",
           r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`",
           r"'/ui/scan'", r"'/api/scan/state'")             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
@@ -973,19 +975,20 @@ def test_the_narrow_nav_strip_scrolls_without_a_drawn_scrollbar():
     assert "overflow-x: auto;" in side.group(1) and "scrollbar-width: none;" in side.group(1), side.group(1)
 
 
-def test_dashboard_card_links_to_the_run_page():
-    """P2 R7: the dashboard's card for this console's own run is the run page's link: no call button, no POST from it;
+def test_dashboard_card_links_to_the_live_dashboard():
+    """P2 R7, P2b: the dashboard's card for this console's own run is its live dashboard's link (never the classic run page): no call button, no POST from it;
     another console's run keeps the outside card. postAnswer (the stop's helper) is the loopback bundle's only."""
     frame = (UI / "frame.js").read_text()
     draw = next(l for l in frame.splitlines() if l.startswith("const drawScanCard"))
     assert "scanMod.runCard(scanState)" in draw and "postForm" not in draw and "postAnswer" not in draw
+    assert "!(feed.state.phase.live && scanState.run_id === boot.run?.id)" in draw     # P2b: not over the run the page draws live
     page = (SCAN_PAGE_DIR / "page.js").read_text()
     run_card = page[page.index("export function runCard(st)"):]
     run_card = run_card[:run_card.index("\n}\n")]
     assert "st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st)" in run_card
     own = page[page.index("function ownRunLine(st)"):]
     own = own[:own.index("\n}\n")]
-    assert "Your scan is running" in own and '<a class="btn small" href="/runs/' in own
+    assert "Your scan is running" in own and '<a class="btn small" href="/ui?site=' in own and "/runs/" not in own
     assert "data-call" not in own and "callBtn" not in own and "send(" not in own
     users = [f.name for f in list(UI.rglob("*.js")) + list(SCAN_PAGE_DIR.rglob("*.js"))
              if "postAnswer(" in f.read_text() and f.name != "net.js"]

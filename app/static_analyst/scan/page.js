@@ -159,18 +159,19 @@ export function scanningCard(st) {
     <p class="steel sc-sm">To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code></p>
   </div></section>`;
 }
-// this console's own running scan: one line and its run page, where its Stop is (P2-AFTER-START-26N)
+// this console's own running scan: one line and its live dashboard, where its Stop is (P2-AFTER-START-26N, P2b)
 function ownRunLine(st) {
   return `<section class="panel sc-card" data-testid="own-run"><div class="panel-b">
     <h2><span class="live-dot"></span>Your scan is running</h2>
-    <a class="btn small" href="/runs/${esc(encodeURIComponent(st.site ?? ''))}/${esc(encodeURIComponent(st.run_id ?? ''))}">Open its run page</a>
+    <a class="btn small" href="/ui?site=${esc(encodeURIComponent(st.site ?? ''))}&amp;run=${esc(encodeURIComponent(st.run_id ?? ''))}#/dashboard">Watch it live</a>
   </div></section>`;
 }
 // the running scan's card: this console's own (here, its site known) is the line and the link, any other the card
 export function runCard(st) {
   return st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st);
 }
-// once per run id (a sessionStorage mark): this console's own run, its folder known, opens its run page; back on #/scan
+// once per run id (a sessionStorage mark): this console's own run, its folder known, opens its live dashboard (P2b: the
+// signal flow of that run, never the classic run page); back on #/scan
 // the operator sees the line and the link, never a second jump (P5)
 function jumpOnce(st) {
   if (!(st && st.phase === 'running' && st.here === true && st.site && st.run_id)) return false;
@@ -179,7 +180,7 @@ function jumpOnce(st) {
     if (sessionStorage.getItem(mark)) return false;
     sessionStorage.setItem(mark, '1');
   } catch { return false; }
-  location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));
+  location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');
   return true;
 }
 
@@ -332,7 +333,7 @@ export function mount(host, ctx) {
     try { st = await getJSON('/api/scan/state'); } catch { if (!gone && my === seq) timer = setTimeout(refresh, 10000); return; }
     if (gone || my !== seq) return;
     publish(st);
-    if (jumpOnce(st)) return;           // the run page is loading: nothing more to draw here
+    if (jumpOnce(st)) return;           // its live dashboard is loading: nothing more to draw here
     draw(st);
     const ms = st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? 10000 : 0;
     if (ms) timer = setTimeout(refresh, ms);

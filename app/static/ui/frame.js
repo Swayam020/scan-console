@@ -21,7 +21,8 @@ const meta = (n) => document.querySelector(`meta[name="${n}"]`)?.content || '';
 const LAN = meta('scan-shape') === 'lan';          // the instance's shape, never the URL's
 const TOKEN = LAN ? '' : meta('scan-token');       // the form token: loopback only
 const VERSION = 'flow-2d';
-const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a run can be shown in
+const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a finished run can be shown in
+const LIVE = ['running', 'starting'];               // P2b: a live run is shown too, and followed by the 2 s poll (loopback only today)
 // the scan page and the Scan button (P3): loopback only, from the analyst bundle; the LAN console never imports it
 let scanMod = null;
 if (!LAN) { try { scanMod = await import('/static/ui/analyst/scan/page.js'); } catch (err) { console.warn('scan page not ready', err); } }
@@ -31,11 +32,13 @@ const boot = { sites: [], site: null, run: null, snapshot: null, problem: '' };
 try {
   const body = await getJSON('/api/sites');
   boot.sites = Array.isArray(body) ? body : (body.sites || []);
-  const finished = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state));
+  // P2b: the shown run is ?run=, else the site's live run (loopback; the LAN view stays finished-run only until its own
+  // review), else its newest finished one
+  const showable = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state) || (!LAN && LIVE.includes(r.state)));
   const want = Q.get('site');
-  boot.site = boot.sites.find((s) => s.site === want) || boot.sites.find((s) => finished(s).length) || boot.sites[0] || null;
+  boot.site = boot.sites.find((s) => s.site === want) || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;
   if (boot.site) {
-    const runs = finished(boot.site);                                     // newest first: the newest finished one, not latest_run
+    const runs = showable(boot.site);                                     // newest first: a live run, or the newest finished one, not latest_run
     boot.run = (boot.site.runs || []).find((r) => r.id === Q.get('run')) || runs[0] || null;       // ?run= may name any listed run, an unreadable one too
     if (boot.run) {
       try { boot.snapshot = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`); }
@@ -115,7 +118,8 @@ function updateStatus() {
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
   $('#status-text').title = clientPhase(s); $('#status-text').setAttribute('aria-label', clientPhase(s));
   const rs = s.run.state, ph = s.phase;
-  $('#status-pct').textContent = !done ? (ph.total ? `step ${ph.step} of ${ph.total}` : `${Math.round(s.progress * 100)}%`)
+  // live (P2b): "step 3 of 9 · this step about 40 % (estimate)": the running step's own estimate, never a whole-run figure (N4)
+  $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : `${Math.round(s.progress * 100)}%`)
     : report.html === null ? '' : !report.html ? 'No report yet' : ['done', 'imported'].includes(rs) ? 'Report ready' : 'Partial report';   // the word follows the report file (HEAD probe), never the run state
   $('#status-bar').style.width = `${model.barShare(s) * 100}%`;   // a stopped run fills only to the share checked
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
@@ -375,7 +379,7 @@ function flush() {
 function seedFeed() {
   const ul = $('#feedlist'); if (!ul) return; ul.innerHTML = '';
   const s = feed.state;
-  if (!s.devices.size) { feedPush(totals(s).devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.'); return; }
+  if (!s.devices.size) { feedPush(s.phase.live ? 'Looking for devices. Each one shows here as it answers.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.'); return; }   // P2b: a live run is still looking, never "not checked"
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
   const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
@@ -397,7 +401,8 @@ const noScansHTML = () => {
 };
 // The Scanning card on the dashboard while a run started anywhere is running (the scan page reads the state; loopback only).
 let scanState = null;
-const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' ? scanMod.runCard(scanState) : ''; };
+// not for the run this page already draws live (P2b): the card is for a run the page is not showing
+const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && !(feed.state.phase.live && scanState.run_id === boot.run?.id) ? scanMod.runCard(scanState) : ''; };
 const showScanState = (st) => { scanState = st; drawScanCard(); };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
 const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast, report, probeReport, markReport, runs: boot.site?.runs || [],
@@ -481,7 +486,41 @@ window.__draft = {
 };
 window.addEventListener('hashchange', () => { closeDrawer(); render(); });
 wireTop();
+// ---------- P2b: the live poll ----------
+// While the shown run is live (loopback), its feed is asked for every 2 s with the last cursor: `unchanged` leaves the page as
+// it is, a full snapshot replaces the state (feed.load) and the pages redraw what changed. A 400 drops the cursor (the next ask
+// gets a whole snapshot); a 400 or no answer keeps the last good snapshot on screen and tries again: never a blank page. The
+// poll ends once a snapshot says the run has ended; that last one is the full, final snapshot.
+const POLL_MS = 2000, MIN_REPAINT_MS = 250;           // at most 4 repaints a second
+let cursor = typeof boot.snapshot?.cursor === 'string' ? boot.snapshot.cursor : '';
+let lastLoad = 0;
+const sinceQuery = () => (cursor ? `?since=${encodeURIComponent(cursor)}` : '');
+const following = () => !LAN && Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : LIVE.includes(boot.run.state));
+function afterLoad(first) {
+  if (first) { render(); return; }                     // the first good snapshot of a run whose first ask failed: draw the pages
+  renderNav(); updateStatus(); drawScanCard();
+  if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw();
+  if (!feed.state.phase.live) probeReport();          // the run has ended: its report may exist now
+}
+async function poll() {
+  if (!following()) return;
+  try {
+    const body = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed${sinceQuery()}`);
+    if (body && typeof body.cursor === 'string') cursor = body.cursor;
+    if (body && body.unchanged !== true) {
+      const wait = MIN_REPAINT_MS - (performance.now() - lastLoad);
+      if (wait > 0) await new Promise((r) => { setTimeout(r, wait); });
+      const first = !boot.snapshot;
+      if (feed.load(body)) { lastLoad = performance.now(); boot.snapshot = body; boot.problem = ''; afterLoad(first); }
+    }
+  } catch (err) {
+    if (err && err.message === '400') cursor = '';     // a cursor the server no longer takes: ask for the whole snapshot next
+  }
+  if (following()) setTimeout(poll, POLL_MS);
+}
+
 feed.start();
 await render();
 probeReport();
+if (following()) setTimeout(poll, POLL_MS);
 window.__draft.ready = true;

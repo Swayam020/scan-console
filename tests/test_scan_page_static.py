@@ -263,7 +263,8 @@ def test_scan_card_only_for_outside_runs():
         assert words in card, words
     own = _function_body(page, "ownRunLine")
     assert "Your scan is running" in own
-    assert '<a class="btn small" href="/runs/${esc(encodeURIComponent(st.site ?? \'\'))}/${esc(encodeURIComponent(st.run_id ?? \'\'))}">Open its run page</a>' in own
+    assert '<a class="btn small" href="/ui?site=${esc(encodeURIComponent(st.site ?? \'\'))}&amp;run=${esc(encodeURIComponent(st.run_id ?? \'\'))}#/dashboard">Watch it live</a>' in own
+    assert "/runs/" not in own                                        # P2b: the live dashboard, never the classic run page
     assert "st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st)" in _function_body(page, "runCard")
     assert "ph === 'running' ? runCard(st)" in _function_body(page, "screenHTML")
     assert "st.run.state === 'running' ? runCard(st)" in _function_body(page, "ranScreen")
@@ -289,7 +290,8 @@ def test_jump_to_the_run_page_once_after_the_start():
     assert "if (!(st && st.phase === 'running' && st.here === true && st.site && st.run_id)) return false;" in jump
     assert jump.index("sessionStorage.getItem(mark)") < jump.index("sessionStorage.setItem(mark, '1')") < jump.index("location.assign(")
     assert "const mark = 'scan-run-opened:' + st.run_id;" in jump
-    assert "location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));" in jump
+    assert "location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');" in jump
+    assert "/runs/" not in jump                                       # P2b: never the classic run page
     assert "catch { return false; }" in jump                       # no storage: no jump (never a jump loop)
     assert page.count("location.assign(") == 1 and page.count("jumpOnce(") == 2   # its definition and one call
     refresh = _function_body(page, "refresh")

@@ -322,7 +322,7 @@ def test_a_record_purge_takes_the_run_off_every_listing_and_404s_every_page_of_i
                        "/report.pdf"):                             # the report went with its run
             assert client.get(f"/runs/{SITE}/{run}{suffix}").status_code == 404, suffix
         assert client.get(f"/runs/{SITE}/{run}/files/inventory.json").status_code == 200
-    dash = client.get("/")
+    dash = client.get("/classic")
     assert dash.status_code == 200 and HELD in dash.text
     assert OLD not in dash.text and STOP not in dash.text         # the row, and its link, are gone
     assert f'id="kpis-{SITE}"' in dash.text                       # the board, from the run that stayed
