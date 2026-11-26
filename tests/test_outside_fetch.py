@@ -175,7 +175,6 @@ def test_the_list_carries_a_trailer_and_a_truncated_or_edited_one_is_rebuilt(tmp
     assert text.rstrip("\n").splitlines()[-1].startswith("# end ")
     lines_ = text.splitlines()
     first.write_text("\n".join(lines_[:-2]) + "\n" + lines_[-1] + "\n")        # an entry cut out, the trailer kept
-    assert "\n".join(lines_[:-2]) not in REAL(root, tmp_path / "cache").read_text() or True
     assert set(lines(REAL(root, tmp_path / "cache"))) >= set(OUTSIDE_FETCH_TEMPLATES)
     rebuilt = REAL(root, tmp_path / "cache")
     assert rebuilt.read_text() == text                                         # back to the whole list
@@ -235,3 +234,13 @@ def test_the_key_moves_with_the_detector_version_and_with_a_same_size_edit_in_pl
     (root / "http" / "a.yaml").write_text(same_size)
     os.utime(root / "http" / "a.yaml", ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
     assert outside_fetch.tree_key(root.resolve()) != k1
+
+
+def test_one_entry_edited_with_the_count_unchanged_is_rebuilt(tmp_path):
+    """F7 (mutant: count-only check): the hash in the trailer catches an entry changed in place."""
+    root = tree(tmp_path, **{"http__bad.yaml": BAD})
+    first = REAL(root, tmp_path / "cache")
+    text = first.read_text()
+    victim = next(l for l in lines(first) if l not in OUTSIDE_FETCH_TEMPLATES)
+    first.write_text(text.replace(victim, victim[:-1] + "x"))                  # same count, same length, one entry different
+    assert REAL(root, tmp_path / "cache").read_text() == text

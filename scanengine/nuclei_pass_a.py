@@ -330,6 +330,13 @@ def outside_hosts(path: Path) -> set[str]:
         return set()                               # an empty file is no template at all
     if not isinstance(data, dict):
         return {UNREADABLE}
+    try:
+        return _hosts_of(data)
+    except Exception:                              # NEXT 123 NEW-4: a RecursionError, or anything else, in ONE template's walk
+        return {UNREADABLE}                        # excludes that template; it must not refuse every nuclei call of every run
+
+
+def _hosts_of(data: dict) -> set[str]:
     parts = [kv for key, value in data.items() if str(key) not in _SKIP_TOP for kv in _leaves(value, str(key))]
     found: set[str] = set()
     for key, text in parts:
