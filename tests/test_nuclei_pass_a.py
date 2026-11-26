@@ -633,6 +633,8 @@ ORIGIN_BAD = {
     "headers-host-not-target": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    headers:\n      Host: localhost\n",
     # S1: JavaScript blocks may only require nuclei/bytes and nuclei/structs
     "javascript-requires-net": "javascript:\n  - code: |\n      let n = require('nuclei/net'); let c = n.Open('tcp', Host + ':' + Port);\n    args:\n      Host: \"{{Host}}\"\n",
+    "javascript-require-non-literal": "javascript:\n  - code: |\n      let m = 'nuclei/' + 'net'; let n = require(m);\n    args:\n      Host: \"{{Host}}\"\n",
+    "javascript-require-template-literal": "javascript:\n  - code: |\n      let n = require(`nuclei/net`);\n    args:\n      Host: \"{{Host}}\"\n",
     "javascript-port-probe": "javascript:\n  - code: |\n      let r = isPortOpen(Host, '445');\n    args:\n      Host: \"{{Host}}\"\n",
     "javascript-requires-ssh": "javascript:\n  - code: |\n      let ssh = require('nuclei/ssh'); ssh.ConnectSSHInfoMode('203.0.113.9', 22);\n    args:\n      Host: \"{{Host}}\"\n",
     "flow-require-spelled-oddly": "flow: |\n  const n = require  ('nuclei/net')\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",

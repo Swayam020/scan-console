@@ -328,6 +328,8 @@ class Guard:
             raise Refused("nuclei rate limits are injected by the guard and cannot appear in the call")
         if "-et" in final:
             raise Refused("nuclei's template exclusions are injected by the guard and cannot appear in the call")
+        if any(flag in final for flag in ("-fr", "-dr", "-mr", "-fhr")):
+            raise Refused("nuclei's redirect flags are injected by the guard and cannot appear in the call")
         # redirects (NEXT 118, NEXT118-FIX-26N M2/M3): -fhr compares a redirect with the request's own Host, so a call that
         # carries -H (a name call) follows none (-dr); every other call follows same-host redirects, at most 3 hops
         redirects = ["-dr"] if "-H" in final else ["-fhr", "-mr", "3"]

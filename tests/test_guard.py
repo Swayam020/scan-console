@@ -1109,6 +1109,20 @@ def test_the_guard_refuses_to_stack_a_second_exclusion_if_a_grammar_ever_allowed
 
 
 
+@pytest.mark.parametrize("flag,extra", [("-fr", []), ("-dr", []), ("-mr", ["3"]), ("-fhr", [])])
+def test_the_guard_refuses_a_final_list_that_already_holds_a_redirect_flag(ctx, tmp_path, flag, extra):
+    """The belt (the real grammar already refuses these): a grammar change that let a caller's redirect flag through must not
+    mean a second or conflicting redirect policy beside the guard's own (-fr with -fhr makes nuclei exit)."""
+    import dataclasses
+    from scanengine.grammar import GRAMMARS
+    real = GRAMMARS["nuclei"]
+    loose = {"nuclei": dataclasses.replace(real, bare=real.bare | {flag}) if not extra else
+             dataclasses.replace(real, valued={**real.valued, flag: lambda value, c: value})}
+    g = make_guard(ctx, tmp_path, {"nuclei": "/bin/true"}, loose)
+    with pytest.raises(Refused, match="redirect"):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", flag, *extra])
+
+
 # NEXT 110: one engine-owned exclusion FILE on every nuclei call, never ~1500 argv pairs; refused when it cannot be built.
 @pytest.mark.parametrize("args", [["-u", "http://192.0.2.5:80", "-as"],
                                   ["-u", "http://192.0.2.5:80", "-t", "http/exposures/files"]])

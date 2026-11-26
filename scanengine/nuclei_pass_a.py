@@ -364,6 +364,7 @@ def _flow_ok(flow: str) -> bool:
         flow = flow.replace(sep, "\n")
     return all(not part.strip() or _FLOW_CALL.fullmatch(part.strip()) for part in flow.split("\n"))
 _JS_SAFE_MODULES = frozenset({"nuclei/bytes", "nuclei/structs"})           # the only modules a retained JS block may require
+_JS_REQUIRE_ANY = re.compile(r"\brequire\s*\(")                                 # every call, literal argument or not
 _JS_REQUIRE = re.compile(r"""require\s*\(\s*["']([^"']*)["']\s*\)""")
 _JS_PORT_PROBE = re.compile(r"\b(?:isPortOpen|isUDPPortOpen)\b")
 _JS_ORIGIN_IN_CODE = re.compile(r"""["'](?:https?|wss?|ftp|tcp|udp|tls)://|\b(?:Open|Dial|fetch|Fetch|Get|Post)\(\s*["'][^"']""", re.IGNORECASE)
@@ -517,7 +518,11 @@ def _bad_origins(data: dict) -> set[str]:
                     if _JS_ORIGIN_IN_CODE.search(code):
                         mark("javascript code", "a literal origin")
                     # S1: allow-only: a retained JS block may require nothing but bytes and structs, and probe no port
-                    if any(m not in _JS_SAFE_MODULES for m in _JS_REQUIRE.findall(code)) or _JS_PORT_PROBE.search(code):
+                    # N2: a require( whose argument is not a plain string literal (a variable, a concatenation, a
+                    # template literal) cannot be checked, so it counts as requiring an unknown module
+                    if (any(m not in _JS_SAFE_MODULES for m in _JS_REQUIRE.findall(code))
+                            or len(_JS_REQUIRE_ANY.findall(code)) != len(_JS_REQUIRE.findall(code))
+                            or _JS_PORT_PROBE.search(code)):
                         mark("javascript code", "requires a module that opens a socket")
     return bad
 
