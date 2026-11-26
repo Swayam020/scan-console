@@ -31,6 +31,8 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
+from app.manager import stop_fields
+from app.scanprogress import progress_fields
 from scanengine import acktext
 from scanengine.run import check_schema
 from scanengine import cli, report, report_vulns, rulestats, vulns
@@ -351,12 +353,28 @@ def run_page(request: Request, site: str, run_id: str):
     return _run_page(request, site, run_id)
 
 
+def _stop_failed(c, site: str, run_id: str) -> dict | None:
+    """`{note}` when a stop of this run did not confirm it stopped, else None (P2 final I-1, pen 26 Nov):
+    this console's live run whose stop said not_stopped (`own`, the same gate as /status), or a failed
+    stop's record of this run whose tool lives on or cannot be checked (`failed_stop`, after the slot
+    has freed). The run page shows the fail-closed line from it on every page state, above the end
+    view, so a reload never reads as all clear. Never on a read-only console."""
+    if c.readonly or c.manager is None:
+        return None
+    note = c.manager.failed_stop(site, run_id)
+    own = _own(c, site, run_id)
+    if note is None and not (own is not None and own.get("stop_failed") is True):
+        return None
+    return {"note": note}
+
+
 def _run_page(request: Request, site: str, run_id: str, report_error: str | None = None,
               status_code: int = 200):
     c = console(request)
     status = _starting(c, site, run_id)
     if status is not None:
         return c.render(request, "run.html", {
+            "stop_failed": _stop_failed(c, site, run_id),
             "site": site, "run_id": run_id, "run": status, "state": "starting",
             "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
             "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
@@ -376,6 +394,7 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
     rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
     tail = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager is not None else ""
     return c.render(request, "run.html", {
+        "stop_failed": _stop_failed(c, site, run_id),
         "site": site, "run_id": run_id, "run": status, "state": status["state"],
         "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
         "current": status.get("current_stage"), "log_tail": tail,
@@ -411,7 +430,26 @@ def run_status(request: Request, site: str, run_id: str):
     if status is None:
         status = _status(c, site, run_id)
     status["log_tail"] = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager else ""
+    # the running step's name and its own estimate (P2 §7.4): any run, read only
+    status["progress"] = progress_fields(status, _run_dir(c, site, run_id))
+    if not c.readonly:                 # the LAN never gets the key at all (pen condition, 26 Nov)
+        status["own"] = _own(c, site, run_id)
     return status
+
+
+def _own(c, site: str, run_id: str) -> dict | None:
+    """The run page's Stop source (P2-AFTER-START-26N): the five stop fields of `quickstart_phase()`
+    when this console's live child runs exactly this run (`active()`) and the phase says so too
+    (`here` true, a non-null `kind`, this site and run id); else None (another console's run, a CLI
+    run, a finished run, a held answer, a child that has exited but is not reaped yet, any other
+    run). No pid, no path: only the five fields."""
+    if c.manager is None or c.manager.active() != (site, run_id):
+        return None
+    phase = c.manager.quickstart_phase()
+    if (phase.get("here") is not True or phase.get("kind") is None
+            or phase.get("site") != site or phase.get("run_id") != run_id):
+        return None
+    return stop_fields(phase)
 
 
 @router.get("/runs/{site}/{run_id}/files/{name}")

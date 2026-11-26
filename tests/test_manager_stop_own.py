@@ -1,0 +1,945 @@
+"""ScanManager.stop_own and the one stop sequence it shares with the classic stop() (P2 Task 1, spec
+§7.2, pins S1-S4, S8-S11, S13-S15).
+
+Stop is safety code: it signals processes. Every pin here counts signals at the sender, at one layer
+only (G4): the `sent` fixture records every `subprocess.Popen.send_signal` (SIGINT, and `proc.kill`,
+which calls it) and every `app.manager.os.killpg`, passing each through, and a call to
+`app.manager.os.kill` with any signal but 0 outside `send_signal` fails the test. A stub `proc`
+carries the pid of a `sleep` this test started and records what it is sent (it is the sender then)
+without delivering it, so no pin signals a pid it did not start (I-4, I-5c). Every pin runs for both
+kinds of slot (a classic run and a quickstart call) unless it names one (M-8). The engines are
+tests/fake_engine.py and tests/fake_quickstart.py and their knobs (FAKE_IGNORE_SIGINT,
+FAKE_LATE_HANDLER, FAKE_LEAVE_TOOL, FAKE_POST_STAGE, FAKE_DONE_ON_SIGINT); synthetic data only (RFC
+5737), no network, no real scan."""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app import manager as manager_module
+from app.manager import ScanManager
+from app.quickstart_launch import call_paths
+from scanengine.run import RunState, StageState
+from test_manager import (CLOCK, OTHER_SITE, SITE, STARTED, alive, harness, plant_run,  # noqa: F401
+                          request, runs_root, wait_until)
+from test_manager_quickstart import QDIR, call, plants, qs, wait_run  # noqa: F401
+
+KINDS = pytest.mark.parametrize("kind", ["classic", "quickstart"])
+REAL_KILLPG = os.killpg                     # bound before any patch: the test's own clean-up
+WAIT = 30.0                                 # a child needs a moment; under a loaded suite, longer
+SLEEP_TOOLS = {"sleep": {"path": shutil.which("sleep") or "/bin/sleep", "version": None,
+                         "privileged": False}}
+OTHER_ID = "20261101_100000"                # a run folder that is not this console's
+STUB_ID = "20261112_150000"                 # the run id of a hand-built slot
+
+
+# --- the one-layer signal recorder (G4) ---------------------------------------------------------
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Every signal this process sends, recorded once at the sender: `(fn, pid, sig)` for each
+    Popen.send_signal and each os.killpg as app/manager.py sees it, both passed through. os.kill with a
+    real signal is allowed only inside send_signal (which calls it); anywhere else it fails the test."""
+    records: list[tuple[str, int, int]] = []
+    strays: list[tuple[int, int]] = []
+    real_send, real_kill = subprocess.Popen.send_signal, os.kill
+    inside = threading.local()
+
+    def send_signal(self, sig):
+        records.append(("send_signal", self.pid, sig))
+        inside.depth = getattr(inside, "depth", 0) + 1
+        try:
+            return real_send(self, sig)
+        finally:
+            inside.depth -= 1
+
+    def killpg(pgid, sig):
+        records.append(("killpg", pgid, sig))
+        return REAL_KILLPG(pgid, sig)
+
+    def kill(pid, sig):
+        if sig != 0 and not getattr(inside, "depth", 0):
+            strays.append((pid, sig))
+            raise AssertionError(f"os.kill({pid}, {sig}): a signal sent outside Popen.send_signal")
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(subprocess.Popen, "send_signal", send_signal)
+    monkeypatch.setattr(manager_module.os, "killpg", killpg)
+    monkeypatch.setattr(manager_module.os, "kill", kill)
+    yield records
+    assert strays == [], f"os.kill with a real signal: {strays}"
+
+
+def sigints(sent) -> list[tuple[str, int, int]]:
+    return [r for r in sent if r[0] == "send_signal" and r[2] == signal.SIGINT]
+
+
+def killpgs(sent) -> list[tuple[str, int, int]]:
+    return [r for r in sent if r[0] == "killpg"]
+
+
+@pytest.fixture
+def owned():
+    """`sleep 60` processes this test starts, each leading its own session; killed at teardown."""
+    procs: list[subprocess.Popen] = []
+
+    def start() -> subprocess.Popen:
+        proc = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        procs.append(proc)
+        return proc
+
+    yield start
+    for proc in procs:
+        try:
+            REAL_KILLPG(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait(timeout=30)
+
+
+class StubProc:
+    """Popen-shaped, its pid a process the test started. What it is sent is recorded into `sent`
+    (the sender) and never delivered. `exited`: poll() says 0 (the child already reaped: I-5a);
+    `dies_on_sigint`: a SIGINT makes it exit; `stuck`: poll() stays None and every wait() times
+    out (a child that will not die); `on_sigint`: called once a SIGINT is recorded (what the engine
+    would do to its run folder)."""
+
+    def __init__(self, pid: int, sent: list, *, exited=False, dies_on_sigint=False, stuck=False,
+                 on_sigint=None):
+        self.pid, self.sent = pid, sent
+        self.returncode = 0 if exited else None
+        self.dies_on_sigint, self.stuck, self.on_sigint = dies_on_sigint, stuck, on_sigint
+
+    def poll(self):
+        return self.returncode
+
+    def send_signal(self, sig):
+        if self.returncode is not None:                    # as Popen: a reaped child is not signalled
+            return
+        self.sent.append(("send_signal", self.pid, sig))
+        if self.on_sigint is not None and sig == signal.SIGINT:
+            self.on_sigint()
+        if self.dies_on_sigint and sig == signal.SIGINT:
+            self.returncode = -signal.SIGINT
+
+    def kill(self):
+        self.send_signal(signal.SIGKILL)
+
+    def wait(self, timeout=None):
+        if self.returncode is not None:
+            return self.returncode
+        if self.stuck:
+            raise subprocess.TimeoutExpired("stub (test)", timeout or 0)
+        raise AssertionError("an untimed wait on a stub that never exits")
+
+
+def plant_own_folder(runs_root: Path, run_id: str = STUB_ID, *, site: str = SITE) -> Path:
+    """A run folder as the engine leaves it once a stage has started: run.json `running`, the run's
+    tools recorded, an engine.pid that is dead (the slot's proc, not this file, is the engine)."""
+    return plant_run(runs_root, run_id, site=site, state="running", tools=SLEEP_TOOLS,
+                     stages={"discover": StageState(state="running", started=STARTED),
+                             "ports": StageState()})
+
+
+def hand_slot(m: ScanManager, kind: str, proc, *, site: str = SITE, run_id: str = STUB_ID) -> dict:
+    """This console's slot, built by hand around a stub proc (no watcher thread)."""
+    slot = {"kind": kind, "site": site, "run_id": run_id, "proc": proc}
+    if kind == "quickstart":
+        slot.update(remove=(), token=None, new_site=False, use_site=None,
+                    log=m.runs_root / QDIR / f"{run_id}.engine.log")
+    m._active = slot
+    return slot
+
+
+# --- this console's own runs on the fakes --------------------------------------------------------
+
+class Own:
+    """One manager over the test's runs and sites roots that starts real fake runs of either kind."""
+
+    def __init__(self, qs, kind: str, **manager_kwargs):
+        self.qs, self.kind = qs, kind
+        self.h = qs.build(**manager_kwargs)
+        self.m = self.h.manager
+
+    def start(self, env: dict | None = None) -> SimpleNamespace:
+        """Start this console's own run with these fake knobs and wait until it is stoppable (a stage
+        started, its tool recorded), unless `wait` is False in env (popped)."""
+        env = dict(env or {})
+        settle = env.pop("wait", True)
+        assert wait_until(lambda: self.m._active is None, WAIT), "the previous run still holds the slot"
+        if self.kind == "classic":
+            for key in [k for k in self.h.env if k != "FAKE_RUNS"]:
+                del self.h.env[key]
+            self.h.env.update(env)
+            site, run_id = self.m.start(request())
+            proc = self.h.procs[-1]
+        else:
+            for key in [k for k in self.qs.launcher.env if k not in ("FAKE_QS_NET", "FAKE_QS_TAG")]:
+                del self.qs.launcher.env[key]
+            ask = call(self.m)
+            self.qs.launcher.env.update(env)
+            site = ask["site"]
+            run_id = self.m.start_quickstart("confirm", ack=ask["object"]["screen"]["token"],
+                                             answer=ask["run_id"])
+            proc = self.qs.launcher.procs[-1]
+        run = SimpleNamespace(site=site, run_id=run_id, proc=proc,
+                              run_dir=self.m.runs_root / site / run_id)
+        if settle:
+            wait_run(run.run_dir)
+            assert wait_until(lambda: self.m.quickstart_phase()["stoppable"], WAIT), "never stoppable"
+        return run
+
+    def finished(self) -> None:
+        assert wait_until(lambda: self.m._active is None, WAIT), "the watcher never freed the slot"
+
+
+def tool_pgids(run_dir: Path) -> list[int]:
+    return [int(x) for x in (run_dir / "tool-pgids").read_text().split() if x.isdigit()]
+
+
+def run_state(run_dir: Path) -> str:
+    return json.loads((run_dir / "run.json").read_text())["state"]
+
+
+def in_thread(fn, *args):
+    """Run fn in a thread; returns (thread, results list)."""
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(fn(*args)), daemon=True)
+    t.start()
+    return t, out
+
+
+# --- S1 own slot only ----------------------------------------------------------------------------
+
+@KINDS
+def test_stop_own_stops_this_consoles_run(kind, qs, runs_root, sent):
+    o = Own(qs, kind, stop_grace=5)
+    run = o.start()
+    tools = tool_pgids(run.run_dir)
+    assert tools and all(alive(p) for p in tools)
+    assert o.m.stop_own(run.run_id) == "stopped"
+    assert run_state(run.run_dir) == "stopped"
+    assert run.proc.poll() is not None
+    assert wait_until(lambda: not any(alive(p) for p in tools)), "a tool group outlived the stop"
+    o.finished()
+    assert o.m.active() is None
+    assert sigints(sent) == [("send_signal", run.proc.pid, signal.SIGINT)]
+
+
+@KINDS
+def test_stop_own_refuses_another_id_an_empty_id_and_a_finished_slot(kind, qs, runs_root, sent):
+    o = Own(qs, kind)
+    done = o.start({"FAKE_FINISH": "1", "wait": False})
+    o.finished()
+    assert o.m.stop_own(done.run_id) == "stale"              # (e) a finished slot's id
+    run = o.start()
+    for other in ("20261112_160000", "", done.run_id, f"{run.run_id}-2"):    # (b) another id, (c) empty
+        assert o.m.stop_own(other) == "stale", other
+    assert sent == []
+    assert run.proc.poll() is None and o.m.active() == (run.site, run.run_id)
+    assert all(alive(p) for p in tool_pgids(run.run_dir))
+
+
+@KINDS
+def test_stop_own_refuses_a_slot_whose_child_was_reaped(kind, runs_root, owned, sent):
+    plant_own_folder(runs_root)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1)
+    hand_slot(m, kind, StubProc(sleeper.pid, sent, exited=True))
+    assert m.stop_own(STUB_ID) == "stale"                    # (f) poll() is 0: reaped, I-5a
+    assert sent == []
+    assert alive(sleeper.pid)
+    assert run_state(runs_root / SITE / STUB_ID) == "running"
+
+
+def test_stop_own_never_touches_a_run_this_console_did_not_start(qs, plants, runs_root, sent):
+    m = qs.build().manager
+    script_id = "20261101_090000"
+    engine = plants.script_form(runs_root, OTHER_SITE, script_id)       # a CLI run, live, with a tool
+    their_tools = tool_pgids(runs_root / OTHER_SITE / script_id)
+    caller = plants.module_form()                                       # a live quickstart call ...
+    marker_id = "20261101_080000"
+    marker = call_paths(runs_root, marker_id).pid                       # ... its marker in .quickstart/
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f"{caller.pid}\n")
+    assert m.quickstart_phase()["here"] is False
+    for their in (script_id, marker_id):
+        assert m.stop_own(their) == "stale", their
+    assert sent == []
+    for pid in (engine.pid, caller.pid, *their_tools):
+        assert alive(pid), pid
+    assert run_state(runs_root / OTHER_SITE / script_id) == "running"
+
+
+# --- S2, S3: exactly this run's groups, never a pid from a file --------------------------------------
+
+@KINDS
+def test_a_forced_stop_kills_exactly_this_runs_groups(kind, qs, runs_root, owned, sent):
+    """The other folder's group is a `sleep` the run recorded as its tool, so only the folder decides.
+    The leader check (a recycled pid) is pinned by the unit tests in tests/test_manager.py:485-503
+    (`test_a_reused_pid_is_not_killed_and_says_so`, `..._no_longer_leads_its_own_session_...`), not
+    here with a `sleep` decoy: the fakes record `sleep` as the run's tool, so correct code kills one
+    (I-3)."""
+    other = plant_own_folder(runs_root, OTHER_ID, site=OTHER_SITE)
+    theirs = owned()
+    (other / "tool-pgids").write_text(f"{theirs.pid}\n")
+    o = Own(qs, kind, stop_grace=0.5)
+    run = o.start({"FAKE_IGNORE_SIGINT": "1"})
+    ours = tool_pgids(run.run_dir)
+    assert o.m.stop_own(run.run_id) == "stopped"
+    assert wait_until(lambda: not any(alive(p) for p in ours)), "a group of this run survived"
+    assert alive(theirs.pid), "a group of another run folder was killed"
+    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent          # the forced path ran
+    assert all(pid != theirs.pid for _, pid, _ in sent)
+    assert run_state(other) == "running"
+
+
+@KINDS
+def test_stop_own_signals_only_its_own_proc_never_a_pid_from_a_file(kind, qs, runs_root, owned, sent):
+    o = Own(qs, kind, stop_grace=0.5)
+    run = o.start({"FAKE_IGNORE_SIGINT": "1"})                       # the killpg branch runs
+    decoy = owned()                                                  # leads its own session
+    assert o.m.quickstart_phase()["stoppable"] is True               # the site cached, stoppable
+    (run.run_dir / "engine.pid").write_text(f"{decoy.pid}\n")
+    call_paths(runs_root, run.run_id).pid.write_text(f"{decoy.pid}\n")
+    assert o.m.stop_own(run.run_id) == "stopped"
+    assert alive(decoy.pid), "the decoy a file named was signalled"
+    assert all(pid != decoy.pid for _, pid, _ in sent), sent
+    assert sigints(sent) == [("send_signal", run.proc.pid, signal.SIGINT)]
+    assert run.proc.poll() is not None
+
+
+# --- S4, S15: fail closed ---------------------------------------------------------------------------
+
+def stuck_slot(runs_root, kind, owned, sent, monkeypatch):
+    """A slot whose child will not die, with the group kills replaced by recorders."""
+    plant_own_folder(runs_root)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1, post_grace=0.2)
+    stub = StubProc(sleeper.pid, sent, stuck=True)
+    hand_slot(m, kind, stub)
+    groups, tools = [], []
+    monkeypatch.setattr(manager_module, "_kill_group", groups.append)
+    monkeypatch.setattr(manager_module, "kill_tool_groups",
+                        lambda run_dir, tools_, skip=frozenset(): tools.append(run_dir) or [])
+    return SimpleNamespace(m=m, stub=stub, sleeper=sleeper, groups=groups, tools=tools)
+
+
+@KINDS
+def test_a_child_that_will_not_die_is_not_stopped(kind, runs_root, owned, sent, monkeypatch):
+    s = stuck_slot(runs_root, kind, owned, sent, monkeypatch)
+    assert s.m.stop_own(STUB_ID) == "not_stopped"
+    assert sigints(sent) == [("send_signal", s.stub.pid, signal.SIGINT)]
+    assert s.groups == [s.stub.pid]                                   # the forced path was tried
+    phase = s.m.quickstart_phase()
+    assert phase["stop_failed"] is True and phase["stopping"] is True
+    assert phase["stop_phase"] is None                                # no stop runs now: N-2
+    assert s.m.stop_own(STUB_ID) == "stopping"                        # a second Stop is refused
+    assert len(sigints(sent)) == 1
+    assert alive(s.sleeper.pid)
+
+
+@KINDS
+def test_classic_stop_still_returns_true_when_not_stopped(kind, runs_root, owned, sent, monkeypatch):
+    s = stuck_slot(runs_root, kind, owned, sent, monkeypatch)
+    assert s.m.stop(SITE, STUB_ID) is True                            # as today (G5)
+    assert s.m.quickstart_phase()["stop_failed"] is True
+    assert sigints(sent) == [("send_signal", s.stub.pid, signal.SIGINT)]
+
+
+# --- S8 no stop before it is stoppable ---------------------------------------------------------------
+
+def test_no_stop_before_it_is_stoppable(qs, runs_root, owned, sent, tmp_path):
+    # (a) a quickstart call held before its folder
+    o = Own(qs, "quickstart", stop_grace=5)
+    hold = tmp_path / "go"
+    run = o.start({"FAKE_QS_HOLD": str(hold), "wait": False})
+    assert o.m.stop_own(run.run_id) == "not_started"
+    assert sent == [] and run.proc.poll() is None
+    assert o.m.quickstart_phase()["stoppable"] is False
+    hold.touch()
+    wait_run(run.run_dir)
+    assert wait_until(lambda: o.m.quickstart_phase()["stoppable"], WAIT)
+    assert o.m.stop_own(run.run_id) == "stopped"
+    o.finished()
+
+    # (b) a classic slot (a stub, a test-owned pid) with no folder
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1)
+    hand_slot(m, "classic", StubProc(sleeper.pid, sent, dies_on_sigint=True))
+    before = list(sent)
+    assert m.stop_own(STUB_ID) == "not_started"
+    assert sent == before and alive(sleeper.pid)
+    assert m.quickstart_phase()["stoppable"] is False
+    plant_own_folder(runs_root)                                       # now a stage has started
+    assert m.quickstart_phase()["stoppable"] is True
+    assert m.stop_own(STUB_ID) == "stopped"
+    assert sigints(sent)[-1] == ("send_signal", sleeper.pid, signal.SIGINT)
+    assert run_state(runs_root / SITE / STUB_ID) == "stopped"
+    m._active = None
+
+    # (c) a folder and run.json with no stage started yet (the engine's first second), both kinds
+    for kind in ("classic", "quickstart"):
+        o = Own(qs, kind, stop_grace=5)
+        run = o.start({"FAKE_LATE_HANDLER": "3", "wait": False})
+        assert wait_until(lambda: (run.run_dir / "run.json").is_file(), WAIT)
+        assert run_state(run.run_dir) == "running"
+        before = list(sent)
+        assert o.m.stop_own(run.run_id) == "not_started", kind
+        assert sent == before and run.proc.poll() is None
+        assert o.m.quickstart_phase()["stoppable"] is False
+        wait_run(run.run_dir)
+        assert wait_until(lambda: o.m.quickstart_phase()["stoppable"], WAIT)
+        assert o.m.stop_own(run.run_id) == "stopped", kind
+        o.finished()
+
+
+# --- S9 one stop at a time ---------------------------------------------------------------------------
+
+@KINDS
+def test_two_stops_send_one_sigint(kind, qs, runs_root, sent):
+    o = Own(qs, kind, stop_grace=2)
+    run = o.start({"FAKE_IGNORE_SIGINT": "1"})
+    gate = threading.Barrier(2)
+    results: list[str] = []
+
+    def stop_once():
+        gate.wait(10)
+        results.append(o.m.stop_own(run.run_id))
+
+    threads = [threading.Thread(target=stop_once, daemon=True) for _ in range(2)]
+    for t in threads:
+        t.start()
+    assert wait_until(lambda: sigints(sent), WAIT), "no SIGINT was sent"
+    third, classic = in_thread(o.m.stop, run.site, run.run_id)       # only after the first SIGINT
+    for t in (*threads, third):
+        t.join(60)
+    assert sorted(results) == ["stopped", "stopping"]
+    assert classic == [True]
+    assert sigints(sent) == [("send_signal", run.proc.pid, signal.SIGINT)]
+
+
+# --- S11 stopped means the tools are gone ------------------------------------------------------------
+
+@KINDS
+def test_stopped_means_no_tool_left(kind, qs, runs_root, sent, monkeypatch):
+    o = Own(qs, kind, stop_grace=5)
+    run = o.start({"FAKE_LEAVE_TOOL": "1"})
+    left = tool_pgids(run.run_dir)
+    assert o.m.stop_own(run.run_id) == "stopped"
+    assert not any(alive(p) for p in left), "the group the engine left is still alive"
+    assert all(("killpg", p, signal.SIGKILL) in sent for p in left)     # the after-exit sweep
+    assert run_state(run.run_dir) == "stopped"
+    o.finished()
+
+    run = o.start({"FAKE_LEAVE_TOOL": "1"})
+    left = tool_pgids(run.run_dir)
+    monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")   # no sweep
+    assert o.m.stop_own(run.run_id) == "not_stopped"
+    assert all(alive(p) for p in left)
+    assert o.m._active is None or o.m.quickstart_phase()["stop_failed"] is True
+
+
+# --- S13 the post-scan wait --------------------------------------------------------------------------
+
+def stop_watching(m: ScanManager, run_id: str) -> SimpleNamespace:
+    """stop_own in a thread, the phase read meanwhile; the stop_phase values seen, in order."""
+    began = time.monotonic()
+    t, out = in_thread(m.stop_own, run_id)
+    seen: list = []
+    while t.is_alive():
+        phase = m.quickstart_phase().get("stop_phase")
+        if phase is not None and (not seen or seen[-1] != phase):
+            seen.append(phase)
+        time.sleep(0.02)
+    t.join()
+    return SimpleNamespace(result=out[0], phases=seen, took=time.monotonic() - began)
+
+
+@KINDS
+def test_post_scan_wait(kind, qs, runs_root, owned, sent):
+    o = Own(qs, kind, stop_grace=0.5)
+
+    # analyse with no tool alive: waited on, not killed, until the engine writes stopped and exits
+    run = o.start({"FAKE_POST_STAGE": "analyse:2"})
+    stop = stop_watching(o.m, run.run_id)
+    assert stop.result == "stopped"
+    assert killpgs(sent) == [], "the post-scan wait killed an engine that was finishing its report"
+    assert stop.phases == ["signalled", "finishing_report"]          # G3
+    assert stop.took >= 1.5
+    state = RunState.load(run.run_dir)
+    assert state.state == "stopped" and state.stages["analyse"].reason == "interrupted"   # the fake's
+    o.finished()
+
+    # analyse with a tool group of the run alive: forced after stop_grace
+    run = o.start({"FAKE_POST_STAGE": "analyse:30"})
+    tool = owned()
+    with open(run.run_dir / "tool-pgids", "a") as pgids:
+        pgids.write(f"{tool.pid}\n")
+    stop = stop_watching(o.m, run.run_id)
+    assert stop.result == "stopped" and stop.took < 10
+    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
+    assert wait_until(lambda: not alive(tool.pid))
+    o.finished()
+
+    # between two stages, no tool alive: forced after stop_grace (G6)
+    sent.clear()
+    run = o.start({"FAKE_POST_STAGE": "between:30"})
+    stop = stop_watching(o.m, run.run_id)
+    assert stop.result == "stopped" and stop.took < 10
+    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
+    assert "finishing_report" not in stop.phases
+    o.finished()
+
+    # analyse past post_grace: forced then
+    sent.clear()
+    o.m.post_grace = 2
+    run = o.start({"FAKE_POST_STAGE": "analyse:30"})
+    stop = stop_watching(o.m, run.run_id)
+    assert stop.result == "stopped"
+    assert 1.8 <= stop.took < 15, stop.took
+    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent
+    assert stop.phases == ["signalled", "finishing_report"]
+    assert RunState.load(run.run_dir).stages["analyse"].reason.startswith(manager_module.KILLED_BY_CONSOLE)
+
+
+# --- S14 a scan that finishes during the stop ----------------------------------------------------------
+
+@KINDS
+def test_a_scan_that_finishes_during_the_stop_is_done(kind, qs, runs_root, sent):
+    o = Own(qs, kind, stop_grace=5)
+    run = o.start({"FAKE_DONE_ON_SIGINT": "1"})
+    assert o.m.stop_own(run.run_id) == "done"
+    assert run_state(run.run_dir) == "done"
+    assert killpgs(sent) == []
+
+
+# --- S10 a stopped quickstart call is not a no-answer ------------------------------------------------
+
+def test_a_stopped_quickstart_call_is_not_a_no_answer(qs, runs_root, sent):
+    o = Own(qs, "quickstart", stop_grace=0.5)
+    run = o.start({"FAKE_IGNORE_SIGINT": "1"})                       # killed: it prints nothing
+    t, out = in_thread(o.m.stop_own, run.run_id)
+    no_answer = []
+    while t.is_alive() or o.m._active is not None:
+        phase = o.m.quickstart_phase()
+        held = o.m.last_answer
+        if phase["phase"] == "answered" and (held is None or held.get("object") is None):
+            no_answer.append(phase)
+        time.sleep(0.02)
+    t.join()
+    assert out == ["stopped"]
+    assert no_answer == [], "a stopped call read as one that stopped before answering"
+    assert o.m.last_error is None
+    assert o.m.last_answer is None
+    assert o.m.quickstart_phase()["phase"] == "idle"
+
+    run = o.start()                                                   # it prints `ran` on SIGINT
+    assert o.m.stop_own(run.run_id) == "stopped"
+    o.finished()
+    assert o.m.last_answer is not None and o.m.last_answer["run_id"] == run.run_id
+    assert o.m.last_answer["object"]["status"] == "ran"
+    assert o.m.last_error is None
+
+
+# --- M-3 one sequence for both entry points ----------------------------------------------------------
+
+@KINDS
+def test_classic_stop_of_own_slot_runs_the_same_sequence(kind, qs, runs_root, sent):
+    o = Own(qs, kind, stop_grace=3)
+    run = o.start({"FAKE_IGNORE_SIGINT": "1"})
+    t, out = in_thread(o.m.stop, run.site, run.run_id)
+    assert wait_until(lambda: sigints(sent), WAIT)
+    slot = o.m._active
+    assert slot["stopping"] is True and slot["stopped_by_operator"] is True
+    before = list(sent)
+    assert o.m.stop_own(run.run_id) == "stopping"
+    assert sent == before
+    t.join(60)
+    assert out == [True]
+    assert sigints(sent) == [("send_signal", run.proc.pid, signal.SIGINT)]
+    assert run_state(run.run_dir) == "stopped"
+
+
+# --- the phase fields (NEXT 119, Review Focus 4) -------------------------------------------------------
+
+CLEAR = {"stopping": False, "stop_failed": False, "stop_phase": None}
+
+
+@KINDS
+def test_phase_carries_kind_stoppable_stopping(kind, qs, plants, runs_root, owned, sent, tmp_path):
+    o = Own(qs, kind, stop_grace=2)
+    if kind == "quickstart":                                          # own `starting`: held, no folder
+        hold = tmp_path / "go"
+        run = o.start({"FAKE_QS_HOLD": str(hold), "wait": False})
+        phase = o.m.quickstart_phase()
+        assert phase["phase"] == "starting" and phase["here"] is True
+        assert phase["kind"] == "quickstart" and phase["stoppable"] is False
+        assert {k: phase[k] for k in CLEAR} == CLEAR
+        hold.touch()
+        wait_run(run.run_dir)
+        assert wait_until(lambda: o.m.quickstart_phase()["stoppable"], WAIT)
+        assert o.m.stop_own(run.run_id) == "stopped"
+        o.finished()
+    else:                                                             # a classic slot, no folder yet
+        sleeper = owned()
+        m = ScanManager(runs_root, clock=CLOCK)
+        hand_slot(m, "classic", StubProc(sleeper.pid, sent))
+        phase = m.quickstart_phase()
+        assert phase["phase"] == "starting" and phase["here"] is True
+        assert phase["kind"] == "classic" and phase["stoppable"] is False
+        assert {k: phase[k] for k in CLEAR} == CLEAR
+
+    sent.clear()
+    run = o.start({"FAKE_IGNORE_SIGINT": "1"})
+    phase = o.m.quickstart_phase()
+    assert phase["phase"] == "running" and phase["kind"] == kind and phase["stoppable"] is True
+    assert {k: phase[k] for k in CLEAR} == CLEAR
+
+    t, out = in_thread(o.m.stop_own, run.run_id)                     # a forced stop under way
+    assert wait_until(lambda: sigints(sent), WAIT)
+    # `sent` records before the real send, and the phase is set once send_signal returns (N-1)
+    assert wait_until(lambda: o.m.quickstart_phase()["stop_phase"] == "signalled", WAIT)
+    began = time.monotonic()
+    phase = o.m.quickstart_phase()
+    assert time.monotonic() - began < 1.0, "the phase read waited on the stop"
+    assert phase["stopping"] is True and phase["stop_phase"] == "signalled"
+    assert phase["kind"] == kind and phase["stop_failed"] is False
+    t.join(60)
+    assert out == ["stopped"]
+    o.finished()
+
+    outside = qs.build().manager                                     # a run this console did not start
+    plants.script_form(runs_root, OTHER_SITE, "20261101_090000")
+    phase = outside.quickstart_phase()
+    assert phase["phase"] == "running" and phase["here"] is False
+    assert phase["kind"] is None and phase["stoppable"] is False
+    assert {k: phase[k] for k in CLEAR} == CLEAR
+
+
+# --- the fix round of the Task 1 xhigh review (566c2da): I-1, M-1, M-2, M-3 ---------------------------
+
+@KINDS
+def test_a_short_gap_between_post_scan_stages_is_waited_on(kind, qs, runs_root, sent):
+    """I-1 (P2-T1-I1-26N): the engine saves run.json between vulns and analyse; a read in that gap
+    (no stage running) must not SIGKILL it. 0.3 s < BETWEEN_GRACE: waited on; 1.2 s: forced. Two 0.3 s
+    gaps (0.6 s in all) with a stage between: waited on, the gap's clock starts again (F-2)."""
+    o = Own(qs, kind, stop_grace=0.5)
+    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:0.3,analyse:1"})
+    stop = stop_watching(o.m, run.run_id)
+    assert stop.result == "stopped"
+    assert killpgs(sent) == [], "a save gap between two post-scan stages ended the wait"
+    assert RunState.load(run.run_dir).stages["analyse"].reason == "interrupted"     # the fake's own end
+    o.finished()
+
+    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:0.3,vulns:0.3,between:0.3,analyse:1"})
+    stop = stop_watching(o.m, run.run_id)
+    assert stop.result == "stopped" and killpgs(sent) == [], "the gap's clock did not start again"
+    o.finished()
+
+    sent.clear()
+    run = o.start({"FAKE_POST_STAGE": "vulns:1,between:1.2,analyse:30"})     # well past it (F-8)
+    stop = stop_watching(o.m, run.run_id)
+    assert stop.result == "stopped" and stop.took < 10
+    assert ("killpg", run.proc.pid, signal.SIGKILL) in sent         # no stage for 1.2 s: forced (G6)
+    o.finished()
+
+
+@KINDS
+def test_a_tool_that_appears_during_the_wait_forces_at_once(kind, qs, runs_root, owned, sent):
+    """M-2 (a): the post-scan check is made on every pass, not once."""
+    o = Own(qs, kind, stop_grace=0.5)
+    run = o.start({"FAKE_POST_STAGE": "analyse:30"})
+    t, out = in_thread(o.m.stop_own, run.run_id)
+    assert wait_until(lambda: o.m.quickstart_phase()["stop_phase"] == "finishing_report", WAIT)
+    time.sleep(1.0)
+    assert killpgs(sent) == []
+    tool = owned()
+    with open(run.run_dir / "tool-pgids", "a") as pgids:
+        pgids.write(f"{tool.pid}\n")
+    appended = time.monotonic()
+    assert wait_until(lambda: ("killpg", run.proc.pid, signal.SIGKILL) in sent, 5)
+    assert time.monotonic() - appended < 1.5
+    t.join(60)
+    assert out == ["stopped"]
+    assert wait_until(lambda: not alive(tool.pid))
+
+
+def plant_post_scan_folder(runs_root: Path, **run_json) -> Path:
+    """A run folder in its post-scan stage (analyse running), run.json fields replaced as given."""
+    run_dir = plant_run(runs_root, STUB_ID, site=SITE, state="running", tools=SLEEP_TOOLS,
+                        stages={"discover": StageState(state="done", started=STARTED),
+                                "analyse": StageState(state="running", started=STARTED)})
+    if run_json:
+        doc = json.loads((run_dir / "run.json").read_text())
+        doc.update(run_json)
+        (run_dir / "run.json").write_text(json.dumps(doc))
+    return run_dir
+
+
+def recorded_kills(monkeypatch) -> SimpleNamespace:
+    groups, tools = [], []
+    monkeypatch.setattr(manager_module, "_kill_group", groups.append)
+    monkeypatch.setattr(manager_module, "kill_tool_groups",
+                        lambda run_dir, tools_, skip=frozenset(): tools.append(run_dir) or [])
+    return SimpleNamespace(groups=groups, tools=tools)
+
+
+@KINDS
+def test_a_post_scan_check_that_raises_still_forces(kind, runs_root, owned, sent, monkeypatch):
+    """M-1: anything the post-scan check raises forces the stop; it never skips the kill."""
+    plant_post_scan_folder(runs_root)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1, post_grace=30)
+    stub = StubProc(sleeper.pid, sent, stuck=True)
+    hand_slot(m, kind, stub)
+    kills = recorded_kills(monkeypatch)
+    assert m.quickstart_phase()["stoppable"] is True
+
+    def boom(*_):
+        raise RuntimeError("a check that breaks")
+    monkeypatch.setattr(manager_module, "_live_tool_groups", boom)
+    began = time.monotonic()
+    assert m.stop_own(STUB_ID) == "not_stopped"            # the stub never dies: fail closed
+    assert kills.groups == [stub.pid], "the forced kill was skipped"
+    assert time.monotonic() - began < 15                  # not the 30 s post_grace
+    phase = m.quickstart_phase()
+    assert phase["stop_failed"] is True and phase["stop_phase"] is None
+
+
+@KINDS
+def test_a_junk_run_json_is_not_stoppable_and_a_junk_tools_still_forces(kind, runs_root, owned, sent,
+                                                                         monkeypatch):
+    """M-1: `stages: []` makes no poll raise (not stoppable); `tools: ["x"]` raises nowhere in the force
+    (it records no tool: a run in a scan stage is forced at stop_grace)."""
+    run_dir = plant_post_scan_folder(runs_root, stages=[])
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1, post_grace=30)
+    hand_slot(m, kind, StubProc(sleeper.pid, sent, stuck=True))
+    assert m.quickstart_phase()["stoppable"] is False
+    assert m.stop_own(STUB_ID) == "not_started" and sent == []
+
+    shutil.rmtree(run_dir)                                   # a scan stage running, `tools: []`
+    run_dir = plant_own_folder(runs_root)
+    doc = json.loads((run_dir / "run.json").read_text())
+    doc["tools"] = ["x"]                    # no mapping: the pre-fix _tool_exes raised here (F-4)
+    (run_dir / "run.json").write_text(json.dumps(doc))
+    kills = recorded_kills(monkeypatch)
+    assert m.quickstart_phase()["stoppable"] is True
+    began = time.monotonic()
+    assert m.stop_own(STUB_ID) == "not_stopped"            # the stub never dies
+    assert kills.groups == [sleeper.pid]                    # forced, not waited on for post_grace
+    assert time.monotonic() - began < 15
+
+
+@KINDS
+def test_stop_failed_is_set_when_the_sequence_raises(kind, runs_root, owned, sent, monkeypatch):
+    """M-2 (b)."""
+    plant_own_folder(runs_root)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1)
+    hand_slot(m, kind, StubProc(sleeper.pid, sent, dies_on_sigint=True))
+
+    def boom(run_dir, **kw):
+        raise RuntimeError("a sweep that breaks")
+    monkeypatch.setattr(m, "_kill_tool_groups", boom)
+    with pytest.raises(RuntimeError):
+        m.stop_own(STUB_ID)
+    phase = m.quickstart_phase()
+    assert phase["stop_failed"] is True and phase["stopping"] is True
+    # the clear sits in the finally (F-1, M-1 b): a raising stop never leaves starts refused for good;
+    # no tool-pgids was ever written, so the record says none was launched (N-3)
+    assert m._stop_running is None
+    assert m.last_stop_failed == {"site": SITE, "run_id": STUB_ID, "kind": kind, "launched": False}
+    with m._lock:
+        assert m._tool_left_locked() is None and m.last_stop_failed is None   # missing, none launched
+
+
+@KINDS
+def test_a_run_json_that_cannot_be_read_at_the_end_is_not_stopped(kind, runs_root, owned, sent):
+    """M-2 (c): the last condition, run.json no longer `running`, is checked by reading it."""
+    run_dir = plant_own_folder(runs_root)
+    sleeper = owned()
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1)
+
+    def tear():
+        (run_dir / "run.json").write_text("{")              # the engine's last write, torn
+    hand_slot(m, kind, StubProc(sleeper.pid, sent, dies_on_sigint=True, on_sigint=tear))
+    assert m.stop_own(STUB_ID) == "not_stopped"
+    assert m.quickstart_phase()["stop_failed"] is True
+
+
+@KINDS
+def test_an_ended_run_json_with_a_live_tool_is_forced(kind, runs_root, owned, sent, monkeypatch):
+    """M-3: ruling 1 waits on an engine that has written its end only while no tool of the run lives."""
+    run_dir = plant_post_scan_folder(runs_root)
+    sleeper, tool = owned(), owned()
+
+    def end_with_a_tool_alive():
+        doc = json.loads((run_dir / "run.json").read_text())
+        doc["state"] = "stopped"
+        (run_dir / "run.json").write_text(json.dumps(doc))
+        (run_dir / "tool-pgids").write_text(f"{tool.pid}\n")
+    m = ScanManager(runs_root, clock=CLOCK, stop_grace=0.1, post_grace=30)
+    hand_slot(m, kind, StubProc(sleeper.pid, sent, stuck=True, on_sigint=end_with_a_tool_alive))
+    kills = recorded_kills(monkeypatch)
+    began = time.monotonic()
+    assert m.stop_own(STUB_ID) == "not_stopped"           # the stub never dies, the tool lives on
+    assert kills.groups == [sleeper.pid] and time.monotonic() - began < 15
+
+
+@KINDS
+def test_a_tool_a_failed_stop_left_alive_refuses_the_next_start(kind, qs, runs_root, sent, monkeypatch):
+    """O-1 (P2-T2-RULINGS-26N): the slot is freed when the engine exits, but a tool of that run that
+    survived the stop still refuses a new start and keeps stop_failed on the state, until it dies."""
+    o = Own(qs, kind, stop_grace=1)
+    run = o.start({"FAKE_LEAVE_TOOL": "1"})
+    left = tool_pgids(run.run_dir)
+    real_sweep = o.m._kill_tool_groups
+    monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")      # the group survives
+    assert o.m.stop_own(run.run_id) == "not_stopped"
+    o.finished()                                                     # the watcher freed the slot
+    monkeypatch.setattr(o.m, "_kill_tool_groups", real_sweep)
+    assert all(alive(p) for p in left)
+    phase = o.m.quickstart_phase()
+    assert phase["stop_failed"] is True and phase["kind"] == kind and phase["phase"] == "idle"
+    with pytest.raises(manager_module.ToolLeftRunning) as refused:
+        if kind == "classic":
+            o.m.start(request())
+        else:
+            o.m.start_quickstart("start")
+    assert str(refused.value) == manager_module.TOOL_LEFT_RUNNING
+    assert (refused.value.site, refused.value.run_id) == (run.site, run.run_id)
+    # the run page's read (P2 final I-1, P2-FINAL-RULINGS-26N): this run's note, no other run's, the record kept
+    assert o.m.failed_stop(run.site, run.run_id) == manager_module.TOOL_LEFT_RUNNING
+    assert o.m.failed_stop(run.site, "20991231_000000") is None and o.m.failed_stop("other", run.run_id) is None
+    assert o.m.last_stop_failed is not None
+
+    for pgid in left:                                                # the operator stops it by hand
+        REAL_KILLPG(pgid, signal.SIGKILL)
+    assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
+    assert o.m.last_stop_failed is not None                          # nothing clears it on a timer …
+    assert o.m.failed_stop(run.site, run.run_id) is None             # … its None is _tool_left_locked's clear
+    assert o.m.last_stop_failed is None
+    assert o.m.quickstart_phase()["stop_failed"] is False
+    assert o.m.last_stop_failed is None                              # cleared on that read, no timer
+    again = o.start()                                                # now a start is accepted
+    assert o.m.stop_own(again.run_id) == "stopped"
+
+
+@KINDS
+@pytest.mark.parametrize("entry", ["stop_own", "stop"])
+def test_no_start_is_accepted_while_a_stop_still_runs(kind, entry, qs, runs_root, sent, monkeypatch):
+    """F-1 (P2-T1-FIX2-26N), through either entry (M-1 a: the classic route's `stop` too): the watcher
+    frees the slot when the engine exits; a start from a second caller before the stop has answered
+    is refused with STOP_FINISHING (N-1, the phase still reads idle), and accepted once it has said
+    "stopped"."""
+    o = Own(qs, kind, stop_grace=5)
+    run = o.start()
+    release = threading.Event()
+    real_gone = o.m._tools_gone
+
+    def held_gone(run_dir):
+        release.wait(30)                    # the stop's last check, held open by the test
+        return real_gone(run_dir)
+    monkeypatch.setattr(o.m, "_tools_gone", held_gone)
+    if entry == "stop":
+        t, out = in_thread(o.m.stop, run.site, run.run_id)
+    else:
+        t, out = in_thread(o.m.stop_own, run.run_id)
+    assert wait_until(lambda: o.m._active is None, WAIT), "the watcher never freed the slot"
+    phase = o.m.quickstart_phase()                                   # no new state (N-1)
+    assert phase["phase"] in ("idle", "answered") and phase["stopping"] is False
+    with pytest.raises(manager_module.StopFinishing) as refused:
+        if kind == "classic":
+            o.m.start(request())
+        else:
+            o.m.start_quickstart("start")
+    assert (refused.value.site, refused.value.run_id, refused.value.here) == (run.site, run.run_id, True)
+    assert str(refused.value) == manager_module.STOP_FINISHING
+    release.set()
+    t.join(60)
+    assert out == [True if entry == "stop" else "stopped"]
+    assert o.m._stop_running is None and o.m.last_stop_failed is None
+    again = o.start()                                                # accepted now
+    assert o.m.stop_own(again.run_id) == "stopped"
+
+
+def _break_tools(tools):
+    def breaking(run_dir, monkeypatch):
+        doc = json.loads((run_dir / "run.json").read_text())
+        doc["tools"] = tools                          # json.dumps writes the NUL as an escape
+        (run_dir / "run.json").write_text(json.dumps(doc))
+    return breaking
+
+
+def _check_raises(run_dir, monkeypatch):            # M-2: the check itself fails (a /proc error)
+    def boom(*a, **kw):
+        raise RuntimeError("a check that breaks")
+    monkeypatch.setattr(manager_module, "_live_tool_groups", boom)
+
+
+def _pgids_unreadable(run_dir, monkeypatch):        # N-3: present but cannot be read (EISDIR; root ignores modes)
+    (run_dir / "tool-pgids").unlink()
+    (run_dir / "tool-pgids").mkdir()
+
+
+def _pgids_junk(run_dir, monkeypatch):              # N-3: a line that names no group cannot be parsed
+    with open(run_dir / "tool-pgids", "a") as pgids:
+        pgids.write("12x4\n")
+
+
+def _pgids_missing(run_dir, monkeypatch):           # N-3: removed although tools had been launched
+    (run_dir / "tool-pgids").unlink()
+
+
+@KINDS
+@pytest.mark.parametrize("breaking", [
+    _break_tools(["x"]), _break_tools({"sleep": {"path": "/bin/sl\u0000eep"}}), _check_raises,
+    _pgids_unreadable, _pgids_junk, _pgids_missing],
+    ids=["no-mapping", "nul-path", "check-raises", "pgids-unreadable", "pgids-junk", "pgids-missing"])
+def test_a_failed_stops_tools_that_cannot_be_checked_keep_the_refusal(kind, breaking, qs, runs_root, sent,
+                                                                       monkeypatch):
+    """Pen 26 Nov (with F-5, M-2, N-3): a run.json whose tools cannot be read, or name no exe a check can
+    resolve, a check that raises, and a tool-pgids that cannot be read or parsed, or is gone although tools
+    had been launched, never clear the record on a guess: starts stay refused with the "cannot be checked"
+    sentence, and the state says it, even once the group is gone; a restarted console (a new manager)
+    forgets it (P2 I-8)."""
+    o = Own(qs, kind, stop_grace=1)
+    run = o.start({"FAKE_LEAVE_TOOL": "1"})
+    left = tool_pgids(run.run_dir)
+    monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")
+    assert o.m.stop_own(run.run_id) == "not_stopped"
+    o.finished()
+    assert o.m.last_stop_failed["launched"] is True
+    for pgid in left:
+        REAL_KILLPG(pgid, signal.SIGKILL)
+    assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
+    breaking(run.run_dir, monkeypatch)
+    try:
+        _still_refused(o, kind)
+    finally:
+        if (run.run_dir / "tool-pgids").is_dir():                    # the teardown reads it as a file
+            (run.run_dir / "tool-pgids").rmdir()
+    assert ScanManager(runs_root, clock=CLOCK).last_stop_failed is None          # a restart forgets it
+
+
+def _still_refused(o, kind):
+    for _ in range(2):                                               # re-read: never cleared on a guess
+        phase = o.m.quickstart_phase()
+        assert phase["stop_failed"] is True and phase["stop_note"] == manager_module.TOOLS_UNCHECKED
+        with pytest.raises(manager_module.ToolLeftRunning) as refused:
+            if kind == "classic":
+                o.m.start(request())
+            else:
+                o.m.start_quickstart("start")
+        assert str(refused.value) == manager_module.TOOLS_UNCHECKED
+        assert o.m.last_stop_failed is not None                     # the record kept

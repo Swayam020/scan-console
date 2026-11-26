@@ -21,7 +21,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse
 
 from app.console import Console, console
-from app.manager import RunInProgress, ScanRequest
+from app.manager import RunInProgress, ScanRequest, ToolLeftRunning
 from app.security import check_token
 from scanengine import authorisation, doctor, tools, vulns
 from scanengine import exceptions as site_exceptions
@@ -376,6 +376,9 @@ def create_scan(request: Request, token: str = Form(default=""), site: str = For
             # an unticked box posts nothing, so absent means off — but only where a box was shown
             analyst=analyst is not None or chosen is None or chosen.analyst is None,
             full_web=full_web is not None, allow_gaps=allow_gaps is not None))
+    except ToolLeftRunning as exc:      # a failed stop's tool alive, or not checkable (O-1, F-3)
+        return re_render(409, running={"site": exc.site, "run_id": exc.run_id, "note": str(exc),
+                                       "link": f"/runs/{exc.site}/{exc.run_id}"})
     except RunInProgress as exc:
         if exc.site is None or exc.run_id is None:     # no run to name or link: never "None · None"
             errors.append(A_SCAN_STARTING if exc.here is True else ANOTHER_CONSOLE)

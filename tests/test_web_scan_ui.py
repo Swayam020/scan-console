@@ -9,17 +9,22 @@ launcher is one that refuses to be called. Synthetic data only (RFC 5737 ranges)
 import json
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app import manager as manager_module
+from app import scanprogress
 from app import web_scan_ui
 from app.main import create_app
 from app.manager import CHOOSE_A_LISTED_SITE, STALE_SCREEN
 from app.security import LAN_ROUTE_PATTERNS
 from app.web_scan_ui import NOT_SHOWN
-from test_manager import SITE, plant_run, wait_until
+from scanengine.run import StageState
+from test_manager import SITE, STARTED, plant_run, wait_until
 from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, OTHER, STALE, THIRD,  # noqa: F401
                                      TOKEN, Plants, QsLauncher, Recorder, ask_obj, choose_obj, cover_obj,
                                      held, plants, removes)
@@ -27,7 +32,7 @@ from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, O
 LOOPBACK = "http://127.0.0.1:8765"
 LAN_ADDR = "192.0.2.50"
 LAN_PW = "pw"
-ACTIONS = ("start", "confirm", "choose", "use_site", "new_site")
+ACTIONS = ("start", "confirm", "choose", "use_site", "new_site", "stop")
 WAIT = 60.0
 NO_STORE = "no-store"
 
@@ -322,8 +327,9 @@ def test_use_site_with_an_unlisted_name_is_409(rec_rig):
 
 # --- GET /api/scan/state (pinned 7, 2b) ----------------------------------------------------------
 
-STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run"}
-RUN_KEYS = {"state", "step", "steps", "started", "elapsed_s", "site_name"}
+STOP_KEYS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}       # P2 Task 2
+STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run", *STOP_KEYS, "stop_note"}
+RUN_KEYS = {"state", "step", "steps", "started", "elapsed_s", "site_name", "step_name", "step_pct", "step_over"}
 
 
 def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
@@ -331,7 +337,9 @@ def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):
     idle = qs_rig.state()
     assert set(idle) == STATE_KEYS
     assert idle == {"phase": "idle", "site": None, "run_id": None, "here": False, "answer": None,
-                    "answer_id": None, "log_tail": None, "run": None}
+                    "answer_id": None, "log_tail": None, "run": None,
+                    "kind": None, "stoppable": False, "stopping": False, "stop_failed": False,
+                    "stop_phase": None, "stop_note": None}
 
     gate = tmp_path / "go"
     qs_rig.launcher.env["FAKE_QS_HOLD"] = str(gate)
@@ -383,17 +391,23 @@ def test_state_answer_with_no_object_shows_the_log_tail(rec_rig):
     assert isinstance(s["log_tail"], str) and s["log_tail"]
 
 
-def test_state_shows_a_run_started_elsewhere(roots, plants):
+def test_state_shows_a_run_started_elsewhere(roots, plants, monkeypatch):
     runs, _sites = roots
     launcher = LogRecorder()
     rig = Rig(create_app(*roots, launcher=no_classic, quickstart_launcher=launcher, port=8765), launcher)
     try:
         engine = plants.module_form()
-        plant_run(runs, OLD_ID, state="running", pid=engine.pid)
+        # its step's own estimate, 40 s into 100 s by the clock the route reads (T3 M-5: the values)
+        monkeypatch.setattr(scanprogress, "time",
+                            SimpleNamespace(time=lambda: datetime.fromisoformat(STARTED).timestamp() + 40))
+        plant_run(runs, OLD_ID, state="running", pid=engine.pid,
+                  stages={"discover": StageState(state="running", started=STARTED, counts={"estimate_s": 100})})
         s = rig.state()
         assert (s["phase"], s["site"], s["run_id"], s["here"]) == ("running", SITE, OLD_ID, False)
         assert s["run"]["state"] == "running" and s["run"]["site_name"] == SITE   # no site.yml: the id
         assert s["run"]["steps"] == 1 and s["run"]["step"] == 1
+        assert (s["run"]["step_name"], s["run"]["step_pct"], s["run"]["step_over"]) == (
+            "Finding devices on the network", 40, False)
         r = rig.post("start")
         assert r.status_code == 409 and r.json() == {"error": "running", "site": SITE, "run_id": OLD_ID}
         assert launcher.calls == []
@@ -664,3 +678,159 @@ def test_phase_and_held_run_out_is_not_answered_so_the_page_polls_again(rec_rig)
     s = strict(r)
     assert s["phase"] == "starting" and (s["answer"], s["answer_id"], s["log_tail"], s["run"]) == (None,) * 4
     assert s["site"] is None                                 # T3 high NIT-2: no site the page could name
+
+
+# --- P2 Task 2: action=stop (spec §7.1, pins S5, S12, G1, G2) ---------------------------------------
+
+STOP_RESULTS = ("stopped", "done", "stale", "stopping", "not_started", "not_stopped")
+
+
+class StopSpy:
+    """`stop_own` as the route sees it: every run id it is handed, and the answer (or the raise) it gives."""
+
+    def __init__(self, answer="stopped"):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, run_id):
+        self.calls.append(run_id)
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+@pytest.fixture
+def stop_spy(rec_rig, monkeypatch):
+    spy = StopSpy()
+    monkeypatch.setattr(rec_rig.manager, "stop_own", spy)
+    return spy
+
+
+def test_stop_answers_202_only_when_stopped(rec_rig, stop_spy):
+    for result in STOP_RESULTS:
+        stop_spy.answer = result
+        r = rec_rig.post("stop", run=HELD_ID)
+        assert r.headers["cache-control"] == NO_STORE, result
+        body = strict(r)
+        if result in ("stopped", "done"):
+            assert r.status_code == 202 and body == {"stopped": HELD_ID, "status": result}, result
+        else:
+            assert r.status_code == 409, result
+            assert body["error"] == result and isinstance(body["detail"], str) and body["detail"], body
+            assert "/" not in body["detail"]                       # plain words, never a path
+    assert stop_spy.calls == [HELD_ID] * len(STOP_RESULTS)
+    assert rec_rig.launcher.calls == []
+    stop_spy.answer = "something-new"                    # an answer the route does not know (T2 xhigh N-2)
+    r = rec_rig.post("stop", run=HELD_ID)
+    assert r.status_code == 409 and strict(r)["error"] == "not_stopped"
+
+
+def test_stop_without_a_manager_is_503(rec_rig):
+    c = rec_rig.app.state.console
+    manager, c.manager = c.manager, None
+    try:
+        r = rec_rig.post("stop", run=HELD_ID)
+    finally:
+        c.manager = manager
+    assert r.status_code == 503 and r.headers["cache-control"] == NO_STORE
+    assert isinstance(strict(r), dict)
+
+
+def test_stop_fails_closed_on_an_exception(rec_rig, stop_spy):
+    for exc in (PermissionError("x"), OSError("/data/secret/path"), RuntimeError("boom")):
+        stop_spy.answer = exc
+        r = rec_rig.post("stop", run=HELD_ID)
+        assert r.status_code == 409 and r.headers["cache-control"] == NO_STORE, type(exc)
+        body = strict(r)
+        assert body["error"] == "not_stopped" and "/data" not in body["detail"], body
+
+
+def test_stop_without_token_is_403_and_never_calls_stop_own(rec_rig, stop_spy):
+    for token in (None, "", "not-the-token"):
+        data = {"token": token, "action": "stop", "run": HELD_ID}
+        r = rec_rig.client.post("/ui/scan", data={k: v for k, v in data.items() if v is not None})
+        assert r.status_code == 403 and r.headers["cache-control"] == NO_STORE, token
+    assert stop_spy.calls == []
+
+
+def test_stop_with_any_other_field_is_refused(rec_rig, stop_spy):
+    for field in ("ack", "cidr", "site", "answer"):
+        r = rec_rig.post("stop", run=HELD_ID, **{field: "x"})
+        assert r.status_code == 400 and r.headers["cache-control"] == NO_STORE, field
+        body = strict(r)
+        assert body["error"] == "fields" and isinstance(body["detail"], str), body
+    assert stop_spy.calls == []
+
+
+def test_stop_needs_a_run_field(rec_rig, stop_spy):
+    for run in (None, ""):
+        r = rec_rig.post("stop", run=run)
+        assert r.status_code == 409 and strict(r)["error"] == "stale", run
+        assert r.headers["cache-control"] == NO_STORE
+    assert stop_spy.calls == []
+    odd = " 20261112_150000-2 "                                    # passed through verbatim
+    rec_rig.post("stop", run=odd)
+    assert stop_spy.calls == [odd]
+
+
+def test_stop_on_the_lan_app(lan_client, rec_rig, stop_spy, monkeypatch):
+    lan_spy = StopSpy()                                  # the LAN app's own manager (T2 xhigh N-3)
+    monkeypatch.setattr(lan_client.app.state.manager, "stop_own", lan_spy)
+    r = lan_client.post("/ui/scan", data={"action": "stop", "run": HELD_ID})
+    assert r.status_code == 403
+    assert lan_spy.calls == []
+    assert not any(p for p in LAN_ROUTE_PATTERNS if "scan" in p)
+    c = rec_rig.app.state.console
+    c.readonly = True                                    # the handler's own guard, by a direct call
+    try:
+        r = rec_rig.post("stop", run=HELD_ID)
+    finally:
+        c.readonly = False
+    assert r.status_code == 404 and r.headers["cache-control"] == NO_STORE
+    assert stop_spy.calls == []
+
+
+def test_state_carries_kind_stoppable_stopping_stop_failed_stop_phase(rec_rig):
+    c = rec_rig.app.state.console
+    real = c.manager
+    phases = [
+        {"phase": "running", "site": None, "run_id": OLD_ID, "here": True, "kind": "quickstart",
+         "stoppable": True, "stopping": False, "stop_failed": False, "stop_phase": None},
+        {"phase": "running", "site": None, "run_id": OLD_ID, "here": True, "kind": "classic",
+         "stoppable": True, "stopping": True, "stop_failed": False, "stop_phase": "finishing_report"},
+        {"phase": "running", "site": None, "run_id": OLD_ID, "here": True, "kind": "quickstart",
+         "stoppable": False, "stopping": True, "stop_failed": True, "stop_phase": "signalled"},
+        {"phase": "running", "site": None, "run_id": OLD_ID, "here": False, "kind": None,
+         "stoppable": False, "stopping": False, "stop_failed": False, "stop_phase": None},
+    ]
+    try:
+        for phase in phases:
+            c.manager = PhaseOnly(phase)
+            s = rec_rig.state()
+            assert set(s) == STATE_KEYS
+            assert {k: s[k] for k in STOP_KEYS} == {k: phase[k] for k in STOP_KEYS}, phase
+        c.manager = PhaseOnly({"phase": "idle", "site": None, "run_id": None, "here": False})
+        s = rec_rig.state()                                 # a phase without the fields: the safe values
+        assert {k: s[k] for k in STOP_KEYS} == {"kind": None, "stoppable": False, "stopping": False,
+                                                "stop_failed": False, "stop_phase": None}
+        assert s["stop_note"] is None
+        # a failed stop's tool that cannot be checked (O-1): the sentence is carried as it is (N-5)
+        c.manager = PhaseOnly({"phase": "idle", "site": None, "run_id": None, "here": False, "kind": "classic",
+                               "stoppable": False, "stopping": False, "stop_failed": True, "stop_phase": None,
+                               "stop_note": manager_module.TOOLS_UNCHECKED})
+        s = rec_rig.state()
+        assert (s["stop_failed"], s["stop_note"]) == (True, manager_module.TOOLS_UNCHECKED)
+    finally:
+        c.manager = real
+
+
+def test_a_start_while_a_stop_finishes_says_so(qs_rig, monkeypatch):
+    """N-1 (P2-FIX2-RULINGS-26N): in the ~2.5 s a stop still finishes after its engine has exited, a
+    start is a 409 that names the run and says a stop is finishing, never the generic refusal."""
+    def finishing(*a, **kw):
+        raise manager_module.StopFinishing(SITE, OLD_ID)
+    monkeypatch.setattr(qs_rig.manager, "start_quickstart", finishing)
+    r = qs_rig.post("start")
+    assert r.status_code == 409
+    assert r.json() == {"error": "running", "site": SITE, "run_id": OLD_ID,
+                        "detail": manager_module.STOP_FINISHING}
+    assert qs_rig.launcher.calls == []

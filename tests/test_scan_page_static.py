@@ -137,7 +137,7 @@ def _args(inner):
 
 
 # HTML builders: functions in page.js that return markup built by the same rules (each is checked below)
-BUILDERS = ("callBtn", "scanningCard", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
+BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScreen", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
             "noAnswerScreen", "refusedScreen", "chooseScreen", "askScreen", "coverScreen", "coverCard", "ranScreen",
             "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine")
 SAFE_CALLS = ("esc",) + BUILDERS
@@ -248,18 +248,63 @@ def test_screen_lines_are_escaped():
     assert "each(sc.lines, (line) => lineRow(line))" in page and "each(a.refusals, (line) =>" in page
 
 
-def test_stop_link_only_for_this_consoles_run():
+def test_scan_card_only_for_outside_runs():
+    """P2 §7.3 (I-7, replaces P3's "Stop it on the classic console" pin): the Scanning card is a run started elsewhere's,
+    with no Stop and no link; this console's own run is one line and its run page's link (the run page has the Stop)."""
     page = _page()
     card = _function_body(page, "scanningCard")
-    assert page.count("/runs/") == 1 and card.count("/runs/") == 1
-    line = next(l for l in card.splitlines() if "/runs/" in l)
-    assert line.strip().startswith("${here && run ? `<a") and "Stop it on the classic console" in line
-    assert "here = Boolean(st && st.here === true)" in card
-    assert "${here ? '' : '<p class=\"steel\">Started outside this console</p>'}" in card
+    assert "/runs/" not in card and "<a" not in card and "Stop it on the classic console" not in page
+    assert "callBtn" not in card and "data-call" not in card and "<button" not in card
+    assert '<p class="steel">Started outside this console</p>' in card
+    assert "To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code>" in card
     assert "This scan's folder is not there yet" in card
-    for words in ("Scanning ${esc(", "step ${esc(run.step)} of ${esc(run.steps)}", "started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min",
+    for words in ("Scanning ${esc(", "<p>${esc(progressWords(run))}</p>", "started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min",
                   "refreshes every 10 s", "Results appear when the scan finishes"):
         assert words in card, words
+    own = _function_body(page, "ownRunLine")
+    assert "Your scan is running" in own
+    assert '<a class="btn small" href="/runs/${esc(encodeURIComponent(st.site ?? \'\'))}/${esc(encodeURIComponent(st.run_id ?? \'\'))}">Open its run page</a>' in own
+    assert "st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st)" in _function_body(page, "runCard")
+    assert "ph === 'running' ? runCard(st)" in _function_body(page, "screenHTML")
+    assert "st.run.state === 'running' ? runCard(st)" in _function_body(page, "ranScreen")
+    assert "export function runCard(st)" in page and "export function scanningCard(st)" in page
+
+
+def test_the_outside_card_says_the_step_and_its_estimate():
+    """P2 §7.4: "step 3 of 9, <plain name>, this step about 40 % (estimate)", each part only when sent; over its
+    estimate the step is taking longer, with no figure; the whole line through esc()."""
+    words = _function_body(_page(), "progressWords")
+    assert "if (run.step != null && run.steps != null) parts.push('step ' + run.step + ' of ' + run.steps);" in words
+    assert "if (run.step_name != null) parts.push(String(run.step_name));" in words
+    assert "if (run.step_over === true) parts.push('this step is taking longer than estimated');" in words
+    assert "else if (run.step_pct != null) parts.push('this step about ' + run.step_pct + ' % (estimate)');" in words
+    assert "return parts.join(', ');" in words and "`" not in words
+
+
+def test_jump_to_the_run_page_once_after_the_start():
+    """P5, P2-AFTER-START-26N: this console's own run, its site and run id known (phase running), opens its run page once
+    per run id (a sessionStorage mark), so coming back to #/scan shows the line and the link, not a second jump."""
+    page = _page()
+    jump = _function_body(page, "jumpOnce")
+    assert "if (!(st && st.phase === 'running' && st.here === true && st.site && st.run_id)) return false;" in jump
+    assert jump.index("sessionStorage.getItem(mark)") < jump.index("sessionStorage.setItem(mark, '1')") < jump.index("location.assign(")
+    assert "const mark = 'scan-run-opened:' + st.run_id;" in jump
+    assert "location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));" in jump
+    assert "catch { return false; }" in jump                       # no storage: no jump (never a jump loop)
+    assert page.count("location.assign(") == 1 and page.count("jumpOnce(") == 2   # its definition and one call
+    refresh = _function_body(page, "refresh")
+    assert refresh.index("publish(st);") < refresh.index("if (jumpOnce(st)) return;") < refresh.index("draw(st);")
+    for name in BUILDERS + ("draw", "publish", "readButton", "send", "onClick", "onTopClick"):
+        assert "jumpOnce" not in _function_body(page, name), name
+
+
+def test_starting_words_by_kind():
+    """P4, NEXT 119: "Checking this machine's network" only for this console's quickstart call; "A scan is starting" for its
+    classic start; P3's outside text kept for here = false."""
+    starting = _function_body(_page(), "startingScreen")
+    assert "const here = Boolean(st && st.here === true);" in starting
+    assert ("here && st.kind === 'quickstart' ? \"Checking this machine's network\" : here ? 'A scan is starting' "
+            ": 'A scan is starting outside this console'") in starting
 
 
 def test_call_buttons_go_through_one_send():
@@ -271,7 +316,9 @@ def test_call_buttons_go_through_one_send():
     assert send.index("if (pending) return null;") < send.index("pending = true;") < send.index("disableCalls();") < send.index("postForm(")
     assert "finally { pending = false; }" in send
     assert not re.search(r"\b(setTimeout|setInterval|for|while|do)\b", send), "no timer or loop around the POST"
-    assert "if (fields.action !== 'start') body.set('answer', String(shownId ?? ''));" in send     # P3-ANSWER-BIND-25N
+    # P3-ANSWER-BIND-25N, B-1: only the clicks that answer the held answer carry its id; never `start`
+    assert "if (ANSWER_BOUND.includes(fields.action)) body.set('answer', String(shownId ?? ''));" in send
+    assert "const ANSWER_BOUND = ['confirm', 'choose', 'use_site', 'new_site'];" in page
     dis = _function_body(page, "disableCalls")
     assert "document.querySelectorAll('[data-call]').forEach((b) => { b.disabled = true; });" in dis and "topBtn.disabled = true" in dis
     # send is only ever called from the two click handlers, never passed on, never from render or a timer
@@ -466,3 +513,16 @@ def test_a_scan_starting_outside_this_console_is_not_called_this_machines_check(
     assert "Checking this machine&#39;s network" in starting or "Checking this machine's network" in starting
     assert "A scan is starting outside this console" in starting
     assert "ph === 'starting' ? startingScreen(st)" in _function_body(page, "screenHTML")
+
+
+def test_a_failed_stop_shows_its_sentence_and_no_start():
+    """P2 final I-2: an idle or answered state with stop_failed (a failed stop's tool alive, or not checkable) shows the
+    server's sentence through esc() and where to find the run, and no call button: every start would be refused."""
+    page = _page()
+    screen = _function_body(page, "screenHTML")
+    assert "if ((ph === 'idle' || ph === 'answered') && st.stop_failed === true) return stopFailedScreen(st);" in screen
+    assert screen.index("st.stop_failed === true") < screen.index("refused ? staleScreen()")
+    failed = _function_body(page, "stopFailedScreen")
+    assert "${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}" in failed
+    assert "Find it under Runs in the menu: its run page says how to stop it by hand." in failed
+    assert "callBtn" not in failed and "data-call" not in failed and "<button" not in failed

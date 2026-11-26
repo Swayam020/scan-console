@@ -94,6 +94,14 @@ if (run) {
     .map(([key, value]) => (key in TIME_COUNTS && typeof value === "number")
       ? `${TIME_COUNTS[key]} ${durationText(value)}` : `${key.replace(/_/g, " ")} ${value}`)
     .join(" · ");
+  // The running step's own estimate (P2 §7.4, status.progress): a percent only when the server sent one, never past
+  // its estimate (then the step "is taking longer than estimated", no figure), nothing when it sent neither.
+  const progressText = (p) => {
+    if (!p) return "";
+    if (p.step_over === true) return "this step is taking longer than estimated";
+    if (p.step_pct !== null && p.step_pct !== undefined) return `this step about ${p.step_pct} % (estimate)`;
+    return "";
+  };
   const patch = (row, stage) => {
     row.querySelector(".state").textContent = STAGE_LABELS[stage.state] || stage.state;
     row.querySelector(".light").className = `light light-${LIGHTS[stage.state] || "idle"}`;
@@ -108,9 +116,20 @@ if (run) {
       if (!resp.ok) throw new Error(`status ${resp.status}`);
       const status = await resp.json();
       const stages = status.stages || {};
+      // The run page's Stop (loopback only: app/static_analyst/scan/runstop.js) reads `status.own` from here; this
+      // file never names the stop route, so it stays one the LAN console can serve (P3 pinned 9).
+      run.runStatus = status;
+      run.dispatchEvent(new CustomEvent("run-status", { detail: status }));
+      let estimated = false;                       // the first running row only: the one the estimate is of
       for (const row of document.querySelectorAll("tr[data-stage]")) {
         const stage = stages[row.dataset.stage];
         if (stage) patch(row, stage);              // a stage this run has no row for: leave it
+        const est = row.querySelector(".step-est");
+        if (est) {
+          const mine = Boolean(stage) && stage.state === "running" && !estimated;
+          est.textContent = mine ? progressText(status.progress) : "";
+          estimated = estimated || mine;
+        }
       }
       // The progress track: one segment per stage, coloured by style.css from data-state.
       for (const seg of document.querySelectorAll("[data-track-stage]")) {
@@ -149,7 +168,9 @@ if (run) {
       // keep asking — but a starting page has no stage rows, so as soon as the engine has written
       // something it asks for, the server's page is the one worth showing. Any final state, too.
       const outOfDate = pageState === "starting" && status.state !== "starting";
-      if (outOfDate || !LIVE.includes(status.state)) { location.reload(); return; }
+      // ... unless the Stop (runstop.js) holds the page: its POST is out, or its fail-closed line must stay (P2 final I-1)
+      const held = run.dataset.stopHold === "1";
+      if ((outOfDate || !LIVE.includes(status.state)) && !held) { location.reload(); return; }
     } catch (err) {
       console.warn("run status poll failed:", err);   // a lost poll changes nothing: keep asking
     }

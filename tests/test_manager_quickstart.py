@@ -429,7 +429,9 @@ def test_a_restarted_console_sees_a_live_quickstart_child(qs, runs_root, tmp_pat
     marker = call_paths(runs_root, run_id).pid
     assert marker.read_text().strip() == str(child.pid)
     assert stat.S_IMODE(marker.stat().st_mode) == 0o600
-    assert m1.quickstart_phase() == {"phase": "starting", "site": None, "run_id": run_id, "here": True}
+    assert m1.quickstart_phase() == {"phase": "starting", "site": None, "run_id": run_id, "here": True,
+                                     "kind": "quickstart", "stoppable": False,
+                                     "stopping": False, "stop_failed": False, "stop_phase": None}
 
     h2 = qs.build()
     m2 = h2.manager                                        # the restarted console
@@ -437,7 +439,9 @@ def test_a_restarted_console_sees_a_live_quickstart_child(qs, runs_root, tmp_pat
         with pytest.raises(RunInProgress) as refused:
             start()
         assert refused.value.run_id == run_id
-    assert m2.quickstart_phase() == {"phase": "starting", "site": None, "run_id": run_id, "here": False}
+    assert m2.quickstart_phase() == {"phase": "starting", "site": None, "run_id": run_id, "here": False,
+                                     "kind": None, "stoppable": False,
+                                     "stopping": False, "stop_failed": False, "stop_phase": None}
     assert h2.argvs == [] and len(qs.launcher.calls) == 1
 
     hold.touch()
@@ -602,11 +606,15 @@ def test_a_poll_while_running_keeps_the_answer_file(qs, runs_root):
     child = qs.launcher.procs[-1]
     paths = call_paths(runs_root, run_id)
     wait_run(runs_root / site / run_id)                    # the fake waits here until SIGINT
-    assert m.quickstart_phase() == {"phase": "running", "site": site, "run_id": run_id, "here": True}
+    assert m.quickstart_phase() == {"phase": "running", "site": site, "run_id": run_id, "here": True,
+                                    "kind": "quickstart", "stoppable": True,
+                                    "stopping": False, "stop_failed": False, "stop_phase": None}
     assert paths.answer.exists() and not paths.log.exists()
     os.kill(child.pid, signal.SIGINT)                      # release it
     ran = answered(m)
-    assert m.quickstart_phase() == {"phase": "answered", "site": site, "run_id": run_id, "here": True}
+    assert m.quickstart_phase() == {"phase": "answered", "site": site, "run_id": run_id, "here": True,
+                                    "kind": None, "stoppable": False,
+                                    "stopping": False, "stop_failed": False, "stop_phase": None}
     assert ran["object"]["status"] == "ran"                # written into the file the watcher read
     assert (runs_root / site / f".{run_id}.engine.log").is_file()
     assert not paths.answer.exists()
@@ -846,7 +854,9 @@ def test_restart_treats_a_quickstart_run_like_a_classic_one(qs, runs_root):
 
     m2 = qs.build().manager                                # the restarted console
     assert m2.running_run() == {"site": site, "run_id": run_id, "here": False}
-    assert m2.quickstart_phase() == {"phase": "running", "site": site, "run_id": run_id, "here": False}
+    assert m2.quickstart_phase() == {"phase": "running", "site": site, "run_id": run_id, "here": False,
+                                     "kind": None, "stoppable": False,
+                                     "stopping": False, "stop_failed": False, "stop_phase": None}
     assert m2.recover() == []                              # its engine lives
     assert json.loads((run_dir / "run.json").read_text())["state"] == "running"
     assert child.poll() is None

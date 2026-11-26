@@ -29,6 +29,18 @@ check set to the loopback address so it can be opened here. `--elsewhere` plants
 `lab` site over a live held fake (`-m scanengine.cli` in its argv, so the console sees an engine it
 did not start): the Scanning card's "elsewhere" case.
 
+The stop knobs (P2 Task 5, for the renders of every stop state; fakes only): `--ignore-sigint`
+(FAKE_IGNORE_SIGINT=1 for both fakes: only the console's forced kill stops a scan), `--late-handler
+SEC` (FAKE_LATE_HANDLER: run.json `running` with no stage started for SEC, so Stop reads "not yet"),
+`--post-stage SEC` (FAKE_POST_STAGE `vulns:SEC,between:1,analyse:SEC`, or a STAGE:SEC list as given:
+after the stop the local post-scan stages run on, "finishing the report"), `--estimate SEC`
+(FAKE_ESTIMATE_S: the running step carries an estimate, so the card and the run page show a
+percent) and `--stop-fails`: at a Stop the loopback console's manager has its slot's child swapped
+for tests/test_manager_stop_own.py's StubProc (stuck: poll() stays None, what it is sent is recorded
+and dropped) over a `sleep` the kit started, so the stop cannot confirm and the page shows
+`not_stopped` and then `stop_failed` (M-8). The real fake it replaced is kept and reaped by the kit.
+The first four are knobs.json entries too (re-read on every call); `--stop-fails` is set at boot.
+
 Every child the kit starts carries the kit's own tag in its env (RENDER_KIT_TAG, a fresh random value per
 kit), and a fake's tools inherit it; on the way out the kit kills a recorded tool group only while its
 leader carries that tag, so a pid recycled to someone else's group leader is left alone (T6 X NIT-1)."""
@@ -176,6 +188,7 @@ class Kit:
     lan_password: str | None = None
     tag: str = ""                                      # KIT_TAG_VAR's value in every child the kit starts
     extra: list = field(default_factory=list)          # the --elsewhere plant
+    extra_close: list = field(default_factory=list)    # --stop-fails: its swapped-out engines and sleeps
 
     def close(self) -> None:
         """No child outlives the kit: every tool group a run folder names whose leader carries the
@@ -189,6 +202,8 @@ class Kit:
                         pass
         for proc in [*self.classic.procs, *self.quickstart.procs, *self.extra]:
             _kill_group(proc)
+        for held in self.extra_close:
+            held.close()
 
 
 def check_fakes(app, classic, quickstart) -> None:
@@ -220,6 +235,44 @@ def build(root: Path, runs: Path, sites: Path, *, port: int = DEFAULT_PORT, lan_
                                lan_addr=HOST, lan_password=password))
         ports.append(lan_port)
     return Kit(root, runs, sites, classic, quickstart, apps, ports, password, tag)
+
+
+class StopFails:
+    """`--stop-fails` on one manager: its `stop_own` first swaps the slot's child for a stuck StubProc
+    over a `sleep` this kit starts (its own session, the kit's tag), then stops as it always does, so
+    the sequence signals only the stub (recorded in `self.sent`, never delivered) and the kit's sleep
+    (the forced kill), never the fake engine. `engines` keeps each real child swapped out; `close()`
+    kills those and the sleeps."""
+
+    def __init__(self, manager, tag: str = ""):
+        from test_manager_stop_own import StubProc          # the suite's stub: reused, not copied
+        self.manager, self.tag, self.stub = manager, tag, StubProc
+        self.engines: list = []
+        self.sleeps: list = []
+        self.sent: list = []
+        self._stop_own = manager.stop_own
+        manager.stop_own = self.stop_own
+
+    def stop_own(self, run_id: str):
+        m = self.manager
+        with m._lock:
+            slot = m._active
+            if slot is not None and slot.get("run_id") == run_id and not isinstance(slot["proc"], self.stub):
+                sleep = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True,
+                                         env={**os.environ, KIT_TAG_VAR: self.tag})
+                self.sleeps.append(sleep)
+                self.engines.append(slot["proc"])
+                slot["proc"] = self.stub(sleep.pid, self.sent, stuck=True)
+        return self._stop_own(run_id)
+
+    def close(self) -> None:
+        for proc in [*self.engines, *self.sleeps]:
+            _kill_group(proc)
+
+
+def install_stop_fails(manager, tag: str = "") -> StopFails:
+    return StopFails(manager, tag)
 
 
 def plant_elsewhere(kit: Kit) -> None:
@@ -281,13 +334,53 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--onestop", action="store_true", help="FAKE_QS_ONESTOP=1")
     p.add_argument("--widened", default=None, help="FAKE_QS_WIDENED=CIDR[,CIDR]")
     p.add_argument("--finish", action="store_true", help="FAKE_FINISH=1: a confirmed scan is done at once")
+    p.add_argument("--ignore-sigint", action="store_true", help="FAKE_IGNORE_SIGINT=1: only the forced kill stops a scan")
+    p.add_argument("--late-handler", default=None, metavar="SEC", help="FAKE_LATE_HANDLER: no stage started for SEC")
+    p.add_argument("--post-stage", default=None, metavar="SEC",
+                   help="FAKE_POST_STAGE: vulns:SEC,between:1,analyse:SEC after the stop (or a STAGE:SEC list)")
+    p.add_argument("--estimate", default=None, metavar="SEC", help="FAKE_ESTIMATE_S: the running step's estimate")
+    p.add_argument("--stop-fails", action="store_true",
+                   help="a Stop cannot confirm: the slot's child is swapped for a stuck stub (not_stopped, stop_failed)")
     return p
+
+
+def _seconds(value: str, flag: str, *, positive: bool = False) -> str:
+    """A finite number of seconds the fakes can read (float(...)), >= 0, or > 0 with `positive`;
+    else exit 2 (an `inf` would hold a fake for good)."""
+    import math
+    try:
+        number = float(value)
+    except ValueError:
+        number = None
+    if number is None or not math.isfinite(number) or number < 0 or (positive and number == 0):
+        print(f"render kit: {flag} {value!r}: not a number of seconds", file=sys.stderr)
+        raise SystemExit(2)
+    return value
+
+
+def _post_stage(value: str) -> str:
+    """--post-stage: a bare SEC is the two post-scan stages and the save gap between them; a
+    STAGE:SEC list is passed on as it is, each step checked."""
+    if ":" not in value:
+        sec = _seconds(value, "--post-stage")
+        return f"vulns:{sec},between:1,analyse:{sec}"
+    for step in value.split(","):
+        name, _, sec = step.rpartition(":")
+        if not name:
+            print(f"render kit: --post-stage step {step!r}: not STAGE:SEC", file=sys.stderr)
+            raise SystemExit(2)
+        _seconds(sec, "--post-stage")
+    return value
 
 
 def _knobs(args) -> dict:
     knobs = {"FAKE_QS": args.mode, "FAKE_QS_COVERED": args.covered, "FAKE_QS_WIDENED": args.widened,
              "FAKE_QS_CAP": "1" if args.cap else None, "FAKE_QS_ONESTOP": "1" if args.onestop else None,
-             "FAKE_FINISH": "1" if args.finish else None}
+             "FAKE_FINISH": "1" if args.finish else None,
+             "FAKE_IGNORE_SIGINT": "1" if args.ignore_sigint else None,
+             "FAKE_LATE_HANDLER": None if args.late_handler is None else _seconds(args.late_handler, "--late-handler"),
+             "FAKE_POST_STAGE": None if args.post_stage is None else _post_stage(args.post_stage),
+             "FAKE_ESTIMATE_S": None if args.estimate is None else _seconds(args.estimate, "--estimate", positive=True)}
     return {k: v for k, v in knobs.items() if v is not None}
 
 
@@ -322,6 +415,8 @@ def main(argv=None) -> int:
             check_fakes(app, kit.classic, kit.quickstart)
         if args.elsewhere:
             plant_elsewhere(kit)
+        if args.stop_fails:
+            kit.extra_close.append(install_stop_fails(kit.apps[0].state.manager, kit.tag))
         log = root / "requests.log"
         log.touch()
         servers = []

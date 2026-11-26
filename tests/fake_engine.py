@@ -17,6 +17,25 @@ Env switches (set by the test's launcher):
                             was cut off would: a group the console cannot reach
   FAKE_FINISH=1             write state `done` and exit at once
   FAKE_REFUSE=1             one stderr line and exit 2, with no run folder at all
+  FAKE_SIGINT_LOG=FILE      append one `sigint` line to FILE per SIGINT, before acting on it
+                            (diagnostic only: the stop pins count signals at the sender)
+  FAKE_LATE_HANDLER=SEC     make the folder and run.json `running` with no stage started, wait SEC,
+                            then install the SIGINT handler and start the first stage (the engine's
+                            own order: folder, then handler, then stages; I-2)
+  FAKE_LEAVE_TOOL=1         on SIGINT exit at once, leaving the tool group alive and recorded in
+                            tool-pgids, run.json still `running` (an engine that died mid-stop)
+  FAKE_POST_STAGE=STAGE:SEC[,STAGE:SEC…]  on SIGINT kill the tool, then for each step mark STAGE
+                            running (`between`: no stage running; the step before it is `done`), sleep
+                            SEC; then write state `stopped` and exit (the post-scan stages and the save
+                            gaps between them)
+  FAKE_DONE_ON_SIGINT=1     on SIGINT kill the tool, finish: every stage and the run `done`, exit 0
+                            (a scan that finished while it was being stopped)
+  FAKE_ESTIMATE_S=SEC       the first stage's counts carry `estimate_s` SEC, as the pipeline records
+                            it at the stage's start (the step estimate's input, P2 §7.4)
+
+Without FAKE_LATE_HANDLER the handler is installed before the first stage starts, as the engine's is
+(scanengine/cli.py: install_stop_handler just before run_pipeline): a stop sent once a stage reads
+`started` always finds it.
 """
 import argparse
 import os
@@ -47,6 +66,27 @@ def parse(argv):
     return p.parse_args(argv)
 
 
+def estimate_counts() -> dict:
+    """FAKE_ESTIMATE_S as the counts a stage starts with: `{"estimate_s": SEC}`, or nothing."""
+    value = os.environ.get("FAKE_ESTIMATE_S")
+    return {} if value is None else {"estimate_s": float(value)}
+
+
+def post_steps(state, run_dir, spec: str) -> None:
+    """FAKE_POST_STAGE's steps, in order: `STAGE:SEC` marks STAGE running (the one before it done),
+    `between:SEC` leaves no stage running; each saved, then held SEC seconds."""
+    for step in spec.split(","):
+        name, _, seconds = step.rpartition(":")
+        for stage in state.stages.values():
+            if stage.state == "running":
+                stage.state, stage.finished = "done", now_iso()
+        if name != "between":
+            stage = state.stages.setdefault(name, StageState())
+            stage.state, stage.started = "running", now_iso()
+        state.save(run_dir)
+        time.sleep(float(seconds))
+
+
 def main(argv) -> int:
     args = parse(argv)
     if args.cmd != "run":
@@ -60,7 +100,6 @@ def main(argv) -> int:
     (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")
     stages = {name: StageState() for name in args.stages.split(",")}
     first = stages[args.stages.split(",")[0]]       # the first stage is the one under way
-    first.state, first.started = "running", now_iso()
     state = RunState(id=args.run_id, range=args.range, profile=args.profile, started=now_iso(),
                      scanner_ip="192.0.2.6", privileged=False, stages=stages, state="running",
                      site=args.site, engagement=args.engagement, scope_sha256=None,
@@ -68,13 +107,19 @@ def main(argv) -> int:
                      # group leader against this before killing it: our sleep has to be in there
                      tools={"sleep": {"path": shutil.which("sleep") or "/bin/sleep",
                                       "version": None, "privileged": False}})
-    state.save(run_dir)
+    late_handler = os.environ.get("FAKE_LATE_HANDLER")
+    if late_handler is not None:                    # run.json `running`, no stage started yet
+        state.save(run_dir)
+        time.sleep(float(late_handler))
     if os.environ.get("FAKE_FINISH") == "1":
+        first.state, first.started = "running", now_iso()
         state.state, state.finished = "done", now_iso()
         for stage in state.stages.values():
             stage.state = "done"
         state.save(run_dir)
         return 0
+    tools: list[subprocess.Popen] = []              # filled once the first stage runs
+
     def spawn_tool() -> subprocess.Popen:
         """One tool-like child, in its own session so its pid is its pgid, as the guard records it."""
         tool = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL,
@@ -82,43 +127,98 @@ def main(argv) -> int:
                                 start_new_session=True)
         with open(run_dir / "tool-pgids", "a") as pgids:           # pgid == pid: new session
             pgids.write(f"{tool.pid}\n")
+        tools.append(tool)
         return tool
 
-    sleeper = spawn_tool()
-    if os.environ.get("FAKE_JUNK_PIDS") == "1":
-        # one line that is not a pid at all, as a torn append would leave: no group to kill
-        with open(run_dir / "tool-pgids", "a") as pgids:
-            pgids.write("not-a-pid\n")
+    sigint_log = os.environ.get("FAKE_SIGINT_LOG")
+
+    def log_sigint() -> None:
+        if sigint_log:
+            with open(sigint_log, "a") as log:
+                log.write("sigint\n")
+
+    def kill_own_tools() -> None:
+        for tool in list(tools):
+            try:
+                os.killpg(tool.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            tool.wait()                       # a group whose leader is a zombie still answers
+
+    def finish(run_state: str, reason: str | None) -> None:
+        state.state, state.finished = run_state, now_iso()
+        for stage in state.stages.values():
+            if run_state == "done":
+                stage.state = "done"
+            elif stage.state == "running":
+                stage.state, stage.reason = "stopped", reason
+        state.save(run_dir)
 
     def stop_on_sigint(*_):
         """What the guard does: kill the tool's group, reap it, mark the run stopped, leave."""
-        try:
-            os.killpg(sleeper.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        sleeper.wait()                            # a group whose leader is a zombie still answers
-        state.state, state.finished = "stopped", now_iso()
+        log_sigint()
+        kill_own_tools()
+        finish("stopped", "interrupted")
+        raise SystemExit(1)
+
+    def leave_a_tool(*_):
+        """An engine that dies on the stop before it stops anything: its tool scans on."""
+        log_sigint()
+        os._exit(1)
+
+    post_stage = os.environ.get("FAKE_POST_STAGE")
+
+    def post_scan_on_sigint(*_):
+        """The engine after its stop: the tools are gone, the local post-scan stages still run."""
+        log_sigint()
+        kill_own_tools()
         for stage in state.stages.values():
             if stage.state == "running":
                 stage.state, stage.reason = "stopped", "interrupted"
-        state.save(run_dir)
+        post_steps(state, run_dir, post_stage)
+        finish("stopped", "interrupted")
         raise SystemExit(1)
+
+    def done_on_sigint(*_):
+        """The scan finished while the stop was on its way."""
+        log_sigint()
+        kill_own_tools()
+        finish("done", None)
+        raise SystemExit(0)
 
     late_after = os.environ.get("FAKE_LATE_TOOL")   # seconds, or None: no second tool
 
     def ignore_and_start_one_more_tool(*_):
         """Still ignoring the stop, and one tool starts `late_after` s into it: a stop that reads
         tool-pgids once has already looked, so it would leave this group running."""
+        log_sigint()
         threading.Timer(float(late_after), spawn_tool).start()
 
+    def ignore(*_):
+        log_sigint()
+
     ignoring = os.environ.get("FAKE_IGNORE_SIGINT") == "1"    # only the manager's kill stops it
-    if ignoring and late_after is not None:
-        signal.signal(signal.SIGINT, ignore_and_start_one_more_tool)
+    if ignoring:
+        handler = ignore_and_start_one_more_tool if late_after is not None else ignore
+    elif os.environ.get("FAKE_LEAVE_TOOL") == "1":
+        handler = leave_a_tool
+    elif post_stage is not None:
+        handler = post_scan_on_sigint
+    elif os.environ.get("FAKE_DONE_ON_SIGINT") == "1":
+        handler = done_on_sigint
     else:
-        signal.signal(signal.SIGINT, signal.SIG_IGN if ignoring else stop_on_sigint)
+        handler = stop_on_sigint
+    signal.signal(signal.SIGINT, handler)           # before any stage starts (I-2)
+    first.state, first.started = "running", now_iso()
+    first.counts.update(estimate_counts())
+    state.save(run_dir)
+    spawn_tool()
+    if os.environ.get("FAKE_JUNK_PIDS") == "1":
+        # one line that is not a pid at all, as a torn append would leave: no group to kill
+        with open(run_dir / "tool-pgids", "a") as pgids:
+            pgids.write("not-a-pid\n")
     while True:
         time.sleep(0.1)
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

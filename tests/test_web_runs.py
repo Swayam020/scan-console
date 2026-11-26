@@ -16,13 +16,16 @@ import re
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 from fastapi.testclient import TestClient
 
+from app import scanprogress
 from app.main import create_app
 from app.manager import ScanRequest
 from scanengine.run import RunState, StageState
+from test_manager_quickstart import plants  # noqa: F401  (a live outside engine, T2 xhigh I-1)
 
 SITE = "lab"
 OTHER = "other"                             # a second site, for the run listing
@@ -123,9 +126,15 @@ class FakeProc:
     def __init__(self):
         self.pid = 424242                       # nothing lives behind it: every kill misses
         self._done = threading.Event()
+        self.signals: list[int] = []
 
     def poll(self):
         return 0 if self._done.is_set() else None
+
+    def send_signal(self, sig):
+        """Popen's seam for Stop's SIGINT: recorded, never delivered (no process is behind the pid)."""
+        if self.poll() is None:
+            self.signals.append(sig)
 
     def wait(self, timeout=None):
         if timeout is not None:
@@ -262,11 +271,11 @@ def test_an_active_run_page_offers_stop_and_carries_the_poller_hooks(tmp_path, m
     assert re.search(r'<tr[^>]*\bdata-stage="discover"', body)   # the row app.js patches
     assert 'class="log-tail"' in body
     assert "engine: starting discover" in body              # the tail is on the page
-    form = re.search(rf'<form\b[^>]*action=["\']/runs/{SITE}/{RUN_ID}/stop["\'][^>]*>', body)
-    assert form, "no Stop form posting to this run"             # shown while the run is active
-    assert 'method="post"' in form.group(0)
-    assert f'value="{app.state.console.token}"' in body         # it carries the form token
-    assert "Stop" in body
+    # P2 §7.3: no form posting to the classic …/stop route; one stop block that runstop.js (loopback) fills
+    assert not re.search(rf'action=["\']/runs/{SITE}/{RUN_ID}/stop["\']', body)
+    assert body.count("data-stop ") == 1 and "data-stop-open" in body and "Stop scan" in body
+    assert f'value="{app.state.console.token}"' in body         # the stop block carries the form token
+    assert '<script type="module" src="/static/ui/analyst/scan/runstop.js"></script>' in body
     launcher.procs[0].finish()
 
 
@@ -286,8 +295,7 @@ def test_a_run_whose_engine_has_not_written_its_folder_yet_reads_as_starting(tmp
     tag = section_tag(body)
     assert 'data-run-state="running"' in tag                   # so app.js keeps polling
     assert 'data-run-rendered-state="starting"' in tag         # … and knows to reload once it can
-    form = re.search(rf'<form\b[^>]*action=["\']/runs/{SITE}/{RUN_ID}/stop["\'][^>]*>', body)
-    assert form and 'method="post"' in form.group(0)           # and it can already be stopped
+    assert body.count("data-stop ") == 1                       # and its stop block is there (runstop.js fills it)
     assert launcher.envs[0]["SCAN_RUNS_DIR"] == str(tmp_path / "runs")  # the engine was told where
     status = client.get(f"/runs/{SITE}/{RUN_ID}/status").json()
     assert status["state"] == "starting"                       # until run.json exists, that is all
@@ -739,3 +747,181 @@ def test_a_finished_run_with_a_partial_versions_stage_matches_the_live_poller(tm
     assert stages_kpi(body) == (5, 5)
     assert stages_note(body) == "1 stage partial"
     assert 'class="stages-meter" style="width: 100%"' in body
+
+
+# --- P2 Task 2: `own` on the run page's status (S7, P2-AFTER-START-26N) ---------------------------
+
+OWN_KEYS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}
+
+
+def _wait(predicate, timeout: float = 10.0) -> bool:
+    deadline = datetime.now().timestamp() + timeout
+    while datetime.now().timestamp() < deadline:
+        if predicate():
+            return True
+        threading.Event().wait(0.05)
+    return bool(predicate())
+
+
+def test_run_status_own_only_for_this_consoles_live_run(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    runs = tmp_path / "runs"
+    start_active_run(app, runs)                    # this console's own run (first: a live run refuses it)
+    plant_run(runs, DONE_ID)                                            # a finished run, same site
+    (runs / OTHER).mkdir()
+    plant_run(runs, RUNNING_ID, site=OTHER, state="running", stages=RUNNING_STAGES,
+              pid=os.getpid())               # a run not this console's (this pid reads as no engine)
+
+    own = client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"]
+    assert own == {"kind": "classic", "stoppable": True, "stopping": False, "stop_failed": False,
+                   "stop_phase": None}
+    assert set(own) == OWN_KEYS                                         # no pid, no path
+    assert all(v is None or isinstance(v, (bool, str)) for v in own.values())
+    for site, run_id in ((SITE, DONE_ID), (OTHER, RUNNING_ID)):         # finished; not this console's
+        body = client.get(f"/runs/{site}/{run_id}/status").json()
+        assert body["own"] is None, (site, run_id)
+
+    launcher.procs[0].finish()                                          # this run is over now
+    assert _wait(lambda: app.state.manager._active is None)
+    assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"] is None
+    body = client.get(f"/runs/{OTHER}/{RUNNING_ID}/status").json()      # the CLI run, nothing of ours
+    assert body["state"] == "running" and body["own"] is None
+
+
+def test_run_status_own_is_the_slot_of_the_same_run_id_only(tmp_path, monkeypatch):
+    """A run id this console's slot does not name is null, even on the slot's own site."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    runs = tmp_path / "runs"
+    start_active_run(app, runs)
+    plant_run(runs, RUNNING_ID, state="running", stages=RUNNING_STAGES, pid=os.getpid())
+    assert client.get(f"/runs/{SITE}/{RUNNING_ID}/status").json()["own"] is None
+    assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"]["kind"] == "classic"
+    launcher.procs[0].finish()
+
+
+def test_a_readonly_console_status_carries_no_own_key(tmp_path, monkeypatch):
+    """Belt and braces behind LAN_ROUTE_PATTERNS (the LAN app never routes /status): a read-only
+    console's status has no `own` key at all, not even null (pen condition, 26 Nov)."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    start_active_run(app, tmp_path / "runs")
+    assert "own" in client.get(f"/runs/{SITE}/{RUN_ID}/status").json()
+    app.state.console.readonly = True
+    try:
+        assert "own" not in client.get(f"/runs/{SITE}/{RUN_ID}/status").json()
+    finally:
+        app.state.console.readonly = False
+        launcher.procs[0].finish()
+
+
+def test_status_carries_progress_for_a_running_run(tmp_path, monkeypatch):
+    """P2 Task 3: the running step's plain name and its own estimate; the done run's are null."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    # the clock the route reads, 40 s into a 100 s estimate (T3 M-4: never the real clock)
+    monkeypatch.setattr(scanprogress, "time",
+                        SimpleNamespace(time=lambda: datetime.fromisoformat(STARTED).timestamp() + 40))
+    stages = {"discover": StageState(state="running", started=STARTED, counts={"estimate_s": 100})}
+    plant_run(tmp_path / "runs", RUNNING_ID, state="running", stages=stages, pid=os.getpid())
+    progress = client.get(f"/runs/{SITE}/{RUNNING_ID}/status").json()["progress"]
+    assert progress == {"step_name": "Finding devices on the network", "step_pct": 40, "step_over": False}
+    plant_run(tmp_path / "runs", DONE_ID)
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/status").json()["progress"] == {
+        "step_name": None, "step_pct": None, "step_over": False}
+
+
+def test_run_status_own_is_null_for_a_live_outside_run_a_held_answer_and_an_exited_child(tmp_path, monkeypatch,
+                                                                                        plants):
+    """T2 xhigh I-1, N-1: the cases that reach `_own`'s guards: a run whose engine is a live process this
+    console did not start; a held answer naming a finished run of this site (phase `answered`, here true);
+    this console's slot whose child has exited but is not reaped yet."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    runs, m = tmp_path / "runs", app.state.manager
+    engine = plants.module_form()                                       # a live outside engine
+    (runs / OTHER).mkdir()
+    plant_run(runs, RUNNING_ID, site=OTHER, state="running", stages=RUNNING_STAGES, pid=engine.pid)
+    assert m.quickstart_phase()["here"] is False                       # it is the phase's run
+    body = client.get(f"/runs/{OTHER}/{RUNNING_ID}/status").json()
+    assert body["state"] == "running" and body["own"] is None
+    engine.kill()
+    engine.wait(timeout=30)
+
+    plant_run(runs, DONE_ID)                                            # a held answer for a done run
+    m.last_answer = {"run_id": DONE_ID, "site": SITE, "object": {"status": "ran"}, "rc": 0,
+                     "finished_at": FINISHED, "remove": (), "new_site": False, "use_site": None,
+                     "token": None, "log_tail": None}
+    phase = m.quickstart_phase()
+    assert (phase["phase"], phase["here"], phase["site"], phase["run_id"]) == ("answered", True, SITE, DONE_ID)
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/status").json()["own"] is None
+    m.last_answer = None
+
+    class Exited:                                                       # exited, its watcher not run yet
+        pid = 424243
+
+        def poll(self):
+            return 0
+    plant_run(runs, RUN_ID, state="running", stages=RUNNING_STAGES)
+    m._active = {"site": SITE, "run_id": RUN_ID, "proc": Exited()}
+    assert m.quickstart_phase()["here"] is True and m.quickstart_phase()["kind"] == "classic"
+    assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"] is None
+    m._active = None
+
+
+def test_lan_never_gets_the_token_or_own(tmp_path, monkeypatch):
+    """P2 S7, pen condition 26 Nov: with this console's own run live, a LAN app over the same roots answers its run page
+    and /status with no console token, no `own` and no stop block, whatever status it answers."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    start_active_run(app, tmp_path / "runs")
+    token = app.state.console.token
+    assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"] is not None     # loopback: its own run
+    lan_app = create_app(tmp_path / "runs", tmp_path / "sites", port=8765, lan_addr="192.0.2.83", lan_password="pw")
+    lan = TestClient(lan_app, base_url="http://192.0.2.83:8765")
+    try:
+        for path in (f"/runs/{SITE}/{RUN_ID}", f"/runs/{SITE}/{RUN_ID}/status"):
+            for auth in (None, ("analyst", "pw")):
+                r = lan.get(path, auth=auth)
+                assert all(t not in r.text for t in (token, lan_app.state.console.token) if t), (path, r.status_code)
+                assert "data-stop" not in r.text and '"own"' not in r.text, (path, r.status_code)
+                assert "runstop.js" not in r.text, (path, r.status_code)
+    finally:
+        launcher.procs[0].finish()
+
+
+def test_a_failed_stop_is_said_above_the_end_view_escaped(tmp_path, monkeypatch):
+    """P2 final I-1, P2-FINAL-RULINGS-26N: a run whose stop did not confirm it stopped (`failed_stop` names it) reads, on
+    its end view too, the fail-closed line first, above the head that says "Stopped"; the note is escaped; nothing on a
+    read-only console, and nothing for a run with no failed stop."""
+    app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, state="stopped")
+    assert 'id="stop-failed"' not in client.get(f"/runs/{SITE}/{DONE_ID}").text           # no failed stop: no line
+    asked = []
+
+    def failed_stop(site, run_id):
+        asked.append((site, run_id))
+        return "<b>a stopped scan left a tool running</b>" if (site, run_id) == (SITE, DONE_ID) else None
+    monkeypatch.setattr(app.state.manager, "failed_stop", failed_stop)
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert (SITE, DONE_ID) in asked
+    assert body.index('id="stop-failed"') < body.index('class="page-head"') < body.index("Stopped")
+    line = body[body.index('id="stop-failed"'):body.index("</p>", body.index('id="stop-failed"'))]
+    assert "The scan did not confirm it stopped. Stop it by hand:" in line
+    assert f"<code>runs/{SITE}/{DONE_ID}/engine.pid</code>" in line
+    assert "&lt;b&gt;a stopped scan left a tool running&lt;/b&gt;" in line and "<b>" not in line   # escaped
+    app.state.console.readonly = True
+    try:
+        assert 'id="stop-failed"' not in client.get(f"/runs/{SITE}/{DONE_ID}").text
+    finally:
+        app.state.console.readonly = False
+
+
+def test_a_read_only_console_renders_no_stop_block(tmp_path, monkeypatch):
+    """P2 final N-1: behind LAN_ROUTE_PATTERNS, a read-only console's live run page has no stop block, no manual line
+    and no Stop script (the analyst bundle is not mounted there)."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    start_active_run(app, tmp_path / "runs")
+    assert "data-stop " in client.get(f"/runs/{SITE}/{RUN_ID}").text
+    app.state.console.readonly = True
+    try:
+        body = client.get(f"/runs/{SITE}/{RUN_ID}").text
+        assert "data-stop" not in body and "runstop.js" not in body and 'id="stop-failed"' not in body
+    finally:
+        app.state.console.readonly = False
+        launcher.procs[0].finish()
