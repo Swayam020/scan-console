@@ -108,9 +108,13 @@ export function mount(host, feed, ctx) {
         <div class="f"><label>Format</label><div class="seg" role="group"><button data-soon="A PDF report." >PDF</button>${ctx.lan ? '' : '<button data-soon="Every match as a CSV file.">CSV</button>'}</div></div></div>
         <p class="rp-empty">No scheduled reports yet. Once repeating scans are on, each report arrives by email and is kept here.</p></div></section>`;
 
+    // P2b (UI-TABS-26N, compliance): one honest line, no pack and no number until findings are mapped to a framework (CMP1, Later)
+    const comply = `<section class="panel rp-comply"><div class="panel-h"><h2>Compliance packs</h2><span class="pill planned">Later</span></div>
+      <div class="panel-b"><p class="steel">Not set up yet. A compliance pack maps this scan's findings to a framework you follow; none is mapped today, so this report makes no compliance claim.</p></div></section>`;
+
     const html = `<div class="page-head"><div><h1>Reports</h1><p>The report for each scan of this site, to open, download or compare.</p></div>
       <button class="btn small soon" data-soon="Downloads every report of this site as one bundle.">Download all</button></div>
-      ${hero}${history}<section class="panel rp-runs"><div class="panel-h"><h2>Scans of this site</h2></div><div class="panel-b">${ui.runList() || '<p class="muted">No scan folders yet.</p>'}</div></section><div class="rp-grid">${cover}${sched}</div>`;
+      ${hero}${history}<section class="panel rp-runs"><div class="panel-h"><h2>Scans of this site</h2></div><div class="panel-b">${ui.runList() || '<p class="muted">No scan folders yet.</p>'}</div></section><div class="rp-grid">${cover}${sched}</div>${comply}`;
     if (html === last) return; last = html; root.innerHTML = html;
   }
 

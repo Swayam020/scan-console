@@ -48,3 +48,11 @@ def test_ai_and_mcp_services_come_from_engine_records_only():
     assert "const webRan = ['checked', 'partly checked'].includes(feed.state.coverage?.web?.word);" in ai
     assert "the port ${esc(AI_PORTS[pt.port])} uses" in ai                   # a port is a hint, said as one
     assert "${webRan ? ', and the web check" in ai and "${aiHTML()}" in sv
+
+
+def test_reports_makes_no_compliance_claim():
+    """UI-TABS-26N (compliance as a Reports line, CMP1 Later): not set up, no pack, no number."""
+    rp = (REPO / "app/static/ui/pages/reports.js").read_text()
+    line = rp[rp.index("const comply = `"):rp.index("</section>`;", rp.index("const comply = `"))]
+    assert "Not set up yet." in line and "this report makes no compliance claim" in line and "${" not in line
+    assert "${cover}${sched}</div>${comply}`;" in rp
