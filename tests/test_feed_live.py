@@ -365,6 +365,56 @@ def test_the_vendor_table_is_read_once_per_file_state(tmp_path, monkeypatch):
     assert record["vendor"] == "Synthetic Vendor" and len(reads) == 1
 
 
+# -- the live fragile flag and the CLI's run_scope cannot drift (the pen, LAN-LIVE-26N) ------------------
+# The app builds a live run's fragile list itself (it does not import the CLI, which pulls in the guard);
+# this runs both on the same run folders and asserts they agree: both refuse the same records, and where
+# both build a scope, every address reads fragile in one exactly when it does in the other.
+_VALID = {"signature": "printer", "why": "synthetic"}
+AUTO_RECORDS = {
+    "absent": None, "empty": {}, "one": {"192.0.2.2": _VALID},
+    "two": {"192.0.2.2": _VALID, "192.0.2.3": {"signature": "camera", "why": "synthetic"}},
+    "a list": ["192.0.2.2"], "a string": "192.0.2.2", "entry not a mapping": {"192.0.2.2": "printer"},
+    "blank signature": {"192.0.2.2": {"signature": " ", "why": "w"}},
+    "no why": {"192.0.2.2": {"signature": "s"}}, "signature not text": {"192.0.2.2": {"signature": 5, "why": "w"}},
+    "not an address": {"not-an-ip": _VALID}, "ipv6": {"2001:db8::1": _VALID},
+    "a network": {"192.0.2.0/30": _VALID},
+}
+ACCEPTED = {"absent", "empty", "one", "two"}
+PROBES = [*live_fixture.addresses(20), ui_fixture.FRAGILE_ID, live_fixture.DENIED, "198.51.100.5", "203.0.113.9"]
+
+
+@pytest.mark.parametrize("ranges", [None, ["192.0.2.0/28"]])
+@pytest.mark.parametrize("record", list(AUTO_RECORDS))
+def test_the_live_fragile_list_agrees_with_cli_run_scope(tmp_path, record, ranges):
+    from scanengine.cli import run_scope
+    from scanengine.run import RunState
+    from scanengine.site import load_site
+    run_dir = plant_live(tmp_path, 3)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw.pop("auto_fragile", None)
+    if AUTO_RECORDS[record] is not None:
+        raw["auto_fragile"] = AUTO_RECORDS[record]
+    if ranges is not None:
+        raw["ranges"] = ranges
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    cli_scope, why = run_scope(load_site(ui_fixture.SITE, tmp_path / "sites"), RunState.load(run_dir))
+    try:
+        app_scope = feedview._live_scope(tmp_path / "sites", ui_fixture.SITE,
+                                         live_status(run_dir).get("auto_fragile"))
+    except feedview._Unjudged:
+        app_scope = None
+    assert (app_scope is None) == (cli_scope is None), (record, why)
+    assert (cli_scope is not None) == (record in ACCEPTED), (record, why)       # never vacuous
+    if cli_scope is not None:
+        assert {ip: app_scope.is_fragile(ip) for ip in PROBES} == {ip: cli_scope.is_fragile(ip) for ip in PROBES}
+    # and the feed draws what that scope says: a refused record draws no device at all
+    devices = {e["id"]: e["record"]["fragile"] for e in of(snap(tmp_path, run_dir), "device")}
+    if cli_scope is None:
+        assert devices == {}
+    else:
+        assert devices == {ip: cli_scope.is_fragile(ip) for ip in devices} and len(devices) == 6
+
+
 # -- end to end on the fake engine -----------------------------------------------------------------------
 
 def wait_on(proc: subprocess.Popen, predicate, timeout: float = WAIT) -> bool:
