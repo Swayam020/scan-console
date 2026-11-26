@@ -12,6 +12,13 @@ Stage files are not written atomically: a JSON decode error means "not yet". `Fi
 last good parse of a file keyed on (path, mtime, size) and returns `NOT_YET` when there never was
 one, and the site's `audit.jsonl` is tailed by byte offset, filtered on the run id. `lan_view`
 (below) makes the client's copy of this shape; nothing else here is sent to a client as is.
+
+A live run (P2b, spec §5.4 "Live device events"): while the run is `starting` or `running` and has no
+readable `inventory.json` yet (analyse writes it), its devices are built from the per-stage files as
+they land (`hosts.json`, `ports.json`, `versions.json`, ...) by the engine's own `inventory.build`,
+memoised on every input's (mtime, size), so a poll of an unchanged run builds nothing. A device appears
+when hosts.json lists it, an area's updates when its stage is done; no event is invented. A stage file
+that cannot be parsed yet keeps the last good build, else reads "not yet" (never 0, never a 500).
 """
 import ipaddress
 import json
@@ -27,6 +34,7 @@ from pathlib import Path
 from app.manager import STAGE_LOGS
 from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
+from scanengine import inventory, oui
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
@@ -84,6 +92,72 @@ STAGE_CATALOG = {'discover': {'plain': 'Finding devices on the network',
  'report': {'plain': 'Building the report',
             'tool': 'report builder',
             'does': 'Builds the HTML and PDF report.'}}
+
+# -- live runs (P2b) ---------------------------------------------------------------------------------
+OUI_PATH = oui.DEFAULT_OUI             # the vendor table the engine's analyse reads (scan update-oui)
+# every file inventory.build reads, and run.json (its `started`, the auto-fragile record): the key a
+# live build is memoised on
+LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
+               "nuclei.jsonl", "httpx.json", inventory.AGENTS_JSON, inventory.AGENTS_TXT)
+SCOPE_FILES = ("site.yml", "scope.allow", "scope.deny", "scope.fragile")
+# what inventory.build raises on a stage file that is half written or not the shape it reads
+LIVE_BUILD_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError)
+
+
+class _Unjudged(Exception):
+    """The fragile list of a live run cannot be made: no device is drawn (fail closed)."""
+
+
+def _live_scope(sites_root: Path, site: str, auto) -> object:
+    """The site's scope with this run's auto-fragile hosts, for the one thing a live device takes
+    from it: its fragile flag (a fragile host gets no version, web or TLS probe, and is drawn so).
+    The record is checked as `scanengine.cli.run_scope` checks it (a mapping of entries, each with a
+    non-blank `signature` and `why`); one that cannot be applied whole is `_Unjudged`, never a device
+    drawn as an ordinary one. The app does not import the CLI (it pulls in the guard)."""
+    try:
+        scope = load_site(site, sites_root).scope()
+    except (SiteError, OSError, ValueError) as exc:
+        raise _Unjudged from exc
+    if auto is None:
+        return scope
+    if not isinstance(auto, dict) or not all(
+            isinstance(e, dict) and all(isinstance(e.get(k), str) and e[k].strip() for k in ("signature", "why"))
+            for e in auto.values()):
+        raise _Unjudged
+    try:
+        return scope.with_auto_fragile(list(auto))
+    except (TypeError, ValueError) as exc:
+        raise _Unjudged from exc
+
+
+_OUI_LOCK = threading.Lock()
+_OUI: dict = {"key": None, "table": {}}
+
+
+def _oui_table() -> dict:
+    """The vendor table at OUI_PATH (3.8 MB as `scan update-oui` installs it), read once per
+    (path, mtime, size): a web step's growing nuclei.jsonl rebuilds the devices at every poll, never
+    the table. No table, or one that cannot be read: {} (vendors read "Unknown vendor")."""
+    path = Path(OUI_PATH)
+    key = (path, _stat_key(path))
+    with _OUI_LOCK:
+        if _OUI["key"] == key:
+            return _OUI["table"]
+        try:
+            table = oui.load_oui(path)
+        except (OSError, ValueError, UnicodeDecodeError):
+            table = {}
+        _OUI.update(key=key, table=table)
+        return table
+
+
+def _stat_key(path: Path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
 
 # -- coverage words (spec §5.4) -------------------------------------------------------------------
 CHECKED, BEING, WAITING, PARTLY, NOT_CHECKED = (
@@ -177,6 +251,8 @@ class FileMemo:
         self._json: dict[Path, tuple] = {}
         self._good: dict[Path, object] = {}
         self._audit: dict[tuple, _AuditState] = {}
+        self._live: dict[Path, tuple] = {}
+        self._live_good: dict[Path, list] = {}
 
     def _evict(self, table: dict) -> None:
         while len(table) > self.max_entries:
@@ -235,6 +311,40 @@ class FileMemo:
             self._audit[(path, run_id)] = state
             self._evict(self._audit)
             return list(state.lines)
+
+
+    def live_devices(self, run_dir: Path, sites_root: Path, site: str, auto):
+        """A live run's devices from its stage files (`inventory.build`), memoised on every input's
+        (mtime, size): None before hosts.json exists; a build that trips on a half-written file is the
+        last good one, else NOT_YET; a fragile list that cannot be made is NOT_YET, never an earlier
+        build (fail closed)."""
+        run_dir = Path(run_dir)
+        key = (tuple(_stat_key(run_dir / n) for n in LIVE_INPUTS),
+               tuple(_stat_key(Path(sites_root) / site / n) for n in SCOPE_FILES), _stat_key(Path(OUI_PATH)))
+        with self._lock:
+            hit = self._live.get(run_dir)
+            if hit is not None and hit[0] == key:
+                return hit[1]
+        if key[0][LIVE_INPUTS.index("hosts.json")] is None:
+            value, good = None, False
+        else:
+            try:
+                scope = _live_scope(Path(sites_root), site, auto)
+                try:
+                    value, good = inventory.build(run_dir, _oui_table(), scope), True
+                except LIVE_BUILD_ERRORS:
+                    value, good = None, None             # half written: the last good build, if any
+            except _Unjudged:
+                value, good = NOT_YET, False
+        with self._lock:
+            if good:
+                self._live_good[run_dir] = value
+            elif good is None:
+                value = self._live_good.get(run_dir, NOT_YET)
+            self._live[run_dir] = (key, value)
+            self._evict(self._live)
+            self._evict(self._live_good)
+            return value
 
 
 _MEMO = FileMemo()
@@ -464,8 +574,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     def read(name):
         return memo.read_json(run_dir / name) if reads else None
 
+    sites_path = Path(sites_root) if sites_root is not None else sites_dir()
     inv, vdata, fdata, ddata = (read(n) for n in
                                 ("inventory.json", "vulns.json", "findings.json", "diff.json"))
+    if state in LIVE and not isinstance(inv, list):  # before analyse: the devices the stages found so far
+        inv = memo.live_devices(run_dir, sites_path, site, (status or {}).get("auto_fragile"))
     devices = None
     if isinstance(inv, list):
         devices = sorted((d for d in inv if isinstance(d, dict) and isinstance(d.get("id"), str)),
@@ -611,8 +724,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     if state not in LIVE:
         events.append({"t": max(duration, events[-1]["t"]), "type": "done"})
 
-    site_out, engagement, scope = _site_meta(
-        Path(sites_root) if sites_root is not None else sites_dir(), site, status)
+    site_out, engagement, scope = _site_meta(sites_path, site, status)
     run = {"id": run_id, "profile": None, "started": None, "finished": None, "stage_order": [],
            "state": state,
            # whether the report files exist now: the page probes /report only when this says so (T6 sweep S1)

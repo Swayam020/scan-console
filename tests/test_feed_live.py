@@ -1,0 +1,420 @@
+"""P2b item 1: the live feed (design §5.3 P2, §5.4; the UI session's contract, P2B-SPLIT-26N).
+
+While a run is live, `feedview.snapshot` builds its devices from the per-stage files as they land,
+through the engine's own `scanengine/inventory.py`; the loopback feed carries an opaque `cursor`
+(a hash of the state: no path, no address) and, while live, `progress`. `?since=<cursor>` answers
+exactly `{"cursor", "unchanged": true}` when nothing changed, else the full snapshot with a new
+cursor; a malformed cursor is a 400. The LAN instance is unchanged here: no cursor, no progress,
+`since` a 400. Run folders are planted (tests/live_fixture.py, tests/ui_fixture.py) or written by
+tests/fake_engine.py; documentation addresses only, no network, no real scan.
+"""
+import hashlib
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import live_fixture
+import ui_fixture
+from app import feedview, web_ui
+from app.feedview import BEING, CHECKED, NOT_CHECKED, WAITING, FileMemo, snapshot
+from app.main import create_app
+from app.manager import ScanManager
+from helpers import plant_run
+from test_manager import request, runs_root, wait_until  # noqa: F401
+from test_p2_stop_end_to_end import WAIT, Rig
+
+RUN = "20261126_163000"
+STARTED = "2026-11-26T16:30:00+05:30"
+LOOPBACK = "http://127.0.0.1:8765"
+LAN_BASE = "http://192.0.2.50:8765"
+CURSOR = re.compile(r"[0-9a-f]{64}")
+AREA_OF = {"discover": "devices", "ports": "ports", "versions": "services", "vulns": "vulns",
+           "analyse": "findings"}
+
+
+@pytest.fixture(autouse=True)
+def no_vendor_table(monkeypatch, tmp_path):
+    """The live build reads the vendor table the console would; here there is none, as in the
+    fixture's own inventory (inventory.build with {}), so a live record and the analysed one agree."""
+    monkeypatch.setattr(feedview, "OUI_PATH", tmp_path / "no-oui.csv")
+
+
+def _stamp(seconds: int) -> str:
+    return f"2026-11-26T16:{30 + seconds // 60:02d}:{seconds % 60:02d}+05:30"
+
+
+def _stages(upto: int, *, last: str = "running", reason=None) -> dict:
+    """Stages of ORDER: those before `upto` done, the one at `upto` in state `last`, the rest queued."""
+    out = {}
+    for i, name in enumerate(live_fixture.ORDER):
+        entry = {"state": "queued", "reason": None, "started": None, "finished": None,
+                 "progress": None, "counts": {}}
+        if i < upto:
+            entry.update(state="done", started=_stamp(10 * i), finished=_stamp(10 * i + 10))
+        elif i == upto:
+            entry.update(state=last, started=_stamp(10 * i), reason=reason)
+            if last not in ("running", "queued"):
+                entry["finished"] = _stamp(10 * i + 5)
+        out[name] = entry
+    return out
+
+
+def plant_live(root: Path, upto: int, n: int = 6, *, state: str = "running", stages=None,
+               files_upto: int | None = None) -> Path:
+    """A run of `state` whose stages before `upto` are done, with their files (or those before
+    `files_upto`), and the one at `upto` running."""
+    scope = live_fixture.site_scope(root)
+    files = live_fixture.stage_files(n, scope)
+    have = upto if files_upto is None else files_upto
+    bodies = {name: json.dumps(body) for stage in live_fixture.ORDER[:have]
+              for name, body in files[stage].items()}
+    site_dir = Path(root) / "runs" / ui_fixture.SITE
+    run_dir = site_dir / RUN
+    if run_dir.exists():
+        for p in run_dir.iterdir():
+            p.unlink()
+        run_dir.rmdir()
+    return plant_run(site_dir, RUN, files=bodies, state=state, profile="standard", started=STARTED,
+                     finished=None if state == "running" else _stamp(60), engagement=ui_fixture.EID,
+                     extra={"stages": stages if stages is not None else _stages(upto)})
+
+
+def live_status(run_dir: Path, *, state: str | None = "running") -> dict:
+    """manager.status of the planted run, its state set as a live engine's would read (the fake
+    engine end to end below has the real one)."""
+    status = ScanManager(run_dir.parents[1]).status(run_dir.parent.name, run_dir.name)
+    return {**status, "state": state} if state is not None else status
+
+
+def snap(root, run_dir, *, memo=None, state="running") -> dict:
+    return snapshot(run_dir.parents[1], run_dir.parent.name, run_dir.name, live_status(run_dir, state=state),
+                    memo=memo or FileMemo(), sites_root=Path(root) / "sites")
+
+
+def of(s: dict, kind: str, **match) -> list[dict]:
+    return [e for e in s["events"] if e["type"] == kind and all(e.get(k) == v for k, v in match.items())]
+
+
+def tree(root: Path) -> dict:
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(Path(root).rglob("*")) if p.is_file()}
+
+
+# -- the live snapshot (feedview) ----------------------------------------------------------------------
+
+def test_a_live_run_grows_stage_by_stage(tmp_path):
+    seen = []
+    for k, stage in enumerate(live_fixture.ORDER):
+        s = snap(tmp_path, plant_live(tmp_path, k))
+        assert s["coverage"][AREA_OF[stage]]["word"] == BEING, (stage, s["coverage"])
+        later = [AREA_OF[n] for n in live_fixture.ORDER[k + 1:]]
+        assert all(s["coverage"][a]["word"] == WAITING for a in later), s["coverage"]
+        assert not of(s, "done")                                  # a live run has no end yet
+        seen.append((len(of(s, "device")), len(of(s, "update", what="ports")),
+                     len(of(s, "update", what="services"))))
+    # discover running: no device yet; then every device, its ports, then (versions done) its services
+    assert seen == [(0, 0, 0), (6, 0, 0), (6, 6, 0), (6, 6, 6), (6, 6, 6)]
+
+
+def test_a_live_device_is_the_analysed_one(tmp_path):
+    """Before analyse, the live devices are what analyse will write (the engine's builder, both)."""
+    live = snap(tmp_path, plant_live(tmp_path, 4))                      # analyse running
+    final = snap(tmp_path, plant_live(tmp_path, 5, state="done", stages=_stages(5)), state=None)
+    assert final["run"]["state"] == "done"
+    pick = ("device", "update")
+    assert [e for e in live["events"] if e["type"] in pick] == \
+           [e for e in final["events"] if e["type"] in pick and e.get("what") != "role"]
+
+
+def test_the_live_build_keeps_the_fragile_list(tmp_path):
+    s = snap(tmp_path, plant_live(tmp_path, 3, n=254))
+    record = next(e["record"] for e in of(s, "device", id=ui_fixture.FRAGILE_ID))
+    assert record["fragile"] is True and len(of(s, "device")) == 254
+    assert not of(s, "update", id=ui_fixture.FRAGILE_ID, what="services")
+
+
+def test_a_run_folder_with_auto_fragile_hosts_marks_them(tmp_path):
+    run_dir = plant_live(tmp_path, 3)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["auto_fragile"] = {"192.0.2.2": {"signature": "printer", "why": "synthetic"}}
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    record = next(e["record"] for e in of(snap(tmp_path, run_dir), "device", id="192.0.2.2"))
+    assert record["fragile"] is True
+
+
+def test_an_unusable_auto_fragile_record_shows_no_device_fail_closed(tmp_path):
+    """The fragile flag cannot be judged: no live device is drawn (never one drawn as probed)."""
+    run_dir = plant_live(tmp_path, 3)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["auto_fragile"] = ["192.0.2.2"]
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    s = snap(tmp_path, run_dir)
+    assert not of(s, "device") and s["totals"]["devices_found"] is None
+    assert s["coverage"]["devices"]["word"] == NOT_CHECKED
+
+
+@pytest.mark.parametrize("torn", ["hosts.json", "ports.json"])
+def test_a_half_written_stage_file_reads_not_yet(tmp_path, torn):
+    run_dir = plant_live(tmp_path, 2)                                  # versions running
+    memo = FileMemo()
+    good = snap(tmp_path, run_dir, memo=memo)
+    (run_dir / torn).write_text('{"192.0.2.1": [{"po')
+    kept = snap(tmp_path, run_dir, memo=memo)
+    assert of(kept, "device") == of(good, "device") and of(kept, "update") == of(good, "update")
+    fresh = snap(tmp_path, run_dir)                                    # no earlier good read
+    assert not of(fresh, "device") and fresh["totals"]["devices_found"] is None    # never 0
+    assert fresh["coverage"]["devices"] == {"word": NOT_CHECKED, "state": "unreadable",
+                                            "reason": fresh["coverage"]["devices"]["reason"]}
+
+
+def test_a_stopped_run_reads_not_checked(tmp_path):
+    # stopped during versions; the engine's post-scan steps did not run: nothing past ports is claimed
+    stages = _stages(2, last="stopped", reason="interrupted")
+    s = snap(tmp_path, plant_live(tmp_path, 2, state="stopped", stages=stages), state=None)
+    assert s["run"]["state"] == "stopped"
+    for area in ("services", "vulns", "findings"):
+        assert s["coverage"][area]["word"] == NOT_CHECKED, (area, s["coverage"][area])
+    assert s["totals"]["matches"] is None and of(s, "done")
+    # the engine's own stop: vulns and analyse still ran, so the devices are there; services are not
+    stages = {**_stages(5), "versions": {**_stages(2, last="stopped", reason="interrupted")["versions"]}}
+    s = snap(tmp_path, plant_live(tmp_path, 5, state="stopped", stages=stages), state=None)
+    assert s["coverage"]["devices"]["word"] == CHECKED and s["coverage"]["services"]["word"] == NOT_CHECKED
+    assert len(of(s, "device")) == 6
+
+
+def test_a_live_snapshot_writes_nothing(tmp_path):
+    run_dir = plant_live(tmp_path, 3)
+    before = tree(tmp_path)
+    snap(tmp_path, run_dir)
+    snap(tmp_path, run_dir)
+    assert tree(tmp_path) == before
+
+
+# -- the route: cursor, since, progress ------------------------------------------------------------------
+
+@pytest.fixture
+def make_app(tmp_path):
+    def make(lan: bool = False):
+        if lan:
+            app = create_app(tmp_path / "runs", tmp_path / "sites", lan_addr="192.0.2.50", lan_password="pw",
+                             port=8765)
+            client = TestClient(app, base_url=LAN_BASE)
+            client.auth = ("x", "pw")
+            return client
+        return TestClient(create_app(tmp_path / "runs", tmp_path / "sites", port=8765), base_url=LOOPBACK)
+    return make
+
+
+@pytest.fixture
+def live_route(monkeypatch):
+    """The route's run state as a live engine's would read: manager.status, its state `running`."""
+    real = web_ui._status
+
+    def running(c, site, run_id):
+        status = real(c, site, run_id)
+        return {**status, "state": "running"} if status else status
+    monkeypatch.setattr(web_ui, "_status", running)
+
+
+def feed(client, query: str = ""):
+    return client.get(f"/api/runs/{ui_fixture.SITE}/{RUN}/feed{query}")
+
+
+def test_the_feed_carries_an_opaque_cursor(tmp_path, make_app):
+    plant_live(tmp_path, 5, state="done", stages=_stages(5))
+    client = make_app()
+    first, again = feed(client), feed(client)
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+    cursor = first.json()["cursor"]
+    assert CURSOR.fullmatch(cursor) and again.json()["cursor"] == cursor          # same state, same cursor
+    for word in (ui_fixture.SITE, RUN, "192.0.2", str(tmp_path), "runs"):
+        assert word not in cursor
+    assert {k: v for k, v in first.json().items() if k != "cursor"} == json.loads(web_ui._json(snapshot(
+        tmp_path / "runs", ui_fixture.SITE, RUN, web_ui._status(client.app.state.console, ui_fixture.SITE, RUN),
+        memo=FileMemo(), sites_root=tmp_path / "sites")))
+
+
+def test_since_the_current_cursor_is_unchanged_and_carries_only_the_cursor(tmp_path, make_app):
+    plant_live(tmp_path, 5, state="done", stages=_stages(5))
+    client = make_app()
+    cursor = feed(client).json()["cursor"]
+    r = feed(client, f"?since={cursor}")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert r.json() == {"cursor": cursor, "unchanged": True}
+
+
+def test_since_an_old_cursor_is_the_full_snapshot_with_a_new_cursor(tmp_path, make_app, live_route):
+    run_dir = plant_live(tmp_path, 1)                                   # ports running
+    client = make_app()
+    old = feed(client).json()
+    run_dir = plant_live(tmp_path, 2)                                   # ports done, its file landed
+    r = feed(client, f"?since={old['cursor']}")
+    body = r.json()
+    assert r.status_code == 200 and "unchanged" not in body
+    assert body["cursor"] != old["cursor"] and CURSOR.fullmatch(body["cursor"])
+    assert set(body) == set(old) and body == feed(client).json()
+    assert len(of(body, "update", what="ports")) == 6 > len(of(old, "update", what="ports"))
+    # a well-formed cursor of no state at all: the same full snapshot (a reset)
+    assert feed(client, "?since=" + "0" * 64).json() == body
+    assert run_dir.is_dir()
+
+
+@pytest.mark.parametrize("query", ["?since=abc", "?since=", "?since", "?since=" + "a" * 63, "?since=" + "a" * 65,
+                                   "?since=" + "A" * 64, "?since=..%2F" + "a" * 61, "?since=%20" + "a" * 64,
+                                   "?since=" + "a" * 64 + "&since=" + "b" * 64])
+def test_a_malformed_cursor_is_400(tmp_path, make_app, query):
+    plant_live(tmp_path, 5, state="done", stages=_stages(5))
+    r = feed(make_app(), query)
+    assert (r.status_code, r.json()) == (400, {"detail": web_ui.BAD_CURSOR})
+    assert r.headers["cache-control"] == "no-store"
+
+
+def test_a_malformed_cursor_is_400_before_any_path_check(make_app):
+    r = make_app().get("/api/runs/lab/20261124_999999/feed?since=abc")
+    assert (r.status_code, r.json()) == (400, {"detail": web_ui.BAD_CURSOR})
+
+
+def test_a_live_run_carries_progress_and_a_finished_one_does_not(tmp_path, make_app, live_route):
+    from app.scanprogress import progress_fields
+    run_dir = plant_live(tmp_path, 1)
+    client = make_app()
+    body = feed(client).json()
+    assert body["run"]["state"] == "running"
+    status = web_ui._status(client.app.state.console, ui_fixture.SITE, RUN)
+    assert body["progress"] == progress_fields(status, run_dir)
+    assert body["progress"]["step_name"] == feedview.STAGE_CATALOG["ports"]["plain"]
+
+
+def test_a_finished_run_has_no_progress(tmp_path, make_app):
+    plant_live(tmp_path, 5, state="done", stages=_stages(5))
+    assert "progress" not in feed(make_app()).json()
+
+
+def test_an_engineless_running_folder_reads_interrupted_never_live(tmp_path, make_app):
+    """The run state is manager.status (I2): run.json says running, no engine lives, so the run is
+    interrupted, its running step "not checked", and no progress is shown."""
+    plant_live(tmp_path, 2)
+    body = feed(make_app()).json()
+    assert body["run"]["state"] == "interrupted" and "progress" not in body
+    assert body["coverage"]["services"]["word"] == NOT_CHECKED
+
+
+def test_lan_has_no_cursor_no_progress_and_since_stays_400(tmp_path, make_app, live_route):
+    plant_live(tmp_path, 2)
+    loop, lan = make_app(), make_app(lan=True)
+    cursor = feed(loop).json()["cursor"]
+    body = feed(lan).json()
+    assert body["shape"] == "lan" and "cursor" not in body and "progress" not in body
+    assert cursor not in feed(lan).text
+    for q in (f"?since={cursor}", "?since=abc", "?since"):
+        r = feed(lan, q)
+        assert (r.status_code, r.json()) == (400, {"detail": web_ui.SINCE_NOT_YET}), q
+
+
+# -- CPU per poll on 254 devices (I4) ----------------------------------------------------------------------
+
+POLL_CPU_S = 0.5                    # one poll of an unchanged live run, every file memoised
+
+
+def test_a_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route):
+    plant_live(tmp_path, 3, n=254)                                     # vulns running: 254 devices, all files
+    client = make_app()
+    cursor = feed(client).json()["cursor"]                              # the cold build
+    costs = []
+    for _ in range(5):
+        began = time.process_time()
+        r = feed(client, f"?since={cursor}")
+        costs.append(time.process_time() - began)
+        assert r.json() == {"cursor": cursor, "unchanged": True}
+    assert max(costs) < POLL_CPU_S, costs
+
+
+def test_the_live_build_is_memoised_until_a_stage_file_changes(tmp_path, monkeypatch):
+    run_dir = plant_live(tmp_path, 3, n=254)
+    calls = []
+    real = feedview.inventory.build
+    monkeypatch.setattr(feedview.inventory, "build", lambda *a, **k: calls.append(1) or real(*a, **k))
+    memo = FileMemo()
+    snap(tmp_path, run_dir, memo=memo)
+    snap(tmp_path, run_dir, memo=memo)
+    assert len(calls) == 1
+    hosts = run_dir / "hosts.json"
+    hosts.write_text(hosts.read_text().replace("tcp+arp", "arp", 1))   # a stage file changed
+    snap(tmp_path, run_dir, memo=memo)
+    assert len(calls) == 2
+
+
+def test_the_vendor_table_is_read_once_per_file_state(tmp_path, monkeypatch):
+    table = tmp_path / "oui.csv"
+    table.write_text("Registry,Assignment,Organization Name,Organization Address\n"
+                     "MA-L,00005E,Synthetic Vendor,Nowhere\n")
+    monkeypatch.setattr(feedview, "OUI_PATH", table)
+    reads = []
+    real = feedview.oui.load_oui
+    monkeypatch.setattr(feedview.oui, "load_oui", lambda *a: reads.append(1) or real(*a))
+    run_dir = plant_live(tmp_path, 3)
+    for _ in range(2):
+        hosts = run_dir / "hosts.json"
+        hosts.write_text(hosts.read_text() + " ")                       # a new build each time
+        record = next(e["record"] for e in of(snap(tmp_path, run_dir), "device", id="192.0.2.1"))
+    assert record["vendor"] == "Synthetic Vendor" and len(reads) == 1
+
+
+# -- end to end on the fake engine -----------------------------------------------------------------------
+
+def wait_on(proc: subprocess.Popen, predicate, timeout: float = WAIT) -> bool:
+    """A condition, or the engine gone (L78: a wait bound on the pid, never a bare sleep)."""
+    assert wait_until(lambda: predicate() or proc.poll() is not None, timeout)
+    return bool(predicate())
+
+
+def test_the_live_feed_on_the_fake_engine_ends_equal_to_the_finished_snapshot(tmp_path, runs_root):  # noqa: F811
+    rig = Rig(tmp_path, runs_root, "classic")
+    try:
+        scope = live_fixture.site_scope(tmp_path)
+        files = live_fixture.write_stage_dirs(tmp_path / "stage-files", 6, scope)
+        gate = tmp_path / "gate"
+        rig.classic.env = {"FAKE_RUNS": str(runs_root), "FAKE_STAGE_FILES": str(files), "FAKE_GATE": str(gate)}
+        site, run_id = rig.manager.start(request(stages=list(live_fixture.ORDER)))
+        proc = rig.manager._active["proc"]
+        run_dir = runs_root / site / run_id
+
+        def stage_state(name):
+            try:
+                return json.loads((run_dir / "run.json").read_text())["stages"][name]["state"]
+            except (OSError, ValueError, KeyError):
+                return None
+
+        url = f"/api/runs/{site}/{run_id}/feed"
+        cursor, seen = None, []
+        for k, stage in enumerate(live_fixture.ORDER):
+            assert wait_on(proc, lambda: stage_state(stage) == "running"), stage
+            r = rig.client.get(url + (f"?since={cursor}" if cursor else ""))
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert "unchanged" not in body                              # a new step: a new state
+            cursor = body["cursor"]
+            assert body["run"]["state"] == "running" and body["coverage"][AREA_OF[stage]]["word"] == BEING
+            assert body["progress"]["step_name"] == feedview.STAGE_CATALOG[stage]["plain"]
+            again = rig.client.get(url + f"?since={cursor}").json()      # nothing landed in between
+            assert again == {"cursor": cursor, "unchanged": True}
+            seen.append((len(of(body, "device")), len(of(body, "update", what="ports")),
+                         len(of(body, "update", what="services"))))
+            gate.write_text(str(k + 1))
+            assert wait_on(proc, lambda: stage_state(stage) == "done"), stage
+        assert seen == [(0, 0, 0), (6, 0, 0), (6, 6, 0), (6, 6, 6), (6, 6, 6)]
+        assert wait_until(lambda: proc.poll() is not None, WAIT) and proc.returncode == 0
+        assert wait_until(lambda: rig.manager._active is None, WAIT)
+        final = rig.client.get(url + f"?since={cursor}").json()
+        assert "unchanged" not in final and final["run"]["state"] == "done" and "progress" not in final
+        status = web_ui._status(rig.app.state.console, site, run_id)
+        fresh = snapshot(runs_root, site, run_id, status, memo=FileMemo(), sites_root=tmp_path / "sites")
+        assert {k: v for k, v in final.items() if k != "cursor"} == json.loads(web_ui._json(fresh))
+        assert len(of(final, "device")) == 6 and of(final, "done")
+    finally:
+        rig.close()

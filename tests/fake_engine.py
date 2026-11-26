@@ -32,6 +32,11 @@ Env switches (set by the test's launcher):
                             (a scan that finished while it was being stopped)
   FAKE_ESTIMATE_S=SEC       the first stage's counts carry `estimate_s` SEC, as the pipeline records
                             it at the stage's start (the step estimate's input, P2 §7.4)
+  FAKE_STAGE_FILES=DIR      with FAKE_GATE=FILE: run the stages in --stages order, each `running` until
+                            FILE holds a number above its index (0-based), then copy DIR/<stage>/* into
+                            the run folder (the files that stage writes), mark it `done`; after the last,
+                            kill the tool and finish `done`, exit 0 (the live feed's run, P2b). A SIGINT
+                            meanwhile is the guard's stop, as without these switches
 
 Without FAKE_LATE_HANDLER the handler is installed before the first stage starts, as the engine's is
 (scanengine/cli.py: install_stop_handler just before run_pipeline): a stop sent once a stage reads
@@ -85,6 +90,31 @@ def post_steps(state, run_dir, spec: str) -> None:
             stage.state, stage.started = "running", now_iso()
         state.save(run_dir)
         time.sleep(float(seconds))
+
+
+def gate_value(gate: Path) -> int:
+    """FAKE_GATE's number; 0 while the file is absent, empty or still being written."""
+    try:
+        return int(gate.read_text().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def run_staged(state, run_dir: Path, files: Path, gate: Path, kill_own_tools) -> None:
+    """FAKE_STAGE_FILES: each stage in order runs until the gate passes it, lands its files, ends done."""
+    for i, (name, stage) in enumerate(list(state.stages.items())):
+        if stage.state != "running":
+            stage.state, stage.started = "running", now_iso()
+            state.save(run_dir)
+        while gate_value(gate) <= i:
+            time.sleep(0.05)
+        for src in sorted((files / name).glob("*")) if (files / name).is_dir() else []:
+            shutil.copyfile(src, run_dir / src.name)
+        stage.state, stage.finished = "done", now_iso()
+        state.save(run_dir)
+    kill_own_tools()
+    state.state, state.finished = "done", now_iso()
+    state.save(run_dir)
 
 
 def main(argv) -> int:
@@ -217,6 +247,10 @@ def main(argv) -> int:
         # one line that is not a pid at all, as a torn append would leave: no group to kill
         with open(run_dir / "tool-pgids", "a") as pgids:
             pgids.write("not-a-pid\n")
+    staged = os.environ.get("FAKE_STAGE_FILES")
+    if staged is not None:
+        run_staged(state, run_dir, Path(staged), Path(os.environ["FAKE_GATE"]), kill_own_tools)
+        return 0
     while True:
         time.sleep(0.1)
 
