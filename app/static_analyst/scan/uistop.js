@@ -31,6 +31,9 @@ const LINES = `
   <div class="ui-stop-pop bad" data-stop-note role="status" hidden>
     <p><b>The scan did not confirm it stopped.</b> Stop it by hand: <span data-stop-note-text></span></p>
   </div>
+  <div class="ui-stop-pop bad" data-stop-byhand role="status" hidden>
+    <p><b>The scan did not confirm it stopped.</b> Stop it by hand: <code>kill -INT</code> the pid in <code data-stop-pidfile></code>.</p>
+  </div>
   <div class="ui-stop-pop" data-stop-manual role="status" hidden>
     <p>This scan was started by another console. To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code data-stop-pidfile></code>.</p>
   </div>`;
@@ -48,13 +51,17 @@ export function mount(before, { site, runId, token, live }) {
   const keep = box.querySelector('[data-stop-keep]');
   const note = box.querySelector('[data-stop-note]');
   const manual = box.querySelector('[data-stop-manual]');
-  box.querySelector('[data-stop-pidfile]').textContent = `runs/${site}/${runId}/engine.pid`;
+  const byhand = box.querySelector('[data-stop-byhand]');
+  const pidfile = `runs/${site}/${runId}/engine.pid`;
+  box.querySelectorAll('[data-stop-pidfile]').forEach((el) => { el.textContent = pidfile; });
   let pending = false;        // the POST is on its way: one click, one POST
   let answered = false;       // an answer that holds its line
   let confirming = false;     // the confirm is open: no poll rewrites it
   let last = null, timer = 0, gone = false;
 
-  const show = (key) => { lines.forEach((el) => { el.hidden = el.dataset.stopLine !== key; }); };
+  // the fail-closed line brings the by-hand way with it (the run page's failed line had it), unless the state route's
+  // note already says how (a failed stop whose tool lives on or cannot be checked)
+  const show = (key) => { lines.forEach((el) => { el.hidden = el.dataset.stopLine !== key; }); byhand.hidden = !(key === 'failed' && note.hidden); };
 
   // One /api/scan/state answer. While the POST is out, only the two stopping lines may follow the poll; once an answer
   // holds, or while the confirm is open, nothing here changes but the note and the manual line.

@@ -33,7 +33,7 @@ def test_every_line_is_built_once_hidden_and_only_toggled():
     assert "Stop this scan? The steps not finished will read 'not checked'." in lines
     assert "data-stop-yes>Yes, stop it</button>" in lines and "data-stop-keep>Keep scanning</button>" in lines
     assert code.count("innerHTML") == 1 and "box.innerHTML = LINES;" in code
-    assert code.count("textContent") == 2                            # the note and the pid file: text only, never markup
+    assert code.count("textContent") == 2                            # the note and the pid files: text only, never markup
 
 
 def test_stop_button_only_from_own_stoppable_not_stopping():
@@ -116,7 +116,17 @@ def test_the_failed_stop_note_comes_from_the_state_route_and_survives_a_reload()
 def test_another_consoles_run_shows_the_manual_line():
     code = _code(UISTOP.read_text())
     assert "manual.hidden = !(own === null && !pending && !answered && live() && !text);" in code
-    assert "box.querySelector('[data-stop-pidfile]').textContent = `runs/${site}/${runId}/engine.pid`;" in code
+    assert "const pidfile = `runs/${site}/${runId}/engine.pid`;" in code
+    assert "box.querySelectorAll('[data-stop-pidfile]').forEach((el) => { el.textContent = pidfile; });" in code
+
+
+def test_the_failed_line_says_how_to_stop_it_by_hand():
+    """Render, 26 Nov (kit --stop-fails): a stuck stop showed the fail-closed line with no way on; the run page's line had it."""
+    code = _code(UISTOP.read_text())
+    lines = _between(code, "const LINES = `", "`;")
+    byhand = _between(lines, "data-stop-byhand", "</div>")
+    assert " hidden" in byhand and "Stop it by hand: <code>kill -INT</code> the pid in <code data-stop-pidfile></code>." in byhand
+    assert "byhand.hidden = !(key === 'failed' && note.hidden);" in _between(code, "const show = (key) => {", "\n")
 
 
 def test_the_frame_mounts_it_on_loopback_only():

@@ -982,7 +982,7 @@ def test_dashboard_card_links_to_the_live_dashboard():
     frame = (UI / "frame.js").read_text()
     draw = next(l for l in frame.splitlines() if l.startswith("const drawScanCard"))
     assert "scanMod.runCard(scanState)" in draw and "postForm" not in draw and "postAnswer" not in draw
-    assert "!(feed.state.phase.live && scanState.run_id === boot.run?.id)" in draw     # P2b: not over the run the page draws live
+    assert "scanState.run_id !== boot.run?.id" in draw                 # P2b: never over the run the page shows
     page = (SCAN_PAGE_DIR / "page.js").read_text()
     run_card = page[page.index("export function runCard(st)"):]
     run_card = run_card[:run_card.index("\n}\n")]

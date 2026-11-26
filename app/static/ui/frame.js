@@ -406,8 +406,9 @@ const noScansHTML = () => {
 };
 // The Scanning card on the dashboard while a run started anywhere is running (the scan page reads the state; loopback only).
 let scanState = null;
-// not for the run this page already draws live (P2b): the card is for a run the page is not showing
-const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && !(feed.state.phase.live && scanState.run_id === boot.run?.id) ? scanMod.runCard(scanState) : ''; };
+// not for the run this page already shows (P2b): the card is for a run the page is not showing (render, 26 Nov: after a
+// failed stop run.json reads stopped while the slot still holds the run, and the card linked the page to itself)
+const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && scanState.run_id !== boot.run?.id ? scanMod.runCard(scanState) : ''; };
 const showScanState = (st) => { scanState = st; drawScanCard(); };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
 const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast, report, probeReport, markReport, runs: boot.site?.runs || [],
