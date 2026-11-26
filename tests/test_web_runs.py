@@ -16,10 +16,12 @@ import re
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 from fastapi.testclient import TestClient
 
+from app import scanprogress
 from app.main import create_app
 from app.manager import ScanRequest
 from scanengine.run import RunState, StageState
@@ -815,13 +817,13 @@ def test_a_readonly_console_status_carries_no_own_key(tmp_path, monkeypatch):
 def test_status_carries_progress_for_a_running_run(tmp_path, monkeypatch):
     """P2 Task 3: the running step's plain name and its own estimate; the done run's are null."""
     _app, _launcher, client = build(tmp_path, monkeypatch)
-    # STARTED is days back by the real clock the route reads: an estimate far past it
-    stages = {"discover": StageState(state="running", started=STARTED, counts={"estimate_s": 10 ** 10})}
+    # the clock the route reads, 40 s into a 100 s estimate (T3 M-4: never the real clock)
+    monkeypatch.setattr(scanprogress, "time",
+                        SimpleNamespace(time=lambda: datetime.fromisoformat(STARTED).timestamp() + 40))
+    stages = {"discover": StageState(state="running", started=STARTED, counts={"estimate_s": 100})}
     plant_run(tmp_path / "runs", RUNNING_ID, state="running", stages=stages, pid=os.getpid())
     progress = client.get(f"/runs/{SITE}/{RUNNING_ID}/status").json()["progress"]
-    assert progress["step_name"] == "Finding devices on the network"
-    assert isinstance(progress["step_pct"], int) and 0 <= progress["step_pct"] <= 95
-    assert progress["step_over"] is False
+    assert progress == {"step_name": "Finding devices on the network", "step_pct": 40, "step_over": False}
     plant_run(tmp_path / "runs", DONE_ID)
     assert client.get(f"/runs/{SITE}/{DONE_ID}/status").json()["progress"] == {
         "step_name": None, "step_pct": None, "step_over": False}

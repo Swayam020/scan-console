@@ -9,18 +9,22 @@ launcher is one that refuses to be called. Synthetic data only (RFC 5737 ranges)
 import json
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import manager as manager_module
+from app import scanprogress
 from app import web_scan_ui
 from app.main import create_app
 from app.manager import CHOOSE_A_LISTED_SITE, STALE_SCREEN
 from app.security import LAN_ROUTE_PATTERNS
 from app.web_scan_ui import NOT_SHOWN
-from test_manager import SITE, plant_run, wait_until
+from scanengine.run import StageState
+from test_manager import SITE, STARTED, plant_run, wait_until
 from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, OTHER, STALE, THIRD,  # noqa: F401
                                      TOKEN, Plants, QsLauncher, Recorder, ask_obj, choose_obj, cover_obj,
                                      held, plants, removes)
@@ -387,17 +391,23 @@ def test_state_answer_with_no_object_shows_the_log_tail(rec_rig):
     assert isinstance(s["log_tail"], str) and s["log_tail"]
 
 
-def test_state_shows_a_run_started_elsewhere(roots, plants):
+def test_state_shows_a_run_started_elsewhere(roots, plants, monkeypatch):
     runs, _sites = roots
     launcher = LogRecorder()
     rig = Rig(create_app(*roots, launcher=no_classic, quickstart_launcher=launcher, port=8765), launcher)
     try:
         engine = plants.module_form()
-        plant_run(runs, OLD_ID, state="running", pid=engine.pid)
+        # its step's own estimate, 40 s into 100 s by the clock the route reads (T3 M-5: the values)
+        monkeypatch.setattr(scanprogress, "time",
+                            SimpleNamespace(time=lambda: datetime.fromisoformat(STARTED).timestamp() + 40))
+        plant_run(runs, OLD_ID, state="running", pid=engine.pid,
+                  stages={"discover": StageState(state="running", started=STARTED, counts={"estimate_s": 100})})
         s = rig.state()
         assert (s["phase"], s["site"], s["run_id"], s["here"]) == ("running", SITE, OLD_ID, False)
         assert s["run"]["state"] == "running" and s["run"]["site_name"] == SITE   # no site.yml: the id
         assert s["run"]["steps"] == 1 and s["run"]["step"] == 1
+        assert (s["run"]["step_name"], s["run"]["step_pct"], s["run"]["step_over"]) == (
+            "Finding devices on the network", 40, False)
         r = rig.post("start")
         assert r.status_code == 409 and r.json() == {"error": "running", "site": SITE, "run_id": OLD_ID}
         assert launcher.calls == []

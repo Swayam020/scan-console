@@ -96,3 +96,31 @@ def test_the_shown_figures_are_bounded_to_the_latest_run():
     for n in range(50):
         progress_fields(status(), run_dir(f"run{n}"), now=at(40))
     assert {key[0] for key in scanprogress._SHOWN} == {str(run_dir("run49"))}
+
+
+def test_step_pct_is_floored_on_the_whole_figure():
+    """T3 M-1: 29 s of 100 s is 29 %, never 28 (a float product truncated under the figure)."""
+    for t in (29, 57, 58):
+        scanprogress._SHOWN.clear()
+        assert progress_fields(status(), run_dir(), now=at(t))["step_pct"] == t
+
+
+def test_step_over_never_goes_back_inside_a_step():
+    """T3 M-3: once over its estimate, a clock that steps back keeps "taking longer", never 95 % again."""
+    assert progress_fields(status(), run_dir(), now=at(150))["step_over"] is True
+    back = progress_fields(status(), run_dir(), now=at(60))
+    assert back["step_over"] is True and back["step_pct"] == 95
+
+
+def test_a_naive_started_is_local_time():
+    """T3 M-6: a `started` with no offset is read as local time, as the engine's own naive stamps are."""
+    naive = datetime(2026, 11, 12, 14, 0)
+    now = naive.astimezone().timestamp() + 40
+    assert progress_fields(status(started=naive.isoformat()), run_dir(), now=now)["step_pct"] == 40
+
+
+@pytest.mark.parametrize("started", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_a_started_with_no_epoch_keeps_the_step_name(started):
+    """T3 M-2: a naive stamp at the calendar's ends has no epoch; the estimate is null, the name kept."""
+    assert progress_fields(status(started=started), run_dir(), now=at(40)) == {
+        **NULLS, "step_name": "Checking which network doors are open"}
