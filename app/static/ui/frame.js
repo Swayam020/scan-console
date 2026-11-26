@@ -249,7 +249,7 @@ const PAGE_MODS = ['home', 'history', 'internet', 'devices', 'vulns', 'fix', 'pa
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
   history: () => '<div class="page"></div>',                 // drawn by pages/history.js
-  internet: () => '<div class="page"></div>',                // drawn by pages/internet.js
+  internet: () => '<div class="page"></div>',                // drawn by its page module (the Internet-facing page)
   dashboard: () => `<div class="page"><div id="scan-card"></div>${totalsBlock()}
     <div class="dash">
       <section class="panel stage-panel" aria-label="Map of your network"><div class="viz" id="viz"></div></section>
