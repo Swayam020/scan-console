@@ -73,12 +73,14 @@ the same ALLOWED/REFUSED audit line as every other tool, and wazuh.py runs exact
 back. `siem_ssh_argv` is that grammar with no audit line, for the one caller that has no run to
 audit into (the doctor's `--probe`).
 """
+import hashlib
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import replace
@@ -180,7 +182,10 @@ class Guard:
         self._procs: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
         self._exclusion_lock = threading.Lock()
-        self._exclusion: str | None = None      # the outside-fetch list, asked for once per guard (NEXT 110)
+        self._exclusion: str | None = None      # the run's own copy of the outside-fetch list, made once per guard
+        self._exclusion_sha: str | None = None  # what that copy held when it was made: checked on every vet (NEXT 123)
+        self._pin_lock = threading.Lock()       # the pinned tool-config folders are written under this, whole (NEXT 123)
+        self._nuclei_pinned = False             # nuclei's data files and templates path: written once per guard
         # audit I/O is serialised by _audit_lock (then auditlog's own lock) and never runs under
         # _lock or the budget's lock
         self._audit_lock = threading.Lock()
@@ -338,26 +343,50 @@ class Guard:
             data = {}
         if data.get("nuclei-templates-directory") != want:
             data["nuclei-templates-directory"] = want
-            config.write_text(json.dumps(data), encoding="utf-8")
-            os.chmod(config, 0o600)
+            _atomic_write(config, json.dumps(data).encode("utf-8"))
 
     def _exclusion_list(self) -> str:
-        """The path of the outside-fetch exclusion list for this guard's templates dir, built or checked ONCE per guard
-        (a run), however many nuclei calls and threads ask: the first asker builds, the rest wait on this lock. No list,
-        no nuclei: an OutsideFetchError (or any error) is a refusal."""
+        """The path of the outside-fetch exclusion list this run's nuclei calls use, made ONCE per guard (a run), however many
+        threads ask: the first asker builds or checks the shared cache list and COPIES it into the run folder (NEXT 123 NEW-2:
+        nuclei given an -et file that is missing excludes nothing and says nothing, so a run must not depend on a file in
+        `~/.cache` that anything can clear mid-run). Every later vet checks that copy is still the file it was made as.
+        No list, no nuclei: an OutsideFetchError, a copy that cannot be made, or a copy that is gone or changed is a refusal."""
         with self._exclusion_lock:
             if self._exclusion is None:
                 try:
-                    self._exclusion = str(outside_fetch.exclusion_file(self.ctx.templates_dir))
+                    source = Path(outside_fetch.exclusion_file(self.ctx.templates_dir))
+                    data = source.read_bytes()
+                    home = self.ctx.run_dir.resolve() / PINNED_CONFIG_DIR
+                    private_mkdir(home, exist_ok=True)
+                    os.chmod(home, 0o700)
+                    copy = home / "outside-fetch.list"
+                    _atomic_write(copy, data)
                 except outside_fetch.OutsideFetchError as exc:
                     raise Refused(f"nuclei not run: {exc}")
+                except OSError as exc:
+                    raise Refused(f"nuclei not run: the outside-fetch list cannot be copied into the run ({exc})")
+                self._exclusion, self._exclusion_sha = str(copy), hashlib.sha256(data).hexdigest()
+                return self._exclusion
+            try:
+                p = Path(self._exclusion)
+                whole = (p.is_file() and not p.is_symlink()
+                         and hashlib.sha256(p.read_bytes()).hexdigest() == self._exclusion_sha)
+            except OSError:
+                whole = False
+            if not whole:
+                raise Refused("nuclei not run: this run's outside-fetch list is missing or changed")
             return self._exclusion
 
     def prewarm_outside_fetch(self) -> float:
-        """Build or check the list now, before any nuclei slot is waiting on it; the seconds it took (the web stage logs
-        them). A refusal is raised to the stage like any other."""
+        """Pin nuclei's config and build or check the list now, before any nuclei process exists or any slot is waiting
+        on it; the seconds it took (the web stage logs them). A refusal is audited and raised to the stage."""
         started = time.monotonic()
-        self._exclusion_list()
+        self._pinned_config_home("nuclei")
+        try:
+            self._exclusion_list()
+        except Refused as exc:
+            self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(exc)})
+            raise
         return round(time.monotonic() - started, 2)
 
     def _httpx_limits(self, final: list[str]) -> list[str]:
@@ -439,20 +468,21 @@ class Guard:
         are (data, not behaviour switches), so it still finds the same templates and runs with no download."""
         home = self.ctx.run_dir.resolve() / PINNED_CONFIG_DIR     # absolute: the tool runs in its own cwd
         folder = home / tool
-        private_mkdir(folder, exist_ok=True)                      # 0700 at every level this makes, whatever the umask
-        os.chmod(home, 0o700)
-        config = folder / "config.yaml"
-        if not config.is_file() or config.read_text() != PINNED_CONFIG_TEXT:
-            config.write_text(PINNED_CONFIG_TEXT)
-        os.chmod(config, 0o600)
-        if tool == "nuclei":
-            real = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nuclei"
-            for name in NUCLEI_DATA_FILES:
-                src, dst = real / name, folder / name
-                if src.is_file() and not dst.exists():
-                    shutil.copyfile(src, dst)
-                    os.chmod(dst, 0o600)
-            self._point_templates_config(folder / ".templates-config.json")
+        with self._pin_lock:      # up to 16 threads call env(): every write below is whole before any of them goes on
+            private_mkdir(folder, exist_ok=True)                  # 0700 at every level this makes, whatever the umask
+            os.chmod(home, 0o700)
+            config = folder / "config.yaml"
+            if not config.is_file() or config.read_text() != PINNED_CONFIG_TEXT:
+                _atomic_write(config, PINNED_CONFIG_TEXT.encode("utf-8"))
+            os.chmod(config, 0o600)
+            if tool == "nuclei" and not self._nuclei_pinned:      # once per guard (NEXT 123 NEW-1), before nuclei exists
+                real = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nuclei"
+                for name in NUCLEI_DATA_FILES:
+                    src, dst = real / name, folder / name
+                    if src.is_file() and not dst.exists():
+                        _atomic_write(dst, src.read_bytes())
+                self._point_templates_config(folder / ".templates-config.json")
+                self._nuclei_pinned = True
         return home
 
     def window_left(self) -> float | None:
@@ -602,6 +632,25 @@ class Guard:
             append(self.audit_path, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                                      "run": self.ctx.run_dir.name,
                                      **self.audit_extra, **record})
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    """`path` holds `data` whole or not at all (mkstemp in the same folder, fsync, os.replace), mode 0600: a reader, or
+    a tool started a moment later, never sees half a file (NEXT 123)."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _call_ips(final: list[str], targets: list[str]) -> frozenset[str]:

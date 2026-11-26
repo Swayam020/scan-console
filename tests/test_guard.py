@@ -1255,3 +1255,115 @@ def test_nuclei_always_excludes_the_dns_and_whois_protocols(ctx, tmp_path):
     """F6: nuclei's built-in resolvers would carry the scanned IPs (PTR lookups of internal addresses) off the network."""
     argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
     assert argv[argv.index("-ept") + 1] == "dns,whois"
+
+
+# NEXT 123 (NEXT 110 opus-high follow-up, NEW-1..NEW-3): the run holds its own copy of the list; the pinned nuclei
+# config is written once, whole; a pre-warm refusal is audited.
+def _et_file(argv):
+    return Path(argv[argv.index("-et") + 1])
+
+
+def test_the_run_keeps_its_own_copy_of_the_list_so_a_deleted_cache_file_cannot_fail_open(ctx, tmp_path):
+    """NEW-2: nuclei given a missing -et file excludes nothing, silently. The list a run uses lives in the run folder."""
+    from scanengine import outside_fetch
+    g = nuclei_guard(ctx, tmp_path)
+    first = g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    shared = Path(outside_fetch.exclusion_file(ctx.templates_dir))            # the (stubbed) shared cache file
+    copy = _et_file(first)
+    assert copy != shared and ctx.run_dir.resolve() in copy.resolve().parents
+    shared.unlink()                                                           # an operator clears ~/.cache mid-run
+    again = _et_file(g.vet("nuclei", ["-u", "http://192.0.2.6:80", "-as"]))
+    assert again == copy and set(OUTSIDE_FETCH_TEMPLATES) <= set(again.read_text().splitlines())
+
+
+@pytest.mark.parametrize("damage", ["delete", "truncate", "edit", "dir"])
+def test_a_missing_or_changed_run_copy_of_the_list_is_a_refusal_not_a_nuclei_that_excludes_nothing(ctx, tmp_path, damage):
+    g = nuclei_guard(ctx, tmp_path)
+    copy = _et_file(g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"]))
+    if damage == "delete":
+        copy.unlink()
+    elif damage == "truncate":
+        copy.write_text("")
+    elif damage == "edit":
+        copy.write_text(copy.read_text().replace(OUTSIDE_FETCH_TEMPLATES[0], "x/y.yaml"))
+    else:
+        copy.unlink()
+        copy.mkdir()
+    with pytest.raises(Refused, match="nuclei not run"):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert audit_lines(tmp_path)[-1]["result"] == "REFUSED"
+
+
+def test_the_pinned_templates_config_is_never_seen_torn_with_sixteen_threads(ctx, tmp_path, monkeypatch):
+    """NEW-1 (the reviewer's envrace.py as a test): 16 threads call env() on a fresh run while a reader spins on the file:
+    it is whole every time it exists, and the operator's other keys survive."""
+    operator = tmp_path / "operator-config"
+    (operator / "nuclei").mkdir(parents=True)
+    keep = {"nuclei-templates-directory": "/old", "nuclei-templates-version": "v9", "pad": "x" * 4000}
+    (operator / "nuclei" / ".templates-config.json").write_text(json.dumps(keep))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(operator))
+    ctx.templates_dir.mkdir(exist_ok=True)
+    for trial in range(25):
+        run = tmp_path / f"run{trial}"
+        run.mkdir()
+        c = Ctx(run_dir=run, scope=ctx.scope, names=ctx.names, templates_dir=ctx.templates_dir)
+        g = nuclei_guard(c, tmp_path)
+        cfg = run / ".tool-config" / "nuclei" / ".templates-config.json"
+        bar, stop, torn = threading.Barrier(17), threading.Event(), []
+
+        def caller():
+            bar.wait()
+            g.env("nuclei")
+
+        def reader():
+            bar.wait()
+            while not stop.is_set():
+                try:
+                    json.loads(cfg.read_text())
+                except ValueError:
+                    torn.append(1)
+                except OSError:
+                    pass
+        threads = [threading.Thread(target=caller) for _ in range(16)]
+        r = threading.Thread(target=reader)
+        r.start()
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        stop.set()
+        r.join()
+        final = json.loads(cfg.read_text())
+        assert not torn, f"trial {trial}: a reader saw an unparseable config"
+        assert final["nuclei-templates-version"] == "v9" and final["pad"] == "x" * 4000
+        assert final["nuclei-templates-directory"] == str(ctx.templates_dir.resolve())
+
+
+def test_the_pinned_templates_config_is_written_once_per_guard_not_on_every_call(ctx, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "operator-config"))
+    ctx.templates_dir.mkdir(exist_ok=True)
+    g = nuclei_guard(ctx, tmp_path)
+    g.env("nuclei")
+    cfg = ctx.run_dir / ".tool-config" / "nuclei" / ".templates-config.json"
+    first = cfg.stat().st_ino
+    for _ in range(3):
+        g.env("nuclei")
+    assert cfg.stat().st_ino == first                                         # not replaced again
+
+
+def test_prewarm_pins_the_nuclei_config_before_any_nuclei_process_exists(ctx, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "operator-config"))
+    ctx.templates_dir.mkdir(exist_ok=True)
+    nuclei_guard(ctx, tmp_path).prewarm_outside_fetch()
+    assert (ctx.run_dir / ".tool-config" / "nuclei" / ".templates-config.json").is_file()
+
+
+def test_a_prewarm_refusal_is_audited_like_every_other_refusal(ctx, tmp_path, monkeypatch):
+    """NEW-3."""
+    from scanengine import outside_fetch
+
+    def boom(templates_dir, cache_dir=None):
+        raise outside_fetch.OutsideFetchError("no list today")
+    monkeypatch.setattr(outside_fetch, "exclusion_file", boom)
+    with pytest.raises(Refused, match="nuclei not run"):
+        nuclei_guard(ctx, tmp_path).prewarm_outside_fetch()
+    rec = audit_lines(tmp_path)[-1]
+    assert rec["result"] == "REFUSED" and rec["tool"] == "nuclei" and "no list today" in rec["reason"]
