@@ -107,7 +107,7 @@ let route = 'dashboard', viz = null, selected = null, ledger = null;
 
 function renderNav() {
   $('#nav').innerHTML = NAV.map((n) => n.group ? `<div class="nav-group">${n.group}</div>` :
-    `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag">Soon</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`).join('');
+    `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag" title="Not set up yet: planned for a later release">Later</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`).join('');
 }
 // the top-bar dot: the pulsing live dot only while a run is live; otherwise a still dot coloured by the outcome
 const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
