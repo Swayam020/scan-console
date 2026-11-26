@@ -172,6 +172,76 @@ def test_a_half_written_stage_file_reads_not_yet(tmp_path, torn):
                                             "reason": fresh["coverage"]["devices"]["reason"]}
 
 
+# -- the live memo follows the fragile record, and a stage file's NaN never 500s (the xhigh review, S1/S2) --
+_PRINTER = {"192.0.2.2": {"signature": "printer", "why": "synthetic"}}
+
+
+def snap_auto(root, run_dir, memo, auto) -> dict:
+    """A poll whose status carries `auto` as its auto-fragile record (read before or after a save)."""
+    status = {**live_status(run_dir), "auto_fragile": auto}
+    return snapshot(run_dir.parents[1], run_dir.parent.name, run_dir.name, status, memo=memo,
+                    sites_root=Path(root) / "sites")
+
+
+def _fragile(s: dict, ip: str):
+    return next(e["record"]["fragile"] for e in of(s, "device", id=ip))
+
+
+def test_a_fragile_record_read_before_its_save_is_not_kept(tmp_path):
+    """The engine's hand-off save lands between the route's status read and the memo's stat of run.json:
+    the next poll, with the new record, rebuilds (the record is in the key), never the stale flag."""
+    run_dir = plant_live(tmp_path, 3)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["auto_fragile"] = _PRINTER
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    memo = FileMemo()
+    assert _fragile(snap_auto(tmp_path, run_dir, memo, None), "192.0.2.2") is False    # status read before
+    after = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    assert _fragile(after, "192.0.2.2") is True
+    assert "192.0.2.2/32" in after["scope"]["fragile"]
+
+
+def test_a_half_written_fallback_is_never_served_across_a_fragile_change(tmp_path):
+    """The last good build was made with another fragile list: a torn stage file reads not yet, never
+    that build (a host judged fragile drawn as an ordinary one)."""
+    run_dir = plant_live(tmp_path, 3)
+    memo = FileMemo()
+    assert _fragile(snap_auto(tmp_path, run_dir, memo, None), "192.0.2.2") is False
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["auto_fragile"] = _PRINTER
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    (run_dir / "versions.json").write_text('{"192.0.2.1": {"po')
+    kept = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    assert not of(kept, "device") and kept["totals"]["devices_found"] is None
+    # the same record, the scope files as they were: the last good build is still the answer
+    run_dir = plant_live(tmp_path, 3)
+    memo = FileMemo()
+    good = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    (run_dir / "versions.json").write_text('{"192.0.2.1": {"po')
+    kept = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    assert of(kept, "device") == of(good, "device") and _fragile(kept, "192.0.2.2") is True
+    # a scope file changed since that build: not yet
+    scope_fragile = tmp_path / "sites" / ui_fixture.SITE / "scope.fragile"
+    scope_fragile.write_text(scope_fragile.read_text() + "\n192.0.2.3\n")
+    kept = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    assert not of(kept, "device") and kept["totals"]["devices_found"] is None
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity", "1e999"])
+@pytest.mark.parametrize("lan", [False, True])
+def test_a_non_finite_number_in_a_stage_file_is_never_a_500(tmp_path, make_app, live_route, constant, lan):
+    """inventory.build reads stage files with plain json.loads: a NaN reads None, as P1 reads every file."""
+    run_dir = plant_live(tmp_path, 4)                                  # analyse running, versions done
+    versions = run_dir / "versions.json"
+    versions.write_text(versions.read_text().replace('"9.6"', constant, 1))
+    s = snap(tmp_path, run_dir)
+    web_ui._json(s, sort=True)                                         # no ValueError
+    assert len(of(s, "device")) == 6
+    r = feed(make_app(lan=lan))
+    assert r.status_code == 200 and len(of(r.json(), "device")) == 6
+    assert not any(word in r.text for word in ("NaN", "Infinity"))
+
+
 def test_a_stopped_run_reads_not_checked(tmp_path):
     # stopped during versions; the engine's post-scan steps did not run: nothing past ports is claimed
     stages = _stages(2, last="stopped", reason="interrupted")
@@ -322,6 +392,33 @@ def test_a_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route):
     assert max(costs) < POLL_CPU_S, costs
 
 
+def test_a_lan_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route, monkeypatch):
+    """The LAN path's dearer polls: a hit (the LanBodies memo), and a miss, a progress figure that
+    changed (lan_view of the 254 devices again), both under the same bound."""
+    plant_live(tmp_path, 3, n=254)
+    tick = iter(range(1, 90))
+    monkeypatch.setattr(web_ui, "progress_fields", lambda *_a: {
+        "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": next(tick), "step_over": False})
+    lan = make_app(lan=True)
+    cursor = feed(lan).json()["cursor"]                                 # the cold build
+    monkeypatch.setattr(web_ui, "progress_fields", lambda *_a: {
+        "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": 1, "step_over": False})
+    hits, misses = [], []
+    for _ in range(3):
+        began = time.process_time()
+        r = feed(lan, f"?since={cursor}")
+        hits.append(time.process_time() - began)
+        assert r.json() == {"cursor": cursor, "unchanged": True}
+    for pct in (2, 3, 4):
+        monkeypatch.setattr(web_ui, "progress_fields", lambda *_a, p=pct: {
+            "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": p, "step_over": False})
+        began = time.process_time()
+        body = feed(lan, f"?since={cursor}").json()
+        misses.append(time.process_time() - began)
+        assert body["progress"]["step_pct"] == pct and len(of(body, "device")) == 254
+    assert max(hits) < POLL_CPU_S and max(misses) < POLL_CPU_S, (hits, misses)
+
+
 def test_the_live_build_is_memoised_until_a_stage_file_changes(tmp_path, monkeypatch):
     run_dir = plant_live(tmp_path, 3, n=254)
     calls = []
@@ -335,6 +432,21 @@ def test_the_live_build_is_memoised_until_a_stage_file_changes(tmp_path, monkeyp
     hosts.write_text(hosts.read_text().replace("tcp+arp", "arp", 1))   # a stage file changed
     snap(tmp_path, run_dir, memo=memo)
     assert len(calls) == 2
+
+
+def test_the_live_tables_keep_a_few_runs_only(tmp_path):
+    """One run is live at a time; a past live run's build is never read again: the live tables hold
+    LIVE_ENTRIES runs, not the file tables' 512."""
+    run_dir = plant_live(tmp_path, 3)
+    memo = FileMemo()
+    for k in range(feedview.LIVE_ENTRIES + 3):
+        copy = run_dir.parent / f"{RUN}{k}"
+        copy.mkdir()
+        for p in run_dir.iterdir():
+            (copy / p.name).write_bytes(p.read_bytes())
+        assert memo.live_devices(copy, tmp_path / "sites", ui_fixture.SITE, None)
+    assert feedview.LIVE_ENTRIES == 4 and memo.max_entries == 512
+    assert len(memo._live) == len(memo._live_good) == feedview.LIVE_ENTRIES
 
 
 def test_the_vendor_table_is_read_once_per_file_state(tmp_path, monkeypatch):

@@ -214,7 +214,9 @@ def feed(request: Request, site: str, run_id: str):
         body, cursor = request.app.state.lan_bodies.answer(snap)
     else:
         cursor = hashlib.sha256(_json(snap, sort=True)).hexdigest()
-        body = _json({**snap, "cursor": cursor})
+        body = None                                     # built only when it is the answer
     if since == [cursor]:
         body = _json({"cursor": cursor, "unchanged": True})
+    elif body is None:
+        body = _json({**snap, "cursor": cursor})
     return Response(body, media_type="application/json", headers=NO_STORE)
