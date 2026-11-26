@@ -34,7 +34,7 @@ class OutsideFetchError(Exception):
 # NEXT 130 (1): a detector that fails on EVERYTHING (a bug, a new template format) would exclude every template and
 # leave nuclei running nothing while the stage reports done. A tree of at least MIN_TREE_FOR_CEILING templates whose list
 # would exclude more than MAX_EXCLUDED_SHARE of it, or hold more than MAX_UNREADABLE_SHARE unreadable ones, is refused
-# loudly instead (coverage, not safety). Real tree, 26 Nov: 15-16 % excluded, 0 unreadable.
+# loudly instead (coverage, not safety). Real tree, 26 Nov (after NEXT 118): about 23 % excluded, 0 unreadable.
 MIN_TREE_FOR_CEILING = 500
 MAX_EXCLUDED_SHARE = 0.5
 MAX_UNREADABLE_SHARE = 0.02
