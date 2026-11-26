@@ -969,6 +969,7 @@ def test_an_earlier_pdf_does_not_pass_for_a_print_that_wrote_nothing(page_files)
     pdf_path.write_bytes(b"%PDF-1.4 from last week")
     with pytest.raises(ReportError, match="no PDF"):
         render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FakeChrome(payload=None))
+    assert not pdf_path.exists()          # NEXT 132 S-2: the old PDF is gone before the print (mutant: no unlink), not just ignored
 
 
 # --- finding chrome ----------------------------------------------------------------------------
@@ -1048,7 +1049,9 @@ def test_render_pdf_hands_chrome_exactly_the_argv_the_plan_pins(page_files):
     assert argv[:6] == ["/usr/bin/google-chrome", "--headless=new", "--disable-gpu",
                         "--no-sandbox", "--no-pdf-header-footer", "--no-proxy-server"]
     assert argv[6].startswith("--user-data-dir=")
-    assert argv[7:] == [f"--print-to-pdf={pdf_path.resolve()}", "--virtual-time-budget=10000",
+    profile = argv[6].split("=", 1)[1]
+    # NEXT 127 N3: the browser prints into its own profile; the engine renames the file onto report.pdf afterwards
+    assert argv[7:] == [f"--print-to-pdf={profile}/report.pdf.part", "--virtual-time-budget=10000",
                         html_path.resolve().as_uri()]
     assert kwargs.get("timeout") == 120           # a browser that hangs must not hang the report
 

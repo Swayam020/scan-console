@@ -12,7 +12,7 @@ from test_report_render import page_files  # noqa: F401  (a fixture)
 
 FAKE_CHROME = """#!/bin/sh
 for a in "$@"; do case "$a" in --print-to-pdf=*) out="${a#--print-to-pdf=}";; esac; done
-touch "$(dirname "$out")/chrome-started"
+touch "$(dirname "$(dirname "$out")")/chrome-started"      # out is <run>/.chrome-xxx/<file> (NEXT 127)
 sleep 1.5
 printf '%%PDF-1.7 fake' > "$out"
 """
@@ -156,12 +156,13 @@ def test_generate_refuses_a_symlinked_report_html_instead_of_writing_through_it(
     (run / "report.html").symlink_to(victim)
     monkeypatch.setattr(report, "build_context", lambda *a, **k: {})
     monkeypatch.setattr(report, "render_html", lambda *a, **k: "<p>new</p>")
-    with pytest.raises(report.ReportError, match="not a plain file"):
+    with pytest.raises(report.ReportError, match="not a plain file") as caught:
         report.generate(run, None, None)
+    assert not isinstance(caught.value, report.PrintError)      # NEXT 127 N1: a conflict (409), not "could not be printed" (503)
     assert victim.read_text() == "precious"
 
 
-# -- NEXT 116: a killed engine leaves its .chrome-* profile; the next print of that run cleans it up when no print lock is held
+# -- NEXT 116: a killed engine leaves its .chrome-* profile; the next print of that run cleans it up when THIS print holds the lock
 
 def test_the_next_print_removes_a_stale_profile_it_holds_the_lock_for(tmp_path, page_files):  # noqa: F811
     from test_report_render import FakeChrome
@@ -240,3 +241,135 @@ def test_print_held_fails_closed_when_it_cannot_tell(tmp_path, monkeypatch):
         raise OSError(errno.ENOLCK, "no locks available")
     monkeypatch.setattr(fcntl, "flock", no_locks)
     assert sitelock.print_held(run) is True
+
+
+# -- NEXT 127 (the NEXT 115/116 opus review): atomic report files, Chrome prints into its private profile, read side refuses links
+
+def test_the_lock_descriptor_is_handed_to_chrome_exactly(tmp_path, page_files):  # noqa: F811
+    """N5: the exact pin (the hand-off itself is also pinned behaviourally above)."""
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    lock = acquire_print(pdf_path.parent)
+    try:
+        printed = FakeChrome()
+        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
+        assert printed.calls[0][1]["pass_fds"] == (lock.fd,)
+    finally:
+        lock.release()
+
+
+def test_chrome_prints_into_its_private_profile_and_the_pdf_is_renamed_into_place(tmp_path, page_files):  # noqa: F811
+    """N3: the browser never writes report.pdf itself; the engine renames what it printed, after checking it."""
+    from pathlib import Path
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    printed = FakeChrome()
+    report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
+    argv = printed.calls[0][0]
+    out = Path(FakeChrome.target(argv))
+    profile = Path([a for a in argv if a.startswith("--user-data-dir=")][0].split("=", 1)[1])
+    assert out.parent == profile and out != pdf_path.resolve()
+    assert pdf_path.read_bytes() == b"%PDF-1.7 a page\n" and not profile.exists()
+
+
+def test_a_link_planted_at_report_pdf_while_the_browser_runs_is_replaced_not_written_through(tmp_path, page_files):  # noqa: F811
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    victim = tmp_path / "victim.pdf"
+    victim.write_text("precious")
+
+    class Planter(FakeChrome):
+        def __call__(self, argv, **kw):
+            pdf_path.symlink_to(victim)                      # planted after the lstat check, before the rename
+            return super().__call__(argv, **kw)
+    report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=Planter())
+    assert victim.read_text() == "precious"
+    assert not pdf_path.is_symlink() and pdf_path.read_bytes().startswith(b"%PDF")
+
+
+def test_a_printed_file_that_is_not_a_plain_file_is_refused_and_nothing_reaches_report_pdf(tmp_path, page_files):  # noqa: F811
+    """S1 (mutant mB): the re-check after the print, now on what the browser left in its profile."""
+    from pathlib import Path
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    victim = tmp_path / "victim.pdf"
+    victim.write_bytes(b"%PDF-1.4 foreign")
+
+    class Swapper(FakeChrome):
+        def __call__(self, argv, **kw):
+            Path(self.target(argv)).symlink_to(victim)        # the output is a link, not a file
+            return __import__("subprocess").CompletedProcess(argv, 0, "", "")
+    with pytest.raises(report.PrintError, match="Chrome's output was not a plain file"):      # N-e: names what is wrong
+        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=Swapper())
+    assert not pdf_path.exists() and victim.read_bytes() == b"%PDF-1.4 foreign"
+
+
+def test_report_html_is_written_by_rename_not_through_the_name(tmp_path, monkeypatch):
+    """N2: temp file in the run folder, then os.replace onto report.html: a reader never sees half a page."""
+    import os
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "report.html").write_text("old")
+    monkeypatch.setattr(report, "build_context", lambda *a, **k: {})
+    monkeypatch.setattr(report, "render_html", lambda *a, **k: "<p>new</p>")
+    monkeypatch.setattr(report, "render_pdf", lambda html, pdf, chrome=None, **k: pdf)
+    seen = []
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda a, b: (seen.append((str(a), str(b))), real(a, b))[1])
+    report.generate(run, None, None)
+    assert (run / "report.html").read_text() == "<p>new</p>"
+    assert seen and seen[0][1] == str(run / "report.html") and seen[0][0] != seen[0][1]
+    assert [p.name for p in run.iterdir()] == ["report.html"]          # no temp left behind
+
+
+# -- NEXT 132 (the NEXT 127 review)
+
+def test_a_folder_planted_at_report_pdf_while_the_browser_runs_is_a_print_error_not_a_500(tmp_path, page_files):  # noqa: F811
+    """S-1: os.replace of a file onto a folder raises IsADirectoryError; the callers catch ReportError only."""
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+
+    class FolderPlanter(FakeChrome):
+        def __call__(self, argv, **kw):
+            pdf_path.mkdir()                                  # after the lstat check, before the rename
+            return super().__call__(argv, **kw)
+    with pytest.raises(report.PrintError, match="cannot be put in place"):
+        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FolderPlanter())
+    assert pdf_path.is_dir() and not any(pdf_path.iterdir())
+    assert not [p for p in pdf_path.parent.iterdir() if p.name.startswith(report.PROFILE_PREFIX)]
+
+
+def test_a_failed_page_write_leaves_the_old_page_and_no_temp_file_and_a_good_one_is_0644(tmp_path, monkeypatch):
+    """N-d (mutants: no temp unlink, no chmod)."""
+    import os
+    import stat as _stat
+    run = tmp_path / "run"
+    run.mkdir()
+    page = run / "report.html"
+    page.write_text("old")
+
+    def refuse(src, dst):
+        raise OSError(28, "No space left on device")
+    real = os.replace
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError):
+        report._write_text_atomic(page, "<p>new</p>")
+    assert page.read_text() == "old" and [p.name for p in run.iterdir()] == ["report.html"]
+    monkeypatch.setattr(os, "replace", real)
+    report._write_text_atomic(page, "<p>new</p>")
+    assert page.read_text() == "<p>new</p>" and _stat.S_IMODE(page.stat().st_mode) == 0o644
+
+
+def test_the_run_page_offers_no_report_link_for_a_planted_symlink(tmp_path):
+    """N-b: _report_info and the feed's report flags use the same no-follow check the download routes do."""
+    from app import web_runs
+    run = tmp_path / "run"
+    run.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("x")
+    (run / "report.html").symlink_to(secret)
+    assert web_runs._report_info(run) is None
+    (run / "report.html").unlink()
+    (run / "report.html").write_text("<p>ok</p>")
+    (run / "report.pdf").symlink_to(secret)
+    assert web_runs._report_info(run)["pdf"] is False

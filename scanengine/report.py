@@ -24,9 +24,9 @@ run folder it read. A missing browser, a Chrome that fails, hangs or leaves no P
 import base64
 import json
 import os
-import stat
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from datetime import date, datetime
@@ -1008,22 +1008,50 @@ def find_chrome() -> str | None:
     return None
 
 
-def _refuse_unless_plain(path: Path) -> None:
+def is_plain_file(path: Path) -> bool:
+    """A regular file, judged without following a link: the console's read routes use this too (NEXT 127 N4)."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _refuse_unless_plain(path: Path, error: type[ReportError] = PrintError) -> None:
     """`path` is absent or a regular file, judged without following a link: a symlinked or non-file report file is a
-    refusal that names it (NEXT 115), because writing it would write wherever the link points."""
+    refusal that names it (NEXT 115), because writing it would write wherever the link points. `error` is what is raised:
+    the page is a `ReportError` (the console answers 409), the PDF a `PrintError` (503)."""
     try:
         mode = os.lstat(path).st_mode
     except FileNotFoundError:
         return
     except OSError as exc:
-        raise PrintError(f"{path}: cannot be checked ({exc})") from exc
+        raise error(f"{path}: cannot be checked ({exc})") from exc
     if not stat.S_ISREG(mode):
-        raise PrintError(f"{path}: not a plain file (a link or a folder is there); remove it and run the report again")
+        raise error(f"{path}: not a plain file (a link or a folder is there); remove it and run the report again")
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """`path` holds `text` whole or not at all: a private temp file in the same folder, then os.replace onto the name. A
+    rename replaces a planted link instead of following it, and a reader never sees half a page (NEXT 127 N2)."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".report-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _clear_stale_profiles(folder: Path) -> None:
     """Delete the `.chrome-*` profiles a killed engine left in `folder` (NEXT 116). Only called by a print that holds the
-    folder's print lock: a live browser would hold it too. A link is unlinked, never followed."""
+    folder's print lock (`acquire_print`): a live browser started by a print that took the lock holds it too, through
+    the inherited descriptor. A print that took no lock (only tests do) gives its browser none, and a later locked print
+    may delete that browser's profile. A link is unlinked, never followed."""
     try:
         names = [p for p in folder.iterdir() if p.name.startswith(PROFILE_PREFIX)]
     except OSError:
@@ -1047,7 +1075,9 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
 
     The browser gets a profile of its own, made in the folder the PDF lands in and deleted again
     either way (`PROFILE_PREFIX`), and it runs in its own process group so a timeout takes its
-    children with it; see `_print_in_group`."""
+    children with it; see `_print_in_group`. It prints INTO that profile (`report.pdf.part`) and the engine renames the
+    file onto the report name after checking it, so an engine killed mid-print leaves the finished page in
+    `.chrome-*/report.pdf.part` (raw: a purge or the next locked print removes it) and no `report.pdf` at all."""
     chrome = chrome or find_chrome()
     if not chrome:
         raise PrintError(NO_CHROME)
@@ -1058,7 +1088,8 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
         _clear_stale_profiles(target.parent)       # NEXT 116: this print holds the lock, so no live browser owns one
     target.unlink(missing_ok=True)       # an earlier print must not pass for this one
     profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX, dir=str(target.parent))
-    argv = [chrome, *PDF_FLAGS, f"--user-data-dir={profile}", f"--print-to-pdf={target}",
+    out = Path(profile) / "report.pdf.part"       # the browser prints INTO its private profile (0700, random name)...
+    argv = [chrome, *PDF_FLAGS, f"--user-data-dir={profile}", f"--print-to-pdf={out}",
             PDF_BUDGET, html_path.resolve().as_uri()]
     extra = {"pass_fds": (held,)} if held is not None else {}
     try:
@@ -1068,13 +1099,19 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
         raise PrintError(f"{target}: Chrome did not finish in {timeout} s") from exc
     except OSError as exc:
         raise PrintError(f"{target}: cannot run {chrome} ({exc})") from exc
+    else:
+        if printed.returncode != 0:
+            raise PrintError(f"{target}: Chrome exited {printed.returncode}")
+        if os.path.lexists(out) and not is_plain_file(out):     # what the browser left must be a plain file, not a link
+            raise PrintError(f"{target}: Chrome's output was not a plain file")
+        if not out.is_file() or out.stat().st_size == 0:
+            raise PrintError(f"{target}: Chrome left no PDF behind")
+        try:
+            os.replace(out, target)                    # ...and the engine renames it into place: a link at the name is replaced
+        except OSError as exc:                         # a folder planted at the name mid-print (NEXT 132 S-1): a PrintError, not a 500
+            raise PrintError(f"{target}: the printed PDF cannot be put in place ({exc})") from exc
     finally:
         shutil.rmtree(profile, ignore_errors=True)     # no browser state outlives the print
-    if printed.returncode != 0:
-        raise PrintError(f"{target}: Chrome exited {printed.returncode}")
-    _refuse_unless_plain(target)                           # a link planted while the browser ran is not a PDF either
-    if not target.is_file() or target.stat().st_size == 0:
-        raise PrintError(f"{target}: Chrome left no PDF behind")
     return pdf_path
 
 
@@ -1084,7 +1121,6 @@ def generate(run_dir: Path, site: Site | None, now: datetime,
     first, so a machine with no browser still leaves a reader something to open, then the PDF.
     Returns both paths."""
     html_path = run_dir / "report.html"
-    _refuse_unless_plain(html_path)
-    html_path.write_text(render_html(build_context(run_dir, site, now),
-                                     theme=site.theme if site else None), encoding="utf-8")
+    _refuse_unless_plain(html_path, ReportError)
+    _write_text_atomic(html_path, render_html(build_context(run_dir, site, now), theme=site.theme if site else None))
     return html_path, render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)

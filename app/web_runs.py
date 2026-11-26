@@ -307,10 +307,10 @@ def runs_index(request: Request, site: str = ""):
 def _report_info(run_dir) -> dict | None:
     """The generated report of a run, if any: when it was written and whether a PDF exists."""
     page = run_dir / "report.html"
-    if not page.is_file():
+    if not report.is_plain_file(page):               # a planted link offers no link (NEXT 132 N-b)
         return None
     return {"generated": datetime.fromtimestamp(page.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
-            "pdf": (run_dir / "report.pdf").is_file()}
+            "pdf": report.is_plain_file(run_dir / "report.pdf")}
 
 
 def _analyst_info(c, site: str, run_dir) -> dict:
@@ -489,7 +489,7 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
 @router.api_route("/runs/{site}/{run_id}/report", methods=["GET", "HEAD"])
 def report_page(request: Request, site: str, run_id: str):
     page = _run_dir(console(request), site, run_id) / "report.html"
-    if not page.is_file():
+    if not report.is_plain_file(page):               # a planted link is not served (NEXT 127 N4)
         raise HTTPException(status_code=404, detail="no report generated for this run")
     return FileResponse(page, media_type="text/html")
 
@@ -498,7 +498,7 @@ def report_page(request: Request, site: str, run_id: str):
 def report_pdf(request: Request, site: str, run_id: str):
     c = console(request)
     pdf = _run_dir(c, site, run_id) / "report.pdf"
-    if not pdf.is_file():
+    if not report.is_plain_file(pdf):
         raise HTTPException(status_code=404, detail="no report PDF generated for this run")
     try:
         org = load_site(site, c.sites_root).report_org
