@@ -1,0 +1,98 @@
+"""app/scanprogress.py: the running step's name and its own estimate as a percent (P2 Task 3, spec §7.4,
+pins P1/P3-P6). Pure: a status dict as `ScanManager.status` returns it and a clock passed in; no files,
+no processes. Synthetic data only."""
+import math
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from app import scanprogress
+from app.scanprogress import progress_fields
+
+IST = timezone(timedelta(hours=5, minutes=30))
+T0 = datetime(2026, 11, 12, 14, 0, tzinfo=IST)
+NULLS = {"step_name": None, "step_pct": None, "step_over": False}
+
+
+@pytest.fixture(autouse=True)
+def fresh_shown():
+    scanprogress._SHOWN.clear()
+    yield
+    scanprogress._SHOWN.clear()
+
+
+def status(stage: str = "ports", *, estimate=100, started=T0.isoformat(), state="running", **extra) -> dict:
+    counts = {} if estimate is None else {"estimate_s": estimate}
+    entry = {"state": state, "started": started, "counts": counts}
+    return {"state": "running", "stages": {"discover": {"state": "done", "started": T0.isoformat(), "counts": {}},
+                                           stage: {**entry, **extra}}}
+
+
+def at(seconds: float) -> float:
+    return T0.timestamp() + seconds
+
+
+def run_dir(name: str = "20261112_140000") -> Path:
+    return Path("/nonexistent/runs/lab") / name
+
+
+def test_step_pct_is_the_running_steps_estimate_capped_at_95():
+    assert progress_fields(status(), run_dir(), now=at(40)) == {
+        "step_name": "Checking which network doors are open", "step_pct": 40, "step_over": False}
+    scanprogress._SHOWN.clear()
+    assert progress_fields(status(), run_dir(), now=at(99))["step_over"] is False
+    late = progress_fields(status(), run_dir(), now=at(500))
+    assert late["step_pct"] == 95 and late["step_over"] is True
+    assert progress_fields(status(), run_dir(), now=at(100))["step_over"] is True    # elapsed == estimate
+
+
+def test_step_pct_never_goes_down_inside_a_step():
+    seen = [progress_fields(status(), run_dir(), now=at(t))["step_pct"] for t in range(0, 100, 2)]
+    assert seen == sorted(seen) and seen[0] == 0 and seen[-1] == 95
+    top = seen[-1]
+    assert progress_fields(status(), run_dir(), now=at(98 - 30))["step_pct"] == top    # the clock stepped back
+    scanprogress._SHOWN.clear()
+    future = status(started=(T0 + timedelta(seconds=60)).isoformat())
+    assert progress_fields(future, run_dir(), now=at(0))["step_pct"] == 0             # never negative
+
+
+def test_step_pct_is_null_without_a_positive_numeric_estimate():
+    for estimate in (None, 0, -3, "x", True, math.nan, math.inf):
+        body = progress_fields(status(estimate=estimate), run_dir(), now=at(40))
+        assert body["step_pct"] is None and body["step_over"] is False, estimate
+        assert body["step_name"] == "Checking which network doors are open"
+    body = progress_fields(status(started=None), run_dir(), now=at(40))
+    assert body["step_pct"] is None and body["step_over"] is False
+
+
+def test_progress_never_raises():
+    shapes = [None, {}, {"stages": []}, {"stages": "x"}, {"stages": {"ports": "running"}},
+              {"stages": {"ports": {"state": "running", "started": T0.isoformat(), "counts": []}}},
+              {"stages": {"ports": {"state": "running", "started": "garbage", "counts": {"estimate_s": 100}}}},
+              {"stages": {"ports": {"state": "running", "started": 12, "counts": {"estimate_s": 100}}}},
+              {"stages": {7: {"state": "running"}}}, [], "x"]
+    for shape in shapes:
+        body = progress_fields(shape, run_dir(), now=at(40))
+        assert body["step_pct"] is None and body["step_over"] is False, shape
+        assert set(body) == set(NULLS)
+    assert progress_fields(status(), "not a path", now="x")["step_over"] is False
+
+
+def test_step_name_is_the_catalogue_plain_word():
+    assert progress_fields(status("ports"), run_dir(), now=at(1))["step_name"] == \
+        "Checking which network doors are open"
+    assert progress_fields(status("discover"), run_dir("b"), now=at(1))["step_name"] == \
+        "Finding devices on the network"
+
+
+def test_step_name_unknown_or_between_stages_is_null():
+    assert progress_fields(status("zz9"), run_dir(), now=at(40))["step_name"] is None
+    between = status(state="done")
+    assert progress_fields(between, run_dir(), now=at(40)) == NULLS
+
+
+def test_the_shown_figures_are_bounded_to_the_latest_run():
+    for n in range(50):
+        progress_fields(status(), run_dir(f"run{n}"), now=at(40))
+    assert {key[0] for key in scanprogress._SHOWN} == {str(run_dir("run49"))}

@@ -324,7 +324,7 @@ def test_use_site_with_an_unlisted_name_is_409(rec_rig):
 
 STOP_KEYS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}       # P2 Task 2
 STATE_KEYS = {"phase", "site", "run_id", "here", "answer", "answer_id", "log_tail", "run", *STOP_KEYS}
-RUN_KEYS = {"state", "step", "steps", "started", "elapsed_s", "site_name"}
+RUN_KEYS = {"state", "step", "steps", "started", "elapsed_s", "site_name", "step_name", "step_pct", "step_over"}
 
 
 def test_state_phases_on_the_fake_engine(qs_rig, roots, tmp_path, lan_client):

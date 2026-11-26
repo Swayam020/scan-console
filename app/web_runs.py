@@ -32,6 +32,7 @@ from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
 from app.manager import stop_fields
+from app.scanprogress import progress_fields
 from scanengine import acktext
 from scanengine.run import check_schema
 from scanengine import cli, report, report_vulns, rulestats, vulns
@@ -412,6 +413,8 @@ def run_status(request: Request, site: str, run_id: str):
     if status is None:
         status = _status(c, site, run_id)
     status["log_tail"] = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager else ""
+    # the running step's name and its own estimate (P2 §7.4): any run, read only
+    status["progress"] = progress_fields(status, _run_dir(c, site, run_id))
     if not c.readonly:                 # the LAN never gets the key at all (pen condition, 26 Nov)
         status["own"] = _own(c, site, run_id)
     return status

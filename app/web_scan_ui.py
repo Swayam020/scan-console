@@ -32,6 +32,7 @@ from fastapi.responses import Response
 
 from app.console import Console, console
 from app.manager import RunInProgress, StaleAnswer, stop_fields
+from app.scanprogress import progress_fields
 from app.security import check_token
 from app.web_ui import NO_STORE, _json, _no_constant, _status
 from scanengine.site import SiteError, load_site
@@ -129,8 +130,9 @@ def _site_name(c: Console, site: str) -> str:
 
 def _run(c: Console, site: str | None, run_id: str | None) -> dict | None:
     """The run's card: its state as `manager.status` reports it, the step it is on of the stages
-    run.json records, its start and elapsed time, and the site's name. None with no resolved site,
-    no run folder, or a run.json status cannot read."""
+    run.json records, its start and elapsed time, the site's name, and the running step's name and
+    estimate (`progress_fields`, P2 §7.4). None with no resolved site, no run folder, or a run.json
+    status cannot read."""
     if site is None or run_id is None:
         return None
     status = _status(c, site, run_id)
@@ -143,7 +145,8 @@ def _run(c: Console, site: str | None, run_id: str | None) -> dict | None:
                    if isinstance(s, dict) and s.get("state") not in UNFINISHED)
     return {"state": status.get("state"), "step": min(finished + 1, steps), "steps": steps,
             "started": status.get("started"), "elapsed_s": status.get("elapsed_s"),
-            "site_name": _site_name(c, site)}
+            "site_name": _site_name(c, site),
+            **progress_fields(status, c.runs_root / site / run_id)}
 
 
 def _phase_and_held(manager) -> tuple[dict, dict | None]:

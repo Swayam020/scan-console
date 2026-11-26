@@ -809,3 +809,18 @@ def test_a_readonly_console_status_carries_no_own_key(tmp_path, monkeypatch):
     finally:
         app.state.console.readonly = False
         launcher.procs[0].finish()
+
+
+def test_status_carries_progress_for_a_running_run(tmp_path, monkeypatch):
+    """P2 Task 3: the running step's plain name and its own estimate; the done run's are null."""
+    _app, _launcher, client = build(tmp_path, monkeypatch)
+    # STARTED is days back by the real clock the route reads: an estimate far past it
+    stages = {"discover": StageState(state="running", started=STARTED, counts={"estimate_s": 10 ** 10})}
+    plant_run(tmp_path / "runs", RUNNING_ID, state="running", stages=stages, pid=os.getpid())
+    progress = client.get(f"/runs/{SITE}/{RUNNING_ID}/status").json()["progress"]
+    assert progress["step_name"] == "Finding devices on the network"
+    assert isinstance(progress["step_pct"], int) and 0 <= progress["step_pct"] <= 95
+    assert progress["step_over"] is False
+    plant_run(tmp_path / "runs", DONE_ID)
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/status").json()["progress"] == {
+        "step_name": None, "step_pct": None, "step_over": False}
