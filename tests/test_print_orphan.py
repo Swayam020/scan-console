@@ -118,19 +118,106 @@ def test_the_registered_fd_is_found_through_a_relative_or_symlinked_path_and_gon
     assert sitelock.print_lock_fd(run) is None
 
 
-def test_render_pdf_passes_exactly_the_lock_fd_when_the_pdf_path_is_symlinked_in(tmp_path, page_files):  # noqa: F811
+def test_render_pdf_refuses_a_symlinked_report_pdf_and_touches_nothing_it_points_at(tmp_path, page_files):  # noqa: F811
+    """NEXT 115 (was: the print followed the link, unlinked the foreign file and made the Chrome profile beside it)."""
     from test_report_render import FakeChrome
     html_path, pdf_path = page_files
     other = tmp_path / "other"
     other.mkdir()
-    pdf_path.symlink_to(other / "report.pdf")         # report.pdf is a link: its resolved folder is NOT the locked one
+    victim = other / "report.pdf"
+    victim.write_text("precious")
+    pdf_path.symlink_to(victim)
     lock = acquire_print(pdf_path.parent)
     try:
         printed = FakeChrome()
-        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
-        assert printed.calls[0][1]["pass_fds"] == (lock.fd,)
+        with pytest.raises(report.PrintError, match="not a plain file"):
+            report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=printed)
+        assert printed.calls == []                                     # Chrome never started
     finally:
         lock.release()
+    assert victim.read_text() == "precious" and list(other.iterdir()) == [victim]   # no unlink, no profile there
+    assert pdf_path.is_symlink()                                       # the planted link is left for the operator to see
+
+
+def test_render_pdf_refuses_a_report_pdf_that_is_a_folder(tmp_path, page_files):  # noqa: F811
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    pdf_path.mkdir()
+    with pytest.raises(report.PrintError, match="not a plain file"):
+        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FakeChrome())
+
+
+def test_generate_refuses_a_symlinked_report_html_instead_of_writing_through_it(tmp_path, monkeypatch):
+    """The same class one step earlier: write_text followed a planted report.html."""
+    run = tmp_path / "run"
+    run.mkdir()
+    victim = tmp_path / "victim.html"
+    victim.write_text("precious")
+    (run / "report.html").symlink_to(victim)
+    monkeypatch.setattr(report, "build_context", lambda *a, **k: {})
+    monkeypatch.setattr(report, "render_html", lambda *a, **k: "<p>new</p>")
+    with pytest.raises(report.ReportError, match="not a plain file"):
+        report.generate(run, None, None)
+    assert victim.read_text() == "precious"
+
+
+# -- NEXT 116: a killed engine leaves its .chrome-* profile; the next print of that run cleans it up when no print lock is held
+
+def test_the_next_print_removes_a_stale_profile_it_holds_the_lock_for(tmp_path, page_files):  # noqa: F811
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    stale = pdf_path.parent / ".chrome-dead1"
+    (stale / "Default").mkdir(parents=True)
+    (stale / "Default" / "Cookies").write_text("x")
+    keep = pdf_path.parent / "notes.txt"
+    keep.write_text("mine")
+    lock = acquire_print(pdf_path.parent)
+    try:
+        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FakeChrome())
+    finally:
+        lock.release()
+    assert not stale.exists() and keep.read_text() == "mine"
+
+
+def test_without_the_print_lock_a_stale_profile_is_left_alone(tmp_path, page_files):  # noqa: F811
+    """Fail closed: a print that does not hold the lock cannot tell a dead profile from a live browser's."""
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    stale = pdf_path.parent / ".chrome-maybe-live"
+    stale.mkdir()
+    report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FakeChrome())
+    assert stale.is_dir()
+
+
+def test_the_cleanup_never_follows_a_planted_link_out_of_the_run(tmp_path, page_files):  # noqa: F811
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (pdf_path.parent / ".chrome-link").symlink_to(outside)
+    lock = acquire_print(pdf_path.parent)
+    try:
+        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FakeChrome())
+    finally:
+        lock.release()
+    assert (outside / "keep.txt").read_text() == "keep"
+    assert not (pdf_path.parent / ".chrome-link").exists()
+
+
+def test_a_dry_run_lists_a_stale_chrome_profile_as_raw_not_unclassified(tmp_path):
+    from scanengine import purge
+    from test_purge_keep import NOW, make_lab, plant, rid, runs_at
+    assert purge.classify(".chrome-abc/Default/Cookies") == "raw"
+    assert purge.classify("20261113_133041/.chrome-abc/Default/Cookies") == "raw"
+    site = make_lab(tmp_path, keep_last=1)
+    d = runs_at(tmp_path)
+    old = rid(1, 2)
+    plant(d, rid(3, 1))                                              # a newer run: keep_last holds that one, not the old
+    plant(d, old, files={".chrome-dead/Default/Cookies": "x"})
+    plan = purge.build_plan(site, d, policy=site.retention, filters={"older_than_days": None, "class": None, "run": None}, now=NOW)
+    assert not [u for u in plan.unclassified if ".chrome-" in u]
+    assert [e for e in plan.entries if ".chrome-dead/Default/Cookies" in e.site_rel and e.cls == "raw"]
 
 
 def test_print_held_fails_closed_when_it_cannot_tell(tmp_path, monkeypatch):

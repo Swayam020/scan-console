@@ -24,6 +24,7 @@ run folder it read. A missing browser, a Chrome that fails, hangs or leaves no P
 import base64
 import json
 import os
+import stat
 import re
 import shutil
 import subprocess
@@ -1007,6 +1008,36 @@ def find_chrome() -> str | None:
     return None
 
 
+def _refuse_unless_plain(path: Path) -> None:
+    """`path` is absent or a regular file, judged without following a link: a symlinked or non-file report file is a
+    refusal that names it (NEXT 115), because writing it would write wherever the link points."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise PrintError(f"{path}: cannot be checked ({exc})") from exc
+    if not stat.S_ISREG(mode):
+        raise PrintError(f"{path}: not a plain file (a link or a folder is there); remove it and run the report again")
+
+
+def _clear_stale_profiles(folder: Path) -> None:
+    """Delete the `.chrome-*` profiles a killed engine left in `folder` (NEXT 116). Only called by a print that holds the
+    folder's print lock: a live browser would hold it too. A link is unlinked, never followed."""
+    try:
+        names = [p for p in folder.iterdir() if p.name.startswith(PROFILE_PREFIX)]
+    except OSError:
+        return
+    for p in names:
+        try:
+            if p.is_symlink() or not p.is_dir():
+                p.unlink()
+            else:
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
                timeout: int = PDF_TIMEOUT, run=_print_in_group) -> Path:
     """Print an already-written page to `pdf_path` and hand the path back. Every way the print can
@@ -1020,12 +1051,15 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
     chrome = chrome or find_chrome()
     if not chrome:
         raise PrintError(NO_CHROME)
-    target = pdf_path.resolve()
+    target = pdf_path.parent.resolve() / pdf_path.name     # the FOLDER is resolved, never the file: a link is not followed
+    _refuse_unless_plain(target)                           # NEXT 115: a planted report.pdf link is a refusal, not a write elsewhere
+    held = print_lock_fd(pdf_path.parent)          # the browser keeps the run's print lock if the engine dies (NEXT 109)
+    if held is not None:
+        _clear_stale_profiles(target.parent)       # NEXT 116: this print holds the lock, so no live browser owns one
     target.unlink(missing_ok=True)       # an earlier print must not pass for this one
     profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX, dir=str(target.parent))
     argv = [chrome, *PDF_FLAGS, f"--user-data-dir={profile}", f"--print-to-pdf={target}",
             PDF_BUDGET, html_path.resolve().as_uri()]
-    held = print_lock_fd(pdf_path.parent)          # the browser keeps the run's print lock if the engine dies (NEXT 109)
     extra = {"pass_fds": (held,)} if held is not None else {}
     try:
         printed = run(argv, capture_output=True, text=True, timeout=timeout,
@@ -1038,6 +1072,7 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
         shutil.rmtree(profile, ignore_errors=True)     # no browser state outlives the print
     if printed.returncode != 0:
         raise PrintError(f"{target}: Chrome exited {printed.returncode}")
+    _refuse_unless_plain(target)                           # a link planted while the browser ran is not a PDF either
     if not target.is_file() or target.stat().st_size == 0:
         raise PrintError(f"{target}: Chrome left no PDF behind")
     return pdf_path
@@ -1049,6 +1084,7 @@ def generate(run_dir: Path, site: Site | None, now: datetime,
     first, so a machine with no browser still leaves a reader something to open, then the PDF.
     Returns both paths."""
     html_path = run_dir / "report.html"
+    _refuse_unless_plain(html_path)
     html_path.write_text(render_html(build_context(run_dir, site, now),
                                      theme=site.theme if site else None), encoding="utf-8")
     return html_path, render_pdf(html_path, run_dir / "report.pdf", chrome=chrome)
