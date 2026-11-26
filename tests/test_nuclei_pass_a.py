@@ -555,13 +555,12 @@ def test_the_detector_version_and_the_pass_a_rule_move_together():
     """[J] A baseline is carried only when the Pass A rule id matches; a DETECTOR bump (what the detector flags) that did not
     bump the rule would carry baselines made with the old detector. Change one: this goes red until you read it and change both."""
     from scanengine import outside_fetch
-    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/8", "A-recommended/v9")
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/9", "A-recommended/v9")
 
 
 # -- NEXT 118 (NEXT118-RULINGS-26N): an allow-only backstop. A template is allowed only if every request origin is the target.
 
 ORIGIN_OK = {
-    "decode-helper-in-the-body-only": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        a={{base64_decode('YQ==')}}\n",
     "relative-path": "http:\n  - method: GET\n    path:\n      - \"/x\"\n",
     "baseurl-path": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x?a=1\"\n",
     "rooturl-only": "http:\n  - method: GET\n    path:\n      - \"{{RootURL}}\"\n",
@@ -580,6 +579,12 @@ ORIGIN_OK = {
     "redirects-true-is-confined-by-the-forced-flag": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    redirects: true\n",
 }
 ORIGIN_BAD = {
+    "decode-helper-in-the-body": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        a={{base64_decode('YQ==')}}\n",
+    "body-decode-helper-adds-an-at-host-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        a={{base64_decode('eAogQEhvc3Q6IDIwMy4wLjExMy45')}}\n",
+    "body-bare-variable-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        {{v}}\n    payloads:\n      v:\n        - a\n",
+    "body-bare-concat-line": "http:\n  - raw:\n      - |\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        {{concat('@Ho','st: 203.0.113.9')}}\n",
+    "whitespace-line-then-decode-header": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n         \n        X-A: {{base64_decode('YQ==')}}\n",
+    "whitespace-line-then-templated-name": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n         \n        {{h}}: x\n    payloads:\n      h:\n        - Host\n",
     "raw-expression-spans-the-blank-line": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        X-A: {{base64_decode('a\n\n        ')}}\n",
     "js-require-concat-global": "javascript:\n  - code: |\n      let n = globalThis['req' + 'uire']('nuclei/net');\n",
     "js-require-this-index": "javascript:\n  - code: |\n      var k = 'requ'; k += 'ire'; var n = this[k]('nuclei/' + 'net');\n",
@@ -689,7 +694,7 @@ def test_the_detector_and_both_pass_a_rules_moved_with_the_origin_backstop():
     """NEXT 118: what the detector flags changed, so no baseline made before is carried (as NEXT 110 F10)."""
     from scanengine import outside_fetch, webcarry
     assert (outside_fetch.DETECTOR, _a.PASS_A_RULE, webcarry.PASS_A_SPLIT_RULE) == (
-        "outside-hosts/8", "A-recommended/v9", "A-recommended/v10")
+        "outside-hosts/9", "A-recommended/v9", "A-recommended/v10")
 
 
 def test_a_long_or_pathological_flow_is_refused_fast_not_by_backtracking():
@@ -761,8 +766,13 @@ def test_the_real_table_holds_the_six_reviewed_rows_and_each_is_allowed_in_the_i
     tree = pathlib.Path("/data/agentic/nuclei-templates")
     if not (tree / "http" / "cves").is_dir():
         _pt.skip("no installed template tree on this host")
-    for rel in _a._JS_PINNED:
-        assert _a.outside_hosts(tree / rel) == set(), rel          # a changed tree drops a row: see the table's comment
+    import yaml
+    for rel, sha in _a._JS_PINNED.items():
+        assert _a.js_fingerprint(yaml.safe_load((tree / rel).read_text())) == sha, rel     # a changed tree drops a row
+        if "CVE-2025-5377" in rel:     # RR3 C1(a): their http body decodes with base64_decode, so they are excluded for THAT, not for the JS
+            assert any("decode helper" in h for h in _a.outside_hosts(tree / rel)), rel
+        else:
+            assert _a.outside_hosts(tree / rel) == set(), rel
 
 
 def test_the_host_line_patterns_are_linear_on_a_long_run_of_spaces():
@@ -773,3 +783,21 @@ def test_the_host_line_patterns_are_linear_on_a_long_run_of_spaces():
     _a._PLAIN_HOST_LINE.findall(text)
     _a._AT_HOST_LINE.findall(text)
     assert time.monotonic() - t0 < 0.5
+
+
+def test_the_expression_and_header_name_checks_are_linear():
+    """RR3 C2: a lazy DOTALL `{{.*?}}` over `{{ ` x 20,000 took 9.5 s, `X` + `{{a}}` x 20,000 in a header name 12.6 s."""
+    import time
+    for text in ("{{ " * 20000, "X" + "{{a}}" * 20000, "{{" * 20000 + "}}"):
+        t0 = time.monotonic()
+        _a._decodes(text)
+        _a._expressions(text)
+        _a._templated_header_name(text)
+        _a._bare_variable_line(text)
+        _a._raw_head_and_lines(text)
+        assert time.monotonic() - t0 < 0.5
+
+
+def test_the_head_ends_at_the_first_exactly_empty_line():
+    head, _ = _a._raw_head_and_lines("GET / HTTP/1.1\r\nA: b\r\n  \r\nC: d\r\n\r\nbody")
+    assert head == ["GET / HTTP/1.1\r", "A: b\r", "  \r", "C: d\r"]

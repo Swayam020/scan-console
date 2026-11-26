@@ -449,16 +449,43 @@ def _bad_definitions(data: dict, mark) -> None:
 # raw text, a header value or a payload value a raw block uses. Residual risk (an egress allow-list for the nuclei process is the
 # root-cause fix, NEXT 137): a DSL helper not on this list that builds a line break.
 _DECODE_HELPER = re.compile(r"\b(?:[a-z0-9_]*_decode|[a-z0-9_]*_unescape|unhex|unquote|from_json)\s*\(", re.IGNORECASE)
-_EXPRESSION = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+
+
+def _expressions(text: str) -> list:
+    """Every `{{...}}` in the text, found with str.find (linear; a lazy regex over `{{ ` repeated is quadratic)."""
+    found, at = [], 0
+    while True:
+        start = text.find("{{", at)
+        if start < 0:
+            return found
+        end = text.find("}}", start + 2)
+        if end < 0:
+            return found
+        found.append(text[start:end + 2])
+        at = end + 2
 
 
 def _decodes(text: str) -> bool:
     """A decode helper INSIDE a `{{...}}` expression (a PHP body's own base64_decode( is no DSL)."""
-    return any(_DECODE_HELPER.search(e) for e in _EXPRESSION.findall(text))
+    return any(_DECODE_HELPER.search(e) for e in _expressions(text))
 
 
-_BARE_VARIABLE_LINE = re.compile(r"^[ \t]*\{\{[^\n]*\}\}[ \t]*$", re.MULTILINE)
-_TEMPLATED_HEADER_NAME = re.compile(r"^[ \t]*[^\n:{]*\{\{[^\n:]*\}\}[^\n:]*:", re.MULTILINE)
+def _raw_head_and_lines(raw: str):
+    """(the lines up to the first EXACTLY empty line, all lines): `\n\n`, or a line that is only `\r`."""
+    lines = raw.split("\n")
+    for i, ln in enumerate(lines):
+        if ln.rstrip("\r") == "":
+            return lines[:i], lines
+    return lines, lines
+
+
+def _bare_variable_line(line: str) -> bool:
+    t = line.rstrip("\r").strip(" \t")
+    return t.startswith("{{") and t.endswith("}}")
+
+
+def _templated_header_name(line: str) -> bool:
+    return "{{" in line.split(":", 1)[0] and ":" in line
 
 
 # M1 (NEXT118-RR2-26N): a template with ANY JavaScript is excluded unless (file, sha256 of every code + pre-condition + init string
@@ -559,15 +586,17 @@ def _bad_origins(data: dict, path=None) -> set[str]:
                     if _RAW_ODD_CHARS.search(raw):               # a control or line-separator character: nuclei and this
                         mark("raw request", "control character")  # split lines differently, so the origin is not provable
                         continue
-                    if any("\n" in e for e in _EXPRESSION.findall(raw)):        # an expression across lines can cross the head/body edge
+                    if any("\n" in e for e in _expressions(raw)):             # an expression across lines can cross the head/body edge
                         mark("raw request", "a {{...}} expression that spans lines")
                         continue
-                    head = re.split(r"\r?\n[ \t]*\r?\n", raw, maxsplit=1)[0]       # the lines before the body: where a header can come from
-                    if _BARE_VARIABLE_LINE.search(head) or _TEMPLATED_HEADER_NAME.search(head):
-                        mark("raw request", "a header line built from a variable")      # S1 (ii)
+                    head, every = _raw_head_and_lines(raw)
+                    # nuclei evaluates `{{...}}` before it parses, and its `@Host:` annotation is matched over the WHOLE request
+                    # text (`(?m)^@Host:`), so a body line can add one too (NEXT118-RR3-26N, C1): check the whole raw.
+                    if any(_bare_variable_line(ln) for ln in every) or any(_templated_header_name(ln) for ln in head):
+                        mark("raw request", "a line built from a variable")            # S1 (ii)
                         continue
-                    if _decodes(head):
-                        mark("raw request", "a decode helper in the request head")      # S1 (ii); a body cannot add a header line
+                    if _decodes(raw):
+                        mark("raw request", "a decode helper in the raw request")       # S1 (ii), C1
                         continue
                     lines = [ln.rstrip("\r") for ln in raw.split("\n")]    # nuclei splits on \n only (not splitlines())
                     first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("@")), "")
