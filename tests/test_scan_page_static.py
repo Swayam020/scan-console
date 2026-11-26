@@ -137,7 +137,7 @@ def _args(inner):
 
 
 # HTML builders: functions in page.js that return markup built by the same rules (each is checked below)
-BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
+BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScreen", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
             "noAnswerScreen", "refusedScreen", "chooseScreen", "askScreen", "coverScreen", "coverCard", "ranScreen",
             "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine")
 SAFE_CALLS = ("esc",) + BUILDERS
@@ -513,3 +513,16 @@ def test_a_scan_starting_outside_this_console_is_not_called_this_machines_check(
     assert "Checking this machine&#39;s network" in starting or "Checking this machine's network" in starting
     assert "A scan is starting outside this console" in starting
     assert "ph === 'starting' ? startingScreen(st)" in _function_body(page, "screenHTML")
+
+
+def test_a_failed_stop_shows_its_sentence_and_no_start():
+    """P2 final I-2: an idle or answered state with stop_failed (a failed stop's tool alive, or not checkable) shows the
+    server's sentence through esc() and where to find the run, and no call button: every start would be refused."""
+    page = _page()
+    screen = _function_body(page, "screenHTML")
+    assert "if ((ph === 'idle' || ph === 'answered') && st.stop_failed === true) return stopFailedScreen(st);" in screen
+    assert screen.index("st.stop_failed === true") < screen.index("refused ? staleScreen()")
+    failed = _function_body(page, "stopFailedScreen")
+    assert "${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}" in failed
+    assert "Find it under Runs in the menu: its run page says how to stop it by hand." in failed
+    assert "callBtn" not in failed and "data-call" not in failed and "<button" not in failed

@@ -202,6 +202,8 @@ function stepsHTML(st, refused) {
 }
 function screenHTML(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
+  // a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2)
+  if ((ph === 'idle' || ph === 'answered') && st.stop_failed === true) return stopFailedScreen(st);
   return ph === 'running' ? runCard(st) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
@@ -211,6 +213,10 @@ function screenHTML(st, refused) {
 function startingScreen(st) {
   const here = Boolean(st && st.here === true);
   return `<p class="steel sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</p>`;
+}
+// the server's own sentence (stop_note), and where to find the run; no call button while it holds
+function stopFailedScreen(st) {
+  return `<section class="panel sc-msg" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. Find it under Runs in the menu: its run page says how to stop it by hand.</p></div></section>`;
 }
 function startScreen() {
   return `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div>`;

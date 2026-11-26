@@ -818,10 +818,17 @@ def test_a_tool_a_failed_stop_left_alive_refuses_the_next_start(kind, qs, runs_r
             o.m.start_quickstart("start")
     assert str(refused.value) == manager_module.TOOL_LEFT_RUNNING
     assert (refused.value.site, refused.value.run_id) == (run.site, run.run_id)
+    # the run page's read (P2 final I-1, P2-FINAL-RULINGS-26N): this run's note, no other run's, the record kept
+    assert o.m.failed_stop(run.site, run.run_id) == manager_module.TOOL_LEFT_RUNNING
+    assert o.m.failed_stop(run.site, "20991231_000000") is None and o.m.failed_stop("other", run.run_id) is None
+    assert o.m.last_stop_failed is not None
 
     for pgid in left:                                                # the operator stops it by hand
         REAL_KILLPG(pgid, signal.SIGKILL)
     assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
+    assert o.m.last_stop_failed is not None                          # nothing clears it on a timer …
+    assert o.m.failed_stop(run.site, run.run_id) is None             # … its None is _tool_left_locked's clear
+    assert o.m.last_stop_failed is None
     assert o.m.quickstart_phase()["stop_failed"] is False
     assert o.m.last_stop_failed is None                              # cleared on that read, no timer
     again = o.start()                                                # now a start is accepted

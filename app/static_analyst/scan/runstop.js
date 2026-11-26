@@ -30,6 +30,9 @@ if (run && box) {
   let confirming = false;     // the confirm is open: no poll rewrites it while this page's run id is the same
 
   const show = (key) => { lines.forEach((el) => { el.hidden = el.dataset.stopLine !== key; }); };
+  // P2 final I-1: while the POST is out, and while the fail-closed line holds, app.js does not reload the page: a
+  // forced stop marks run.json stopped before the stop has answered, and a reload would abort the POST and lose the line
+  const hold = (on) => { if (on) run.dataset.stopHold = '1'; else delete run.dataset.stopHold; };
 
   // One /status answer. While the POST is out, only the two stopping lines may follow the poll; once an answer
   // holds, or while the confirm is open, nothing here changes.
@@ -62,6 +65,7 @@ if (run && box) {
   async function stopNow() {
     if (pending) return;
     pending = true;
+    hold(true);
     yes.disabled = true; keep.disabled = true;
     confirm.hidden = true; confirming = false;
     show('stopping');
@@ -72,6 +76,7 @@ if (run && box) {
       pending = false;
       const key = answerKey(r);
       answered = HOLD.includes(key);
+      hold(key === 'failed');
       show(key);
     }
   }

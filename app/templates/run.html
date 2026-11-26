@@ -25,6 +25,13 @@
 {% if n_skipped %}{% set _ = note_parts.append(n_skipped|plural("stage") ~ " skipped") %}{% endif %}
 {% if n_failed %}{% set _ = note_parts.append(n_failed|plural("stage") ~ " failed") %}{% endif %}
 {% if n_partial %}{% set _ = note_parts.append(n_partial|plural("stage") ~ " partial") %}{% endif %}
+{% if stop_failed %}
+{# P2 final I-1: a stop of this run did not confirm it stopped (its engine or a tool may still run): said
+   first, on every page state, so a reload into the end view never reads as all clear. #}
+<p class="notice notice-bad" id="stop-failed">The scan did not confirm it stopped. Stop it by hand:
+  <code>kill -INT</code> the pid in <code>runs/{{ site }}/{{ run_id }}/engine.pid</code>.{% if stop_failed.note %}
+  ({{ stop_failed.note }}){% endif %}</p>
+{% endif %}
 <div class="page-head">
   <p class="crumbs"><a href="/runs">Runs</a> · {{ site }}</p>
   <div class="head-row">
@@ -39,7 +46,7 @@
       <p class="lede">{{ site }}</p>
       {% endif %}
     </div>
-    {% if live %}
+    {% if live and not readonly %}
     {# P2 §7.3: one stop block, filled from `status.own` by app/static_analyst/scan/runstop.js (loopback only),
        which only picks the line to show: every line is here, hidden. The classic POST …/stop route stays for
        old bookmarks and its tests (R3); this page no longer posts to it. The confirm is its own element, which
@@ -215,7 +222,7 @@
             {% endfor %}
           </tbody>
         </table>
-        {% if live %}
+        {% if live and not readonly %}
         {# A running run this console did not start (another console's, a CLI run): runstop.js shows this when
            `status.own` is null; there is no stop for it here (I-8). #}
         <p class="quiet run-stop-manual" data-stop-manual hidden>To stop it: use the console that started it, or

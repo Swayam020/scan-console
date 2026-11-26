@@ -883,3 +883,45 @@ def test_lan_never_gets_the_token_or_own(tmp_path, monkeypatch):
                 assert "runstop.js" not in r.text, (path, r.status_code)
     finally:
         launcher.procs[0].finish()
+
+
+def test_a_failed_stop_is_said_above_the_end_view_escaped(tmp_path, monkeypatch):
+    """P2 final I-1, P2-FINAL-RULINGS-26N: a run whose stop did not confirm it stopped (`failed_stop` names it) reads, on
+    its end view too, the fail-closed line first, above the head that says "Stopped"; the note is escaped; nothing on a
+    read-only console, and nothing for a run with no failed stop."""
+    app, _launcher, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, state="stopped")
+    assert 'id="stop-failed"' not in client.get(f"/runs/{SITE}/{DONE_ID}").text           # no failed stop: no line
+    asked = []
+
+    def failed_stop(site, run_id):
+        asked.append((site, run_id))
+        return "<b>a stopped scan left a tool running</b>" if (site, run_id) == (SITE, DONE_ID) else None
+    monkeypatch.setattr(app.state.manager, "failed_stop", failed_stop)
+    body = client.get(f"/runs/{SITE}/{DONE_ID}").text
+    assert (SITE, DONE_ID) in asked
+    assert body.index('id="stop-failed"') < body.index('class="page-head"') < body.index("Stopped")
+    line = body[body.index('id="stop-failed"'):body.index("</p>", body.index('id="stop-failed"'))]
+    assert "The scan did not confirm it stopped. Stop it by hand:" in line
+    assert f"<code>runs/{SITE}/{DONE_ID}/engine.pid</code>" in line
+    assert "&lt;b&gt;a stopped scan left a tool running&lt;/b&gt;" in line and "<b>" not in line   # escaped
+    app.state.console.readonly = True
+    try:
+        assert 'id="stop-failed"' not in client.get(f"/runs/{SITE}/{DONE_ID}").text
+    finally:
+        app.state.console.readonly = False
+
+
+def test_a_read_only_console_renders_no_stop_block(tmp_path, monkeypatch):
+    """P2 final N-1: behind LAN_ROUTE_PATTERNS, a read-only console's live run page has no stop block, no manual line
+    and no Stop script (the analyst bundle is not mounted there)."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    start_active_run(app, tmp_path / "runs")
+    assert "data-stop " in client.get(f"/runs/{SITE}/{RUN_ID}").text
+    app.state.console.readonly = True
+    try:
+        body = client.get(f"/runs/{SITE}/{RUN_ID}").text
+        assert "data-stop" not in body and "runstop.js" not in body and 'id="stop-failed"' not in body
+    finally:
+        app.state.console.readonly = False
+        launcher.procs[0].finish()

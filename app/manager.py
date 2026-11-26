@@ -991,6 +991,17 @@ class ScanManager:
             return None
         return {**left, "note": TOOL_LEFT_RUNNING}
 
+    def failed_stop(self, site: str, run_id: str) -> str | None:
+        """The note (TOOL_LEFT_RUNNING / TOOLS_UNCHECKED) of a failed stop of exactly this run whose tool
+        lives on or cannot be checked (O-1, `_tool_left_locked`, re-checked here as on every phase
+        read), else None. Read only, under the lock: the run page says it after a reload, when the
+        slot has freed and `own` is null (P2 final I-1)."""
+        with self._lock:
+            left = self._tool_left_locked()
+        if left is None or (left["site"], left["run_id"]) != (site, run_id):
+            return None
+        return left["note"]
+
     def _left_fields_locked(self) -> dict:
         """NO_STOP_FIELDS, or, while a failed stop's tool lives on or cannot be checked (O-1), that
         stop's kind, stop_failed True and `stop_note` (the sentence): a reload or a second tab still

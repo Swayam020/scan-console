@@ -168,7 +168,9 @@ if (run) {
       // keep asking — but a starting page has no stage rows, so as soon as the engine has written
       // something it asks for, the server's page is the one worth showing. Any final state, too.
       const outOfDate = pageState === "starting" && status.state !== "starting";
-      if (outOfDate || !LIVE.includes(status.state)) { location.reload(); return; }
+      // ... unless the Stop (runstop.js) holds the page: its POST is out, or its fail-closed line must stay (P2 final I-1)
+      const held = run.dataset.stopHold === "1";
+      if ((outOfDate || !LIVE.includes(status.state)) && !held) { location.reload(); return; }
     } catch (err) {
       console.warn("run status poll failed:", err);   // a lost poll changes nothing: keep asking
     }

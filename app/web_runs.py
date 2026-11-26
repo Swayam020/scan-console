@@ -353,12 +353,28 @@ def run_page(request: Request, site: str, run_id: str):
     return _run_page(request, site, run_id)
 
 
+def _stop_failed(c, site: str, run_id: str) -> dict | None:
+    """`{note}` when a stop of this run did not confirm it stopped, else None (P2 final I-1, pen 26 Nov):
+    this console's live run whose stop said not_stopped (`own`, the same gate as /status), or a failed
+    stop's record of this run whose tool lives on or cannot be checked (`failed_stop`, after the slot
+    has freed). The run page shows the fail-closed line from it on every page state, above the end
+    view, so a reload never reads as all clear. Never on a read-only console."""
+    if c.readonly or c.manager is None:
+        return None
+    note = c.manager.failed_stop(site, run_id)
+    own = _own(c, site, run_id)
+    if note is None and not (own is not None and own.get("stop_failed") is True):
+        return None
+    return {"note": note}
+
+
 def _run_page(request: Request, site: str, run_id: str, report_error: str | None = None,
               status_code: int = 200):
     c = console(request)
     status = _starting(c, site, run_id)
     if status is not None:
         return c.render(request, "run.html", {
+            "stop_failed": _stop_failed(c, site, run_id),
             "site": site, "run_id": run_id, "run": status, "state": "starting",
             "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
             "current": None, "log_tail": c.manager.log_tail(site, run_id, LOG_TAIL_BYTES),
@@ -378,6 +394,7 @@ def _run_page(request: Request, site: str, run_id: str, report_error: str | None
     rd = rundata.load_run(c.runs_root, site, run_id, sites_root=c.sites_root)
     tail = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager is not None else ""
     return c.render(request, "run.html", {
+        "stop_failed": _stop_failed(c, site, run_id),
         "site": site, "run_id": run_id, "run": status, "state": status["state"],
         "stages": _stage_rows(status), "elapsed": _elapsed_text(status),
         "current": status.get("current_stage"), "log_tail": tail,

@@ -163,3 +163,28 @@ def test_progress_words_on_the_running_row():
     assert 'est.textContent = mine ? progressText(status.progress) : "";' in loop
     html = RUN_HTML.read_text()
     assert '{%- if live %} <small class="step-est quiet"></small>{% endif %}' in html
+
+
+def test_the_stop_holds_the_page_while_its_post_is_out_or_failed():
+    """P2 final I-1(a): a forced stop marks run.json stopped before the stop answers; the poll must not reload the page
+    (which would abort the POST and lose the line) while the POST is out, or while the fail-closed line holds."""
+    code = _code(RUNSTOP.read_text())
+    assert "const hold = (on) => { if (on) run.dataset.stopHold = '1'; else delete run.dataset.stopHold; };" in code
+    stop = _between(code, "async function stopNow() {", "\n  }\n")
+    assert stop.index("pending = true;") < stop.index("hold(true);") < stop.index("postAnswer(")
+    assert stop.index("const key = answerKey(r);") < stop.index("hold(key === 'failed');") < stop.index("show(key);")
+    assert code.count("hold(") == 2                              # the POST and the answer: nothing else lifts or sets it
+    app = APP_JS.read_text()
+    assert 'const held = run.dataset.stopHold === "1";' in app
+    assert "if ((outOfDate || !LIVE.includes(status.state)) && !held) { location.reload(); return; }" in app
+    assert app.count("location.reload()") == 2                   # this one, and the analyst poll's
+
+
+def test_the_run_page_says_a_failed_stop_first():
+    html = RUN_HTML.read_text()
+    assert html.index("{% if stop_failed %}") < html.index('<div class="page-head">')
+    line = _between(html, 'id="stop-failed"', "</p>")
+    assert "The scan did not confirm it stopped. Stop it by hand:" in line
+    assert "{{ stop_failed.note }}" in line and "|safe" not in line
+    assert "{% if live and not readonly %}\n    {# P2 §7.3: one stop block" in html
+    assert "{% if live and not readonly %}\n        {# A running run this console did not start" in html
