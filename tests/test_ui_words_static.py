@@ -27,3 +27,10 @@ def test_monitoring_says_what_the_monitoring_system_sees_or_that_none_is_connect
     assert "const connected = feed.meta.siem === 'connected';" in gap
     assert gap.index("!connected") < gap.index("No monitoring system is connected") < gap.index("a.active")
     assert "${gapHTML()}" in mon
+
+
+def test_settings_says_logged_in_scan_and_cloud_are_not_set_up():
+    """UI-TABS-26N sections d/e: honest "not set up yet" panels, no number, never a secret."""
+    st = (REPO / "app/static/ui/pages/settings.js").read_text()
+    assert "<h2>Logged-in scan</h2><span class=\"chip\">Not set up</span>" in st and "Its password is never shown here." in st
+    assert "<h2>Cloud accounts</h2><span class=\"chip\">Not connected</span>" in st

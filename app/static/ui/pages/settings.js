@@ -49,6 +49,12 @@ export function mount(host, feed, ctx) {
           <div class="form-row"><label>Status</label><div><span class="st-dot ${siemOn ? 'on' : ''}"></span>${siemOn ? 'Connected, read-only' : 'None'}</div></div>
           <p class="muted st-note">Everything works without it. A SIEM only adds context; its logs never leave your network.</p>
           <button class="btn small soon" data-soon="Connecting a SIEM needs its address and a read-only account. It stays optional.">Connect a SIEM</button></div></section>
+        <section class="panel"><div class="panel-h"><h2>Logged-in scan</h2><span class="chip">Not set up</span></div><div class="panel-b">
+          <p class="steel st-lead">Scans here look at devices from the network, without signing in. A logged-in scan reads installed software and patches from inside each device and finds much more.</p>
+          <p class="muted st-note">Next: it needs a read-only login that you create for the scanner. Its password is never shown here.</p></div></section>
+        <section class="panel"><div class="panel-h"><h2>Cloud accounts</h2><span class="chip">Not connected</span></div><div class="panel-b">
+          <p class="steel st-lead">No cloud account is connected, so this console checks nothing inside your cloud services.</p>
+          <p class="muted st-note">Next: the outside scan comes first; reading a cloud account later needs a read-only login you create.</p></div></section>
         <section class="panel"><div class="panel-h"><h2>Users and access</h2></div><div class="panel-b">
           <p class="muted st-lead">Choose who can scan and who can only view.</p>
           <button class="btn small soon" data-soon="Invite people and choose who can scan and who can only view.">Manage users</button></div></section>
