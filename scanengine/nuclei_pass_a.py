@@ -544,7 +544,7 @@ def _js_pinned(data: dict, path) -> bool:
 
 
 def _break_values(*holders) -> bool:
-    """NEXT118-RR4-26N: does any string value in these `variables` / `constants` / `payloads` hold a line break?
+    """NEXT118-RR4-26N: does any value in these `variables` / `constants` / `payloads` hold a line break (or is of a type we cannot read)?
     nuclei substitutes a value before it parses, so a mid-line `{{p}}` whose value holds `\n` can add an `@Host:` line."""
     stack = list(holders)
     while stack:
@@ -556,6 +556,8 @@ def _break_values(*holders) -> bool:
             stack.extend(v.values())
         elif isinstance(v, list):
             stack.extend(v)
+        elif v is not None and not isinstance(v, (bool, int, float)):
+            return True      # bytes (!!binary), a timestamp, a set...: not provably free of a line break, so fail closed
     return False
 
 
