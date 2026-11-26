@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app import manager as manager_module
 from app import web_scan_ui
 from app.main import create_app
 from app.manager import CHOOSE_A_LISTED_SITE, STALE_SCREEN
@@ -801,5 +802,25 @@ def test_state_carries_kind_stoppable_stopping_stop_failed_stop_phase(rec_rig):
         s = rec_rig.state()                                 # a phase without the fields: the safe values
         assert {k: s[k] for k in STOP_KEYS} == {"kind": None, "stoppable": False, "stopping": False,
                                                 "stop_failed": False, "stop_phase": None}
+        assert s["stop_note"] is None
+        # a failed stop's tool that cannot be checked (O-1): the sentence is carried as it is (N-5)
+        c.manager = PhaseOnly({"phase": "idle", "site": None, "run_id": None, "here": False, "kind": "classic",
+                               "stoppable": False, "stopping": False, "stop_failed": True, "stop_phase": None,
+                               "stop_note": manager_module.TOOLS_UNCHECKED})
+        s = rec_rig.state()
+        assert (s["stop_failed"], s["stop_note"]) == (True, manager_module.TOOLS_UNCHECKED)
     finally:
         c.manager = real
+
+
+def test_a_start_while_a_stop_finishes_says_so(qs_rig, monkeypatch):
+    """N-1 (P2-FIX2-RULINGS-26N): in the ~2.5 s a stop still finishes after its engine has exited, a
+    start is a 409 that names the run and says a stop is finishing, never the generic refusal."""
+    def finishing(*a, **kw):
+        raise manager_module.StopFinishing(SITE, OLD_ID)
+    monkeypatch.setattr(qs_rig.manager, "start_quickstart", finishing)
+    r = qs_rig.post("start")
+    assert r.status_code == 409
+    assert r.json() == {"error": "running", "site": SITE, "run_id": OLD_ID,
+                        "detail": manager_module.STOP_FINISHING}
+    assert qs_rig.launcher.calls == []

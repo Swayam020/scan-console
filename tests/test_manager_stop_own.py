@@ -755,6 +755,12 @@ def test_stop_failed_is_set_when_the_sequence_raises(kind, runs_root, owned, sen
         m.stop_own(STUB_ID)
     phase = m.quickstart_phase()
     assert phase["stop_failed"] is True and phase["stopping"] is True
+    # the clear sits in the finally (F-1, M-1 b): a raising stop never leaves starts refused for good;
+    # no tool-pgids was ever written, so the record says none was launched (N-3)
+    assert m._stop_running is None
+    assert m.last_stop_failed == {"site": SITE, "run_id": STUB_ID, "kind": kind, "launched": False}
+    with m._lock:
+        assert m._tool_left_locked() is None and m.last_stop_failed is None   # missing, none launched
 
 
 @KINDS
@@ -823,9 +829,12 @@ def test_a_tool_a_failed_stop_left_alive_refuses_the_next_start(kind, qs, runs_r
 
 
 @KINDS
-def test_no_start_is_accepted_while_a_stop_still_runs(kind, qs, runs_root, sent, monkeypatch):
-    """F-1 (P2-T1-FIX2-26N): the watcher frees the slot when the engine exits; a start from a second
-    caller before the stop has answered is refused, and accepted once it has said "stopped"."""
+@pytest.mark.parametrize("entry", ["stop_own", "stop"])
+def test_no_start_is_accepted_while_a_stop_still_runs(kind, entry, qs, runs_root, sent, monkeypatch):
+    """F-1 (P2-T1-FIX2-26N), through either entry (M-1 a: the classic route's `stop` too): the watcher
+    frees the slot when the engine exits; a start from a second caller before the stop has answered
+    is refused with STOP_FINISHING (N-1, the phase still reads idle), and accepted once it has said
+    "stopped"."""
     o = Own(qs, kind, stop_grace=5)
     run = o.start()
     release = threading.Event()
@@ -835,41 +844,88 @@ def test_no_start_is_accepted_while_a_stop_still_runs(kind, qs, runs_root, sent,
         release.wait(30)                    # the stop's last check, held open by the test
         return real_gone(run_dir)
     monkeypatch.setattr(o.m, "_tools_gone", held_gone)
-    t, out = in_thread(o.m.stop_own, run.run_id)
+    if entry == "stop":
+        t, out = in_thread(o.m.stop, run.site, run.run_id)
+    else:
+        t, out = in_thread(o.m.stop_own, run.run_id)
     assert wait_until(lambda: o.m._active is None, WAIT), "the watcher never freed the slot"
-    with pytest.raises(manager_module.RunInProgress) as refused:
+    phase = o.m.quickstart_phase()                                   # no new state (N-1)
+    assert phase["phase"] in ("idle", "answered") and phase["stopping"] is False
+    with pytest.raises(manager_module.StopFinishing) as refused:
         if kind == "classic":
             o.m.start(request())
         else:
             o.m.start_quickstart("start")
     assert (refused.value.site, refused.value.run_id, refused.value.here) == (run.site, run.run_id, True)
+    assert str(refused.value) == manager_module.STOP_FINISHING
     release.set()
     t.join(60)
-    assert out == ["stopped"]
+    assert out == [True if entry == "stop" else "stopped"]
     assert o.m._stop_running is None and o.m.last_stop_failed is None
     again = o.start()                                                # accepted now
     assert o.m.stop_own(again.run_id) == "stopped"
 
 
+def _break_tools(tools):
+    def breaking(run_dir, monkeypatch):
+        doc = json.loads((run_dir / "run.json").read_text())
+        doc["tools"] = tools                          # json.dumps writes the NUL as an escape
+        (run_dir / "run.json").write_text(json.dumps(doc))
+    return breaking
+
+
+def _check_raises(run_dir, monkeypatch):            # M-2: the check itself fails (a /proc error)
+    def boom(*a, **kw):
+        raise RuntimeError("a check that breaks")
+    monkeypatch.setattr(manager_module, "_live_tool_groups", boom)
+
+
+def _pgids_unreadable(run_dir, monkeypatch):        # N-3: present but cannot be read (EISDIR; root ignores modes)
+    (run_dir / "tool-pgids").unlink()
+    (run_dir / "tool-pgids").mkdir()
+
+
+def _pgids_junk(run_dir, monkeypatch):              # N-3: a line that names no group cannot be parsed
+    with open(run_dir / "tool-pgids", "a") as pgids:
+        pgids.write("12x4\n")
+
+
+def _pgids_missing(run_dir, monkeypatch):           # N-3: removed although tools had been launched
+    (run_dir / "tool-pgids").unlink()
+
+
 @KINDS
-@pytest.mark.parametrize("tools", [["x"], {"sleep": {"path": "/bin/sl\u0000eep"}}], ids=["no-mapping", "nul-path"])
-def test_a_failed_stops_tools_that_cannot_be_checked_keep_the_refusal(kind, tools, qs, runs_root, sent,
+@pytest.mark.parametrize("breaking", [
+    _break_tools(["x"]), _break_tools({"sleep": {"path": "/bin/sl\u0000eep"}}), _check_raises,
+    _pgids_unreadable, _pgids_junk, _pgids_missing],
+    ids=["no-mapping", "nul-path", "check-raises", "pgids-unreadable", "pgids-junk", "pgids-missing"])
+def test_a_failed_stops_tools_that_cannot_be_checked_keep_the_refusal(kind, breaking, qs, runs_root, sent,
                                                                        monkeypatch):
-    """Pen 26 Nov (with F-5): a run.json whose tools cannot be read, or name no exe a check can resolve,
-    never clears the record on a guess: starts stay refused with the "cannot be checked" sentence, and the
-    state says it, even once the group is gone; a restarted console (a new manager) forgets it (P2 I-8)."""
+    """Pen 26 Nov (with F-5, M-2, N-3): a run.json whose tools cannot be read, or name no exe a check can
+    resolve, a check that raises, and a tool-pgids that cannot be read or parsed, or is gone although tools
+    had been launched, never clear the record on a guess: starts stay refused with the "cannot be checked"
+    sentence, and the state says it, even once the group is gone; a restarted console (a new manager)
+    forgets it (P2 I-8)."""
     o = Own(qs, kind, stop_grace=1)
     run = o.start({"FAKE_LEAVE_TOOL": "1"})
     left = tool_pgids(run.run_dir)
     monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")
     assert o.m.stop_own(run.run_id) == "not_stopped"
     o.finished()
-    doc = json.loads((run.run_dir / "run.json").read_text())
-    doc["tools"] = tools                              # json.dumps writes the NUL as an escape
-    (run.run_dir / "run.json").write_text(json.dumps(doc))
+    assert o.m.last_stop_failed["launched"] is True
     for pgid in left:
         REAL_KILLPG(pgid, signal.SIGKILL)
     assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
+    breaking(run.run_dir, monkeypatch)
+    try:
+        _still_refused(o, kind)
+    finally:
+        if (run.run_dir / "tool-pgids").is_dir():                    # the teardown reads it as a file
+            (run.run_dir / "tool-pgids").rmdir()
+    assert ScanManager(runs_root, clock=CLOCK).last_stop_failed is None          # a restart forgets it
+
+
+def _still_refused(o, kind):
     for _ in range(2):                                               # re-read: never cleared on a guess
         phase = o.m.quickstart_phase()
         assert phase["stop_failed"] is True and phase["stop_note"] == manager_module.TOOLS_UNCHECKED
@@ -879,4 +935,4 @@ def test_a_failed_stops_tools_that_cannot_be_checked_keep_the_refusal(kind, tool
             else:
                 o.m.start_quickstart("start")
         assert str(refused.value) == manager_module.TOOLS_UNCHECKED
-    assert ScanManager(runs_root, clock=CLOCK).last_stop_failed is None          # a restart forgets it
+        assert o.m.last_stop_failed is not None                     # the record kept
