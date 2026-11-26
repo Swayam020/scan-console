@@ -746,3 +746,11 @@ def test_an_edge_device_says_it_is_an_edge(tmp_path):
     plant(runs_root, RUN_ID, devices=[EDGE_DEVICE, DEVICE_B])
     assert "CDN edge for app.example.com" in made.get(f"{HOSTS_URL}/192.0.2.60").text
     assert "CDN edge" not in made.get(f"{HOSTS_URL}/192.0.2.20").text
+
+
+@pytest.mark.parametrize("port,shown", [(8443, 8443), ("443", "?"), (True, "?"), (None, "?"), ([], "?")])
+def test_a_tls_issue_port_is_an_int_or_a_question_mark(port, shown):
+    """NEXT 80: only a real int is passed on to the device page."""
+    from app import web_hosts
+    out = web_hosts._tls_issues({"tls_issues": [{"port": port, "id": "SSLv3", "finding": "x"}]})
+    assert out[0]["port"] == shown and type(out[0]["port"]) is type(shown)

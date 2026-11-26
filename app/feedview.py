@@ -794,7 +794,7 @@ _LAN_EVENT_SHAPES = {
         names=_obj(LAN_NAMES, netbios=RAW, rdp=RAW, tls=RAW_STRINGS),
         smb=_obj(LAN_SMB, **dict.fromkeys(LAN_SMB, RAW)),
         http=_list(_obj(LAN_HTTP, url=RAW, title=RAW, webserver=RAW, status_code=INT)),
-        web=STRINGS, tls_issues=_list(_obj(LAN_TLS_ISSUE)),
+        web=STRINGS, tls_issues=_list(_obj(LAN_TLS_ISSUE, port=INT)),
         ssh=_list(_obj(LAN_SSH, fail=STRINGS)), wazuh=_obj(LAN_WAZUH, name=RAW, os=RAW))),
     "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW, title=RAW)),
     "finding": _obj(LAN_EVENTS["finding"], finding=_obj(

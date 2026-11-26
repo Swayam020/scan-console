@@ -257,7 +257,7 @@ def _http(device: dict) -> list[dict]:
 
 
 def _tls_issues(device: dict) -> list[dict]:
-    return [{"port": i.get("port", "?"), "id": _text(i, "id"), "severity": _text(i, "severity"),
+    return [{"port": i["port"] if type(i.get("port")) is int else "?", "id": _text(i, "id"), "severity": _text(i, "severity"),
              "finding": _text(i, "finding"), "cve": _text(i, "cve")}
             for i in _dicts(device, "tls_issues")]
 

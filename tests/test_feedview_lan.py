@@ -779,3 +779,15 @@ def test_the_report_flag_is_two_booleans_in_both_shapes(tmp_path):
     assert lan_view(snap)["run"]["report"] == {"html": True, "pdf": True}
     snap["run"]["report"] = {"html": "yes", "pdf": 1, "extra": True}              # the LAN type is BOOL: a string or int is False
     assert lan_view(snap)["run"]["report"] == {"html": False, "pdf": False}
+
+
+@pytest.mark.parametrize("port", ["443", True, 443.0, None, ["443"]])
+def test_a_tls_issue_port_that_is_not_an_int_is_dropped_on_the_lan(tmp_path, port):
+    """NEXT 80: the server types every LAN port field; a string port in a run file never reaches the client as one."""
+    run_dir, _ = ui_fixture.plant(tmp_path, "full", plants=True)
+    inv = json.loads((run_dir / "inventory.json").read_text())
+    next(d for d in inv if d["id"] == "192.0.2.110")["tls_issues"][0]["port"] = port
+    (run_dir / "inventory.json").write_text(json.dumps(inv))
+    lan = lan_view(_snap_of(run_dir))
+    ports = [i["port"] for e in lan["events"] if e["type"] == "update" for i in e["patch"].get("tls_issues") or []]
+    assert ports and all(p is None or (type(p) is int) for p in ports) and None in ports

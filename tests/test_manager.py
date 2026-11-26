@@ -1253,3 +1253,11 @@ def test_run_dir_refuses_what_run_id_ok_refuses(tmp_path, run_id):
     from scanengine.run import RUN_ID_RE
     assert RUN_ID_RE.fullmatch(run_id)                    # the old check let it through
     assert ScanManager(tmp_path)._run_dir("site-a", run_id) is None
+
+
+def test_run_dir_accepts_exactly_the_longest_id_the_engine_makes(tmp_path):
+    """NEXT 88 M1: the cap's edge on the manager's own check (tests/test_run_name_cap.py covers rundata only)."""
+    edge = "20261125_120000-" + "1" * 112
+    assert len(edge) == 128
+    assert ScanManager(tmp_path)._run_dir("site-a", edge) == tmp_path / "site-a" / edge
+    assert ScanManager(tmp_path)._run_dir("site-a", edge + "1") is None

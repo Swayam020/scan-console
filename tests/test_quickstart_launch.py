@@ -82,6 +82,13 @@ def test_build_argv_refuses(bad, monkeypatch):
     assert launched == []
 
 
+@pytest.mark.parametrize("token", ["-x", "--use-site", "-", "abc-1", "ab12g", "AB12", "ab12\n", "٣٣٣٣"])
+def test_a_token_that_is_not_lower_case_hex_is_refused(token):
+    """NEXT 120: the engine's token is 8 hex characters; a value that starts with '-' would read as a flag."""
+    with pytest.raises(ValueError):
+        build_argv("/py", "20261125_150000", use_site="acme", token=token)
+
+
 @pytest.mark.parametrize("bad", [{"remove": "192.0.2.0/24"}, {"remove": (3221225984,)}, {"token": 1234},
                                  {"use_site": 7, "token": "ab12"}, {"new_site": "yes"}])
 def test_build_argv_refuses_wrong_types(bad):
