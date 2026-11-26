@@ -244,3 +244,44 @@ def test_one_entry_edited_with_the_count_unchanged_is_rebuilt(tmp_path):
     victim = next(l for l in lines(first) if l not in OUTSIDE_FETCH_TEMPLATES)
     first.write_text(text.replace(victim, victim[:-1] + "x"))                  # same count, same length, one entry different
     assert REAL(root, tmp_path / "cache").read_text() == text
+
+
+# -- NEXT 130 (the NEXT 123 review): the list says how big it is and how many templates were unreadable; a mass exclusion refuses
+
+def test_the_list_records_how_many_templates_were_walked_excluded_and_unreadable(tmp_path):
+    root = tree(tmp_path, **{"http__bad.yaml": BAD, "http__broken.yaml": "id: a\n---\n"})
+    got = outside_fetch.parse_list(REAL(root, tmp_path / "cache").read_text())
+    assert got.walked == 3 and got.unreadable == 1                       # ok.yaml, bad.yaml, broken.yaml
+    assert got.entries == len(lines(REAL(root, tmp_path / "cache")))
+    assert "http/broken.yaml" in lines(REAL(root, tmp_path / "cache"))   # excluded, and counted
+
+
+def test_a_systematic_failure_of_the_walk_refuses_instead_of_excluding_everything(tmp_path, monkeypatch):
+    """Review nit 1: every template excluded would leave nuclei running nothing, with the stage still 'done'."""
+    monkeypatch.setattr(outside_fetch, "MIN_TREE_FOR_CEILING", 5)
+    files = {f"http__t{i}.yaml": "id: a\n---\n" for i in range(8)}      # all unreadable
+    with pytest.raises(outside_fetch.OutsideFetchError, match="unreadable"):
+        REAL(tree(tmp_path, **files), tmp_path / "cache")
+
+
+def test_a_tree_where_most_templates_are_excluded_refuses(tmp_path, monkeypatch):
+    monkeypatch.setattr(outside_fetch, "MIN_TREE_FOR_CEILING", 5)
+    files = {f"http__t{i}.yaml": BAD for i in range(8)}                    # all outside
+    with pytest.raises(outside_fetch.OutsideFetchError, match="excluded"):
+        REAL(tree(tmp_path, **files), tmp_path / "cache")
+
+
+def test_a_small_tree_is_not_judged_by_the_share(tmp_path):
+    """A test tree or a tiny custom one: the share means nothing below MIN_TREE_FOR_CEILING templates."""
+    REAL(tree(tmp_path, **{"http__bad.yaml": BAD}), tmp_path / "cache")
+
+
+@pytest.mark.parametrize("damage", ["no-stats", "bad-trailer", "no-floor", "no-header"])
+def test_parse_list_refuses_a_list_that_is_not_whole(tmp_path, damage):
+    text = REAL(tree(tmp_path), tmp_path / "cache").read_text()
+    bad = {"no-stats": "\n".join(l for l in text.splitlines() if not l.startswith("# walked")) + "\n",
+           "bad-trailer": text.replace("# end ", "# end 9"),
+           "no-floor": "\n".join(l for l in text.splitlines() if l != OUTSIDE_FETCH_TEMPLATES[0]) + "\n",
+           "no-header": "\n".join(text.splitlines()[1:]) + "\n"}[damage]
+    with pytest.raises(outside_fetch.OutsideFetchError):
+        outside_fetch.parse_list(bad)

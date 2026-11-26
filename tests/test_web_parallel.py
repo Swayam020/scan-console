@@ -515,6 +515,9 @@ class PrewarmGuard(FakeGuard):
             raise self.raises
         return self.seconds
 
+    def outside_fetch_counts(self) -> dict:
+        return {"outside_fetch_entries": 2255, "outside_fetch_unreadable": 0, "outside_fetch_walked": 14018}
+
 
 def run_web_prewarm(tmp_path, play, intensity=SCALE, **kw):
     versions_json(tmp_path, {ip: TABLE[ip] for ip in ("192.0.2.4", "192.0.2.7")})
@@ -534,6 +537,7 @@ def test_the_outside_fetch_list_is_prewarmed_once_before_any_nuclei_call(tmp_pat
     assert nuclei_calls(play)
     assert guard.prewarmed_after == [0]
     assert result.counts["outside_fetch_prewarm_s"] == 3.21
+    assert result.counts["outside_fetch_entries"] == 2255 and result.counts["outside_fetch_unreadable"] == 0   # NEXT 130
     # the stage looks the method up by name (a FakeGuard has none): the real guard must have it
     from scanengine.guard import Guard
     assert callable(getattr(Guard, "prewarm_outside_fetch", None))

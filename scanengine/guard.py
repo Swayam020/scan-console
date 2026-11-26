@@ -89,7 +89,7 @@ from urllib.parse import urlsplit
 
 from scanengine.auditlog import append
 from scanengine.budget import FAMILY, Budget, Slot
-from scanengine.grammar import (GRAMMARS, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
+from scanengine.grammar import (GRAMMARS, PINNED_CONFIG_DIR, TESTSSL_MASS_MAX_WAIT, Ctx, Grammar, Refused,
                                 call_names, probe_depth, vet_siem_ssh)
 from scanengine.intensity import (DEFAULT_INTENSITY, Intensity, clamp_to_ceiling, httpx_limits,
                                   naabu_rate, nmap_limits, nmap_lone_rate, nmap_max_rate,
@@ -103,7 +103,6 @@ WINDOW_ENDED = "authorised window ended"   # engagement end or the free run's 8 
 SIEM_SSH = "siem-ssh"            # the SIEM ssh call's name on its audit line (it is no scan tool)
 SSH = "ssh"                      # looked up on PATH, as scanengine/wazuh.py always has
 PINNED_CONFIG_TOOLS = ("nuclei", "httpx", "naabu")      # the tools that read a config.yaml under XDG_CONFIG_HOME/HOME
-PINNED_CONFIG_DIR = ".tool-config"
 PINNED_CONFIG_TEXT = "# engine-owned, empty on purpose: the operator's own tool config is never read (NEXT 105)\n"
 NUCLEI_DATA_FILES = (".templates-config.json", ".nuclei-ignore")
 SLOTTED = ("nuclei", "nmap", "testssl", "naabu")   # the families slots_of sizes; others get 1 slot
@@ -186,6 +185,7 @@ class Guard:
         self._lock = threading.Lock()
         self._exclusion_lock = threading.Lock()
         self._exclusion: str | None = None      # the run's own copy of the outside-fetch list, made once per guard
+        self._exclusion_stats = None            # the list's size line (entries, walked, unreadable) for the stage counts
         self._exclusion_sha: str | None = None  # what that copy held when it was made: checked on every vet (NEXT 123)
         self._pin_lock = threading.Lock()       # the pinned tool-config folders are written under this, whole (NEXT 123)
         self._nuclei_pinned = False             # nuclei's data files and templates path: written once per guard
@@ -365,6 +365,7 @@ class Guard:
                 try:
                     source = Path(outside_fetch.exclusion_file(self.ctx.templates_dir))
                     data = source.read_bytes()
+                    stats = outside_fetch.parse_list(data.decode("utf-8"))     # the bytes copied are whole (NEXT 130)
                     home = self.ctx.run_dir.resolve() / PINNED_CONFIG_DIR
                     private_mkdir(home, exist_ok=True)
                     os.chmod(home, 0o700)
@@ -372,9 +373,10 @@ class Guard:
                     _atomic_write(copy, data)
                 except outside_fetch.OutsideFetchError as exc:
                     raise Refused(f"nuclei not run: {exc}")
-                except OSError as exc:
+                except (OSError, UnicodeDecodeError) as exc:
                     raise Refused(f"nuclei not run: the outside-fetch list cannot be copied into the run ({exc})")
                 self._exclusion, self._exclusion_sha = str(copy), hashlib.sha256(data).hexdigest()
+                self._exclusion_stats = stats
                 return self._exclusion
             try:
                 p = Path(self._exclusion)
@@ -386,13 +388,24 @@ class Guard:
                 raise Refused("nuclei not run: this run's outside-fetch list is missing or changed")
             return self._exclusion
 
+    def outside_fetch_counts(self) -> dict:
+        """The list's size for the web stage's counts (NEXT 130): how many templates it excludes, how many of the tree's
+        templates the detector could not read, how many it walked. Empty until a list has been made for this run."""
+        st = self._exclusion_stats
+        return {} if st is None else {"outside_fetch_entries": st.entries, "outside_fetch_unreadable": st.unreadable,
+                                      "outside_fetch_walked": st.walked}
+
     def prewarm_outside_fetch(self) -> float:
         """Pin nuclei's config and build or check the list now, before any nuclei process exists or any slot is waiting
         on it; the seconds it took (the web stage logs them). A refusal is audited and raised to the stage."""
         started = time.monotonic()
-        self._pinned_config_home("nuclei")
         try:
+            self._pinned_config_home("nuclei")
             self._exclusion_list()
+        except OSError as exc:                                   # NEXT 130 (4): a full disk is a refusal, with an audit line
+            exc = Refused(f"nuclei not run: the pinned tool config cannot be written ({exc})")
+            self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(exc)})
+            raise exc
         except Refused as exc:
             self._audit({"result": "REFUSED", "tool": "nuclei", "args": [], "reason": str(exc)})
             raise
