@@ -1,0 +1,59 @@
+"""P2b Home (Swayam 26 Nov: a home dashboard that opens first, apart from the scan's signal flow; UI-PICKS-26N option A),
+read as text. Its figures are the feeds' own: totals, coverage and run stamps; not checked is said; no next scan is
+invented; the console opens on it and the logo goes to it; the jump after a confirm still goes to the run's dashboard."""
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+UI = REPO / "app" / "static" / "ui"
+HOME = UI / "pages" / "home.js"
+FRAME = UI / "frame.js"
+
+
+def _code(text):
+    return re.sub(r"(^|\s)//[^\n]*", r"\1", text)
+
+
+def test_the_console_opens_on_home_and_the_logo_goes_there():
+    frame = _code(FRAME.read_text())
+    assert "route = (location.hash.replace(/^#\\/?/, '') || 'home').split('/')[0];" in frame
+    nav = frame[frame.index("const NAV = ["):frame.index("];", frame.index("const NAV = ["))]
+    assert nav.index("{ id: 'home', label: 'Home', icon: 'home' }") < nav.index("{ id: 'dashboard'")
+    assert "const PAGE_MODS = ['home'," in frame
+    assert '<a class="brand" href="#/home" aria-label="Scan Console: Home">' in (REPO / "app/templates/ui.html").read_text()
+    page = (REPO / "app/static_analyst/scan/page.js").read_text()
+    assert "'#/dashboard');" in page                                   # the jump after a confirm is still the run's signal flow
+
+
+def test_home_figures_are_the_feeds_own():
+    home = _code(HOME.read_text())
+    assert home.count("getJSON(") == 1
+    assert "getJSON(`/api/runs/${encodeURIComponent(site)}/${encodeURIComponent(run.id)}/feed`)" in home
+    assert "const matchesChecked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in home
+    assert "snaps.set(k, { state: f.state, t: ctx.model.totals(f.state)," in home         # the one count, through model.totals
+    card = home[home.index("function card(s) {"):home.index("function liveStrip() {")]
+    for key in ("t.devices", "t.matches", "t.kev", "t.notConfirmed", "by[l]"):
+        assert key in card, key
+    assert "not checked in this scan" in card and "'<b class=\"hm-nc\">—</b>'" in card    # unchecked: a dash, never 0
+    worst = home[home.index("function worst(snap) {"):home.index("function spark(")]
+    assert "LEVELS.find((l) => Number(by[l]) > 0)" in worst and "Not checked" in worst
+
+
+def test_no_next_scan_is_invented_and_the_trend_uses_finished_scans_only():
+    home = _code(HOME.read_text())
+    assert "Not scheduled: scheduled scans are not set up yet" in home
+    spark = home[home.index("function spark(site, runs) {"):home.index("function card(s) {")]
+    assert ".filter((s) => s && matchesChecked(s))" in spark          # a scan that did not check adds no point
+    assert "const finished = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state));" in home
+
+
+def test_the_live_strip_links_to_the_runs_live_dashboard():
+    home = _code(HOME.read_text())
+    assert "const runHref = (site, id) => `?site=${encodeURIComponent(site)}&run=${encodeURIComponent(id)}#/dashboard`;" in home
+    strip = home[home.index("function liveStrip() {"):home.index("function attention() {")]
+    assert "Watch it live</a>" in strip and "feed.state.progressKnown !== false" in strip   # no gate on LAN (no share)
+
+
+def test_lan_home_has_no_scan_button():
+    home = _code(HOME.read_text())
+    assert "${ctx.lan ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home

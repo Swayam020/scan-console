@@ -88,6 +88,7 @@ function totalsHTML(s) {
 // ---------- frame ----------
 const NAV = [
   { group: 'Overview' },
+  { id: 'home', label: 'Home', icon: 'home' },                // P2b (UI-PICKS-26N): the page the console opens on
   { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', tag: 'live' },   // the tag shows only while the shown run is live (renderNav; P2b)
   { id: 'devices', label: 'Devices', icon: 'devices' },
   { id: 'vulns', label: 'Vulnerabilities', icon: 'vulns' },
@@ -242,8 +243,9 @@ function coverageHTML() {
     ${notes.map((n) => n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(n.text))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
 // build-out (24 Nov): each page can live in js/pages/<id>.js (mount(host, feed, ctx) -> { destroy }); stubs keep the inline page
-const PAGE_MODS = ['devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
+const PAGE_MODS = ['home', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
 const PAGES = {
+  home: () => '<div class="page"></div>',                    // drawn by pages/home.js
   dashboard: () => `<div class="page"><div id="scan-card"></div>${totalsBlock()}
     <div class="dash">
       <section class="panel stage-panel" aria-label="Map of your network"><div class="viz" id="viz"></div></section>
@@ -411,14 +413,14 @@ let scanState = null;
 const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && scanState.run_id !== boot.run?.id ? scanMod.runCard(scanState) : ''; };
 const showScanState = (st) => { scanState = st; drawScanCard(); };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast, report, probeReport, markReport, runs: boot.site?.runs || [],
+const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [],
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------
 let renderSeq = 0;
 async function render() {
   viz?.destroy?.(); viz = null; tableDraw = null; ledger?.destroy(); ledger = null;
-  route = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/')[0];
+  route = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];          // P2b: the console opens on Home
   if ((!PAGES[route] && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan')) route = 'dashboard';   // the LAN console has no analyst and no scan page
   renderNav();
   if (route === 'scan') {                     // before the no-scan page: a fresh machine has no finished scan yet
