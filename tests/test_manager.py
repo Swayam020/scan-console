@@ -1017,6 +1017,11 @@ class _StubbornChild:
     def poll(self):
         return 0 if self.dead else None
 
+    def send_signal(self, sig):
+        """As Popen's: poll first, then os.kill (which os_spies records and never delivers)."""
+        if self.poll() is None:
+            os.kill(self.pid, sig)
+
     def wait(self, timeout=None):
         self.dead = True
         return 0

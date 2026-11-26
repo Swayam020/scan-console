@@ -74,6 +74,19 @@ Env switches (set by the test's launcher):
   FAKE_QS_CAP=1         every key n is taken: cover_new null, and a call that must make a site is refused
   FAKE_QS_HOLD=FILE     wait until FILE exists before doing anything else
   FAKE_FINISH=1         a confirmed scan is done at once
+  FAKE_SIGINT_LOG=FILE  append one `sigint` line to FILE per SIGINT, before acting on it (diagnostic
+                        only: the stop pins count signals at the sender)
+  FAKE_IGNORE_SIGINT=1  a confirmed scan ignores SIGINT, so only the console's forced kill stops it
+                        (tests/fake_engine.py's meaning)
+  FAKE_LATE_HANDLER=SEC a confirmed scan makes its folder and run.json `running` with no stage
+                        started, waits SEC, then installs its SIGINT handler and starts the first
+                        stage (the engine's own order: folder, then handler, then stages; I-2)
+  FAKE_LEAVE_TOOL=1     on SIGINT exit at once, no object printed, the tool group left alive and
+                        recorded in tool-pgids, run.json still `running`
+  FAKE_POST_STAGE=STAGE:SEC  on SIGINT kill the tool, mark STAGE running (`between`: no stage
+                        running), sleep SEC, write state `stopped`, answer `ran` (the post-scan stages)
+  FAKE_DONE_ON_SIGINT=1 on SIGINT kill the tool, finish: every stage and the run `done`, answer `ran`
+                        with rc 0 (a scan that finished while it was being stopped)
 """
 import argparse
 import hashlib
@@ -380,23 +393,43 @@ class Call:
     def run_scan(self, net: dict, site: str) -> int:
         """The run folder, then fake_engine's wait for the stop."""
         stop = []
-        if os.environ.get("FAKE_FINISH") != "1":
-            # before the run folder exists: a stop sent the moment it appears still finds this handler
-            signal.signal(signal.SIGINT, lambda *_: stop.append(True))
+        sigint_log = os.environ.get("FAKE_SIGINT_LOG")
+
+        def on_sigint(*_):
+            if sigint_log:
+                with open(sigint_log, "a") as log:
+                    log.write("sigint\n")
+            if os.environ.get("FAKE_LEAVE_TOOL") == "1":
+                os._exit(1)                 # no object, the tool left running, run.json `running`
+            if os.environ.get("FAKE_IGNORE_SIGINT") != "1":
+                stop.append(True)
+
+        late = os.environ.get("FAKE_LATE_HANDLER")
+        finish = os.environ.get("FAKE_FINISH") == "1"
+        if not finish and late is None:
+            # earlier than the engine, which makes its folder first and installs its handler just
+            # before its first stage (cli.py:627): either way no stage starts before the handler, so
+            # a stop sent once a stage reads `started` finds it; FAKE_LATE_HANDLER is that order
+            signal.signal(signal.SIGINT, on_sigint)
         run_id = self.args.run_id
         run_dir = self.runs / site / run_id
         private_mkdir(run_dir)
         (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")
         stages = {name: StageState() for name in STAGES}
-        stages[STAGES[0]].state, stages[STAGES[0]].started = "running", now_iso()
         state = RunState(id=run_id, range=net["cidr"], profile=PROFILE, started=now_iso(),
                          scanner_ip=network_item(net)["scanner_ip"], privileged=False, stages=stages,
                          state="running", site=site, engagement=None, scope_sha256=None,
                          tools={"sleep": {"path": shutil.which("sleep") or "/bin/sleep",
                                           "version": None, "privileged": False}})
+        if late is not None:
+            state.save(run_dir)                            # `running`, no stage started yet
+            time.sleep(float(late))
+            if not finish:
+                signal.signal(signal.SIGINT, on_sigint)
+        stages[STAGES[0]].state, stages[STAGES[0]].started = "running", now_iso()
         state.save(run_dir)
         self.out.update(status="ran", run_id=run_id, run_dir=str(run_dir), report=None)
-        if os.environ.get("FAKE_FINISH") == "1":
+        if finish:
             state.state, state.finished = "done", now_iso()
             for stage in state.stages.values():
                 stage.state = "done"
@@ -417,6 +450,23 @@ class Call:
         except ProcessLookupError:
             pass
         tool.wait()
+        if os.environ.get("FAKE_DONE_ON_SIGINT") == "1":
+            state.state, state.finished = "done", now_iso()
+            for stage in state.stages.values():
+                stage.state = "done"
+            state.save(run_dir)
+            return 0
+        post_stage = os.environ.get("FAKE_POST_STAGE")
+        if post_stage is not None:
+            name, _, seconds = post_stage.rpartition(":")
+            for stage in state.stages.values():
+                if stage.state == "running":
+                    stage.state, stage.reason = "stopped", "interrupted"
+            if name != "between":
+                stage = state.stages.setdefault(name, StageState())
+                stage.state, stage.started = "running", now_iso()
+            state.save(run_dir)
+            time.sleep(float(seconds))
         state.state, state.finished = "stopped", now_iso()
         for stage in state.stages.values():
             if stage.state == "running":

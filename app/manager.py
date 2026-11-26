@@ -41,7 +41,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from app import quickstart_launch
 from app.console import unreadable_row
@@ -58,6 +58,14 @@ STAGE_LOGS = {"discover": ("discover.log", "arp.txt"), "ports": ("naabu.log", "p
               "web": ("httpx.log", "web-pass-a.log", "web-pass-b.log"), "tls": ("tls/*.log",), "ssh": ("ssh/*.log",)}
 TOOL_KILL_PASSES = 5        # re-reads of tool-pgids in a forced kill: a tool may still be starting
 KILLED_BY_CONSOLE = "killed by console"        # what a forced kill leaves on the stage under way
+GONE_STOPPED_BY_CONSOLE = "engine gone, stopped by console"   # a run its engine left `running`
+# the stages an engine still runs after its stop (scanengine/pipeline.py: the local KB lookup and the
+# analysis), which send no packets: a stop waits on them, up to post_grace, while no tool lives (I-9)
+POST_SCAN_STAGES = frozenset({"vulns", "analyse"})
+TOOLS_GONE_WAIT = 2.0       # s a killed tool group gets to die before a stop says it is still there
+NO_STOP_FIELDS = {"kind": None, "stoppable": False, "stopping": False, "stop_failed": False,
+                  "stop_phase": None}
+StopResult = Literal["stopped", "done", "stale", "stopping", "not_started", "not_stopped"]
 
 
 JUNK_SHOWN = 40                  # at most this many characters of each junk line's repr in a note
@@ -283,6 +291,23 @@ def _is_run_tool(pgid: int, exes: set[str]) -> bool:
     return bool(argv) and len(argv) > 1 and os.path.realpath(argv[1]) in exes
 
 
+def _leads_as_run_tool(pgid: int, exes: set[str]) -> bool:
+    """The kill's check: that pid still leads its own session and is one of the run's tools. A group
+    that is gone, not ours, a number the kernel refuses or a host without procfs: False."""
+    try:
+        return _session_id(pgid) == pgid and _is_run_tool(pgid, exes)
+    except (OSError, OverflowError, ValueError):
+        return False
+
+
+def _live_tool_groups(run_dir: Path, tools: dict | None) -> list[int]:
+    """The groups of this run's tool-pgids that are still one of its tools (`_leads_as_run_tool`):
+    asked, never signalled. A zombie leader resolves to no exe and no argv, so a killed group whose
+    leader is not reaped yet is not counted."""
+    exes = _tool_exes(tools)
+    return [pgid for pgid in _tool_pgids(run_dir) if _leads_as_run_tool(pgid, exes)]
+
+
 def kill_tool_groups(run_dir: Path, tools: dict | None,
                      skip: frozenset[int] | set[int] = frozenset()) -> list[int]:
     """Kill the tool groups this run's guard recorded whose leader is still one of its tools, and
@@ -300,14 +325,10 @@ def kill_tool_groups(run_dir: Path, tools: dict | None,
     for pgid in _tool_pgids(run_dir):
         if pgid in skip:
             continue
-        try:
-            # a group that is gone (ProcessLookupError), not ours (PermissionError) or a machine
-            # without procfs (FileNotFoundError) is an OSError of some kind, and a number the
-            # kernel call refuses outright is an OverflowError or ValueError: all of them a skip
-            ours = _session_id(pgid) == pgid and _is_run_tool(pgid, exes)
-        except (OSError, OverflowError, ValueError):
-            ours = False
-        if not ours:
+        # a group that is gone (ProcessLookupError), not ours (PermissionError) or a machine without
+        # procfs (FileNotFoundError) is an OSError of some kind, and a number the kernel call refuses
+        # outright is an OverflowError or ValueError: all of them a skip
+        if not _leads_as_run_tool(pgid, exes):
             LOG.warning("pgid %d is no longer a scan tool; not killed", pgid)
             continue
         _kill_group(pgid)
@@ -428,10 +449,12 @@ class ScanManager:
     """Bookkeeping for the one scan this console may run: start, status, stop, recover.
 
     `clock` is normally `datetime.now`, but a fixed datetime may be passed to freeze it (tests).
-    `stop_grace` is how long SIGINT gets before the kill. `last_error` holds the engine's own
-    words when a run died without ever creating its folder — the refusal a guard printed, or, if it
-    printed nothing, a sentence naming the engine log — and the next `start` clears it, so it is
-    never read as the current run's problem.
+    `stop_grace` is how long SIGINT gets before the kill; `post_grace`, measured from the same
+    SIGINT, how long an engine still running only its post-scan stages (vulns, analyse: no packets)
+    with no tool alive is left to finish its report before the kill (P2 I-9). `last_error` holds
+    the engine's own words when a run died without ever creating its folder — the refusal a guard
+    printed, or, if it printed nothing, a sentence naming the engine log — and the next `start`
+    clears it, so it is never read as the current run's problem.
 
     `last_answer` is the quickstart call's own: `{run_id, site, object, rc, finished_at, remove,
     new_site, use_site, token, log_tail}` once its child has exited (`object` None = no answer, and
@@ -441,12 +464,14 @@ class ScanManager:
 
     def __init__(self, runs_root: Path, launcher: Launcher = default_launcher,
                  clock=datetime.now, python: str = sys.executable, stop_grace: float = 15.0,
-                 sites_root: Path | None = None, quickstart_launcher: QuickstartLauncher = launch):
+                 post_grace: float = 120.0, sites_root: Path | None = None,
+                 quickstart_launcher: QuickstartLauncher = launch):
         self.runs_root = Path(runs_root)
         self.launcher = launcher
         self.clock = clock if callable(clock) else (lambda: clock)
         self.python = python
         self.stop_grace = stop_grace
+        self.post_grace = post_grace
         self.sites_root = Path(sites_root) if sites_root is not None else None
         self.quickstart_launcher = quickstart_launcher
         self.last_error: str | None = None
@@ -748,8 +773,9 @@ class ScanManager:
             os.close(fd)
 
     def _watch_quickstart(self, slot: dict) -> None:
-        """One thread per quickstart child: reap it, read its answer into `last_answer`, put its
-        files where they belong, free the slot. All of it under the lock, so a click can never see
+        """One thread per quickstart child: reap it, read its answer into `last_answer` (none for a
+        call the operator stopped that printed no valid answer), put its files where they belong,
+        free the slot. All of it under the lock, so a click can never see
         the slot free before the answer it must be checked against is held. A wait that raises
         while the child may still run leaves the slot as it is (MINOR-3): busy is the safe side.
         Never raises."""
@@ -774,6 +800,11 @@ class ScanManager:
             finally:
                 if self._active is slot:
                     self._active = None
+                if slot.get("stopped_by_operator") and held is not None and held.get("object") is None:
+                    # a call the operator stopped that printed no answer (or a garbled one) did not
+                    # "stop before answering": nothing is held, so it never reads as that (R4, M-3);
+                    # a valid object it printed is held as P3 holds it (a scan done during the click)
+                    held = None
                 if held is not None:           # last: whoever sees the answer sees its files settled
                     self.last_answer = held
 
@@ -843,57 +874,198 @@ class ScanManager:
             return self._running_locked()
 
     def quickstart_phase(self) -> dict:
-        """`{phase, site, run_id, here}`: `starting` while a child lives with no run folder found
-        yet, `running` once `running_run()` has one, `answered` while an answer is held, else
-        `idle`."""
+        """`{phase, site, run_id, here, kind, stoppable, stopping, stop_failed, stop_phase}`:
+        `starting` while a child lives with no run folder found yet, `running` once `running_run()` has one,
+        `answered` while an answer is held, else `idle`. The five stop fields are this console's own
+        slot's (P2 §7.2: `kind` "quickstart" | "classic", `stoppable` the one predicate `stop_own`
+        refuses by, `stopping`, `stop_failed`, `stop_phase` "signalled" | "finishing_report"); for
+        anything else (an outside run, a held answer, idle) None, False, False, False, None. Read
+        under the lock, which a stop never holds while it waits."""
         with self._lock:
             run = self._running_locked()
             if run is not None:
                 folder = run["site"] is not None and (self.runs_root / run["site"] / run["run_id"]).is_dir()
-                return {"phase": "running" if folder else "starting", **run}
+                return {"phase": "running" if folder else "starting", **run,
+                        **self._stop_fields_locked(run)}
             held = self.last_answer
             if held is not None:
-                return {"phase": "answered", "site": held["site"], "run_id": held["run_id"], "here": True}
-            return {"phase": "idle", "site": None, "run_id": None, "here": False}
+                return {"phase": "answered", "site": held["site"], "run_id": held["run_id"], "here": True,
+                        **NO_STOP_FIELDS}
+            return {"phase": "idle", "site": None, "run_id": None, "here": False, **NO_STOP_FIELDS}
+
+    def _stop_fields_locked(self, run: dict) -> dict:
+        """The five stop fields of `run` when it is this console's own slot, else NO_STOP_FIELDS."""
+        slot = self._active
+        if run["here"] is not True or slot is None or slot["run_id"] != run["run_id"]:
+            return dict(NO_STOP_FIELDS)
+        return {"kind": "quickstart" if slot.get("kind") == "quickstart" else "classic",
+                "stoppable": self._active_locked() is not None and self._stoppable_locked(slot),
+                "stopping": slot.get("stopping") is True, "stop_failed": slot.get("stop_failed") is True,
+                "stop_phase": slot.get("stop_phase")}
+
+    def _stoppable_locked(self, slot: dict) -> bool:
+        """Whether this slot's run can take a stop (I-2): its site known, its run folder a directory,
+        its run.json `running` with at least one stage `started`. The engine installs its stop
+        handler just before its first stage (scanengine/cli.py:627-628), so before that a SIGINT is a
+        bare KeyboardInterrupt that leaves no run.json or a half-started one; and it runs no guarded
+        tool before then (C4). The one predicate both `stop_own` and the state route's field use."""
+        site = slot.get("site")
+        if site is None:
+            return False
+        run_dir = self.runs_root / site / slot["run_id"]
+        if not run_dir.is_dir():
+            return False
+        state = self._load(run_dir)
+        return (state is not None and state.state == "running"
+                and any(stage.started for stage in state.stages.values()))
 
     def active(self) -> tuple[str, str] | None:
         """The (site, run id) of the run this console is running, while its child lives."""
         with self._lock:
             return self._active_locked()
 
+    def stop_own(self, run_id: str) -> StopResult:
+        """Stop this console's own run, once, once it has started (P2 §7.2), and say how it ended.
+
+        Only `self._active` is ever looked at: a run this console did not start (another console's,
+        a CLI run, a call a restart left) is never the slot, so its id is `stale` here, as is an
+        empty or other id and a slot whose child has exited. A slot already being stopped is
+        `stopping`; one that is not stoppable yet (`_stoppable_locked`) is `not_started`. Nothing is
+        signalled in any of those cases. Otherwise `stopping` and `stopped_by_operator` are set under
+        the lock, and the lock is let go for `_stop_sequence`: `stopped` or `done` (run.json's own
+        word) only when the engine is gone, no tool group of the run is left and run.json no longer
+        reads `running`; anything else, an exception included, is `not_stopped` with `stop_failed`
+        set, and the slot stays `stopping` (a second Stop is refused: the operator stops it by hand)."""
+        with self._lock:
+            slot = self._active
+            if slot is None or slot["run_id"] != run_id:
+                return "stale"
+            if self._active_locked() is None:              # resolves a quickstart site, then polls
+                return "stale"                             # its child has exited: nothing to stop
+            if slot.get("stopping"):
+                return "stopping"
+            if not self._stoppable_locked(slot):
+                return "not_started"
+            slot["stopping"] = slot["stopped_by_operator"] = True
+            proc, run_dir = slot["proc"], self.runs_root / slot["site"] / run_id
+        return self._run_stop_sequence(slot, proc, run_dir) or "not_stopped"
+
     def stop(self, site: str, run_id: str) -> bool:
-        """SIGINT the engine of the active run; after stop_grace, kill everything by force: the
-        engine's session, then every tool group the guard wrote down, late ones included.
+        """The classic stop route's: this console's own run goes through the one stop sequence
+        `stop_own` uses (SIGINT; after stop_grace the forced kill of the engine's session and every
+        tool group the guard wrote down, late ones included, unless the post-scan wait applies), once:
+        a run already `stopping` is not signalled again. It returns True whatever that sequence found
+        (R3, G5: this route has never said more; the run page's Stop uses `stop_own`).
 
         A run this console is not running is stopped rather than refused when its engine has already
         died: those tool groups are precisely what nothing else can reach, and its run.json is still
         saying `running`. Anything else — no such run, a run already over, an engine still alive —
         stays a refusal, which the page reports as it always has."""
         with self._lock:
-            running = self._active_locked() == (site, run_id)
-            proc = self._active["proc"] if running else None
-        if proc is None:
+            slot = self._active if self._active_locked() == (site, run_id) else None
+            if slot is not None:
+                if slot.get("stopping"):
+                    return True                            # one stop at a time: no second SIGINT
+                slot["stopping"] = slot["stopped_by_operator"] = True
+                proc = slot["proc"]
+        if slot is None:
             return self._stop_dead_engine(site, run_id)
+        self._run_stop_sequence(slot, proc, self.runs_root / site / run_id)
+        return True
+
+    def _run_stop_sequence(self, slot: dict, proc, run_dir: Path) -> str | None:
+        """`_stop_sequence`, with `stop_failed` set on the slot (under the lock) when it found the
+        run not stopped or raised (M-2): the state route then shows the fail-closed line."""
+        status = None
         try:
-            os.kill(proc.pid, signal.SIGINT)               # the engine stops its tools and exits
-        except ProcessLookupError:
-            pass
-        deadline = time.monotonic() + self.stop_grace
-        while proc.poll() is None and time.monotonic() < deadline:
+            status = self._stop_sequence(slot, proc, run_dir)
+        finally:
+            if status is None:
+                with self._lock:
+                    slot["stop_failed"] = True
+        return status
+
+    def _set_stop_phase(self, slot: dict, phase: str) -> None:
+        with self._lock:
+            slot["stop_phase"] = phase
+
+    def _stop_sequence(self, slot: dict, proc, run_dir: Path) -> str | None:
+        """The one kill sequence (both entry points; called without the lock). Every signal goes to
+        `proc`, the handle this console's start made, or to a tool group read from this run's own
+        tool-pgids and checked by kill_tool_groups: never a pid read from engine.pid or a marker.
+
+        SIGINT through `proc.send_signal`, which polls first, so a reaped child is never signalled
+        (M-6); wait stop_grace. An engine still alive then is killed by force, unless the post-scan
+        wait applies (`_post_scan_only`: its running stage is vulns or analyse, or run.json already
+        says it ended, and no tool of the run is alive), which waits on until post_grace after the
+        SIGINT and forces at once when a tool or a scan stage shows up again (I-9, G6). The force:
+        the engine's session (pgid == pid, both launchers start a new session), the run's tool
+        groups, run.json marked stopped. Then, on both paths (I-1), the engine is reaped (10 s), the
+        tool groups swept once more and run.json marked if it still says `running`. Returns
+        run.json's own `done` or `stopped` only when the engine is gone, no tool group of the run
+        still leads its session as one of its tools and run.json no longer reads `running`; else
+        None."""
+        proc.send_signal(signal.SIGINT)                    # the engine stops its tools and exits
+        signalled = time.monotonic()
+        self._set_stop_phase(slot, "signalled")
+        while proc.poll() is None and time.monotonic() < signalled + self.stop_grace:
             time.sleep(0.05)
-        if proc.poll() is None:                            # it ignored SIGINT: kill the session
+        finishing = False
+        while (proc.poll() is None and time.monotonic() < signalled + self.post_grace
+               and self._post_scan_only(run_dir)):
+            if not finishing:
+                finishing = True
+                self._set_stop_phase(slot, "finishing_report")
+            time.sleep(0.1)
+        forced = proc.poll() is None
+        if forced:                                         # it did not stop: kill the session
             _kill_group(proc.pid)                          # own session: pgid == pid
-            run_dir = self.runs_root / site / run_id
             # a tool-pgids line that names no group is a tool this kill cannot reach: the operator's
             # stderr and the site's audit log are told, and the run says so in its own reason, so it
             # is never dropped in silence (audit 18)
             note = self._kill_tool_groups(run_dir)
             self._mark_stopped(run_dir, f"{KILLED_BY_CONSOLE}; {note}" if note
                                else KILLED_BY_CONSOLE)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:              # SIGKILL cannot be ignored, only stalled
-                proc.kill()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:                  # SIGKILL cannot be ignored, only stalled
+            proc.kill()
+        # the engine is gone (or will not go): what it left is swept on either path (I-1); junk
+        # lines the forced pass already reported are not reported twice
+        note = self._kill_tool_groups(run_dir, report=not forced)
+        self._mark_stopped(run_dir, f"{GONE_STOPPED_BY_CONSOLE}; {note}" if note
+                           else GONE_STOPPED_BY_CONSOLE)   # a no-op unless still `running`
+        if proc.poll() is None or not self._tools_gone(run_dir):
+            return None
+        state = self._load(run_dir)
+        if state is None or state.state == "running":
+            return None
+        return "done" if state.state == "done" else "stopped"
+
+    def _post_scan_only(self, run_dir: Path) -> bool:
+        """Whether the engine, after its SIGINT, runs only its post-scan stages, with no checked tool
+        group of the run alive: a stage running and every running stage vulns or analyse, or run.json
+        no longer `running` at all (the engine has written its own end and is exiting: killing it
+        then would only cut that short). Between two stages of a `running` run (none running), a scan
+        stage, a tool alive, or a run.json that cannot be read: False, so the force path runs (G6)."""
+        state = self._load(run_dir)
+        if state is None:
+            return False
+        running = {name for name, stage in state.stages.items() if stage.state == "running"}
+        leaving = state.state != "running"
+        post_scan = bool(running) and running <= POST_SCAN_STAGES
+        return (leaving or post_scan) and not _live_tool_groups(run_dir, state.tools)
+
+    def _tools_gone(self, run_dir: Path) -> bool:
+        """No group in this run's tool-pgids still leads its session as one of the run's tools (the
+        kill's own check, kill_tool_groups), allowing a killed group TOOLS_GONE_WAIT s to die."""
+        state = self._load(run_dir)
+        tools = state.tools if state is not None else {}
+        deadline = time.monotonic() + TOOLS_GONE_WAIT
+        while _live_tool_groups(run_dir, tools):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
         return True
 
     def _stop_dead_engine(self, site: str, run_id: str) -> bool:
@@ -911,7 +1083,7 @@ class ScanManager:
         reason = "engine gone, stopped by console"
         return self._mark_stopped(run_dir, f"{reason}; {note}" if note else reason)
 
-    def _kill_tool_groups(self, run_dir: Path) -> str:
+    def _kill_tool_groups(self, run_dir: Path, *, report: bool = True) -> str:
         """Kill the tool groups the guard recorded, re-reading the list between passes: a guard
         mid-way through starting a tool writes its pgid after the first read, so one pass would
         leave that group scanning. A pass that finds nothing new ends it — a tool started in the
@@ -920,7 +1092,8 @@ class ScanManager:
 
         Returns "" or the one sentence about the lines that are not a process group id at all, for
         the caller to put in the run's reason; it is also written to stderr and the audit log, once,
-        here, where the file was read."""
+        here, where the file was read. `report` False: a second sweep of a stop that already
+        reported them kills the same way and says nothing ("")."""
         state = self._load(run_dir)
         tools = state.tools if state is not None else {}
         seen: set[int] = set()
@@ -934,7 +1107,7 @@ class ScanManager:
             kill_tool_groups(run_dir, tools, skip=seen)   # checked kill; a group it skips is left alone
             seen.update(fresh)
             time.sleep(0.05)                     # let a tool starting now record itself
-        return self._report_junk_pgids(run_dir, list(junk))
+        return self._report_junk_pgids(run_dir, list(junk)) if report else ""
 
     def _report_junk_pgids(self, run_dir: Path, junk: list[str]) -> str:
         """Say the one sentence in the two places a person looks — this process's stderr, as it

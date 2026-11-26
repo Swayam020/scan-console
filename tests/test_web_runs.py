@@ -123,9 +123,15 @@ class FakeProc:
     def __init__(self):
         self.pid = 424242                       # nothing lives behind it: every kill misses
         self._done = threading.Event()
+        self.signals: list[int] = []
 
     def poll(self):
         return 0 if self._done.is_set() else None
+
+    def send_signal(self, sig):
+        """Popen's seam for Stop's SIGINT: recorded, never delivered (no process is behind the pid)."""
+        if self.poll() is None:
+            self.signals.append(sig)
 
     def wait(self, timeout=None):
         if timeout is not None:
