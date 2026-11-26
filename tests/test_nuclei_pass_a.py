@@ -569,6 +569,7 @@ ORIGIN_OK = {
     "raw-absolute-form-target": "http:\n  - raw:\n      - |\n        GET {{BaseURL}}/x HTTP/1.1\n        Host: {{Hostname}}\n",
     "plain-host-header-target": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n",
     "plain-host-header-empty": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host:\n",
+    "flow-of-protocol-calls-only": "flow: |\n  http(1) && http(2)\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/a\"\n  - method: GET\n    path:\n      - \"{{BaseURL}}/b\"\n",
     "javascript-bytes-and-structs-only": "javascript:\n  - code: |\n      let b = require('nuclei/bytes'); let s = require('nuclei/structs');\n    args:\n      Host: \"{{Host}}\"\n",
     "at-host-target": "http:\n  - raw:\n      - |\n        @Host: {{Hostname}}:8443\n        GET / HTTP/1.1\n",
     "network-hostname": "network:\n  - host:\n      - \"{{Hostname}}\"\n      - \"{{Host}}:22\"\n    inputs:\n      - data: \"hi\"\n",
@@ -639,6 +640,10 @@ ORIGIN_BAD = {
     "flow-set-with-space-before-paren": "flow: |\n  set ('Hostname', '203.0.113.9')\n  http(1)\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
     "host-header-name-with-space-before-colon": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host : localhost\n",
     "headers-key-with-padding": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    headers:\n      \" Host \": localhost\n",
+    "flow-with-a-unicode-escaped-name": "flow: |\n  set('\\\\u0048ostname', '203.0.113.9')\n  http(1)\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "flow-with-eval": "flow: |\n  eval('http(1)')\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "flow-with-a-string-concatenation": "flow: |\n  set('Host' + 'name', '203.0.113.9'); http(1)\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "flow-with-a-condition": "flow: |\n  if (template.x) { http(1) }\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
     "flow-requires-a-module": "flow: |\n  let n = require('nuclei/net')\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
     "request-line-after-at-host": "http:\n  - raw:\n      - |\n        @timeout: 5s\n        GET {{u}} HTTP/1.1\n",
 }
