@@ -70,3 +70,38 @@ def test_the_suite_hook_lists_every_refusal_of_every_guard(tmp_path):
     msgs = fake_guard_refusals()
     assert len(msgs) == 2 and "--bogus" in msgs[0] and "198.51.100.7" in msgs[1]
     assert fake_guard_refusals() == []   # drained: the next test starts clean
+
+
+# NEXT 129: the real Guard also vets the call's log name (`Guard.log_path`); the fake used to skip it
+
+def test_a_log_name_the_real_guard_would_refuse_is_a_recorded_refusal(tmp_path):
+    guard = FakeGuard(tmp_path)
+    make_ctx(tmp_path, guard)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "link.log").symlink_to(tmp_path / "elsewhere")
+    for bad in ("/tmp/x.log", "../escape.log", "link.log", ".", ""):
+        guard.call("nmap", GOOD(tmp_path), bad)
+    msgs = fake_guard_refusals()
+    assert len(msgs) == 5 and all("log" in m for m in msgs), msgs
+    assert any("not a path" in m for m in msgs) and any("symlink" in m for m in msgs)
+
+
+def test_a_plain_log_name_and_a_nested_one_record_no_refusal(tmp_path):
+    guard = FakeGuard(tmp_path)
+    make_ctx(tmp_path, guard)
+    guard.call("nmap", GOOD(tmp_path), "nmap.log")
+    guard.call("nmap", GOOD(tmp_path), "tls/a.log")
+    assert guard.grammar_refusals == []
+
+
+def test_the_fake_uses_the_real_log_path_method_not_a_copy_of_its_rules():
+    import inspect
+    from helpers import FakeGuard as F
+    from scanengine.guard import Guard
+    assert "Guard.log_path" in inspect.getsource(F)         # parity by routing, so a rule change reaches the fake
+
+
+def test_a_fake_guard_opted_out_of_vetting_skips_the_log_check_too(tmp_path):
+    guard = FakeGuard(tmp_path, vet=False)
+    guard.call("nmap", GOOD(tmp_path), "/tmp/x.log")
+    assert guard.grammar_refusals == [] and fake_guard_refusals() == []

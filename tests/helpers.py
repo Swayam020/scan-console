@@ -127,6 +127,17 @@ class FakeGuard:
         except Refused as exc:
             self.grammar_refusals.append(f"{tool} {args!r}: {exc}")
 
+    def _vet_log(self, tool: str, log_name: str) -> None:
+        """The real guard vets a call's log name too (`Guard.log_path`: relative, no symlink step, inside the run folder);
+        the fake runs that very method on its own run folder and records (not raises) a refusal (NEXT 129)."""
+        from types import SimpleNamespace
+        from scanengine.grammar import Refused
+        from scanengine.guard import Guard
+        try:
+            Guard.log_path(SimpleNamespace(ctx=SimpleNamespace(run_dir=self.run_dir)), log_name)
+        except Refused as exc:
+            self.grammar_refusals.append(f"{tool} log {log_name!r}: {exc}")
+
     def widen_scope(self, scope: Scope) -> None:
         """Guard.widen_scope (the Z0.2 hand-off) for the fake: what the grammar is vetted against
         becomes `scope`, refused (Refused raised, nothing changed) by the real guard's own superset
@@ -151,6 +162,7 @@ class FakeGuard:
         self.exclusive.append(exclusive)
         if self.vet:
             self._vet(tool, list(args))
+            self._vet_log(tool, log_name)
         self.logs.append(log_name)
         self.timeouts.append(timeout)
         if self.handler is not None:
