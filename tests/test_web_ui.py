@@ -193,15 +193,17 @@ def test_unreadable_run_is_a_snapshot_on_lan(lan_client, planted_unreadable):
     assert r.status_code == 200 and r.json()["run"]["state"] == "unreadable" and r.json()["shape"] == "lan"
 
 
-def test_since_is_400_in_p1(client, planted_full):
+def test_a_malformed_since_is_400(client, planted_full):
     assert client.get(f"/api/runs/lab/{planted_full}/feed?since=abc").status_code == 400
 
 
+# P2b: loopback takes a cursor (tests/test_feed_live.py); a malformed one is a 400 with its own detail,
+# and the LAN instance still refuses every `since` (its live shape waits for its own review)
 @pytest.mark.parametrize("query", ["?since=abc", "?since=", "?since", "?x=1&since=0"])
 def test_since_is_400_with_its_detail_on_both_instances(client, lan_client, planted_full, query):
-    for c in (client, lan_client):
+    for c, detail in ((client, "since takes the cursor of an earlier answer"), (lan_client, "since is not supported yet")):
         r = c.get(f"/api/runs/lab/{planted_full}/feed{query}")
-        assert (r.status_code, r.json()) == (400, {"detail": "since is not supported yet"})
+        assert (r.status_code, r.json()) == (400, {"detail": detail})
 
 
 def test_the_feed_and_the_lists_are_no_store(client, lan_client, planted_full):
