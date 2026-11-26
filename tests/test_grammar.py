@@ -189,7 +189,8 @@ def test_nuclei_forced_flags_appended(ctx):
                                     "-jle", "nuclei.jsonl"], ctx)
     assert targets == ["http://192.0.2.5:80"]
     tail = final[-6:]       # NEXT 110 F6: -ept dns,whois too (nuclei's own public resolvers would carry the scanned IPs out)
-    assert tail == ["-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois"]
+    # NEXT 118 S1: javascript too (a JS template can open any socket); the redirect flags are the guard's (guard.py)
+    assert tail == ["-etags", NUCLEI_EXCLUDED_TAGS, "-ni", "-duc", "-ept", "dns,whois,javascript"]
     assert "-rl" not in final and "-c" not in final
 
 
@@ -265,3 +266,12 @@ def test_naabu_with_disable_update_check_is_still_a_shallow_probe():
     from scanengine.grammar import probe_depth
     assert probe_depth("naabu", ["-host", "192.0.2.5", "-top-ports", "100", "-c", "25", "-retries", "1",
                                  "-duc", "-rate", "300"]) == "shallow"
+
+
+@pytest.mark.parametrize("flag", ["-fr", "-follow-redirects", "-dr", "-mr", "-fhr"])
+def test_nuclei_redirect_flags_are_the_guards_and_callers_cannot_pass_them(ctx, flag):
+    """NEXT 118: `-fr` follows redirects to ANY host (offline test), and `-fr -fhr` together make nuclei exit: the one
+    forced `-fhr` stays the only redirect setting."""
+    args = ["-u", "http://192.0.2.5:80", "-as", flag] + (["3"] if flag == "-mr" else [])
+    with pytest.raises(Refused):
+        vet("nuclei", args, ctx)

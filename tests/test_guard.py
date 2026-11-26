@@ -1109,6 +1109,22 @@ def test_the_guard_refuses_to_stack_a_second_exclusion_if_a_grammar_ever_allowed
 
 
 
+@pytest.mark.parametrize("flag,extra", [("-fr", []), ("-dr", []), ("-mr", ["3"]), ("-fhr", []), ("-follow-redirects", []),
+                                        ("-follow-host-redirects", []), ("-disable-redirects", []),
+                                        ("-max-redirects", ["3"])])
+def test_the_guard_refuses_a_final_list_that_already_holds_a_redirect_flag(ctx, tmp_path, flag, extra):
+    """The belt (the real grammar already refuses these): a grammar change that let a caller's redirect flag through must not
+    mean a second or conflicting redirect policy beside the guard's own (-fr with -fhr makes nuclei exit)."""
+    import dataclasses
+    from scanengine.grammar import GRAMMARS
+    real = GRAMMARS["nuclei"]
+    loose = {"nuclei": dataclasses.replace(real, bare=real.bare | {flag}) if not extra else
+             dataclasses.replace(real, valued={**real.valued, flag: lambda value, c: value})}
+    g = make_guard(ctx, tmp_path, {"nuclei": "/bin/true"}, loose)
+    with pytest.raises(Refused, match="redirect"):
+        g.vet("nuclei", ["-u", "http://192.0.2.5:80", "-as", flag, *extra])
+
+
 # NEXT 110: one engine-owned exclusion FILE on every nuclei call, never ~1500 argv pairs; refused when it cannot be built.
 @pytest.mark.parametrize("args", [["-u", "http://192.0.2.5:80", "-as"],
                                   ["-u", "http://192.0.2.5:80", "-t", "http/exposures/files"]])
@@ -1254,7 +1270,7 @@ def test_the_pinned_templates_config_points_at_the_guards_own_templates_dir(ctx,
 def test_nuclei_always_excludes_the_dns_and_whois_protocols(ctx, tmp_path):
     """F6: nuclei's built-in resolvers would carry the scanned IPs (PTR lookups of internal addresses) off the network."""
     argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
-    assert argv[argv.index("-ept") + 1] == "dns,whois"
+    assert argv[argv.index("-ept") + 1] == "dns,whois,javascript"
 
 
 # NEXT 123 (NEXT 110 opus-high follow-up, NEW-1..NEW-3): the run holds its own copy of the list; the pinned nuclei
@@ -1367,3 +1383,28 @@ def test_a_prewarm_refusal_is_audited_like_every_other_refusal(ctx, tmp_path, mo
         nuclei_guard(ctx, tmp_path).prewarm_outside_fetch()
     rec = audit_lines(tmp_path)[-1]
     assert rec["result"] == "REFUSED" and rec["tool"] == "nuclei" and "no list today" in rec["reason"]
+
+
+# NEXT 118 (NEXT118-FIX-26N M2/M3): redirects are the guard's, one setting per call, never both flags
+def test_a_nuclei_call_without_a_host_header_follows_redirects_on_the_target_host_only_and_at_most_three(ctx, tmp_path):
+    argv = nuclei_guard(ctx, tmp_path).vet("nuclei", ["-u", "http://192.0.2.5:80", "-as"])
+    assert argv.count("-fhr") == 1 and "-dr" not in argv and "-fr" not in argv
+    assert argv[argv.index("-mr") + 1] == "3" and argv.count("-mr") == 1
+
+
+def test_a_nuclei_call_that_carries_a_host_header_follows_no_redirect_at_all(tmp_path):
+    """-fhr compares a redirect with the request's own Host (loopback test, 26 Nov): with -H the call gets -dr instead."""
+    from scanengine.scope import NameMap
+    c = Ctx(run_dir=tmp_path / "run", scope=make_scope(allow=["192.0.2.0/24"]),
+            names=NameMap((("app.example.com", ("192.0.2.5",)),)), templates_dir=tmp_path / "tpl")
+    c.run_dir.mkdir(exist_ok=True)
+    argv = nuclei_guard(c, tmp_path).vet("nuclei", ["-u", "https://192.0.2.5:443", "-H", "Host: app.example.com",
+                                                    "-sni", "app.example.com", "-as"])
+    assert "-dr" in argv and "-fhr" not in argv and "-mr" not in argv and argv.count("-dr") == 1
+
+
+@pytest.mark.parametrize("flag", ["-fr", "-follow-redirects", "-dr", "-mr", "-fhr", "-disable-redirects"])
+def test_a_caller_cannot_pass_any_redirect_flag(ctx, tmp_path, flag):
+    args = ["-u", "http://192.0.2.5:80", "-as", flag] + (["3"] if flag == "-mr" else [])
+    with pytest.raises(Refused):
+        nuclei_guard(ctx, tmp_path).vet("nuclei", args)
