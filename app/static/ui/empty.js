@@ -20,6 +20,7 @@ const PAGES = {
   patching: ['Patching', 'patch', 'No fixes to plan yet', 'The fixes a scan finds are listed here. Applying them needs our device agent, which is not set up yet.'],
   monitoring: ['Monitoring', 'monitor', 'Nothing to watch yet', 'The first scan becomes the baseline. Scheduled scans and alerts are not set up yet.'],
   changes: ['Changes', 'changes', 'No changes yet', 'From the second scan on, this shows what is new, what went away and what changed since the scan before.'],
+  internet: ['Internet-facing', 'globe', 'No internet-facing scan yet', 'An outside scan finds the names under your domains and checks only your approved addresses. It is not set up on this console yet.'],
   history: ['History', 'clock', 'No scans yet', 'Every scan of this network is listed here, with a chart across them and a compare of any two.'],
   reports: ['Reports', 'reports', 'No reports yet', 'Each finished scan makes a report you can open here and download as a PDF.'],
   services: ['Services', 'services', 'No scan yet', 'The services list shows what each check covers once a scan has run on this network.'],

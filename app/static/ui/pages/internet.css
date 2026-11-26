@@ -1,0 +1,8 @@
+/* Internet-facing (pages/internet.js, option A) */
+.pg-internet { display: grid; gap: var(--s4); }
+.pg-internet > * { min-width: 0; }
+.pg-internet .steel { color: var(--steel); } .pg-internet .quiet { color: var(--faint); font-size: var(--fs-sm); }
+.pg-internet .in-one { display: grid; justify-items: center; text-align: center; gap: var(--s3); padding: var(--s7) var(--s5); }
+.pg-internet .in-one h2 { font-size: var(--fs-xl); margin: var(--s2) 0 0; }
+.pg-internet .in-one p { max-width: 62ch; margin: 0; }
+.pg-internet .in-list { list-style: none; margin: var(--s3) 0 0; padding: 0; display: grid; gap: var(--s2); }

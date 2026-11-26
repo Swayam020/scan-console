@@ -9,7 +9,7 @@ REPO = Path(__file__).resolve().parents[1]
 UI = REPO / "app" / "static" / "ui"
 EMPTY = UI / "empty.js"
 FRAME = UI / "frame.js"
-PAGES = ("history", "devices", "vulns", "fix", "patching", "monitoring", "changes", "reports", "services", "settings", "analyst")
+PAGES = ("internet", "history", "devices", "vulns", "fix", "patching", "monitoring", "changes", "reports", "services", "settings", "analyst")
 
 
 def test_every_page_has_its_empty_view():
