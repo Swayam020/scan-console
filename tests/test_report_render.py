@@ -1048,7 +1048,9 @@ def test_render_pdf_hands_chrome_exactly_the_argv_the_plan_pins(page_files):
     assert argv[:6] == ["/usr/bin/google-chrome", "--headless=new", "--disable-gpu",
                         "--no-sandbox", "--no-pdf-header-footer", "--no-proxy-server"]
     assert argv[6].startswith("--user-data-dir=")
-    assert argv[7:] == [f"--print-to-pdf={pdf_path.resolve()}", "--virtual-time-budget=10000",
+    profile = argv[6].split("=", 1)[1]
+    # NEXT 127 N3: the browser prints into its own profile; the engine renames the file onto report.pdf afterwards
+    assert argv[7:] == [f"--print-to-pdf={profile}/report.pdf.part", "--virtual-time-budget=10000",
                         html_path.resolve().as_uri()]
     assert kwargs.get("timeout") == 120           # a browser that hangs must not hang the report
 

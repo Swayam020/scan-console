@@ -208,3 +208,16 @@ def test_a_purge_and_another_print_both_holding_gives_the_purges_409(tmp_path, m
         purge.release()
         printing.release()
     assert resp.status_code == 409 and "purge" in resp.json()["detail"] and "being made" not in resp.json()["detail"]
+
+
+def test_the_download_routes_refuse_a_symlinked_report_instead_of_serving_its_target(tmp_path, monkeypatch):
+    """NEXT 127 N4: a planted link must not make the console serve the file it points at."""
+    app, _l, client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, files=ANALYSED)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("top secret")
+    (run_dir / "report.html").symlink_to(secret)
+    (run_dir / "report.pdf").symlink_to(secret)
+    for path in ("report", "report.pdf"):
+        got = client.get(f"/runs/{SITE}/{DONE_ID}/{path}")
+        assert got.status_code in (404, 409) and b"top secret" not in got.content, path
