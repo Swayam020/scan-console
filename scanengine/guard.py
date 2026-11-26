@@ -76,7 +76,6 @@ audit into (the doctor's `--probe`).
 import hashlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys

@@ -495,6 +495,7 @@ PROXY_SHAPES = {
                                   "        Host: {{hostval}}\n    payloads:\n      hostval:\n        - aws.oast.online\n",
     "at-host-variable": "http:\n  - raw:\n      - |\n        @Host: http://{{hostval}}\n        GET / HTTP/1.1\n"
                         "        Host: {{hostval}}\n",
+    "at-host-no-scheme": "http:\n  - raw:\n      - |\n        @Host: {{hostval}}\n        GET / HTTP/1.1\n",     # F3, no scheme
     "path-scheme-variable": "http:\n  - method: GET\n    path:\n      - \"http://{{hostval}}/x\"\n",
 }
 
@@ -529,3 +530,28 @@ def test_a_template_the_detector_cannot_read_is_excluded_not_allowed(tmp_path):
     listdoc.write_text("- a\n- b\n")
     assert _a.outside_hosts(listdoc) == {_a.UNREADABLE}
     assert _a.outside_hosts(tmp_path / "missing.yaml") == {_a.UNREADABLE}
+
+
+def test_one_template_the_walk_cannot_handle_is_unreadable_not_an_error_that_blocks_every_nuclei_call(tmp_path, monkeypatch):
+    """NEXT 123 NEW-4: a RecursionError (or any error) in the walk of one template excludes that template, nothing more."""
+    f = _template(tmp_path, "ok.yaml", "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n")
+    assert _a.outside_hosts(f) == set()
+    for exc in (RecursionError("deep"), ValueError("odd"), AttributeError("odd")):
+        def boom(*a, **k):
+            raise exc
+            yield
+        monkeypatch.setattr(_a, "_leaves", boom)
+        assert _a.outside_hosts(f) == {_a.UNREADABLE}, exc
+
+
+def test_a_deeply_nested_template_is_unreadable_not_an_escape(tmp_path):
+    f = tmp_path / "deep.yaml"
+    f.write_text("id: d\nhttp:\n  - path:\n" + "      - " * 1 + "[" * 3000 + "]" * 3000 + "\n")
+    assert _a.outside_hosts(f) == {_a.UNREADABLE}
+
+
+def test_the_detector_version_and_the_pass_a_rule_move_together():
+    """[J] A baseline is carried only when the Pass A rule id matches; a DETECTOR bump (what the detector flags) that did not
+    bump the rule would carry baselines made with the old detector. Change one: this goes red until you read it and change both."""
+    from scanengine import outside_fetch
+    assert (outside_fetch.DETECTOR, _a.PASS_A_RULE) == ("outside-hosts/5", "A-recommended/v7")
