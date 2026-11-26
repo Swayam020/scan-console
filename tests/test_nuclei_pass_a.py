@@ -592,6 +592,8 @@ ORIGIN_BAD = {
     "payload-value-is-binary-bytes": "http:\n  - raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n    payloads:\n      p:\n        - !!binary YQpASG9zdDogMjAzLjAuMTEzLjk=\n",
     "variable-value-is-a-timestamp": "variables:\n  p: 2001-12-14 21:59:43\nhttp:\n  - raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n",
     "variable-value-is-a-set": "variables:\n  p: !!set {a, b}\nhttp:\n  - raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n",
+    "variable-value-is-a-self-referencing-list": "variables:\n  p: &a [*a]\nhttp:\n  - raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n",
+    "payload-is-a-self-referencing-dict": "http:\n  - raw:\n      - |\n        GET /?q={{p}} HTTP/1.1\n        Host: {{Hostname}}\n\n    payloads:\n      p: &a {k: *a}\n",
     "payload-with-a-line-break-and-a-section-marker": "http:\n  - raw:\n      - |\n        GET /?q=§p§ HTTP/1.1\n        Host: {{Hostname}}\n\n    payloads:\n      p:\n        - \"a\\n@Host: 203.0.113.9\"\n",
     "whitespace-line-then-decode-header": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n         \n        X-A: {{base64_decode('YQ==')}}\n",
     "whitespace-line-then-templated-name": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: {{Hostname}}\n         \n        {{h}}: x\n    payloads:\n      h:\n        - Host\n",
@@ -811,3 +813,18 @@ def test_the_expression_and_header_name_checks_are_linear():
 def test_the_head_ends_at_the_first_exactly_empty_line():
     head, _ = _a._raw_head_and_lines("GET / HTTP/1.1\r\nA: b\r\n  \r\nC: d\r\n\r\nbody")
     assert head == ["GET / HTTP/1.1\r", "A: b\r", "  \r", "C: d\r"]
+
+
+def test_a_self_referencing_value_is_marked_not_walked_forever():
+    """NEXT118-RR4 line read: a YAML alias can make a list or dict hold itself; the walk must stop and fail closed."""
+    import threading
+    import yaml
+    d = yaml.safe_load("p: &a [*a]\nq: &b {k: *b}\nr: [[1], [1]]\n")
+    out = {}
+    for key in ("p", "q", "r"):
+        t = threading.Thread(target=lambda k=key: out.__setitem__(k, _a._break_values(d[k])), daemon=True)
+        t.start()
+        t.join(5)
+        assert not t.is_alive(), f"_break_values did not return for {key}"
+    assert out["p"] is True and out["q"] is True
+    assert out["r"] is False         # the same shape twice (not a cycle) is fine

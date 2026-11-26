@@ -547,8 +547,13 @@ def _break_values(*holders) -> bool:
     """NEXT118-RR4-26N: does any value in these `variables` / `constants` / `payloads` hold a line break (or is of a type we cannot read)?
     nuclei substitutes a value before it parses, so a mid-line `{{p}}` whose value holds `\n` can add an `@Host:` line."""
     stack = list(holders)
+    seen: set[int] = set()          # id() of every dict and list met
     while stack:
         v = stack.pop()
+        if isinstance(v, (dict, list)):
+            if id(v) in seen:
+                return True          # a container met twice: fail closed (an alias can make one hold itself, `&a [*a]`)
+            seen.add(id(v))
         if isinstance(v, str):
             if "\n" in v or "\r" in v or _decodes(v):      # a value that is itself a decode expression can build one
                 return True
