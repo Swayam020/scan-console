@@ -61,8 +61,9 @@ def build_argv(python: str, run_id: str, *, remove: tuple[str, ...] = (), use_si
             raise ValueError(f"not a CIDR: {cidr!r}") from exc
         if canonical != cidr:                   # only the text the engine itself prints is sent
             raise ValueError(f"not a CIDR as written: {cidr!r} (the engine writes {canonical})")
-    # the engine's token is lower-case hex (8 characters today): nothing that starts with '-' or holds a space gets in
-    if token is not None and (not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]+", token)):
+    # one plain word that cannot read as a flag: no leading '-' (argparse would take it as an option), no space
+    if token is not None and (not isinstance(token, str) or not token or token.startswith("-")
+                              or any(c.isspace() for c in token)):
         raise ValueError(f"not a token: {token!r}")
     if not isinstance(new_site, bool):
         raise ValueError(f"new_site must be a bool, got {new_site!r}")
