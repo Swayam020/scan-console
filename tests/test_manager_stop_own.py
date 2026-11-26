@@ -782,3 +782,35 @@ def test_an_ended_run_json_with_a_live_tool_is_forced(kind, runs_root, owned, se
     began = time.monotonic()
     assert m.stop_own(STUB_ID) == "not_stopped"           # the stub never dies, the tool lives on
     assert kills.groups == [sleeper.pid] and time.monotonic() - began < 15
+
+
+@KINDS
+def test_a_tool_a_failed_stop_left_alive_refuses_the_next_start(kind, qs, runs_root, sent, monkeypatch):
+    """O-1 (P2-T2-RULINGS-26N): the slot is freed when the engine exits, but a tool of that run that
+    survived the stop still refuses a new start and keeps stop_failed on the state, until it dies."""
+    o = Own(qs, kind, stop_grace=1)
+    run = o.start({"FAKE_LEAVE_TOOL": "1"})
+    left = tool_pgids(run.run_dir)
+    real_sweep = o.m._kill_tool_groups
+    monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")      # the group survives
+    assert o.m.stop_own(run.run_id) == "not_stopped"
+    o.finished()                                                     # the watcher freed the slot
+    monkeypatch.setattr(o.m, "_kill_tool_groups", real_sweep)
+    assert all(alive(p) for p in left)
+    phase = o.m.quickstart_phase()
+    assert phase["stop_failed"] is True and phase["kind"] == kind and phase["phase"] == "idle"
+    with pytest.raises(manager_module.ToolLeftRunning) as refused:
+        if kind == "classic":
+            o.m.start(request())
+        else:
+            o.m.start_quickstart("start")
+    assert str(refused.value) == manager_module.TOOL_LEFT_RUNNING
+    assert (refused.value.site, refused.value.run_id) == (run.site, run.run_id)
+
+    for pgid in left:                                                # the operator stops it by hand
+        REAL_KILLPG(pgid, signal.SIGKILL)
+    assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
+    assert o.m.quickstart_phase()["stop_failed"] is False
+    assert o.m.last_stop_failed is None                              # cleared on that read, no timer
+    again = o.start()                                                # now a start is accepted
+    assert o.m.stop_own(again.run_id) == "stopped"

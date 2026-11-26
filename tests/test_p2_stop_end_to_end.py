@@ -153,3 +153,19 @@ def test_a_double_stop_is_one_sigint(kind, rig_of, sent):
     assert refused.json()["error"] == "stopping"
     assert sigints(sent) == [sigints(sent)[0]] and len(sigints(sent)) == 1
     assert run_state(run.run_dir) == "stopped"
+
+
+def test_the_route_refuses_a_start_while_a_failed_stops_tool_lives(rig_of, sent, monkeypatch):
+    """O-1 on the route: 409 `running` with the run and the fixed sentence; the state shows stop_failed."""
+    from app.manager import TOOL_LEFT_RUNNING
+    rig = rig_of("quickstart")
+    run = rig.start({"FAKE_LEAVE_TOOL": "1"})
+    monkeypatch.setattr(rig.manager, "_kill_tool_groups", lambda run_dir, **kw: "")
+    r = rig.post(action="stop", run=run.run_id)
+    assert r.status_code == 409 and r.json()["error"] == "not_stopped", r.text
+    assert wait_until(lambda: rig.manager._active is None, WAIT)
+    assert rig.state()["stop_failed"] is True
+    r = rig.post(action="start")
+    assert r.status_code == 409
+    assert r.json() == {"error": "running", "site": run.site, "run_id": run.run_id, "detail": TOOL_LEFT_RUNNING}
+    assert r.headers["cache-control"] == "no-store"

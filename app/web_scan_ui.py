@@ -31,7 +31,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import Response
 
 from app.console import Console, console
-from app.manager import RunInProgress, StaleAnswer, stop_fields
+from app.manager import RunInProgress, StaleAnswer, ToolLeftRunning, stop_fields
 from app.scanprogress import progress_fields
 from app.security import check_token
 from app.web_ui import NO_STORE, _json, _no_constant, _status
@@ -91,6 +91,8 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
                                             site=site or None, answer=answer or None)
     except StaleAnswer as exc:
         return _answer(409, {"error": "stale", "detail": str(exc)})
+    except ToolLeftRunning as exc:          # a failed stop's tool still alive (O-1): the fixed sentence
+        return _answer(409, {"error": "running", "site": exc.site, "run_id": exc.run_id, "detail": str(exc)})
     except RunInProgress as exc:
         # the names, never the text: a SlotBusy (another console's start) has neither, and its
         # message would read "site None is already running" (null here is "not known")

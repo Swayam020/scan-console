@@ -128,6 +128,19 @@ class SlotBusy(RunInProgress):
         self.site, self.run_id, self.here = None, None, False
 
 
+class ToolLeftRunning(RunInProgress):
+    """A stop of this console's run said `not_stopped` and a checked tool group of that run is still
+    alive (P2-T2-RULINGS-26N, O-1): no new scan starts until it is gone. Memory only: a restarted
+    console forgets it (P2 I-8, still Swayam's)."""
+
+    def __init__(self, site: str, run_id: str):
+        Exception.__init__(self, TOOL_LEFT_RUNNING)
+        self.site, self.run_id, self.here = site, run_id, True
+
+
+TOOL_LEFT_RUNNING = "a stopped scan left a tool running: stop it by hand"
+
+
 SLOT_LOCK_WAIT = 3.0                # seconds a start waits for another console's slot lock
 # the log tail of a call whose marker another console took over before its watcher settled it
 CALL_TAKEN = "another console took over this call's files before its answer was read"
@@ -489,6 +502,9 @@ class ScanManager:
         self.quickstart_launcher = quickstart_launcher
         self.last_error: str | None = None
         self.last_answer: dict | None = None
+        # {site, run_id, kind} of this console's last stop that said not_stopped, kept while a checked
+        # tool group of that run lives (O-1): it refuses starts and shows stop_failed; under the lock
+        self.last_stop_failed: dict | None = None
         self.slot_lock_wait = SLOT_LOCK_WAIT
         self._lock = threading.Lock()
         # {"site","run_id","proc"} while alive; a quickstart slot also carries "kind": "quickstart",
@@ -515,6 +531,9 @@ class ScanManager:
             current = self._busy_locked()
             if current is not None:
                 raise RunInProgress(*current)
+            left = self._tool_left_locked()
+            if left is not None:
+                raise ToolLeftRunning(left["site"], left["run_id"])
             base = self.clock().strftime("%Y%m%d_%H%M%S")
             run_id, n = base, 1
             # nor a quickstart call's id: the busy marker below shares .quickstart/<id>.pid; nor
@@ -633,6 +652,9 @@ class ScanManager:
             current = self._busy_locked()
             if current is not None:
                 raise RunInProgress(*current)
+            left = self._tool_left_locked()
+            if left is not None:
+                raise ToolLeftRunning(left["site"], left["run_id"])
             flags = self._bind_locked(action, ack=ack, cidr=cidr, site=site)
             self._prune_calls_locked()
             run_id = self._free_run_id_locked()
@@ -901,10 +923,37 @@ class ScanManager:
                 return {"phase": "running" if folder else "starting", **run,
                         **self._stop_fields_locked(run)}
             held = self.last_answer
+            left = self._left_fields_locked()              # a failed stop's tool still alive (O-1)
             if held is not None:
                 return {"phase": "answered", "site": held["site"], "run_id": held["run_id"], "here": True,
-                        **NO_STOP_FIELDS}
-            return {"phase": "idle", "site": None, "run_id": None, "here": False, **NO_STOP_FIELDS}
+                        **left}
+            return {"phase": "idle", "site": None, "run_id": None, "here": False, **left}
+
+    def _tool_left_locked(self) -> dict | None:
+        """`last_stop_failed` while a checked tool group of that run is still alive, else None (and
+        the record dropped). Re-checked on every start and every phase read; no timer."""
+        left = self.last_stop_failed
+        if left is None:
+            return None
+        run_dir = self.runs_root / left["site"] / left["run_id"]
+        state = self._load_quiet(run_dir)
+        try:
+            alive = bool(_live_tool_groups(run_dir, state.tools if state is not None else {}))
+        except Exception:                                  # noqa: BLE001 — cannot tell: keep it
+            LOG.exception("run %s: left-tool check failed", left["run_id"])
+            alive = True
+        if not alive:
+            self.last_stop_failed = None
+            return None
+        return left
+
+    def _left_fields_locked(self) -> dict:
+        """NO_STOP_FIELDS, or, while a failed stop's tool lives on (O-1), that stop's kind and
+        stop_failed True: a reload or a second tab still shows the fail-closed line."""
+        left = self._tool_left_locked()
+        if left is None:
+            return dict(NO_STOP_FIELDS)
+        return {**NO_STOP_FIELDS, "kind": left["kind"], "stop_failed": True}
 
     def _stop_fields_locked(self, run: dict) -> dict:
         """The five stop fields of `run` when it is this console's own slot, else NO_STOP_FIELDS."""
@@ -1001,6 +1050,11 @@ class ScanManager:
                 with self._lock:
                     slot["stop_failed"] = True
                     slot["stop_phase"] = None      # no stop runs any more: only the failure is shown (N-2)
+                    # kept past the slot (its watcher may free it first): a tool of this run that
+                    # is still alive refuses the next start and keeps stop_failed shown (O-1)
+                    self.last_stop_failed = {"site": run_dir.parent.name, "run_id": run_dir.name,
+                                             "kind": "quickstart" if slot.get("kind") == "quickstart"
+                                             else "classic"}
         return status
 
     def _set_stop_phase(self, slot: dict, phase: str) -> None:
