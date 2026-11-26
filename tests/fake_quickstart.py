@@ -98,6 +98,7 @@ from scanengine.intensity import DEFAULT_INTENSITY, KEYS, resolve_intensity     
 from scanengine.run import RunState, StageState, now_iso, private_mkdir, run_id_ok    # noqa: E402
 from scanengine.scope import load_cidrs                                               # noqa: E402
 from scanengine.site import NAME_RE                                                   # noqa: E402
+from scanengine.text import plural                                                    # noqa: E402
 
 ENGINE_PREFIX = ["-m", "scanengine.cli", "quickstart"]
 DEFAULT_NET = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "mac": "02:00:5e:00:00:01"}
@@ -268,7 +269,7 @@ class Call:
             lines += [f"site {it['site']} ({it['display_name']}, created {when}, last scan {scan}) already covers "
                       "this network",
                       f"  its own scope applies as it stands: scope.allow {', '.join(it['allow']) or 'unreadable'}, "
-                      f"scope.deny {it['deny_lines']} lines, scope.fragile {it['fragile_lines']} lines",
+                      f"scope.deny {plural(it['deny_lines'], 'line')}, scope.fragile {plural(it['fragile_lines'], 'line')}",
                       "  nothing is written to it"]
             use = None
             if it["why"] is None:
