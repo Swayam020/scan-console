@@ -102,6 +102,7 @@ LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "versions.json", "smb.jso
 SCOPE_FILES = ("site.yml", "scope.allow", "scope.deny", "scope.fragile")
 # what inventory.build raises on a stage file that is half written or not the shape it reads
 LIVE_BUILD_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError)
+LIVE_ENTRIES = 4                       # live builds kept: one run is live at a time, a past one never read
 
 
 class _Unjudged(Exception):
@@ -127,6 +128,15 @@ def _live_scope(sites_root: Path, site: str, auto) -> object:
     try:
         return scope.with_auto_fragile(list(auto))
     except (TypeError, ValueError) as exc:
+        raise _Unjudged from exc
+
+
+def _auto_key(auto) -> str:
+    """The auto-fragile record in canonical form, for the live memo's key: the build follows the
+    record the poll's status carries, not only run.json's stat (the status is read before the stat)."""
+    try:
+        return json.dumps(auto, sort_keys=True)
+    except (TypeError, ValueError, RecursionError) as exc:
         raise _Unjudged from exc
 
 
@@ -245,8 +255,9 @@ class FileMemo:
     last good value (a half-written file is "not yet", never 0), else NOT_YET, and a missing file
     returns None. The audit tails are kept per (file, run id) with the offset they have read to."""
 
-    def __init__(self, max_entries: int = 512):
+    def __init__(self, max_entries: int = 512, live_entries: int = LIVE_ENTRIES):
         self.max_entries = max_entries
+        self.live_entries = live_entries
         self._lock = threading.Lock()
         self._json: dict[Path, tuple] = {}
         self._good: dict[Path, object] = {}
@@ -254,8 +265,8 @@ class FileMemo:
         self._live: dict[Path, tuple] = {}
         self._live_good: dict[Path, list] = {}
 
-    def _evict(self, table: dict) -> None:
-        while len(table) > self.max_entries:
+    def _evict(self, table: dict, limit: int | None = None) -> None:
+        while len(table) > (self.max_entries if limit is None else limit):
             table.pop(next(iter(table)))
 
     def read_json(self, path: Path):
@@ -312,15 +323,19 @@ class FileMemo:
             self._evict(self._audit)
             return list(state.lines)
 
-
     def live_devices(self, run_dir: Path, sites_root: Path, site: str, auto):
         """A live run's devices from its stage files (`inventory.build`), memoised on every input's
-        (mtime, size): None before hosts.json exists; a build that trips on a half-written file is the
-        last good one, else NOT_YET; a fragile list that cannot be made is NOT_YET, never an earlier
-        build (fail closed)."""
+        (mtime, size) and the auto-fragile record: None before hosts.json exists; a build that trips on
+        a half-written file is the last good one if it was made with the same fragile list (scope files
+        and record), else NOT_YET; a fragile list that cannot be made is NOT_YET, never an earlier
+        build (fail closed). A good build is read back as a stage file is (NaN, Infinity: None)."""
         run_dir = Path(run_dir)
-        key = (tuple(_stat_key(run_dir / n) for n in LIVE_INPUTS),
-               tuple(_stat_key(Path(sites_root) / site / n) for n in SCOPE_FILES), _stat_key(Path(OUI_PATH)))
+        try:
+            auto_key = _auto_key(auto)
+        except _Unjudged:
+            return NOT_YET
+        judged_by = (tuple(_stat_key(Path(sites_root) / site / n) for n in SCOPE_FILES), auto_key)
+        key = (tuple(_stat_key(run_dir / n) for n in LIVE_INPUTS), judged_by, _stat_key(Path(OUI_PATH)))
         with self._lock:
             hit = self._live.get(run_dir)
             if hit is not None and hit[0] == key:
@@ -331,19 +346,22 @@ class FileMemo:
             try:
                 scope = _live_scope(Path(sites_root), site, auto)
                 try:
-                    value, good = inventory.build(run_dir, _oui_table(), scope), True
+                    built = inventory.build(run_dir, _oui_table(), scope)
+                    value = json.loads(json.dumps(built), parse_constant=_no_constant, parse_float=_finite)
+                    good = True
                 except LIVE_BUILD_ERRORS:
                     value, good = None, None             # half written: the last good build, if any
             except _Unjudged:
                 value, good = NOT_YET, False
         with self._lock:
             if good:
-                self._live_good[run_dir] = value
+                self._live_good[run_dir] = (judged_by, value)
             elif good is None:
-                value = self._live_good.get(run_dir, NOT_YET)
+                last = self._live_good.get(run_dir)
+                value = last[1] if last is not None and last[0] == judged_by else NOT_YET
             self._live[run_dir] = (key, value)
-            self._evict(self._live)
-            self._evict(self._live_good)
+            self._evict(self._live, self.live_entries)
+            self._evict(self._live_good, self.live_entries)
             return value
 
 
@@ -749,7 +767,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
 # do not name is not copied, so it is not sent; nothing is ever deleted from a deny list. Each list
 # is global-constraints.md "LAN feed shape", verbatim.
 LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-           "duration", "events", "totals", "coverage", "shape")
+           "duration", "events", "totals", "coverage", "shape", "progress")
+# LAN live (LAN-LIVE-26N): the running step's estimate in plain words only. `step_name` passes only as
+# one of STAGE_CATALOG's own `plain` sentences (a value allow-list: never a stage key, tool or count),
+# `step_pct` only as a whole number 0-95 (the estimate's cap), `step_over` only as a bool
+LAN_PROGRESS = ("step_name", "step_pct", "step_over")
 LAN_SITE = ("id", "display_name", "timezone")
 LAN_ENGAGEMENT = ("id", "from", "to")
 LAN_SCOPE = ("allow", "fragile")                    # lists of CIDR strings; `deny` is not sent
@@ -880,6 +902,9 @@ def _lan_text(s: str) -> str:
 # template ids, and every id, state and word) is SCALAR / STRINGS, through client_text. Every
 # string, either kind, is capped at LAN_TEXT_MAX.
 SCALAR, STRINGS, BOOL, SEEN, INT, CIDRS = "scalar", "strings", "bool", "seen_by", "int", "cidrs"
+STEP_WORD, STEP_PCT = "step_word", "step_pct"     # LAN progress (LAN-LIVE-26N)
+STEP_WORDS = frozenset(entry["plain"] for entry in STAGE_CATALOG.values())
+STEP_PCT_MAX = 95                                 # app/scanprogress.py CAP: a live step never reads more
 SEVERITY = "severity"         # a finding's severity: one of rules.SEVERITIES, else None (XSS audit F1)
 TEXT = "text"                 # a string only, through client_text; anything else (a 5 in a stamp) is None
 RAW, RAW_STRINGS = "raw", "raw_strings"
@@ -923,6 +948,7 @@ _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "run": _obj(LAN_RUN, started=TEXT, finished=TEXT,
                            report=_obj(LAN_REPORT, html=BOOL, pdf=BOOL)),          # stamps: strings or None
               "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
+              "progress": _obj(LAN_PROGRESS, step_name=STEP_WORD, step_pct=STEP_PCT, step_over=BOOL),
               # every total is a count: an int or None, never a string, float or bool (XSS audit F2)
               "totals": _obj(LAN_TOTALS, **{**dict.fromkeys(LAN_TOTALS, INT), "by_severity": _obj(
                   LAN_BY_SEVERITY, **dict.fromkeys(LAN_BY_SEVERITY, INT))})}
@@ -974,6 +1000,11 @@ def _copy(value, shape):
         return value if value in SEEN_BY else None
     if shape == SEVERITY:
         return _severity(value)
+    if shape == STEP_WORD:
+        return value if isinstance(value, str) and value in STEP_WORDS else None
+    if shape == STEP_PCT:
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= STEP_PCT_MAX \
+            else None
     if shape == INT:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
     if shape == TEXT:

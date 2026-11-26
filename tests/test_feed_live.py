@@ -4,8 +4,8 @@ While a run is live, `feedview.snapshot` builds its devices from the per-stage f
 through the engine's own `scanengine/inventory.py`; the loopback feed carries an opaque `cursor`
 (a hash of the state: no path, no address) and, while live, `progress`. `?since=<cursor>` answers
 exactly `{"cursor", "unchanged": true}` when nothing changed, else the full snapshot with a new
-cursor; a malformed cursor is a 400. The LAN instance is unchanged here: no cursor, no progress,
-`since` a 400. Run folders are planted (tests/live_fixture.py, tests/ui_fixture.py) or written by
+cursor; a malformed cursor is a 400. The LAN instance takes the same rules through its allow-list
+(LAN-LIVE-26N, at the end): its cursor the hash of the allow-listed body, its progress plain words. Run folders are planted (tests/live_fixture.py, tests/ui_fixture.py) or written by
 tests/fake_engine.py; documentation addresses only, no network, no real scan.
 """
 import hashlib
@@ -172,6 +172,76 @@ def test_a_half_written_stage_file_reads_not_yet(tmp_path, torn):
                                             "reason": fresh["coverage"]["devices"]["reason"]}
 
 
+# -- the live memo follows the fragile record, and a stage file's NaN never 500s (the xhigh review, S1/S2) --
+_PRINTER = {"192.0.2.2": {"signature": "printer", "why": "synthetic"}}
+
+
+def snap_auto(root, run_dir, memo, auto) -> dict:
+    """A poll whose status carries `auto` as its auto-fragile record (read before or after a save)."""
+    status = {**live_status(run_dir), "auto_fragile": auto}
+    return snapshot(run_dir.parents[1], run_dir.parent.name, run_dir.name, status, memo=memo,
+                    sites_root=Path(root) / "sites")
+
+
+def _fragile(s: dict, ip: str):
+    return next(e["record"]["fragile"] for e in of(s, "device", id=ip))
+
+
+def test_a_fragile_record_read_before_its_save_is_not_kept(tmp_path):
+    """The engine's hand-off save lands between the route's status read and the memo's stat of run.json:
+    the next poll, with the new record, rebuilds (the record is in the key), never the stale flag."""
+    run_dir = plant_live(tmp_path, 3)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["auto_fragile"] = _PRINTER
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    memo = FileMemo()
+    assert _fragile(snap_auto(tmp_path, run_dir, memo, None), "192.0.2.2") is False    # status read before
+    after = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    assert _fragile(after, "192.0.2.2") is True
+    assert "192.0.2.2/32" in after["scope"]["fragile"]
+
+
+def test_a_half_written_fallback_is_never_served_across_a_fragile_change(tmp_path):
+    """The last good build was made with another fragile list: a torn stage file reads not yet, never
+    that build (a host judged fragile drawn as an ordinary one)."""
+    run_dir = plant_live(tmp_path, 3)
+    memo = FileMemo()
+    assert _fragile(snap_auto(tmp_path, run_dir, memo, None), "192.0.2.2") is False
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["auto_fragile"] = _PRINTER
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    (run_dir / "versions.json").write_text('{"192.0.2.1": {"po')
+    kept = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    assert not of(kept, "device") and kept["totals"]["devices_found"] is None
+    # the same record, the scope files as they were: the last good build is still the answer
+    run_dir = plant_live(tmp_path, 3)
+    memo = FileMemo()
+    good = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    (run_dir / "versions.json").write_text('{"192.0.2.1": {"po')
+    kept = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    assert of(kept, "device") == of(good, "device") and _fragile(kept, "192.0.2.2") is True
+    # a scope file changed since that build: not yet
+    scope_fragile = tmp_path / "sites" / ui_fixture.SITE / "scope.fragile"
+    scope_fragile.write_text(scope_fragile.read_text() + "\n192.0.2.3\n")
+    kept = snap_auto(tmp_path, run_dir, memo, _PRINTER)
+    assert not of(kept, "device") and kept["totals"]["devices_found"] is None
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity", "1e999"])
+@pytest.mark.parametrize("lan", [False, True])
+def test_a_non_finite_number_in_a_stage_file_is_never_a_500(tmp_path, make_app, live_route, constant, lan):
+    """inventory.build reads stage files with plain json.loads: a NaN reads None, as P1 reads every file."""
+    run_dir = plant_live(tmp_path, 4)                                  # analyse running, versions done
+    versions = run_dir / "versions.json"
+    versions.write_text(versions.read_text().replace('"9.6"', constant, 1))
+    s = snap(tmp_path, run_dir)
+    web_ui._json(s, sort=True)                                         # no ValueError
+    assert len(of(s, "device")) == 6
+    r = feed(make_app(lan=lan))
+    assert r.status_code == 200 and len(of(r.json(), "device")) == 6
+    assert not any(word in r.text for word in ("NaN", "Infinity"))
+
+
 def test_a_stopped_run_reads_not_checked(tmp_path):
     # stopped during versions; the engine's post-scan steps did not run: nothing past ports is claimed
     stages = _stages(2, last="stopped", reason="interrupted")
@@ -304,18 +374,6 @@ def test_an_engineless_running_folder_reads_interrupted_never_live(tmp_path, mak
     assert body["coverage"]["services"]["word"] == NOT_CHECKED
 
 
-def test_lan_has_no_cursor_no_progress_and_since_stays_400(tmp_path, make_app, live_route):
-    plant_live(tmp_path, 2)
-    loop, lan = make_app(), make_app(lan=True)
-    cursor = feed(loop).json()["cursor"]
-    body = feed(lan).json()
-    assert body["shape"] == "lan" and "cursor" not in body and "progress" not in body
-    assert cursor not in feed(lan).text
-    for q in (f"?since={cursor}", "?since=abc", "?since"):
-        r = feed(lan, q)
-        assert (r.status_code, r.json()) == (400, {"detail": web_ui.SINCE_NOT_YET}), q
-
-
 # -- CPU per poll on 254 devices (I4) ----------------------------------------------------------------------
 
 POLL_CPU_S = 0.5                    # one poll of an unchanged live run, every file memoised
@@ -334,6 +392,33 @@ def test_a_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route):
     assert max(costs) < POLL_CPU_S, costs
 
 
+def test_a_lan_poll_on_254_devices_is_cpu_bound(tmp_path, make_app, live_route, monkeypatch):
+    """The LAN path's dearer polls: a hit (the LanBodies memo), and a miss, a progress figure that
+    changed (lan_view of the 254 devices again), both under the same bound."""
+    plant_live(tmp_path, 3, n=254)
+    tick = iter(range(1, 90))
+    monkeypatch.setattr(web_ui, "progress_fields", lambda *_a: {
+        "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": next(tick), "step_over": False})
+    lan = make_app(lan=True)
+    cursor = feed(lan).json()["cursor"]                                 # the cold build
+    monkeypatch.setattr(web_ui, "progress_fields", lambda *_a: {
+        "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": 1, "step_over": False})
+    hits, misses = [], []
+    for _ in range(3):
+        began = time.process_time()
+        r = feed(lan, f"?since={cursor}")
+        hits.append(time.process_time() - began)
+        assert r.json() == {"cursor": cursor, "unchanged": True}
+    for pct in (2, 3, 4):
+        monkeypatch.setattr(web_ui, "progress_fields", lambda *_a, p=pct: {
+            "step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": p, "step_over": False})
+        began = time.process_time()
+        body = feed(lan, f"?since={cursor}").json()
+        misses.append(time.process_time() - began)
+        assert body["progress"]["step_pct"] == pct and len(of(body, "device")) == 254
+    assert max(hits) < POLL_CPU_S and max(misses) < POLL_CPU_S, (hits, misses)
+
+
 def test_the_live_build_is_memoised_until_a_stage_file_changes(tmp_path, monkeypatch):
     run_dir = plant_live(tmp_path, 3, n=254)
     calls = []
@@ -347,6 +432,21 @@ def test_the_live_build_is_memoised_until_a_stage_file_changes(tmp_path, monkeyp
     hosts.write_text(hosts.read_text().replace("tcp+arp", "arp", 1))   # a stage file changed
     snap(tmp_path, run_dir, memo=memo)
     assert len(calls) == 2
+
+
+def test_the_live_tables_keep_a_few_runs_only(tmp_path):
+    """One run is live at a time; a past live run's build is never read again: the live tables hold
+    LIVE_ENTRIES runs, not the file tables' 512."""
+    run_dir = plant_live(tmp_path, 3)
+    memo = FileMemo()
+    for k in range(feedview.LIVE_ENTRIES + 3):
+        copy = run_dir.parent / f"{RUN}{k}"
+        copy.mkdir()
+        for p in run_dir.iterdir():
+            (copy / p.name).write_bytes(p.read_bytes())
+        assert memo.live_devices(copy, tmp_path / "sites", ui_fixture.SITE, None)
+    assert feedview.LIVE_ENTRIES == 4 and memo.max_entries == 512
+    assert len(memo._live) == len(memo._live_good) == feedview.LIVE_ENTRIES
 
 
 def test_the_vendor_table_is_read_once_per_file_state(tmp_path, monkeypatch):
@@ -363,6 +463,56 @@ def test_the_vendor_table_is_read_once_per_file_state(tmp_path, monkeypatch):
         hosts.write_text(hosts.read_text() + " ")                       # a new build each time
         record = next(e["record"] for e in of(snap(tmp_path, run_dir), "device", id="192.0.2.1"))
     assert record["vendor"] == "Synthetic Vendor" and len(reads) == 1
+
+
+# -- the live fragile flag and the CLI's run_scope cannot drift (the pen, LAN-LIVE-26N) ------------------
+# The app builds a live run's fragile list itself (it does not import the CLI, which pulls in the guard);
+# this runs both on the same run folders and asserts they agree: both refuse the same records, and where
+# both build a scope, every address reads fragile in one exactly when it does in the other.
+_VALID = {"signature": "printer", "why": "synthetic"}
+AUTO_RECORDS = {
+    "absent": None, "empty": {}, "one": {"192.0.2.2": _VALID},
+    "two": {"192.0.2.2": _VALID, "192.0.2.3": {"signature": "camera", "why": "synthetic"}},
+    "a list": ["192.0.2.2"], "a string": "192.0.2.2", "entry not a mapping": {"192.0.2.2": "printer"},
+    "blank signature": {"192.0.2.2": {"signature": " ", "why": "w"}},
+    "no why": {"192.0.2.2": {"signature": "s"}}, "signature not text": {"192.0.2.2": {"signature": 5, "why": "w"}},
+    "not an address": {"not-an-ip": _VALID}, "ipv6": {"2001:db8::1": _VALID},
+    "a network": {"192.0.2.0/30": _VALID},
+}
+ACCEPTED = {"absent", "empty", "one", "two"}
+PROBES = [*live_fixture.addresses(20), ui_fixture.FRAGILE_ID, live_fixture.DENIED, "198.51.100.5", "203.0.113.9"]
+
+
+@pytest.mark.parametrize("ranges", [None, ["192.0.2.0/28"]])
+@pytest.mark.parametrize("record", list(AUTO_RECORDS))
+def test_the_live_fragile_list_agrees_with_cli_run_scope(tmp_path, record, ranges):
+    from scanengine.cli import run_scope
+    from scanengine.run import RunState
+    from scanengine.site import load_site
+    run_dir = plant_live(tmp_path, 3)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw.pop("auto_fragile", None)
+    if AUTO_RECORDS[record] is not None:
+        raw["auto_fragile"] = AUTO_RECORDS[record]
+    if ranges is not None:
+        raw["ranges"] = ranges
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    cli_scope, why = run_scope(load_site(ui_fixture.SITE, tmp_path / "sites"), RunState.load(run_dir))
+    try:
+        app_scope = feedview._live_scope(tmp_path / "sites", ui_fixture.SITE,
+                                         live_status(run_dir).get("auto_fragile"))
+    except feedview._Unjudged:
+        app_scope = None
+    assert (app_scope is None) == (cli_scope is None), (record, why)
+    assert (cli_scope is not None) == (record in ACCEPTED), (record, why)       # never vacuous
+    if cli_scope is not None:
+        assert {ip: app_scope.is_fragile(ip) for ip in PROBES} == {ip: cli_scope.is_fragile(ip) for ip in PROBES}
+    # and the feed draws what that scope says: a refused record draws no device at all
+    devices = {e["id"]: e["record"]["fragile"] for e in of(snap(tmp_path, run_dir), "device")}
+    if cli_scope is None:
+        assert devices == {}
+    else:
+        assert devices == {ip: cli_scope.is_fragile(ip) for ip in devices} and len(devices) == 6
 
 
 # -- end to end on the fake engine -----------------------------------------------------------------------
@@ -418,3 +568,128 @@ def test_the_live_feed_on_the_fake_engine_ends_equal_to_the_finished_snapshot(tm
         assert len(of(final, "device")) == 6 and of(final, "done")
     finally:
         rig.close()
+
+
+# -- LAN live (LAN-LIVE-26N): the same rules, through the LAN allow-list only ----------------------------
+LAN_LIVE_TOP_EXTRA = {"progress", "cursor"}
+LAN_PROGRESS_KEYS = {"step_name", "step_pct", "step_over"}
+
+
+def lan_walk(body: dict) -> None:
+    """test_feedview_lan's recursive key walk on a live LAN body: `progress` holds only its three keys,
+    `cursor` is the hash, and everything else is the finished-run allow-list."""
+    from test_feedview_lan import LAN_TOP as LITERAL_TOP, _walk_keys
+    assert set(body) <= LITERAL_TOP | LAN_LIVE_TOP_EXTRA, set(body) - LITERAL_TOP
+    if "progress" in body:
+        assert set(body["progress"]) == LAN_PROGRESS_KEYS
+        assert body["progress"]["step_name"] in feedview.STEP_WORDS | {None}
+        assert body["progress"]["step_pct"] is None or 0 <= body["progress"]["step_pct"] <= 95
+        assert body["progress"]["step_over"] in (True, False)
+    _walk_keys({k: v for k, v in body.items() if k not in LAN_LIVE_TOP_EXTRA})
+
+
+def test_a_live_lan_body_is_the_allow_list_with_the_hash_of_itself(tmp_path, make_app, live_route):
+    plant_live(tmp_path, 3)                                            # vulns running, devices live
+    body = feed(make_app(lan=True)).json()
+    lan_walk(body)
+    assert body["shape"] == "lan" and body["run"]["state"] == "running" and len(of(body, "device")) == 6
+    assert body["progress"] == {"step_name": feedview.STAGE_CATALOG["vulns"]["plain"], "step_pct": None,
+                                "step_over": False}
+    view = {k: v for k, v in body.items() if k != "cursor"}
+    assert body["cursor"] == hashlib.sha256(web_ui._json(view, sort=True)).hexdigest()
+    assert body["coverage"]["vulns"] == {"word": BEING, "reason": None}
+
+
+def test_since_on_lan(tmp_path, make_app, live_route):
+    plant_live(tmp_path, 1)
+    lan = make_app(lan=True)
+    old = feed(lan).json()["cursor"]
+    assert feed(lan, f"?since={old}").json() == {"cursor": old, "unchanged": True}
+    plant_live(tmp_path, 2)                                            # ports landed
+    body = feed(lan, f"?since={old}").json()
+    assert "unchanged" not in body and body["cursor"] != old and len(of(body, "update", what="ports")) == 6
+    lan_walk(body)
+    for q in ("?since=abc", "?since", "?since=" + "A" * 64, f"?since={old}&since={old}"):
+        r = feed(lan, q)
+        assert (r.status_code, r.json()) == (400, {"detail": web_ui.BAD_CURSOR}), q
+    r = lan.get("/api/runs/lab/20261124_999999/feed?since=abc")          # before any path check
+    assert (r.status_code, r.json()) == (400, {"detail": web_ui.BAD_CURSOR})
+    assert lan.post(f"/api/runs/{ui_fixture.SITE}/{RUN}/feed?since={old}").status_code == 403
+
+
+def test_the_lan_and_loopback_cursors_never_match(tmp_path, make_app, live_route):
+    plant_live(tmp_path, 2)
+    loop, lan = make_app(), make_app(lan=True)
+    a, b = feed(loop).json()["cursor"], feed(lan).json()["cursor"]
+    assert a != b
+    assert "unchanged" not in feed(lan, f"?since={a}").json()          # an analyst cursor is no LAN state
+
+
+def test_an_analyst_only_change_leaves_the_lan_cursor_where_it_was(tmp_path, make_app, live_route):
+    run_dir = plant_live(tmp_path, 2)
+    loop, lan = make_app(), make_app(lan=True)
+    analyst, client = feed(loop).json()["cursor"], feed(lan).json()["cursor"]
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw["stages"]["discover"]["reason"] = "zz-planted-tool exited 0 on /zz-planted-root/x"   # a raw reason
+    raw["tools"] = {"zz-planted-tool": {"path": "/zz-planted-root/bin/x", "version": "9", "privileged": False}}
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    (run_dir / "versions.log").write_text("zz-planted-log line\n")                            # a stage log
+    with open(ui_fixture.make_site(tmp_path) and tmp_path / "runs" / ui_fixture.SITE / "audit.jsonl", "a") as f:
+        f.write(json.dumps({"ts": _stamp(25), "run": RUN, "result": "REFUSED", "tool": "zz-planted-tool",
+                            "args": ["zz-planted-refused"]}) + "\n")                        # a guard line
+    assert feed(loop, f"?since={analyst}").json().get("unchanged") is None                   # the analyst saw it
+    assert feed(lan, f"?since={client}").json() == {"cursor": client, "unchanged": True}     # the client did not
+
+
+def test_lan_progress_is_plain_words_only(monkeypatch, tmp_path, make_app, live_route):
+    junk = [({"step_name": "nmap -sV", "step_pct": 100, "step_over": "yes", "estimate_s": 40},
+             {"step_name": None, "step_pct": None, "step_over": False}),
+            ({"step_name": "versions", "step_pct": 50.5, "step_over": 1},
+             {"step_name": None, "step_pct": None, "step_over": False}),
+            ({"step_name": feedview.STAGE_CATALOG["ports"]["plain"], "step_pct": True, "step_over": True},
+             {"step_name": feedview.STAGE_CATALOG["ports"]["plain"], "step_pct": None, "step_over": True}),
+            ({"step_name": feedview.STAGE_CATALOG["ports"]["plain"] + " ", "step_pct": -1, "step_over": False},
+             {"step_name": None, "step_pct": None, "step_over": False}),
+            ({"step_name": feedview.STAGE_CATALOG["tls"]["plain"], "step_pct": 95, "step_over": False},
+             {"step_name": feedview.STAGE_CATALOG["tls"]["plain"], "step_pct": 95, "step_over": False}),
+            ("not a mapping", None)]
+    plant_live(tmp_path, 2)
+    lan = make_app(lan=True)
+    for given, want in junk:
+        monkeypatch.setattr(web_ui, "progress_fields", lambda *_a, g=given: g)
+        body = feed(lan).json()
+        assert body["progress"] == want, given
+        lan_walk(body) if isinstance(body["progress"], dict) else None
+
+
+def test_every_step_word_is_client_text():
+    for word in feedview.STEP_WORDS:
+        assert feedview.client_text(word) == word and feedview._lan_text(word) == word
+
+
+def test_no_planted_string_reaches_a_live_lan_body(tmp_path, make_app, live_route):
+    """Planted tool names, paths, args, a scanner address, a log line and a guard line, in every file
+    a live run has: none reaches any LAN answer (plain, since an old cursor, since the current one)."""
+    run_dir = plant_live(tmp_path, 3)
+    raw = json.loads((run_dir / "run.json").read_text())
+    raw.update(scanner_ip=ui_fixture.SCANNER_IP, tools={"zz-planted-tool": {"path": "/zz-planted-root/x",
+                                                                            "version": "zz-planted-ver"}})
+    raw["stages"]["discover"]["reason"] = "zz-planted-gap via zz-planted-tool"
+    raw["stages"]["vulns"]["counts"] = {"estimate_s": 30, "zz-planted-tool": 1}
+    (run_dir / "run.json").write_text(json.dumps(raw))
+    ports = json.loads((run_dir / "ports.json").read_text())
+    ports["192.0.2.1"][0].update(cpes=["cpe:/a:zz-planted-gap"], scripts={"zz-planted-tool": "x"})
+    (run_dir / "ports.json").write_text(json.dumps(ports))
+    (run_dir / "naabu.log").write_text("zz-planted-log\n")
+    with open(tmp_path / "runs" / ui_fixture.SITE / "audit.jsonl", "a") as f:
+        f.write(json.dumps({"ts": _stamp(25), "run": RUN, "result": "REFUSED", "tool": "zz-planted-tool",
+                            "args": ["zz-planted-refused", ui_fixture.SCANNER_IP]}) + "\n")
+    lan = make_app(lan=True)
+    first = feed(lan)
+    bodies = [first.text, feed(lan, "?since=" + "0" * 64).text, feed(lan, f"?since={first.json()['cursor']}").text]
+    loop_text = feed(make_app()).text
+    assert "zz-planted-tool" in loop_text and ui_fixture.SCANNER_IP in loop_text     # the analyst shape has them
+    for text in bodies:
+        for word in ("zz-planted", ui_fixture.SCANNER_IP, "naabu", "estimate_s", "versions.json", str(tmp_path)):
+            assert word not in text, word
+    lan_walk(first.json())
