@@ -33,9 +33,8 @@ const boot = { sites: [], site: null, run: null, snapshot: null, problem: '' };
 try {
   const body = await getJSON('/api/sites');
   boot.sites = Array.isArray(body) ? body : (body.sites || []);
-  // P2b: the shown run is ?run=, else the site's live run (loopback; the LAN view stays finished-run only until its own
-  // review), else its newest finished one
-  const showable = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state) || (!LAN && LIVE.includes(r.state)));
+  // P2b: the shown run is ?run=, else the site's live run (LAN too since LAN-LIVE-26N passed its review), else its newest finished one
+  const showable = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state) || LIVE.includes(r.state));
   const want = Q.get('site');
   boot.site = boot.sites.find((s) => s.site === want) || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;
   if (boot.site) {
@@ -123,7 +122,7 @@ function updateStatus() {
   $('#status-text').title = clientPhase(s); $('#status-text').setAttribute('aria-label', clientPhase(s));
   const rs = s.run.state, ph = s.phase;
   // live (P2b): "step 3 of 9 · this step about 40 % (estimate)": the running step's own estimate, never a whole-run figure (N4)
-  $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : `${Math.round(s.progress * 100)}%`)
+  $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)
     : report.html === null ? '' : !report.html ? 'No report yet' : ['done', 'imported'].includes(rs) ? 'Report ready' : 'Partial report';   // the word follows the report file (HEAD probe), never the run state
   $('#status-bar').style.width = `${model.barShare(s) * 100}%`;   // a stopped run fills only to the share checked
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
@@ -505,7 +504,7 @@ const POLL_MS = 2000, MIN_REPAINT_MS = 250;           // at most 4 repaints a se
 let cursor = typeof boot.snapshot?.cursor === 'string' ? boot.snapshot.cursor : '';
 let lastLoad = 0;
 const sinceQuery = () => (cursor ? `?since=${encodeURIComponent(cursor)}` : '');
-const following = () => !LAN && Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : LIVE.includes(boot.run.state));
+const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : LIVE.includes(boot.run.state));
 function afterLoad(first) {
   stopBox?.update();
   if (first) { render(); return; }                     // the first good snapshot of a run whose first ask failed: draw the pages

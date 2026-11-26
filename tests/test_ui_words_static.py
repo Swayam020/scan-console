@@ -27,6 +27,7 @@ def test_monitoring_says_what_the_monitoring_system_sees_or_that_none_is_connect
     assert "const connected = feed.meta.siem === 'connected';" in gap
     assert gap.index("!connected") < gap.index("No monitoring system is connected") < gap.index("a.active")
     assert "${gapHTML()}" in mon
+    assert "${n == null ? '—' : fmt(n)}" in gap and "n ?? 0" not in gap           # a missing figure is never a zero
 
 
 def test_settings_says_logged_in_scan_and_cloud_are_not_set_up():
@@ -65,3 +66,12 @@ def test_patching_and_monitoring_say_not_set_up_never_a_bare_soon():
     assert "<span class=\"tag\">Soon</span>" not in frame
     assert "'Not set up yet: planned for a later release'" in (REPO / "app/static/ui/pages/patching.js").read_text()
     assert "'Not set up yet: planned (the Continuous tier)'" in (REPO / "app/static/ui/pages/monitoring.js").read_text()
+
+
+def test_no_js_comment_inside_a_page_template():
+    """A `// ...` comment written inside a template literal is page text (caught 26 Nov in monitoring.js): no comment is
+    followed by markup on its line."""
+    import re
+    for f in list((REPO / "app/static/ui/pages").glob("*.js")) + [REPO / "app/static/ui/empty.js"]:
+        for line in f.read_text().splitlines():
+            assert not re.search(r"\s//\s[^\n]*</(?:div|p|span|section|b|li)>", line), (f.name, line[:120])

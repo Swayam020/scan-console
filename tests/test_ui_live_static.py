@@ -23,10 +23,10 @@ def _between(text: str, start: str, end: str) -> str:
     return text[i:text.index(end, i)]
 
 
-def test_the_frame_boots_a_live_run_on_loopback_only():
+def test_the_frame_boots_a_live_run_on_both_instances():
     frame = _code(FRAME.read_text())
     assert "const LIVE = ['running', 'starting'];" in frame
-    assert "const showable = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state) || (!LAN && LIVE.includes(r.state)));" in frame
+    assert "const showable = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state) || LIVE.includes(r.state));" in frame   # LAN too (LAN-LIVE-26N)
     assert "const runs = showable(boot.site);" in frame and "finished(boot.site)" not in frame
 
 
@@ -56,7 +56,7 @@ def test_a_400_or_no_answer_keeps_the_last_good_snapshot():
 
 def test_the_poll_stops_once_the_run_has_ended():
     frame = _code(FRAME.read_text())
-    assert ("const following = () => !LAN && Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : "
+    assert ("const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : "
             "LIVE.includes(boot.run.state));") in frame
     after = _between(frame, "function afterLoad(first) {", "\n}\n")
     assert "if (!feed.state.phase.live) probeReport();" in after
@@ -109,3 +109,16 @@ def test_the_analyst_pipeline_never_fakes_a_stop_on_a_real_run():
     assert "st === 'running' ? (canAct ? `<button" in head and "'<span class=\"ap-dim\">Stop scan is on the top bar</span>'" in head
     act = _between(pipe, "function doAction(kind, el) {", "\n  }\n")
     assert act.index("const bail = ") < act.index("if (!canAct) return bail();") < act.index("if (kind === 'skip')")
+
+
+def test_lan_live_says_the_step_in_words_and_never_a_made_up_share():
+    """LAN-LIVE-26N: no stage list reaches LAN, so no step index and no whole-run share: the server's plain step sentence, the
+    step's own estimate, and the gate says "Scanning" instead of a percent."""
+    feed = _code(FEED.read_text())
+    assert ("if ((rs === 'running' || rs === 'starting') && lan) return { text: (typeof snap.progress?.step_name === 'string' && "
+            "snap.progress.step_name) || 'Scanning', step: 0, total: 0, live: true };") in feed
+    assert "state.progressKnown = !(state.phase.live && !state.phase.total);" in feed
+    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert flow.count("s.progressKnown === false ? 'Scanning'") == 2 and "gateText && s.progressKnown !== false" in flow
+    frame = _code(FRAME.read_text())
+    assert ": s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)" in frame

@@ -168,6 +168,8 @@ export function createFeed({ snapshot }) {
     const running = state.stages.find((s) => s.state === 'running');
     const finished = state.stages.filter((s) => ['done', 'failed', 'skipped', 'stopped', 'partial'].includes(s.state)).length;
     if (rs === 'idle') return { text: 'Waiting to start', step: 0, total, live: false };
+    // LAN live (LAN-LIVE-26N): no stage list reaches LAN, so no step index: the server's plain step sentence, and no whole-run share
+    if ((rs === 'running' || rs === 'starting') && lan) return { text: (typeof snap.progress?.step_name === 'string' && snap.progress.step_name) || 'Scanning', step: 0, total: 0, live: true };
     if (rs === 'running' || rs === 'starting') return { text: running ? stageCatalog[running.name]?.plain || running.name : 'Working', step: Math.min(total, finished + 1), total, live: true };
     return { text: END_WORDS[rs] || 'Scan ended', step: total, total, live: false };
   }
@@ -226,6 +228,7 @@ export function createFeed({ snapshot }) {
     relink(); recount(); state.notes = notes(); state.phase = phase();
     state.progress = state.phase.live ? liveShare() : 1;
     state.step = state.phase.live ? stepWords() : null;
+    state.progressKnown = !(state.phase.live && !state.phase.total);     // false on LAN live: the gate says "Scanning", never a made-up %
     feed.state = state;
   }
 
