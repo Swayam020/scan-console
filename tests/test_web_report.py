@@ -220,4 +220,4 @@ def test_the_download_routes_refuse_a_symlinked_report_instead_of_serving_its_ta
     (run_dir / "report.pdf").symlink_to(secret)
     for path in ("report", "report.pdf"):
         got = client.get(f"/runs/{SITE}/{DONE_ID}/{path}")
-        assert got.status_code in (404, 409) and b"top secret" not in got.content, path
+        assert got.status_code == 404 and b"top secret" not in got.content, path

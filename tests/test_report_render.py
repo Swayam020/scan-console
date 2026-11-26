@@ -969,6 +969,7 @@ def test_an_earlier_pdf_does_not_pass_for_a_print_that_wrote_nothing(page_files)
     pdf_path.write_bytes(b"%PDF-1.4 from last week")
     with pytest.raises(ReportError, match="no PDF"):
         render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FakeChrome(payload=None))
+    assert not pdf_path.exists()          # NEXT 132 S-2: the old PDF is gone before the print (mutant: no unlink), not just ignored
 
 
 # --- finding chrome ----------------------------------------------------------------------------

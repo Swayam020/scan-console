@@ -299,7 +299,7 @@ def test_a_printed_file_that_is_not_a_plain_file_is_refused_and_nothing_reaches_
         def __call__(self, argv, **kw):
             Path(self.target(argv)).symlink_to(victim)        # the output is a link, not a file
             return __import__("subprocess").CompletedProcess(argv, 0, "", "")
-    with pytest.raises(report.PrintError, match="not a plain file"):
+    with pytest.raises(report.PrintError, match="Chrome's output was not a plain file"):      # N-e: names what is wrong
         report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=Swapper())
     assert not pdf_path.exists() and victim.read_bytes() == b"%PDF-1.4 foreign"
 
@@ -320,3 +320,56 @@ def test_report_html_is_written_by_rename_not_through_the_name(tmp_path, monkeyp
     assert (run / "report.html").read_text() == "<p>new</p>"
     assert seen and seen[0][1] == str(run / "report.html") and seen[0][0] != seen[0][1]
     assert [p.name for p in run.iterdir()] == ["report.html"]          # no temp left behind
+
+
+# -- NEXT 132 (the NEXT 127 review)
+
+def test_a_folder_planted_at_report_pdf_while_the_browser_runs_is_a_print_error_not_a_500(tmp_path, page_files):  # noqa: F811
+    """S-1: os.replace of a file onto a folder raises IsADirectoryError; the callers catch ReportError only."""
+    from test_report_render import FakeChrome
+    html_path, pdf_path = page_files
+
+    class FolderPlanter(FakeChrome):
+        def __call__(self, argv, **kw):
+            pdf_path.mkdir()                                  # after the lstat check, before the rename
+            return super().__call__(argv, **kw)
+    with pytest.raises(report.PrintError, match="cannot be put in place"):
+        report.render_pdf(html_path, pdf_path, chrome="/usr/bin/google-chrome", run=FolderPlanter())
+    assert pdf_path.is_dir() and not any(pdf_path.iterdir())
+    assert not [p for p in pdf_path.parent.iterdir() if p.name.startswith(report.PROFILE_PREFIX)]
+
+
+def test_a_failed_page_write_leaves_the_old_page_and_no_temp_file_and_a_good_one_is_0644(tmp_path, monkeypatch):
+    """N-d (mutants: no temp unlink, no chmod)."""
+    import os
+    import stat as _stat
+    run = tmp_path / "run"
+    run.mkdir()
+    page = run / "report.html"
+    page.write_text("old")
+
+    def refuse(src, dst):
+        raise OSError(28, "No space left on device")
+    real = os.replace
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError):
+        report._write_text_atomic(page, "<p>new</p>")
+    assert page.read_text() == "old" and [p.name for p in run.iterdir()] == ["report.html"]
+    monkeypatch.setattr(os, "replace", real)
+    report._write_text_atomic(page, "<p>new</p>")
+    assert page.read_text() == "<p>new</p>" and _stat.S_IMODE(page.stat().st_mode) == 0o644
+
+
+def test_the_run_page_offers_no_report_link_for_a_planted_symlink(tmp_path):
+    """N-b: _report_info and the feed's report flags use the same no-follow check the download routes do."""
+    from app import web_runs
+    run = tmp_path / "run"
+    run.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("x")
+    (run / "report.html").symlink_to(secret)
+    assert web_runs._report_info(run) is None
+    (run / "report.html").unlink()
+    (run / "report.html").write_text("<p>ok</p>")
+    (run / "report.pdf").symlink_to(secret)
+    assert web_runs._report_info(run)["pdf"] is False

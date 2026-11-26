@@ -29,6 +29,7 @@ from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
+from scanengine.report import is_plain_file
 from scanengine.report_vulns import addr_key, vuln_totals, vulns_context
 from scanengine.rules import SEVERITIES
 from scanengine.run import StageState
@@ -615,7 +616,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     run = {"id": run_id, "profile": None, "started": None, "finished": None, "stage_order": [],
            "state": state,
            # whether the report files exist now: the page probes /report only when this says so (T6 sweep S1)
-           "report": {"html": (run_dir / "report.html").is_file(), "pdf": (run_dir / "report.pdf").is_file()}}
+           "report": {"html": is_plain_file(run_dir / "report.html"), "pdf": is_plain_file(run_dir / "report.pdf")}}
     if status is not None:
         run.update({"profile": status.get("profile"), "started": status.get("started"),
                     "finished": finished, "stage_order": list(stages), "range": status.get("range"),

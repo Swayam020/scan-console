@@ -1075,7 +1075,9 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
 
     The browser gets a profile of its own, made in the folder the PDF lands in and deleted again
     either way (`PROFILE_PREFIX`), and it runs in its own process group so a timeout takes its
-    children with it; see `_print_in_group`."""
+    children with it; see `_print_in_group`. It prints INTO that profile (`report.pdf.part`) and the engine renames the
+    file onto the report name after checking it, so an engine killed mid-print leaves the finished page in
+    `.chrome-*/report.pdf.part` (raw: a purge or the next locked print removes it) and no `report.pdf` at all."""
     chrome = chrome or find_chrome()
     if not chrome:
         raise PrintError(NO_CHROME)
@@ -1100,10 +1102,14 @@ def render_pdf(html_path: Path, pdf_path: Path, chrome: str | None = None,
     else:
         if printed.returncode != 0:
             raise PrintError(f"{target}: Chrome exited {printed.returncode}")
-        _refuse_unless_plain(out)                      # what the browser left must be a plain file, not a link
+        if os.path.lexists(out) and not is_plain_file(out):     # what the browser left must be a plain file, not a link
+            raise PrintError(f"{target}: Chrome's output was not a plain file")
         if not out.is_file() or out.stat().st_size == 0:
             raise PrintError(f"{target}: Chrome left no PDF behind")
-        os.replace(out, target)                        # ...and the engine renames it into place: a link at the name is replaced
+        try:
+            os.replace(out, target)                    # ...and the engine renames it into place: a link at the name is replaced
+        except OSError as exc:                         # a folder planted at the name mid-print (NEXT 132 S-1): a PrintError, not a 500
+            raise PrintError(f"{target}: the printed PDF cannot be put in place ({exc})") from exc
     finally:
         shutil.rmtree(profile, ignore_errors=True)     # no browser state outlives the print
     return pdf_path

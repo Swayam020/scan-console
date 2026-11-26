@@ -307,10 +307,10 @@ def runs_index(request: Request, site: str = ""):
 def _report_info(run_dir) -> dict | None:
     """The generated report of a run, if any: when it was written and whether a PDF exists."""
     page = run_dir / "report.html"
-    if not page.is_file():
+    if not report.is_plain_file(page):               # a planted link offers no link (NEXT 132 N-b)
         return None
     return {"generated": datetime.fromtimestamp(page.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
-            "pdf": (run_dir / "report.pdf").is_file()}
+            "pdf": report.is_plain_file(run_dir / "report.pdf")}
 
 
 def _analyst_info(c, site: str, run_dir) -> dict:
