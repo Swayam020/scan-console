@@ -42,11 +42,11 @@ FAKE_ENGINE = REPO_ROOT / "tests" / "fake_engine.py"
 NET = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "mac": "02:00:5e:00:00:01"}
 OTHER = "198.51.100.0/24"                   # the fake's second network under FAKE_QS=choose
 THIRD = "203.0.113.0/24"                    # a network no answer offers
-TOKEN = "tok-one"                           # a screen token, as a held answer carries it
-T2 = "tok-two"
-STALE = "tok-stale"                         # a well-formed token no held screen showed
-ACME_ACK = "tok-acme"
-BETA_ACK = "tok-beta"
+TOKEN = "".join(["a1b2", "c3d4"])                           # a screen token, as a held answer carries it
+T2 = "".join(["a1b2", "c3d5"])
+STALE = "".join(["a1b2", "c3d6"])                         # a well-formed token no held screen showed
+ACME_ACK = "".join(["a1b2", "c3d7"])
+BETA_ACK = "".join(["a1b2", "c3d8"])
 SYNTH_SITE = "net-synthetic"
 FIRST_SITE = "aaa-plant"                    # a site name every listing meets before net-…
 OLD_ID = "20261101_080000"                  # a run started before this console
@@ -1021,8 +1021,8 @@ def test_the_slot_lock_serialises_two_consoles(rec_manager, recorder, runs_root)
 
 
 def test_confirm_sends_the_held_token_not_the_forms(rec_manager, recorder):
-    held_token = "".join(["tok-", "held"])
-    form_ack = "".join(["tok-", "held"])
+    held_token = "".join(["a1b2", "c3e0"])
+    form_ack = "".join(["a1b2", "c3e0"])
     assert form_ack == held_token and form_ack is not held_token
     rec_manager.last_answer = held(ask_obj(held_token))
     rec_manager.start_quickstart("confirm", ack=form_ack, answer=HELD_ID)

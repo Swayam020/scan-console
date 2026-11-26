@@ -782,21 +782,21 @@ def _list(item) -> tuple:
     return ("list", item)
 
 
-_PORTS = _list(_obj(LAN_DIFF_PORT, product=RAW))      # the inventory's ports[].product, as there
+_PORTS = _list(_obj(LAN_DIFF_PORT, port=INT, product=RAW))      # the inventory's ports[].product, as there
 _LAN_EVENT_SHAPES = {
     "run": _obj(LAN_EVENTS["run"], finished=TEXT),     # a stamp: a string or None, as run.finished
     "sweep": _obj(LAN_EVENTS["sweep"]),
     "device": _obj(LAN_EVENTS["device"], record=_obj(
         LAN_RECORD, ips=STRINGS, macs=STRINGS, seen_by=SEEN, fragile=BOOL, vendor=RAW)),
-    "update": _obj(LAN_EVENTS["update"], patch=_obj(
+    "update": _obj(LAN_EVENTS["update"], port=INT, patch=_obj(
         LAN_PATCH,
-        ports=_list(_obj(LAN_PORT, service=RAW, product=RAW, version=RAW)),
+        ports=_list(_obj(LAN_PORT, port=INT, service=RAW, product=RAW, version=RAW)),
         names=_obj(LAN_NAMES, netbios=RAW, rdp=RAW, tls=RAW_STRINGS),
         smb=_obj(LAN_SMB, **dict.fromkeys(LAN_SMB, RAW)),
-        http=_list(_obj(LAN_HTTP, url=RAW, title=RAW, webserver=RAW, status_code=INT)),
-        web=STRINGS, tls_issues=_list(_obj(LAN_TLS_ISSUE)),
-        ssh=_list(_obj(LAN_SSH, fail=STRINGS)), wazuh=_obj(LAN_WAZUH, name=RAW, os=RAW))),
-    "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW, title=RAW)),
+        http=_list(_obj(LAN_HTTP, port=INT, url=RAW, title=RAW, webserver=RAW, status_code=INT)),
+        web=STRINGS, tls_issues=_list(_obj(LAN_TLS_ISSUE, port=INT)),
+        ssh=_list(_obj(LAN_SSH, port=INT, fail=STRINGS)), wazuh=_obj(LAN_WAZUH, name=RAW, os=RAW))),
+    "vuln": _obj(LAN_EVENTS["vuln"], row=_obj(LAN_ROW, port=INT, title=RAW)),
     "finding": _obj(LAN_EVENTS["finding"], finding=_obj(
         LAN_FINDING, severity=SEVERITY, devices=_list(_obj(LAN_FINDING_DEVICE, name=RAW)),
         agents=_list(_obj(LAN_FINDING_AGENT, name=RAW)))),

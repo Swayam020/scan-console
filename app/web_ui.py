@@ -175,7 +175,7 @@ def feed(request: Request, site: str, run_id: str):
     try:
         if run_dir is None or not run_dir.is_dir() or not (run_dir / "run.json").is_file():
             raise _no_such_run()
-    except OSError:                             # e.g. ENAMETOOLONG: RUN_ID_RE has no length limit
+    except OSError:                             # any other filesystem refusal (the run id is already capped at RUN_ID_MAX, NEXT 73)
         raise _no_such_run() from None
     snap = feedview.snapshot(c.runs_root, site, run_id, _status(c, site, run_id),
                              lan=c.readonly, sites_root=c.sites_root)

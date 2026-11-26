@@ -96,6 +96,12 @@ def _siem_configured(c: Console, site: str) -> bool:
         return True
 
 
+def _port(item: dict):
+    """A run file's port as an int, or "?" for anything else (a string, a bool, a float, nothing): NEXT 80."""
+    value = item.get("port")
+    return value if type(value) is int else "?"
+
+
 def _text(item: dict, key: str) -> str:
     """A run file's string field, or "": a device may hold a null, a list or nothing at all."""
     value = item.get(key)
@@ -140,7 +146,7 @@ def _port_text(port: dict) -> str:
     """One open port as one string: `2222/tcp`, plus what answered on it when the run learnt
     that, which is the difference between a port and a service."""
     proto = _text(port, "proto")
-    label = f"{port.get('port', '?')}/{proto}" if proto else str(port.get("port", "?"))
+    label = f"{_port(port)}/{proto}" if proto else str(_port(port))
     product = _text(port, "product")
     return f"{label} · {product}" if product else label
 
@@ -249,7 +255,7 @@ def _smb(device: dict) -> dict | None:
 def _http(device: dict) -> list[dict]:
     # `name` is the name a name-target's call answered for, pinned to this address (Task 6); a
     # service reached on the bare address has none, and shows none.
-    return [{"port": h.get("port", "?"), "url": _text(h, "url"),
+    return [{"port": _port(h), "url": _text(h, "url"),
              "status": h.get("status") if type(h.get("status")) is int else None,
              "title": _text(h, "title"), "webserver": _text(h, "webserver"),
              "tech": _str_list(h, "tech"), "name": _text(h, "name")}
@@ -257,13 +263,13 @@ def _http(device: dict) -> list[dict]:
 
 
 def _tls_issues(device: dict) -> list[dict]:
-    return [{"port": i.get("port", "?"), "id": _text(i, "id"), "severity": _text(i, "severity"),
-             "finding": _text(i, "finding"), "cve": _text(i, "cve")}
+    return [{"port": _port(i), "id": _text(i, "id"),
+             "severity": _text(i, "severity"), "finding": _text(i, "finding"), "cve": _text(i, "cve")}
             for i in _dicts(device, "tls_issues")]
 
 
 def _ssh(device: dict) -> list[dict]:
-    return [{"port": a.get("port", "?"), "software": _text(a, "software"),
+    return [{"port": _port(a), "software": _text(a, "software"),
              "fail": _str_list(a, "fail"),
              "warn": a.get("warn") if type(a.get("warn")) is int else 0,
              "cves": _str_list(a, "cves")} for a in _dicts(device, "ssh")]
@@ -301,7 +307,7 @@ def _cves(rd: rundata.RunData, device_id: str, tier: str, base: str) -> dict | N
               else sum(1 for r in mine if _tier_of(r) == key) for key, _ in CVE_CHIPS}
     return {
         "tier": tier if tier in TIERS else "all",
-        "rows": [{"port": r.get("port", "?"), "cve": _text(r, "cve"),
+        "rows": [{"port": _port(r), "cve": _text(r, "cve"),
                   "cvss_label": cvss_label(r.get("cvss")), "kev": bool(r.get("kev")),
                   "tier": _tier_of(r), "tier_label": _tier_of(r).replace("_", " ").capitalize()}
                  for r in keep],
@@ -348,7 +354,7 @@ def _detail(device: dict) -> dict:
         "fragile": bool(device.get("fragile")), "smb_signing": _text(device, "smb_signing"),
         "agent": _agent_state(device), "agent_label": AGENT_LABELS[_agent_state(device)],
         "agent_info": _agent_info(device),
-        "ports": [{"port": p.get("port", "?"), "proto": _text(p, "proto"),
+        "ports": [{"port": _port(p), "proto": _text(p, "proto"),
                    "service": _text(p, "service"), "product": _text(p, "product")}
                   for p in _ports(device)],
         "web": _str_list(device, "web"), "evidence": _str_list(device, "evidence"),
