@@ -11,6 +11,7 @@ import { AREA_WORDS } from './catalog.js';
 import * as model from './model.js';
 import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
+import { emptyHTML } from './empty.js';
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -67,17 +68,19 @@ function totalsHTML(s) {
   // One count: totals.matches is the headline; totals.cves is a labelled sub-line only. A value the run did not check is null: "—".
   const t = totals(s), sum = (t.byLevel ? LEVELS.reduce((n, x) => n + t.byLevel[x], 0) : 0) || 1;
   const checked = model.matchingRan(s) && t.matches != null;
-  const NC = '<span class="n nc-dash" title="Not checked in this scan">—</span>';
+  // P2b: while the run is live a value not there yet is "not checked yet" (the check may still come), never "not checked in this scan"
+  const NOT = s.phase.live ? 'not checked yet' : 'not checked in this scan';
+  const NC = `<span class="n nc-dash" title="${s.phase.live ? 'Not checked yet' : 'Not checked in this scan'}">—</span>`;
   const num = (n) => (n == null || !checked ? NC : `<span class="n">${fmt(n)}</span>`);
-  const sub = (txt) => (checked ? `<small>${txt}</small>` : '<small>not checked in this scan</small>');
+  const sub = (txt) => (checked ? `<small>${txt}</small>` : `<small>${NOT}</small>`);
   const devNum = t.devices == null ? NC : `<span class="n">${fmt(t.devices)}</span>`;
-  const devSub = t.devices == null ? 'not checked in this scan' : t.ports == null ? '— open ports: not checked in this scan' : `${fmt(t.ports)} open ${model.pl(t.ports, 'port', 'ports')}`;
+  const devSub = t.devices == null ? NOT : t.ports == null ? `— open ports: ${NOT}` : `${fmt(t.ports)} open ${model.pl(t.ports, 'port', 'ports')}`;
   const possible = t.possible ? `<small class="possible">${fmt(t.possible)} possible: the distribution has most likely patched these</small>` : '';
   return `
   <div class="tot">${devNum}<span class="l">${model.pl(t.devices, 'device', 'devices')} found<small>${devSub}</small></span></div>
   <div class="tot">${num(t.matches)}<span class="l">vulnerability ${model.pl(t.matches, 'match', 'matches')}${sub(`${fmt(t.unique)} different ${model.pl(t.unique, 'CVE', 'CVEs')}`)}${checked ? possible : ''}</span></div>
   <div class="tot"><span class="l">Known vulnerabilities (CVE) by level</span>
-    ${!checked || !t.byLevel ? '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>' : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
+    ${!checked || !t.byLevel ? (s.phase.live ? '<p class="nc-line">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>' : '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>') : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
     <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmt(t.byLevel[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${t.byLevel.unknown ? `<span class="sev unknown"><b>${fmt(t.byLevel.unknown)}</b>no score</span>` : ''}</div>`}</div>
   <div class="tot kev">${num(t.kev)}<span class="l">known-exploited ${model.pl(t.kev, 'match', 'matches')}${sub('on the CISA KEV list')}</span></div>
   <div class="tot">${num(t.notConfirmed)}<span class="l">${model.pl(t.notConfirmed, 'match', 'matches')} not confirmed${sub('from the version a service shows')}</span></div>`;
@@ -86,7 +89,7 @@ function totalsHTML(s) {
 // ---------- frame ----------
 const NAV = [
   { group: 'Overview' },
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', tag: 'live' },   // the tag shows only while the run is live (renderNav); P1 shows finished runs, so never
+  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', tag: 'live' },   // the tag shows only while the shown run is live (renderNav; P2b)
   { id: 'devices', label: 'Devices', icon: 'devices' },
   { id: 'vulns', label: 'Vulnerabilities', icon: 'vulns' },
   { id: 'fix', label: 'Fix first', icon: 'fix' },
@@ -112,7 +115,7 @@ const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></s
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
-  if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No finished scans yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
+  if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No scan yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
   // the top bar says "Scan complete, partly" for a partial run (the long sentence would wrap and squeeze the report word); the full sentence is the tooltip
   const word = !s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s);
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
@@ -168,6 +171,8 @@ function closeDrawer() {
   selected = null; viz?.highlight?.(null); lastFocus?.focus?.({ preventScroll: true });
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+// the empty views' "Scan this network" (empty.js) is the top bar's Scan button: one way to start a scan (loopback only)
+document.addEventListener('click', (e) => { if (e.target.closest('[data-scan-now]')) $('#scan-btn')?.click(); });
 $('#drawer').addEventListener('click', (e) => { if (e.target.closest('.close')) closeDrawer(); });
 
 function openDevice(id) {
@@ -421,6 +426,9 @@ async function render() {
     else host.innerHTML = '<div class="page"><div class="page-head"><div><h1>Scan this network</h1><p>This page could not be loaded. Reload to try again.</p></div></div></div>';
     updateStatus(); document.title = 'Scan this network · Scan Console'; return;
   }
+  // P2b item 6 (option C): before this site's first scan every page shows its designed empty view; runs that cannot be
+  // shown (unreadable, or none finished) keep the run list
+  if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); updateStatus(); document.title = `${NAV.find((n) => n.id === route)?.label || 'Dashboard'} · Scan Console`; return; }
   if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
   $('#main').innerHTML = PAGES[route]();
   $('#main').scrollTop = 0;

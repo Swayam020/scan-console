@@ -539,7 +539,7 @@ def test_a_lan_handler_404_page_points_only_at_ui(lan_client, lan_app, planted_f
 
 def test_loopback_nav_offers_the_new_console(client):
     r = client.get("/api/runs/lab/not-a-run/feed", headers={"accept": "text/html"})
-    assert _nav_links(r.text) == ["/", "/scans/new", "/runs", "/ui"]
+    assert _nav_links(r.text) == ["/ui", "/classic", "/scans/new", "/runs"]     # P2b: the new console first; / opens it
     assert 'href="/scans/new"' in r.text
 
 

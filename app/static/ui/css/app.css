@@ -355,3 +355,44 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .pg-reports .part.imp h3 { color: var(--signal); }
 
 .run-pick .run-id { color: var(--steel); font-size: var(--fs-xs); }
+
+/* ---------- P2b: the empty views before the first scan (empty.js; option C, UI-FINAL-ONE-26N) ---------- */
+.es-totals { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(260px, 1.4fr) repeat(2, minmax(0, 1fr)); }
+.es-totals .nc-dash { color: var(--rule-strong); }
+.es-totals .nc-line { color: var(--faint); margin: 4px 0 0; font-size: var(--fs-sm); }
+.es-dash { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--s4); align-items: start; }
+.es-flow { display: grid; grid-template-columns: minmax(170px, 210px) minmax(240px, 1fr) minmax(190px, 260px); gap: var(--s5); padding: var(--s4) var(--s5); }
+.es-h { font: 500 var(--fs-sm) var(--text); color: var(--faint); margin: 0 0 var(--s2); }
+.es-banks, .es-shelves { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
+.es-bank { display: grid; grid-template-columns: 18px 1fr; column-gap: var(--s2); border: 1px dashed var(--rule-strong); border-radius: var(--r-sm); padding: var(--s3); }
+.es-bank svg { width: 16px; height: 16px; fill: none; stroke: var(--faint); stroke-width: 1.6; grid-row: span 2; margin-top: 2px; }
+.es-bank b, .es-shelf b { font-weight: 600; font-size: var(--fs-md); color: var(--steel); }
+.es-bank small, .es-shelf small { color: var(--faint); font-size: var(--fs-xs); }
+.es-shelf { display: grid; border-left: 3px solid var(--rule-strong); padding: var(--s2) var(--s3); min-height: 54px; align-content: center; }
+.es-shelf.critical { border-left-color: color-mix(in srgb, var(--critical) 45%, transparent); }
+.es-shelf.high { border-left-color: color-mix(in srgb, var(--high) 45%, transparent); }
+.es-shelf.medium { border-left-color: color-mix(in srgb, var(--medium) 45%, transparent); }
+.es-shelf.low { border-left-color: color-mix(in srgb, var(--low) 45%, transparent); }
+.es-gate, .es-one { display: grid; justify-items: center; align-content: center; gap: var(--s3); text-align: center; }
+.es-gate h1 { font-size: var(--fs-xl); margin: var(--s2) 0 0; }
+.es-ring { width: 136px; height: 136px; border-radius: 50%; display: grid; place-items: center; border: 2px solid var(--signal); background: var(--bg); box-shadow: 0 0 0 10px var(--signal-tint); }
+.es-ring svg { width: 46px; height: 46px; fill: none; stroke: var(--signal); stroke-width: 1.6; }
+.es-go { min-height: var(--hit); padding: 0 1.4rem; font-size: var(--fs-base); }
+.es-go svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; }
+.es-hint { color: var(--faint); font-size: var(--fs-sm); max-width: 30ch; margin: 0; }
+.es-lan { color: var(--steel); max-width: 44ch; margin: 0; }
+.es-rail { display: grid; gap: var(--s4); }
+.es-note { padding: var(--s4) var(--s5); }
+.es-note h2 { font-size: var(--fs-xl); margin: 0 0 var(--s2); }
+.es-note p { color: var(--faint); font-size: var(--fs-sm); margin: 0; }
+.es-one { padding: var(--s7) var(--s5); }
+.es-one .es-ring { width: 104px; height: 104px; box-shadow: 0 0 0 8px var(--signal-tint); }
+.es-one .es-ring svg { width: 38px; height: 38px; }
+.es-one h2 { font-size: var(--fs-xl); margin: var(--s2) 0 0; }
+.es-one p { color: var(--steel); max-width: 56ch; margin: 0; }
+@media (max-width: 1180px) { .es-dash { grid-template-columns: 1fr; } }
+@media (max-width: 860px) {
+  .es-totals { grid-template-columns: 1fr 1fr; }
+  .es-flow { grid-template-columns: 1fr; }
+  .es-gate { order: -1; padding: var(--s4) 0; }
+}
