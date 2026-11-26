@@ -634,6 +634,11 @@ ORIGIN_BAD = {
     "javascript-requires-net": "javascript:\n  - code: |\n      let n = require('nuclei/net'); let c = n.Open('tcp', Host + ':' + Port);\n    args:\n      Host: \"{{Host}}\"\n",
     "javascript-port-probe": "javascript:\n  - code: |\n      let r = isPortOpen(Host, '445');\n    args:\n      Host: \"{{Host}}\"\n",
     "javascript-requires-ssh": "javascript:\n  - code: |\n      let ssh = require('nuclei/ssh'); ssh.ConnectSSHInfoMode('203.0.113.9', 22);\n    args:\n      Host: \"{{Host}}\"\n",
+    "flow-require-spelled-oddly": "flow: |\n  const n = require  ('nuclei/net')\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "flow-set-with-a-variable-name": "flow: |\n  let k = 'host'\n  set (k, '203.0.113.9')\n  http(1)\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "flow-set-with-space-before-paren": "flow: |\n  set ('Hostname', '203.0.113.9')\n  http(1)\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
+    "host-header-name-with-space-before-colon": "http:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host : localhost\n",
+    "headers-key-with-padding": "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n    headers:\n      \" Host \": localhost\n",
     "flow-requires-a-module": "flow: |\n  let n = require('nuclei/net')\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n",
     "request-line-after-at-host": "http:\n  - raw:\n      - |\n        @timeout: 5s\n        GET {{u}} HTTP/1.1\n",
 }

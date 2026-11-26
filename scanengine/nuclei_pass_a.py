@@ -349,7 +349,7 @@ _URL_THEN_VAR = re.compile(rf"^{_URLV}\{{\{{\s*([A-Za-z_][\w-]*)\s*\}}\}}(?=[/?#
 _REQUEST_LINE = re.compile(r"^[ \t]*[A-Za-z-]{3,10}[ \t]+(.+?)[ \t]+HTTP/", re.MULTILINE | re.IGNORECASE)
 _RAW_ODD_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x85\xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]")
 _AT_HOST_LINE = re.compile(r"^[ \t]*@Host:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
-_PLAIN_HOST_LINE = re.compile(r"^[ \t]*Host:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_PLAIN_HOST_LINE = re.compile(r"^[ \t]*Host[ \t]*:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _TARGET_NAMES = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme"})   # a template may not define these
 _JS_SAFE_MODULES = frozenset({"nuclei/bytes", "nuclei/structs"})           # the only modules a retained JS block may require
 _JS_REQUIRE = re.compile(r"""require\s*\(\s*["']([^"']*)["']\s*\)""")
@@ -404,11 +404,16 @@ def _bad_definitions(data: dict, mark) -> None:
                 mark(f"defines {field}", name)
     flow = data.get("flow")
     if isinstance(flow, str):
-        for name in re.findall(r"""\bset\(\s*["']([^"']+)["']""", flow):
-            if name.lower() in _TARGET_NAMES:
-                mark("flow defines", name)
-        if "require(" in flow.replace(" ", ""):
-            mark("flow", "require(")
+        # fail closed on what a flow can do with names or modules: any `require`, any `set` that is not a plain quoted
+        # literal, and any target name written anywhere in it (a flow is JavaScript: its text is not parsed here)
+        if re.search(r"\brequire\b", flow):
+            mark("flow", "require")
+        for call in re.finditer(r"\bset\s*\(\s*(.{0,40})", flow):
+            lit = re.match(r"""["']([^"']+)["']""", call.group(1))
+            if lit is None or lit.group(1).lower() in _TARGET_NAMES:
+                mark("flow defines", call.group(1)[:30])
+        if any(n in flow.lower() for n in _TARGET_NAMES - {"host"}) or re.search(r"[\"']host[\"']", flow, re.IGNORECASE):
+            mark("flow", "names a target variable")
     for key in ("http", "requests", "network", "tcp", "ssl", "websocket", "headless", "javascript"):
         for b in data.get(key) or []:
             if not isinstance(b, dict):
@@ -450,7 +455,7 @@ def _bad_origins(data: dict) -> set[str]:
                     elif not _url_origin_ok(p, payloads):
                         mark("path", p)
                 for k, v in (b.get("headers") or {}).items() if isinstance(b.get("headers"), dict) else []:
-                    if str(k).lower() == "host" and not _plain_host_ok(v):
+                    if str(k).strip().lower() == "host" and not _plain_host_ok(v):
                         mark("Host header", v)
                 for raw in b.get("raw") or []:
                     if not isinstance(raw, str):
