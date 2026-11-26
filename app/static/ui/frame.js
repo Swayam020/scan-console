@@ -97,6 +97,7 @@ const NAV = [
   { id: 'patching', label: 'Patching', icon: 'patch', tag: 'soon' },
   { id: 'monitoring', label: 'Monitoring', icon: 'monitor', tag: 'soon' },
   { id: 'changes', label: 'Changes', icon: 'changes' },
+  { id: 'history', label: 'History', icon: 'clock' },          // P2b (UI-TABS-26N): every scan, a chart and a compare
   { id: 'reports', label: 'Reports', icon: 'reports' },
   { group: 'Setup' },
   { id: 'services', label: 'Services', icon: 'services' },
@@ -243,9 +244,10 @@ function coverageHTML() {
     ${notes.map((n) => n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(n.text))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
 // build-out (24 Nov): each page can live in js/pages/<id>.js (mount(host, feed, ctx) -> { destroy }); stubs keep the inline page
-const PAGE_MODS = ['home', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
+const PAGE_MODS = ['home', 'history', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
+  history: () => '<div class="page"></div>',                 // drawn by pages/history.js
   dashboard: () => `<div class="page"><div id="scan-card"></div>${totalsBlock()}
     <div class="dash">
       <section class="panel stage-panel" aria-label="Map of your network"><div class="viz" id="viz"></div></section>

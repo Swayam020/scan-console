@@ -1,0 +1,21 @@
+/* History (pages/history.js, UI-PICKS-26N option A) */
+.pg-history { display: grid; gap: var(--s4); }
+.pg-history .quiet { color: var(--faint); font-size: var(--fs-sm); }
+.pg-history .steel { color: var(--steel); }
+.pg-history .hi-chart { display: flex; align-items: flex-end; gap: var(--s4); min-height: 170px; border-bottom: 1px solid var(--rule); padding-bottom: var(--s2); margin-bottom: var(--s3); overflow-x: auto; }
+.pg-history .hi-col { display: grid; justify-items: center; gap: 4px; min-width: 52px; }
+.pg-history .hi-bar { width: 40px; display: flex; flex-direction: column-reverse; border-radius: 4px 4px 0 0; overflow: hidden; }
+.pg-history .hi-bar i { display: block; }
+.pg-history .hi-bar i.critical { background: var(--critical); } .pg-history .hi-bar i.high { background: var(--high); }
+.pg-history .hi-bar i.medium { background: var(--medium); } .pg-history .hi-bar i.low { background: var(--low); }
+.pg-history .hi-bar.part { background-image: repeating-linear-gradient(45deg, rgb(0 0 0 / .35) 0 4px, transparent 4px 8px); }
+.pg-history .hi-bar.part i { opacity: .75; }
+.pg-history .hi-bar.nc, .pg-history .hi-bar.wait { height: 24px; border: 1px dashed var(--rule-strong); }
+.pg-history .hi-n { font-family: var(--head); font-weight: 600; }
+.pg-history .hi-cmp { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s4); margin: var(--s3) 0; }
+.pg-history .hi-cmp b { display: block; font-family: var(--head); font-size: 1.75rem; font-weight: 600; letter-spacing: -.03em; }
+.pg-history .hi-cmp span { color: var(--faint); font-size: var(--fs-sm); }
+.pg-history .hi-table { overflow-x: auto; }
+.pg-history .num { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 860px) { .pg-history .hi-cmp { grid-template-columns: 1fr 1fr; } }
+.pg-history > * { min-width: 0; }

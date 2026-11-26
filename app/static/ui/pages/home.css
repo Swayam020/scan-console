@@ -1,5 +1,4 @@
 /* Home (pages/home.js, UI-PICKS-26N option A) */
-a.brand { color: inherit; text-decoration: none; }
 .pg-home .hm-grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--s4); align-items: start; }
 .pg-home .hm-cards, .pg-home .hm-rail { display: grid; gap: var(--s4); }
 .pg-home .hm-card { padding: var(--s4) var(--s5); }

@@ -110,6 +110,7 @@ URL_OK = (r"'/api/sites'",
           r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed\$\{sinceQuery\(\)\}`",
           # P2b Home: each network's finished scans (pages/home.js)
           r"`/api/runs/\$\{encodeURIComponent\(site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",
+          r"`/api/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",     # P2b History
           r"`\$\{runBase\(\)\}/report`", r"`\$\{runBase\(\)\}/report\.pdf`",
           r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`",
           r"'/ui/scan'", r"'/api/scan/state'")             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
