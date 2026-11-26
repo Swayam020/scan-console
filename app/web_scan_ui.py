@@ -11,6 +11,12 @@ network (`cidr`), the chosen cover site (`site`) — and nothing the form typed 
 engine (I7). A click that does not match the held answer is a StaleAnswer: 409, nothing launched.
 The route never retries or resends (QSPN-DRAFT-2): one POST is at most one launch.
 
+`action=stop` (P2 §7.1) takes only `run`, the run id the page showed, and hands it to
+`ScanManager.stop_own`, which stops this console's own live run of that id and nothing else: 202
+`{stopped, status}` once the run is confirmed stopped (or done), else a 409 that names why; any other
+click field with it is a 400, and an exception from the stop is a 409 `not_stopped` (fail closed).
+One POST is at most one stop; the route never sends a signal of its own.
+
 `GET /api/scan/state` is the page's one poll: the phase (`quickstart_phase`), the held answer as the
 engine wrote it with its id while it is the phase's, the log tail of a call that left no answer, and
 the run (`manager.status`) once there is a run folder to read. Every answer these handlers make,
@@ -25,7 +31,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import Response
 
 from app.console import Console, console
-from app.manager import RunInProgress, StaleAnswer
+from app.manager import RunInProgress, StaleAnswer, stop_fields
 from app.security import check_token
 from app.web_ui import NO_STORE, _json, _no_constant, _status
 from scanengine.site import SiteError, load_site
@@ -38,6 +44,15 @@ NO_MANAGER = "this console cannot start scans"
 NOT_FOUND = "not found"
 NOT_SHOWN = "the engine's answer could not be shown"
 START_FAILED = "the scan could not be started: see the console's log"
+STOP_FIELDS_SENT = "a stop takes only the run it stops"
+# one fixed sentence per refusal of a stop: plain words, never a path or an exception's text
+STOP_REFUSED = {
+    "stale": "that scan is not the one this console is running",
+    "stopping": "this scan is already being stopped",
+    "not_started": "the scan has not started yet: Stop appears once it has",
+    "not_stopped": "the scan did not confirm it stopped: stop it by hand",
+}
+STOPPED = ("stopped", "done")
 UNFINISHED = ("queued", "running")          # a stage in either is not one of the finished steps
 STATE_READS = 3                             # a phase and its held answer, read until they agree
 
@@ -55,9 +70,10 @@ def _strict(value):
 @router.post("/ui/scan")
 def scan(request: Request, token: str = Form(default=""), action: str = Form(default=""),
          ack: str = Form(default=""), cidr: str = Form(default=""), site: str = Form(default=""),
-         answer: str = Form(default="")):
+         answer: str = Form(default=""), run: str = Form(default="")):
     """One click. 202 `{run_id}`; 409 `{error: running, site, run_id}` while any scan runs; 409
-    `{error: stale, detail}` when the click does not match the held answer; 403 without the token."""
+    `{error: stale, detail}` when the click does not match the held answer; 403 without the token.
+    `action=stop`: `_stop` (202 `{stopped, status}`, 400 `fields`, 409 with the reason)."""
     c = console(request)
     if c.readonly:                          # the middleware already refused it: belt and braces
         raise HTTPException(status_code=404, detail=NOT_FOUND, headers=NO_STORE)
@@ -67,6 +83,8 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
         raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=NO_STORE) from None
     if c.manager is None:
         raise HTTPException(status_code=503, detail=NO_MANAGER, headers=NO_STORE)
+    if action == "stop":
+        return _stop(c, run, ack=ack, cidr=cidr, site=site, answer=answer)
     try:
         run_id = c.manager.start_quickstart(action, ack=ack or None, cidr=cidr or None,
                                             site=site or None, answer=answer or None)
@@ -80,6 +98,25 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
         LOG.error("quickstart call could not be started: %s", exc)
         return _answer(500, {"error": "failed", "detail": START_FAILED})
     return _answer(202, {"run_id": run_id})
+
+
+def _stop(c: Console, run: str, **others: str) -> Response:
+    """The stop click: `run` handed to `stop_own` verbatim (an empty one is stale without a call).
+    Any other click field is a 400 and nothing is called. Whatever `stop_own` raises is logged by its
+    class and answered `not_stopped`: a stop that cannot say it stopped never reads as stopped."""
+    if any(others.values()):
+        return _answer(400, {"error": "fields", "detail": STOP_FIELDS_SENT})
+    if not run:
+        return _answer(409, {"error": "stale", "detail": STOP_REFUSED["stale"]})
+    try:
+        result = c.manager.stop_own(run)
+    except Exception as exc:                # noqa: BLE001 — fail closed, the text never shown (M-13)
+        LOG.error("stop of run %r failed (%s)", run, type(exc).__name__)
+        result = "not_stopped"
+    if result in STOPPED:
+        return _answer(202, {"stopped": run, "status": result})
+    return _answer(409, {"error": result if result in STOP_REFUSED else "not_stopped",
+                         "detail": STOP_REFUSED.get(result, STOP_REFUSED["not_stopped"])})
 
 
 def _site_name(c: Console, site: str) -> str:
@@ -130,7 +167,9 @@ def _phase_and_held(manager) -> tuple[dict, dict | None]:
 
 @router.get("/api/scan/state")
 def state(request: Request):
-    """`{phase, site, run_id, here, answer, answer_id, log_tail, run}` (spec §5.2)."""
+    """`{phase, site, run_id, here, answer, answer_id, log_tail, run}` (spec §5.2), plus this
+    console's own slot's stop fields `kind, stoppable, stopping, stop_failed, stop_phase` (P2 §7.2;
+    for anything else None/False/False/False/None)."""
     if request.url.query:
         raise HTTPException(status_code=400, detail=NO_QUERY, headers=NO_STORE)
     c = console(request)
@@ -152,7 +191,8 @@ def state(request: Request):
                 obj, log_tail = None, NOT_SHOWN
     body = {"phase": phase["phase"], "site": phase.get("site"), "run_id": phase.get("run_id"),
             "here": phase.get("here") is True, "answer": obj, "answer_id": answer_id,
-            "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id"))}
+            "log_tail": log_tail, "run": _run(c, phase.get("site"), phase.get("run_id")),
+            **stop_fields(phase)}
     # the bytes really sent: _strict checks the answer at its own depth, with ASCII escapes, so a lone
     # surrogate (an engine's os.fsdecode'd path, json.dumps'd; a run.json's own string) or an answer
     # one level inside the nesting limit passes it and still fails here. Rather than a 500 with no

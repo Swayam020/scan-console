@@ -31,6 +31,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from app import rundata, views
 from app.console import Console, console, unreadable_row, unreadable_runs
 from app.security import check_token
+from app.manager import stop_fields
 from scanengine import acktext
 from scanengine.run import check_schema
 from scanengine import cli, report, report_vulns, rulestats, vulns
@@ -411,7 +412,23 @@ def run_status(request: Request, site: str, run_id: str):
     if status is None:
         status = _status(c, site, run_id)
     status["log_tail"] = c.manager.log_tail(site, run_id, LOG_TAIL_BYTES) if c.manager else ""
+    if not c.readonly:                 # the LAN never gets the key at all (pen condition, 26 Nov)
+        status["own"] = _own(c, site, run_id)
     return status
+
+
+def _own(c, site: str, run_id: str) -> dict | None:
+    """The run page's Stop source (P2-AFTER-START-26N): the five stop fields of `quickstart_phase()`
+    when it is this console's own slot (`here`, a `kind`) and names exactly this run; else None
+    (another console's run, a CLI run, a finished run, any other run). No pid, no path: only the
+    five fields."""
+    if c.manager is None:
+        return None
+    phase = c.manager.quickstart_phase()
+    if (phase.get("here") is not True or phase.get("kind") is None
+            or phase.get("site") != site or phase.get("run_id") != run_id):
+        return None
+    return stop_fields(phase)
 
 
 @router.get("/runs/{site}/{run_id}/files/{name}")

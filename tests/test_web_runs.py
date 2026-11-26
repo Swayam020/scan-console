@@ -745,3 +745,67 @@ def test_a_finished_run_with_a_partial_versions_stage_matches_the_live_poller(tm
     assert stages_kpi(body) == (5, 5)
     assert stages_note(body) == "1 stage partial"
     assert 'class="stages-meter" style="width: 100%"' in body
+
+
+# --- P2 Task 2: `own` on the run page's status (S7, P2-AFTER-START-26N) ---------------------------
+
+OWN_KEYS = {"kind", "stoppable", "stopping", "stop_failed", "stop_phase"}
+
+
+def _wait(predicate, timeout: float = 10.0) -> bool:
+    deadline = datetime.now().timestamp() + timeout
+    while datetime.now().timestamp() < deadline:
+        if predicate():
+            return True
+        threading.Event().wait(0.05)
+    return bool(predicate())
+
+
+def test_run_status_own_only_for_this_consoles_live_run(tmp_path, monkeypatch):
+    app, launcher, client = build(tmp_path, monkeypatch)
+    runs = tmp_path / "runs"
+    start_active_run(app, runs)                    # this console's own run (first: a live run refuses it)
+    plant_run(runs, DONE_ID)                                            # a finished run, same site
+    (runs / OTHER).mkdir()
+    plant_run(runs, RUNNING_ID, site=OTHER, state="running", stages=RUNNING_STAGES,
+              pid=os.getpid())                                          # a CLI run: a live engine.pid
+
+    own = client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"]
+    assert own == {"kind": "classic", "stoppable": True, "stopping": False, "stop_failed": False,
+                   "stop_phase": None}
+    assert set(own) == OWN_KEYS                                         # no pid, no path
+    assert all(v is None or isinstance(v, (bool, str)) for v in own.values())
+    for site, run_id in ((SITE, DONE_ID), (OTHER, RUNNING_ID)):         # finished; not this console's
+        body = client.get(f"/runs/{site}/{run_id}/status").json()
+        assert body["own"] is None, (site, run_id)
+
+    launcher.procs[0].finish()                                          # this run is over now
+    assert _wait(lambda: app.state.manager._active is None)
+    assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"] is None
+    body = client.get(f"/runs/{OTHER}/{RUNNING_ID}/status").json()      # the CLI run, nothing of ours
+    assert body["state"] == "running" and body["own"] is None
+
+
+def test_run_status_own_is_the_slot_of_the_same_run_id_only(tmp_path, monkeypatch):
+    """A run id this console's slot does not name is null, even on the slot's own site."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    runs = tmp_path / "runs"
+    start_active_run(app, runs)
+    plant_run(runs, RUNNING_ID, state="running", stages=RUNNING_STAGES, pid=os.getpid())
+    assert client.get(f"/runs/{SITE}/{RUNNING_ID}/status").json()["own"] is None
+    assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"]["kind"] == "classic"
+    launcher.procs[0].finish()
+
+
+def test_a_readonly_console_status_carries_no_own_key(tmp_path, monkeypatch):
+    """Belt and braces behind LAN_ROUTE_PATTERNS (the LAN app never routes /status): a read-only
+    console's status has no `own` key at all, not even null (pen condition, 26 Nov)."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    start_active_run(app, tmp_path / "runs")
+    assert "own" in client.get(f"/runs/{SITE}/{RUN_ID}/status").json()
+    app.state.console.readonly = True
+    try:
+        assert "own" not in client.get(f"/runs/{SITE}/{RUN_ID}/status").json()
+    finally:
+        app.state.console.readonly = False
+        launcher.procs[0].finish()

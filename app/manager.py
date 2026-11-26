@@ -65,6 +65,14 @@ POST_SCAN_STAGES = frozenset({"vulns", "analyse"})
 TOOLS_GONE_WAIT = 2.0       # s a killed tool group gets to die before a stop says it is still there
 NO_STOP_FIELDS = {"kind": None, "stoppable": False, "stopping": False, "stop_failed": False,
                   "stop_phase": None}
+
+
+def stop_fields(phase: dict) -> dict:
+    """The five stop fields of a `quickstart_phase()` dict, each NO_STOP_FIELDS' value when absent
+    (the state route's and the run page's `own`: one shape)."""
+    return {key: phase.get(key, default) for key, default in NO_STOP_FIELDS.items()}
+
+
 StopResult = Literal["stopped", "done", "stale", "stopping", "not_started", "not_stopped"]
 
 
