@@ -18,3 +18,12 @@ def test_planned_catalog_rows_say_next_or_later():
     for row in rows:
         says = row.split("says: '", 1)[1]
         assert says.startswith(("Next:", "Later:", "Needs an agent")), row
+
+
+def test_monitoring_says_what_the_monitoring_system_sees_or_that_none_is_connected():
+    """UI-TABS-26N detection gap: from the scan's own agent counts; with no SIEM (optional) a plain sentence, no number."""
+    mon = (REPO / "app/static/ui/pages/monitoring.js").read_text()
+    gap = mon[mon.index("function gapHTML() {"):mon.index("  function render() {")]
+    assert "const connected = feed.meta.siem === 'connected';" in gap
+    assert gap.index("!connected") < gap.index("No monitoring system is connected") < gap.index("a.active")
+    assert "${gapHTML()}" in mon

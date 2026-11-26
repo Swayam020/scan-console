@@ -5,6 +5,17 @@ export function mount(host, feed, ctx) {
   link.rel = 'stylesheet'; link.href = new URL('./monitoring.css', import.meta.url).href; document.head.appendChild(link);
   const RULES = [['A new device joins the network', 'devices'], ['A new open port', 'ports'], ['A new critical or high vulnerability', 'vuln'], ['A vulnerability is added to the known-exploited list', 'vuln'], ['A certificate expires within 30 days', 'cert'], ['A device stops answering', 'devices']];
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  // P2b (UI-TABS-26N, detection gap): which devices a monitoring system watches, from the scan's own agent check. The SIEM is
+  // an optional add-on (Swayam 20 Nov): with none connected this says so plainly, never a zero or a gap.
+  function gapHTML() {
+    const a = feed.state.counts?.agents || {}, lan = feed.state.counts?.lan_devices ?? 0;
+    const connected = feed.meta.siem === 'connected';
+    const body = !connected
+      ? '<p class="steel">No monitoring system is connected, so this scan did not check which devices one watches. Everything else here works without one.</p>'
+      : `<div class="mo-nums">${[[a.active, 'watched and reporting'], [a.silent, 'watched but silent'], [a.absent, 'not watched'], [a.not_checked, 'not checked']]
+        .map(([n, l]) => `<div><b>${fmt(n ?? 0)}</b><span>${l}</span></div>`).join('')}</div><p class="quiet">Of ${fmt(lan)} ${ctx.model.pl(lan, 'device', 'devices')} on the inside networks, from this scan.</p>`;
+    return `<section class="panel mo-gap"><div class="panel-h"><h2>Seen by your monitoring</h2><span class="chip">${connected ? 'From this scan' : 'Not connected'}</span></div><div class="panel-b">${body}</div></section>`;
+  }
   function render() {
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state), rs = feed.state.run.state,
       // the baseline words follow the end state: only done, partial and imported are a baseline
@@ -25,10 +36,11 @@ export function mount(host, feed, ctx) {
       <section class="panel"><div class="panel-h"><h2>Alert me when</h2><span class="chip">All off until connected</span></div><div class="panel-b">${RULES.map(([r], i) => `<div class="form-row two"><label class="plain">${r}</label><button class="switch" role="switch" aria-checked="false" aria-label="${r}" data-soon="Alerts are sent by email once monitoring is connected. It needs a repeating scan to compare against."></button></div>`).join('')}
         <div class="form-row"><label>Send alerts to</label><div class="muted">Email (needs a mail account) · one alert per change</div></div>
         <div style="margin-top:12px"><button class="btn small soon" data-soon="Sends a test alert to the chosen email. Needs a mail account.">Send a test alert</button></div></div></section></div>
+      ${gapHTML()}
       <section class="panel mo-feed"><div class="panel-h"><h2>Alerts</h2></div><div class="panel-b"><p class="steel">No alerts yet. When a repeating scan finds a change, it is listed here with the device, what changed and when.</p></div></section></div>`;
   }
   let last = '', timer = 0;
-  const sig = () => { const t = ctx.model.totals(feed.state); return [t.devices, t.ports, t.matches, t.kev, feed.state.phase.live, ctx.model.matchingRan(feed.state)].join('|'); };
+  const sig = () => { const t = ctx.model.totals(feed.state), g = feed.state.counts?.agents || {}; return [t.devices, t.ports, t.matches, t.kev, feed.state.phase.live, ctx.model.matchingRan(feed.state), g.active, g.silent, g.absent, g.not_checked].join('|'); };
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device', 'vuln', 'update', 'run'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   last = sig(); render();
