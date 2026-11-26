@@ -477,7 +477,10 @@ def test_the_manager_passes_no_analyst_when_the_box_is_unticked(tmp_path):
     m = ScanManager(tmp_path, launcher=lambda argv, log, env: argvs.append(argv) or Done())
     base = dict(site="lab", engagement="e", range="192.0.2.0/29", profile="quick",
                 stages=["discover"], baseline=True)
+    from test_manager import wait_until
     m.start(ScanRequest(**base))
+    # only the run's watcher frees the slot (P3 Task 2, pen R2): wait for it before the next start
+    assert wait_until(lambda: m.running_run() is None)
     m.start(ScanRequest(**base, analyst=False))
     assert "--no-analyst" not in argvs[0] and argvs[1][-1] == "--no-analyst"
 

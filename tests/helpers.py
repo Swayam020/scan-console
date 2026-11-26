@@ -12,6 +12,20 @@ from scanengine.scope import NameMap, Scope
 from scanengine.stages import StageContext
 from scanengine.tools import ToolInfo
 
+def carries_env(pid: int, name: str, value: str) -> bool:
+    """Is `pid` a live process whose environment holds `name`=`value`? (/proc only; with no /proc it
+    is False.) The identity check before a test or the render kit kills a recorded process group: a
+    recycled pid is someone else's, so a group is killed only while its leader carries the tag its
+    starter gave it."""
+    needle = f"{name}={value}".encode()
+    if Path("/proc").is_dir():
+        try:
+            return needle in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except OSError:
+            return False
+    return False
+
+
 # a real binary a Guard can run as a stand-in tool: /usr/bin/echo on Linux, /bin/echo on macOS
 ECHO = shutil.which("echo") or "/usr/bin/echo"
 

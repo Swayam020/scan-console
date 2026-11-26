@@ -38,6 +38,7 @@ from app.web_compare import router as compare_router
 from app.web_findings import router as findings_router
 from app.web_hosts import router as hosts_router
 from app.web_runs import router as runs_router
+from app.web_scan_ui import router as scan_ui_router
 from app.web_scans import router as scans_router
 from app.web_scope import router as scope_router
 from app.web_ui import LanBodies
@@ -49,17 +50,25 @@ from scanengine.site import SiteError, load_site
 DEFAULT_PORT = 8765
 
 
-def make_manager(runs_root: Path, launcher, clock: Callable[[], datetime]):
-    """The ScanManager, once Task 3 adds app/manager.py; None until then, so the shell runs.
+def make_manager(runs_root: Path, launcher, clock: Callable[[], datetime], *,
+                 sites_root: Path | None = None, quickstart_launcher=None):
+    """The ScanManager (None only on a tree without app/manager.py, so the shell still runs).
 
     A launcher of None means "use the manager's default": passing None over a default argument
-    would replace it, so it is only passed on when one was given."""
+    would replace it, so it is only passed on when one was given. The same holds for the quickstart
+    launcher (None: the real `app.quickstart_launch.launch`; a test that starts a quickstart call passes
+    a fake, and tests/conftest.py refuses any real engine argv as the backstop). The sites root
+    reaches both kinds of child as SCAN_SITES_DIR, so the engine writes the sites this console lists."""
     if importlib.util.find_spec("app.manager") is None:
         return None
     from app.manager import ScanManager       # imported late: the module lands in Task 3
     kwargs: dict = {"clock": clock}
     if launcher is not None:
         kwargs["launcher"] = launcher
+    if sites_root is not None:
+        kwargs["sites_root"] = sites_root
+    if quickstart_launcher is not None:
+        kwargs["quickstart_launcher"] = quickstart_launcher
     return ScanManager(runs_root, **kwargs)
 
 
@@ -129,9 +138,13 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
                clock: Callable[[], datetime] = datetime.now,
                port: int = DEFAULT_PORT, *,
                lan_addr: str | None = None,
-               lan_password: str | None = None) -> FastAPI:
-    runs_root, sites_root = Path(runs_root), Path(sites_root)
-    manager = make_manager(runs_root, launcher, clock)
+               lan_password: str | None = None,
+               quickstart_launcher=None) -> FastAPI:
+    # resolved once: both kinds of child run from REPO_ROOT, so a relative root would name another
+    # folder to them than the one this console lists and validates (T3 xhigh MINOR-2)
+    runs_root, sites_root = Path(runs_root).resolve(), Path(sites_root).resolve()
+    manager = make_manager(runs_root, launcher, clock, sites_root=sites_root,
+                           quickstart_launcher=quickstart_launcher)
     readonly = lan_addr is not None
     app = FastAPI(title="Scan console", docs_url=None, redoc_url=None)
     app.state.console = Console(runs_root, sites_root, manager, make_templates(),
@@ -159,6 +172,7 @@ def create_app(runs_root: Path, sites_root: Path, launcher=None,
     app.include_router(brand_router)               # site theme: GET /brand/logo, cached
     app.include_router(unclassified_router)        # M7 Task 18: one run's devices with no role
     app.include_router(ui_router)                  # P1 Task 4: /ui, /api/sites, the run feed
+    app.include_router(scan_ui_router)             # P3 Task 3: POST /ui/scan, GET /api/scan/state
 
     @app.get("/")
     def dashboard(request: Request):

@@ -22,6 +22,9 @@ const LAN = meta('scan-shape') === 'lan';          // the instance's shape, neve
 const TOKEN = LAN ? '' : meta('scan-token');       // the form token: loopback only
 const VERSION = 'flow-2d';
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a run can be shown in
+// the scan page and the Scan button (P3): loopback only, from the analyst bundle; the LAN console never imports it
+let scanMod = null;
+if (!LAN) { try { scanMod = await import('/static/ui/analyst/scan/page.js'); } catch (err) { console.warn('scan page not ready', err); } }
 
 // ---------- which run: /api/sites, then the feed ----------
 const boot = { sites: [], site: null, run: null, snapshot: null, problem: '' };
@@ -232,7 +235,7 @@ function coverageHTML() {
 // build-out (24 Nov): each page can live in js/pages/<id>.js (mount(host, feed, ctx) -> { destroy }); stubs keep the inline page
 const PAGE_MODS = ['devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
 const PAGES = {
-  dashboard: () => `<div class="page">${totalsBlock()}
+  dashboard: () => `<div class="page"><div id="scan-card"></div>${totalsBlock()}
     <div class="dash">
       <section class="panel stage-panel" aria-label="Map of your network"><div class="viz" id="viz"></div></section>
       <div class="rail">
@@ -390,8 +393,12 @@ const noScansHTML = () => {
   const unread = (boot.site?.runs || []).some((r) => r.state === 'unreadable');
   const title = boot.problem ? 'This scan could not be shown' : noRun() ? 'No finished scans yet' : 'No finished scan to show';
   const text = boot.problem ? esc(boot.problem) : noRun() ? 'When a scan has finished, its results appear here.' : unread ? 'The run of this site could not be read. Pick a run below to open it anyway.' : 'The runs of this site have not finished. Pick one below to open it.';
-  return `<div class="page"><div class="page-head"><div><h1>${title}</h1><p>${text}</p></div></div>${runList()}</div>`;
+  return `<div class="page"><div id="scan-card"></div><div class="page-head"><div><h1>${title}</h1><p>${text}</p></div></div>${runList()}</div>`;
 };
+// The Scanning card on the dashboard while a run started anywhere is running (the scan page reads the state; loopback only).
+let scanState = null;
+const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' ? scanMod.scanningCard(scanState) : ''; };
+const showScanState = (st) => { scanState = st; drawScanCard(); };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
 const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast, report, probeReport, markReport, runs: boot.site?.runs || [],
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
@@ -401,13 +408,19 @@ let renderSeq = 0;
 async function render() {
   viz?.destroy?.(); viz = null; tableDraw = null; ledger?.destroy(); ledger = null;
   route = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/')[0];
-  if (!PAGES[route] || (LAN && route === 'analyst')) route = 'dashboard';   // the LAN console has no analyst page
+  if ((!PAGES[route] && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan')) route = 'dashboard';   // the LAN console has no analyst and no scan page
   renderNav();
-  if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
+  if (route === 'scan') {                     // before the no-scan page: a fresh machine has no finished scan yet
+    const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host); $('#main').scrollTop = 0;
+    if (scanMod) viz = scanMod.mount(host, PAGE_CTX);
+    else host.innerHTML = '<div class="page"><div class="page-head"><div><h1>Scan this network</h1><p>This page could not be loaded. Reload to try again.</p></div></div></div>';
+    updateStatus(); document.title = 'Scan this network · Scan Console'; return;
+  }
+  if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
   $('#main').innerHTML = PAGES[route]();
   $('#main').scrollTop = 0;
   if (route === 'dashboard') {
-    seedFeed(); fixRail();
+    drawScanCard(); seedFeed(); fixRail();
     ledger = mountLedger($('#ledger'), feed);
     const host = $('#viz');
     try {
@@ -453,11 +466,9 @@ function wireTop() {
   const sel = $('#site');
   sel.innerHTML = boot.sites.map((x) => `<option value="${esc(x.site)}" ${x.site === boot.site?.site ? 'selected' : ''}>${esc(x.display_name || x.site)}</option>`).join('') || '<option value="">No site</option>';
   sel.addEventListener('change', () => { const u = new URL(location.href); u.searchParams.set('site', sel.value); u.searchParams.delete('run'); location.href = u.toString(); });
-  const scan = $('#scan-btn');                           // loopback only (the LAN shell has none); scanning from this page arrives with P3
-  if (scan) {
-    scan.classList.add('soon'); scan.insertAdjacentHTML('beforeend', ' <span class="tag">Soon</span>');
-    scan.addEventListener('click', () => soon('Starting a scan from this page comes with a later release.'));
-  }
+  const scan = $('#scan-btn');                           // loopback only (the LAN shell has none): one click checks the network, then the confirm screen
+  if (scan && scanMod) scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState });
+  else if (scan) scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> Reload to try again.'));
 }
 
 // test hooks (BRIEF §11)

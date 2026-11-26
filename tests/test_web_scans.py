@@ -675,3 +675,60 @@ def test_a_refused_post_still_shows_the_site_note_outside_the_cannot_start_box(t
     start = html.index("This scan cannot start:")
     refused = html[start:html.index("</div>", start)]          # the refusal box, up to its end
     assert HIDE_LOW_NOFIX_GONE not in refused and "site-notices" not in refused
+
+
+# the two refusals with no run to name (X NIT-5): the texts, pinned as the page shows them
+REFUSED_ELSEWHERE = "another console's scan is starting: one scan at a time"
+REFUSED_HERE = "a scan is starting: one scan at a time"
+
+
+def test_another_consoles_starting_scan_never_reads_none(tmp_path, monkeypatch):
+    """Pen xhigh R3 item 4 (MINOR-2): a SlotBusy, or another console's marker with no site yet, is a
+    409 that says another console's scan is starting: never "None · None" or /runs/None/…."""
+    from app.manager import RunInProgress, SlotBusy
+    ANOTHER_CONSOLE, A_SCAN_STARTING = REFUSED_ELSEWHERE, REFUSED_HERE
+    app, launcher, client = build(tmp_path, monkeypatch)
+    for refusal in (SlotBusy(), RunInProgress(None, "20261112_145000"), RunInProgress(SITE, None)):
+        def refuse(req, refusal=refusal):
+            raise refusal
+
+        monkeypatch.setattr(app.state.manager, "start", refuse)
+        resp = post(client, app)
+        assert resp.status_code == 409, refusal
+        assert "None" not in resp.text and "/runs/None" not in resp.text, refusal
+        assert "scan is starting" in resp.text, refusal
+        assert ANOTHER_CONSOLE in unescape(resp.text) and A_SCAN_STARTING not in unescape(resp.text), refusal
+    assert launcher.argvs == []
+
+
+def test_this_consoles_own_starting_call_is_not_another_consoles(tmp_path, monkeypatch):
+    """X NIT-5: this console's own quickstart call, before its run folder (no site yet), refuses a classic
+    start with the same 409, but says "a scan is starting", never "another console's"."""
+    from app.manager import RunInProgress
+    ANOTHER_CONSOLE, A_SCAN_STARTING = REFUSED_ELSEWHERE, REFUSED_HERE
+    app, launcher, client = build(tmp_path, monkeypatch)
+
+    def refuse(req):
+        raise RunInProgress(None, "20261112_145000", here=True)
+
+    monkeypatch.setattr(app.state.manager, "start", refuse)
+    resp = post(client, app)
+    assert resp.status_code == 409
+    page = unescape(resp.text)
+    assert A_SCAN_STARTING in page and ANOTHER_CONSOLE not in page and "another console" not in page
+    assert "None" not in resp.text and "/runs/None" not in resp.text
+    assert launcher.argvs == []
+
+
+def test_a_start_that_fails_with_an_os_error_is_a_500_never_cached(tmp_path, monkeypatch):
+    """Pen xhigh R3 item 6 (NIT-2): the manager's fail-closed marker write (an OSError) is a 500
+    with no-store and a line that says the scan did not start, never the error's own text."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+
+    def broken(req):
+        raise OSError(28, "No space left on device (test)", "/runs/.quickstart/x.pid")
+
+    monkeypatch.setattr(app.state.manager, "start", broken)
+    resp = post(client, app)
+    assert resp.status_code == 500 and resp.headers["cache-control"] == "no-store"
+    assert "could not be started" in resp.text and ".quickstart" not in resp.text

@@ -1,0 +1,1644 @@
+"""ScanManager's quickstart start kind (P3 Task 2): one scan slot for both kinds of start, the busy rule
+they share (spec §5.5: this process's slot, a live quickstart child named by `.quickstart/<id>.pid`,
+a run reading `running` over a live engine), the held answer each click is checked against (§5.2),
+and where a call's files go (§5.1: the log into its site once the run folder appears, the rest
+pruned).
+
+Every child is a fake (P3-C2-25N): tests/fake_quickstart.py through Task 1's `launch`, the classic
+tests/fake_engine.py through tests/test_manager.py's Harness, or a child that exits at once. The
+"live engine" a test plants is a fake too, because tests/conftest.py refuses any other engine argv
+(the brief's `python -c 'sleep' -m scanengine.cli run` is one of those): the `-m scanengine.cli`
+form is tests/fake_quickstart.py held by FAKE_QS_HOLD on a file that never appears, and the
+console-script form (`python …/bin/scan run …`) is tests/fake_engine.py started through a symlink
+named `scan`, which the guard resolves to the fake. Synthetic data only (RFC 5737 ranges)."""
+import ast
+import contextlib
+import fcntl
+import json
+import os
+import secrets
+import signal
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app import manager as manager_module
+from app import quickstart_launch
+from app.manager import RunInProgress, ScanManager, SlotBusy, StaleAnswer
+from app.quickstart_launch import build_argv, call_paths, launch
+from helpers import carries_env
+from scanengine import purge
+from scanengine.run import private_mkdir
+from test_manager import (CLOCK, OTHER_SITE, RANGE, REPO_ROOT, RUN_ID, SITE, alive, dead_pid,  # noqa: F401
+                          harness, plant_run, request, runs_root, wait_until)
+
+FAKE = "tests/fake_quickstart.py"
+FAKE_ENGINE = REPO_ROOT / "tests" / "fake_engine.py"
+NET = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "mac": "02:00:5e:00:00:01"}
+OTHER = "198.51.100.0/24"                   # the fake's second network under FAKE_QS=choose
+THIRD = "203.0.113.0/24"                    # a network no answer offers
+TOKEN = "tok-one"                           # a screen token, as a held answer carries it
+T2 = "tok-two"
+STALE = "tok-stale"                         # a well-formed token no held screen showed
+ACME_ACK = "tok-acme"
+BETA_ACK = "tok-beta"
+SYNTH_SITE = "net-synthetic"
+FIRST_SITE = "aaa-plant"                    # a site name every listing meets before net-…
+OLD_ID = "20261101_080000"                  # a run started before this console
+QDIR = ".quickstart"
+ANSWER_WAIT = 60.0
+
+
+# --- launchers --------------------------------------------------------------------------------
+
+class QsLauncher:
+    """The quickstart seam on tests/fake_quickstart.py: the argv the manager built (checked to be the
+    engine's own), with the fake put in as argv[1] so the guard passes it, started through Task 1's
+    `launch` (stdout to the answer file, stderr to the log, own session, the env the manager gave
+    plus this test's FAKE_* switches).
+
+    close() kills each child's group, then the group of every tool a call's run folder recorded
+    (tool-pgids): the fake's `sleep 300` leads its own session, as a real tool does, so the child's
+    group does not reach it, and a held test that fails before its stop would leave it running. A
+    recorded group is killed only while its leader carries this launcher's FAKE_QS_TAG (a recycled
+    pid is someone else's)."""
+
+    def __init__(self, net_file: Path):
+        self.tag = secrets.token_hex(8)
+        self.env = {"FAKE_QS_NET": str(net_file), "FAKE_QS_TAG": self.tag}
+        self.calls: list[list[str]] = []
+        self.envs: list[dict] = []
+        self.procs: list[subprocess.Popen] = []
+
+    def __call__(self, argv, out_path, log_path, env) -> subprocess.Popen:
+        assert argv[:4] == [sys.executable, "-m", "scanengine.cli", "quickstart"], argv
+        self.calls.append(list(argv))
+        self.envs.append(dict(env))
+        proc = launch([argv[0], FAKE, *argv[1:]], out_path, log_path, {**env, **self.env})
+        self.procs.append(proc)
+        return proc
+
+    def close(self) -> None:
+        for proc in self.procs:
+            _kill(proc)
+        for pgid in self._tool_groups():
+            if _carries_tag(pgid, self.tag):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pgid, signal.SIGKILL)
+
+    def _tool_groups(self) -> set[int]:
+        """Every group a run folder under the runs roots these calls were given recorded."""
+        groups: set[int] = set()
+        for root in {env.get("SCAN_RUNS_DIR") for env in self.envs} - {None}:
+            for f in Path(root).glob("*/*/tool-pgids"):
+                with contextlib.suppress(OSError):
+                    groups.update(int(x) for x in f.read_text().split() if x.isdigit())
+        return groups - {os.getpgrp()}
+
+
+def _carries_tag(pid: int, tag: str) -> bool:
+    """Is `pid` a live process whose environment holds FAKE_QS_TAG=`tag`? (helpers.carries_env: /proc
+    only; with no /proc it is False.)"""
+    return carries_env(pid, "FAKE_QS_TAG", tag)
+
+
+class Recorder:
+    """A quickstart launcher that starts nothing at all that scans: it records the argv, writes
+    `answer` (bytes) as the child's stdout would, and hands back a child that exits at once."""
+
+    def __init__(self):
+        self.answer = b""
+        self.calls: list[list[str]] = []
+        self.envs: list[dict] = []
+        self.procs: list[subprocess.Popen] = []
+
+    def __call__(self, argv, out_path, log_path, env) -> subprocess.Popen:
+        self.calls.append(list(argv))
+        self.envs.append(dict(env))
+        private_mkdir(Path(out_path).parent, exist_ok=True)
+        Path(out_path).write_bytes(self.answer)
+        proc = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        return proc
+
+    def close(self) -> None:
+        for proc in self.procs:
+            _kill(proc)
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    """No child outlives its test: its whole group when it leads one, else the process."""
+    if proc.poll() is None:
+        try:
+            if os.getpgid(proc.pid) == proc.pid:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+class Plants:
+    """Live processes a test plants as "a run this console did not start", every one a fake."""
+
+    def __init__(self, tmp_path: Path):
+        self.tmp = tmp_path
+        self.procs: list[subprocess.Popen] = []
+        self.run_dirs: list[Path] = []
+
+    def module_form(self) -> subprocess.Popen:
+        """A live `python tests/fake_quickstart.py -m scanengine.cli quickstart …`: an engine to the
+        identity check, held for good on a file that never appears, writing nothing anywhere."""
+        scratch = self.tmp / f"plant-{len(self.procs)}"
+        (scratch / "runs").mkdir(parents=True)
+        (scratch / "sites").mkdir()
+        argv = [sys.executable, FAKE, *build_argv(sys.executable, OLD_ID)[1:]]
+        proc = subprocess.Popen(argv, cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True,
+                                env={"PATH": os.environ.get("PATH", ""), "SCAN_RUNS_DIR": str(scratch / "runs"),
+                                     "SCAN_SITES_DIR": str(scratch / "sites"),
+                                     "FAKE_QS_HOLD": str(scratch / "never")})
+        self.procs.append(proc)
+        return proc
+
+    def script_form(self, runs_root: Path, site: str, run_id: str) -> subprocess.Popen:
+        """A live `python …/bin/scan run …` (the console script's shape): tests/fake_engine.py
+        through a symlink named `scan`, writing its own running run into runs_root/<site>/<run_id>/."""
+        link = self.tmp / "bin" / "scan"
+        if not link.exists():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(FAKE_ENGINE)
+        argv = [sys.executable, str(link), "run", "--site", site, "--range", RANGE, "--profile", "quick",
+                "--stages", "discover", "--run-id", run_id]
+        proc = subprocess.Popen(argv, cwd=REPO_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True,
+                                env={"PATH": os.environ.get("PATH", ""), "FAKE_RUNS": str(runs_root)})
+        self.procs.append(proc)
+        run_dir = runs_root / site / run_id
+        self.run_dirs.append(run_dir)
+        assert wait_until(lambda: (run_dir / "tool-pgids").is_file(), 30)
+        return proc
+
+    def sleeper(self) -> subprocess.Popen:
+        """A live pid that is not an engine: a recycled engine.pid."""
+        proc = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        return proc
+
+    def close(self) -> None:
+        for run_dir in self.run_dirs:                 # the fake engine's own sleep tool
+            try:
+                lines = (run_dir / "tool-pgids").read_text().split()
+            except OSError:
+                lines = []
+            for line in lines:
+                try:
+                    os.killpg(int(line), signal.SIGKILL)
+                except (ValueError, ProcessLookupError, PermissionError):
+                    pass
+        for proc in self.procs:
+            _kill(proc)
+
+
+@pytest.fixture
+def plants(tmp_path):
+    p = Plants(tmp_path)
+    yield p
+    p.close()
+
+
+@pytest.fixture
+def qs(tmp_path, harness, runs_root):
+    """Managers over one runs root and one sites root, each with the fake quickstart launcher."""
+    sites = tmp_path / "sites"
+    sites.mkdir()
+    net = tmp_path / "net.json"
+    net.write_text(json.dumps(NET))
+    launcher = QsLauncher(net)
+
+    def build(**kwargs):
+        return harness(sites_root=sites, quickstart_launcher=launcher, **kwargs)
+
+    yield SimpleNamespace(launcher=launcher, sites=sites, runs=runs_root, build=build)
+    launcher.close()
+
+
+@pytest.fixture
+def recorder():
+    r = Recorder()
+    yield r
+    r.close()
+
+
+@pytest.fixture
+def rec_manager(harness, recorder, tmp_path):
+    """A manager whose quickstart launcher only records (the binding checks)."""
+    (tmp_path / "sites").mkdir(exist_ok=True)
+    return harness(sites_root=tmp_path / "sites", quickstart_launcher=recorder).manager
+
+
+# --- helpers ----------------------------------------------------------------------------------
+
+def answered(m: ScanManager, timeout: float = ANSWER_WAIT) -> dict:
+    """The held answer once the watcher has read it (an attribute read: no poll of the slot)."""
+    assert wait_until(lambda: m.last_answer is not None, timeout), "no answer"
+    return m.last_answer
+
+
+def call(m: ScanManager, action: str = "start", **kwargs) -> dict:
+    run_id = m.start_quickstart(action, **kwargs)
+    ans = answered(m)
+    assert ans["run_id"] == run_id
+    return ans
+
+
+def wait_run(run_dir: Path) -> None:
+    assert wait_until(lambda: (run_dir / "run.json").is_file() and (run_dir / "tool-pgids").is_file(), 30)
+
+
+def call_ids(runs_root: Path) -> set[str]:
+    """The run ids that have any file in .quickstart/."""
+    ids = set()
+    for f in (runs_root / QDIR).iterdir() if (runs_root / QDIR).is_dir() else ():
+        for suffix in (".engine.log", ".json", ".pid"):
+            if f.name.endswith(suffix):
+                ids.add(f.name[:-len(suffix)])
+                break
+    return ids
+
+
+def removes(argv: list[str]) -> list[str]:
+    return [argv[i + 1] for i, a in enumerate(argv) if a == "--remove"]
+
+
+def ask_obj(token=TOKEN, *, cover=None, cover_new=None, site=SYNTH_SITE) -> dict:
+    # the engine's shapes (pen ruling 1a): choices and asked_again are lists; a cover ask's screen
+    # has no binds, preset or token of its own
+    screen = ({"lines": [f"  token: {token}"], "binds": {"site": site}, "preset": "scale", "token": token}
+              if cover is None else {"lines": [], "binds": None, "preset": None, "token": None})
+    return {"status": "ask", "rc": 2, "site": site, "proposal": None, "choices": [], "asked_again": [],
+            "screen": screen, "cover": cover, "cover_new": cover_new, "refusals": []}
+
+
+def cover_obj(*, cover_new=True) -> dict:
+    items = [{"site": "acme", "use": {"token": ACME_ACK, "again": "…", "binds": {}}},
+             {"site": "old", "use": None, "why": "not exactly"},
+             {"site": "beta", "use": {"token": BETA_ACK, "again": "…", "binds": {}}}]
+    return ask_obj(None, cover=items, cover_new={"again": "… --new-site"} if cover_new else None, site=None)
+
+
+def choose_obj(choices) -> dict:
+    return {"status": "choose", "rc": 2, "site": None, "screen": None, "choices": choices, "cover": None,
+            "cover_new": None}
+
+
+HELD_ID = "20261112_140000"                 # the id of a synthetic held call
+
+
+def held(obj, *, remove=(), new_site=False, use_site=None, token=None, run_id=HELD_ID) -> dict:
+    return {"run_id": run_id, "site": (obj or {}).get("site"), "object": obj, "rc": 2,
+            "finished_at": "2026-11-12T14:00:00+05:30", "remove": tuple(remove), "new_site": new_site,
+            "use_site": use_site, "token": token, "log_tail": None}
+
+
+def relaunch(m: ScanManager, obj: dict, **kwargs) -> None:
+    """Wait until the previous recorded call is read, then hold `obj` again."""
+    answered(m)
+    m.last_answer = held(obj, **kwargs)
+
+
+# --- the busy rule (pinned 2, 2b, 2c) ---------------------------------------------------------
+
+def test_start_quickstart_refuses_while_a_run_is_active(qs, runs_root, tmp_path):
+    h = qs.build()
+    m = h.manager
+    site, run_id = m.start(request())
+    assert wait_until(lambda: (runs_root / SITE / run_id / "run.json").is_file())
+    with pytest.raises(RunInProgress) as refused:
+        m.start_quickstart("start")
+    assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, run_id, True)
+    assert qs.launcher.calls == []
+    assert m.stop(site, run_id)
+
+    hold = tmp_path / "go"
+    qs.launcher.env["FAKE_QS_HOLD"] = str(hold)            # the reverse: a quickstart child is running
+    qs_id = m.start_quickstart("start")
+    with pytest.raises(RunInProgress) as refused:
+        m.start(request())
+    # this console's own call, before its run folder: here, so the refusal is never "another console's" (X NIT-5)
+    assert (refused.value.site, refused.value.run_id, refused.value.here) == (None, qs_id, True)
+    with pytest.raises(RunInProgress):
+        m.start_quickstart("start")
+    assert len(h.argvs) == 1 and len(qs.launcher.calls) == 1
+    hold.touch()
+    assert answered(m)["object"]["status"] == "ask"
+
+
+def test_both_refuse_a_run_this_process_did_not_start(qs, plants, runs_root):
+    h = qs.build()
+    m = h.manager
+    engine = plants.module_form()                          # -m scanengine.cli
+    old = plant_run(runs_root, OLD_ID, state="running", pid=engine.pid)
+    for start in (lambda: m.start(request()), lambda: m.start_quickstart("start")):
+        with pytest.raises(RunInProgress) as refused:
+            start()
+        assert (refused.value.site, refused.value.run_id, refused.value.here) == (SITE, OLD_ID, False)
+    assert m.running_run() == {"site": SITE, "run_id": OLD_ID, "here": False}
+
+    (old / "engine.pid").write_text(f"{dead_pid()}\n")
+    script_id = "20261101_090000"
+    plants.script_form(runs_root, OTHER_SITE, script_id)   # python …/bin/scan run
+    for start in (lambda: m.start(request()), lambda: m.start_quickstart("start")):
+        with pytest.raises(RunInProgress) as refused:
+            start()
+        assert (refused.value.site, refused.value.run_id) == (OTHER_SITE, script_id)
+    assert h.argvs == [] and qs.launcher.calls == []
+
+    (runs_root / OTHER_SITE / script_id / "engine.pid").write_text(f"{dead_pid()}\n")   # dead pids
+    assert m.running_run() is None
+    assert call(m)["object"]["status"] == "ask"
+    assert m.start(request())[1] == f"{RUN_ID}-2"          # the held call's files keep RUN_ID
+    assert engine.poll() is None                           # detection only: nothing was killed
+
+
+def test_the_identity_check_is_is_engine_argv(qs, plants, runs_root, monkeypatch):
+    m = qs.build().manager
+    sleeper = plants.sleeper()
+    run_dir = plant_run(runs_root, OLD_ID, state="running", pid=sleeper.pid)
+    seen = []
+
+    def says_engine(argv):
+        seen.append(argv)
+        return True
+
+    monkeypatch.setattr(quickstart_launch, "is_engine_argv", says_engine)
+    with pytest.raises(RunInProgress):
+        m.start_quickstart("start")
+    with pytest.raises(RunInProgress):
+        m.start(request())
+    assert seen and all(argv == manager_module._proc_argv(sleeper.pid) for argv in seen)
+
+    engine = plants.module_form()                          # an engine's argv, but the one check says no
+    (run_dir / "engine.pid").write_text(f"{engine.pid}\n")
+    monkeypatch.setattr(quickstart_launch, "is_engine_argv", lambda argv: False)
+    assert m.running_run() is None
+
+    monkeypatch.setattr(quickstart_launch, "is_engine_argv", says_engine)
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)    # an unreadable argv
+    seen.clear()
+    assert m.running_run() is None and seen == []
+
+    # no second copy of the rule in the manager: its one "scanengine.cli" is start()'s own argv
+    tree = ast.parse(Path(manager_module.__file__).read_text())
+    literals = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)]
+    assert literals.count("scanengine.cli") == 1
+    assert not hasattr(manager_module, "is_engine_argv")
+
+
+def test_a_recycled_pid_does_not_block(qs, plants, runs_root):
+    h = qs.build()
+    m = h.manager
+    sleeper = plants.sleeper()                             # no scanengine.cli in its argv
+    plant_run(runs_root, OLD_ID, state="running", pid=sleeper.pid)
+    marker = runs_root / QDIR / "20261101_070000.pid"
+    private_mkdir(marker.parent, exist_ok=True)
+    marker.write_text(f"{sleeper.pid}\n")                  # a marker naming it, too
+    assert m.running_run() is None
+    assert call(m)["object"]["status"] == "ask"
+    assert m.start(request())[1] == f"{RUN_ID}-2"          # the held call's files keep RUN_ID
+    assert sleeper.poll() is None and alive(sleeper.pid)   # nothing was killed
+
+
+def test_a_restarted_console_sees_a_live_quickstart_child(qs, runs_root, tmp_path):
+    m1 = qs.build().manager
+    hold = tmp_path / "go"
+    qs.launcher.env["FAKE_QS_HOLD"] = str(hold)            # between launch and answer
+    run_id = m1.start_quickstart("start")
+    child = qs.launcher.procs[-1]
+    marker = call_paths(runs_root, run_id).pid
+    assert marker.read_text().strip() == str(child.pid)
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+    assert m1.quickstart_phase() == {"phase": "starting", "site": None, "run_id": run_id, "here": True}
+
+    h2 = qs.build()
+    m2 = h2.manager                                        # the restarted console
+    for start in (lambda: m2.start(request()), lambda: m2.start_quickstart("start")):
+        with pytest.raises(RunInProgress) as refused:
+            start()
+        assert refused.value.run_id == run_id
+    assert m2.quickstart_phase() == {"phase": "starting", "site": None, "run_id": run_id, "here": False}
+    assert h2.argvs == [] and len(qs.launcher.calls) == 1
+
+    hold.touch()
+    assert answered(m1)["object"]["status"] == "ask"
+    assert not marker.exists()
+    assert m2.quickstart_phase()["phase"] == "idle"
+
+
+# --- the slot's site and Stop (pinned 2d, C1) -------------------------------------------------
+
+def test_classic_stop_reaches_a_quickstart_child(qs, runs_root):
+    m = qs.build().manager
+    ask = call(m)
+    site, token = ask["site"], ask["object"]["screen"]["token"]
+    run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
+    run_dir = runs_root / site / run_id
+    wait_run(run_dir)
+    assert m.active() == (site, run_id)
+    assert m.stop(site, run_id) is True
+    ran = answered(m)
+    assert ran["object"]["status"] == "ran" and ran["site"] == site
+    assert json.loads((run_dir / "run.json").read_text())["state"] == "stopped"
+    assert qs.launcher.procs[-1].poll() is not None
+
+
+def test_same_second_run_id_elsewhere_does_not_confuse_the_slot(qs, plants, runs_root):
+    m = qs.build().manager
+    ask = call(m)
+    site, token = ask["site"], ask["object"]["screen"]["token"]
+    run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
+    child = qs.launcher.procs[-1]
+    wait_run(runs_root / site / run_id)                    # no poll yet: the slot is unresolved
+    engine = plants.module_form()
+    plant = plant_run(runs_root, run_id, site=FIRST_SITE, state="running", pid=engine.pid)
+    assert FIRST_SITE < site                               # the plant's folder is met first
+    assert m.active() == (site, run_id)
+    assert m.running_run() == {"site": site, "run_id": run_id, "here": True}
+    assert m.stop(FIRST_SITE, run_id) is False             # the plant: an engine still lives, refused
+    assert child.poll() is None and engine.poll() is None
+    assert m.stop(site, run_id) is True
+    assert answered(m)["object"]["status"] == "ran"
+    assert json.loads((runs_root / site / run_id / "run.json").read_text())["state"] == "stopped"
+    assert json.loads((plant / "run.json").read_text())["state"] == "running"
+    assert engine.poll() is None
+
+
+def test_run_id_is_unique_across_sites(qs, runs_root):
+    m = qs.build().manager
+    (runs_root / "x" / RUN_ID).mkdir(parents=True)         # the clock's id, taken in another site
+    first = call(m)
+    assert first["run_id"] == f"{RUN_ID}-2"
+    assert f"{RUN_ID}-2" in call_ids(runs_root)            # the held ask's log is in .quickstart
+    second = call(m)
+    assert second["run_id"] == f"{RUN_ID}-3"
+
+
+def test_the_child_gets_the_consoles_folders(qs, runs_root, harness, recorder, tmp_path, monkeypatch):
+    h = qs.build()
+    ask = call(h.manager)
+    env = qs.launcher.envs[-1]
+    assert env["SCAN_RUNS_DIR"] == str(runs_root) and env["SCAN_SITES_DIR"] == str(qs.sites)
+    assert (qs.sites / ask["site"] / "site.yml").is_file()     # the fake's site lands under the sites root
+    site, run_id = h.manager.start(request())
+    assert h.envs[-1]["SCAN_SITES_DIR"] == str(qs.sites)       # the classic child too
+    assert wait_until(lambda: (runs_root / SITE / run_id / "run.json").is_file())
+    assert h.manager.stop(site, run_id)                          # one scan at a time, in tests too
+
+    monkeypatch.setenv("SCAN_SITES_DIR", "/elsewhere")        # no sites root: the env as it is
+    old = harness(quickstart_launcher=recorder)
+    old.manager.start_quickstart("start")
+    assert recorder.envs[-1]["SCAN_SITES_DIR"] == "/elsewhere"
+    answered(old.manager)
+    monkeypatch.delenv("SCAN_SITES_DIR")
+    old.manager.start_quickstart("start")
+    assert "SCAN_SITES_DIR" not in recorder.envs[-1]
+
+
+# --- the log and .quickstart/ (pinned 12, M1, M2) ---------------------------------------------
+
+def test_the_log_moves_into_the_site_and_quickstart_is_pruned(qs, runs_root):
+    m = qs.build().manager
+    ask = call(m)
+    site, token, first = ask["site"], ask["object"]["screen"]["token"], ask["run_id"]
+    assert call_ids(runs_root) == {first}                  # the held ask's log only
+    run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
+    paths = call_paths(runs_root, run_id)
+    site_log = runs_root / site / f".{run_id}.engine.log"
+    wait_run(runs_root / site / run_id)
+    assert paths.log.is_file() and not site_log.exists()   # nothing has looked at the slot yet
+    assert m.active() == (site, run_id)                    # the first match moves the log
+    assert site_log.is_file() and not paths.log.exists()
+    assert paths.answer.exists()                           # the child's stdout is still open on it
+    with open(site_log, "a") as log:
+        log.write("engine: a line in the moved log\n")
+    assert "a line in the moved log" in m.log_tail(site, run_id)
+    assert purge.classify(site_log.name) == "raw"
+    assert purge._belongs_to(site_log.name) == (run_id, True)
+    assert m.stop(site, run_id)
+    assert answered(m)["object"]["status"] == "ran"
+    assert "a line in the moved log" in site_log.read_text()
+    assert call_ids(runs_root) == {first}                  # the ran call left nothing in .quickstart
+
+    third = call(m)["run_id"]                              # the next call prunes the old ask's log
+    assert call_ids(runs_root) == {third}
+    stray = call_paths(runs_root, "20261101_060000")       # a dead call with no run folder
+    stray.answer.write_text("{}")
+    stray.log.write_text("scan: old\n")
+    m.recover()
+    assert call_ids(runs_root) == {third}
+    assert site_log.is_file()
+
+
+def test_the_log_moves_with_no_poll_before_the_child_exits(qs, runs_root):
+    m = qs.build().manager
+    ask = call(m)
+    site, token = ask["site"], ask["object"]["screen"]["token"]
+    qs.launcher.env["FAKE_FINISH"] = "1"
+    run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
+    ran = answered(m)                                      # attribute reads only: no slot poll
+    assert ran["object"]["status"] == "ran" and ran["rc"] == 0
+    paths = call_paths(runs_root, run_id)
+    assert (runs_root / site / f".{run_id}.engine.log").is_file()
+    assert not paths.log.exists() and not paths.answer.exists() and not paths.pid.exists()
+
+
+def test_a_child_that_outlives_a_console_restart_keeps_its_log(qs, runs_root):
+    m1 = qs.build().manager
+    ask = call(m1)
+    site, token = ask["site"], ask["object"]["screen"]["token"]
+    run_id = "20261112_150000"                             # launched by a console that is gone now
+    paths = call_paths(runs_root, run_id)
+    argv = build_argv(sys.executable, run_id, token=token)
+    child = launch([argv[0], FAKE, *argv[1:]], paths.answer, paths.log,
+                   {**os.environ, "SCAN_RUNS_DIR": str(runs_root), "SCAN_SITES_DIR": str(qs.sites),
+                    **qs.launcher.env})
+    qs.launcher.procs.append(child)                        # killed at teardown
+    paths.pid.write_text(f"{child.pid}\n")
+    run_dir = runs_root / site / run_id
+    wait_run(run_dir)
+    site_log = runs_root / site / f".{run_id}.engine.log"
+
+    m2 = qs.build().manager
+    assert m2.recover() == []                              # its engine lives: left alone
+    assert site_log.is_file() and not paths.log.exists()   # the log moved, never deleted
+    assert paths.answer.exists() and paths.pid.exists()    # M1: the live child's files stay
+    with pytest.raises(RunInProgress):
+        m2.start_quickstart("start")
+
+    os.kill(child.pid, signal.SIGINT)
+    child.wait(timeout=30)
+    assert m2.recover() == []                              # the fake wrote its own stop
+    assert site_log.is_file()
+    assert not paths.answer.exists() and not paths.pid.exists()
+    assert json.loads((run_dir / "run.json").read_text())["state"] == "stopped"
+
+
+def test_a_poll_while_running_keeps_the_answer_file(qs, runs_root):
+    m = qs.build().manager
+    ask = call(m)
+    site, token = ask["site"], ask["object"]["screen"]["token"]
+    run_id = m.start_quickstart("confirm", ack=token, answer=ask["run_id"])
+    child = qs.launcher.procs[-1]
+    paths = call_paths(runs_root, run_id)
+    wait_run(runs_root / site / run_id)                    # the fake waits here until SIGINT
+    assert m.quickstart_phase() == {"phase": "running", "site": site, "run_id": run_id, "here": True}
+    assert paths.answer.exists() and not paths.log.exists()
+    os.kill(child.pid, signal.SIGINT)                      # release it
+    ran = answered(m)
+    assert m.quickstart_phase() == {"phase": "answered", "site": site, "run_id": run_id, "here": True}
+    assert ran["object"]["status"] == "ran"                # written into the file the watcher read
+    assert (runs_root / site / f".{run_id}.engine.log").is_file()
+    assert not paths.answer.exists()
+
+
+# --- the watcher (pinned 3, QSPN-WIDEN-2) -----------------------------------------------------
+
+@pytest.mark.parametrize("mode,status", [("ask", "ask"), ("choose", "choose"), ("refused", "refused")])
+def test_watch_keeps_the_answer_object(qs, runs_root, mode, status):
+    m = qs.build().manager
+    qs.launcher.env["FAKE_QS"] = mode
+    ans = call(m)
+    obj = ans["object"]
+    assert isinstance(obj, dict) and obj["status"] == status
+    assert ans["rc"] == obj["rc"] == 2
+    assert ans["site"] == (obj["site"] or None)
+    assert ans["log_tail"] is None
+    assert (ans["remove"], ans["new_site"], ans["use_site"], ans["token"]) == ((), False, None, None)
+    assert isinstance(ans["finished_at"], str) and ans["finished_at"]
+    assert m.last_error is None                            # an answer is not an error
+    paths = call_paths(runs_root, ans["run_id"])
+    assert not paths.answer.exists() and not paths.pid.exists()
+    assert m.quickstart_phase()["phase"] == "answered"
+
+
+@pytest.mark.parametrize("mode", ["none", "garbled", "crash"])
+def test_no_or_garbled_stdout_is_none_with_log_tail(qs, mode):
+    m = qs.build().manager
+    qs.launcher.env["FAKE_QS"] = mode
+    ans = call(m)
+    assert ans["object"] is None
+    assert isinstance(ans["log_tail"], str) and ans["log_tail"].strip()
+    assert m.last_error is None
+
+
+@pytest.mark.parametrize("text", [
+    json.dumps([{"status": "ask", "rc": 2}]),
+    json.dumps({"status": "maybe", "rc": 2}),
+    json.dumps({"status": "ask", "rc": "2"}),
+    json.dumps({"status": "ask", "rc": True}),
+    json.dumps({"status": "ask", "rc": 2, "pad": "a" * (5 * 1024 * 1024)}),
+    "{}\n{}",
+])
+def test_answer_that_is_not_a_contract_object_is_none(rec_manager, recorder, text):
+    recorder.answer = text.encode()
+    ans = call(rec_manager)
+    assert ans["object"] is None
+    assert ans["log_tail"].strip()
+
+
+def test_an_answer_just_under_the_cap_counts(rec_manager, recorder):
+    obj = {"status": "refused", "rc": 2, "pad": ""}
+    obj["pad"] = "a" * (manager_module.ANSWER_MAX - len(json.dumps(obj)))
+    recorder.answer = json.dumps(obj).encode()
+    assert len(recorder.answer) == manager_module.ANSWER_MAX == 4 * 1024 * 1024
+    assert call(rec_manager)["object"]["status"] == "refused"
+
+
+def test_a_widened_status_is_not_a_contract_answer(rec_manager, recorder):
+    recorder.answer = json.dumps({**ask_obj(), "status": "widened"}).encode()
+    ans = call(rec_manager)
+    assert ans["object"] is None and ans["log_tail"].strip()
+
+
+# --- the binding checks (pinned 5, 6, 14; F2, F8) ---------------------------------------------
+
+def test_confirm_binds_to_the_held_ask(rec_manager, recorder):
+    m = rec_manager
+    with pytest.raises(StaleAnswer):                       # no held answer
+        m.start_quickstart("confirm", ack=TOKEN, answer=HELD_ID)
+    m.last_answer = held(ask_obj(), remove=(OTHER,))
+    for ack in (STALE, "tök-one", "\udcff", None, "", TOKEN + " ", 7):
+        with pytest.raises(StaleAnswer):
+            m.start_quickstart("confirm", ack=ack, answer=HELD_ID)
+    for obj in (choose_obj([{"cidr": NET["cidr"], "remove": [OTHER]}]),
+                {**ask_obj(), "status": "refused"}, ask_obj(None), ask_obj(""), None):
+        m.last_answer = held(obj)
+        with pytest.raises(StaleAnswer):
+            m.start_quickstart("confirm", ack=TOKEN, answer=HELD_ID)
+    m.last_answer = held(ask_obj())
+    with pytest.raises(StaleAnswer):
+        m.start_quickstart("continue", ack=TOKEN, answer=HELD_ID)          # no such action
+    assert recorder.calls == []
+
+    m.last_answer = held(ask_obj(), remove=(OTHER,))
+    run_id = m.start_quickstart("confirm", ack=TOKEN, answer=HELD_ID)
+    assert recorder.calls[-1] == build_argv(sys.executable, run_id, remove=(OTHER,), token=TOKEN)
+    assert recorder.calls[-1][-4:] == ["--remove", OTHER, "--i-am-authorised", TOKEN]
+
+
+def test_two_confirms_launch_once(rec_manager, recorder):
+    m = rec_manager
+    m.last_answer = held(ask_obj())
+    barrier = threading.Barrier(2)
+    results = []
+
+    def click():
+        barrier.wait()
+        try:
+            results.append(m.start_quickstart("confirm", ack=TOKEN, answer=HELD_ID))
+        except (RunInProgress, StaleAnswer) as exc:
+            results.append(type(exc))
+
+    threads = [threading.Thread(target=click) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert len(recorder.calls) == 1
+    assert len(results) == 2                                           # both answered
+    assert sum(isinstance(r, str) for r in results) == 1
+    assert [r for r in results if not isinstance(r, str)][0] in (RunInProgress, StaleAnswer)
+
+
+def test_choose_sends_that_choices_remove_only(rec_manager, recorder):
+    m = rec_manager
+    choices = [{"cidr": NET["cidr"], "remove": [OTHER, THIRD]}, {"cidr": OTHER, "remove": [NET["cidr"]]}]
+    m.last_answer = held(choose_obj(choices), remove=(THIRD,))
+    run_id = m.start_quickstart("choose", cidr=NET["cidr"], ack=TOKEN, site="acme", answer=HELD_ID)
+    argv = recorder.calls[-1]
+    assert argv == build_argv(sys.executable, run_id, remove=(OTHER, THIRD))
+    assert removes(argv) == [OTHER, THIRD] and "--i-am-authorised" not in argv
+    calls = len(recorder.calls)
+    for cidr in (THIRD, None, "", NET["cidr"] + " ", ["192.0.2.0/24"]):
+        relaunch(m, choose_obj(choices))
+        with pytest.raises(StaleAnswer):
+            m.start_quickstart("choose", cidr=cidr, answer=HELD_ID)
+    for bad in ([{"cidr": NET["cidr"], "remove": ["192.0.2.0/24 --new-site"]}],
+                [{"cidr": NET["cidr"], "remove": ["not-a-cidr"]}],
+                [{"cidr": NET["cidr"], "remove": OTHER}], "nope", None):
+        m.last_answer = held(choose_obj(bad))
+        with pytest.raises(StaleAnswer):
+            m.start_quickstart("choose", cidr=NET["cidr"], answer=HELD_ID)
+    m.last_answer = held(ask_obj())
+    with pytest.raises(StaleAnswer):                       # choose against an ask
+        m.start_quickstart("choose", cidr=NET["cidr"], answer=HELD_ID)
+    assert len(recorder.calls) == calls
+
+
+def test_use_site_binds_to_the_held_cover_list(rec_manager, recorder):
+    m = rec_manager
+    m.last_answer = held(cover_obj(), remove=(OTHER,))
+    form_site = "".join(["ac", "me"])                      # equal to the held name, not the same str
+    run_id = m.start_quickstart("use_site", site=form_site, ack=ACME_ACK, answer=HELD_ID)
+    argv = recorder.calls[-1]
+    assert argv == build_argv(sys.executable, run_id, remove=(OTHER,), use_site="acme", token=ACME_ACK)
+    assert argv[-6:] == ["--remove", OTHER, "--use-site", "acme", "--i-am-authorised", ACME_ACK]
+    calls = len(recorder.calls)
+    for site, ack in (("nobody", ACME_ACK), ("old", ACME_ACK), ("old", None), ("acme", BETA_ACK),
+                      ("acme", "tök-acme"), ("acme", None), ("acme", STALE), (None, ACME_ACK)):
+        relaunch(m, cover_obj(), remove=(OTHER,))
+        with pytest.raises(StaleAnswer):
+            m.start_quickstart("use_site", site=site, ack=ack, answer=HELD_ID)
+    m.last_answer = held(ask_obj())                        # a plain ask has no list to use
+    with pytest.raises(StaleAnswer):
+        m.start_quickstart("use_site", site="acme", ack=TOKEN, answer=HELD_ID)
+    assert len(recorder.calls) == calls
+
+
+def test_new_site_then_confirm_repeats_new_site(qs, runs_root):
+    m = qs.build().manager
+    qs.launcher.env["FAKE_QS"] = "choose"
+    qs.launcher.env["FAKE_QS_COVERED"] = json.dumps([{"site": "acme", "allow": NET["cidr"]}])
+    assert call(m)["object"]["status"] == "choose"
+    choose = m.last_answer
+    cover = call(m, "choose", cidr=NET["cidr"], answer=choose["run_id"])
+    assert cover["object"]["cover"] and cover["remove"] == (OTHER,)
+    new = call(m, "new_site", answer=cover["run_id"])
+    assert qs.launcher.calls[-1][8:] == ["--remove", OTHER, "--new-site"]
+    assert new["new_site"] is True and new["remove"] == (OTHER,)
+    t2 = new["object"]["screen"]["token"]
+    assert new["object"]["status"] == "ask" and new["object"]["cover"] is None and t2
+    qs.launcher.env["FAKE_FINISH"] = "1"
+    ran = call(m, "confirm", ack=t2, answer=new["run_id"])
+    assert qs.launcher.calls[-1][8:] == ["--remove", OTHER, "--new-site", "--i-am-authorised", t2]
+    assert ran["object"]["status"] == "ran" and ran["site"] == new["site"]
+    assert ran["new_site"] is True and ran["token"] == t2
+
+
+def test_cover_actions_refused_where_the_contract_offers_none(rec_manager, recorder):
+    m = rec_manager
+    m.last_answer = held(cover_obj(cover_new=False))
+    with pytest.raises(StaleAnswer):                       # the site cap: no new site offered
+        m.start_quickstart("new_site", answer=HELD_ID)
+    m.last_answer = held(cover_obj())
+    with pytest.raises(StaleAnswer, match="Choose one of the listed sites"):    # F8
+        m.start_quickstart("confirm", ack=ACME_ACK, answer=HELD_ID)
+    m.last_answer = held(ask_obj())
+    with pytest.raises(StaleAnswer):                       # a plain ask offers no new site
+        m.start_quickstart("new_site", answer=HELD_ID)
+    assert recorder.calls == []
+    m.last_answer = held(cover_obj(), remove=(OTHER,))
+    run_id = m.start_quickstart("new_site", ack=ACME_ACK, answer=HELD_ID)
+    assert recorder.calls[-1] == build_argv(sys.executable, run_id, remove=(OTHER,), new_site=True)
+
+
+# --- test infra: a held test that fails leaves no fake behind (pen 21:1x, brief (C)) -------------
+
+def test_a_failing_held_test_leaves_no_fake_tool(qs, runs_root):
+    """The fake's `sleep 300` is in its own session (pid == pgid, as a real tool is), so killing the fake's
+    group does not reach it: a held test that fails before it stops its scan must still leave nothing, and
+    QsLauncher.close() is the teardown every such test has."""
+    m = qs.build().manager
+    ask = call(m)
+    run_id = m.start_quickstart("confirm", ack=ask["object"]["screen"]["token"], answer=ask["run_id"])
+    run_dir = runs_root / ask["site"] / run_id
+    wait_run(run_dir)
+    tool = int((run_dir / "tool-pgids").read_text().split()[0])
+    engine = qs.launcher.procs[-1]
+    assert os.getpgid(tool) == tool != engine.pid and alive(tool)
+    try:
+        with pytest.raises(AssertionError):
+            try:
+                raise AssertionError("a held test fails before it stops its scan")
+            finally:
+                qs.launcher.close()                     # what the fixture's teardown runs
+        assert engine.poll() is not None
+        gone = wait_until(lambda: not alive(tool), 10)
+    finally:
+        if alive(tool):                                 # never leave it behind, even when this pin fails
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(tool, signal.SIGKILL)
+    assert gone, "the fake tool's own session outlived QsLauncher.close()"
+
+
+# --- restart and the last thing that happened (pinned 10) -------------------------------------
+
+def test_restart_treats_a_quickstart_run_like_a_classic_one(qs, runs_root):
+    m1 = qs.build().manager
+    ask = call(m1)
+    site, token = ask["site"], ask["object"]["screen"]["token"]
+    run_id = m1.start_quickstart("confirm", ack=token, answer=ask["run_id"])
+    child = qs.launcher.procs[-1]
+    run_dir = runs_root / site / run_id
+    wait_run(run_dir)
+    tool = int((run_dir / "tool-pgids").read_text().split()[0])
+
+    m2 = qs.build().manager                                # the restarted console
+    assert m2.running_run() == {"site": site, "run_id": run_id, "here": False}
+    assert m2.quickstart_phase() == {"phase": "running", "site": site, "run_id": run_id, "here": False}
+    assert m2.recover() == []                              # its engine lives
+    assert json.loads((run_dir / "run.json").read_text())["state"] == "running"
+    assert child.poll() is None
+
+    os.killpg(child.pid, signal.SIGKILL)                   # the engine dies without a word
+    assert answered(m1)["object"] is None
+    assert alive(tool)
+    assert m2.running_run() is None
+    assert m2.recover() == [run_id]
+    assert json.loads((run_dir / "run.json").read_text())["state"] == "interrupted"
+    assert wait_until(lambda: not alive(tool))
+
+
+def test_start_and_start_quickstart_clear_each_others_last_thing(qs, runs_root):
+    m = qs.build(engine=False).manager                     # a classic child that exits at once
+    m.last_error = "the last run's refusal"
+    call(m)
+    assert m.last_error is None and m.last_answer is not None
+    m.start(request())
+    assert m.last_answer is None
+    assert wait_until(lambda: m.last_error is not None)    # no run folder: the classic refusal
+    m.start_quickstart("start")
+    assert m.last_error is None
+    assert answered(m)["object"]["status"] == "ask"
+
+
+# --- pen xhigh review of c9171f1 (APPROVE-WITH-MINORS) -----------------------------------------
+
+class ExitedProc:
+    """Popen-shaped, no process behind it: poll() says the child has exited, wait() blocks until
+    released, so the test holds open the window in which the watcher has not read the answer
+    (the reviewer's probe, MINOR-1)."""
+
+    def __init__(self, pid: int):
+        self.pid, self.returncode, self.go = pid, 2, threading.Event()
+
+    def poll(self):
+        return 2
+
+    def wait(self, timeout=None):
+        self.go.wait(30)
+        return 2
+
+
+class HeldProc:
+    """Popen-shaped, no process behind it: alive (poll() None) until released; then exited."""
+
+    def __init__(self, pid: int):
+        self.pid, self.returncode, self.go = pid, None, threading.Event()
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self.go.wait(30)
+        self.returncode = 2
+        return 2
+
+
+class RaisingProc:
+    """Popen-shaped: still running as far as poll() can tell, and wait() raises."""
+
+    def __init__(self, pid: int):
+        self.pid, self.returncode = pid, None
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        raise OSError("wait failed (test)")
+
+
+@pytest.fixture
+def stubs():
+    """The Popen-shaped stubs a test hands out; every one is released at teardown."""
+    made = []
+    yield made
+    for proc in made:
+        if hasattr(proc, "go"):
+            proc.go.set()
+
+
+def stub_launcher(stubs, make, answer_obj=None, *, log_text="", run_site=None, runs_root=None):
+    """A quickstart launcher that starts no process: it writes the answer file (the object as JSON,
+    or nothing), the log, and optionally the run folder of `run_site` with the stub's pid as its
+    engine.pid, as the engine would, and returns `make(pid)`."""
+    def launcher(argv, out_path, log_path, env):
+        run_id = argv[argv.index("--run-id") + 1]
+        proc = make(dead_pid())
+        private_mkdir(Path(out_path).parent, exist_ok=True)
+        obj = answer_obj(run_id) if callable(answer_obj) else answer_obj
+        Path(out_path).write_text("" if obj is None else json.dumps(obj))
+        Path(log_path).write_text(log_text)
+        if run_site is not None:
+            run_dir = runs_root / run_site / run_id
+            run_dir.mkdir(parents=True)
+            (run_dir / "engine.pid").write_text(f"{proc.pid}\n")
+        stubs.append(proc)
+        return proc
+    return launcher
+
+
+def test_an_exited_child_with_its_answer_unread_keeps_the_slot(harness, stubs, tmp_path):
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, ExitedProc, ask_obj(), log_text="engine: asked\n")).manager
+    m.start_quickstart("start")
+    for start in (lambda: m.start_quickstart("start"), lambda: m.start(request())):
+        with pytest.raises(RunInProgress):
+            start()
+    assert m.running_run()["here"] is True
+    assert len(stubs) == 1                                 # no second child in the window
+    stubs[0].go.set()
+    ans = answered(m, 30)
+    assert ans["object"] is not None and ans["object"]["screen"]["token"] == TOKEN   # the answer survived
+
+
+def test_a_watcher_whose_wait_raises_keeps_the_slot(harness, stubs, tmp_path, caplog):
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, RaisingProc, ask_obj())).manager
+    run_id = m.start_quickstart("start")
+    assert wait_until(lambda: "waiting for the child failed" in caplog.text)
+    assert not wait_until(lambda: m.last_answer is not None or m.running_run() is None, 1.0)
+    with pytest.raises(RunInProgress) as refused:          # never freed on an exception
+        m.start_quickstart("start")
+    assert refused.value.run_id == run_id
+    assert call_paths(m.runs_root, run_id).answer.exists()
+
+
+def test_an_unreadable_command_line_never_deletes_a_calls_files(rec_manager, recorder, plants, runs_root,
+                                                                monkeypatch):
+    sleeper = plants.sleeper()                             # a live pid
+    paths = call_paths(runs_root, "20261101_060000")
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("{}")
+    paths.log.write_text("scan: an earlier call\n")
+    paths.pid.write_text(f"{sleeper.pid}\n")
+    real_argv = manager_module._proc_argv
+    monkeypatch.setattr(manager_module, "_proc_argv", lambda pid: None)    # its cmdline cannot be read
+    rec_manager.recover()
+    assert paths.answer.exists() and paths.log.exists() and paths.pid.exists()
+    rec_manager.start_quickstart("start")                  # M5: an unreadable argv refuses no start
+    answered(rec_manager)
+    assert paths.answer.exists() and paths.log.exists() and paths.pid.exists()
+    monkeypatch.setattr(manager_module, "_proc_argv", real_argv)    # readable, and not an engine: gone
+    rec_manager.recover()
+    assert not paths.answer.exists() and not paths.log.exists() and not paths.pid.exists()
+
+
+def test_the_slot_lock_serialises_two_consoles(rec_manager, recorder, runs_root):
+    lock = runs_root / QDIR / ".slot.lock"
+    private_mkdir(lock.parent, exist_ok=True)
+    classic = rec_manager.launcher                         # the Harness: its argvs are the classic launches
+    for start, launched in ((lambda: rec_manager.start_quickstart("start"), lambda: len(recorder.calls)),
+                            (lambda: rec_manager.start(request()), lambda: len(classic.argvs))):
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)  # another console holds the slot lock
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        done = threading.Event()
+        thread = threading.Thread(target=lambda: (start(), done.set()), daemon=True)
+        thread.start()
+        try:
+            assert not done.wait(0.5)                      # it waits: no busy check, no launch yet
+            assert launched() == 0
+        finally:
+            os.close(fd)                                   # released: the start goes ahead
+        thread.join(30)
+        assert done.is_set() and launched() == 1
+        if not classic.argvs:
+            answered(rec_manager)                          # the quickstart call's slot is free again
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+
+
+def test_confirm_sends_the_held_token_not_the_forms(rec_manager, recorder):
+    held_token = "".join(["tok-", "held"])
+    form_ack = "".join(["tok-", "held"])
+    assert form_ack == held_token and form_ack is not held_token
+    rec_manager.last_answer = held(ask_obj(held_token))
+    rec_manager.start_quickstart("confirm", ack=form_ack, answer=HELD_ID)
+    assert recorder.calls[-1][-1] is held_token
+
+
+def test_after_the_reap_the_site_comes_from_the_answer_not_the_pid(harness, stubs, runs_root, tmp_path):
+    (tmp_path / "sites").mkdir()
+    real = "net-real"
+
+    def ran(run_id):
+        return {**ask_obj(), "status": "ran", "rc": 0, "site": real, "run_dir": str(runs_root / real / run_id)}
+
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ran, log_text="engine: ran\n",
+                                                  run_site=real, runs_root=runs_root)).manager
+    run_id = m.start_quickstart("start")                   # no poll from here on
+    recycled = runs_root / FIRST_SITE / run_id             # met first, and its engine.pid is that pid now
+    recycled.mkdir(parents=True)
+    (recycled / "engine.pid").write_text(f"{stubs[0].pid}\n")
+    stubs[0].go.set()
+    ans = answered(m, 30)
+    assert ans["site"] == real
+    assert (runs_root / real / f".{run_id}.engine.log").read_text() == "engine: ran\n"
+    assert not (runs_root / FIRST_SITE / f".{run_id}.engine.log").exists()
+
+
+def test_an_answerless_call_keeps_the_slots_site(harness, stubs, runs_root, tmp_path):
+    (tmp_path / "sites").mkdir()
+    real = "net-real"
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, None, log_text="engine: died\n",
+                                                  run_site=real, runs_root=runs_root)).manager
+    run_id = m.start_quickstart("start")
+    assert m.active() == (real, run_id)                    # resolved while it ran
+    stubs[0].go.set()
+    ans = answered(m, 30)
+    assert ans["object"] is None and ans["site"] == real
+    assert "engine: died" in ans["log_tail"]
+    assert (runs_root / real / f".{run_id}.engine.log").is_file()
+
+
+def _gate_engine_log_reads(monkeypatch):
+    """Hold every read of an engine log until released: the watcher's window, made visible."""
+    gate, entered = threading.Event(), threading.Event()
+    real_read = Path.read_text
+
+    def slow_read(self, *args, **kwargs):
+        if self.name.endswith(".engine.log"):
+            entered.set()
+            gate.wait(30)
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", slow_read)
+    return gate, entered
+
+
+def _short_child_launcher(log_text="scan: refused (test)\n"):
+    """A classic launcher whose child is a real `python -c pass` that exits at once, its log written."""
+    def launcher(argv, log_path, env):
+        private_mkdir(Path(log_path).parent, exist_ok=True)
+        Path(log_path).write_text(log_text)
+        return subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return launcher
+
+
+def test_a_classic_refusal_is_held_before_the_slot_frees(runs_root, monkeypatch):
+    m = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    m.start(request())
+    try:
+        assert entered.wait(10)                            # the child is dead, its words being read
+        seen = (m.running_run(), m.last_error)             # a poll here must not free the slot
+    finally:
+        gate.set()
+    assert seen[0] is not None and seen[0]["here"] is True and seen[1] is None
+    assert wait_until(lambda: m.running_run() is None)
+    assert m.last_error == "scan: refused (test)"         # set before the slot was seen free
+
+
+def test_a_classic_watcher_never_writes_a_newer_runs_error(runs_root, monkeypatch):
+    m = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    m.start(request())
+    newer = {"site": SITE, "run_id": "20261112_150000", "proc": subprocess.Popen(
+        [sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)}
+    try:
+        assert entered.wait(10)
+        with m._lock:
+            m._active = newer                              # a newer run holds the slot by now
+    finally:
+        gate.set()
+    newer["proc"].wait(30)
+    assert not wait_until(lambda: m.last_error is not None, 1.0)
+    assert m._active is newer                              # and its slot is left alone
+
+
+def test_a_dead_answerless_child_is_matched_before_its_reap(harness, runs_root, tmp_path):
+    """The reviewer's pin: a child that dies with no answer and no poll, its run folder there: its
+    log lands in that site, found by the pid match made before the reap."""
+    (tmp_path / "sites").mkdir()
+
+    def launcher(argv, out_path, log_path, env):
+        run_id = argv[argv.index("--run-id") + 1]
+        private_mkdir(Path(out_path).parent, exist_ok=True)
+        Path(out_path).write_text("")
+        Path(log_path).write_text("engine: died\n")
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"],
+                                stdin=subprocess.DEVNULL)
+        run_dir = runs_root / "net-real" / run_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "engine.pid").write_text(f"{proc.pid}\n")
+        return proc
+
+    m = harness(sites_root=tmp_path / "sites", quickstart_launcher=launcher).manager
+    run_id = m.start_quickstart("start")                   # no poll from here on
+    ans = answered(m, 30)
+    assert ans["object"] is None and ans["site"] == "net-real"
+    assert (runs_root / "net-real" / f".{run_id}.engine.log").read_text() == "engine: died\n"
+
+
+def test_a_raising_before_reap_check_is_no_match(harness, stubs, tmp_path, monkeypatch):
+    (tmp_path / "sites").mkdir()
+
+    def broken_waitid(*args):
+        raise RuntimeError("waitid broke (test)")
+
+    monkeypatch.setattr(os, "waitid", broken_waitid)
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ask_obj())).manager
+    m.start_quickstart("start")
+    stubs[0].go.set()
+    assert answered(m, 30)["object"]["status"] == "ask"   # the watcher carried on
+
+
+def test_recover_prunes_under_the_slot_flock(rec_manager, plants, runs_root):
+    paths = call_paths(runs_root, "20261101_070000")       # console B: launched, marker not written yet
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.log.write_text("scan: b's live call\n")
+    fd = os.open(runs_root / QDIR / ".slot.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)                         # B holds the slot lock meanwhile
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (rec_manager.recover(), done.set()), daemon=True)
+    try:
+        thread.start()
+        assert not done.wait(0.5)                          # A's recover waits for it
+        assert paths.answer.exists() and paths.log.exists()
+        child = plants.module_form()
+        paths.pid.write_text(f"{child.pid}\n")            # B writes its marker, then lets go
+    finally:
+        os.close(fd)
+    assert done.wait(10)
+    assert paths.answer.exists() and paths.log.exists() and paths.pid.exists()   # a live call: kept
+
+
+def test_a_classic_start_marks_the_slot_for_another_console(plants, recorder, runs_root):
+    a = ScanManager(runs_root, launcher=lambda argv, log_path, env: plants.module_form(), clock=CLOCK)
+    site, run_id = a.start(request())                      # an engine-shaped child, no run folder yet
+    child = plants.procs[-1]
+    marker = call_paths(runs_root, run_id).pid
+    assert marker.read_text().strip() == str(child.pid)
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+    classic = []
+
+    def b_launcher(argv, log_path, env):
+        classic.append(argv)
+        return subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
+
+    b = ScanManager(runs_root, launcher=b_launcher, quickstart_launcher=recorder, clock=CLOCK)
+    for start in (lambda: b.start(request()), lambda: b.start_quickstart("start")):
+        with pytest.raises(RunInProgress) as refused:
+            start()
+        assert refused.value.run_id == run_id
+    assert classic == [] and recorder.calls == []
+    assert a.stop(site, run_id)                            # SIGINT: the held fake exits
+    assert wait_until(lambda: not marker.exists())         # the classic watcher took its marker
+
+
+def test_a_classic_run_id_never_reuses_a_calls_files(qs, runs_root):
+    m = qs.build().manager
+    ask = call(m)                                          # the held ask's log: .quickstart/<RUN_ID>.engine.log
+    assert ask["run_id"] == RUN_ID and RUN_ID in call_ids(runs_root)
+    assert m.start(request())[1] == f"{RUN_ID}-2"
+
+
+def test_a_held_slot_lock_is_a_refusal_not_a_wait(rec_manager, recorder, runs_root):
+    rec_manager.slot_lock_wait = 0.3
+    classic = rec_manager.launcher
+    private_mkdir(runs_root / QDIR, exist_ok=True)
+    fd = os.open(runs_root / QDIR / ".slot.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        for start in (lambda: rec_manager.start_quickstart("start"), lambda: rec_manager.start(request())):
+            outcome = []
+
+            def run():
+                try:
+                    outcome.append(start())
+                except RunInProgress as exc:
+                    outcome.append(exc)
+
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            thread.join(3)
+            assert not thread.is_alive()                   # bounded: never a wait without end
+            assert isinstance(outcome[0], SlotBusy) and isinstance(outcome[0], RunInProgress)
+    finally:
+        os.close(fd)
+    assert recorder.calls == [] and classic.argvs == []
+
+
+# --- P3-ANSWER-BIND-25N: a click names the answer it was made on ---------------------------------
+
+BOUND_CLICKS = [
+    ("confirm", lambda: held(ask_obj()), {"ack": TOKEN}),
+    ("choose", lambda: held(choose_obj([{"cidr": NET["cidr"], "remove": [OTHER]}])), {"cidr": NET["cidr"]}),
+    ("use_site", lambda: held(cover_obj()), {"site": "acme", "ack": ACME_ACK}),
+    ("new_site", lambda: held(cover_obj()), {}),
+]
+
+
+def test_a_stale_answer_id_is_refused(rec_manager, recorder):
+    for action, make, kwargs in BOUND_CLICKS:
+        rec_manager.last_answer = make()
+        with pytest.raises(StaleAnswer):
+            rec_manager.start_quickstart(action, answer="20261112_130000", **kwargs)
+    assert recorder.calls == [] and recorder.procs == []
+
+
+def test_a_missing_answer_id_is_refused(rec_manager, recorder):
+    for action, make, kwargs in BOUND_CLICKS:
+        for answer in (None, "", 7, [HELD_ID]):
+            rec_manager.last_answer = make()
+            with pytest.raises(StaleAnswer):
+                rec_manager.start_quickstart(action, answer=answer, **kwargs)
+    assert recorder.calls == [] and recorder.procs == []
+
+
+def test_a_replayed_form_after_a_new_ask_is_refused(rec_manager, recorder):
+    earlier = "20261112_140000"
+    rec_manager.last_answer = held(ask_obj(), run_id="20261112_140500")    # a new ask, the same token
+    with pytest.raises(StaleAnswer):
+        rec_manager.start_quickstart("confirm", ack=TOKEN, answer=earlier)  # the form of the earlier one
+    assert recorder.calls == [] and recorder.procs == []
+
+
+# --- pen xhigh review of bae2aad (re-review 3) ---------------------------------------------------
+
+def _qs_held_plant_launcher(plants):
+    """A quickstart launcher whose child is a held engine-shaped fake (Plants.module_form)."""
+    def launcher(argv, out_path, log_path, env):
+        private_mkdir(Path(out_path).parent, exist_ok=True)
+        Path(out_path).write_text("")
+        Path(log_path).write_text("scan: b's call (test)\n")
+        return plants.module_form()
+    return launcher
+
+
+def _hold_slot_flock(runs_root: Path) -> int:
+    private_mkdir(runs_root / QDIR, exist_ok=True)
+    fd = os.open(runs_root / QDIR / ".slot.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def test_a_late_classic_watcher_never_unlinks_another_consoles_marker(plants, recorder, runs_root,
+                                                                       monkeypatch):
+    """The reviewer's deterministic collision (MAJOR-1), turned around: A's classic refusal is reaped,
+    its watcher late; console B, in the same frozen second, prunes A's dead marker and starts a call;
+    A's watcher must leave B's marker, and console C is refused."""
+    a = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    _, a_id = a.start(request())
+    try:
+        assert entered.wait(10)                            # A's child reaped, A's watcher not done
+        b = ScanManager(runs_root, launcher=_short_child_launcher(),
+                        quickstart_launcher=_qs_held_plant_launcher(plants), clock=CLOCK)
+        b_id = b.start_quickstart("start")
+        b_child = plants.procs[-1]
+        marker = call_paths(runs_root, b_id).pid
+        assert marker.read_text().strip() == str(b_child.pid)
+    finally:
+        gate.set()
+    assert wait_until(lambda: a._active is None, 10)
+    assert marker.read_text().strip() == str(b_child.pid)     # B's marker survives A's watcher
+    classic = []
+
+    def c_launcher(argv, log_path, env):
+        classic.append(argv)
+        return subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
+
+    c = ScanManager(runs_root, launcher=c_launcher, quickstart_launcher=recorder, clock=CLOCK)
+    for start in (lambda: c.start(request()), lambda: c.start_quickstart("start"),
+                  lambda: a.start(request())):
+        with pytest.raises(RunInProgress) as refused:
+            start()
+        assert refused.value.run_id == b_id
+    assert classic == [] and recorder.calls == []
+
+
+def test_a_quickstart_watcher_settles_nothing_another_console_rewrote(harness, stubs, plants, runs_root,
+                                                                      tmp_path):
+    """Its marker names another pid by the time it settles: it reads no answer by that name and
+    unlinks neither the answer nor the marker (MAJOR-1)."""
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ask_obj())).manager
+    run_id = m.start_quickstart("start")
+    other = plants.module_form()
+    paths = call_paths(runs_root, run_id)
+    paths.pid.write_text(f"{other.pid}\n")                 # another console's call by now
+    theirs = json.dumps(choose_obj([{"cidr": NET["cidr"], "remove": []}]))
+    paths.answer.write_text(theirs)
+    stubs[0].go.set()
+    assert wait_until(lambda: m._active is None, 30)
+    assert paths.pid.read_text().strip() == str(other.pid)
+    assert paths.answer.read_text() == theirs              # neither read as ours nor removed
+    ans = m.last_answer
+    assert ans is not None and ans["run_id"] == run_id and ans["object"] is None
+    with pytest.raises(RunInProgress) as refused:
+        m.start_quickstart("start")
+    assert refused.value.run_id == run_id and refused.value.site is None
+
+
+def test_a_classic_watcher_leaves_a_marker_that_names_another_pid(plants, runs_root, monkeypatch):
+    """MAJOR-1 on the classic watcher alone: by the time it settles, the marker under its id names
+    another console's live child (pruned and rewritten meanwhile); it is left, and it still refuses."""
+    m = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    _, run_id = m.start(request())
+    marker = call_paths(runs_root, run_id).pid
+    try:
+        assert entered.wait(10)
+        other = plants.module_form()
+        marker.write_text(f"{other.pid}\n")
+    finally:
+        gate.set()
+    assert wait_until(lambda: m._active is None, 10)
+    assert marker.read_text().strip() == str(other.pid)
+    with pytest.raises(RunInProgress) as refused:
+        m.start(request())
+    assert refused.value.run_id == run_id
+
+
+def test_a_watcher_that_cannot_take_the_slot_flock_leaves_the_marker(runs_root, monkeypatch, caplog):
+    m = ScanManager(runs_root, launcher=_short_child_launcher(), clock=CLOCK)
+    m.slot_lock_wait = 0.2
+    gate, entered = _gate_engine_log_reads(monkeypatch)
+    _, run_id = m.start(request())
+    marker = call_paths(runs_root, run_id).pid
+    fd = None
+    try:
+        assert entered.wait(10)
+        fd = _hold_slot_flock(runs_root)                   # another console holds the slot lock
+        gate.set()
+        assert wait_until(lambda: m._active is None, 10)
+    finally:
+        gate.set()
+        if fd is not None:
+            os.close(fd)
+    assert marker.exists()                                 # a dead pid: it blocks nothing
+    assert m.last_error == "scan: refused (test)" and m.running_run() is None
+
+
+def test_a_quickstart_watcher_without_the_slot_flock_still_reads_its_answer(harness, stubs, runs_root,
+                                                                            tmp_path):
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ask_obj())).manager
+    m.slot_lock_wait = 0.2
+    run_id = m.start_quickstart("start")
+    fd = _hold_slot_flock(runs_root)
+    try:
+        stubs[0].go.set()
+        ans = answered(m, 30)
+    finally:
+        os.close(fd)
+    assert ans["run_id"] == run_id and ans["object"]["status"] == "ask"
+    assert call_paths(runs_root, run_id).pid.exists()     # left: a dead pid blocks nothing
+
+
+class _LogRecorder(Recorder):
+    """The Recorder plus the call's log file, as `launch` opens it: a settled call keeps its log."""
+
+    def __call__(self, argv, out_path, log_path, env) -> subprocess.Popen:
+        proc = super().__call__(argv, out_path, log_path, env)
+        Path(log_path).touch()
+        return proc
+
+
+def test_a_run_id_is_never_reissued_after_its_files_are_pruned(harness, tmp_path, runs_root):
+    """P3-RUNID-1: three calls in one frozen second, the first one's files pruned by the third start:
+    three ids, and a form with call 1's answer id is stale against call 3's answer."""
+    (tmp_path / "sites").mkdir()
+    rec = _LogRecorder()
+    try:
+        rec.answer = json.dumps(ask_obj()).encode()
+        m = harness(sites_root=tmp_path / "sites", quickstart_launcher=rec).manager
+        ids = [call(m)["run_id"] for _ in range(3)]
+        assert len(set(ids)) == 3, ids
+        assert ids[0] not in call_ids(runs_root)          # pruned by the third start
+        with pytest.raises(StaleAnswer):
+            m.start_quickstart("confirm", ack=TOKEN, answer=ids[0])
+        assert len(rec.calls) == 3
+    finally:
+        rec.close()
+
+
+def test_a_classic_start_never_reissues_a_settled_calls_id(rec_manager, recorder, runs_root):
+    first = call(rec_manager)["run_id"]                    # settled: no file of it is left
+    assert first not in call_ids(runs_root)
+    assert rec_manager.start(request())[1] != first
+
+
+def test_an_id_pruned_from_another_console_is_never_issued(rec_manager, recorder, runs_root):
+    paths = call_paths(runs_root, RUN_ID)                  # another console's dead call, this second
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{dead_pid()}\n")
+    run_id = rec_manager.start_quickstart("start")
+    assert not paths.answer.exists()                       # pruned
+    assert run_id != RUN_ID
+
+
+def test_a_classic_marker_is_written_under_the_slot_flock(plants, runs_root, monkeypatch):
+    """M2b: the marker exists at the moment the start lets the slot lock go."""
+    m = ScanManager(runs_root, launcher=lambda argv, log_path, env: plants.module_form(), clock=CLOCK)
+    real = m._slot_flock
+    seen = []
+
+    @contextlib.contextmanager
+    def spy():
+        with real():
+            yield
+            seen.append(sorted(p.name for p in (runs_root / QDIR).glob("*.pid")))
+
+    deferred = []
+
+    class LaterThread(threading.Thread):                   # the watcher runs only after start returns
+        def start(self):
+            deferred.append(self)
+
+    monkeypatch.setattr(m, "_slot_flock", spy)
+    monkeypatch.setattr(manager_module, "threading", SimpleNamespace(Thread=LaterThread))
+    _, run_id = m.start(request())
+    assert seen and seen[0] == [f"{run_id}.pid"]
+    for thread in deferred:
+        threading.Thread.start(thread)
+
+
+def test_recover_that_cannot_take_the_slot_flock_skips_the_prune(rec_manager, runs_root, caplog):
+    """M8, M8b: recover() with the slot lock held elsewhere returns, says so, and prunes nothing."""
+    rec_manager.slot_lock_wait = 0.2
+    paths = call_paths(runs_root, OLD_ID)
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{dead_pid()}\n")
+    fd = _hold_slot_flock(runs_root)
+    try:
+        with caplog.at_level("WARNING"):
+            assert rec_manager.recover() == []
+    finally:
+        os.close(fd)
+    assert "not pruned this time" in caplog.text
+    assert paths.answer.exists() and paths.pid.exists()
+
+
+def test_a_classic_marker_that_cannot_be_written_stops_the_child(plants, runs_root, monkeypatch):
+    """NIT-2: fail closed. The child is stopped, the slot is free, and the start raises."""
+    m = ScanManager(runs_root, launcher=lambda argv, log_path, env: plants.module_form(), clock=CLOCK)
+    real_open = os.open
+
+    def no_marker(path, *args, **kwargs):
+        if str(path).endswith(".pid") and f"/{QDIR}/" in str(path):
+            raise OSError(28, "No space left on device (test)")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", no_marker)
+    with pytest.raises(OSError):
+        m.start(request())
+    child = plants.procs[-1]
+    assert child.poll() is not None                        # stopped and reaped before the raise
+    assert m._active is None and m.running_run() is None
+
+
+def test_an_id_seen_in_a_busy_check_is_never_issued(rec_manager, recorder, runs_root):
+    """P3-RUNID-1, seen: a poll meets another console's call; its files go (that console pruned
+    them); this console's next id is still another."""
+    paths = call_paths(runs_root, RUN_ID)
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{dead_pid()}\n")
+    assert rec_manager.running_run() is None               # seen; a dead pid blocks nothing
+    paths.answer.unlink()
+    paths.pid.unlink()
+    assert rec_manager.start_quickstart("start") != RUN_ID
+
+
+def test_an_id_recover_pruned_is_never_issued(rec_manager, recorder, runs_root):
+    """P3-RUNID-1, pruned: recover() takes another console's dead call; the id stays taken."""
+    paths = call_paths(runs_root, RUN_ID)
+    private_mkdir(paths.answer.parent, exist_ok=True)
+    paths.answer.write_text("")
+    paths.pid.write_text(f"{dead_pid()}\n")
+    rec_manager.recover()
+    assert not paths.answer.exists() and not paths.pid.exists()
+    assert rec_manager.start_quickstart("start") != RUN_ID
+
+
+def _no_quickstart_marker(path, pid):
+    raise OSError(28, "No space left on device (test)", str(path))
+
+
+def test_a_quickstart_marker_that_cannot_be_written_stops_the_child(qs, tmp_path, monkeypatch, caplog):
+    """3310e85 concern 2: fail closed, as the classic start (NIT-2). The live child is stopped and
+    reaped before the raise, the slot is free, and no watcher reads an answer under CALL_TAKEN."""
+    m = qs.build().manager
+    qs.launcher.env["FAKE_QS_HOLD"] = str(tmp_path / "never")      # a live child until it is killed
+    monkeypatch.setattr(m, "_write_marker", _no_quickstart_marker)
+    with pytest.raises(OSError):
+        m.start_quickstart("start")
+    assert len(qs.launcher.procs) == 1 and qs.launcher.procs[0].poll() is not None
+    assert m._active is None and m.running_run() is None
+    with pytest.raises(OSError):                           # free: the next start is no RunInProgress
+        m.start_quickstart("start")
+    assert all(p.poll() is not None for p in qs.launcher.procs)
+    assert not wait_until(lambda: m.last_answer is not None, 1.0)  # no watcher, nothing held
+    assert "nothing read" not in caplog.text
+
+
+def test_a_failed_marker_write_keeps_the_held_answer(rec_manager, recorder, monkeypatch):
+    """6b6e26d re-read NIT: a quickstart start whose busy marker cannot be written keeps the last thing
+    that happened (the held answer, the last error); only a quickstart start that succeeds clears them.
+    Only the marker case is tested here: a launch that raises never reached the clear, which comes after
+    the launcher call. The classic start() is not this: it clears both before it launches (T3 high NIT-5)."""
+    m = rec_manager
+    before = held(ask_obj(TOKEN))
+    m.last_answer, m.last_error = before, "the last refusal (test)"
+    monkeypatch.setattr(m, "_write_marker", _no_quickstart_marker)
+    with pytest.raises(OSError):
+        m.start_quickstart("confirm", ack=TOKEN, answer=HELD_ID)
+    assert len(recorder.calls) == 1 and m._active is None
+    assert m.last_answer is before and m.last_error == "the last refusal (test)"
+
+
+class StubbornProc:
+    """Popen-shaped, no process behind it: a kill does nothing and a timed wait times out; an
+    untimed wait blocks until released, then it has exited."""
+
+    def __init__(self, pid: int):
+        self.pid, self.returncode, self.go = pid, None, threading.Event()
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        if timeout is not None:
+            raise subprocess.TimeoutExpired("stubborn (test)", timeout)
+        self.go.wait(30)
+        self.returncode = 2
+        return 2
+
+
+def test_a_quickstart_child_that_will_not_die_keeps_the_slot(harness, stubs, tmp_path, monkeypatch):
+    """The other side of fail closed: a child that outlives the kill stays this process's slot,
+    watched, until it exits (the classic path's rule); its answer is never read without a marker."""
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, StubbornProc, ask_obj())).manager
+    monkeypatch.setattr(m, "_write_marker", _no_quickstart_marker)
+    with pytest.raises(OSError):
+        m.start_quickstart("start")
+    assert m._active is not None and m.running_run()["here"] is True
+    for start in (lambda: m.start_quickstart("start"), lambda: m.start(request())):
+        with pytest.raises(RunInProgress):
+            start()
+    assert len(stubs) == 1
+    stubs[0].go.set()
+    assert wait_until(lambda: m._active is None, 30)
+    assert m.last_answer is not None and m.last_answer["object"] is None
+
+
+def test_an_unflocked_watcher_rechecks_the_marker_after_the_read(harness, stubs, plants, runs_root,
+                                                                 tmp_path, monkeypatch):
+    """3310e85 xhigh re-read MINOR-A: without the slot flock, a marker rewritten by another console
+    between the answer read and the return is CALL_TAKEN, never the answer read by that name."""
+    (tmp_path / "sites").mkdir()
+    m = harness(sites_root=tmp_path / "sites",
+                quickstart_launcher=stub_launcher(stubs, HeldProc, ask_obj())).manager
+    m.slot_lock_wait = 0.2
+    run_id = m.start_quickstart("start")
+    marker = call_paths(runs_root, run_id).pid
+    other = plants.module_form()
+    real_read = manager_module._read_answer
+    rewrites = []
+
+    def read_then_rewrite(path):
+        obj = real_read(path)
+        if not rewrites and Path(path) == call_paths(runs_root, run_id).answer:
+            marker.write_text(f"{other.pid}\n")            # another console pruned and reused the id
+            rewrites.append(path)
+        return obj
+
+    monkeypatch.setattr(manager_module, "_read_answer", read_then_rewrite)
+    fd = _hold_slot_flock(runs_root)
+    try:
+        stubs[0].go.set()
+        ans = answered(m, 30)
+    finally:
+        os.close(fd)
+    assert rewrites, "the answer was never read"
+    assert ans["run_id"] == run_id and ans["object"] is None
+    assert ans["log_tail"] == manager_module.CALL_TAKEN
+    assert marker.read_text().strip() == str(other.pid)    # left: never settled without the flock

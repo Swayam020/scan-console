@@ -235,7 +235,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
   .app { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; }
   body { overflow: auto; }
   .app { height: auto; min-height: 100vh; }
-  .side { grid-row: auto; flex-direction: row; overflow-x: auto; padding: var(--s2) var(--s3); gap: 2px; border-right: 0; border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 20; }
+  .side { grid-row: auto; flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: var(--s2) var(--s3); gap: 2px; border-right: 0; border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 20; }
   .brand, .nav-group, .side-foot { display: none; }
   .nav { display: contents; }
   .nav a { flex: none; min-height: 44px; }
