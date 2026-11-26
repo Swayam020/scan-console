@@ -40,10 +40,27 @@
       {% endif %}
     </div>
     {% if live %}
-    <form method="post" action="/runs/{{ site }}/{{ run_id }}/stop" class="inline head-actions">
+    {# P2 §7.3: one stop block, filled from `status.own` by app/static_analyst/scan/runstop.js (loopback only),
+       which only picks the line to show: every line is here, hidden. The classic POST …/stop route stays for
+       old bookmarks and its tests (R3); this page no longer posts to it. The confirm is its own element, which
+       the 2 s poll never rewrites (I-6). #}
+    <div class="head-actions run-stop" data-stop aria-live="polite">
       {{ token_field() }}
-      <button class="danger" type="submit">Stop scan</button>
-    </form>
+      <button class="danger" type="button" data-stop-line="button" data-stop-open hidden>Stop scan</button>
+      <p class="quiet" data-stop-line="not-yet" hidden>Stop appears once the scan has started</p>
+      <p data-stop-line="stopping" hidden>Stopping…</p>
+      <p data-stop-line="finishing" hidden>Stopping… finishing the report of what was found</p>
+      <p data-stop-line="stopped" hidden>Scan stopped</p>
+      <p data-stop-line="done" hidden>Scan finished before the stop took effect</p>
+      <p data-stop-line="stale" hidden>This scan is no longer running</p>
+      <p class="notice notice-bad" data-stop-line="failed" hidden>The scan did not confirm it stopped. Stop it by
+        hand: <code>kill -INT</code> the pid in <code>runs/{{ site }}/{{ run_id }}/engine.pid</code>.</p>
+      <div class="run-stop-confirm" data-stop-confirm hidden>
+        <p>Stop this scan? The steps not finished will read 'not checked'.</p>
+        <p class="actions"><button class="danger" type="button" data-stop-yes>Yes, stop it</button>
+          <button class="secondary" type="button" data-stop-keep>Keep scanning</button></p>
+      </div>
+    </div>
     {% endif %}
   </div>
 </div>
@@ -188,7 +205,8 @@
             <tr data-stage="{{ st.name }}">
               <td>{{ st.name }}</td>
               <td class="status"><span class="chip"><span class="light light-{{ light(st.state) }}"
-                    aria-hidden="true"></span><span class="state">{{ stage_label(st.state) }}</span></span></td>
+                    aria-hidden="true"></span><span class="state">{{ stage_label(st.state) }}</span></span>
+                {%- if live %} <small class="step-est quiet"></small>{% endif %}</td>
               <td class="reason">{{ st.reason }}</td>
               <td class="num num-col counts">{{ st.counts }}</td>
             </tr>
@@ -197,6 +215,12 @@
             {% endfor %}
           </tbody>
         </table>
+        {% if live %}
+        {# A running run this console did not start (another console's, a CLI run): runstop.js shows this when
+           `status.own` is null; there is no stop for it here (I-8). #}
+        <p class="quiet run-stop-manual" data-stop-manual hidden>To stop it: use the console that started it, or
+          <code>kill -INT</code> the pid in <code>runs/{{ site }}/{{ run_id }}/engine.pid</code></p>
+        {% endif %}
       </section>
 
       <section class="panel log-panel">
@@ -359,4 +383,8 @@
     </div>
   </div>
 </section>
+{% if live and not readonly %}
+{# the Stop's script: the loopback console's analyst bundle (never mounted on LAN) #}
+<script type="module" src="/static/ui/analyst/scan/runstop.js"></script>
+{% endif %}
 {% endblock %}

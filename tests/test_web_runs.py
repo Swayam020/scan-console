@@ -271,11 +271,11 @@ def test_an_active_run_page_offers_stop_and_carries_the_poller_hooks(tmp_path, m
     assert re.search(r'<tr[^>]*\bdata-stage="discover"', body)   # the row app.js patches
     assert 'class="log-tail"' in body
     assert "engine: starting discover" in body              # the tail is on the page
-    form = re.search(rf'<form\b[^>]*action=["\']/runs/{SITE}/{RUN_ID}/stop["\'][^>]*>', body)
-    assert form, "no Stop form posting to this run"             # shown while the run is active
-    assert 'method="post"' in form.group(0)
-    assert f'value="{app.state.console.token}"' in body         # it carries the form token
-    assert "Stop" in body
+    # P2 §7.3: no form posting to the classic …/stop route; one stop block that runstop.js (loopback) fills
+    assert not re.search(rf'action=["\']/runs/{SITE}/{RUN_ID}/stop["\']', body)
+    assert body.count("data-stop ") == 1 and "data-stop-open" in body and "Stop scan" in body
+    assert f'value="{app.state.console.token}"' in body         # the stop block carries the form token
+    assert '<script type="module" src="/static/ui/analyst/scan/runstop.js"></script>' in body
     launcher.procs[0].finish()
 
 
@@ -295,8 +295,7 @@ def test_a_run_whose_engine_has_not_written_its_folder_yet_reads_as_starting(tmp
     tag = section_tag(body)
     assert 'data-run-state="running"' in tag                   # so app.js keeps polling
     assert 'data-run-rendered-state="starting"' in tag         # … and knows to reload once it can
-    form = re.search(rf'<form\b[^>]*action=["\']/runs/{SITE}/{RUN_ID}/stop["\'][^>]*>', body)
-    assert form and 'method="post"' in form.group(0)           # and it can already be stopped
+    assert body.count("data-stop ") == 1                       # and its stop block is there (runstop.js fills it)
     assert launcher.envs[0]["SCAN_RUNS_DIR"] == str(tmp_path / "runs")  # the engine was told where
     status = client.get(f"/runs/{SITE}/{RUN_ID}/status").json()
     assert status["state"] == "starting"                       # until run.json exists, that is all
@@ -864,3 +863,23 @@ def test_run_status_own_is_null_for_a_live_outside_run_a_held_answer_and_an_exit
     assert m.quickstart_phase()["here"] is True and m.quickstart_phase()["kind"] == "classic"
     assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"] is None
     m._active = None
+
+
+def test_lan_never_gets_the_token_or_own(tmp_path, monkeypatch):
+    """P2 S7, pen condition 26 Nov: with this console's own run live, a LAN app over the same roots answers its run page
+    and /status with no console token, no `own` and no stop block, whatever status it answers."""
+    app, launcher, client = build(tmp_path, monkeypatch)
+    start_active_run(app, tmp_path / "runs")
+    token = app.state.console.token
+    assert client.get(f"/runs/{SITE}/{RUN_ID}/status").json()["own"] is not None     # loopback: its own run
+    lan_app = create_app(tmp_path / "runs", tmp_path / "sites", port=8765, lan_addr="192.0.2.83", lan_password="pw")
+    lan = TestClient(lan_app, base_url="http://192.0.2.83:8765")
+    try:
+        for path in (f"/runs/{SITE}/{RUN_ID}", f"/runs/{SITE}/{RUN_ID}/status"):
+            for auth in (None, ("analyst", "pw")):
+                r = lan.get(path, auth=auth)
+                assert all(t not in r.text for t in (token, lan_app.state.console.token) if t), (path, r.status_code)
+                assert "data-stop" not in r.text and '"own"' not in r.text, (path, r.status_code)
+                assert "runstop.js" not in r.text, (path, r.status_code)
+    finally:
+        launcher.procs[0].finish()

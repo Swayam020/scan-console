@@ -7,6 +7,8 @@ import { esc } from '/static/ui/model.js';
 
 const STEPS = ['Check network', 'Confirm', 'Scanning'];
 const KIND = { created: 'created', modified: 'modified' };
+// the clicks that answer the held engine answer, so they carry its id (P3-ANSWER-BIND-25N); `start` never does (B-1)
+const ANSWER_BOUND = ['confirm', 'choose', 'use_site', 'new_site'];
 const MAX_SQ = 1024;                     // squares drawn at most (a /14 in /24 blocks); the rest is counted
 let C = null;                            // the frame's page context (the form token)
 let topBtn = null, topLabel = null, topWord = '', onState = null, btnTimer = null;
@@ -85,7 +87,7 @@ async function send(fields) {
   pending = true;
   disableCalls();
   const body = new URLSearchParams({ ...fields, token: String(C?.token ?? '') });
-  if (fields.action !== 'start') body.set('answer', String(shownId ?? ''));
+  if (ANSWER_BOUND.includes(fields.action)) body.set('answer', String(shownId ?? ''));
   try { return await postForm('/ui/scan', body); } finally { pending = false; }
 }
 // After a call: read the state once (a 409 running shows the Scanning card; a refused click shows "out of date").
@@ -133,16 +135,52 @@ export function wireButton(btn, ctx) {
   readButton();
 }
 
-// ---------- the Scanning card (the page, and the dashboard while a run started anywhere is running) ----------
+// ---------- the running scan (the page, and the dashboard while a run started anywhere is running) ----------
+// "step 3 of 9, Checking which network doors are open, this step about 40 % (estimate)": each part only when the
+// server sent it (P2 §7.4); past its estimate the step "is taking longer than estimated", with no figure. Plain text,
+// put on the page only through esc() (so no template literal here: every ${} in this file is markup's)
+function progressWords(run) {
+  const parts = [];
+  if (run.step != null && run.steps != null) parts.push('step ' + run.step + ' of ' + run.steps);
+  if (run.step_name != null) parts.push(String(run.step_name));
+  if (run.step_over === true) parts.push('this step is taking longer than estimated');
+  else if (run.step_pct != null) parts.push('this step about ' + run.step_pct + ' % (estimate)');
+  return parts.join(', ');
+}
+// a run started elsewhere (here false: another console's, a CLI run): what it is doing and how to stop it by hand;
+// no Stop here (I-8)
 export function scanningCard(st) {
-  const run = st && st.run ? st.run : null, here = Boolean(st && st.here === true);
+  const run = st && st.run ? st.run : null;
   return `<section class="panel sc-card" data-testid="scanning-card"><div class="panel-b">
     <h2><span class="live-dot"></span>Scanning ${esc(run ? run.site_name : st?.site)}</h2>
-    ${run ? `<p>step ${esc(run.step)} of ${esc(run.steps)}</p><p>started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min</p>` : "<p>This scan's folder is not there yet</p>"}
+    ${run ? `<p>${esc(progressWords(run))}</p><p>started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min</p>` : "<p>This scan's folder is not there yet</p>"}
     <p class="muted sc-sm">refreshes every 10 s</p><p>Results appear when the scan finishes</p>
-    ${here ? '' : '<p class="steel">Started outside this console</p>'}
-    ${here && run ? `<a class="btn small" href="/runs/${esc(encodeURIComponent(st.site ?? ''))}/${esc(encodeURIComponent(st.run_id ?? ''))}">Stop it on the classic console</a>` : ''}
+    <p class="steel">Started outside this console</p>
+    <p class="steel sc-sm">To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code></p>
   </div></section>`;
+}
+// this console's own running scan: one line and its run page, where its Stop is (P2-AFTER-START-26N)
+function ownRunLine(st) {
+  return `<section class="panel sc-card" data-testid="own-run"><div class="panel-b">
+    <h2><span class="live-dot"></span>Your scan is running</h2>
+    <a class="btn small" href="/runs/${esc(encodeURIComponent(st.site ?? ''))}/${esc(encodeURIComponent(st.run_id ?? ''))}">Open its run page</a>
+  </div></section>`;
+}
+// the running scan's card: this console's own (here, its site known) is the line and the link, any other the card
+export function runCard(st) {
+  return st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st);
+}
+// once per run id (a sessionStorage mark): this console's own run, its folder known, opens its run page; back on #/scan
+// the operator sees the line and the link, never a second jump (P5)
+function jumpOnce(st) {
+  if (!(st && st.phase === 'running' && st.here === true && st.site && st.run_id)) return false;
+  const mark = 'scan-run-opened:' + st.run_id;
+  try {
+    if (sessionStorage.getItem(mark)) return false;
+    sessionStorage.setItem(mark, '1');
+  } catch { return false; }
+  location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));
+  return true;
 }
 
 // ---------- the screens ----------
@@ -164,13 +202,15 @@ function stepsHTML(st, refused) {
 }
 function screenHTML(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
-  return ph === 'running' ? scanningCard(st) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
+  return ph === 'running' ? runCard(st) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
-// this console's own call, else another console's scan before its run folder (a marker): never "this machine's" check
+// this console's own quickstart call, its own classic start, else another console's scan before its run folder (a
+// marker): never "this machine's" check (NEXT 119)
 function startingScreen(st) {
-  return `<p class="steel sc-wait"><span class="live-dot"></span>${st && st.here === true ? "Checking this machine's network" : 'A scan is starting outside this console'}</p>`;
+  const here = Boolean(st && st.here === true);
+  return `<p class="steel sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</p>`;
 }
 function startScreen() {
   return `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div>`;
@@ -189,7 +229,7 @@ function chooseScreen(a) {
 }
 function ranScreen(st) {
   const a = st.answer;
-  return st.run && st.run.state === 'running' ? scanningCard(st) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
+  return st.run && st.run.state === 'running' ? runCard(st) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
 }
 function banners(a) {
   return `${list(a.asked_again).length ? `<div class="sc-banner" role="status">${each(a.asked_again, (line) => `<p>${esc(line)}</p>`)}</div>` : ''}${a.widened ? `<div class="sc-banner"><p>was <span class="mono">${esc(list(a.widened.was).join(', '))}</span> → now <span class="mono">${esc(a.widened.now)}</span></p></div>` : ''}`;
@@ -286,6 +326,7 @@ export function mount(host, ctx) {
     try { st = await getJSON('/api/scan/state'); } catch { if (!gone && my === seq) timer = setTimeout(refresh, 10000); return; }
     if (gone || my !== seq) return;
     publish(st);
+    if (jumpOnce(st)) return;           // the run page is loading: nothing more to draw here
     draw(st);
     const ms = st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? 10000 : 0;
     if (ms) timer = setTimeout(refresh, ms);

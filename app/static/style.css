@@ -735,3 +735,14 @@ p code, li code, td code { overflow-wrap: anywhere; }
   .panel .finding:first-of-type { padding-top: var(--s3); }
 }
 
+
+/* P2 §7.3: the run page's stop block (run.html [data-stop]; runstop.js shows one line at a time) */
+.run-stop { display: flex; flex-direction: column; align-items: flex-end; gap: var(--s2); max-width: 26rem; text-align: right; }
+.run-stop p { margin: 0; }
+.run-stop .notice { text-align: left; margin: 0; }
+.run-stop-confirm { padding: var(--s3) var(--s4); background: var(--panel); border: 1px solid var(--rule-strong);
+  border-left: 3px solid var(--bad); border-radius: 4px; text-align: left; }
+.run-stop-confirm .actions { margin-top: var(--s2); display: flex; gap: var(--s2); flex-wrap: wrap; }
+.run-stop-manual { margin: var(--s3) 0 0; }
+.step-est { margin-left: .4rem; white-space: nowrap; }
+@media (max-width: 640px) { .run-stop { align-items: stretch; text-align: left; max-width: none; } }

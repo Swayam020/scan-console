@@ -99,8 +99,10 @@ REQUEST_API = re.compile(REQUEST_API.pattern + r"""|\bnew\s+Audio\b|\blocation\s
 # A UI file that really needs one of these gets its name here, with the reason. None does today.
 REQUEST_API_ALLOWED = {}
 # Exact statements a file may keep although the scan would flag them, with the reason.
-ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();"]}      # the site picker reloads the page on the same origin with ?site=
-HELPERS = ("getJSON", "headOk", "postForm")
+ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();"],      # the site picker reloads the page on the same origin with ?site=
+                    # P2-AFTER-START-26N: the Scan page opens this console's own run page once (same origin, a GET)
+                    "page.js": ["location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));"]}
+HELPERS = ("getJSON", "headOk", "postForm", "postAnswer")     # postAnswer: P2's run-page Stop (loopback bundle only)
 # the exact URL templates a helper may be called with (loopback-only ones are the report POST and the analyst imports)
 URL_OK = (r"'/api/sites'",
           r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed`",
@@ -164,7 +166,7 @@ def test_every_request_goes_through_net_js_with_an_allow_listed_url():
         text = f.read_text()
         scan_page = f.parent == SCAN_PAGE_DIR
         if f.name == "net.js":
-            assert text.count("fetch(") == 3, "net.js holds exactly the three helpers' fetch calls"
+            assert text.count("fetch(") == 4, "net.js holds exactly the four helpers' fetch calls"
             continue
         if f.name not in REQUEST_API_ALLOWED:
             scanned = text
@@ -204,7 +206,7 @@ def test_frame_imports_the_scan_page_only_on_loopback():
     top = frame.split("function wireTop() {")[1].split("\n}\n")[0]
     assert "scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState })" in top
     assert "Starting a scan from this page comes with a later release." not in frame   # the P1 Soon handler is gone
-    assert "scanMod.scanningCard(scanState)" in frame and "scanState?.phase === 'running'" in frame
+    assert "scanMod.runCard(scanState)" in frame and "scanState?.phase === 'running'" in frame
 
 
 def test_the_request_scan_itself_catches_the_dodges():
@@ -969,3 +971,22 @@ def test_the_narrow_nav_strip_scrolls_without_a_drawn_scrollbar():
     side = re.search(r"\n\s*\.side \{([^}]*)\}", narrow)
     assert side, "the narrow-width .side rule"
     assert "overflow-x: auto;" in side.group(1) and "scrollbar-width: none;" in side.group(1), side.group(1)
+
+
+def test_dashboard_card_links_to_the_run_page():
+    """P2 R7: the dashboard's card for this console's own run is the run page's link: no call button, no POST from it;
+    another console's run keeps the outside card. postAnswer (the stop's helper) is the loopback bundle's only."""
+    frame = (UI / "frame.js").read_text()
+    draw = next(l for l in frame.splitlines() if l.startswith("const drawScanCard"))
+    assert "scanMod.runCard(scanState)" in draw and "postForm" not in draw and "postAnswer" not in draw
+    page = (SCAN_PAGE_DIR / "page.js").read_text()
+    run_card = page[page.index("export function runCard(st)"):]
+    run_card = run_card[:run_card.index("\n}\n")]
+    assert "st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st)" in run_card
+    own = page[page.index("function ownRunLine(st)"):]
+    own = own[:own.index("\n}\n")]
+    assert "Your scan is running" in own and '<a class="btn small" href="/runs/' in own
+    assert "data-call" not in own and "callBtn" not in own and "send(" not in own
+    users = [f.name for f in list(UI.rglob("*.js")) + list(SCAN_PAGE_DIR.rglob("*.js"))
+             if "postAnswer(" in f.read_text() and f.name != "net.js"]
+    assert users == ["runstop.js"], users
