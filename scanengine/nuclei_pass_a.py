@@ -351,7 +351,18 @@ _RAW_ODD_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f\x85\xa0\u1680\u2000-\u200b\
 _AT_HOST_LINE = re.compile(r"^[ \t]*@Host:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _PLAIN_HOST_LINE = re.compile(r"^[ \t]*Host[ \t]*:[ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _TARGET_NAMES = frozenset({"baseurl", "rooturl", "hostname", "host", "fqdn", "port", "scheme"})   # a template may not define these
-_FLOW_OK = re.compile(r"^\s*(?:(?:http|dns|ssl|tcp|network|websocket|headless|javascript|file)\(\s*\d*\s*\)\s*(?:&&|\|\||;)?\s*)*$")
+_FLOW_CALL = re.compile(r"(?:http|dns|ssl|tcp|network|websocket|headless|javascript|file)\(\s?\d{0,3}\s?\)")   # no nested quantifiers
+_FLOW_MAX = 400
+
+
+def _flow_ok(flow: str) -> bool:
+    """Allow-only (NEXT 118): a flow is protocol calls (`http(1)`, `http()`) joined by `&&`, `||`, `;` or newlines, and nothing
+    else, in at most _FLOW_MAX characters. Tokenised, not one regex: whitespace is matched in one place only (no ReDoS)."""
+    if len(flow) > _FLOW_MAX:
+        return False
+    for sep in ("&&", "||", ";"):
+        flow = flow.replace(sep, "\n")
+    return all(not part.strip() or _FLOW_CALL.fullmatch(part.strip()) for part in flow.split("\n"))
 _JS_SAFE_MODULES = frozenset({"nuclei/bytes", "nuclei/structs"})           # the only modules a retained JS block may require
 _JS_REQUIRE = re.compile(r"""require\s*\(\s*["']([^"']*)["']\s*\)""")
 _JS_PORT_PROBE = re.compile(r"\b(?:isPortOpen|isUDPPortOpen)\b")
@@ -408,7 +419,7 @@ def _bad_definitions(data: dict, mark) -> None:
         # A flow is JavaScript: its text cannot be proved safe with patterns (escapes, concatenation, `this`, eval ...). Allow-only:
         # a flow is accepted only when it is nothing but protocol calls with a numeric index joined by && || ; (NEXT 118,
         # automated security review). Anything else is undecidable and excluded.
-        if _FLOW_OK.match(flow) is None:
+        if not _flow_ok(flow):
             mark("flow", flow.strip()[:40])
     elif flow is not None:
         mark("flow", "not a string")

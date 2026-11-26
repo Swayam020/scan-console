@@ -668,3 +668,14 @@ def test_the_detector_and_both_pass_a_rules_moved_with_the_origin_backstop():
     from scanengine import outside_fetch, webcarry
     assert (outside_fetch.DETECTOR, _a.PASS_A_RULE, webcarry.PASS_A_SPLIT_RULE) == (
         "outside-hosts/7", "A-recommended/v9", "A-recommended/v10")
+
+
+def test_a_long_or_pathological_flow_is_refused_fast_not_by_backtracking():
+    """Security review: whitespace and separators matched in one place only, and a length cap."""
+    import time
+    for flow in ("http()" + " " * 50000 + "x", ("http() " * 20000), "http(1)" + "\n" * 100000 + "z", "http(" + "9" * 5000 + ")"):
+        t = time.perf_counter()
+        assert _a._flow_ok(flow) is False
+        assert time.perf_counter() - t < 0.2
+    assert _a._flow_ok("http()\njavascript()\n") and _a._flow_ok("http(1) && http(2); dns(1)") and _a._flow_ok("")
+    assert _a._flow_ok("http(1) &&")                  # a dangling separator: nothing runs, so it is not a reason to exclude
