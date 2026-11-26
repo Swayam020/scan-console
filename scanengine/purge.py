@@ -57,7 +57,7 @@ from scanengine.site import Retention, Site
 # Raw is a pattern first, because that is how roadmap §5 :123 defines the class: every stage's log,
 # every tool's raw XML, and the half-written `.tmp` an atomic save left behind (scanengine/run.py:55).
 RAW_SUFFIXES = (".xml", ".log", ".tmp")
-RAW_DIRS = ("tls/", "ssh/", ".nxc/", ".tool-config/")      # a raw tool's own working directory (plan §1)
+RAW_DIRS = ("tls/", "ssh/", ".nxc/", ".tool-config/", ".chrome-")      # a raw tool's own working directory (plan §1)
 RAW_NAMES = ("arp.txt", "naabu.json", "naabu-extra.json", "naabu-extra-fragile.json",
              "httpx.json", "nuclei.jsonl", "nuclei-pass-a.jsonl",
              "nuclei-pass-b.jsonl", "nuclei-carried.jsonl", "wazuh_agents.txt",
