@@ -960,3 +960,14 @@ def test_help_says_the_flag_asks_on_every_call():
     assert "Never asks per scan, except under --site-per-network: every call there asks" in doc
     assert "--use-site NAME --i-am-authorised <that site's token>" in doc and "a token per listed site" in doc
     assert "a fresh screen and token" not in doc
+
+
+def test_the_cover_screen_counts_lines_with_the_noun_that_agrees(fresh, monkeypatch, capsys):
+    """NEXT 117: one deny line and one fragile line read "1 line", never "1 lines"; two read "2 lines"."""
+    on_host(monkeypatch, texts(**A))
+    hand_site(fresh, "one", deny=("192.0.2.5",), fragile=("192.0.2.6",))
+    hand_site(fresh, "two", deny=("192.0.2.5", "192.0.2.7"), fragile=("192.0.2.6", "192.0.2.8"))
+    rc, doc, err = call(capsys)
+    text = json.dumps(doc) + err
+    assert "scope.deny 1 line, scope.fragile 1 line" in text and "1 lines" not in text
+    assert "scope.deny 2 lines, scope.fragile 2 lines" in text

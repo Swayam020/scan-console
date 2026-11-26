@@ -187,6 +187,7 @@ from scanengine import exceptions as site_exceptions
 from scanengine.analyse import NO_VENDOR_TABLE, analyse
 from scanengine.grammar import Ctx
 from scanengine.guard import Guard
+from scanengine.text import plural
 from scanengine import sitecover, sitekey
 from scanengine.intensity import (DEFAULT_INTENSITY, approval_intensity, resolve_intensity, speed_summary,
                                   tls_parallel_source)
@@ -1639,7 +1640,7 @@ def _cover_ask(args, out: dict | None, host, network, items, note: str | None = 
         lines += [f"site {it.site} ({it.display_name}, created {when}, last scan {scan}) already covers "
                   f"this network",
                   f"  its own scope applies as it stands: scope.allow {', '.join(it.allow) or 'unreadable'}, "
-                  f"scope.deny {it.deny_lines} lines, scope.fragile {it.fragile_lines} lines",
+                  f"scope.deny {plural(it.deny_lines, 'line')}, scope.fragile {plural(it.fragile_lines, 'line')}",
                   "  nothing is written to it"]
         use = None
         if it.use_ok:
