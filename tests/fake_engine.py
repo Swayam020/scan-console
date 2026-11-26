@@ -24,8 +24,10 @@ Env switches (set by the test's launcher):
                             own order: folder, then handler, then stages; I-2)
   FAKE_LEAVE_TOOL=1         on SIGINT exit at once, leaving the tool group alive and recorded in
                             tool-pgids, run.json still `running` (an engine that died mid-stop)
-  FAKE_POST_STAGE=STAGE:SEC on SIGINT kill the tool, mark STAGE running (`between`: no stage
-                            running), sleep SEC, write state `stopped`, exit (the post-scan stages)
+  FAKE_POST_STAGE=STAGE:SEC[,STAGE:SEC…]  on SIGINT kill the tool, then for each step mark STAGE
+                            running (`between`: no stage running; the step before it is `done`), sleep
+                            SEC; then write state `stopped` and exit (the post-scan stages and the save
+                            gaps between them)
   FAKE_DONE_ON_SIGINT=1     on SIGINT kill the tool, finish: every stage and the run `done`, exit 0
                             (a scan that finished while it was being stopped)
 
@@ -60,6 +62,21 @@ def parse(argv):
     p.add_argument("--run-id", required=True)
     p.add_argument("--no-baseline", action="store_true")
     return p.parse_args(argv)
+
+
+def post_steps(state, run_dir, spec: str) -> None:
+    """FAKE_POST_STAGE's steps, in order: `STAGE:SEC` marks STAGE running (the one before it done),
+    `between:SEC` leaves no stage running; each saved, then held SEC seconds."""
+    for step in spec.split(","):
+        name, _, seconds = step.rpartition(":")
+        for stage in state.stages.values():
+            if stage.state == "running":
+                stage.state, stage.finished = "done", now_iso()
+        if name != "between":
+            stage = state.stages.setdefault(name, StageState())
+            stage.state, stage.started = "running", now_iso()
+        state.save(run_dir)
+        time.sleep(float(seconds))
 
 
 def main(argv) -> int:
@@ -144,18 +161,13 @@ def main(argv) -> int:
     post_stage = os.environ.get("FAKE_POST_STAGE")
 
     def post_scan_on_sigint(*_):
-        """The engine after its stop: the tools are gone, the local post-scan stage still runs."""
+        """The engine after its stop: the tools are gone, the local post-scan stages still run."""
         log_sigint()
         kill_own_tools()
-        name, _, seconds = post_stage.rpartition(":")
         for stage in state.stages.values():
             if stage.state == "running":
                 stage.state, stage.reason = "stopped", "interrupted"
-        if name != "between":
-            stage = state.stages.setdefault(name, StageState())
-            stage.state, stage.started = "running", now_iso()
-        state.save(run_dir)
-        time.sleep(float(seconds))
+        post_steps(state, run_dir, post_stage)
         finish("stopped", "interrupted")
         raise SystemExit(1)
 

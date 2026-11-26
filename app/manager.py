@@ -63,6 +63,10 @@ GONE_STOPPED_BY_CONSOLE = "engine gone, stopped by console"   # a run its engine
 # analysis), which send no packets: a stop waits on them, up to post_grace, while no tool lives (I-9)
 POST_SCAN_STAGES = frozenset({"vulns", "analyse"})
 TOOLS_GONE_WAIT = 2.0       # s a killed tool group gets to die before a stop says it is still there
+# s a "no stage running" read of a `running` run must last, unbroken, before the post-scan wait forces:
+# the engine saves run.json between two stages (vulns done, then analyse running), and one read that
+# lands in that save gap must not SIGKILL an engine about to write its findings (P2-T1-I1-26N)
+BETWEEN_GRACE = 0.5
 NO_STOP_FIELDS = {"kind": None, "stoppable": False, "stopping": False, "stop_failed": False,
                   "stop_phase": None}
 
@@ -280,9 +284,10 @@ def _tool_pgid_junk(run_dir: Path) -> list[str]:
 
 
 def _tool_exes(tools: dict) -> set[str]:
-    """Every binary path the run recorded in run.json, resolved the way /proc resolves an exe."""
+    """Every binary path the run recorded in run.json, resolved the way /proc resolves an exe. A
+    `tools` that is not a mapping (a hand-edited or torn run.json: null, a list) records none."""
     exes = set()
-    for entry in (tools or {}).values():           # an old or hand-made run.json may say null
+    for entry in (tools if isinstance(tools, dict) else {}).values():   # an old run.json may say null
         path = entry.get("path") if isinstance(entry, dict) else None
         if isinstance(path, str) and path:
             exes.add(os.path.realpath(path))
@@ -917,15 +922,19 @@ class ScanManager:
         handler just before its first stage (scanengine/cli.py:627-628), so before that a SIGINT is a
         bare KeyboardInterrupt that leaves no run.json or a half-started one; and it runs no guarded
         tool before then (C4). The one predicate both `stop_own` and the state route's field use."""
-        site = slot.get("site")
-        if site is None:
+        try:
+            site = slot.get("site")
+            if site is None:
+                return False
+            run_dir = self.runs_root / site / slot["run_id"]
+            if not run_dir.is_dir():
+                return False
+            state = self._load_quiet(run_dir)
+            return (state is not None and state.state == "running"
+                    and any(getattr(stage, "started", None) for stage in state.stages.values()))
+        except Exception:                                  # noqa: BLE001 — a poll must not raise (M-1)
+            LOG.exception("run %s: stoppable check failed; not stoppable", slot.get("run_id"))
             return False
-        run_dir = self.runs_root / site / slot["run_id"]
-        if not run_dir.is_dir():
-            return False
-        state = self._load(run_dir)
-        return (state is not None and state.state == "running"
-                and any(stage.started for stage in state.stages.values()))
 
     def active(self) -> tuple[str, str] | None:
         """The (site, run id) of the run this console is running, while its child lives."""
@@ -991,6 +1000,7 @@ class ScanManager:
             if status is None:
                 with self._lock:
                     slot["stop_failed"] = True
+                    slot["stop_phase"] = None      # no stop runs any more: only the failure is shown (N-2)
         return status
 
     def _set_stop_phase(self, slot: dict, phase: str) -> None:
@@ -1004,9 +1014,10 @@ class ScanManager:
 
         SIGINT through `proc.send_signal`, which polls first, so a reaped child is never signalled
         (M-6); wait stop_grace. An engine still alive then is killed by force, unless the post-scan
-        wait applies (`_post_scan_only`: its running stage is vulns or analyse, or run.json already
+        wait applies (`_post_scan_state`: its running stage is vulns or analyse, or run.json already
         says it ended, and no tool of the run is alive), which waits on until post_grace after the
-        SIGINT and forces at once when a tool or a scan stage shows up again (I-9, G6). The force:
+        SIGINT and forces at once when a tool or a scan stage shows up again, or once no stage has
+        run for BETWEEN_GRACE (I-9, G6, P2-T1-I1-26N). The force:
         the engine's session (pgid == pid, both launchers start a new session), the run's tool
         groups, run.json marked stopped. Then, on both paths (I-1), the engine is reaped (10 s), the
         tool groups swept once more and run.json marked if it still says `running`. Returns
@@ -1018,12 +1029,20 @@ class ScanManager:
         self._set_stop_phase(slot, "signalled")
         while proc.poll() is None and time.monotonic() < signalled + self.stop_grace:
             time.sleep(0.05)
-        finishing = False
-        while (proc.poll() is None and time.monotonic() < signalled + self.post_grace
-               and self._post_scan_only(run_dir)):
-            if not finishing:
-                finishing = True
-                self._set_stop_phase(slot, "finishing_report")
+        finishing, between_since = False, None
+        while proc.poll() is None and time.monotonic() < signalled + self.post_grace:
+            seen = self._post_scan_state(run_dir)
+            if seen == "force":
+                break
+            if seen == "between":                          # forced once it has lasted BETWEEN_GRACE
+                between_since = between_since if between_since is not None else time.monotonic()
+                if time.monotonic() - between_since >= BETWEEN_GRACE:
+                    break
+            else:                                          # "wait": only the post-scan stages run
+                between_since = None
+                if not finishing:
+                    finishing = True
+                    self._set_stop_phase(slot, "finishing_report")
             time.sleep(0.1)
         forced = proc.poll() is None
         if forced:                                         # it did not stop: kill the session
@@ -1045,29 +1064,38 @@ class ScanManager:
                            else GONE_STOPPED_BY_CONSOLE)   # a no-op unless still `running`
         if proc.poll() is None or not self._tools_gone(run_dir):
             return None
-        state = self._load(run_dir)
+        state = self._load_quiet(run_dir)
         if state is None or state.state == "running":
             return None
         return "done" if state.state == "done" else "stopped"
 
-    def _post_scan_only(self, run_dir: Path) -> bool:
-        """Whether the engine, after its SIGINT, runs only its post-scan stages, with no checked tool
-        group of the run alive: a stage running and every running stage vulns or analyse, or run.json
-        no longer `running` at all (the engine has written its own end and is exiting: killing it
-        then would only cut that short). Between two stages of a `running` run (none running), a scan
-        stage, a tool alive, or a run.json that cannot be read: False, so the force path runs (G6)."""
-        state = self._load(run_dir)
-        if state is None:
-            return False
-        running = {name for name, stage in state.stages.items() if stage.state == "running"}
-        leaving = state.state != "running"
-        post_scan = bool(running) and running <= POST_SCAN_STAGES
-        return (leaving or post_scan) and not _live_tool_groups(run_dir, state.tools)
+    def _post_scan_state(self, run_dir: Path) -> str:
+        """What the engine, after its SIGINT, is doing, as the post-scan wait reads it:
+        "wait": no checked tool group of the run is alive, and either every running stage is vulns or
+        analyse (a stage running), or run.json no longer reads `running` at all (the engine has written
+        its own end and is exiting: killing it then would only cut that short; ruling 1).
+        "between": a `running` run with no stage running and no tool alive: the save gap between two
+        stages, or an engine idle between them; the caller forces once it has lasted BETWEEN_GRACE (G6).
+        "force": a scan stage running, a tool alive, a run.json that cannot be read, or anything this
+        check raises (M-1): the force path runs."""
+        try:
+            state = self._load_quiet(run_dir)
+            if state is None or _live_tool_groups(run_dir, state.tools):
+                return "force"
+            if state.state != "running":
+                return "wait"
+            running = {name for name, stage in state.stages.items() if stage.state == "running"}
+            if not running:
+                return "between"
+            return "wait" if running <= POST_SCAN_STAGES else "force"
+        except Exception:                                  # noqa: BLE001 — never a reason not to kill
+            LOG.exception("run %s: post-scan check failed; forcing the stop", run_dir.name)
+            return "force"
 
     def _tools_gone(self, run_dir: Path) -> bool:
         """No group in this run's tool-pgids still leads its session as one of the run's tools (the
         kill's own check, kill_tool_groups), allowing a killed group TOOLS_GONE_WAIT s to die."""
-        state = self._load(run_dir)
+        state = self._load_quiet(run_dir)
         tools = state.tools if state is not None else {}
         deadline = time.monotonic() + TOOLS_GONE_WAIT
         while _live_tool_groups(run_dir, tools):
@@ -1102,7 +1130,7 @@ class ScanManager:
         the caller to put in the run's reason; it is also written to stderr and the audit log, once,
         here, where the file was read. `report` False: a second sweep of a stop that already
         reported them kills the same way and says nothing ("")."""
-        state = self._load(run_dir)
+        state = self._load_quiet(run_dir)               # a junk run.json still has its groups killed
         tools = state.tools if state is not None else {}
         seen: set[int] = set()
         junk: dict[str, None] = {}                         # an ordered set: O(1) per line
@@ -1424,6 +1452,16 @@ class ScanManager:
         try:
             return RunState.load(run_dir)
         except (OSError, ValueError, KeyError, TypeError):     # junk, half-written, newer version
+            return None
+
+    def _load_quiet(self, run_dir: Path) -> RunState | None:
+        """`_load` for the stop path: None for anything run.json is, a shape `_load` lets raise
+        included (`stages: []` is an AttributeError), so a junk run.json never aborts a kill (xhigh
+        M-1). `status` keeps `_load`, whose raise the feed reports by class."""
+        try:
+            return self._load(run_dir)
+        except Exception:                                  # noqa: BLE001 — a kill must not abort
+            LOG.warning("run %s: run.json unreadable on the stop path", run_dir.name)
             return None
 
     def _engine_alive(self, site: str, run_id: str, run_dir: Path) -> bool:

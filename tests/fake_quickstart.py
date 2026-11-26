@@ -83,8 +83,9 @@ Env switches (set by the test's launcher):
                         stage (the engine's own order: folder, then handler, then stages; I-2)
   FAKE_LEAVE_TOOL=1     on SIGINT exit at once, no object printed, the tool group left alive and
                         recorded in tool-pgids, run.json still `running`
-  FAKE_POST_STAGE=STAGE:SEC  on SIGINT kill the tool, mark STAGE running (`between`: no stage
-                        running), sleep SEC, write state `stopped`, answer `ran` (the post-scan stages)
+  FAKE_POST_STAGE=STAGE:SEC[,STAGE:SEC…]  on SIGINT kill the tool, then each step as
+                        tests/fake_engine.py's (`between`: no stage running), then write state
+                        `stopped`, answer `ran` (the post-scan stages and the gaps between them)
   FAKE_DONE_ON_SIGINT=1 on SIGINT kill the tool, finish: every stage and the run `done`, answer `ran`
                         with rc 0 (a scan that finished while it was being stopped)
 """
@@ -112,6 +113,7 @@ from scanengine.run import RunState, StageState, now_iso, private_mkdir, run_id_
 from scanengine.scope import load_cidrs                                               # noqa: E402
 from scanengine.site import NAME_RE                                                   # noqa: E402
 from scanengine.text import plural                                                    # noqa: E402
+from fake_engine import post_steps        # noqa: E402  (the script's own folder: tests/)
 
 ENGINE_PREFIX = ["-m", "scanengine.cli", "quickstart"]
 DEFAULT_NET = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "mac": "02:00:5e:00:00:01"}
@@ -458,15 +460,10 @@ class Call:
             return 0
         post_stage = os.environ.get("FAKE_POST_STAGE")
         if post_stage is not None:
-            name, _, seconds = post_stage.rpartition(":")
             for stage in state.stages.values():
                 if stage.state == "running":
                     stage.state, stage.reason = "stopped", "interrupted"
-            if name != "between":
-                stage = state.stages.setdefault(name, StageState())
-                stage.state, stage.started = "running", now_iso()
-            state.save(run_dir)
-            time.sleep(float(seconds))
+            post_steps(state, run_dir, post_stage)
         state.state, state.finished = "stopped", now_iso()
         for stage in state.stages.values():
             if stage.state == "running":
