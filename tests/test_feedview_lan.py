@@ -789,5 +789,33 @@ def test_a_tls_issue_port_that_is_not_an_int_is_dropped_on_the_lan(tmp_path, por
     next(d for d in inv if d["id"] == "192.0.2.110")["tls_issues"][0]["port"] = port
     (run_dir / "inventory.json").write_text(json.dumps(inv))
     lan = lan_view(_snap_of(run_dir))
-    ports = [i["port"] for e in lan["events"] if e["type"] == "update" for i in e["patch"].get("tls_issues") or []]
-    assert ports and all(p is None or (type(p) is int) for p in ports) and None in ports
+    ports = [i["port"] for e in lan["events"] if e["type"] == "update" and e["id"] == "192.0.2.110"
+             for i in e["patch"].get("tls_issues") or []]
+    assert ports and ports[0] is None            # the planted issue's own port, whatever the other devices hold
+
+
+def _update(patch=None, **kw):
+    return {"t": 1, "type": "update", "id": "192.0.2.5", "what": "ports", "patch": patch or {}, **kw}
+
+
+PORT_PLACES = {                       # NEXT 80 (review MUST-1): every LAN port field, event by event
+    "the update event's own port": (lambda p: _update(port=p), lambda o: o["port"]),
+    "a port record": (lambda p: _update({"ports": [{"port": p}]}), lambda o: o["patch"]["ports"][0]["port"]),
+    "an http record": (lambda p: _update({"http": [{"port": p}]}), lambda o: o["patch"]["http"][0]["port"]),
+    "an ssh record": (lambda p: _update({"ssh": [{"port": p}]}), lambda o: o["patch"]["ssh"][0]["port"]),
+    "a vuln row": (lambda p: {"t": 1, "type": "vuln", "row": {"port": p}}, lambda o: o["row"]["port"]),
+    "a diff change": (lambda p: {"t": 1, "type": "diff",
+                                 "diff": {"changes": [{"opened": [{"port": p}], "closed": [{"port": p}]}]}},
+                      lambda o: o["diff"]["changes"][0]["opened"][0]["port"]),
+}
+
+
+@pytest.mark.parametrize("place", sorted(PORT_PLACES))
+@pytest.mark.parametrize("bad", ["443", True, 443.0])
+def test_a_port_that_is_not_an_int_is_dropped_wherever_the_lan_feed_has_one(place, bad):
+    build, read = PORT_PLACES[place]
+    event = build(bad)
+    out = feedview._copy(event, feedview._LAN_EVENT_SHAPES[event["type"]])
+    assert read(out) is None, place
+    good = feedview._copy(build(443), feedview._LAN_EVENT_SHAPES[event["type"]])
+    assert read(good) == 443

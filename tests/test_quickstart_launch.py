@@ -82,9 +82,10 @@ def test_build_argv_refuses(bad, monkeypatch):
     assert launched == []
 
 
-@pytest.mark.parametrize("token", ["-x", "--use-site", "-", "-ab12"])
-def test_a_token_that_starts_with_a_dash_is_refused(token):
-    """NEXT 120: a value that starts with '-' would read as a flag (argparse takes it as an option)."""
+@pytest.mark.parametrize("token", ["-x", "--use-site", "-", "-ab12", "abc-1", "ab12g", "AB12", "ab12\n", "٣٣٣٣",
+                                   "tok-one"])
+def test_a_token_that_is_not_lower_case_hex_is_refused(token):
+    """NEXT 120: the engine's token is lower-case hex; a value that starts with '-' would read as a flag."""
     with pytest.raises(ValueError):
         build_argv("/py", "20261125_150000", use_site="acme", token=token)
 
