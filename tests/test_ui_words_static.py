@@ -1,0 +1,20 @@
+"""P2b (UI-TABS-26N, CLOUD-26N): the new console's words follow the plan's Now/Next/Later; nothing says "out of scope"
+(Swayam 14 Nov: never "out of scope"), and cloud is in the plan (CLD0-CLD4), so no row calls it out of scope."""
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def test_no_out_of_scope_wording_in_the_new_console():
+    files = [f for d in ("app/static/ui", "app/static_analyst") for f in (REPO / d).rglob("*") if f.suffix in (".js", ".css")]
+    files.append(REPO / "app" / "templates" / "ui.html")
+    for f in files:
+        assert "out of scope" not in f.read_text().lower(), f
+
+
+def test_planned_catalog_rows_say_next_or_later():
+    rows = [l for l in (REPO / "app/static/ui/catalog.js").read_text().splitlines() if "status: 'planned'" in l]
+    assert rows
+    for row in rows:
+        says = row.split("says: '", 1)[1]
+        assert says.startswith(("Next:", "Later:", "Needs an agent")), row

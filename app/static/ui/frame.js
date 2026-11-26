@@ -115,6 +115,7 @@ const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></s
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
+  $('#status').classList.toggle('live', s.phase.live);     // P2b: room for "step k of n · this step about N % (estimate)" on one line
   if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No scan yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
   // the top bar says "Scan complete, partly" for a partial run (the long sentence would wrap and squeeze the report word); the full sentence is the tooltip
   const word = !s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s);
