@@ -1,4 +1,5 @@
 import { said, readSlot } from './unconfirmed.js';
+import { siteWhere } from './where.js';
 // pages/changes.js: Changes. What changed since the previous scan: new devices, devices that are gone, and ports that opened or
 // closed. Data: feed.state.diff ({ previous, new[], gone[], changes[{id, opened[], closed[]}] }), the live devices, and the site's
 // run list the console already holds (ctx.sites, as History reads it). Never invents a past scan.
@@ -33,8 +34,7 @@ export function mount(host, feed, ctx) {
 
   // the site's runs other than this one, from the list the console already holds (no new request): Q7's "no earlier finished scan"
   const siteRuns = () => { const s = (ctx.sites || []).find((x) => x.site === ctx.site); return s ? (s.runs || []).filter((r) => r.id !== ctx.runId) : []; };
-  const where = () => { const s = (ctx.sites || []).find((x) => x.site === ctx.site), scope = Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow.join(' · ') : '';
-    return `${s?.display_name || ctx.site || ''}${scope ? `, ${scope}` : ''}`; };
+  const where = () => siteWhere(ctx, feed);   // Q8: a range said once, as Home's kicker (pages/where.js)
   const head = (kick, h1, lede) => `<p class="ch-kicker">Changes · ${esc(where())}${kick ? ` · ${kick}` : ''}</p><h1 class="ch-h">${h1}</h1><p class="ch-lede">${lede}</p>`;
   // a small before/after pair of bars for the state cards: a dashed "none" when there is no earlier scan to draw
   const pair = (topLab, topSub, nowLab, nowSub, n, label) => `<div class="ch-bars ch-mini" role="img" aria-label="${esc(label)}">

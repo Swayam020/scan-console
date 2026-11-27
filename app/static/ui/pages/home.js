@@ -10,6 +10,7 @@ import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
 import { said, heldRun, readSlot, whyNot } from './unconfirmed.js';
+import { siteWhere } from './where.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -104,14 +105,8 @@ export function mount(host, feed, ctx) {
       <div class="hm-score-f"><p>No grade is shown until the engine measures the score and explains it.</p><p class="quiet">Until then this slot stays empty: no grade is guessed.</p></div></aside>`;
   }
   function kicker() {
-    const s = (ctx.sites || []).find((x) => x.site === ctx.site), run = feed.state.run || {};
-    const allow = Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow : [];
-    const name = String(s?.display_name || ctx.site || ''), words = name.split(/[\s,·]+/);
-    // rehearsal Q8: a site the CLI names "Network <cidr>" already says its range: say it once (whole words, so /2 never matches /24)
-    const said = allow.length > 0 && allow.every((c) => words.includes(String(c)));
-    const scope = said ? '' : allow.join(' · ');
-    // review SHOULD (53df22e7): a scope the console could not read is said so, never left looking like no range at all
-    const where = `${esc(name)}${feed.meta.scope_known === false ? ', range not read' : scope ? `, ${esc(scope)}` : ''}.`;
+    const run = feed.state.run || {};
+    const where = `${esc(siteWhere(ctx, feed))}.`;   // Q8: a range said once; "range not read" for an unread scope (pages/where.js)
     if (W() && run.started) return `<p class="hm-kicker">${where} Started ${esc(fmtTime(run.started))}. <b class="hm-end">${esc(W().end)}</b></p>`;   // before live: fail closed
     if (feed.state.phase.live) return `<p class="hm-kicker">${where} Scanning now, started ${esc(fmtTime(run.started))}.</p>`;
     if (run.state === 'idle' || !run.started) return `<p class="hm-kicker">${where}</p>`;
