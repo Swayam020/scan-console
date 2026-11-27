@@ -359,7 +359,7 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     # a change redraws what follows the Stop and asks this tab's Stop to read the state route now (its by-hand note)
     assert "function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }" in frame
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
-    assert "update() { if (!timer && !inflight && !gone) poll(); }," in stop
+    assert "update() { if (gone) return; if (inflight) { again = true; return; } if (!timer) poll(); }," in stop
     # the reads and the tick are 2 s apart at most, so the gap after the engine exits is read through (r3's hold covers it)
     tick = int(re.search(r"const SLOT_TICK_MS = (\d+);", frame).group(1))
     slot_ms = int(re.search(r"const SLOT_MS = (\d+), HOLD_MS = (\d+);", unc).group(1))
@@ -390,7 +390,7 @@ def test_safety_t07d_uistop_polls_on_while_the_state_route_says_a_stop_is_out_an
     assert "if (ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }" in poll
     assert poll.index("fromOwn(await getJSON('/api/scan/state'))") < poll.index("const out = ")   # read from this answer
     assert "last = st;" in stop[stop.index("const fromOwn = (st) => {"):]
-    assert stop.count("timer = setTimeout(") == 1 and "update() { if (!timer && !inflight && !gone) poll(); }," in stop
+    assert stop.count("timer = setTimeout(") == 1 and "update() { if (gone) return; if (inflight) { again = true; return; } if (!timer) poll(); }," in stop
     # the idle reply (here false, site and run_id null) still shows a stop that is out: its line, and no other-console line beside it
     own = stop[stop.index("const fromOwn = (st) => {"):stop.index("\n  };", stop.index("const fromOwn = (st) => {"))]
     assert "const slotStopping = !own && Boolean(st) && st.stopping === true;" in own
@@ -456,4 +456,18 @@ def test_safety_t07d_c_a_stop_out_holds_the_shown_run_whatever_its_state_and_uis
     assert ("    inflight += 1;\n    try { fromOwn(await getJSON('/api/scan/state')); } catch { /* keep what shows; the next ask tries again */ }"
             " finally { inflight -= 1; }\n") in poll
     assert stop.count("inflight += 1;") == 1 and stop.count("inflight -= 1;") == 1
-    assert "update() { if (!timer && !inflight && !gone) poll(); }," in stop
+    assert "update() { if (gone) return; if (inflight) { again = true; return; } if (!timer) poll(); }," in stop
+
+
+def test_safety_t07d_d_an_update_while_a_read_is_out_reads_once_more_when_it_lands():
+    """Review dc2c8226 SHOULD-1 (probe_uistop.mjs): T07d c's one-read guard dropped an update() that came mid-read; the read's answer
+    could predate the change (the run ended), say stoppable, and end the poll with "Stop scan" on a finished run. The ask is kept
+    (again) and read once when the read lands; one read still in flight at a time."""
+    stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
+    assert "  let again = false;" in stop
+    assert "update() { if (gone) return; if (inflight) { again = true; return; } if (!timer) poll(); }," in stop
+    poll = stop[stop.index("  async function poll() {"):stop.index("\n  }\n", stop.index("  async function poll() {"))]
+    lands = poll.index("finally { inflight -= 1; }")
+    reread = poll.index("    if (again && !inflight) { again = false; poll(); return; }\n")
+    assert lands < poll.index("    if (gone) return;", lands) < reread < poll.index("const out = ")   # after the read, before the schedule
+    assert stop.count("again = true;") == 1 and stop.count("again = false;") == 2   # its declaration and the re-read
