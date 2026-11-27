@@ -41,7 +41,7 @@ def test_scope_draws_nothing_on_the_lan_view():
 
 def test_scope_reads_the_feed_scope_and_device_flags_only():
     sc = _code(SCOPE.read_text())
-    assert "sc = feed.meta.scope || {}" in sc and "feed.devices().filter((v) => v.service !== 'external')" in sc
+    assert "sc = known ? (feed.meta.scope || {}) : {}" in sc and "feed.devices().filter((v) => v.service !== 'external')" in sc
     assert "const frag = devs.filter((v) => v.fragile);" in sc
     assert "Needs a feed change" not in sc and "Marked by" not in sc                            # left out until the feed carries them
 
@@ -49,7 +49,7 @@ def test_scope_reads_the_feed_scope_and_device_flags_only():
 def test_scope_says_not_judged_yet_before_the_ports_stage_ends_never_0():
     sc = _code(SCOPE.read_text())
     assert "const judged = !live || (ports && ['done', 'partial', 'skipped'].includes(ports.state));" in sc
-    assert "${stat(judged ? fmt(frag.length) : '—'," in sc and "const nc = 'not judged yet';" in sc
+    assert "${stat(known && judged ? fmt(frag.length) : '—'," in sc and "const nc = 'not judged yet';" in sc
     assert "Until then every device gets discovery and port listing only." in sc
     assert "the site's list only, until the ports stage ends" in sc
 
@@ -58,7 +58,8 @@ def test_scope_draws_deny_wins():
     sc = _code(SCOPE.read_text())
     assert "ip === me ? 'me' : inAny(ip, deny) ? 'deny' :" in sc                                # a denied address is never drawn as found
     assert "this scanner${inAny(ip, deny) ? ', never touched' : ''}" in sc                          # the scanner is said to be denied too
-    assert "<b>Deny wins:</b>" in sc and "inside the allowed range and" in sc and "never touched." in sc
+    assert "<b>Deny wins:</b>" in sc and "the allowed range and is never touched." in sc
+    assert "allow.some((a) => d.lo >= a.lo && d.hi <= a.hi) ? 'is inside' : 'overlaps'" in sc        # review T11c SHOULD 4
 
 
 def test_scope_keeps_the_report_words():
@@ -72,3 +73,28 @@ def test_scope_keeps_the_report_words():
     gaps = "".join(re.findall(r'"([^"]*)"', report[report.index("KNOWN_GAPS = ("):report.index("# the two signatures")]))
     assert gaps in sc                                                                              # report.py KNOWN_GAPS, word for word
     assert "['Versions', false], ['SMB', false], ['Web', false], ['TLS', false], ['SSH', false]" in sc   # report.py NOT_PROBED
+
+
+def test_an_unreadable_scope_is_not_available_never_an_empty_one():
+    sc = _code(SCOPE.read_text())    # review T11c MUST 1: feedview sends scope null when the site cannot be read (test_feedview.py)
+    assert "const known = feed.meta.scope_known === true;" in sc and "const sc = known ? (feed.meta.scope || {}) : {};" in sc
+    assert "Scope not available: this console could not read the site\\'s scope." in sc
+    assert "${!known ? `<div class=\"sc-none\">${NA}</div>`" in sc                                   # no grid
+    assert "${stat(known ? fmt(deny.length) : '—'," in sc and "${stat(known && judged ? fmt(frag.length) : '—'," in sc   # no counts
+    assert "${known ? `<h3>The scope this run used</h3>" in sc                                            # no chips
+    assert "const table = !known ? `<div class=\"sc-none\">${NA}</div>`" in sc                          # no fragile list
+    feedview = (REPO / "app" / "feedview.py").read_text()
+    assert "scope_out = None                            # unknown, which is not an empty scope" in feedview
+
+
+def test_no_device_answered_only_once_discovery_is_done():
+    sc = _code(SCOPE.read_text())    # review T11c MUST 2 + SHOULD 3
+    assert "const swept = disc ? disc.state === 'done' : !live && ['done', 'partial', 'imported'].includes(s.run?.state);" in sc
+    assert "const noneWord = swept ? 'No device answered' : 'Not seen yet';" in sc
+    assert "<span><i class=\"c-none\"></i>${noneWord}</span>" in sc and "No device answered</span>" not in sc
+    assert "const devWord = judged ? 'Device found, probed' : 'Device found';" in sc
+
+
+def test_a_scope_entry_that_is_not_ipv4_is_never_drawn():
+    sc = _code(SCOPE.read_text())    # review T11c SHOULD 5
+    assert "].filter((c) => !ipv4(c));" in sc and "not an IPv4 address or range." in sc

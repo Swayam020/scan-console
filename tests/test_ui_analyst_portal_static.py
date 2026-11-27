@@ -11,6 +11,7 @@ PIPE = REPO / "app" / "static_analyst" / "pipeline"
 def test_the_portal_css_has_no_hex_colour_left():
     css = (PIPE / "style.css").read_text()
     assert not re.search(r"#[0-9A-Fa-f]{3,8}\b", css)
+    assert not re.search(r"#[0-9A-Fa-f]{6}\b", (PIPE / "main.js").read_text())          # review T11c NIT 9
     assert "var(--d3-carbon-panel)" in css and "var(--d3-carbon-panel2)" in css
 
 

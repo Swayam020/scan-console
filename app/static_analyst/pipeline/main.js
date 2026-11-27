@@ -56,7 +56,7 @@ export function mount(host, feed, ctx) {
   const meta = feed.meta;
   const limits = meta.run.limits || {};
   const ratesOn = canDerive(feed);
-  const canAct = Boolean(meta.sample);          // controls act on a replay of a sample recording only; elsewhere they are "Soon"
+  const canAct = Boolean(meta.sample);          // controls act on a replay of a sample recording only; elsewhere they are "Later"
 
   // ---------- DOM ----------
   host.innerHTML = '';
