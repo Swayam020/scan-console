@@ -304,3 +304,14 @@ def test_safety_t07c_the_caveat_list_never_says_stopped_while_the_stop_is_unconf
     assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
     assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) cov.outerHTML = coverageHTML();" in frame
     assert ".coverage .unconfirmed b { color: var(--bad); }" in css
+
+
+def test_safety_t07c_b_no_raw_stage_reason_in_the_caveat_list_while_the_stop_is_unconfirmed_or_stopping():
+    """Pen 18:5x (T07c item b): under a failed stop the area notes said "Finding devices: not checked in this scan. killed by console"
+    (the stage's raw reason). While the Stop says not confirmed or stopping, an area note shows its area and word only."""
+    cov = FRAME.read_text()
+    cov = cov[cov.index("function coverageHTML() {"):cov.index("// build-out (24 Nov)")]
+    assert "const bare = (n) => { const why = (unconfirmed || halting) && n.area ? s.coverage?.[n.area]?.reason : null;" in cov
+    assert "return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };" in cov
+    assert "${esc(clientText(bare(n)))}" in cov and "esc(clientText(n.text))}</span>`).join('')" not in cov
+    assert "notes() {" in (UI / "feed.js").read_text()                          # feed.js (LAN-shared) is unchanged: the frame strips it
