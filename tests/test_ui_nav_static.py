@@ -339,36 +339,31 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     # r4 (review f8c867ab SHOULD-1): the reader reads every SLOT_MS for as long as it is mounted; again() reads at once
     assert "const later = () => { if (!gone && !timer) timer = setTimeout(read, SLOT_MS); };" in unc
     assert "stop.again = () => { clearTimeout(timer); timer = 0; read(); };" in unc
-    # ORed into the frame's own tests, for a live, stopped or interrupted shown run only, and never on LAN
-    assert "const HELD = ['stopped', 'interrupted'];" in frame
-    assert "const slotHeld = () => !LAN && (feed.state.phase.live || HELD.includes(feed.state.run.state));" in frame
+    # ORed into the frame's own tests, whatever the shown run's state (T07d c), and never on LAN
+    assert "const slotHeld = () => !LAN;" in frame
     assert ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN }));" in frame
     assert ".some((l) => !l.hidden)\n  || (slotHeld() && slotStopping({ lan: LAN }));" in frame
-    assert code.count("slotFailed(") == 1 and code.count("slotStopping(") == 1
+    assert code.count("slotFailed(") == 2 and code.count("slotStopping(") == 2   # the two tests and the tick (T07d c)
     # mounted on loopback with a shown run, after the Stop; read at mount; a tick looks at the signal itself (the reading is shared)
     mount = _fn(frame, "function mountSlot() {")
     assert mount.split("\n")[1] == "  if (LAN || !boot.site || !boot.run) return;"
     assert "slotWatch = readSlot({ lan: LAN }, slotMoved); stopMoved();" in mount
-    assert "const tick = () => { if (Date.now() < slotUntil) slotWatch.again(); slotMoved(); setTimeout(tick, SLOT_TICK_MS); };\n  setTimeout(tick, SLOT_TICK_MS);" in mount
-    assert "if (slotHeld()) watchSlot();" in mount
+    assert ("const tick = () => { slotMoved(); if (slotFailed({ lan: LAN }) || slotStopping({ lan: LAN })) stopBox?.update(); setTimeout(tick, SLOT_TICK_MS); };"
+            "\n  setTimeout(tick, SLOT_TICK_MS);") in mount
     assert "mountStop(); mountSlot();" in frame and code.count("mountSlot()") == 2   # its one call and its definition
-    # read on through the gap: after the feed reads ended (before the first-render return), and when a stop's reading drops to nothing
+    # read on through the gap: the reader reads every 2 s while mounted (r4, above); the feed reading ended reads it at once
     after = _fn(frame, "function afterLoad(first) {")
-    assert after.index("if (!feed.state.phase.live) watchSlot();") < after.index("if (first) { render(); return; }")
+    assert after.index("if (!feed.state.phase.live) slotWatch?.again();") < after.index("if (first) { render(); return; }")
     moved = _fn(frame, "function stopMoved() {")
     assert "const was = stopKey; stopKey = `${stopFailed()}|${stopping()}`;" in moved
-    assert "if (was.includes('true') && stopKey === 'false|false') watchSlot();" in moved
-    assert "function watchSlot() { if (!slotWatch) return; slotUntil = Math.max(slotUntil, Date.now() + SLOT_SETTLE_MS); slotWatch.again(); }" in frame
     # a change redraws what follows the Stop and asks this tab's Stop to read the state route now (its by-hand note)
     assert "function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }" in frame
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
-    assert "update() { if (!timer && !gone) poll(); }," in stop
-    # the window outlasts the stop sequence's tail after the engine exits (its proc.wait 10 s + TOOLS_GONE_WAIT) by two reads
-    settle, tick = map(int, re.search(r"const SLOT_SETTLE_MS = (\d+), SLOT_TICK_MS = (\d+);", frame).groups())
-    mgr = (REPO / "app/manager.py").read_text()
-    gone = float(re.search(r"^TOOLS_GONE_WAIT = ([\d.]+)", mgr, re.M).group(1))
-    assert "proc.wait(timeout=10)" in mgr
-    assert settle / 1000 >= 10 + gone + 2 * tick / 1000 and tick <= 2000, (settle, tick, gone)
+    assert "update() { if (!timer && !inflight && !gone) poll(); }," in stop
+    # the reads and the tick are 2 s apart at most, so the gap after the engine exits is read through (r3's hold covers it)
+    tick = int(re.search(r"const SLOT_TICK_MS = (\d+);", frame).group(1))
+    slot_ms = int(re.search(r"const SLOT_MS = (\d+), HOLD_MS = (\d+);", unc).group(1))
+    assert tick <= 2000 and slot_ms <= 2000, (tick, slot_ms)
 
 
 def test_t07d_nit2_the_caveat_list_is_rebuilt_only_when_its_words_change():
@@ -395,7 +390,7 @@ def test_safety_t07d_uistop_polls_on_while_the_state_route_says_a_stop_is_out_an
     assert "if (ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }" in poll
     assert poll.index("fromOwn(await getJSON('/api/scan/state'))") < poll.index("const out = ")   # read from this answer
     assert "last = st;" in stop[stop.index("const fromOwn = (st) => {"):]
-    assert stop.count("timer = setTimeout(") == 1 and "update() { if (!timer && !gone) poll(); }," in stop
+    assert stop.count("timer = setTimeout(") == 1 and "update() { if (!timer && !inflight && !gone) poll(); }," in stop
     # the idle reply (here false, site and run_id null) still shows a stop that is out: its line, and no other-console line beside it
     own = stop[stop.index("const fromOwn = (st) => {"):stop.index("\n  };", stop.index("const fromOwn = (st) => {"))]
     assert "const slotStopping = !own && Boolean(st) && st.stopping === true;" in own
@@ -440,3 +435,25 @@ def test_safety_t07d_b_the_bar_says_stopping_while_a_stop_has_not_answered():
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
     assert "export const END_STOPPING = 'Stopping…';" in unc
     assert 'data-stop-line="stopping" hidden>Stopping…</span>' in stop               # one word, three places
+
+
+def test_safety_t07d_c_a_stop_out_holds_the_shown_run_whatever_its_state_and_uistop_reads_one_at_a_time():
+    """Bundle review (21:29) SHOULD-1: a stop can fail after run.json reads done or partial (B1 r3 MUST-1); the frame ignored the slot
+    for those runs, and nothing asked this tab's Stop to read its note (the feed does not follow a finished run). Now the slot holds
+    the shown run whatever its state, and while it says a stop is out the 2 s tick asks the Stop each time. NIT-1: update() never
+    starts a second read while one is in flight. NIT-4: the settle window is gone (r4 reads every 2 s while mounted)."""
+    frame = FRAME.read_text()
+    code = _code(frame)
+    assert "const slotHeld = () => !LAN;" in frame
+    for gone in ("HELD", "SLOT_SETTLE_MS", "slotUntil", "watchSlot", "feed.state.run.state)) && slot"):
+        assert gone not in code, gone
+    mount = _fn(frame, "function mountSlot() {")
+    tick = mount[mount.index("const tick = () => {"):mount.index("};", mount.index("const tick = () => {"))]
+    assert tick.index("slotMoved();") < tick.index("if (slotFailed({ lan: LAN }) || slotStopping({ lan: LAN })) stopBox?.update();") < tick.index("setTimeout(tick, SLOT_TICK_MS);")
+    stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
+    assert "let last = null, timer = 0, gone = false, inflight = 0;" in stop
+    poll = _fn(stop, "  async function poll() {")
+    assert ("    inflight += 1;\n    try { fromOwn(await getJSON('/api/scan/state')); } catch { /* keep what shows; the next ask tries again */ }"
+            " finally { inflight -= 1; }\n") in poll
+    assert stop.count("inflight += 1;") == 1 and stop.count("inflight -= 1;") == 1
+    assert "update() { if (!timer && !inflight && !gone) poll(); }," in stop

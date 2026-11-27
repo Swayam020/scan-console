@@ -60,7 +60,7 @@ export function mount(before, { site, runId, token, live }) {
   let pending = false;        // the POST is on its way: one click, one POST
   let answered = false;       // an answer that holds its line
   let confirming = false;     // the confirm is open: no poll rewrites it
-  let last = null, timer = 0, gone = false;
+  let last = null, timer = 0, gone = false, inflight = 0;   // inflight: reads on their way (T07d c NIT-1)
 
   // the fail-closed line brings the by-hand way with it (the run page's failed line had it), unless the state route's
   // note already says how (a failed stop whose tool lives on or cannot be checked)
@@ -130,7 +130,8 @@ export function mount(before, { site, runId, token, live }) {
   async function poll() {
     clearTimeout(timer); timer = 0;
     if (gone) return;
-    try { fromOwn(await getJSON('/api/scan/state')); } catch { /* keep what shows; the next ask tries again */ }
+    inflight += 1;
+    try { fromOwn(await getJSON('/api/scan/state')); } catch { /* keep what shows; the next ask tries again */ } finally { inflight -= 1; }
     if (gone) return;
     const out = Boolean(last && (last.stopping === true || last.stop_failed === true));
     const ms = live() || pending || out ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;
@@ -143,7 +144,7 @@ export function mount(before, { site, runId, token, live }) {
   other.addEventListener('click', () => { manualOpen = !manualOpen; fromOwn(last); });
   poll();
   return {
-    update() { if (!timer && !gone) poll(); },        // the frame's feed changed: start asking again if the poll had ended
+    update() { if (!timer && !inflight && !gone) poll(); },   // the frame's feed changed: start asking again if the poll had ended; one read in flight (T07d c NIT-1)
     destroy() { gone = true; clearTimeout(timer); box.remove(); },
   };
 }

@@ -206,9 +206,9 @@ const STOP_FAILED = 'The scan did not confirm it stopped';                    //
 // engine exits and a tool lives on; uistop then hides its failed line but still shows its note. Either one showing is a failed stop (fails closed).
 // SAFETY T07d (T07c review SHOULD-1): a stop from another tab, or a reload in the ~2 s idle gap before stop_failed lands, leaves this
 // tab's Stop with no line and no poll. So the manager's slot counts too (ui-2's pages/unconfirmed.js readSlot, the one signal the pages
-// use; loopback only), for a shown run a Stop out may be about: live, stopped or interrupted (heldRun's states; fails closed, as the pages).
-const HELD = ['stopped', 'interrupted'];
-const slotHeld = () => !LAN && (feed.state.phase.live || HELD.includes(feed.state.run.state));
+// use; loopback only). SAFETY T07d c (bundle review SHOULD-1): whatever the shown run's state: a stop can fail after run.json reads
+// done or partial (B1 r3 MUST-1), so no state test; a stop out anywhere holds the shown run, as heldRun after r5 (fails closed).
+const slotHeld = () => !LAN;
 const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)
   || (slotHeld() && slotFailed({ lan: LAN }));
 // SAFETY T07 (rehearsal Q6): the Stop says it is stopping (its own two stopping lines); Live's card says so too, never "Live"
@@ -651,7 +651,7 @@ const sinceQuery = () => (cursor ? `?since=${encodeURIComponent(cursor)}` : '');
 const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : LIVE.includes(boot.run.state));
 function afterLoad(first) {
   stopBox?.update();
-  if (!feed.state.phase.live) watchSlot();            // SAFETY T07d: the run reads ended: its stop's answer may still come
+  if (!feed.state.phase.live) slotWatch?.again();     // SAFETY T07d: the run reads ended: read the slot now, its stop's answer may be in
   if (first) { render(); return; }                     // the first good snapshot of a run whose first ask failed: draw the pages
   renderNav(); updateStatus(); drawScanCard();
   if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw();
@@ -695,24 +695,22 @@ function stopSignal() {
 }
 // SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot, whose
 // then() fires only for the reader that saw the change, so the frame also looks at the signal itself every SLOT_TICK_MS (no request).
-// The slot is read for SLOT_SETTLE_MS after the page loads on a held run, after the feed reads ended, and after a stopping reading
-// drops to nothing (the idle gap: the engine gone, the stop's answer, stop_failed, still to come; manager.py _run_stop_sequence).
-// A change also asks this tab's Stop to read the state route now, so a failed stop's note (how to stop it by hand) shows here too.
-const SLOT_SETTLE_MS = 30000, SLOT_TICK_MS = 2000;
-let slotWatch = null, slotUntil = 0, stopKey = '';
+// The reader reads every 2 s for as long as it is mounted (r4), so it needs no settle window of its own (T07d c, NIT-4).
+// A change asks this tab's Stop to read the state route now, so a failed stop's note (how to stop it by hand) shows here too; and
+// while the slot says a stop is out the tick asks it each time (T07d c SHOULD-1: a run that reads done or partial is not followed by
+// the feed, so afterLoad never asks; uistop.update() is a no-op while its poll is scheduled or its read is in flight).
+const SLOT_TICK_MS = 2000;
+let slotWatch = null, stopKey = '';
 function stopMoved() {
   const was = stopKey; stopKey = `${stopFailed()}|${stopping()}`;
-  if (was.includes('true') && stopKey === 'false|false') watchSlot();
   return stopKey !== was;
 }
 function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }
-function watchSlot() { if (!slotWatch) return; slotUntil = Math.max(slotUntil, Date.now() + SLOT_SETTLE_MS); slotWatch.again(); }
 function mountSlot() {
   if (LAN || !boot.site || !boot.run) return;
   slotWatch = readSlot({ lan: LAN }, slotMoved); stopMoved();     // the reading at mount is the baseline
-  const tick = () => { if (Date.now() < slotUntil) slotWatch.again(); slotMoved(); setTimeout(tick, SLOT_TICK_MS); };
+  const tick = () => { slotMoved(); if (slotFailed({ lan: LAN }) || slotStopping({ lan: LAN })) stopBox?.update(); setTimeout(tick, SLOT_TICK_MS); };
   setTimeout(tick, SLOT_TICK_MS);
-  if (slotHeld()) watchSlot();
 }
 
 feed.start();
