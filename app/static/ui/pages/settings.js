@@ -14,8 +14,20 @@ export function mount(host, feed, ctx) {
   function render() {
     const m = feed.meta, st = feed.state, devs = feed.devices();
     const nets = ctx.model.networksOf(m, st), fragile = devs.filter((v) => v.fragile);
-    const siemOn = m.siem !== 'none';
-    const approver = [m.engagement.approver?.name, m.engagement.approver?.role].filter(Boolean).join(', ');
+    // b (pen ruling): only a carried SIEM word reads Connected; 'none' reads None; a missing or empty one reads "Not read"
+    const siemKnown = typeof m.siem === 'string' && m.siem !== '', siemOn = siemKnown && m.siem !== 'none';
+    const siemWord = !siemKnown ? 'Not read' : siemOn ? 'Connected' : 'None';
+    // SHOULD 1 (review e613917c) and its b round (fix-reader on 0e89ec9b): unknown is never "Not set". The feed cannot tell no
+    // engagement from an engagement file that could not be read (feedview: None, or an id with a null window; feed.js: {}), so with
+    // no id or no window, Approved by, the Window row and the strip's tile all read "Not read" (fail closed). An approver the feed
+    // does not carry (no approver field: the feed sends none today) reads "Not read"; only a carried empty value ('' or one with no
+    // name and no role) reads "Not set"
+    const eng = m.engagement || {}, ap = eng.approver;
+    const engUnread = !eng.id || !eng.from;
+    const apText = typeof ap === 'string' ? ap : ap && typeof ap === 'object' ? [ap.name, ap.role].filter(Boolean).join(', ') : null;
+    const approver = engUnread ? null : apText;
+    const UNREAD = '<span class="muted">Not read</span>', NOTSET = '<span class="muted">Not set</span>';
+    const windowText = engUnread ? 'Not read' : fmtWindow();
     const allow = m.scope.allow || [], deny = m.scope.deny;           // deny: the site's never-touched list (the LAN feed does not carry it)
     const known = m.scope_known === true;                               // T06b: an unreadable scope is unknown, never "0 networks" (review B1-settings MUST 1)
     const NA = 'Not available: the scope file could not be read.';
@@ -24,7 +36,7 @@ export function mount(host, feed, ctx) {
     const tile = (n, l, cls = '') => `<div class="st-tile ${cls}"><b>${n}</b><span>${l}</span></div>`;
     const strip = `<div class="st-strip">${known ? tile(fmt(allow.length), allow.length === 1 ? 'network found by the scanner' : 'networks found by the scanner') : tile('—', 'networks: not available')}
       ${tile(fmt(ctx.model.totals(st).devices), (nDev == null ? (st.phase.live ? 'devices: not checked yet' : 'devices: not checked in this scan') : `${ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found${st.phase.live ? ' so far' : ''}`))}${tile(nFrag, 'never probed, on purpose', 'frag')}
-      ${tile(siemOn ? 'Connected' : 'None', 'SIEM, optional add-on', 'txt')}${tile(esc(fmtWindow()), 'approved scan window', 'txt wide')}</div>`;
+      ${tile(siemWord, 'SIEM, optional add-on', 'txt')}${tile(esc(windowText), 'approved scan window', 'txt wide')}</div>`;
     const maxN = Math.max(1, ...nets.map((n) => n.devices.length));
     const inC = (ip, c) => { const [b, bits] = c.split('/'), sz = 2 ** (32 - Number(bits)), q = (x) => x.split('.').reduce((a, y) => a * 256 + Number(y), 0); return /^\d+\.\d+\.\d+\.\d+$/.test(ip) && Math.floor(q(ip) / sz) === Math.floor(q(b) / sz); };
     const extDevs = devs.filter((v) => v.service === 'external');
@@ -59,11 +71,11 @@ export function mount(host, feed, ctx) {
           ${sec('Never touched', denyTag, never)}
           ${sec('Devices we never probe', `<span class="chip frag">${nFrag} found</span>`, probe, 'grow')}</div>
         <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
-          ${sec('Authorisation', '', `${row('Approved by', esc(approver) || '<span class="muted">Not set</span>')}${row('Window', esc(fmtWindow()))}${row('Scans run only', 'Inside this window, on the networks listed here')}`)}
+          ${sec('Authorisation', '', `${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}${row('Window', engUnread ? UNREAD : esc(windowText))}${row('Scans run only', 'Inside this window, on the networks listed here')}`)}
           ${sec('Scanning', '', `${ctx.lan ? '' : row('Simple scan', 'One click on safe defaults <span class="muted">· the button at the top of every page</span>')}
             ${row('Scan speed', `Automatic <span class="muted">· adapts to your network.${ctx.lan ? '' : ' Speed controls live only in the analyst portal.'}</span>${ctx.lan ? '' : ' <a class="linkish" href="#/analyst">Analyst portal</a>'}`)}
             ${row('Fragile devices', 'Left alone, on purpose')}`)}
-          ${sec('SIEM connection', '<span class="chip">Optional add-on</span>', `${row('Status', `<span class="st-dot ${siemOn ? 'on' : ''}"></span>${siemOn ? 'Connected, read-only' : 'None'}`)}
+          ${sec('SIEM connection', '<span class="chip">Optional add-on</span>', `${row('Status', `<span class="st-dot ${siemOn ? 'on' : ''}"></span>${siemOn ? 'Connected, read-only' : siemWord}`)}
             <p class="muted st-note">Everything works without it. A SIEM only adds context; its logs never leave your network.</p>
             <button class="btn small soon" data-soon="Connecting a SIEM needs its address and a read-only account. It stays optional.">Connect a SIEM</button>`, 'grow')}</div>
         <div class="st-col"><p class="st-kick">What this console cannot see yet</p>
