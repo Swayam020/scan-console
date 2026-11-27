@@ -45,7 +45,7 @@ def test_vulns_an_unchecked_run_lists_its_findings_then_says_vulnerabilities_wer
     rows = vn[vn.index("  findingRows({"):vn.index("  coverage({")]
     assert "Not checked in this scan." in rows and "An empty list here means not checked, not safe." in rows
     assert '<td class="num hide-sm">—</td><td class="num hide-sm mono">—</td>' in rows   # a finding has no match count and no CVSS
-    assert "` + view.coverage({ feed, model, ui, sw });" in vn                             # Checked / Not checked in this scan
+    assert "` + view.coverage({ feed, model, ui, he });" in vn                             # Checked / Not checked in this scan
 
 
 def test_the_csv_line_and_the_lan_buttons_stay_byte_identical():

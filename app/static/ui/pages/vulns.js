@@ -9,7 +9,7 @@
 // button: the feed carries no first-seen date, and patching is not set up.
 
 import { AREA_WORDS } from '../catalog.js';
-import { said, words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
+import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
 export function mount(host, feed, ctx) {
   const { ui } = ctx;
@@ -20,7 +20,7 @@ export function mount(host, feed, ctx) {
   document.head.appendChild(link);
 
   const f = { lvl: 'all', kev: false, sure: '', prod: '', q: '' };
-  const k = { feed, model, ui, f, sw: () => said(ctx), he: () => heldEnd(ctx), wd: () => words(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read; r7: wd, the how too
+  const k = { feed, model, ui, f, he: () => heldEnd(ctx), wd: () => words(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read; r7: wd, the how too
 
   host.innerHTML = `<div class="page pg-vulns">
     <div class="page-head"><div><h1>Vulnerabilities</h1><p id="vn-sub">Every known vulnerability (CVE) we matched, on every device, with how sure we are.</p></div>
@@ -146,11 +146,11 @@ export const possibleList = (d, f) => (f.lvl !== 'all' || f.kev || f.sure || f.p
 
 // ----- view: markup and words only (k = { feed, model, ui, f })
 export const view = {
-  summary(sd, { feed, model, ui, f, sw }) {
+  summary(sd, { feed, model, ui, f, he }) {   // SAFETY: the held end word reaches coverage (it took the Stop word set, which coverage never reads)
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
     const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun } = sd;
-    if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no known-vulnerability levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui, sw });
+    if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no known-vulnerability levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui, he });
 
     const w = (k) => (100 * k / maxL).toFixed(1);
     const lvlHTML = lvRows.map((l) => { const o = lvl[l], un = o.n - o.sure;

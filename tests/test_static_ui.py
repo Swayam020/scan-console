@@ -959,7 +959,7 @@ def test_5e3_the_baseline_words_for_each_end_state():
     mon = (UI / "pages" / "monitoring.js").read_text()
     assert "['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline'" in mon
     assert "['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : 'This scan is the baseline'" in mon
-    assert "${baseWord}" in mon and "stopped ? 'Stopped" not in mon
+    assert "${esc(baseWord)}" in mon and "stopped ? 'Stopped" not in mon
 
 
 def test_5e3_the_small_fixes():
