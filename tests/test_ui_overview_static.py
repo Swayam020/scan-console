@@ -1,0 +1,89 @@
+"""T08 (27 Nov): the Overview (pages/home.js) in design 3's Broadsheet frame (1-overview.png; paper), read as text.
+The look changes; the figures stay the feeds' own. These pins hold what the new look adds or must never do: a latest
+finished scan that did not end done says how it ended (T01 N1), the score slot says "Not measured yet" and no grade or
+score is shown (SCORE-FIRST-26N), the headline is the plan's own count with one highlighted phrase, nothing is dated or
+scheduled that the console does not know, and the page CSS holds tokens only (no fixed navy)."""
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+UI = REPO / "app" / "static" / "ui"
+HOME = UI / "pages" / "home.js"
+HOME_CSS = UI / "pages" / "home.css"
+HISTORY = UI / "pages" / "history.js"
+
+
+def _code(text):
+    return re.sub(r"(^|\s)//[^\n]*", r"\1", text)
+
+
+def _slice(text, start, end):
+    return text[text.index(start):text.index(end, text.index(start))]
+
+
+def test_n1_a_latest_finished_scan_that_did_not_end_done_says_how_it_ended():
+    home = _code(HOME.read_text())
+    end_line = re.search(r"^const END = \{.*\};$", _code(HISTORY.read_text()), re.M).group(0)
+    assert end_line in home                                          # the same words as History, word for word
+    assert "const endWord = (st) => (st === 'done' ? '' : (END[st] || 'Could not be read'));" in home
+    card = _slice(home, "function card(s) {", "function liveStrip() {")
+    assert "endWord(run.state)" in card                              # the network's card footer
+    scans = _slice(home, "function scans() {", "function render() {")
+    assert "endWord(sr.state)" in scans                              # "Last finished" in the Scans list
+    kicker = _slice(home, "function kicker() {", "function headline() {")
+    assert "endWord(run.state)" in kicker                            # the head line over the headline
+
+
+def test_the_score_slot_says_not_measured_yet_and_no_grade_is_shown():
+    home = _code(HOME.read_text())
+    slot = _slice(home, "function scoreSlot() {", "function kicker() {")
+    assert "The score" in slot and "Not measured yet" in slot
+    assert "No grade is shown until the engine measures the score and explains it." in slot
+    assert "Until then this slot stays empty: no grade is guessed." in slot
+    assert "${" not in slot                                          # no figure reaches the slot
+    assert not re.search(r"\b\d+\s*/\s*1000\b|of 1000|lower is better|Target", home)
+    assert not re.search(r">\s*[A-F]\s*<", home)                     # no grade letter
+
+
+def test_the_headline_is_the_plans_own_count_with_one_highlighted_phrase():
+    home = _code(HOME.read_text())
+    head = _slice(home, "function headline() {", "function lede() {")
+    assert "planMod.buildPlan(feed, ctx.model)" in head
+    assert "ctx.model.matchingRan(feed.state)" in head               # known-exploited words only when the check ran
+    assert home.count('class="hl"') == 1                             # card.md: at most one phrase per page
+    assert "known-exploited" in head or "attackers already use" in head
+
+
+def test_the_lede_reads_model_totals_and_says_not_checked():
+    home = _code(HOME.read_text())
+    lede = _slice(home, "function lede() {", "function numbers() {")
+    assert "ctx.model.totals(feed.state)" in lede
+    assert "not checked" in lede
+
+
+def test_the_numbers_are_the_totals_and_a_dash_when_not_checked():
+    home = _code(HOME.read_text())
+    nums = _slice(home, "function numbers() {", "function card(s) {")
+    assert "ctx.model.totals(feed.state)" in nums
+    for key in ("t.devices", "t.matches", "t.kev", "t.notConfirmed"):
+        assert key in nums, key
+    assert "'—'" in nums and "ctx.model.matchingRan(feed.state)" in nums
+
+
+def test_nothing_is_dated_or_tracked_that_the_console_does_not_know():
+    home = _code(HOME.read_text())
+    for word in ("this week", "overdue", "due in", "Being fixed", "since last week", "better than last"):
+        assert word not in home, word
+
+
+def test_the_lan_lines_stay_as_they_were():
+    home = _code(HOME.read_text())
+    assert "${ctx.lan ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home
+    assert "${ctx.lan ? '' : '<section class=\"panel hm-card hm-more\"><b>Another network</b>" in home
+
+
+def test_the_page_css_holds_tokens_only():
+    css = HOME_CSS.read_text()
+    assert not re.search(r"#[0-9A-Fa-f]{3,8}\b", css)                # no fixed colour: every colour is a token (NIT-3 rule)
+    assert not re.search(r"rgba?\(\s*\d", css)
+    assert ".pg-home .hm-nums span {" not in css                     # ui-1 T06A note: it greyed the worst-level mark
