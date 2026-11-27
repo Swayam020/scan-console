@@ -78,9 +78,13 @@ export function mount(host, feed, ctx) {
     const ext = feed.devices().filter((v) => v.service === 'external');
     el.seen.classList.toggle('few', !ext.length);              // nothing to list: the card is as tall as its words
     if (!ext.length) {
+      // T31 review M1: "no device" only when the scan ran to its end (done or partial); any other end says it was not checked
+      const ranAll = ['done', 'partial'].includes(s.run.state), cut = ['stopped', 'interrupted', 'failed'].includes(s.run.state);
       set(el.seen, `<div class="in-run">${runLine(s)}</div>${live
         ? '<h2 class="in-ttl">None found yet in this scan.</h2><p>Devices on the public addresses you approved show here as the scan finds them; a gold line is drawn as each one is found.</p>'
-        : '<h2 class="in-ttl">No device on approved public addresses</h2><p>This scan found no device on approved public addresses.</p>'}`);
+        : ranAll ? '<h2 class="in-ttl">No device on approved public addresses</h2><p>This scan found no device on approved public addresses.</p>'
+        : `<h2 class="in-ttl">Not checked in this scan</h2><p class="in-mute">Not checked: ${cut ? 'this scan was cut short, so it cannot say whether any device answers on the public addresses you approved' : 'this scan cannot say whether any device answers on the public addresses you approved'}.</p>`}`);
+      more();
       return;
     }
     const n = ext.length, ended = !live && s.run.state !== 'idle';
@@ -89,8 +93,19 @@ export function mount(host, feed, ctx) {
     const why = ended && !M.matchingRan(s) ? `<p class="in-mute in-why">Problems: not checked, because ${esc(M.uncheckedWhy(s))}.</p>` : '';
     set(el.seen, `<div class="in-run">${runLine(s)}</div>
       <h2 class="in-ttl"><span class="in-n">${fmt(n)} ${M.pl(n, 'device', 'devices')}</span> ${M.pl(n, 'answers', 'answer')} from the internet</h2>
-      <p>${lead}</p><ul class="in-rows">${ext.map((v) => row(v, s)).join('')}</ul>${why}`);
+      <p>${lead}</p><ul class="in-rows">${ext.map((v) => row(v, s)).join('')}</ul><p class="in-more" hidden></p>${why}`);
+    more();
   }
+  // T31 review S2: rows that do not fit in the card say so ("+N more"), and the list scrolls to them
+  function more() {
+    const list = el.seen.querySelector('.in-rows'), cue = el.seen.querySelector('.in-more'); if (!list || !cue) return;
+    const edge = list.scrollTop + list.clientHeight + 1, n = [...list.children].filter((li) => li.offsetTop - list.offsetTop + li.offsetHeight > edge).length;
+    const txt = n ? `+${fmt(n)} more: scroll the list` : '';
+    if (cue.textContent !== txt) cue.textContent = txt;
+    cue.hidden = !n;
+  }
+  el.seen.addEventListener('scroll', more, true);
+  window.addEventListener('resize', more);
 
   // ---------- the scene: the same landscape as Live, kept clear of the cards and above the key ----------
   const sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
@@ -107,7 +122,7 @@ export function mount(host, feed, ctx) {
   sc.render();
 
   return {
-    destroy() { sc.destroy(); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
+    destroy() { sc.destroy(); window.removeEventListener('resize', more); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
     highlight(id) { sc.select(id); },
   };
 }

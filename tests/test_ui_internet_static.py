@@ -56,6 +56,22 @@ def test_31_not_checked_is_never_zero_or_nothing_found_and_unsure_levels_say_so(
 
 def test_31_the_landscape_sits_under_the_two_cards():
     scene = (UI / "dash/atlas/scene.js").read_text()
-    assert "const dy = opt.low ? Math.max(room, 8 - top) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;" in scene
+    assert "const dy = opt.low ? room : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;" in scene      # T31 review S1: never below the floor
     code = PAGE.read_text()
     assert "keep: cards, floor: keyTop, low: true," in code and "[$('.in-left'), $('.in-right')].map(box)" in code
+
+
+def test_31_fix_no_device_only_after_a_whole_scan_else_not_checked():
+    """T31 review M1, per state: done/partial may say "no device"; live says none yet; stopped/interrupted/failed and any other
+    end (imported, unreadable) say Not checked, never "no device"."""
+    code = re.sub(r"(^|\s)//[^\n]*", r"\1", PAGE.read_text())
+    assert "const ranAll = ['done', 'partial'].includes(s.run.state), cut = ['stopped', 'interrupted', 'failed'].includes(s.run.state);" in code
+    br = code[code.index("set(el.seen, `<div class=\"in-run\">${runLine(s)}</div>${live"):code.index("more();")]
+    assert br.index("? '<h2 class=\"in-ttl\">None found yet in this scan.</h2>") < br.index(": ranAll ? '<h2 class=\"in-ttl\">No device on approved public addresses</h2>") < br.index(": `<h2 class=\"in-ttl\">Not checked in this scan</h2>")
+    assert "this scan was cut short, so it cannot say whether any device answers on the public addresses you approved" in br
+    assert "this scan cannot say whether any device answers on the public addresses you approved" in br
+
+
+def test_31_fix_rows_that_do_not_fit_say_so():
+    code = PAGE.read_text()
+    assert "const txt = n ? `+${fmt(n)} more: scroll the list` : '';" in code and '<p class="in-more" hidden></p>' in code

@@ -25,10 +25,10 @@
 .in-when { color: var(--steel); }
 .in-end { font-weight: 600; color: var(--ink); }
 .in-end.warn { color: var(--d3-high, #FF9A66); }
-.in-ttl { margin: 8px 0 0 !important; font-size: 30px; line-height: 1.08; color: var(--ink); }
+.in-ttl { margin: 6px 0 0 !important; font-size: 28px; line-height: 1.08; color: var(--ink); }
 .in-n { color: var(--d3-inet); }
 .in-rows { list-style: none; margin: 4px 0 0; padding: 0; overflow-y: auto; min-height: 0; flex: 1 1 auto; scrollbar-width: thin; }
-.in-row { all: unset; box-sizing: border-box; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--rule); cursor: pointer; }
+.in-row { all: unset; box-sizing: border-box; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 7px 0; border-top: 1px solid var(--rule); cursor: pointer; }
 .in-row:hover .in-who b { text-decoration: underline; text-underline-offset: 3px; }
 .in-row:focus-visible { outline: 2px solid var(--d3-live); outline-offset: 2px; border-radius: 4px; }
 .in-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -37,6 +37,9 @@
 .in-lvl, .in-kev { text-align: right; font-size: 12.5px; white-space: nowrap; }
 .in-what { font-size: 12.5px; color: var(--ink2, var(--steel)); }
 .in-why { font-size: 12.5px !important; }
+.in-more { margin: 0 !important; padding-top: 6px; border-top: 1px solid var(--rule); font-size: 12px !important; color: var(--d3-inet) !important; }
+.in-more[hidden] { display: none; }
+.in-rows .kevtag { padding-block: 1px; }
 
 /* right: the outside scan, not set up yet */
 .in-out-h { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
