@@ -387,6 +387,13 @@ def test_pin_r11_the_bands_live_sign_shows_only_on_a_live_run():
     assert "  const s = feed.state," in upd
     assert upd.count("live-dot") == 1
     assert "${s.phase.live ? '<span class=\"live-dot\"></span>' : statusDot(s.run.state)}" in upd
+    # r11 b (fix-reader SHOULD): the band's other dot, statusDot, never returns the live sign for any state: one fixed span of the
+    # still stat-dot class, its colour from DOT, whose values are colour keys only (the pulse is .live-dot's alone)
+    assert "const statusDot = (state) => `<span class=\"stat-dot ${DOT[state] || 'idle'}\"></span>`;" in frame
+    dots = next(l for l in frame.splitlines() if l.startswith("const DOT = {"))
+    assert set(re.findall(r":\s*'([^']*)'", dots)) <= {"ok", "warn", "bad", "signal"} and "live" not in dots
+    assert frame.count("const statusDot") == 1 and frame.count("const DOT =") == 1
+    assert frame.count("$('#status-text').innerHTML") == upd.count("$('#status-text').innerHTML") == 4   # the band is written only here
     tag = next(l for l in frame.splitlines() if l.startswith("const tagOf = "))
     assert '<span class="nv-s live">Live</span>' in tag and not re.search(r"(?i)scan|running|in progress|looking", tag)
     assert 'class="tag live"' not in frame
