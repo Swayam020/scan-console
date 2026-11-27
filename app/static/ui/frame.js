@@ -201,7 +201,9 @@ function wireNav() {
 const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
 const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></span>`;
 const STOP_FAILED = 'The scan did not confirm it stopped';                    // uistop.js's failed line, word for word
-const stopFailed = () => { const l = document.querySelector('.ui-stop [data-stop-line="failed"]'); return Boolean(l && !l.hidden); };
+// T06b-3 (review MUST-1): a real failed stop settles into the state route as idle (no site, no run_id, stop_failed, a stop_note) once the
+// engine exits and a tool lives on; uistop then hides its failed line but still shows its note. Either one showing is a failed stop (fails closed).
+const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden);
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);

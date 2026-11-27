@@ -137,7 +137,8 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
     assert '<span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>' in stop   # the one source, word for word
-    assert "const stopFailed = () => { const l = document.querySelector('.ui-stop [data-stop-line=\"failed\"]'); return Boolean(l && !l.hidden); };" in frame
+    assert ("const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]')]"
+            ".some((l) => !l.hidden);") in frame                          # T06b-3: the note counts too (see the test below)
     u = frame[frame.index("function updateStatus() {"):]
     assert u.index("if (stopFailed()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
@@ -164,3 +165,32 @@ def test_t06b_a_null_scope_is_unknown_never_empty():
     feed = (UI / "feed.js").read_text()
     assert "scope: snap.scope || { allow: [], fragile: [] }, scope_known: snap.scope != null," in feed
     assert "meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;" in feed
+
+
+def test_t06b3_a_failed_stop_settled_to_idle_keeps_the_bar_red():
+    """Review MUST-1 on 192f6105: once the engine exits and a tool lives on, the state route reads {phase idle, site null, run_id null,
+    here false, stop_failed true, stop_note "..."}. uistop then hides its failed line (own is null) but shows its note: the bar
+    keys on either one, so it never says "Scan stopped" beside the red note (frame only; the server listing is NEXT 156)."""
+    frame = FRAME.read_text()
+    stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
+    # uistop, unchanged: in that idle state own is null, so the failed line hides, while the note follows stop_note alone
+    assert "const own = st && st.here === true && st.site === site && st.run_id === runId ? st : null;" in stop
+    assert "const text = st && typeof st.stop_note === 'string' && st.stop_note ? st.stop_note : '';" in stop
+    assert "note.hidden = !text;" in stop and "if (!own) { show(null); return; }" in stop
+    assert '<div class="ui-stop-pop bad" data-stop-note role="status" hidden>' in stop
+    assert "<b>The scan did not confirm it stopped.</b>" in stop                 # the note says the bar's words
+    # the frame: the note alone makes the bar red, and the observer already sees the note's hidden flag (it is inside .ui-stop)
+    assert ".ui-stop [data-stop-note]')].some((l) => !l.hidden);" in frame
+    assert "observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] })" in frame
+
+
+def test_t06b3_the_platform_group_is_named_three_times_and_holds_every_platform_planned_page():
+    """Review NIT-5: PLATFORM is defined once, spread once (loopback nav) and gated once (LAN); every planned page whose group is
+    platform is one of its tabs, so the LAN gate (PLATFORM.tabs) closes each of them."""
+    frame = FRAME.read_text()
+    assert frame.count("PLATFORM") == 3
+    plat = frame[frame.index("const PLATFORM = {"):frame.index("const NAV = [")]
+    ids = set(re.findall(r"planned\('([a-z-]+)'\)", plat))
+    planned = (UI / "pages/planned.js").read_text()
+    keys = set(re.findall(r"^  ([a-z-]+): \{ name: '[^']*', group: 'platform'", planned, re.M))
+    assert keys and keys <= ids, (keys, ids)
