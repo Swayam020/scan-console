@@ -28,7 +28,7 @@ const VERSION = 'atlas';
 // (render() may send an unknown route to the dashboard), so render() itself is untouched.
 const SURFACE = { home: 'paper', fix: 'paper', reports: 'paper', history: 'paper', changes: 'paper', dashboard: 'night', map: 'night', internet: 'night',
   devices: 'carbon', vulns: 'carbon', services: 'carbon', settings: 'carbon', scope: 'carbon', analyst: 'carbon', planned: 'carbon', scan: 'carbon' };   // T06 SAFETY: each from its frame (round 5 card.md, b3 card.md)
-const paintSurface = (r) => { document.body.dataset.surface = SURFACE[r] || 'carbon'; };
+const paintSurface = (r) => { document.body.dataset.surface = LAN && r === 'planned' ? 'paper' : SURFACE[r] || 'carbon'; };   // 33-client-planned: the client's planned pages on paper
 paintSurface((location.hash.replace(/^#\/?/, '') || 'home').split('/')[0]);
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a finished run can be shown in
 const LIVE = ['running', 'starting'];               // P2b: a live run is shown too, and followed by the 2 s poll (loopback only today)
