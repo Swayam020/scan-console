@@ -380,13 +380,17 @@ function coverageHTML() {
 // first (the inline Reports row said the feed's "Scan stopped" while a stop was not confirmed, for the whole load). Only when the
 // module fails does the inline page show, and its words are held: heldWords (words(): the Stop's words, failed first, which read
 // the frame's stopFailed, or Checking… before the first slot read) comes before clientPhase.
+// (review N3, left as is) an import that never settles keeps this up: no timeout; a failed one falls back to the held inline page
 const LOADING = '<div class="page"><p class="steel">Loading…</p></div>';
 const inlineResult = () => { const held = heldWords(PAGE_CTX);
   return held ? `<b class="warn">${esc(held.end)}</b>` : feed.state.phase.live ? '<span class="steel"><span class="live-dot"></span>Running</span>' : esc(clientPhase(feed.state)); };
 const inlineActs = () => (heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Opens the report as a web page.">Report</button> <button class="btn small ghost" data-soon="Downloads the report as a PDF.">PDF</button>');
-// a slot answer or a Stop change redraws the inline Reports row's held cells (drawn once, at render)
+// the inline Vulnerabilities CSV offer: none on LAN, none while held (frame held b, review S1: redrawn with the cells below)
+const inlineCsv = () => (LAN || heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Exports every match as a CSV file (the console has this today).">Download CSV</button>');
+// a slot answer or a Stop change redraws the inline pages' held cells (drawn once, at render): the Reports row and the CSV offer
 const redrawInline = () => { for (const td of document.querySelectorAll('[data-inline-result]')) td.innerHTML = inlineResult();
-  for (const td of document.querySelectorAll('[data-inline-acts]')) td.innerHTML = inlineActs(); };
+  for (const td of document.querySelectorAll('[data-inline-acts]')) td.innerHTML = inlineActs();
+  for (const el of document.querySelectorAll('[data-inline-csv]')) el.innerHTML = inlineCsv(); };
 const PAGE_MODS = ['home', 'history', 'internet', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
@@ -412,7 +416,7 @@ const PAGES = {
         ${CLASSES.filter((c) => counts[c.id]).map((c) => `<button class="filter" data-f="${c.id}" aria-pressed="false">${c.label}<span class="c">${counts[c.id]}</span></button>`).join('')}
         <button class="filter" data-f="kev" aria-pressed="false">Known exploited</button></div>
       <section class="panel" data-testid="list-view"><div class="table-wrap"><table class="t"><thead><tr><th>Device</th><th>Address</th><th class="hide-sm">Type</th><th class="num hide-sm">Open ports</th><th>Known vulnerabilities</th><th>Worst</th></tr></thead><tbody id="rows"></tbody></table></div></section></div>`; },
-  vulns: () => `<div class="page">${totalsBlock()}${head('Vulnerabilities', 'Every known vulnerability (CVE) we matched, on every device, with how sure we are.', LAN || heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Exports every match as a CSV file (the console has this today).">Download CSV</button>')}
+  vulns: () => `<div class="page">${totalsBlock()}${head('Vulnerabilities', 'Every known vulnerability (CVE) we matched, on every device, with how sure we are.', `<span data-inline-csv>${inlineCsv()}</span>`)}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a CVE id or a product" aria-label="Search vulnerabilities">
         <button class="filter" data-f="all" aria-pressed="true">All levels</button>${LEVELS.map((x) => `<button class="filter" data-f="${x}" aria-pressed="false">${LEVEL_LABEL[x]}</button>`).join('')}
         <button class="filter" data-f="kev" aria-pressed="false">Known exploited</button></div>
@@ -551,10 +555,11 @@ feed.on('reset', () => { updateStatus(); if (route === 'dashboard') { seedFeed()
 const RUN_WORD = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', failed: 'Failed', interrupted: 'Interrupted', imported: 'Imported', unreadable: 'Could not be read' };
 // SAFETY (ui-1 sweep B3, pen 03:0x): a run's end word only when nothing holds it. While a Stop is out or the slot is unread (heldWords;
 // loopback: fail closed for every row, as pages/unconfirmed.js r2), and always on LAN (the run list carries no stop_unconfirmed and this
-// page reads no row's feed: NEXT 162 c, an unread finished row is never its end word), a finished row reads "Not read".
-const ENDED_ROW = ['done', 'partial', 'stopped', 'interrupted'];
+// page reads no row's feed: NEXT 162 c, an unread finished row is never its end word), a finished row reads "Not read" (failed too: review N2).
+const ENDED_ROW = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
 const runWord = (r, held) => (held && ENDED_ROW.includes(r.state) ? 'Not read' : RUN_WORD[r.state] || 'Not finished');
-// the run list's own slot reader (loopback; mountSlot reads only with a boot run): its first answer and every change redraw the list
+// the run list's own slot reader (loopback; mountSlot reads only with a boot run): its first answer and every change redraw the list.
+// It polls with the tab's one slot read while the no-snapshot page shows; render() releases it (review N1) and that page arms it again.
 let runPickWatch = null;
 const watchRunPick = () => { if (LAN || runPickWatch) return;
   runPickWatch = readSlot({ lan: false }, () => { const rp = document.querySelector('.run-pick'); if (rp) rp.outerHTML = runList(); }); };
@@ -581,6 +586,7 @@ const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, t
 let renderSeq = 0;
 async function render() {
   viz?.destroy?.(); viz = null; tableDraw = null; ledger?.destroy(); ledger = null;
+  runPickWatch?.(); runPickWatch = null;                 // review N1: the run list's slot reader goes with its page
   route = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];          // P2b: the console opens on Home
   // the LAN console has no scan page and no Platform group (nav-4): every Platform tab's route, its planned pages too, lands on the
   // dashboard (fails closed: the list is the group itself, T06b review SHOULD-1); a route with no page of its own does too (Object.hasOwn: NIT-3)
