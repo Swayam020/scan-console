@@ -34,7 +34,9 @@ def test_report_pdf_and_csv_are_real_links_and_csv_is_loopback_only():
 
 def test_a_running_scan_has_no_report_button_to_press():
     act = _fn(_code(RP.read_text()), "const actions = (live, ran, state) => {", "\n  };")
-    first = act.split("\n")[1].strip()
+    lines = [x.strip() for x in act.split("\n")[1:3]]
+    assert lines[0].startswith("if (state === HELD) return")               # B1 failed stop first: a held run makes no report either
+    first = lines[1]
     assert first.startswith("if (live) return '<span class=\"btn rp-btn\" aria-disabled=\"true\">Report</span>")
     assert "The report is written as the scan runs and is ready when it finishes." in first and "<a " not in first
 
@@ -67,7 +69,7 @@ def test_states_words_from_the_frames():
                   "The report of what was found before the stop.", "Checked so far", "Not checked yet",
                   "What this report checked, and what it did not", "Scans of this site"):
         assert words in rp, words
-    assert "kv(CUT.includes(state) ? 'Ended' : 'Finished'," in rp
+    assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished'," in rp   # B1: a held run says "Stop", never Ended/Finished
     assert "live && lan.kev == null ? '<span class=\"muted\">Not checked yet</span>'" in rp
     assert "grade" not in rp.lower() and "score" not in rp.lower().replace("no score", "")
 
@@ -104,3 +106,32 @@ def test_a_run_that_ended_part_way_says_so_in_its_head():
 def test_a_report_not_looked_at_yet_is_not_called_missing():
     lst = _fn(_code(RP.read_text()), "function list() {", "\n  }\n")
     assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
+
+
+SEL = """[...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)"""
+
+
+def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
+    # pen 17:58 sweep (kit RC): under a failed stop Reports said "stopped part way", "Ended", a "Stopped" row and the feed's
+    # "stopped before it finished" note; the run on screen is 'held' by the frame's own test (ctx.stopFailed, else frame.js's)
+    p = _code(RP.read_text())
+    assert f"const stopFailed = () => (typeof ctx.stopFailed === 'function' ? ctx.stopFailed() : {SEL});" in p
+    assert SEL in (UI / "frame.js").read_text()
+    assert "sf = stopFailed(), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
+    head = _fn(p, "function headline(", "const actions")
+    assert head.index("if (state === HELD)") < head.index("if (live)")
+    assert "The stop of this scan is <span class=\"hl\">not confirmed</span>: it may still be running." in head
+    assert "const result = sf ? '<span class=\"rp-state warn\">Stop not confirmed</span>' : live ?" in p
+    assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished', sf ? '<span class=\"muted\">Not confirmed: it may still be running</span>'" in p
+    assert "!(sf && n.kind === 'stopped')" in p
+    assert "live || state === HELD || !s.run.finished ? gb(130)" in p
+    assert "state = cur ? (stopFailed() ? HELD : feed.state.run.state) : r.state" in p and "state === HELD ? '<b class=\"rp-end\">Stop not confirmed</b>'" in p
+
+
+def test_b1_no_report_is_made_while_a_stop_is_not_confirmed():
+    p = _code(RP.read_text())
+    acts = _fn(p, "const actions = (live, ran, state) => {", "const gb =")
+    first = acts[:acts.index("if (live)")]
+    assert "if (state === HELD)" in first and "data-make-report" not in first and "cves.csv" not in first
+    assert "Make report waits until the stop is confirmed: the scan may still be running." in first
+    assert "new MutationObserver(() => { last = ''; dirty = true; })" in p and "obs?.disconnect();" in p

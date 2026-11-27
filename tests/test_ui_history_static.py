@@ -27,7 +27,7 @@ def test_history_figures_are_the_feeds_own():
     assert h.count("getJSON(") == 1
     assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state) });" in h
     assert "const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in h
-    assert "const done = runs.filter((r) => FINISHED.includes(r.state));" in h
+    assert "    done = runs.filter((r) => FINISHED.includes(r.state));" in h      # B1: in compute(), read again when the Stop changes
     chart = h[h.index("function chart() {"):h.index("function table() {")]
     assert "!by ? '<div class=\"hi-bar nc\" title=\"Not checked in this scan\"></div>'" in chart
     assert "PARTIAL.includes(r.state) ? 'part' : ''" in chart
@@ -104,15 +104,34 @@ def test_b1_a_partly_checked_scan_is_never_read_as_an_improvement():
 def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
     # rehearsal 27 Nov: a scan stopped in this load read "Running" and "No finished scan" (the frame's site list is from boot)
     h = _code(HIST.read_text())
-    assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live && !stopFailed;" in h
-    assert "fedEnded && r.id === ctx.runId && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r" in h
-    assert h.index("const runs = ") < h.index("const done = runs.filter((r) => FINISHED.includes(r.state));")
+    assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live && !held;" in h
+    assert "fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r" in h
+    comp = h[h.index("function compute() {"):h.index("compute();\n")]
+    assert comp.index("runs = ") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")
+
+
+SEL = """[...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)"""
+STOP_FAILED = f"const stopFailed = () => (typeof ctx.stopFailed === 'function' ? ctx.stopFailed() : {SEL});"
 
 
 def test_b1_a_failed_stop_never_reads_as_stopped():
-    # pen 17:3x: after a failed stop the feed can read "stopped" while the tool lives on; History keeps the list's own state then,
-    # by the top bar's own test (frame.js stopFailed), so the two never disagree
+    # pen 17:3x + 17:58: after a failed stop the feed and the boot list can both read "stopped" while the tool lives on; the run on
+    # screen is then 'held' ("Stop not confirmed"), by the frame's own test (ctx.stopFailed, else frame.js's DOM test), so the
+    # page and the red bar never disagree, in the same load or after a reload
     h = _code(HIST.read_text())
-    sel = """[...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)"""
-    assert f"const stopFailed = {sel};" in h and sel in (UI / "frame.js").read_text()
-    assert h.index("const stopFailed =") < h.index("fedEnded = ") < h.index("const runs = ")
+    assert STOP_FAILED in h and SEL in (UI / "frame.js").read_text()
+    comp = h[h.index("function compute() {"):h.index("compute();\n")]
+    assert comp.index("held = stopFailed();") < comp.index("fedEnded = ") < comp.index("runs = ")
+    assert "(r.id !== ctx.runId ? r : held ? { ...r, state: HELD } : fedEnded" in comp
+    for const in ("const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];", "const LIVE = ['running', 'starting'];"):
+        assert const in h
+    ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
+    assert "if (r.state === HELD) return '<b class=\"hi-end\">Stop not confirmed</b> <span class=\"hi-why\">· it may still be running</span>';" in ended
+    assert "held ? 'The stop of a scan is not confirmed: it may still be running." in h
+    assert "`${fmt(nHeld)} stop not confirmed`" in h
+
+
+def test_b1_history_reads_the_stop_again_when_its_lines_change():
+    h = _code(HIST.read_text())
+    assert "if (gone || stopFailed() === held) return; compute();" in h
+    assert "obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in h and "obs?.disconnect();" in h
