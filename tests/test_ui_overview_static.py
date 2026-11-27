@@ -127,3 +127,13 @@ def test_safety_t08_home_markup_holds_no_number_and_no_other_action():
     assert markup.count("${button(lan)}") == 1
     code_all = re.sub(r"(^|\s)//[^\n]*", r"\1", em)
     assert code_all.count("data-scan-now") == 1                          # the one in button(lan)
+
+
+def test_home_kicker_says_a_range_once_when_the_site_name_already_holds_it():
+    # ui-3 rehearsal Q8: scanengine/cli.py names a new site "Network <cidr>", so the kicker read "Network 203.0.113.0/24, 203.0.113.0/24."
+    home = re.sub(r"(^|\s)//[^\n]*", r"\1", (REPO / "app" / "static" / "ui" / "pages" / "home.js").read_text())
+    body = home[home.index("function kicker() {"):home.index("if (feed.state.phase.live) return `<p class=\"hm-kicker\">")]
+    assert "words = name.split(/[\\s,·]+/);" in body
+    assert "const said = allow.length > 0 && allow.every((c) => words.includes(String(c)));" in body
+    assert "const scope = said ? '' : allow.join(' · ');" in body
+    assert 'f"Network {network.cidr}"' in (REPO / "scanengine" / "cli.py").read_text()      # the name this guards against
