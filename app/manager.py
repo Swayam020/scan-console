@@ -1017,7 +1017,8 @@ class ScanManager:
         unreadable, or holding a line that names no group; tool-pgids missing or empty although the
         record says tools had been launched (N-3); or the check raising: never cleared on a guess, a
         restart is the way out, P2 I-8); else None, the record dropped. Re-checked on every start and
-        every phase read; no timer."""
+        every phase read; no timer. SAFETY NEXT 171: never dropped while this console's slot still holds that run's failed
+        stop with its engine not confirmed gone (`_slot_holds_failed_locked`), whatever its tool groups."""
         left = self.last_stop_failed
         if left is None:
             return None
@@ -1035,11 +1036,26 @@ class ScanManager:
             # the cause named (N-2), not a trace: every phase read (2 s) meets the same failure
             LOG.warning("run %s: left-tool check failed (%r); the refusal stays", left["run_id"], exc)
             return {**left, "note": TOOLS_UNCHECKED}
-        if not alive:
+        if not alive and not self._slot_holds_failed_locked(left["run_id"]):
             self.last_stop_failed = None
             _unmark_stop_unconfirmed(run_dir)              # NEXT 162: the LAN view's flag drops with the record
             return None
+        # SAFETY NEXT 171: a tool alive, or the tools gone while this run's engine still holds the slot with its failed stop
+        # (stuck after the kill): the record and the LAN marker stay; the engine is what is left running
         return {**left, "note": TOOL_LEFT_RUNNING}
+
+    def _slot_holds_failed_locked(self, run_id: str) -> bool:
+        """SAFETY NEXT 171: whether this console's slot still holds a failed stop of `run_id` whose engine is not confirmed
+        gone: `stop_failed` on the slot and its proc's poll() still None (a proc with no poll, or a poll that raises, counts as
+        not gone: fail closed). poll() never blocks. Once the watcher frees the slot (the engine exited), or poll() reports
+        the exit, it is False and the record may drop with its tools gone. Under the lock."""
+        slot = self._active
+        if slot is None or slot.get("stop_failed") is not True or slot.get("run_id") != run_id:
+            return False
+        try:
+            return slot["proc"].poll() is None
+        except Exception:                                  # noqa: BLE001 — cannot tell: the engine may live
+            return True
 
     def failed_stop(self, site: str, run_id: str) -> str | None:
         """The note (TOOL_LEFT_RUNNING / TOOLS_UNCHECKED) of a failed stop of exactly this run whose tool

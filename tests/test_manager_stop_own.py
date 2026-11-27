@@ -1073,3 +1073,60 @@ def test_next162_the_marker_is_written_under_the_lock_beside_the_record_and_drop
     # NEXT 162 b SHOULD-2 (L99 re-anchor): the same open, its flags named (O_NONBLOCK added: a FIFO never blocks the lock)
     assert "STOP_MARKER_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK" in src
     assert "fd = os.open(run_dir / STOP_MARKER, STOP_MARKER_FLAGS, 0o600)" in src
+
+
+# -- SAFETY NEXT 171 (ui-3's repro on a --stop-fails kit, pen 01:0x): the record and the marker outlive the tools while the engine holds the slot
+
+@KINDS
+def test_next171_a_stuck_engine_keeps_the_record_and_the_marker_after_its_tools_are_gone(kind, runs_root, owned, sent, monkeypatch):
+    """The stop failed because the engine will not die; its tool groups are gone (none recorded: the check finds none alive). The
+    slot still holds stop_failed for that run, so _tool_left_locked must keep last_stop_failed AND the stop-not-confirmed marker:
+    the loopback console says not confirmed, and the LAN console (which reads only the marker) must too, never "Stopped", and
+    never serve a report. Both drop on the first read after the engine is confirmed gone: poll() reports the exit, or the
+    watcher frees the slot."""
+    s = stuck_slot(runs_root, kind, owned, sent, monkeypatch)
+    run_dir = runs_root / SITE / STUB_ID
+    assert s.m.stop_own(STUB_ID) == "not_stopped"
+    assert _marker(run_dir).is_file() and s.m.last_stop_failed is not None
+    for _ in range(3):                                                    # every read: a start, a phase read, a report gate
+        with s.m._lock:
+            left = s.m._tool_left_locked()
+        assert left is not None and left["run_id"] == STUB_ID and left["note"] == manager_module.TOOL_LEFT_RUNNING
+        assert s.m.failed_stop(SITE, STUB_ID) == manager_module.TOOL_LEFT_RUNNING
+        assert s.m.quickstart_phase()["stop_failed"] is True
+        assert _marker(run_dir).is_file() and s.m.last_stop_failed is not None
+    # only this run's failed stop holds it: a slot of another run, or one without stop_failed, does not
+    with s.m._lock:
+        assert s.m._slot_holds_failed_locked(STUB_ID) is True
+        assert s.m._slot_holds_failed_locked("20261117_000000") is False
+        s.m._active["stop_failed"] = False
+        assert s.m._slot_holds_failed_locked(STUB_ID) is False
+        s.m._active["stop_failed"] = True
+    # a proc whose poll cannot be read counts as alive (fail closed)
+    real_poll = s.stub.poll
+    s.stub.poll = lambda: (_ for _ in ()).throw(OSError("no poll"))
+    with s.m._lock:
+        assert s.m._slot_holds_failed_locked(STUB_ID) is True and s.m._tool_left_locked() is not None
+    s.stub.poll = real_poll
+    assert _marker(run_dir).is_file()
+    # the engine exits (poll reports it) while the slot is still there: the record and the marker drop on the next read
+    s.stub.returncode = -signal.SIGKILL
+    assert s.m.failed_stop(SITE, STUB_ID) is None
+    assert s.m.last_stop_failed is None and not _marker(run_dir).exists()
+
+
+@KINDS
+def test_next171_the_record_drops_once_the_watcher_frees_the_slot(kind, runs_root, owned, sent, monkeypatch):
+    """The other way out: the engine exits and its watcher frees the slot (_active None); the next read drops both."""
+    s = stuck_slot(runs_root, kind, owned, sent, monkeypatch)
+    run_dir = runs_root / SITE / STUB_ID
+    assert s.m.stop_own(STUB_ID) == "not_stopped"
+    with s.m._lock:
+        assert s.m._tool_left_locked() is not None
+    assert _marker(run_dir).is_file()
+    with s.m._lock:                                                       # what the watcher does once the child has exited
+        s.stub.returncode = -signal.SIGKILL
+        s.m._active = None
+    phase = s.m.quickstart_phase()
+    assert phase["stop_failed"] is False and phase["phase"] in ("idle", "answered")
+    assert s.m.last_stop_failed is None and not _marker(run_dir).exists()
