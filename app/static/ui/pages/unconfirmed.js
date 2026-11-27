@@ -1,4 +1,4 @@
-// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold; r4: read while mounted): the words a page says while a Stop is out.
+// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold; r4: read while mounted; r5: the newest run whatever its state): the words a page says while a Stop is out.
 // A failed stop's run reads "stopped" in the feed and in /api/sites while its tools may still be running; while the Stop's POST is
 // out the feed already reads stopped about 2 s before the answer (manager.py _mark_stopped_quiet, _tools_gone). While either holds,
 // no page says a run stopped, ended or finished, nor offers to scan again: it says the Stop's own words and "not checked".
@@ -74,7 +74,9 @@ export const stopping = (ctx) => !unconfirmed(ctx) && Boolean((typeof ctx?.stopp
 /** the word set while a Stop is out anywhere (failed first), else null */
 export const said = (ctx) => (unconfirmed(ctx) ? U : stopping(ctx) ? S : null);
 export const heldSaid = said;   // the name History / Reports (ui-3) first read; the same function
-/** a run, by its listed state, that a Stop out may be about: every site's latest stopped or interrupted run (fail closed) */
-export const heldRun = (ctx, state) => Boolean(said(ctx)) && (state === 'stopped' || state === 'interrupted');
+/** a run a Stop out may be about: every site's NEWEST run, whatever its state (fail closed). r5 (ui-3 B1 r3 read MUST-1): a stop
+ *  fails when its tools are not gone, and manager.py _stop_sequence says so before it reads the run's state, so the failed run may
+ *  already read done or partial. The caller passes whether the run is its site's newest (/api/sites lists runs newest first). */
+export const heldRun = (ctx, newest) => Boolean(said(ctx)) && newest === true;
 /** model.uncheckedWhy, unless a Stop is out */
 export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);

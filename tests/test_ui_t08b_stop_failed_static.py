@@ -46,8 +46,11 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
             " || shown(HALTING) || (ctx && !ctx.lan && slot.stopping));") in u
     assert "export const said = (ctx) => (unconfirmed(ctx) ? U : stopping(ctx) ? S : null);" in u
     assert "export const heldSaid = said;" in u
-    # MUST-1: no "this run" narrowing: every site's latest stopped / interrupted run while a Stop is out anywhere
-    assert "export const heldRun = (ctx, state) => Boolean(said(ctx)) && (state === 'stopped' || state === 'interrupted');" in u
+    # MUST-1: no "this run" narrowing. r5 (ui-3 B1 r3 read MUST-1): a stop fails when its tools are not gone, before the manager reads
+    # the run's state, so the failed run may read done or partial: every site's NEWEST run is held, whatever its state
+    assert "export const heldRun = (ctx, newest) => Boolean(said(ctx)) && newest === true;" in u
+    hr = u[u.index("export const heldRun"):u.index("export const whyNot")]
+    assert not re.search(r"'(done|partial|stopped|interrupted|failed)'", hr) and "state" not in hr.split("=>", 1)[1]   # no state test
     assert "isThisRun" not in u and "runId" not in u
     assert "export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);" in u
     # the slot read (conditions 1-3): loopback only, after the LAN return; r4 (review f8c867ab SHOULD-1): a 2 s read for as long as
@@ -88,8 +91,11 @@ def test_t08b_home():
     assert "import { said, heldRun, readSlot, whyNot } from './unconfirmed.js';" in h
     assert "isThisRun" not in h and "unc()" not in h
     assert "const W = () => said(ctx);" in h
-    assert "const held = (...states) => states.some((st) => heldRun(ctx, st));" in h
-    assert "const endOf = (st, ...more) => (held(st, ...more) ? W().end : endWord(st));" in h
+    # r5: held = the site's newest run (/api/sites lists runs newest first, web_ui.py folders.sort(reverse=True)), never a state
+    assert "const newest = (s, r) => Boolean(s && r) && (s.runs || [])[0]?.id === r.id;" in h
+    assert "const held = (s, r) => heldRun(ctx, newest(s, r));" in h
+    assert "const endOf = (s, r, st) => (held(s, r) ? W().end : endWord(st));" in h
+    assert h.count("heldRun(") == 1 and "folders.sort(reverse=True)" in (UI.parent.parent / "web_ui.py").read_text()
     # kicker (before the live line: fail closed), headline and lede: the Stop's words, before any stopped / ended line
     k = h.index("function kicker()")
     assert h.index("if (W() && run.started) return `<p class=\"hm-kicker\">", k) < h.index("if (feed.state.phase.live)", k) < h.index("Scanned ${esc(", k)
@@ -102,10 +108,13 @@ def test_t08b_home():
     assert "<b class=\"hm-end\">${esc(W() ? W().end : endWord(run.state))}</b>" in h
     assert "<span>${w === 'stopped' && W() ? W().step : STEP_WORD[w]}" in h
     assert "${byName.size && W() ? `<p class=\"quiet small\">" in h
-    # MUST-1: every network card and the Scans list, by the listed state of the site's latest run (fail closed)
-    assert "${held(latest.state, run.state) ? 'Latest scan' : 'Latest finished scan'}" in h
-    assert "endOf(run.state, latest.state)" in h and "endOf(sr.state, lastRun.state)" in h
-    assert "const mine = Boolean(lastRun && held(lastRun.state, sr.state));" in h
+    # MUST-1: every network card and the Scans list, by whether the run is its site's newest (r5: done / partial too; fail closed)
+    assert "${held(s, latest) ? 'Latest scan' : 'Latest finished scan'}" in h
+    assert "endOf(s, latest, run.state)" in h and "endOf(s, lastRun, sr.state)" in h
+    assert "const mine = held(s, lastRun);" in h
+    for r, st in (("latest", "run.state"), ("lastRun", "sr.state")):                  # the whole end word, condition and text
+        assert f"${{endOf(s, {r}, {st}) ? ` · <b class=\"hm-end\">${{esc(endOf(s, {r}, {st}))}}</b>` : ''}}" in h, r
+    assert not re.search(r"held\([^)]*state", h) and not re.search(r"endOf\([^)]*state[^)]*,", h)   # nothing holds by a state
     assert "<dt>${mine ? 'Last scan' : 'Last finished'}</dt>" in h
     assert "${t && !mine ? ` · took ${esc(t)}` : ''}" in h                              # NIT-1: no "took" for a held run
     assert "from its latest ${W() ? '' : 'finished '}scan.</p>" in h
