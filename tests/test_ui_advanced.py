@@ -41,7 +41,7 @@ ORIGIN = "http://127.0.0.1:8765"                 # the loopback console's own or
 
 # The words the new page adds: none is on /scans/new. Each is a plain line for a case the classic page leaves to the
 # browser (inventory: "New words").
-NEW_WORDS = ("Loading the form…",
+NEW_WORDS = ("Loading the form: the first load checks the scan tools, which can take up to 30 seconds.",
              "This form cannot be shown here: ", "open the classic form",
              "Sent: the console checks it all again before it starts.",
              "The console did not answer: the scan may have started. ", "Open Live",
@@ -783,7 +783,7 @@ def test_adv_new_words_are_the_listed_ones():
 def test_net_js_adds_only_the_two_page_helpers():
     net = NET.read_text()
     assert "Every other file calls one of these six helpers," in net and net.count("fetch(") == 6
-    assert "export const getPage = (url) => withTimeout(12000, async (signal) =>" in net
+    assert "export const getPage = (url) => withTimeout(30000, async (signal) =>" in net     # pen 11:39 (Q4)
     assert "export const postPage = (url, body) => withTimeout(120000, async (signal) =>" in net
     for kept in ("export const getJSON = (url) => withTimeout(12000, async (signal) => {",
                  "const r = await fetch(url, { headers: { Accept: 'application/json' }, signal });",
@@ -795,6 +795,24 @@ def test_net_js_adds_only_the_two_page_helpers():
     # default credentials and redirect handling: the same-origin request the Origin and token checks expect (pen rule 5)
     assert "method: 'POST', body," in post_page and "credentials:" not in post_page and "redirect:" not in post_page
     assert "return e && e.name === 'AbortError' ? 'slow' : false;" in post_page
+
+
+def test_the_form_load_waits_30_seconds_and_the_loading_line_says_so():
+    """Pen 11:39 (ledger Q4): the first GET /scans/new with a site probes the scan tools (web_scans.py _probed_inventory,
+    ~13 s cold), so getPage, which serves only that call, waits 30 s, and the loading line names that wait. A timeout
+    still fails closed to the classic link; postPage keeps its 120 s."""
+    net = NET.read_text()
+    get_page = net[net.index("export const getPage"):].split("\n")[0]
+    ms = re.match(r"export const getPage = \(url\) => withTimeout\((\d+), ", get_page)
+    assert ms and int(ms.group(1)) == 30000
+    doc = net[:net.index("export const getPage")].rsplit("/**", 1)[1]
+    assert "within 30 s" in doc and "12 s" not in doc
+    load = _block(_adv(), "async function load(q)")
+    assert "note.replaceChildren(line('Loading the form: the first load checks the scan tools, which can take up to 30 seconds.'));" in load
+    assert load.index("Loading the form: the first load checks the scan tools, which can take up to 30 seconds.") < load.index("getPage(")
+    assert f"up to {int(ms.group(1)) // 1000} seconds" in load        # the words and the wait agree
+    assert "Loading the form…" not in _adv()
+    assert "if (!r || r.redirected || r.status !== 200 || !shownOk(r)) cannot();" in load    # a timeout (false) fails closed
 
 
 # -- page.js: the link and the hand-off; frame.js unchanged ------------------------------------------------------------

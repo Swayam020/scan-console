@@ -124,7 +124,7 @@ export function mountAdvanced(host) {
     if (q.site !== '' && !NAME.test(q.site)) { cannot(); return; }
     busy = true;
     for (const b of box.querySelectorAll('button')) b.disabled = true;
-    note.replaceChildren(line('Loading the form…'));
+    note.replaceChildren(line('Loading the form: the first load checks the scan tools, which can take up to 30 seconds.'));
     const r = await getPage(`/scans/new?site=${encodeURIComponent(q.site)}&profile=${encodeURIComponent(q.profile)}`);
     if (gone) return;
     busy = false;

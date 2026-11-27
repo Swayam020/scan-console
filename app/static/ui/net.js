@@ -25,8 +25,9 @@ export const postForm = (url, body) => withTimeout(120000, async (signal) => { t
 export const postAnswer = (url, body, ms) => withTimeout(ms, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal }); return { status: r.status, json: await r.json().catch(() => null) }; } catch (e) { return e && e.name === 'AbortError' ? 'slow' : false; } });
 
 /** GET a page as HTML, once: { status, url, redirected, type, html } (redirects followed, as fetched), or false (no answer
- *  within 12 s, or none at all). T03: the Advanced form reads the classic form's page through this. */
-export const getPage = (url) => withTimeout(12000, async (signal) => { try { const r = await fetch(url, { headers: { Accept: 'text/html' }, signal }); return { status: r.status, url: r.url, redirected: r.redirected, type: r.headers.get('content-type') ?? '', html: await r.text() }; } catch { return false; } });
+ *  within 30 s, or none at all). T03: the Advanced form reads the classic form's page through this; its first load
+ *  checks the scan tools, which can take that long. */
+export const getPage = (url) => withTimeout(30000, async (signal) => { try { const r = await fetch(url, { headers: { Accept: 'text/html' }, signal }); return { status: r.status, url: r.url, redirected: r.redirected, type: r.headers.get('content-type') ?? '', html: await r.text() }; } catch { return false; } });
 
 /** POST a form body once and hand back the page it answers with: { status, url, redirected, type, html } (redirects
  *  followed), 'slow' (no answer within 120 s: the server may still finish) or false (no answer at all). Never resent.
