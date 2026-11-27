@@ -950,7 +950,7 @@ def test_5e2_a_possible_only_device_says_no_confirmed_or_likely_vulnerability():
 
 def test_5e2_the_fallback_stubs_follow_the_page_rules():
     frame = (UI / "frame.js").read_text()
-    assert "LAN ? '' : '<button class=\"btn small\" data-soon=\"Exports every match as a CSV file" in frame
+    assert "LAN || heldWords(PAGE_CTX) ? '' : '<button class=\"btn small\" data-soon=\"Exports every match as a CSV file" in frame   # SAFETY sweep B1
     assert "${fmt(totals(feed.state).devices)}</td>" in frame and "!model.matchingRan(feed.state) ? 'Not checked' : v.possible.length" in frame
 
 
