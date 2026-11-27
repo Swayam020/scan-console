@@ -131,12 +131,17 @@ export function mount(host, feed, ctx) {
     }).join('')}</div>`;
   }
 
+  // r5 + r7: Checking… and the checking set's why after a dot; no why, no dot (B1 r5b NIT: never a bare "· ")
+  function checkingEnd() {
+    const c = holdWords(ctx, 'checking');
+    return `<b class="hi-end">${esc(c.end)}</b>${c.why ? ` <span class="hi-why">· ${esc(c.why)}</span>` : ''}`;
+  }
   // how a run ended, word for word; anything but Finished is drawn in the high colour, its reason after a dot when the feed has one
   function ended(r, s) {
     if (LIVE.includes(r.state)) return '<span class="hi-live"><span class="live-dot"></span>Running</span>';
     if (r.state === HELD) return r.hold === 'failed' ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
       : r.hold === 'stopping' ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
-      : `<b class="hi-end">${esc(holdWords(ctx, 'checking').end)}</b> <span class="hi-why">· ${esc(holdWords(ctx, 'checking').why)}</span>`;   // r5 + r7: Checking… · the checking set's why
+      : checkingEnd();                                  // r5 + r7: Checking… · the checking set's why
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
