@@ -369,6 +369,7 @@ def test_next165b2_a_real_stop_own_through_the_finishing_gap_holds_the_report_un
     run_dir = start_active_run(app, tmp_path / "runs")
     for name, content in ANALYSED.items():
         (run_dir / name).write_text(content, encoding="utf-8")
+    (run_dir / "analyst.json").write_text(json.dumps({"summary": [{"text": "gap notes", "cites": []}]}))   # 165 d NIT
     fake_print(monkeypatch)
     _csv(monkeypatch)
     m = app.state.manager
@@ -401,6 +402,8 @@ def test_next165b2_a_real_stop_own_through_the_finishing_gap_holds_the_report_un
         assert r.status_code == 409 and r.json() == wait("the CVE list")
         r = client.get(f"/runs/{SITE}/{RUN_ID}/report")
         assert r.status_code == 409 and r.json() == wait("the report")
+        r = client.get(f"/runs/{SITE}/{RUN_ID}/analyst")                          # 165 d NIT: the notes page waits too
+        assert r.status_code == 409 and r.json() == wait("the analysis") and "gap notes" not in r.text
     finally:
         release.set()
         t.join(30)
@@ -409,8 +412,12 @@ def test_next165b2_a_real_stop_own_through_the_finishing_gap_holds_the_report_un
         assert out["r"] == "stopped" and m.last_stop_failed is None
         r = post(client, app, run_id=RUN_ID)
         assert r.status_code == 303 and (run_dir / "report.html").is_file()
+        r = client.get(f"/runs/{SITE}/{RUN_ID}/analyst")
+        assert r.status_code == 200 and "gap notes" in r.text
     else:
         assert out["r"] == "not_stopped" and m.last_stop_failed is not None
         assert (run_dir / manager_module.STOP_MARKER).is_file()     # NEXT 162's marker, written with the record
         r = post(client, app, run_id=RUN_ID)
         assert r.status_code == 409 and r.json() == FAILED("the report") and not (run_dir / "report.html").exists()
+        r = client.get(f"/runs/{SITE}/{RUN_ID}/analyst")
+        assert r.status_code == 409 and r.json() == FAILED("the analysis") and "gap notes" not in r.text
