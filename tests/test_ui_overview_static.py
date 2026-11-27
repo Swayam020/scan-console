@@ -87,3 +87,16 @@ def test_the_page_css_holds_tokens_only():
     assert not re.search(r"#[0-9A-Fa-f]{3,8}\b", css)                # no fixed colour: every colour is a token (NIT-3 rule)
     assert not re.search(r"rgba?\(\s*\d", css)
     assert ".pg-home .hm-nums span {" not in css                     # ui-1 T06A note: it greyed the worst-level mark
+
+
+def test_should1_a_run_that_ended_short_never_reads_as_a_clean_result():
+    # review d4d5693c SHOULD-1: a stopped, partly finished, interrupted or failed run says so in the lede, and an empty plan
+    # from it says "in what was checked"
+    home = _code(HOME.read_text())
+    assert "const SHORT_WORD = { stopped: 'Stopped early', partial: 'Partly finished', interrupted: 'Interrupted', failed: 'Failed' };" in home
+    assert "const SHORT = Object.keys(SHORT_WORD);" in home
+    lede = home[home.index("function lede() {"):home.index("function numbers() {")]
+    assert "!live && SHORT.includes(feed.state.run.state) ? ` ${SHORT_WORD[feed.state.run.state]}, so not everything was checked.` : ''" in lede
+    assert "esc(devs + vul + short + none)" in lede
+    head = home[home.index("function headline() {"):home.index("function lede() {")]
+    assert "SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'" in head

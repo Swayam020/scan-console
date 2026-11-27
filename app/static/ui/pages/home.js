@@ -17,6 +17,9 @@ const SPARK_RUNS = 6;                 // the trend reads at most this many finis
 // how a run ended, word for word as History says it (pages/history.js END)
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const endWord = (st) => (st === 'done' ? '' : (END[st] || 'Could not be read'));
+// a run that stopped short of its last check (stopped, partial, interrupted, failed), in the lede's words (review d4d5693c SHOULD-1)
+const SHORT_WORD = { stopped: 'Stopped early', partial: 'Partly finished', interrupted: 'Interrupted', failed: 'Failed' };
+const SHORT = Object.keys(SHORT_WORD);
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
 const numWord = (n) => WORDS[n] || String(n);
 
@@ -88,7 +91,7 @@ export function mount(host, feed, ctx) {
     if (!planMod) return '<h1 class="hm-h">Reading the plan…</h1>';
     if (!ran && !feed.state.findings.length) return `<h1 class="hm-h">${live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</h1>`;
     const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran ? items.filter((x) => x.kev).length : 0;
-    if (!n) return `<h1 class="hm-h">${live ? 'Nothing to fix so far.' : 'Nothing to fix was found.'}</h1>`;
+    if (!n) return `<h1 class="hm-h">${live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'}</h1>`;
     const first = `${numWord(n)} ${pl(n, 'fix', 'fixes')} ${live ? 'so far' : 'from this scan'}.`;
     const second = !k ? '' : k === n ? (n === 1 ? ' It is for a flaw attackers already use.' : ` ${n === 2 ? 'Both' : 'All'} are for flaws attackers already use.`)
       : ` ${numWord(k)} ${k === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use.`;
@@ -102,7 +105,8 @@ export function mount(host, feed, ctx) {
     const vul = !ran ? ` Known vulnerabilities: ${nc}.`
       : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${t.notConfirmed ? ` ${fmt(t.notConfirmed)} more not confirmed, listed apart.` : ''}`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
-    return `<p class="hm-lede">${esc(devs + vul + none)}</p>`;
+    const short = !live && SHORT.includes(feed.state.run.state) ? ` ${SHORT_WORD[feed.state.run.state]}, so not everything was checked.` : '';
+    return `<p class="hm-lede">${esc(devs + vul + short + none)}</p>`;
   }
 
   // ----- the columns -----

@@ -63,3 +63,9 @@ def test_n1_the_kicker_says_how_a_scan_that_did_not_end_done_ended():
     for word in ("partial: 'Partly finished'", "stopped: 'Stopped'", "interrupted: 'Interrupted'", "failed: 'Failed'"):
         assert word in end
     assert "st === 'done' || st === 'idle' || st === 'running' || st === 'starting' ? ''" in fix   # a live or finished-done plan says nothing extra
+
+
+def test_should2_an_unchecked_run_says_no_fixes_could_be_ranked():
+    fix = _code(FIX.read_text())
+    head = fix[fix.index("head(d, k) {"):fix.index("why(d, k) {", fix.index("head(d, k) {"))]
+    assert "!d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.'" in head
