@@ -1,30 +1,47 @@
-// pages/history.js: History (UI-TABS-26N, UI-PICKS-26N option A). Every scan of the shown network: a chart of the confirmed and
-// likely matches by level per finished scan, the list of scans, and a compare of any two that are ticked. Every figure is a
-// feed's own, through model.totals (the one count); a scan that did not check for known vulnerabilities draws no bar and
-// is never compared on them; nothing is drawn for a scan that has not finished.
+// pages/history.js: History (UI-TABS-26N, UI-PICKS-26N option A; B1 design 3, frames design-round5-pages/02-history*.png, paper).
+// Every scan of the shown network: a sentence head, a chart of the confirmed and likely matches by level per finished scan,
+// the list of scans, and a compare of the two that are ticked (the latest two finished scans to start). Every figure is a
+// feed's own, through model.totals (the one count); a scan that did not check for known vulnerabilities draws a dash, never a
+// bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
 const PARTIAL = ['partial', 'stopped', 'interrupted', 'failed'];
+const CUT = ['stopped', 'interrupted'];
 const LEVELS = ['critical', 'high', 'medium', 'low'];
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const CHART_RUNS = 12;
+const BAR_H = 150;
+
+// a day as the frames write it ("29 Sep" under a bar, "29 September" in a sentence); a time that does not read is a dash
+const dayOf = (iso, month) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month, timeZone: 'Asia/Kolkata' }) : '—'; };
+const tookOf = (a, b) => {
+  const ms = new Date(b) - new Date(a);
+  if (!(ms >= 0)) return null;
+  const m = Math.round(ms / 60000);
+  return m >= 1 ? `${m} min` : `${Math.round(ms / 1000)} s`;
+};
 
 export function mount(host, feed, ctx) {
-  const { esc, fmt, fmtTime } = ctx.ui;
+  const { esc, fmt, fmtTime, sevMark } = ctx.ui;
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./history.css', import.meta.url).href; document.head.appendChild(link);
   const site = (ctx.sites || []).find((s) => s.site === ctx.site) || null;
   const runs = site ? site.runs || [] : [];
   const done = runs.filter((r) => FINISHED.includes(r.state));
-  const picked = new Set(done.slice(0, 2).map((r) => r.id));       // the two newest finished scans, ticked to start
+  const running = runs.some((r) => LIVE.includes(r.state));
+  const name = site?.display_name || ctx.site || 'this network';
+  const picked = new Set(done.slice(0, 2).map((r) => r.id));       // the two newest finished scans, ticked to start (batch 1 answer 6)
   const snaps = new Map();                                        // run id -> { state, t } | 'failed' | null while it loads
   let gone = false, last = '';
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
   const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
+  // "checked in full": the vulnerability check ran over every device it was meant to (not "partly checked")
+  const full = (r) => checked(r) && r.state.coverage?.vulns?.word === 'checked';
   const runHref = (id) => `?site=${encodeURIComponent(ctx.site)}&run=${encodeURIComponent(id)}#/dashboard`;
+  const loading = () => done.slice(0, CHART_RUNS).some((r) => snaps.get(r.id) === null || !snaps.has(r.id));
 
   async function load(run) {
     if (snaps.has(run.id)) return;
@@ -36,59 +53,109 @@ export function mount(host, feed, ctx) {
     if (!gone) render();
   }
 
+  // the head says the finding as a sentence: the newest checked scan's matches against the oldest checked one shown
+  function headline() {
+    if (!done.length) return 'No finished scan of this network yet.';
+    const ck = done.filter((r) => checked(got(r.id)));
+    if (!ck.length) return loading() ? 'Reading the scans…' : 'Known vulnerabilities were not checked in these scans.';
+    const now = ck[0], n = got(now.id).t.matches;
+    const at = now === done[0] ? '' : ` at the ${esc(dayOf(now.started, 'long'))} scan`;
+    const open = `${fmt(n)} ${ctx.model.pl(n, 'match', 'matches')} open${at}`;
+    if (ck.length < 2) return `${open}.`;
+    const then = ck[ck.length - 1], d = got(then.id).t.matches - n, on = esc(dayOf(then.started, 'long'));
+    return d > 0 ? `${open}, <span class="hl">${fmt(d)} fewer</span> than on ${on}.` : d < 0 ? `${open}, <span class="hl">${fmt(-d)} more</span> than on ${on}.`
+      : `${open}, the same as on ${on}.`;
+  }
+
   function chart() {
     const cols = done.slice(0, CHART_RUNS).reverse().map((r) => ({ r, s: got(r.id) }));
-    if (!cols.length) return '<p class="steel">No finished scan of this network yet.</p>';
+    if (!cols.length) return `<div class="hi-chart hi-ghost" aria-hidden="true">${'<div class="hi-col"><div class="hi-bar ghost"></div></div>'.repeat(9)}</div>`;
     const max = Math.max(1, ...cols.map(({ s }) => (checked(s) ? s.t.matches : 0)));
     return `<div class="hi-chart" role="img" aria-label="Confirmed and likely matches per finished scan, by level">${cols.map(({ r, s }) => {
-      const by = s && checked(s) ? s.t.byLevel || {} : null, n = by ? s.t.matches : null;
+      const by = s && checked(s) ? s.t.byLevel || {} : null, n = by ? s.t.matches : null, now = r === done[0] ? ' now' : '';
       const bar = !s ? '<div class="hi-bar wait"></div>' : !by ? '<div class="hi-bar nc" title="Not checked in this scan"></div>'
-        : `<div class="hi-bar ${PARTIAL.includes(r.state) ? 'part' : ''}" style="height:${Math.max(2, Math.round((n / max) * 120))}px">${LEVELS.map((l) => (by[l] ? `<i class="${l}" style="flex:${by[l]}"></i>` : '')).join('')}</div>`;
-      return `<div class="hi-col">${bar}<span class="hi-n">${n == null ? '—' : fmt(n)}</span><span class="quiet">${esc(fmtTime(r.started).split(',')[0])}</span></div>`;
-    }).join('')}</div>
-      <p class="quiet">Confirmed and likely matches per finished scan, by level. A scan that stopped part way is hatched; one that did not check for known vulnerabilities shows a dash.</p>`;
+        : `<div class="hi-bar ${PARTIAL.includes(r.state) ? 'part' : ''}" style="height:${Math.max(2, Math.round((n / max) * BAR_H))}px">${LEVELS.map((l) => (by[l] ? `<i class="${l}" style="flex:${by[l]}"></i>` : '')).join('')}</div>`;
+      return `<div class="hi-col${now}"><span class="hi-n">${n == null ? '—' : fmt(n)}</span>${bar}<span class="hi-day">${esc(dayOf(r.started, 'short'))}</span></div>`;
+    }).join('')}</div>`;
+  }
+
+  // how a run ended, word for word; anything but Finished is drawn in the high colour, its reason after a dot when the feed has one
+  function ended(r, s) {
+    if (LIVE.includes(r.state)) return '<span class="hi-live"><span class="live-dot"></span>Running</span>';
+    const word = esc(END[r.state] || r.state);
+    if (r.state === 'done') return word;
+    const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
+    const why = CUT.includes(r.state) && k > 0 ? ` <span class="hi-why">· after step ${fmt(k)}</span>` : '';
+    return `<b class="hi-end">${word}</b>${why}`;
   }
 
   function table() {
+    const dash = '<td class="num"><span class="muted">—</span></td>';
     const row = (r) => {
       const s = got(r.id), live = LIVE.includes(r.state), fin = FINISHED.includes(r.state), ok = checked(s);
-      const cell = (n) => `<td class="num">${n == null ? '<span class="muted">—</span>' : fmt(n)}</td>`;
-      return `<tr><td>${fin ? `<input type="checkbox" data-pick="${esc(r.id)}" aria-label="Compare the scan of ${esc(fmtTime(r.started))}" ${picked.has(r.id) ? 'checked' : ''}>` : ''}</td>
-        <td>${esc(fmtTime(r.started))}</td><td>${live ? '<span class="live-dot"></span>Running' : esc(END[r.state] || r.state)}</td>
-        ${live || !s ? '<td class="num muted">—</td><td class="num muted">—</td><td class="num muted">—</td>' : `${cell(s.t.devices)}${ok ? cell(s.t.matches) : cell(null)}${ok ? cell(s.t.kev) : cell(null)}`}
-        <td><a class="btn small" href="${runHref(r.id)}">${live ? 'Watch it live' : 'Open its dashboard'}</a></td></tr>`;
+      const cell = (n) => (n == null ? dash : `<td class="num">${fmt(n)}</td>`);
+      const took = s && fin ? tookOf(r.started, s.state.run?.finished) : null;
+      return `<tr${live ? ' class="hi-running"' : ''}><td>${fin ? `<input type="checkbox" data-pick="${esc(r.id)}" aria-label="Compare the scan of ${esc(fmtTime(r.started))}" ${picked.has(r.id) ? 'checked' : ''}>` : ''}</td>
+        <td>${esc(fmtTime(r.started))}</td><td>${ended(r, s)}</td>
+        ${live || !s ? `${dash}${dash}${dash}${dash}` : `${cell(s.t.devices)}${ok ? cell(s.t.matches) : dash}${ok ? cell(s.t.kev) : dash}<td class="num took">${took ? esc(took) : '<span class="muted">—</span>'}</td>`}
+        <td class="go"><a href="${runHref(r.id)}">${live ? 'Watch it live' : 'Open its dashboard'}</a></td></tr>`;
     };
-    return `<table class="t"><thead><tr><th><span class="sr-only">Compare</span></th><th>Started</th><th>How it ended</th><th class="num">Devices</th><th class="num">Matches</th><th class="num">Known-exploited</th><th></th></tr></thead><tbody>${runs.map(row).join('')}</tbody></table>`;
+    return `<table class="t hi-t"><thead><tr><th><span class="sr-only">Compare</span></th><th>Started</th><th>How it ended</th><th class="num">Devices</th><th class="num">Matches</th><th class="num">Known-exploited</th><th class="num">Took</th><th></th></tr></thead><tbody>${runs.map(row).join('')}</tbody></table>`;
+  }
+
+  // "9 scans · 7 finished, 1 partly finished, 1 stopped": the END words in their own order, counted from the run list
+  function tally() {
+    if (!runs.length) return 'none yet';
+    const parts = [...Object.keys(END), 'running'].map((k) => {
+      const n = k === 'running' ? runs.filter((r) => LIVE.includes(r.state)).length : runs.filter((r) => r.state === k).length;
+      return n ? `${fmt(n)} ${k === 'running' ? 'running' : END[k].toLowerCase()}` : '';
+    }).filter(Boolean);
+    return `${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} · ${parts.join(', ')}`;
   }
 
   // the two ticked scans, older first: devices that came and went (by address), and the confirmed or likely matches that are new,
-  // fixed or still open (by device and CVE), only when both scans checked for known vulnerabilities
+  // no longer found or still open (by device and CVE), only when both scans checked for known vulnerabilities (pen-notes 10:44)
   function compare() {
     const ids = done.filter((r) => picked.has(r.id)).map((r) => r.id).reverse();
-    if (ids.length !== 2) return '<p class="steel">Tick two finished scans in the list to compare them.</p>';
+    const first = done.length < 2 ? '<p class="quiet">A compare needs two finished scans of this network; the first one becomes the start of this page.</p>' : '';
+    if (ids.length !== 2) return `<p class="steel">Tick two finished scans in the list to compare them.</p>${first}`;
     const [a, b] = ids.map(got), [ra, rb] = ids.map((id) => done.find((r) => r.id === id));
     if (!a || !b) return '<p class="quiet">Reading the two scans…</p>';
+    const big = (n, words, hl) => `<div class="hi-big"><b>${hl ? `<span class="hl">${fmt(n)}</span>` : fmt(n)}</b><span>${esc(words)}</span></div>`;
     const devA = new Set(a.state.devices.keys()), devB = new Set(b.state.devices.keys());
     const came = [...devB].filter((d) => !devA.has(d)), went = [...devA].filter((d) => !devB.has(d));
     const head = `<p class="steel">${esc(fmtTime(ra.started))} compared with the later ${esc(fmtTime(rb.started))}.</p>`;
-    const devs = `<div class="hi-cmp"><div><b>${fmt(came.length)}</b><span>${ctx.model.pl(came.length, 'device', 'devices')} new</span></div><div><b>${fmt(went.length)}</b><span>${ctx.model.pl(went.length, 'device', 'devices')} gone</span></div>`;
-    if (!checked(a) || !checked(b)) return `${head}${devs}</div><p class="quiet">Known vulnerabilities are not compared: one of the two scans did not check for them.</p>`;
+    const devs = `${big(came.length, `${ctx.model.pl(came.length, 'device', 'devices')} new`)}${big(went.length, `${ctx.model.pl(went.length, 'device', 'devices')} gone`)}`;
+    const unchecked = done.find((r) => { const s = got(r.id); return s && !checked(s); });
+    const notCmp = `<p class="quiet">Known vulnerabilities are not compared when one of the two scans did not check for them${unchecked ? `, as with the ${esc((END[unchecked.state] || unchecked.state).toLowerCase())} ${esc(dayOf(unchecked.started, 'short'))} scan` : ''}.</p>`;
+    if (!checked(a) || !checked(b)) return `${head}<div class="hi-cmp">${devs}</div>${notCmp}`;
     const key = (row) => `${row.device}|${row.cve}`;
     const va = new Set(a.state.headline.map(key)), vb = new Set(b.state.headline.map(key));
-    // a match gone from the later scan is "fixed" only when its device was seen again; on a device not seen it is unknown, said apart
+    // "no longer found" only on a device the later scan saw again and checked in full: not left alone as fragile, and not
+    // a scan whose check ran only partly; every other match gone from the later scan is said apart, never counted (never "fixed")
     const devOf = (k) => k.slice(0, k.lastIndexOf('|'));
+    const seenFull = (d) => full(b) && devB.has(d) && !b.state.devices.get(d)?.fragile;
     const goneRows = [...va].filter((k) => !vb.has(k));
-    const fresh = [...vb].filter((k) => !va.has(k)).length, fixed = goneRows.filter((k) => devB.has(devOf(k))).length, unseen = goneRows.length - fixed, open = [...vb].filter((k) => va.has(k)).length;
-    return `${head}${devs}<div><b>${fmt(fresh)}</b><span>new ${ctx.model.pl(fresh, 'match', 'matches')}</span></div><div><b>${fmt(fixed)}</b><span>fixed</span></div><div><b>${fmt(open)}</b><span>still open</span></div></div>
-      <p class="quiet">A match is one known vulnerability on one device, confirmed or likely. "Fixed" means the later scan saw the device again and no longer found it.${unseen ? ` ${fmt(unseen)} more ${ctx.model.pl(unseen, 'match was', 'matches were')} on devices the later scan did not see, so ${unseen === 1 ? 'it is' : 'they are'} not counted as fixed.` : ''}</p>`;
+    const fresh = [...vb].filter((k) => !va.has(k)).length, noLonger = goneRows.filter((k) => seenFull(devOf(k))).length;
+    const apart = goneRows.length - noLonger, open = [...vb].filter((k) => va.has(k)).length;
+    return `${head}<div class="hi-cmp">${devs}${big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}`)}${big(noLonger, 'no longer found', true)}${big(open, 'still open')}</div>
+      <p class="quiet">A match is one known vulnerability on one device, confirmed or likely. “No longer found” counts only devices the later scan saw again and checked in full; a device left alone as fragile, or seen by a scan that was only partly checked, is said apart (${apart ? `${fmt(apart)} ${ctx.model.pl(apart, 'match', 'matches')} in these two scans, not counted` : 'none in these two scans'}).</p>${notCmp}`;
   }
 
   function render() {
     if (gone) return;
-    const html = `<div class="page pg-history"><div class="page-head"><div><h1>History</h1><p>Every scan of ${esc(site?.display_name || ctx.site || 'this network')}. Tick two to compare them.</p></div></div>
-      <section class="panel"><div class="panel-h"><h2>Across finished scans</h2></div><div class="panel-b">${chart()}</div></section>
-      <section class="panel"><div class="panel-h"><h2>Compare two scans</h2></div><div class="panel-b">${compare()}</div></section>
-      <section class="panel"><div class="panel-h"><h2>Scans</h2><span class="chip">${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')}</span></div><div class="panel-b hi-table">${runs.length ? table() : '<p class="steel">No scan of this network yet.</p>'}</div></section></div>`;
+    const kick = `History · ${esc(name)}${runs.length ? ` · ${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} since ${esc(dayOf(runs[runs.length - 1].started, 'long'))}` : ''}`;
+    const sub = !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
+      : running ? 'A scan is running now. It joins the chart and the compare when it finishes.'
+        : `Every scan of ${esc(name)}. Tick two to compare them; each one opens as it was, read only.`;
+    const none = ctx.lan ? '<p class="steel hi-none">No scan of this network yet.</p>'
+      : '<p class="steel hi-none">No scan of this network yet. <a href="#/scan">Scan this network</a> starts the first one.</p>';
+    const html = `<div class="page pg-history"><div class="hi-main">
+      <div class="hi-head"><p class="hi-kick">${kick}</p><h1>${headline()}</h1><p class="hi-sub">${sub}</p></div>
+      <section class="hi-sec"><div class="hi-sec-h"><h2>Across finished scans</h2><span class="hi-key">${LEVELS.map((l) => sevMark(l)).join('')}</span></div>${chart()}
+        <p class="quiet">Confirmed and likely matches per scan, by level. Hatched: not every step of the scan finished. A dash: it did not check for known vulnerabilities.</p></section>
+      <section class="hi-sec"><div class="hi-sec-h"><h2>Scans</h2><span class="quiet">${esc(tally())}</span></div><div class="hi-table">${runs.length ? table() : none}</div></section>
+    </div><aside class="hi-side"><h2>Compare two scans</h2>${compare()}</aside></div>`;
     if (html !== last) { last = html; host.innerHTML = html; }
   }
   const onChange = (e) => {

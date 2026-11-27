@@ -852,7 +852,8 @@ def test_5e_p1_a_level_row_reads_a_dash_when_the_check_did_not_run():
 
 
 def test_5e_l_csv_is_not_offered_on_lan():
-    assert "${ctx.lan ? '' : '<button data-soon=\"Every match as a CSV file.\">CSV</button>'}" in (UI / "pages" / "reports.js").read_text()
+    # B1 Reports (ui-3): the CSV is a real link now (/runs/{site}/{run}/cves.csv), still never on LAN, and only for a run that checked
+    assert "const csv = !ctx.lan && ran ? `<a class=\"btn rp-btn\" href=\"${base}/cves.csv\" download>CSV</a>` : '';" in (UI / "pages" / "reports.js").read_text()
 
 
 def test_5e_plurals_use_the_one_helper():

@@ -55,8 +55,8 @@ def test_reports_makes_no_compliance_claim():
     """UI-TABS-26N (compliance as a Reports line, CMP1 Later): not set up, no pack, no number."""
     rp = (REPO / "app/static/ui/pages/reports.js").read_text()
     line = rp[rp.index("const comply = `"):rp.index("</section>`;", rp.index("const comply = `"))]
-    assert "Not set up yet." in line and "this report makes no compliance claim" in line and "${" not in line
-    assert "${cover}${sched}</div>${comply}`;" in rp
+    assert "Not set up yet</span>" in line and "this report makes no compliance claim" in line and "${" not in line
+    assert "<div class=\"rp-side\">${sched}${comply}</div>`;" in rp      # B1 Reports (ui-3): the two Not set up yet panels, under the preview
 
 
 def test_patching_and_monitoring_say_not_set_up_never_a_bare_soon():
