@@ -1,0 +1,98 @@
+// pages/scope.js: Scope & fragile devices (b3 card 37: 37-scope.png, -live, -empty; carbon; READ ONLY; T11c 27 Nov). What this
+// site may scan (allow), what it never touches (deny wins), and the devices it finds but never probes (fragile). Data: the feed's
+// meta.scope ({allow, deny, fragile} as ranges, this run's auto-fragile hosts already merged in as /32s: the page never splits the
+// site's list from the scanner's), each device's fragile flag and role, and the ports stage's state (the engine judges a host after
+// port listing). There is no add, remove or edit control anywhere; the lists live in the site's scope files. The "Judged to be /
+// What the scanner saw / Marked by" columns and the fail-closed state need a feed change (the signature is not in the feed yet), so
+// they are left out until the feed carries them. A Platform tab: team only; the LAN view never shows it (frame.js routes it away,
+// and this page draws nothing there either).
+export function mount(host, feed, ctx) {
+  const { esc, fmt, fmtTime, nameOf, roleLabel } = ctx.ui;
+  if (ctx.lan) { host.innerHTML = ''; return { destroy() {} }; }
+  const link = document.createElement('link');
+  link.rel = 'stylesheet'; link.href = new URL('./scope.css', import.meta.url).href; document.head.appendChild(link);
+  let showAll = false, last = '';
+  const toInt = (ip) => String(ip).split('.').reduce((a, b) => a * 256 + Number(b), 0);
+  const toIp = (n) => [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join('.');
+  const range = (cidr) => { const [base, bits] = String(cidr).split('/'); const n = Number(bits ?? 32), size = 2 ** (32 - n), lo = toInt(base) - (toInt(base) % size); return { lo, hi: lo + size - 1, size, cidr: String(cidr) }; };
+  const inAny = (ip, rs) => { const v = toInt(ip); return rs.some((r) => v >= r.lo && v <= r.hi); };
+  const PROBES = [['Discovery', true], ['Port listing', true], ['Versions', false], ['SMB', false], ['Web', false], ['TLS', false], ['SSH', false]];   // report.py NOT_PROBED
+  const MAX_GRIDS = 4;
+
+  function render() {
+    const s = feed.state, live = s.phase.live;
+    const known = feed.meta.scope_known === true;                 // review T11c MUST 1: an unreadable scope (null from feedview) is not an empty one
+    const sc = known ? (feed.meta.scope || {}) : {};
+    const ipv4 = (c) => /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(String(c));
+    const odd = [...(sc.allow || []), ...(sc.deny || []), ...(sc.fragile || [])].filter((c) => !ipv4(c));   // SHOULD 5: never drawn wrong
+    const allow = (sc.allow || []).map(range), deny = (sc.deny || []).map(range), fragR = (sc.fragile || []).map(range);
+    const devs = feed.devices().filter((v) => v.service !== 'external');
+    const byIp = new Map(devs.map((v) => [v.ip, v]));
+    const frag = devs.filter((v) => v.fragile);
+    const ports = (s.stages || []).find((x) => x.name === 'ports');
+    const judged = !live || (ports && ['done', 'partial', 'skipped'].includes(ports.state));      // the engine judges after the ports stage
+    const empty = !allow.length;
+    const disc = (s.stages || []).find((x) => x.name === 'discover');
+    const swept = disc ? disc.state === 'done' : !live && ['done', 'partial', 'imported'].includes(s.run?.state);   // MUST 2: "No device answered" only once discovery is done
+    const noneWord = swept ? 'No device answered' : 'Not seen yet';
+    const devWord = judged ? 'Device found, probed' : 'Device found';                                            // SHOULD 3
+    const NA = 'Scope not available: this console could not read the site\'s scope.';
+    const nc = 'not judged yet';
+    const runDay = feed.meta.run?.started ? fmtTime(feed.meta.run.started).split(',').slice(0, 1).join('') : '';
+
+    const stat = (big, small, cls = '') => `<div class="sc-stat ${cls}"><b>${big}</b><span>${small}</span></div>`;
+    const strip = `<div class="sc-strip">
+      ${stat(empty ? '—' : `<span class="mono">${esc((sc.allow || []).join(' · '))}</span>`, known ? 'may be scanned (allow)' : 'may be scanned (allow): not available')}
+      ${stat(known ? fmt(deny.length) : '—', 'never touched, even inside allow')}
+      ${stat(known && judged ? fmt(frag.length) : '—', !known ? 'fragile: not available' : judged ? 'fragile: found, never probed' : `fragile: ${nc}`, 'frag')}
+      ${stat(judged && runDay ? esc(runDay) : '—', judged ? 'run date: the scanner judges after the ports stage' : 'judged after the ports stage ends')}
+      <div class="sc-stat sc-ro"><div class="sc-ro-h"><b>Read only</b><span class="sc-chip">no edit control</span></div><span>The lists live in the site's scope files. The scanner adds the devices it judges fragile on each run.</span></div></div>`;
+
+    // the address space: one square per address, one grid per /24 of the allow ranges (at most MAX_GRIDS, then a line)
+    const blocks = [];
+    for (const r of allow) for (let b = r.lo - (r.lo % 256); b <= r.hi && blocks.length < MAX_GRIDS + 1; b += 256) if (!blocks.includes(b)) blocks.push(b);
+    const more = blocks.length > MAX_GRIDS;
+    const me = feed.meta.run?.scanner_ip || '';
+    const grid = (b) => { let cells = ''; const rowIdx = [];
+      for (let r = 0; r < 16; r++) { const ips = Array.from({ length: 16 }, (_, c) => toIp(b + r * 16 + c)); if (!ips.some((ip) => inAny(ip, allow))) continue; rowIdx.push(r);
+        for (const ip of ips) { const allowed = inAny(ip, allow), v = byIp.get(ip);
+          const k = !allowed ? 'out' : ip === me ? 'me' : inAny(ip, deny) ? 'deny' : v && v.fragile ? 'frag' : (judged && inAny(ip, fragR) && v) ? 'frag' : v ? 'dev' : 'none';
+          cells += `<i class="c-${k}" title="${esc(ip)}${k === 'deny' ? ': never touched' : k === 'me' ? `: this scanner${inAny(ip, deny) ? ', never touched' : ''}` : k === 'frag' ? ': fragile, never probed' : k === 'dev' ? `: ${devWord.toLowerCase()}` : k === 'out' ? ': outside the allowed range' : `: ${noneWord.toLowerCase()}`}"></i>`; } }
+      const rows = rowIdx.map((r) => `<span>.${r * 16}</span>`).join('');
+      return `<div class="sc-gridwrap"><p class="sc-gridh"><span class="mono">${esc(toIp(b))}/24</span></p><div class="sc-grid"><div class="sc-rowl" aria-hidden="true" style="--rows:${rowIdx.length}">${rows}</div><div class="sc-cells" role="img" aria-label="${esc(`${toIp(b)}/24: one square per address`)}">${cells}</div></div></div>`; };
+    const denyWins = deny.filter((d) => allow.some((a) => d.lo <= a.hi && d.hi >= a.lo)).map((d) => `<p class="sc-wins"><b>Deny wins:</b> ${esc(d.size === 1 ? toIp(d.lo) : d.cidr)} ${allow.some((a) => d.lo >= a.lo && d.hi <= a.hi) ? 'is inside' : 'overlaps'} the allowed range and is never touched.</p>`).join('');   // SHOULD 4
+    const chips = (list, n = 2) => list.length ? `${list.slice(0, n).map((c) => `<span class="sc-code mono">${esc(c)}</span>`).join('')}${list.length > n ? `<span class="quiet">+${fmt(list.length - n)} more</span>` : ''}` : '<span class="quiet">none</span>';
+    const left = `<section class="sc-card sc-space"><div class="sc-card-h"><h2>The address space</h2>${empty ? '' : `<span class="sc-chip">${esc((sc.allow || []).join(' · '))}</span>`}</div>
+      ${!known ? `<div class="sc-none">${NA}</div>` : odd.length ? `<div class="sc-none">The address space is not drawn: ${esc(odd.join(', '))} ${odd.length === 1 ? 'is' : 'are'} not an IPv4 address or range.</div>` : empty ? '<div class="sc-none">No range yet: the address space is drawn once this site has a range to scan.</div>' : blocks.slice(0, MAX_GRIDS).map(grid).join('') + (more ? '<p class="quiet small">The scope is larger than four /24 blocks: the first four are drawn.</p>' : '')}
+      ${known && !odd.length && !empty ? `<div class="sc-key"><span><i class="c-dev"></i>${devWord}</span><span><i class="c-frag"></i>Fragile: found, never probed</span><span><i class="c-deny"></i>Never touched</span><span><i class="c-none"></i>${noneWord}</span>${me ? '<span><i class="c-me"></i>This scanner</span>' : ''}</div>` : ''}
+      ${known ? `<h3>The scope this run used</h3>
+      <dl class="sc-dl"><dt>Allow</dt><dd>${chips(sc.allow || [])}</dd><dt>Deny</dt><dd>${chips(sc.deny || [])}</dd><dt>Fragile</dt><dd>${judged ? chips(sc.fragile || []) : `<span class="quiet">the site's list only, until the ports stage ends</span> ${chips(sc.fragile || [])}`}</dd></dl>
+      ${denyWins}` : ''}</section>`;
+
+    const list = showAll ? frag : frag.slice(0, 7);
+    const table = !known ? `<div class="sc-none">${NA}</div>` : !judged
+      ? `<div class="sc-none">Not judged yet: the scanner judges a host after the ports stage. Until then every device gets discovery and port listing only.</div>`
+      : !frag.length ? `<div class="sc-none">No fragile devices${live ? ' so far' : ' in this scan'}.</div>`
+        : `<table class="t sc-t"><thead><tr><th>Device</th><th>Kind</th><th>Probes</th></tr></thead><tbody>${list.map((v) => `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><b>${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${esc(roleLabel(v))}</td><td><span class="sc-ports">Ports only</span></td></tr>`).join('')}</tbody></table>`;
+    const right = `<section class="sc-card sc-frag"><div class="sc-card-h"><h2>Fragile devices</h2><span class="sc-chip frag">${!known ? 'not available' : judged ? `${fmt(frag.length)} found` : nc}</span></div>${table}
+      <div class="sc-foot">${known && judged && frag.length > 7 ? `<button class="btn small" id="sc-all">${showAll ? 'Show fewer' : `Show all ${fmt(frag.length)}`}</button>` : ''}${known && judged && frag.length ? '<span class="steel">Select a device to open it.</span>' : ''}<span class="quiet sc-later">Adding a device to this list will come in Settings (planned)</span></div></section>
+      <div class="sc-pair"><section class="sc-card"><div class="sc-card-h"><h2>What a fragile device gets</h2></div><div class="sc-probes">${PROBES.map(([p, ok]) => `<span class="sc-probe ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'} ${p}</span>`).join('')}</div>
+          <p>Deny wins over allow, and a fragile device gets no version, web or TLS probe.</p><p class="quiet">On its device page: "Found, but not probed on purpose: this kind of device can fail when it is scanned."</p></section>
+        <section class="sc-card"><div class="sc-card-h"><h2>How the scanner judges</h2><span class="sc-chip">after the ports stage</span></div>
+          <p>The scanner judges a host after port listing, from its open ports, its ping reply and, on the local network, its network card's maker. So discovery and port listing reached every live host first.</p>
+          <p><b>This doesn't protect a device that can't take a port scan: put it on the site's fragile list first.</b></p>
+          <p class="quiet small">Not detected yet: devices seen only over UDP (BACnet, IPMI), Nutanix hosts (Prism, 9440), Hyper-V hosts (they look like Windows), and switches and firewalls with Dell, HPE or Intel network cards that do not answer ping.</p></section></div>`;
+
+    const html = `<div class="page pg-scope"><div class="sc-head"><h1>Scope &amp; fragile devices</h1><p>What this site may scan, what it never touches, and the devices it finds but never probes.</p></div>
+      ${strip}<div class="sc-cols"><div><p class="sc-label">What this site may scan</p>${left}</div><div><p class="sc-label">Devices we never probe</p>${right}</div></div></div>`;
+    if (html === last) return; last = html; host.innerHTML = html;
+  }
+  const onClick = (e) => { if (e.target.closest('#sc-all')) { showAll = !showAll; render(); return; } const tr = e.target.closest('tr[data-dev]'); if (tr) ctx.openDevice(tr.dataset.dev); };
+  const onKey = (e) => { const tr = e.target.closest('tr[data-dev]'); if (tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); ctx.openDevice(tr.dataset.dev); } };
+  host.addEventListener('click', onClick); host.addEventListener('keydown', onKey);
+  let dirty = false;
+  const offs = ['device', 'update', 'reset', 'done'].map((ev) => feed.on(ev, () => { dirty = true; }));
+  const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 400);
+  render();
+  return { destroy() { clearInterval(timer); offs.forEach((o) => o && o()); host.removeEventListener('click', onClick); host.removeEventListener('keydown', onKey); link.remove(); } };
+}

@@ -1,0 +1,59 @@
+/* Scope & fragile devices (pages/scope.js): b3 card 37 (37-scope.png, carbon; read only; T11c 27 Nov). Every rule scoped under
+   .pg-scope. Tokens only: the carbon surface maps --ink, --steel, --faint, --rule, --line, --ear, --panel and the levels. */
+.pg-scope .sc-head { display: flex; align-items: baseline; gap: 8px 24px; flex-wrap: wrap; margin-bottom: var(--s3); }
+.pg-scope .sc-head h1 { margin: 0; }
+.pg-scope .sc-head p { margin: 0; color: var(--steel); }
+.pg-scope .sc-strip { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--d3-r, 14px); margin-bottom: 14px; }
+.pg-scope .sc-stat { padding: 16px 18px; border-right: 1px solid var(--rule); display: grid; gap: 4px; align-content: start; min-width: 0; }
+.pg-scope .sc-stat:last-child { border-right: 0; }
+.pg-scope .sc-stat > b { font: 500 1.375rem/1.2 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.pg-scope .sc-stat > span { color: var(--steel); font-size: var(--fs-sm); }
+.pg-scope .sc-stat.frag > b { color: var(--d3-frag); }
+.pg-scope .sc-ro-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pg-scope .sc-ro-h b { font: 650 1.0625rem/1.2 var(--text); color: var(--ink); }
+.pg-scope .sc-chip { display: inline-flex; align-items: center; font-size: var(--fs-xs); font-weight: 600; padding: 2px 9px; border: 1px solid var(--rule); border-radius: 999px; color: var(--steel); white-space: nowrap; }
+.pg-scope .sc-chip.frag { color: var(--d3-frag); border-color: var(--d3-frag); }
+.pg-scope .sc-label { margin: 0 0 8px; font-family: var(--mono); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--steel); }
+.pg-scope .sc-cols { display: grid; grid-template-columns: minmax(0, 448px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.pg-scope .sc-card { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--d3-r, 14px); padding: 16px 18px; display: grid; gap: 10px; min-width: 0; }
+.pg-scope .sc-card-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pg-scope .sc-card h2 { font: 400 1.5rem/1.1 var(--head); margin: 0; }
+.pg-scope .sc-card h3 { font: 650 .9375rem/1.3 var(--text); margin: 6px 0 0; }
+.pg-scope .sc-card p { margin: 0; }
+.pg-scope .sc-none { padding: 32px 16px; text-align: center; color: var(--steel); border: 1.5px dashed var(--rule); border-radius: 12px; }
+
+/* the address grid: 16 x 16 squares */
+.pg-scope .sc-gridh { margin: 0; font-size: var(--fs-xs); color: var(--faint); }
+.pg-scope .sc-grid { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 6px; }
+.pg-scope .sc-rowl { display: grid; grid-template-rows: repeat(var(--rows, 16), 1fr); font: .6875rem/1 var(--mono); color: var(--faint); text-align: right; }
+.pg-scope .sc-rowl span { display: flex; align-items: center; justify-content: flex-end; }
+.pg-scope .sc-cells { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
+.pg-scope .sc-cells i, .pg-scope .sc-key i { display: block; aspect-ratio: 1; border-radius: 2px; }
+.pg-scope .c-dev { background: var(--d3-live); opacity: .55; }
+.pg-scope .c-frag { background: repeating-linear-gradient(135deg, var(--d3-frag) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1.5px var(--d3-frag); }
+.pg-scope .c-deny { background: linear-gradient(135deg, transparent 44%, var(--critical) 44% 56%, transparent 56%); box-shadow: inset 0 0 0 1.5px var(--critical); }
+.pg-scope .c-none { box-shadow: inset 0 0 0 1px var(--line); }
+.pg-scope .c-me { box-shadow: inset 0 0 0 2px var(--d3-lime); }
+.pg-scope .c-out { opacity: 0; }
+.pg-scope .sc-key { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: var(--fs-xs); color: var(--steel); }
+.pg-scope .sc-key span { display: inline-flex; align-items: center; gap: 6px; }
+.pg-scope .sc-key i { width: 12px; }
+.pg-scope .sc-dl { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 6px 10px; margin: 0; font-size: var(--fs-sm); }
+.pg-scope .sc-dl dt { color: var(--steel); }
+.pg-scope .sc-dl dd { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pg-scope .sc-code { padding: 1px 7px; border: 1px solid var(--rule); border-radius: 4px; font-size: .8125rem; }
+.pg-scope .sc-wins { font-size: var(--fs-sm); color: var(--steel); }
+.pg-scope .sc-wins b { color: var(--ink); }
+
+/* the fragile list and the two explainers */
+.pg-scope .sc-t { width: 100%; }
+.pg-scope .sc-ports { color: var(--d3-frag); font-weight: 600; }
+.pg-scope .sc-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: var(--fs-sm); }
+.pg-scope .sc-later { margin-left: auto; }
+.pg-scope .sc-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; }
+.pg-scope .sc-probes { display: flex; flex-wrap: wrap; gap: 6px; }
+.pg-scope .sc-probe { font-size: var(--fs-xs); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--rule); }
+.pg-scope .sc-probe.ok { color: var(--clean); border-color: var(--clean); }
+.pg-scope .sc-probe.no { color: var(--faint); text-decoration: line-through; }
+
+@media (max-width: 1180px) { .pg-scope .sc-strip { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); } .pg-scope .sc-stat { border-bottom: 1px solid var(--rule); } .pg-scope .sc-cols, .pg-scope .sc-pair { grid-template-columns: minmax(0, 1fr); } }
