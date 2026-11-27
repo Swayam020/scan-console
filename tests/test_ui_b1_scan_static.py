@@ -476,7 +476,10 @@ def test_a_ran_answer_with_no_saved_run_says_the_scan_did_not_start():
     assert ran.index("if (!st.run) return notStartedScreen();") < ran.index("Open the report")
     assert "st.run && st.run.state === 'running' ? runCard(st, true) :" in ran          # a running run: its card, as before
     ns = _fn(page, "notStartedScreen")
-    assert '<h2>The scan did not start</h2>' in ns and "so there is no report of it." in ns
+    # item 6 b (review SHOULD): st.run is null for an unreadable run.json too, so the words claim neither "did not start" nor
+    # "no report": both are true of no folder and of a run.json that cannot be read
+    assert "<h2>This scan could not be read</h2><p>The scan engine stopped before this scan's state could be read.</p>" in ns
+    assert "did not start" not in ns and "report" not in ns.lower()
     assert "Open the report" not in ns and "/ui?site=" not in ns and "href" not in ns   # no report link of any kind
     assert ns.count("callBtn(") == 1 and "callBtn('Scan this network', { action: 'start' }, 'primary')" in ns
     assert page.count("notStartedScreen()") == 2 and page.count("return notStartedScreen();") == 1   # its definition + ranScreen, its only caller
@@ -491,3 +494,82 @@ def test_a_ran_answer_with_no_saved_run_says_the_scan_did_not_start():
     i = mg.index("    def quickstart_phase(self) -> dict:")
     q = mg[i:mg.index("\n    def ", i + 10)]
     assert q.index("if run is not None:") < q.index('return {"phase": "answered"')
+
+
+# ---------- item 6 b (review NITs on 6e9d9402): byHand run in node, its own source text, on fake states ----------
+# page.js imports net.js, so the module is not loaded whole: byHand, its three name rules and model.js's esc line are cut out
+# of the shipped files and run as they are. The link and the path show only for a site and a run id the server itself makes;
+# anything else (a non-string, ".", "..", a slash, an over-long or ill-formed id) gets the words alone.
+import json
+import subprocess
+
+import pytest
+
+from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
+
+MODEL = REPO / "app" / "static" / "ui" / "model.js"
+GOOD_SITE, GOOD_ID = "lab", "20261117_100214"
+HAND_CASES = {
+    "good": {"site": GOOD_SITE, "run_id": GOOD_ID},
+    "good, suffixed id": {"site": "net-45262ab8b0", "run_id": GOOD_ID + "-2"},
+    "site a number": {"site": 123, "run_id": GOOD_ID},                # M7: "123" would pass the name rule if not a string
+    "id a number": {"site": GOOD_SITE, "run_id": 20261117},
+    "site an array": {"site": ["lab"], "run_id": GOOD_ID},
+    "id an array": {"site": GOOD_SITE, "run_id": [GOOD_ID]},       # String([id]) is the id: only typeof stops it
+    "site dot": {"site": ".", "run_id": GOOD_ID},
+    "site dotdot": {"site": "..", "run_id": GOOD_ID},
+    "id dotdot": {"site": GOOD_SITE, "run_id": ".."},
+    "site with a slash": {"site": "lab/../x", "run_id": GOOD_ID},
+    "site upper case": {"site": "Lab", "run_id": GOOD_ID},
+    "site too long": {"site": "a" * 42, "run_id": GOOD_ID},
+    "id over the max": {"site": GOOD_SITE, "run_id": GOOD_ID + "-" + "1" * 120},
+    "id ill-formed": {"site": GOOD_SITE, "run_id": "20261117-100214"},
+    "no site": {"run_id": GOOD_ID},
+    "empty": {},
+}
+WORDS = "Stop it by hand: <code>kill -INT</code> the pid in that run's <code>engine.pid</code>, in its folder under <code>runs/</code>."
+HAND_HARNESS = r"""
+const [src, cases] = [process.argv[2], JSON.parse(process.argv[3])];
+const byHand = new Function(src + '\nreturn byHand;')();
+const out = {};
+for (const [k, st] of Object.entries(cases)) out[k] = byHand(st);
+console.log(JSON.stringify(out));
+"""
+
+
+def _hand_src():
+    page = PAGE.read_text()
+    rules = re.search(r"^const SITE_NAME = .*;$", page, re.M)
+    esc = re.search(r"^export const esc = .*;$", MODEL.read_text(), re.M)
+    assert rules and esc
+    return esc.group(0)[len("export "):] + "\n" + rules.group(0) + "\n" + _fn(page, "byHand")
+
+
+@needs_node
+def test_item6b_by_hand_links_only_a_site_and_run_id_the_server_makes(tmp_path):
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run, so byHand was not run:\n{NODE_BROKEN}")
+    harness = tmp_path / "hand.mjs"
+    harness.write_text(HAND_HARNESS)
+    path, env = NODE
+    r = subprocess.run([path, str(harness), _hand_src(), json.dumps(HAND_CASES)], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["good"] == ("Stop it by hand: <code>kill -INT</code> the pid in <code>runs/lab/20261117_100214/engine.pid</code>. "
+                           '<a href="/runs/lab/20261117_100214">Its run page</a> says the same.')
+    assert '<a href="/runs/net-45262ab8b0/20261117_100214-2">' in out["good, suffixed id"]
+    for case in HAND_CASES:
+        if not case.startswith("good"):
+            assert out[case] == WORDS, (case, out[case])        # the words alone: no path, no link
+
+
+def test_item6b_the_name_rules_are_the_servers_own():
+    from scanengine.run import RUN_ID_MAX, RUN_ID_RE
+    from scanengine.site import NAME_RE
+    rules = re.search(r"^const SITE_NAME = new RegExp\('(.*)'\), RUN_NAME = new RegExp\('(.*)'\), RUN_MAX = (\d+);$", PAGE.read_text(), re.M)
+    assert rules, "byHand's three rules, on one line"
+    unjs = lambda x: x.replace("\\\\", "\\")                          # a JS string's "\\d" is the pattern's \d
+    assert unjs(rules.group(1)) == NAME_RE.pattern and unjs(rules.group(2)) == RUN_ID_RE.pattern and int(rules.group(3)) == RUN_ID_MAX
+    hand = _fn(PAGE.read_text(), "byHand")
+    assert "const site = typeof st.site === 'string' && SITE_NAME.test(st.site) ? st.site : null;" in hand
+    assert "const id = typeof st.run_id === 'string' && st.run_id.length <= RUN_MAX && RUN_NAME.test(st.run_id) ? st.run_id : null;" in hand

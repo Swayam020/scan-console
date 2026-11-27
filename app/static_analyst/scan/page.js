@@ -325,8 +325,13 @@ function stopFailedScreen(st) {
 }
 // item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the run page's and the Stop's own words
 // (run.html, uistop.js), with a direct link to that run's page when the state names the run; else the words alone
+// item 6 b (review NIT): the path and the link only for a site name and a run id the server itself makes (scanengine/site.py
+// NAME_RE, scanengine/run.py RUN_ID_RE + RUN_ID_MAX; advanced.js holds the same two): never ".", "..", a slash or a non-string
+// (strings, not regex literals: the page's escaping walker reads `/` as division)
+const SITE_NAME = new RegExp('^[a-z0-9][a-z0-9-]{0,40}$'), RUN_NAME = new RegExp('^\\d{8}_\\d{6}(-\\d+)?$'), RUN_MAX = 128;
 function byHand(st) {
-  const site = typeof st.site === 'string' && st.site ? st.site : null, id = typeof st.run_id === 'string' && st.run_id ? st.run_id : null;
+  const site = typeof st.site === 'string' && SITE_NAME.test(st.site) ? st.site : null;
+  const id = typeof st.run_id === 'string' && st.run_id.length <= RUN_MAX && RUN_NAME.test(st.run_id) ? st.run_id : null;
   if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\'s <code>engine.pid</code>, in its folder under <code>runs/</code>.';
   return `Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>. <a href="/runs/${esc(encodeURIComponent(site))}/${esc(encodeURIComponent(id))}">Its run page</a> says the same.`;
 }
@@ -372,13 +377,14 @@ function chooseScreen(a) {
 function ranScreen(st) {
   const a = st.answer;
   // NEXT 172 (2): the engine exited before it saved this run's first state (an answered slot runs no engine; st.run is null with
-  // no run folder or no readable run.json). Never "Open the report" over it: the scan did not start. The slot is free, so a
-  // new scan is offered, the same call as the start screen's
+  // no run folder or no readable run.json). Never "Open the report" over it, and words true in both cases (item 6 b, review
+  // SHOULD: a run.json made unreadable later is not a scan that "did not start"). The slot is free, so a new scan is offered,
+  // the same call as the start screen's
   if (!st.run) return notStartedScreen();
   return st.run && st.run.state === 'running' ? runCard(st, true) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
 }
 function notStartedScreen() {
-  return `<section class="panel sc-msg sc-bad" data-testid="not-started"><div class="panel-b"><h2>The scan did not start</h2><p>The scan engine stopped before it saved anything for this scan, so there is no report of it.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
+  return `<section class="panel sc-msg sc-bad" data-testid="not-started"><div class="panel-b"><h2>This scan could not be read</h2><p>The scan engine stopped before this scan's state could be read.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
 }
 function banners(a) {
   return `${list(a.asked_again).length ? `<div class="sc-banner" role="status">${each(a.asked_again, (line) => `<p>${esc(line)}</p>`)}</div>` : ''}${a.widened ? `<div class="sc-banner"><p>was <span class="mono">${esc(list(a.widened.was).join(', '))}</span> → now <span class="mono">${esc(a.widened.now)}</span></p></div>` : ''}`;
