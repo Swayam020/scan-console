@@ -70,3 +70,15 @@
   .pg-vulns .vn-row { min-height: 44px; }
   .pg-vulns .t td, .pg-vulns .t th { padding-left: var(--s2); padding-right: var(--s2); }
 }
+
+/* 3B: a run that did not check for known vulnerabilities: the dashed block under its findings, and the coverage panels */
+.pg-vulns .vn-kvrow td { border-bottom: 0; padding-top: 18px; }
+.pg-vulns .vn-kv { border-top: 1px dashed var(--rule); padding-top: 14px; display: grid; gap: 6px; }
+.pg-vulns .vn-kv-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pg-vulns .vn-kv h2 { font: 400 1.5rem/1.1 var(--head); margin: 0; }
+.pg-vulns .vn-kv p { margin: 0; white-space: normal; }
+.pg-vulns .vn-nc { font-size: var(--fs-xs); font-weight: 650; padding: 2px 9px; border: 1px dashed var(--faint); border-radius: 999px; color: var(--steel); }
+.pg-vulns .vn-cov ul { list-style: none; margin: 0; padding: 0; }
+.pg-vulns .vn-cov li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); }
+.pg-vulns .vn-cov li:last-child { border-bottom: 0; }
+.pg-vulns .vn-end { font-size: var(--fs-xs); font-weight: 650; color: var(--high); border: 1px solid var(--high); border-radius: 999px; padding: 1px 9px; }

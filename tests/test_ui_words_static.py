@@ -41,7 +41,7 @@ def test_ai_and_mcp_services_come_from_engine_records_only():
     """UI-TABS-26N (AE0's network half): open ports from the AI1 list and web-check findings naming them; not checked is said;
     the web check's tests are claimed only when the web check ran."""
     sv = (REPO / "app/static/ui/pages/services.js").read_text()
-    ai = sv[sv.index("function aiHTML() {"):sv.index("  const addOnOnly")]
+    ai = sv[sv.index("function aiHTML() {"):sv.index("  function rowsOf()")]   # T11b: the catalogue (addOnOnly) is gone; aiHTML is unchanged
     assert "const AI_PORTS = { 11434: 'Ollama', 7860: 'Gradio or Langflow', 8188: 'ComfyUI', 6274: 'MCP Inspector', 6333: 'Qdrant' };" in sv
     web = (REPO / "scanengine/stages/web.py").read_text()
     assert "WEB_PORTS = {80, 443, 3000, 5000, 8000, 8080, 8443, 8888, 11434, 7860, 8188, 6274, 6333}" in web   # the list it mirrors

@@ -31,7 +31,7 @@ OTHER_RUN = "20261110_100305"
 FRAGILE_ID = "192.0.2.200"
 STARTED = "2026-11-17T10:02:14+05:30"
 FINISHED = "2026-11-17T10:03:54+05:30"
-KINDS = ("full", "partial", "stopped", "stopped_unanalysed", "novulns", "prevulns", "imported", "interrupted", "failed",
+KINDS = ("full", "partial", "stopped", "stopped_unanalysed", "stopped_findings", "novulns", "prevulns", "imported", "interrupted", "failed",
          "unreadable")
 
 DEVICES = [{'id': '192.0.2.1',
@@ -336,6 +336,8 @@ FINDINGS = {"findings": [
      "action": "Update the affected product.",
      "devices": [{"id": "192.0.2.20", "name": "intranet"}]},      # only a device with a non-possible KEV row (rules.py _vuln_row_ok: an unverified row fires nothing)
 ], "rule_errors": []}
+ODD_FINDING = {"rule": "snmp-default-community", "severity": "warning", "title": "SNMP answers the default community",
+               "action": "Change the SNMP community string.", "devices": [{"id": "192.0.2.110", "name": "NPI8A2F01"}]}
 DIFF = {"previous": OTHER_RUN, "new": ["192.0.2.104"], "gone": ["192.0.2.77"],
         "changes": [{"device": "192.0.2.21", "opened": [8080], "closed": [], "versions": []}],
         "agents": None}
@@ -390,6 +392,9 @@ def _spec(kind: str):
             vulns=_stage("vulns", "stopped", "stopped by the operator", upto=88),
             analyse={"state": "queued", "reason": None, "started": None, "finished": None,
                      "progress": None, "counts": {}}), (inv,)
+    if kind == "stopped_findings":     # 3B frames' run: a Stop after Open ports; vulns stopped, analyse still ran (findings, no matches)
+        return "stopped", _stamp(88), _stages(
+            vulns=_stage("vulns", "stopped", "stopped by the operator", upto=88)), (inv, fin)
     if kind == "novulns":
         return "done", FINISHED, _stages(vulns=_stage(
             "vulns", "skipped", "no vulnerability knowledge base")), (inv, fin)
@@ -549,6 +554,8 @@ def plant(root: Path, kind: str, *, audit: bool = True, plants: bool = False) ->
               "diff.json": DIFF}
     if "vulns.json" not in files:      # no vulns data: the engine cannot have written a finding derived from it
         bodies["findings.json"] = {**FINDINGS, "findings": [f for f in FINDINGS["findings"] if not f["rule"].startswith("vuln-")]}
+    if kind == "stopped_findings":     # review 3B MUST: a finding whose severity is not a level (the state keeps it as 'unknown', "No score")
+        bodies["findings.json"] = {**bodies["findings.json"], "findings": [*bodies["findings.json"]["findings"], ODD_FINDING]}
     extra = {"stages": stages, "scanner_ip": "192.0.2.39", "privileged": True}
     if plants:
         bodies = _planted_bodies(bodies)

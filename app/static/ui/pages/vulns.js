@@ -8,6 +8,8 @@
 // four summary panels. A row still opens the CVE drawer (frame.js, unchanged). No "first seen", P-rank or per-row Patch
 // button: the feed carries no first-seen date, and patching is not set up.
 
+import { AREA_WORDS } from '../catalog.js';
+
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
   const link = document.createElement('link');
@@ -144,7 +146,7 @@ export const view = {
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
     const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun } = sd;
-    if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>`;
+    if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no known-vulnerability levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui });
 
     const w = (k) => (100 * k / maxL).toFixed(1);
     const lvlHTML = lvRows.map((l) => { const o = lvl[l], un = o.n - o.sure;
@@ -168,6 +170,29 @@ export const view = {
       <section class="panel"><div class="panel-h"><h2>Top products affected</h2><span class="muted small">select to filter</span></div><div class="panel-b">${pHTML}</div></section>`;
   },
 
+  // 3B (08-stop-findings-stopped): when the check for known vulnerabilities did not run, the list shows what the scan did find
+  // (its findings, by level; Info as "Good to know") and a dashed block that says the vulnerabilities were not checked
+  findingRows({ feed, model, ui }) {
+    const { esc, sevMark, fmt } = ui, { LEVEL_LABEL, LEVELS, nameOf, capFirst, uncheckedWhy } = model;
+    const fs = feed.state.findings || [], order = [...LEVELS, 'unknown', 'info'];   // review 3B MUST: a finding with no level is listed (No score), never dropped
+    const who = (f) => { const ds = (f.devices || []).map((h) => { const v = feed.device(h.id); return v ? nameOf(v) : h.name || h.id; }); return `${ds.slice(0, 3).join(', ')}${ds.length > 3 ? ` +${ds.length - 3} more` : ''}`; };
+    const groups = order.map((lv) => [lv, fs.filter((f) => (f.severity || 'info') === lv)]).filter(([, l]) => l.length).map(([lv, l]) => {
+      const head = lv === 'info' ? '<tr class="vn-grp"><td colspan="5"><span class="conf">Info</span><span class="vn-gn">Good to know · not a problem on its own</span></td></tr>'
+        : `<tr class="vn-grp"><td colspan="5">${sevMark(lv, LEVEL_LABEL[lv])}<span class="vn-gn">${fmt(l.length)} ${model.pl(l.length, 'kind', 'kinds')}</span></td></tr>`;
+      return head + l.map((f) => `<tr><td><span class="sr">${esc(LEVEL_LABEL[lv] || 'Info')}: </span><b class="vn-t">${esc(model.clientText(f.title))}</b><div class="vn-meta"><span class="mono">finding</span><span>${esc(who(f))}</span></div></td><td class="num">${fmt((f.devices || []).length)}</td><td class="num hide-sm">—</td><td class="num hide-sm mono">—</td><td class="hide-sm"></td></tr>`).join(''); }).join('');
+    const also = Object.entries(feed.state.coverage || {}).filter(([a, c]) => AREA_WORDS[a] && !['vulns', 'agent', 'findings', 'devices', 'ports'].includes(a) && !['checked', 'partly checked'].includes(c?.word)).map(([a]) => AREA_WORDS[a]);
+    return groups + `<tr class="vn-kvrow"><td colspan="5"><div class="vn-kv"><div class="vn-kv-h"><h2>Known vulnerabilities</h2><span class="vn-nc">Not checked in this scan.</span></div>
+      <p>${esc(capFirst(uncheckedWhy(feed.state)))}. An empty list here means not checked, not safe.</p>${also.length ? `<p class="muted">Also not checked in this scan: ${esc(also.join(' · '))}.</p>` : ''}</div></td></tr>`;
+  },
+  // 3B: the right column of a run that did not check for known vulnerabilities: what this scan checked and what it did not
+  coverage({ feed, model, ui }) {
+    const { esc } = ui, cov = Object.entries(feed.state.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent' && a !== 'findings');
+    const ok = cov.filter(([, c]) => ['checked', 'partly checked', 'recorded by an import'].includes(c?.word)), no = cov.filter(([, c]) => !['checked', 'partly checked', 'recorded by an import'].includes(c?.word));
+    const end = { stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', partial: 'Partly finished' }[feed.state.run?.state];
+    const li = ([a, c]) => `<li><span>${esc(AREA_WORDS[a])}</span><span class="steel">${esc(c?.word || 'not checked in this scan')}</span></li>`;
+    return (ok.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>Checked</h2></div><div class="panel-b"><ul>${ok.map(li).join('')}</ul></div></section>` : '')
+      + (no.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>Not checked in this scan</h2>${end ? `<span class="vn-end">${esc(end)}</span>` : ''}</div><div class="panel-b"><ul>${no.map(li).join('')}</ul></div></section>` : '');
+  },
   // the note above the summary: '' hides it
   note(sd, { feed, model }) {
     const { matchingRan, matchingDone } = model, { n } = sd;
@@ -200,12 +225,16 @@ export const view = {
       let grp = '';
       if (lv !== at) { at = lv; const n = list.filter((y) => levelOf(y.cvss) === lv).length; grp = `<tr class="vn-grp"><td colspan="5">${sevMark(lv, LV_WORD[lv])}<span class="vn-gn">${fmt(n)} ${model.pl(n, 'CVE', 'CVEs')} listed</span></td></tr>`; }
       return `${grp}<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td><span class="sr">${esc(LV_WORD[lv])}: </span><b class="vn-t">${ci.title !== x.id ? esc(ci.title) : esc(where || x.id)}</b><div class="vn-meta"><span class="mono">${esc(x.id)}</span>${ci.title !== x.id && where ? `<span>${esc(where)}</span>` : ''}${x.kev ? kevTag() : ''}</div></td><td class="num">${x.devs.size}</td><td class="num hide-sm">${x.n}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td></tr>`; }).join('');
+    if (!d.cves.length && !matchingRan(feed.state) && matchingDone(feed.state) && (feed.state.findings || []).length) return view.findingRows(k);   // 3B
     return body + view.possibleRows(possibleList(d, f), k)
       || `<tr><td colspan="5" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? `${model.capFirst(model.uncheckedWhy(feed.state))}: see the panel beside the list.` : 'No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.'}</td></tr>`;
   },
 
   sub(list, d, { feed, model, ui }) {
     const { fmt } = ui, { matchingRan, matchingDone } = model;
+    const fs = feed.state.findings || [], nDev = new Set(fs.flatMap((x) => (x.devices || []).map((h) => h.id))).size;
+    const how = { stopped: ', which was stopped part way', interrupted: ', which was interrupted part way', failed: ', which could not finish', partial: ', which partly finished' }[feed.state.run?.state] || '';
+    if (!d.rows.length && !matchingRan(feed.state) && matchingDone(feed.state) && fs.length) return `${fmt(fs.length)} ${model.pl(fs.length, 'finding', 'findings')} on ${fmt(nDev)} ${model.pl(nDev, 'device', 'devices')}, from this scan${how}`;   // 3B
     if (!d.rows.length) return !matchingRan(feed.state) && matchingDone(feed.state) ? 'Not checked in this scan.' : (d.possible.length ? `No known vulnerability matched with confidence. ${fmt(model.totals(feed.state).possible ?? d.possible.length)} possible: the distribution has most likely patched these.` : 'No known vulnerability matched yet. Every one we match will be listed here, with how sure we are.');
     const T = model.totals(feed.state); return `${fmt(T.matches)} ${model.pl(T.matches, 'match', 'matches')} (${fmt(T.unique)} different ${model.pl(T.unique, 'CVE', 'CVEs')})${list.length !== d.cves.length ? `, ${fmt(list.length)} ${model.pl(list.length, 'CVE', 'CVEs')} shown` : ''}. Every one is listed, with how sure we are.`;
   },

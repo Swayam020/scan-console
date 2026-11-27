@@ -1,30 +1,52 @@
-.pg-services .sv-filter { display: flex; gap: 6px; flex-wrap: wrap; }
-.pg-services .sv-filter .btn.on { background: var(--signal-tint); border-color: var(--signal); color: var(--ink); }
-.pg-services .sv-strip { display: grid; grid-template-columns: repeat(3, minmax(110px, 150px)) 1fr; gap: var(--s4); align-items: stretch; padding: var(--s4) var(--s5); border: 1px solid var(--rule); border-radius: 16px; background: #12223A; margin-bottom: var(--s2); }
-.pg-services .sv-tot { display: flex; flex-direction: column; justify-content: center; }
-.pg-services .sv-tot b { font-family: var(--head); font-size: var(--fs-stat); line-height: 1.1; color: var(--ok); }
-.pg-services .sv-tot.planned b { color: var(--steel); }
-.pg-services .sv-tot span { font-size: var(--fs-sm); color: var(--steel); }
-.pg-services .sv-map { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s2) var(--s4); border-left: 1px solid var(--rule); padding-left: var(--s4); }
-.pg-services .sv-g { display: grid; gap: 4px; padding: 6px 8px; border-radius: 8px; color: var(--ink); text-decoration: none; min-height: 24px; }
-.pg-services .sv-g:hover { background: var(--hover); }
-.pg-services .sv-gn { font-size: var(--fs-sm); font-weight: 600; }
-.pg-services .sv-gc { font-size: var(--fs-xs); color: var(--steel); }
-.pg-services .sv-dots { display: flex; gap: 4px; flex-wrap: wrap; }
-.pg-services .sv-dots .d { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
-.pg-services .d.live { background: var(--ok); }
-.pg-services .d.preview { background: var(--warn); }
-.pg-services .d.planned { box-shadow: inset 0 0 0 1.5px var(--faint); }
-.pg-services .svc-fact { margin-top: 8px; font-size: var(--fs-sm); color: var(--ink); }
-.pg-services .svc-fact b { font-family: var(--head); color: var(--signal); }
-.pg-services .svc-nc { margin-top: 6px; font-size: var(--fs-xs); color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
-.pg-services .svc a.btn { display: inline-flex; align-items: center; min-height: 28px; text-decoration: none; margin-top: 10px; }
-.pg-services .svc-group h2 .muted { font-size: var(--fs-sm); font-weight: 500; margin-left: 6px; }
-.pg-services .sv-foot { margin: var(--s5) 0 0; font-size: var(--fs-sm); }
-@media (max-width: 900px) { .pg-services .sv-strip { grid-template-columns: 1fr 1fr 1fr; } .pg-services .sv-map { grid-column: 1 / -1; border-left: 0; padding-left: 0; border-top: 1px solid var(--rule); padding-top: var(--s3); } }
-@media (max-width: 520px) { .pg-services .sv-strip { padding: var(--s3); gap: var(--s3); } .pg-services .sv-tot b { font-size: 1.4rem; } }
-/* P2b: AI and MCP services seen by the scan */
-.sv-ai-panel { margin-bottom: var(--s4); }
-.sv-ai { list-style: none; margin: 0 0 var(--s3); padding: 0; display: grid; gap: var(--s2); }
-.sv-ai li { border-bottom: 1px solid var(--rule); padding-bottom: var(--s2); }
-.sv-ai li:last-child { border: 0; }
+/* Services page (pages/services.js): design round 5's 06-services frame (carbon; pen 27 Nov option A; T11b 27 Nov). Every rule
+   scoped under .pg-services. Tokens only: the carbon surface maps --ink, --steel, --faint, --rule, --line, --ear, --panel and the levels. */
+.pg-services .sv-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 392px); gap: 20px; align-items: start; }
+.pg-services .sv-main { min-width: 0; }
+.pg-services .sv-head { display: flex; align-items: baseline; gap: var(--s3) 28px; flex-wrap: wrap; margin-bottom: var(--s3); }
+.pg-services .sv-head h1 { margin: 0 8px 0 0; }
+.pg-services .sv-fig { display: inline-flex; align-items: baseline; gap: 8px; color: var(--steel); font-size: var(--fs-sm); }
+.pg-services .sv-fig b { font: 500 2rem/1 var(--mono); letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--ink); }
+.pg-services .sv-fig.frag b { color: var(--d3-frag); }
+.pg-services .sv-run { margin: 0 0 var(--s3); color: var(--steel); font-size: var(--fs-sm); }
+.pg-services .sv-run b { color: var(--d3-live); font-weight: 650; }
+.pg-services .sv-stop { margin: 0 0 var(--s3); color: var(--steel); font-size: var(--fs-sm); }
+.pg-services .sv-end { color: var(--high); font-weight: 650; }
+.pg-services .sv-tools { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; margin-bottom: var(--s3); }
+.pg-services .sv-tools .search { flex: 0 1 420px; min-width: 0; }
+.pg-services .sv-tools > span { margin-left: auto; }
+
+/* the table box: the rows, then the fragile line at its foot */
+.pg-services .sv-box { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--d3-r, 14px); padding: 4px 12px 12px; min-width: 0; overflow-x: auto; }
+.pg-services .sv-t { width: 100%; }
+.pg-services .sv-t th { color: var(--faint); font-weight: 600; font-size: .75rem; }
+.pg-services .sv-t td { vertical-align: middle; }
+.pg-services .sv-ver { color: var(--steel); }
+.pg-services .sv-t td.mono { white-space: nowrap; }
+.pg-services .sv-quiet td { color: var(--steel); }
+.pg-services .sv-n { color: var(--steel); font-family: var(--mono); font-size: .8125rem; }
+.pg-services .sv-clean { color: var(--clean); font-weight: 600; }
+.pg-services .sv-flags { display: flex; flex-wrap: wrap; gap: 4px; }
+.pg-services .sv-flag { display: inline-flex; align-items: center; font-size: var(--fs-xs); font-weight: 650; color: var(--medium); border: 1px solid var(--medium); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.pg-services .sv-none { margin: 12px 0; padding: 40px 16px; text-align: center; color: var(--steel); border: 1.5px dashed var(--rule); border-radius: 12px; }
+.pg-services .sv-frag { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; margin-top: 12px; padding: 12px 16px; border: 1.5px dashed var(--d3-frag); border-radius: 12px; font-size: var(--fs-sm); color: var(--steel); }
+.pg-services .sv-frag b { color: var(--d3-frag); font-weight: 650; }
+.pg-services .sv-frag a { margin-left: auto; color: var(--ink); text-decoration: underline; }
+
+/* the side column: the checks' findings */
+.pg-services .sv-side { display: grid; gap: 14px; min-width: 0; }
+.pg-services .sv-label { margin: 0; font-family: var(--mono); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--steel); }
+.pg-services .sv-card { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--d3-r, 14px); padding: 16px 18px; display: grid; gap: 10px; min-width: 0; }
+.pg-services .sv-card-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.pg-services .sv-card h2 { font: 400 1.5rem/1.1 var(--head); margin: 0; }
+.pg-services .sv-card p { margin: 0; }
+.pg-services .sv-chip { display: inline-flex; align-items: center; font-size: var(--fs-xs); font-weight: 650; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--rule); color: var(--steel); white-space: nowrap; }
+.pg-services .sv-chip.ok { color: var(--clean); border-color: var(--clean); }
+.pg-services .sv-chip.dash { border-style: dashed; }
+.pg-services .sv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.pg-services .sv-list li { display: grid; gap: 2px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.pg-services .sv-list li:last-child { border-bottom: 0; padding-bottom: 0; }
+.pg-services .sv-li-h { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); }
+.pg-services .sv-ai { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+
+@media (max-width: 1100px) { .pg-services .sv-grid { grid-template-columns: minmax(0, 1fr); } .pg-services .sv-side { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); } .pg-services .sv-label { grid-column: 1 / -1; } }
+@media (max-width: 640px) { .pg-services .sv-tools .search { flex: 1 1 100%; } .pg-services .sv-tools > span { margin-left: 0; } .pg-services .sv-fig b { font-size: 1.5rem; } }
