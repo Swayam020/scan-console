@@ -28,7 +28,7 @@ def test_scope_opens_a_device_from_the_list_only():
 def test_scope_is_read_only():
     sc = _code(SCOPE.read_text())
     assert "<input" not in sc and "<select" not in sc and "<textarea" not in sc and "contenteditable" not in sc
-    assert sc.count("<button") == 1 and 'id="sc-all"' in sc                                    # the only control: Show all N
+    assert sc.count("<button") == 1 and 'id="scp-all"' in sc                                    # the only control: Show all N
     assert "fetch(" not in sc and "method:" not in sc and "ctx.token" not in sc                  # it never writes or asks for anything
     assert "Adding a device to this list will come in Settings (planned)" in sc                  # pen Q13: a pointer, not a button
     assert "The lists live in the site's scope files." in sc
@@ -79,10 +79,10 @@ def test_an_unreadable_scope_is_not_available_never_an_empty_one():
     sc = _code(SCOPE.read_text())    # review T11c MUST 1: feedview sends scope null when the site cannot be read (test_feedview.py)
     assert "const known = feed.meta.scope_known === true;" in sc and "const sc = known ? (feed.meta.scope || {}) : {};" in sc
     assert "Scope not available: this console could not read the site\\'s scope." in sc
-    assert "${!known ? `<div class=\"sc-none\">${NA}</div>`" in sc                                   # no grid
+    assert "${!known ? `<div class=\"scp-none\">${NA}</div>`" in sc                                   # no grid
     assert "${stat(known ? fmt(deny.length) : '—'," in sc and "${stat(known && judged ? fmt(frag.length) : '—'," in sc   # no counts
     assert "${known ? `<h3>The scope this run used</h3>" in sc                                            # no chips
-    assert "const table = !known ? `<div class=\"sc-none\">${NA}</div>`" in sc                          # no fragile list
+    assert "const table = !known ? `<div class=\"scp-none\">${NA}</div>`" in sc                          # no fragile list
     feedview = (REPO / "app" / "feedview.py").read_text()
     assert "scope_out = None                            # unknown, which is not an empty scope" in feedview
 
@@ -98,3 +98,15 @@ def test_no_device_answered_only_once_discovery_is_done():
 def test_a_scope_entry_that_is_not_ipv4_is_never_drawn():
     sc = _code(SCOPE.read_text())    # review T11c SHOULD 5
     assert "].filter((c) => !ipv4(c));" in sc and "not an IPv4 address or range." in sc
+
+
+def test_scope_class_names_never_meet_the_scan_pages_global_css():
+    # the analyst scan page's CSS (app/static_analyst/scan) is loaded on loopback and its .sc-* rules are not scoped: a page that
+    # used the same names was laid out by them (the address grid broke at #/scope). Scope's own classes carry the scp- prefix.
+    sc = SCOPE.read_text()
+    mine = set(re.findall(r'class="([^"$]*)"', sc))
+    names = {n for group in mine for n in group.split() if n.startswith(("sc", "c-"))}
+    scan_css = " ".join(p.read_text() for p in (REPO / "app" / "static_analyst" / "scan").glob("*.css"))
+    clash = sorted(n for n in names if re.search(r"\." + re.escape(n) + r"(?![\w-])", scan_css))
+    assert not clash, clash
+    assert not re.search(r'class="[^"]*\bsc-', sc)
