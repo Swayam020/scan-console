@@ -228,7 +228,13 @@ def test_b1_r5_history_holds_the_newest_run_until_the_first_slot_read():
     assert head.index("if (!slotRead(ctx)) return esc(CHECKING);") < head.index("if (!done.length)")
     ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
     assert ended.index("r.hold === 'failed' ? '<b class=\"hi-end\">Stop not confirmed</b>") < ended.index("r.hold === 'stopping' ? '<b class=\"hi-end\">Stopping…</b>") \
-        < ended.index(": `<b class=\"hi-end\">${esc(holdWords(ctx, 'checking').end)}</b> <span class=\"hi-why\">· ${esc(holdWords(ctx, 'checking').why)}</span>`;") < ended.index("const word = esc(END[r.state] || r.state);")
+        < ended.index(": checkingEnd();") < ended.index("const word = esc(END[r.state] || r.state);")
+    # B1 r5b NIT: the checking end is the set's own words, and its "· " only with a why: never a bare dot
+    chk = h[h.index("function checkingEnd() {"):h.index("function ended(r, s) {")]
+    assert "const c = holdWords(ctx, 'checking');" in chk
+    assert "return `<b class=\"hi-end\">${esc(c.end)}</b>${c.why ? ` <span class=\"hi-why\">· ${esc(c.why)}</span>` : ''}`;" in chk
+    # the only dot before an interpolated why is that one; the after-step why's dot is behind its own `k > 0 ?`
+    assert h.count('<span class="hi-why">· ${') == 1 and "CUT.includes(r.state) && k > 0 ? ` <span class=\"hi-why\">· after step ${fmt(k)}</span>` : ''" in h
     assert "['checking', 'being checked']" in h and "holdWords = (ctx, kind) =>" in u and "kind === 'checking' ? C : null" in u   # Checking… · C's why
     cmp = h[h.index("function compare() {"):h.index("const ids = done.filter")]
     assert "if (!slotRead(ctx)) return `<p class=\"steel\">${esc(CHECKING)}</p>`;" in cmp
