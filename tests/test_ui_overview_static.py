@@ -143,6 +143,12 @@ def test_home_kicker_says_a_range_once_when_the_site_name_already_holds_it():
     for name in ("fix", "changes"):
         src = (pages / f"{name}.js").read_text()
         assert "import { siteWhere } from './where.js';" in src and "const where = () => siteWhere(ctx, feed);" in src, name
+    # Q8 b: siteWhere is plain text; each kicker escapes it (the site name and the range come from the console's files)
+    assert "<p class=\"fx-kicker\">Fix first · ${esc(k.where)}" in (pages / "fix.js").read_text()
+    assert "<p class=\"ch-kicker\">Changes · ${esc(where())}" in (pages / "changes.js").read_text()
+    for name in ("fix", "changes"):
+        src = (pages / f"{name}.js").read_text()
+        assert not re.search(r"(?<!esc\()(k\.where|where\(\))\}", src.replace("const where = () =>", "")), name   # never unescaped
     for f in pages.glob("*.js"):                                          # no second copy of the range words
         if f.name != "where.js":
             assert "feed.meta.scope.allow" not in f.read_text() and "feed.meta.scope?.allow" not in f.read_text(), f.name
@@ -151,7 +157,8 @@ def test_home_kicker_says_a_range_once_when_the_site_name_already_holds_it():
 def test_home_kicker_says_range_not_read_when_the_scope_is_unknown():
     # review SHOULD on 53df22e7 (pre-existing): feed.meta.scope_known === false (feed.js: snap.scope null) is not "no range"
     w = (REPO / "app" / "static" / "ui" / "pages" / "where.js").read_text()
-    assert "if (feed.meta.scope_known === false) return `${name}, range not read`;" in w
-    assert w.index("scope_known === false") < w.index("const once =")      # before the once-test: an unread scope never reads as a name alone
+    # Q8 b (review ad43e536 SHOULD): a missing scope_known is not read either: only true is a known scope (as scope.js)
+    assert "if (feed.meta.scope_known !== true) return `${name}, range not read`;" in w and "scope_known === false" not in w
+    assert w.index("scope_known !== true") < w.index("const once =")      # before the once-test: an unread scope never reads as a name alone
     feed = (REPO / "app" / "static" / "ui" / "feed.js").read_text()
     assert "scope_known" in feed
