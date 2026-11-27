@@ -122,3 +122,18 @@ def test_lan_live_says_the_step_in_words_and_never_a_made_up_share():
     assert flow.count("s.progressKnown === false ? 'Scanning'") == 1 and "gateText && s.progressKnown !== false" in flow
     frame = _code(FRAME.read_text())
     assert ": s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)" in frame
+
+
+def test_t07_fix2_the_own_run_line_is_never_hidden_or_cut():
+    """88a701b5 review NIT-A + MUST-A: the own-run line ("Your scan is running", Watch it live) is placed in Live's top band by CSS
+    only; app.css never hides or clips it, and below 1100 px it takes the scene's width and wraps."""
+    import re
+    css = (REPO / "app/static/ui/css/app.css").read_text()
+    rules = [m.group(0) for m in re.finditer(r"[^{}]*own-run[^{}]*\{[^}]*\}", css)]
+    assert rules, "the own-run placement rules are gone"
+    for r in rules:
+        body = r[r.index("{"):]
+        assert "overflow" not in body and "display: none" not in body and "visibility" not in body, r
+    narrow = css[css.index("88a701b5 review MUST-A"):]
+    narrow = narrow[narrow.index("@media (max-width: 1100px) {"):narrow.index("\n}\n", narrow.index("@media (max-width: 1100px) {"))]
+    assert "max-width: calc(100% - 24px);" in narrow and "flex-wrap: wrap;" in narrow
