@@ -43,7 +43,8 @@ export const matchingDone = (state) => { const w = vulnsWord(state); return w !=
 /** Why the vulnerability check has no result, in one clause (lower case, no full stop): the one wording every page uses.
  *  A run that finished (done or partial: partial is a complete run, some check failed) or was imported simply did not check; a partial run whose
  *  vulnerability check itself failed says it could not finish; any other end (stopped, interrupted, failed) reads as cut short. */
-export const uncheckedWhy = (state) => (state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed' || state.coverage?.vulns?.reason === 'This step could not finish.') ? 'the check for known vulnerabilities could not finish'
+export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'   // T07b (T07 NIT-4): it ran, its file is missing
+  : state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed' || state.coverage?.vulns?.reason === 'This step could not finish.') ? 'the check for known vulnerabilities could not finish'
   : ['done', 'partial', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
 /** The noun for a count: one, else many (a count that is not known reads the many form). */
 export const pl = (n, one, many) => (n === 1 ? one : many);

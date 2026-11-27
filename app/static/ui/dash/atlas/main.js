@@ -105,20 +105,22 @@ export function mount(el, feed, ctx) {
     const showStub = ended && M.matchingDone(s) && !(t.matches > 0);
     hud.stub.hidden = !showStub;
     // SAFETY T07 (T07 review SHOULD-4): the run-again half is loopback only: the client view cannot start a scan
-    if (showStub) set(hud.stub, M.matchingRan(s) ? '<b>No known vulnerabilities matched in this run.</b>' : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);
+    // SAFETY T07b (T07 MUST-1): while the stop is not confirmed, no "ended" clause and no run-again half under the red alarm
+    if (showStub) set(hud.stub, M.matchingRan(s) ? '<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() ? '<b>Not checked for known vulnerabilities.</b>'
+      : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);
   }
   function stepStrip() {
-    const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle';
+    const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle', unconfirmed = Boolean(ctx.stopFailed?.());   // T07b MUST-1
     hud.steps.hidden = !s.stages.length;                     // no stage list (the client view): the step card's sentence says the step
     if (!s.stages.length) return;
     const dur = (a, b) => { const d = Math.max(0, Math.round(b - a)); return `${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}`; };
     const html = s.stages.map((st) => {
       const full = st.plain || STEP_SHORT[st.name] || 'A step', short = STEP_SHORT[st.name] || full;
       // rehearsal Q6: one source with the card: a vulnerability step the feed calls done whose check left no result (coverage: not checked) says so
-      const noResult = st.name === 'vulns' && st.state === 'done' && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);
+      const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);
       const word = noResult ? 'no result' : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
         : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
-          : st.state === 'stopped' ? 'stopped' : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
+          : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
       const k = noResult ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
       return `<li class="at-st ${k}" title="${esc(`${full}: ${word}`)}"><b>${esc(short)}</b><i></i><span>${esc(word)}</span></li>`;
     }).join('');
