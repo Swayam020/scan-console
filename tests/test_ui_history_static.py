@@ -104,34 +104,81 @@ def test_b1_a_partly_checked_scan_is_never_read_as_an_improvement():
 def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
     # rehearsal 27 Nov: a scan stopped in this load read "Running" and "No finished scan" (the frame's site list is from boot)
     h = _code(HIST.read_text())
-    assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live && !held;" in h
-    assert "fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r" in h
+    assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;" in h
+    assert "(r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r)" in h
     comp = h[h.index("function compute() {"):h.index("compute();\n")]
-    assert comp.index("runs = ") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")
+    assert comp.index("runs = ") < comp.index("const h = held ?") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")
 
 
-SEL = """[...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)"""
-STOP_FAILED = f"const stopFailed = () => (typeof ctx.stopFailed === 'function' ? ctx.stopFailed() : {SEL});"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';"
+STOP_FAILED = "const stopFailed = () => unconfirmed(ctx);"
+STOPPING = "const stopping = () => isStopping(ctx);"
+UNCONF = UI / "pages" / "unconfirmed.js"
+
+
+def test_b1_history_reads_the_one_copy_of_the_stop_test():
+    # pen 18:57 + 19:0x: History reads ui-2's pages/unconfirmed.js (the frame's test, its DOM test, the manager's slot), never a
+    # copy of its own; the slot is read for this mount, read again when the Stop's lines change, and let go on destroy
+    h = _code(HIST.read_text())
+    u = UNCONF.read_text()
+    for name in ("export const unconfirmed = (ctx)", "export const stopping = (ctx)", "export function readSlot(ctx, then)"):
+        assert name in u
+    assert IMPORT in h and STOP_FAILED in h and STOPPING in h
+    assert "data-stop-line" not in h and "data-stop-note" not in h and "/api/scan/state" not in h
+    assert "const slot = readSlot(ctx, redo);" in h
+    assert "new MutationObserver(() => { if (gone || holdSig() === sig) return; slot.again(); redo(); })" in h
+    assert "destroy() { gone = true; slot();" in h
 
 
 def test_b1_a_failed_stop_never_reads_as_stopped():
-    # pen 17:3x + 17:58: after a failed stop the feed and the boot list can both read "stopped" while the tool lives on; the run on
-    # screen is then 'held' ("Stop not confirmed"), by the frame's own test (ctx.stopFailed, else frame.js's DOM test), so the
-    # page and the red bar never disagree, in the same load or after a reload
+    # pen 17:3x + 17:58, B1 r3 (review r2 MUST-2, SHOULD-2): after a failed stop the feed and the boot list can both read "stopped"
+    # while the tool lives on, and once the slot frees nothing says which run the Stop is about. While the frame's test says the
+    # stop failed or is under way, the site's LATEST running/stopped/interrupted run is 'held', whichever run is on screen
     h = _code(HIST.read_text())
-    assert STOP_FAILED in h and SEL in (UI / "frame.js").read_text()
+    assert STOP_FAILED in h and STOPPING in h
     comp = h[h.index("function compute() {"):h.index("compute();\n")]
-    assert comp.index("held = stopFailed();") < comp.index("fedEnded = ") < comp.index("runs = ")
-    assert "(r.id !== ctx.runId ? r : held ? { ...r, state: HELD } : fedEnded" in comp
+    assert comp.index("heldFailed = stopFailed(); held = heldFailed || stopping();") < comp.index("runs = ") < comp.index("const h = held ?")
+    assert "const HELD = 'held', HELD_FROM = ['running', 'starting', 'stopped', 'interrupted'];" in h
+    assert "const h = held ? runs.findIndex((r) => HELD_FROM.includes(r.state)) : -1;" in comp
+    assert "if (h >= 0) runs[h] = { ...runs[h], state: HELD };" in comp
+    assert "ctx.runId" not in comp[comp.index("const h = held ?"):]                 # never tied to the run on screen (MUST-2)
+    assert "newest first" in (REPO / "app" / "web_ui.py").read_text()               # the list's order: the latest is the first
     for const in ("const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];", "const LIVE = ['running', 'starting'];"):
         assert const in h
     ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
-    assert "if (r.state === HELD) return '<b class=\"hi-end\">Stop not confirmed</b> <span class=\"hi-why\">· it may still be running</span>';" in ended
-    assert "held ? 'The stop of a scan is not confirmed: it may still be running." in h
-    assert "`${fmt(nHeld)} stop not confirmed`" in h
+    assert "if (r.state === HELD) return heldFailed ? '<b class=\"hi-end\">Stop not confirmed</b> <span class=\"hi-why\">· it may still be running</span>'" in ended
+    assert "'<b class=\"hi-end\">Stopping…</b> <span class=\"hi-why\">· not confirmed yet</span>'" in ended
+    assert "held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running." in h
+    assert "held ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'" in h
+    assert "`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : 'stopping'}`" in h
+
+
+def _held(runs, run_id, fed_state, held):
+    """compute()'s choice, line for line: the shown run takes its feed's state once ended, then the latest of HELD_FROM is held"""
+    out = [dict(r, state=fed_state) if r["id"] == run_id and fed_state and r["state"] != fed_state else dict(r) for r in runs]
+    if held:
+        h = next((i for i, r in enumerate(out) if r["state"] in ("running", "starting", "stopped", "interrupted")), -1)
+        if h >= 0:
+            out[h]["state"] = "held"
+    return [r["state"] for r in out]
+
+
+def test_b1_the_held_run_is_the_latest_whichever_run_is_shown():
+    # review r2 MUST-2: ?run=<older> under a failed stop read the older run as not confirmed and charted the failed one
+    runs = [{"id": "c", "state": "stopped"}, {"id": "b", "state": "done"}, {"id": "a", "state": "stopped"}]
+    assert _held(runs, "a", "stopped", True) == ["held", "done", "stopped"]          # ?run=a: the newest is held, a is history
+    assert _held(runs, "c", "stopped", True) == ["held", "done", "stopped"]          # the newest on screen
+    assert _held(runs, "b", "done", True) == ["held", "done", "stopped"]
+    boot = [{"id": "c", "state": "running"}, {"id": "b", "state": "done"}]           # booted while it ran, stopped in this load
+    assert _held(boot, "b", "done", True) == ["held", "done"]
+    assert _held(boot, "c", "stopped", True) == ["held", "done"]
+    assert _held(runs, "a", "stopped", False) == ["stopped", "done", "stopped"]      # no stop out: nothing held
 
 
 def test_b1_history_reads_the_stop_again_when_its_lines_change():
+    # r3 NIT-3: a Stop poll that changes neither test draws nothing
     h = _code(HIST.read_text())
-    assert "if (gone || stopFailed() === held) return; compute();" in h
+    assert "const holdSig = () => `${stopFailed()}|${stopping()}`;" in h
+    assert "let sig = holdSig();" in h
+    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute();" in h
     assert "obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in h and "obs?.disconnect();" in h

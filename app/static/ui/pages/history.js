@@ -5,6 +5,7 @@
 // bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
+import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -33,16 +34,24 @@ export function mount(host, feed, ctx) {
   // reads as stopped here, not running (rehearsal 27 Nov 17:1x)
   // ... except after a failed stop (the feed and the list can read stopped while the tool lives on): then the run on screen is
   // 'held': "Stop not confirmed", never "Stopped" or finished, not charted, not compared, not counted as ended (pen 17:3x, 17:58).
-  // The test is the frame's own (ctx.stopFailed since T07b; the same DOM test as frame.js before it: uistop's failed line or its
-  // note, fails closed), read again whenever the Stop's lines change
-  const stopFailed = () => (typeof ctx.stopFailed === 'function' ? ctx.stopFailed() : [...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden));
-  const HELD = 'held';
-  let runs = [], done = [], running = false, held = false;
+  // The test is pages/unconfirmed.js, the one copy every page reads (ui-2 T08b r2; pen 18:57 + 19:0x): the frame's test
+  // (ctx.stopFailed / ctx.stopping since T07b), frame.js's DOM test, or the manager's slot (readSlot below: a ?run= or ?site= view
+  // has no Stop band of its own), read again whenever the Stop's lines or the slot change. r3 SHOULD-2: a stop under way holds
+  // too: the run is "Stopping…", not "Stopped"
+  const stopFailed = () => unconfirmed(ctx);
+  const stopping = () => isStopping(ctx);
+  // r3 MUST-2: once the slot frees nothing says which run the Stop is about, so fail closed: while it holds, this site's latest run
+  // that is running, stopped or interrupted is the held one, whichever run is on screen (?run=, ?site=)
+  const HELD = 'held', HELD_FROM = ['running', 'starting', 'stopped', 'interrupted'];
+  let runs = [], done = [], running = false, held = false, heldFailed = false;
   const picked = new Set();
+  const holdSig = () => `${stopFailed()}|${stopping()}`;
   function compute() {
-    held = stopFailed();
-    const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live && !held;
-    runs = (site ? site.runs || [] : []).map((r) => (r.id !== ctx.runId ? r : held ? { ...r, state: HELD } : fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r));
+    heldFailed = stopFailed(); held = heldFailed || stopping();
+    const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;
+    runs = (site ? site.runs || [] : []).map((r) => (r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r));
+    const h = held ? runs.findIndex((r) => HELD_FROM.includes(r.state)) : -1;      // runs are newest first
+    if (h >= 0) runs[h] = { ...runs[h], state: HELD };
     done = runs.filter((r) => FINISHED.includes(r.state));
     running = runs.some((r) => LIVE.includes(r.state));
     for (const id of [...picked]) if (!done.some((r) => r.id === id)) picked.delete(id);
@@ -101,7 +110,8 @@ export function mount(host, feed, ctx) {
   // how a run ended, word for word; anything but Finished is drawn in the high colour, its reason after a dot when the feed has one
   function ended(r, s) {
     if (LIVE.includes(r.state)) return '<span class="hi-live"><span class="live-dot"></span>Running</span>';
-    if (r.state === HELD) return '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>';
+    if (r.state === HELD) return heldFailed ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
+      : '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>';
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
@@ -131,7 +141,7 @@ export function mount(host, feed, ctx) {
       return n ? `${fmt(n)} ${k === 'running' ? 'running' : END[k].toLowerCase()}` : '';
     }).filter(Boolean);
     const nHeld = runs.filter((r) => r.state === HELD).length;
-    if (nHeld) parts.push(`${fmt(nHeld)} stop not confirmed`);
+    if (nHeld) parts.push(`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : 'stopping'}`);
     return `${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} · ${parts.join(', ')}`;
   }
 
@@ -170,7 +180,8 @@ export function mount(host, feed, ctx) {
     if (gone) return;
     const kick = `History · ${esc(name)}${runs.length ? ` · ${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} since ${esc(dayOf(runs[runs.length - 1].started, 'long'))}` : ''}`;
     const sub = !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
-      : held ? 'The stop of a scan is not confirmed: it may still be running. It joins the chart and the compare once it has ended.'
+      : held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running. It joins the chart and the compare once it has ended.'
+      : held ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'
       : running ? 'A scan is running now. It joins the chart and the compare when it finishes.'
         : `Every scan of ${esc(name)}. Tick two to compare them; each one opens as it was, read only.`;
     const none = ctx.lan ? '<p class="steel hi-none">No scan of this network yet.</p>'
@@ -192,9 +203,12 @@ export function mount(host, feed, ctx) {
   host.addEventListener('change', onChange);
   // the Stop's lines change after this page is drawn (a stop fails, or is confirmed): read the run list again, then draw
   const box = document.querySelector('.ui-stop');
-  const obs = box ? new MutationObserver(() => { if (gone || stopFailed() === held) return; compute(); for (const r of done.slice(0, CHART_RUNS)) load(r); render(); }) : null;
+  let sig = holdSig();
+  const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute(); for (const r of done.slice(0, CHART_RUNS)) load(r); render(); };
+  const slot = readSlot(ctx, redo);                               // the manager's slot changed: the same re-read
+  const obs = box ? new MutationObserver(() => { if (gone || holdSig() === sig) return; slot.again(); redo(); }) : null;
   obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
   for (const r of done.slice(0, CHART_RUNS)) load(r);
   render();
-  return { destroy() { gone = true; obs?.disconnect(); host.removeEventListener('change', onChange); link.remove(); } };
+  return { destroy() { gone = true; slot(); obs?.disconnect(); host.removeEventListener('change', onChange); link.remove(); } };
 }

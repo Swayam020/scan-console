@@ -384,7 +384,7 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     rb = _function_body(page, "readButton")
     assert "const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;" in rb
     assert "if (my !== btnSeq || page) return;" in rb and "if (ms) btnTimer = setTimeout(readButton, ms);" in rb
-    assert "topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? 'Stopping…' : running ? 'Scan running' : topWord" in page
+    assert "topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? holdWord() : running ? 'Scan running' : topWord" in page   # r3
     assert "topBtn.disabled = !ready || pending || running || failed || stopping;" in page   # B1 r2: never enabled over a stop
     assert "const STEPS = ['Check network', 'Confirm', 'Scanning'];" in page
     for words in ("Nothing was scanned", "The scan command stopped before answering", "This screen is out of date: ask again",
@@ -546,7 +546,7 @@ def test_a_failed_stop_shows_its_sentence_and_no_start():
     code = re.sub(r"(^|\s)//[^\n]*", r"\1", screen)
     stmts = [x.strip() for x in code.split("\n") if x.strip()]
     assert stmts[1] == "if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});"
-    assert stmts[2] == "if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen();"
+    assert stmts[2] == "if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen(holdWord());"
     assert stmts[3].startswith("return ph === 'running' ? runCard(st, true)")
     failed = _function_body(page, "stopFailedScreen")
     assert "${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}" in failed

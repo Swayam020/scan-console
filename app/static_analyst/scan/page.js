@@ -25,13 +25,21 @@ let lastPhase = null, lastStopping = false, lastFailed = false;
 // on every change of those lines, and once a stop is seen they keep reading every 2 s, held, until the reads have shown no stop
 // for SETTLE_MS (longer than that gap). The button is held until the first good read (SHOULD-1).
 const SETTLE_MS = 4000;
-let ready = false, stopSeen = false, cleanSince = 0, btnSeq = 0, stopObs = null, obsTimer = null, wiredAt = 0;
+let ready = false, stopSeen = false, seenWhy = '', cleanSince = 0, btnSeq = 0, stopObs = null, obsTimer = null, obsSig = '', wiredAt = 0;
+const LIVE_PH = ['running', 'starting'];
 // a load (or reload) inside that gap has seen no stop yet: it keeps reading every 2 s for SETTLE_MS too, so a stop_failed set then is seen
 const justLoaded = () => Date.now() - wiredAt < SETTLE_MS;
 const shows = (sel) => [...document.querySelectorAll(sel)].some((l) => !l.hidden);
 const domFailed = () => (typeof C?.stopFailed === 'function' ? C.stopFailed() : shows('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]'));
 const domStopping = () => (typeof C?.stopping === 'function' ? C.stopping() : shows('.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]'));
-const stopHeld = () => lastStopping || stopSeen || domStopping();
+// r3 SHOULD-1: a fresh load at idle or answered holds too, for SETTLE_MS (a reload can land in that gap), unless no scan was ever
+// run or the answer held is a proposal being read (ask / choose: its confirm is a start, which the server refuses in the gap)
+let lastAsk = false;
+const quietLoad = () => justLoaded() && (lastPhase === 'idle' || (lastPhase === 'answered' && !lastAsk)) && !firstRun();
+const stopHeld = () => lastStopping || stopSeen || domStopping() || quietLoad();
+// what a hold says: a stop seen (a read or the Stop's lines) is 'Stopping…'; a run that just ended or a fresh load is 'Checking…'
+const holdWord = () => (lastStopping || domStopping() || seenWhy === 'stop' ? 'Stopping…' : 'Checking…');
+function hold(why) { seenWhy = why === 'stop' || (stopSeen && seenWhy === 'stop') ? 'stop' : 'check'; stopSeen = true; cleanSince = 0; }
 // any line of the Stop that follows a stop click (not its button, not "not yet"): a stop happened, so hold through the gap
 const STOP_SEEN = '.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"], .ui-stop [data-stop-line="stopped"], .ui-stop [data-stop-line="done"], '
   + '.ui-stop [data-stop-line="stale"], .ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]';
@@ -130,11 +138,18 @@ async function onTopClick() {
 // ---------- the top-bar button and the dashboard card hook ----------
 // a good read of the state route: what it says, and the Stop's own lines, together (a stop seen by either one holds the button)
 function publish(st) {
+  const was = lastPhase;
   lastPhase = st?.phase || null;
+  lastAsk = ['ask', 'choose'].includes(st?.answer?.status);
   lastFailed = st?.stop_failed === true || domFailed();
-  lastStopping = !lastFailed && ((lastPhase === 'running' && st?.stopping === true) || domStopping());
-  if (lastFailed || lastStopping) { stopSeen = true; cleanSince = 0; }
-  else if (stopSeen) { cleanSince = cleanSince || Date.now(); if (Date.now() - cleanSince >= SETTLE_MS) stopSeen = false; }
+  // the state route's stopping holds in every phase (fail closed): the stop's finishing window can read idle with stopping (T08b r3)
+  lastStopping = !lastFailed && (st?.stopping === true || domStopping());
+  if (lastFailed || lastStopping) hold('stop');
+  // r3 MUST-1: a stop from another tab or console can be over between two reads (no read says stopping, this tab's Stop shows
+  // nothing): any move from running or starting to idle or answered holds SETTLE_MS too, so the gap's stop_failed is still read
+  // (a check that ends in a proposal, ask / choose, is no run: its confirm is a start, which the server refuses in the gap)
+  else if (LIVE_PH.includes(was) && !LIVE_PH.includes(lastPhase) && !lastAsk) hold('check');
+  else if (stopSeen) { cleanSince = cleanSince || Date.now(); if (Date.now() - cleanSince >= SETTLE_MS) { stopSeen = false; seenWhy = ''; } }
   ready = true;
   paint();
   if (onState) { try { onState(st); } catch (err) { console.warn('scan card', err); } }
@@ -146,13 +161,19 @@ function paint() {
   if (!topBtn) return;
   const running = lastPhase === 'running', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
   topBtn.disabled = !ready || pending || running || failed || stopping;
-  if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? 'Stopping…' : running ? 'Scan running' : topWord;
+  if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? holdWord() : running ? 'Scan running' : topWord;
 }
 // one observer on the Stop's lines: a change paints at once, then reads the state route (the page's loop when it is shown)
 function observeStop() {
   const box = document.querySelector('.ui-stop');
   if (!box || stopObs) return;
-  stopObs = new MutationObserver(() => { if (shows(STOP_SEEN)) { stopSeen = true; cleanSince = 0; } paint(); clearTimeout(obsTimer); obsTimer = setTimeout(() => (page ? page.refresh() : readButton()), 300); });
+  stopObs = new MutationObserver(() => {
+    const sig = domFailed() + '|' + domStopping() + '|' + shows(STOP_SEEN);     // NIT-3: a poll that changes no line reads nothing
+    if (sig === obsSig) return;
+    obsSig = sig;
+    if (shows(STOP_SEEN)) hold('stop');
+    paint(); clearTimeout(obsTimer); obsTimer = setTimeout(() => (page ? page.refresh() : readButton()), 300);
+  });
   stopObs.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
 }
 const goodRead = (st) => st !== null && typeof st === 'object' && typeof st.phase === 'string';      // NIT-1: a 2xx with no phase is no read
@@ -280,7 +301,7 @@ function screenHTML(st, refused) {
   // ^ a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2); the slot
   // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
   // A stop still under way (or inside that gap) shows its own card, never a start
-  if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen();
+  if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen(holdWord());
   return ph === 'running' ? runCard(st, true) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
@@ -292,8 +313,10 @@ function startingScreen(st) {
   return `<section class="panel sc-msg sc-starting"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</h2>${here && st.kind === 'quickstart' ? "<p class=\"steel\">Reads this machine's own address, network and gateway. Nothing is scanned yet.</p>" : ''}<p class="sc-dots" aria-hidden="true"><i></i><i></i><i></i></p></div></section>`;
 }
 // a stop under way, or just over and not yet confirmed either way: no call button
-function stoppingScreen() {
-  return '<section class="panel sc-msg sc-starting" data-testid="stopping"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Stopping…</h2><p>The scan is stopping. A new scan can start once the stop is confirmed.</p></div></section>';
+function stoppingScreen(word) {
+  return word === 'Stopping…'
+    ? '<section class="panel sc-msg sc-starting" data-testid="stopping"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Stopping…</h2><p>The scan is stopping. A new scan can start once the stop is confirmed.</p></div></section>'
+    : '<section class="panel sc-msg sc-starting" data-testid="checking"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Checking…</h2><p>A new scan can start in a moment, once the console confirms no scan is still running.</p></div></section>';
 }
 // the server's own sentence (stop_note), and where to find the run; no call button while it holds
 function stopFailedScreen(st) {

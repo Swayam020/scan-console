@@ -108,30 +108,75 @@ def test_a_report_not_looked_at_yet_is_not_called_missing():
     assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
 
 
-SEL = """[...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)"""
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';"
+
+
+def test_b1_reports_reads_the_one_copy_of_the_stop_test():
+    # pen 18:57 + 19:0x: Reports reads ui-2's pages/unconfirmed.js (the frame's test, its DOM test, the manager's slot), never a
+    # copy of its own; the slot is read for this mount, read again when the Stop's lines change, and let go on destroy
+    p = _code(RP.read_text())
+    u = (UI / "pages" / "unconfirmed.js").read_text()
+    for name in ("export const unconfirmed = (ctx)", "export const stopping = (ctx)", "export function readSlot(ctx, then)"):
+        assert name in u
+    assert IMPORT in p and "const stopFailed = () => unconfirmed(ctx);" in p and "const stopping = () => isStopping(ctx);" in p
+    assert "data-stop-line" not in p and "data-stop-note" not in p and "/api/scan/state" not in p
+    assert "const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });" in p
+    assert "if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
+    assert "destroy() { gone = true; slot();" in p
 
 
 def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
-    # pen 17:58 sweep (kit RC): under a failed stop Reports said "stopped part way", "Ended", a "Stopped" row and the feed's
-    # "stopped before it finished" note; the run on screen is 'held' by the frame's own test (ctx.stopFailed, else frame.js's)
+    # pen 17:58 sweep (kit RC) + B1 r3 (review r2 MUST-2, SHOULD-2): under a failed stop, or one under way, Reports said "stopped
+    # part way", "Ended", a "Stopped" row and the feed's "stopped before it finished" note. The held run is the site's latest
+    # running/stopped/interrupted run (fail closed: nothing says which run the Stop is about), whichever run is on screen
     p = _code(RP.read_text())
-    assert f"const stopFailed = () => (typeof ctx.stopFailed === 'function' ? ctx.stopFailed() : {SEL});" in p
-    assert SEL in (UI / "frame.js").read_text()
-    assert "sf = stopFailed(), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
+    assert "const stopFailed = () => unconfirmed(ctx);" in p and "const stopping = () => isStopping(ctx);" in p
+    held = _fn(p, "function heldNow() {", "const plural")
+    assert "const HELD_FROM = ['running', 'starting', 'stopped', 'interrupted'];" in p
+    assert "if (!failed && !stopping()) return null;" in held
+    assert "const all = runs.some((r) => r.id === ctx.runId) ? runs.map(cur) : [cur({ id: ctx.runId }), ...runs];" in held
+    assert "const r = all.find((x) => HELD_FROM.includes(x.state));" in held and "return r ? { id: r.id, failed } : null;" in held
+    assert "const hn = heldNow();\n    heldId = hn ? hn.id : null; heldFailed = Boolean(hn && hn.failed);" in p
+    assert "sf = heldId === ctx.runId, state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
     head = _fn(p, "function headline(", "const actions")
-    assert head.index("if (state === HELD)") < head.index("if (live)")
+    assert head.index("if (state === HELD && !heldFailed)") < head.index("if (state === HELD)") < head.index("if (live)")
     assert "The stop of this scan is <span class=\"hl\">not confirmed</span>: it may still be running." in head
-    assert "const result = sf ? '<span class=\"rp-state warn\">Stop not confirmed</span>' : live ?" in p
-    assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished', sf ? '<span class=\"muted\">Not confirmed: it may still be running</span>'" in p
+    assert "This scan is <span class=\"hl\">stopping</span>." in head
+    assert "const result = sf ? `<span class=\"rp-state warn\">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</span>` : live ?" in p
+    assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class=\"muted\">${heldFailed ? 'Not confirmed: it may still be running' : 'Under way: not confirmed yet'}</span>`" in p
     assert "!(sf && n.kind === 'stopped')" in p
     assert "live || state === HELD || !s.run.finished ? gb(130)" in p
-    assert "state = cur ? (stopFailed() ? HELD : feed.state.run.state) : r.state" in p and "state === HELD ? '<b class=\"rp-end\">Stop not confirmed</b>'" in p
+    assert "state = r.id === heldId ? HELD : cur ? feed.state.run.state : r.state" in p
+    assert "state === HELD ? `<b class=\"rp-end\">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</b>`" in p
+
+
+def _held_id(runs, run_id, fed_state, failed, stopping):
+    """heldNow(), line for line"""
+    if not failed and not stopping:
+        return None
+    cur = lambda r: dict(r, state=fed_state) if r["id"] == run_id else r
+    every = [cur(r) for r in runs] if any(r["id"] == run_id for r in runs) else [cur({"id": run_id}), *runs]
+    r = next((x for x in every if x["state"] in ("running", "starting", "stopped", "interrupted")), None)
+    return r["id"] if r else None
+
+
+def test_b1_the_held_report_is_the_latest_whichever_run_is_shown():
+    # review r2 MUST-2: ?run=<older> held the older run and left the failed one "Stopped · not all checked" with Make report
+    runs = [{"id": "c", "state": "stopped"}, {"id": "b", "state": "done"}, {"id": "a", "state": "stopped"}]
+    assert _held_id(runs, "a", "stopped", True, False) == "c"
+    assert _held_id(runs, "c", "stopped", True, False) == "c" and _held_id(runs, "c", "running", False, True) == "c"
+    assert _held_id([{"id": "b", "state": "done"}], "c", "stopped", True, False) == "c"     # a run newer than the boot list
+    assert _held_id(runs, "a", "stopped", False, False) is None
 
 
 def test_b1_no_report_is_made_while_a_stop_is_not_confirmed():
+    # also while a stop is under way (review r2 SHOULD-2: the report route is open in the gap while a tool may still write)
     p = _code(RP.read_text())
     acts = _fn(p, "const actions = (live, ran, state) => {", "const gb =")
     first = acts[:acts.index("if (live)")]
     assert "if (state === HELD)" in first and "data-make-report" not in first and "cves.csv" not in first
     assert "Make report waits until the stop is confirmed: the scan may still be running." in first
-    assert "new MutationObserver(() => { last = ''; dirty = true; })" in p and "obs?.disconnect();" in p
+    # r3 NIT-3: a Stop poll that changes neither test draws nothing
+    assert "let obsSig = stopFailed() + '|' + stopping();" in p
+    assert "const sig = stopFailed() + '|' + stopping();\n    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
+    assert "obs?.disconnect();" in p
