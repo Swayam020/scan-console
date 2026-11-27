@@ -34,7 +34,9 @@ def test_report_pdf_and_csv_are_real_links_and_csv_is_loopback_only():
 
 def test_a_running_scan_has_no_report_button_to_press():
     act = _fn(_code(RP.read_text()), "const actions = (live, ran, state) => {", "\n  };")
-    first = act.split("\n")[1].strip()
+    lines = [x.strip() for x in act.split("\n")[1:3]]
+    assert lines[0].startswith("if (state === HELD) return")               # B1 failed stop first: a held run makes no report either
+    first = lines[1]
     assert first.startswith("if (live) return '<span class=\"btn rp-btn\" aria-disabled=\"true\">Report</span>")
     assert "The report is written as the scan runs and is ready when it finishes." in first and "<a " not in first
 
@@ -67,7 +69,7 @@ def test_states_words_from_the_frames():
                   "The report of what was found before the stop.", "Checked so far", "Not checked yet",
                   "What this report checked, and what it did not", "Scans of this site"):
         assert words in rp, words
-    assert "kv(CUT.includes(state) ? 'Ended' : 'Finished'," in rp
+    assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished'," in rp   # B1: a held run says "Stop", never Ended/Finished
     assert "live && lan.kev == null ? '<span class=\"muted\">Not checked yet</span>'" in rp
     assert "grade" not in rp.lower() and "score" not in rp.lower().replace("no score", "")
 
@@ -104,3 +106,90 @@ def test_a_run_that_ended_part_way_says_so_in_its_head():
 def test_a_report_not_looked_at_yet_is_not_called_missing():
     lst = _fn(_code(RP.read_text()), "function list() {", "\n  }\n")
     assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
+
+
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';"
+
+
+def test_b1_reports_reads_the_one_copy_of_the_stop_test():
+    # pen 18:57 + 19:0x: Reports reads ui-2's pages/unconfirmed.js (the frame's test, its DOM test, the manager's slot), never a
+    # copy of its own; the slot is read for this mount, read again when the Stop's lines change, and let go on destroy
+    p = _code(RP.read_text())
+    u = (UI / "pages" / "unconfirmed.js").read_text()
+    for name in ("export const unconfirmed = (ctx)", "export const stopping = (ctx)", "export function readSlot(ctx, then)"):
+        assert name in u
+    assert IMPORT in p and "const stopFailed = () => unconfirmed(ctx);" in p and "const stopping = () => isStopping(ctx);" in p
+    assert "data-stop-line" not in p and "data-stop-note" not in p and "/api/scan/state" not in p
+    assert "const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });" in p
+    assert "if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
+    assert "destroy() { gone = true; slot();" in p
+
+
+def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
+    # pen 17:58 sweep (kit RC) + B1 r3 (review r2 MUST-2, SHOULD-2): under a failed stop, or one under way, Reports said "stopped
+    # part way", "Ended", a "Stopped" row and the feed's "stopped before it finished" note. The held run is the site's latest
+    # running/stopped/interrupted run (fail closed: nothing says which run the Stop is about), whichever run is on screen
+    p = _code(RP.read_text())
+    assert "const stopFailed = () => unconfirmed(ctx);" in p and "const stopping = () => isStopping(ctx);" in p
+    held = _fn(p, "function heldNow() {", "const plural")
+    # r4 MUST-1 (round 3): the NEWEST run whatever its state (a failed stop's run can read done or partial), never by state
+    assert "HELD_FROM" not in p
+    assert "const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));" in p
+    assert "if (!failed && !stopping()) return null;" in held
+    assert "const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;" in held
+    assert "return { ids: new Set([newest, ownStop() ? ctx.runId : null].filter(Boolean)), failed };" in held
+    assert "const hn = heldNow();\n    heldIds = hn ? hn.ids : new Set(); heldFailed = Boolean(hn && hn.failed);" in p
+    assert "sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
+    head = _fn(p, "function headline(", "const actions")
+    assert head.index("if (state === HELD && !heldFailed)") < head.index("if (state === HELD)") < head.index("if (live)")
+    assert "The stop of this scan is <span class=\"hl\">not confirmed</span>: it may still be running." in head
+    assert "This scan is <span class=\"hl\">stopping</span>." in head
+    assert "const result = sf ? `<span class=\"rp-state warn\">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</span>` : live ?" in p
+    assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class=\"muted\">${heldFailed ? 'Not confirmed: it may still be running' : 'Under way: not confirmed yet'}</span>`" in p
+    assert "!(sf && n.kind === 'stopped')" in p
+    assert "live || state === HELD || !s.run.finished ? gb(130)" in p
+    assert "state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state" in p
+    assert "state === HELD ? `<b class=\"rp-end\">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</b>`" in p
+
+
+def _held_ids(runs, run_id, failed, stopping, own=False):
+    """heldNow(), line for line"""
+    if not failed and not stopping:
+        return set()
+    newest = runs[0]["id"] if any(r["id"] == run_id for r in runs) else run_id
+    return {x for x in (newest, run_id if own else None) if x}
+
+
+def test_b1_the_held_report_is_the_latest_whichever_run_is_shown():
+    # review r2 MUST-2: ?run=<older> held the older run and left the failed one "Stopped · not all checked" with Make report
+    runs = [{"id": "c", "state": "stopped"}, {"id": "b", "state": "done"}, {"id": "a", "state": "stopped"}]
+    assert _held_ids(runs, "a", True, False) == {"c"}                               # a keeps its report
+    assert _held_ids(runs, "a", True, False, own=True) == {"c", "a"}                # r2's rule: the frame's own Stop holds a too
+    assert _held_ids(runs, "c", True, False) == {"c"} and _held_ids(runs, "c", False, True) == {"c"}
+    assert _held_ids([{"id": "b", "state": "done"}], "c", True, False) == {"c"}     # a run newer than the boot list
+    assert _held_ids(runs, "a", False, False) == set()
+
+
+def test_b1_a_failed_stop_whose_run_reads_done_or_partial_holds_its_report():
+    # round 3 MUST-1: a failed stop's run can read done or partial; it is held (no Finished, no Make report, no CSV), never an
+    # older run in its place
+    for state in ("done", "partial"):
+        runs = [{"id": "c", "state": state}, {"id": "b", "state": "stopped"}]
+        assert _held_ids(runs, "c", True, False) == {"c"} and _held_ids(runs, "b", True, False) == {"c"}
+
+
+def test_b1_no_report_is_made_while_a_stop_is_not_confirmed():
+    # also while a stop is under way (review r2 SHOULD-2: the report route is open in the gap while a tool may still write)
+    p = _code(RP.read_text())
+    acts = _fn(p, "const actions = (live, ran, state) => {", "const gb =")
+    first = acts[:acts.index("if (live)")]
+    assert "if (state === HELD)" in first and "data-make-report" not in first and "cves.csv" not in first
+    assert "Make report waits until the stop is confirmed: the scan may still be running." in first
+    # r3 NIT-3: a Stop poll that changes neither test draws nothing
+    assert "let obsSig = stopFailed() + '|' + stopping();" in p
+    # r4 SHOULD-1: a run that ends or a report probe while the page is open reads the slot again (another tab's stop)
+    assert "const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));" in p
+    assert "const onProbed = () => { slot.again(); last = ''; dirty = true; };" in p
+    assert p.index("const slot = readSlot(ctx,") < p.index("const offs = ['reset']") < p.index("const onProbed = ")
+    assert "const sig = stopFailed() + '|' + stopping();\n    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
+    assert "obs?.disconnect();" in p

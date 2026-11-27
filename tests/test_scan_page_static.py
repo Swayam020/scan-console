@@ -137,7 +137,7 @@ def _args(inner):
 
 
 # HTML builders: functions in page.js that return markup built by the same rules (each is checked below)
-BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScreen", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
+BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScreen", "stoppingScreen", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
             "noAnswerScreen", "refusedScreen", "chooseScreen", "askScreen", "coverScreen", "coverCard", "ranScreen",
             "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine",
             "ownRunScreen", "liveHref", "firstRunScreen", "gridFacts")          # B1 (27 Nov): the carbon look's builders
@@ -378,11 +378,14 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     for sig in ("export function wireButton(btn, ctx)", "export function mount(host, ctx)", "export function scanningCard(st)"):
         assert sig in page, sig
     refresh = _function_body(page, "refresh")
-    assert "st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? 10000 : 0" in refresh
+    assert "st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() ? 2000 : st?.phase === 'running' ? 10000 : 0" in refresh
     # off the page the button and the dashboard card keep reading while starting too, so leaving #/scan or a reload
     # during starting still finds the run (spec §5.3)
-    assert "if ((lastPhase === 'starting' || lastPhase === 'running') && !page) btnTimer = setTimeout(readButton, 10000);" in _function_body(page, "readButton")
-    assert "topLabel.nodeValue = running ? 'Scan running' : topWord" in page and "topBtn.disabled = pending || running" in page
+    rb = _function_body(page, "readButton")
+    assert "const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;" in rb
+    assert "if (my !== btnSeq || page) return;" in rb and "if (ms) btnTimer = setTimeout(readButton, ms);" in rb
+    assert "topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? holdWord() : running ? 'Scan running' : topWord" in page   # r3
+    assert "topBtn.disabled = !ready || pending || running || failed || stopping;" in page   # B1 r2: never enabled over a stop
     assert "const STEPS = ['Check network', 'Confirm', 'Scanning'];" in page
     for words in ("Nothing was scanned", "The scan command stopped before answering", "This screen is out of date: ask again",
                   "Check again", "Open the report", "/ui?site=${esc(encodeURIComponent(a.site ?? ''))}",
@@ -536,8 +539,15 @@ def test_a_failed_stop_shows_its_sentence_and_no_start():
     server's sentence through esc() and where to find the run, and no call button: every start would be refused."""
     page = _page()
     screen = _function_body(page, "screenHTML")
-    assert "if ((ph === 'idle' || ph === 'answered') && st.stop_failed === true) return stopFailedScreen(st);" in screen
-    assert screen.index("st.stop_failed === true") < screen.index("refused ? staleScreen()")
+    # B1 r2 (review SHOULD-2): the failed-stop check is the first statement after `const ph`, in every phase, the server's field or
+    # the Stop's own lines; a stop under way (or in the gap after the engine exits) is the next one, before any start
+    head = "const ph = st?.phase, a = st?.answer, s = a && a.status;\n  if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});\n"
+    assert screen.startswith("\n  " + head)
+    code = re.sub(r"(^|\s)//[^\n]*", r"\1", screen)
+    stmts = [x.strip() for x in code.split("\n") if x.strip()]
+    assert stmts[1] == "if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});"
+    assert stmts[2] == "if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen(holdWord());"
+    assert stmts[3].startswith("return ph === 'running' ? runCard(st, true)")
     failed = _function_body(page, "stopFailedScreen")
     assert "${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}" in failed
     assert "Find it under Runs in the menu: its run page says how to stop it by hand." in failed

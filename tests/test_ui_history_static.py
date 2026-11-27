@@ -27,7 +27,7 @@ def test_history_figures_are_the_feeds_own():
     assert h.count("getJSON(") == 1
     assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state) });" in h
     assert "const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in h
-    assert "const done = runs.filter((r) => FINISHED.includes(r.state));" in h
+    assert "    done = runs.filter((r) => FINISHED.includes(r.state));" in h      # B1: in compute(), read again when the Stop changes
     chart = h[h.index("function chart() {"):h.index("function table() {")]
     assert "!by ? '<div class=\"hi-bar nc\" title=\"Not checked in this scan\"></div>'" in chart
     assert "PARTIAL.includes(r.state) ? 'part' : ''" in chart
@@ -104,15 +104,93 @@ def test_b1_a_partly_checked_scan_is_never_read_as_an_improvement():
 def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
     # rehearsal 27 Nov: a scan stopped in this load read "Running" and "No finished scan" (the frame's site list is from boot)
     h = _code(HIST.read_text())
-    assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live && !stopFailed;" in h
-    assert "fedEnded && r.id === ctx.runId && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r" in h
-    assert h.index("const runs = ") < h.index("const done = runs.filter((r) => FINISHED.includes(r.state));")
+    assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;" in h
+    assert "(r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r)" in h
+    comp = h[h.index("function compute() {"):h.index("compute();\n")]
+    assert comp.index("runs = ") < comp.index("if (held) runs = runs.map(") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")
+
+
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';"
+STOP_FAILED = "const stopFailed = () => unconfirmed(ctx);"
+STOPPING = "const stopping = () => isStopping(ctx);"
+UNCONF = UI / "pages" / "unconfirmed.js"
+
+
+def test_b1_history_reads_the_one_copy_of_the_stop_test():
+    # pen 18:57 + 19:0x: History reads ui-2's pages/unconfirmed.js (the frame's test, its DOM test, the manager's slot), never a
+    # copy of its own; the slot is read for this mount, read again when the Stop's lines change, and let go on destroy
+    h = _code(HIST.read_text())
+    u = UNCONF.read_text()
+    for name in ("export const unconfirmed = (ctx)", "export const stopping = (ctx)", "export function readSlot(ctx, then)"):
+        assert name in u
+    assert IMPORT in h and STOP_FAILED in h and STOPPING in h
+    assert "data-stop-line" not in h and "data-stop-note" not in h and "/api/scan/state" not in h
+    assert "const slot = readSlot(ctx, redo);" in h
+    assert "new MutationObserver(() => { if (gone || holdSig() === sig) return; slot.again(); redo(); })" in h
+    assert "destroy() { gone = true; slot();" in h
 
 
 def test_b1_a_failed_stop_never_reads_as_stopped():
-    # pen 17:3x: after a failed stop the feed can read "stopped" while the tool lives on; History keeps the list's own state then,
-    # by the top bar's own test (frame.js stopFailed), so the two never disagree
+    # pen 17:3x + 17:58, B1 r3 (review r2 MUST-2, SHOULD-2): after a failed stop the feed and the boot list can both read "stopped"
+    # while the tool lives on, and once the slot frees nothing says which run the Stop is about. While the frame's test says the
+    # stop failed or is under way, the site's LATEST running/stopped/interrupted run is 'held', whichever run is on screen
     h = _code(HIST.read_text())
-    sel = """[...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)"""
-    assert f"const stopFailed = {sel};" in h and sel in (UI / "frame.js").read_text()
-    assert h.index("const stopFailed =") < h.index("fedEnded = ") < h.index("const runs = ")
+    assert STOP_FAILED in h and STOPPING in h
+    comp = h[h.index("function compute() {"):h.index("compute();\n")]
+    assert comp.index("heldFailed = stopFailed(); held = heldFailed || stopping();") < comp.index("runs = ") < comp.index("if (held) runs = runs.map(")
+    # r4 MUST-1 (round 3): the NEWEST run whatever its state (a failed stop's run can read done or partial), never by state
+    assert "const HELD = 'held';" in h and "HELD_FROM" not in h
+    assert "const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));" in h
+    assert "const listed = runs.some((r) => r.id === ctx.runId);" in comp
+    assert "if (held) runs = runs.map((r, i) => ((i === 0 && listed) || (r.id === ctx.runId && ownStop()) ? { ...r, state: HELD } : r));" in comp
+    assert "newest first" in (REPO / "app" / "web_ui.py").read_text()               # the list's order: the latest is the first
+    for const in ("const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];", "const LIVE = ['running', 'starting'];"):
+        assert const in h
+    ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
+    assert "if (r.state === HELD) return heldFailed ? '<b class=\"hi-end\">Stop not confirmed</b> <span class=\"hi-why\">· it may still be running</span>'" in ended
+    assert "'<b class=\"hi-end\">Stopping…</b> <span class=\"hi-why\">· not confirmed yet</span>'" in ended
+    assert "held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running." in h
+    assert "held ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'" in h
+    assert "`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : 'stopping'}`" in h
+
+
+def _held(runs, run_id, fed_state, held, own=False):
+    """compute()'s choice, line for line: the shown run takes its feed's state once ended, then the newest run is held whatever its
+    state (when the shown run is listed: else the shown run is the newest and is not in the list), and the shown run too on own"""
+    out = [dict(r, state=fed_state) if r["id"] == run_id and fed_state and r["state"] != fed_state else dict(r) for r in runs]
+    listed = any(r["id"] == run_id for r in runs)
+    if held:
+        out = [dict(r, state="held") if (i == 0 and listed) or (r["id"] == run_id and own) else r for i, r in enumerate(out)]
+    return [r["state"] for r in out]
+
+
+def test_b1_the_held_run_is_the_latest_whichever_run_is_shown():
+    # review r2 MUST-2: ?run=<older> under a failed stop read the older run as not confirmed and charted the failed one
+    runs = [{"id": "c", "state": "stopped"}, {"id": "b", "state": "done"}, {"id": "a", "state": "stopped"}]
+    assert _held(runs, "a", "stopped", True) == ["held", "done", "stopped"]          # ?run=a: the newest is held, a is history
+    assert _held(runs, "a", "stopped", True, own=True) == ["held", "done", "held"]   # r2's rule: the frame's own Stop holds a too
+    assert _held(runs, "c", "stopped", True) == ["held", "done", "stopped"]          # the newest on screen
+    assert _held(runs, "b", "done", True) == ["held", "done", "stopped"]
+    boot = [{"id": "c", "state": "running"}, {"id": "b", "state": "done"}]           # booted while it ran, stopped in this load
+    assert _held(boot, "b", "done", True) == ["held", "done"]
+    assert _held(boot, "c", "stopped", True) == ["held", "done"]
+    assert _held(runs, "a", "stopped", False) == ["stopped", "done", "stopped"]      # no stop out: nothing held
+
+
+def test_b1_a_failed_stop_whose_run_reads_done_or_partial_is_held():
+    # round 3 MUST-1: the stop fails when a tool outlives the wait, before the run's state is read, so the failed run can read done
+    # or partial (a stop clicked while the report is finishing); it is held, never Finished, and an older run is never held for it
+    boot = [{"id": "c", "state": "running"}, {"id": "b", "state": "stopped"}]
+    assert _held(boot, "c", "done", True) == ["held", "stopped"]
+    assert _held(boot, "c", "partial", True) == ["held", "stopped"]
+    assert _held([{"id": "c", "state": "done"}, {"id": "b", "state": "stopped"}], "b", "stopped", True) == ["held", "stopped"]
+    assert _held([{"id": "b", "state": "done"}], "c", "done", True) == ["done"]      # the shown run is newer than the list: it is held
+
+
+def test_b1_history_reads_the_stop_again_when_its_lines_change():
+    # r3 NIT-3: a Stop poll that changes neither test draws nothing
+    h = _code(HIST.read_text())
+    assert "const holdSig = () => `${stopFailed()}|${stopping()}`;" in h
+    assert "let sig = holdSig();" in h
+    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute();" in h
+    assert "obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in h and "obs?.disconnect();" in h

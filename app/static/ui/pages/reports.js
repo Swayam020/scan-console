@@ -6,11 +6,13 @@
 import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
+import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
 const CUT = ['stopped', 'interrupted', 'failed'];                // ended part way: "not all checked"
 const CUT_HEAD = { stopped: 'stopped part way', interrupted: 'was interrupted', failed: 'failed' };
+const HELD = 'held';                                            // the run on screen while its stop is not confirmed
 const CUT_CHIP = { stopped: 'Stopped part way', interrupted: 'Interrupted', failed: 'Failed' };
 const LIST_RUNS = 5;
 const dayOf = (iso) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) : ''; };
@@ -32,6 +34,25 @@ export function mount(host, feed, ctx) {
   host.innerHTML = '<div class="page rp-page" id="rp"></div>';
   const root = host.querySelector('#rp');
   let dirty = true, last = '', making = false, gone = false;   // making: a print is running (NEXT 95 m-b1)
+  // a stop that did not confirm (pen 17:58 sweep): the run on screen is 'held', never read as stopped, ended or finished, and no
+  // report is made from it while its tool may still write.
+  // The test is pages/unconfirmed.js, the one copy every page reads (ui-2 T08b r2; pen 18:57 + 19:0x): the frame's test, its DOM
+  // test, or the manager's slot (readSlot below: a ?run= or ?site= view has no Stop band of its own). r3 SHOULD-2: a stop under way
+  // holds too: no "stopped part way" and no Make report yet
+  const stopFailed = () => unconfirmed(ctx);
+  const stopping = () => isStopping(ctx);
+  // r4 MUST-1 (round 3): once the slot frees, nothing says which run the Stop is about, and a failed stop's run can read done or
+  // partial (manager.py: the stop fails when a tool outlives the wait, before the run's state is read). So, failing closed: while a
+  // Stop is out, the site's NEWEST run is held whatever its state (a shown run missing from the boot list is newer than the list);
+  // r2's rule stays: when the frame's own Stop signal says so, the shown run is held too. Older runs keep their report.
+  const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));
+  let heldIds = new Set(), heldFailed = false;
+  function heldNow() {
+    const failed = stopFailed();
+    if (!failed && !stopping()) return null;
+    const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;
+    return { ids: new Set([newest, ownStop() ? ctx.runId : null].filter(Boolean)), failed };
+  }
   const plural = (n, a, b) => (n == null ? `— ${b}` : `${n} ${n === 1 ? a : b}`);
   const fmtN = (n) => (n == null ? '—' : String(n));
   const num = (n) => (n == null ? '—' : fmt(n));
@@ -90,6 +111,10 @@ export function mount(host, feed, ctx) {
   // the head: a sentence that states where this scan's report stands, with one highlighted phrase
   function headline(state, live, ran, run) {
     const day = esc(dayOf(run.started)) || 'this';
+    if (state === HELD && !heldFailed) return ['This scan is <span class="hl">stopping</span>.',
+      'Its report can be made once the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
+    if (state === HELD) return ['The stop of this scan is <span class="hl">not confirmed</span>: it may still be running.',
+      'Nothing here counts it as over until the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
     if (live) return ['The report is <span class="hl">written as the scan runs</span>.', 'It is ready when the scan finishes. The figures below say “so far” until then.'];
     if (state === 'idle') return ['This scan <span class="hl">has not started yet</span>.', 'Its report is written as it runs and is ready when it finishes.'];
     if (!ran && CUT.includes(state)) return [`This scan ${CUT_HEAD[state]}: <span class="hl">known vulnerabilities were not checked</span>.`,
@@ -112,6 +137,7 @@ export function mount(host, feed, ctx) {
 
   // Report and PDF are real links. LAN: links only (a run with no report says so). Loopback: "Make report" posts the token.
   const actions = (live, ran, state) => {
+    if (state === HELD) return `${have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>` : ''}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">Make report waits until the stop is confirmed: the scan may still be running.</span>`;
     if (live) return '<span class="btn rp-btn" aria-disabled="true">Report</span><span class="rp-note">The report is written as the scan runs and is ready when it finishes.</span>';
     const mk = ctx.lan || have.html === null ? '' : `<button class="btn rp-btn solid" data-make-report${making ? ' disabled' : ''}>Make report</button>`;
     const pdf = have.pdf ? `<a class="btn rp-btn" href="${base}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
@@ -127,7 +153,7 @@ export function mount(host, feed, ctx) {
   function preview(live, lan, state) {
     const r = feed.meta.run || {}, s = feed.state;
     const mv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
-    const win = live || !s.run.finished ? gb(130) : esc(`${fmtTime(r.started)} to ${fmtTime(s.run.finished)}`);
+    const win = live || state === HELD || !s.run.finished ? gb(130) : esc(`${fmtTime(r.started)} to ${fmtTime(s.run.finished)}`);
     const tiles = [[live || lan.n == null ? gb(40) : esc(num(lan.n)), `Devices found; ${gb(16)} of unknown role`], [gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']];
     const label = live ? 'Preview · when it finishes' : have.pdf ? 'Preview · page 1 of the PDF' : 'Preview · page 1 of the report';
     return `<div class="rp-prev-l">${label}</div>
@@ -146,10 +172,10 @@ export function mount(host, feed, ctx) {
     const shown = runs.filter((r) => !LIVE.includes(r.state) || r.id === ctx.runId).filter((r) => !(r.id === ctx.runId && feed.state.phase.live)).slice(0, LIST_RUNS);
     if (!shown.length) return '<p class="rp-quiet rp-nolist">No other scan of this site yet.</p>';
     return `<table class="rp-t"><tbody>${shown.map((r) => {
-      const cur = r.id === ctx.runId, state = cur ? feed.state.run.state : r.state;
+      const cur = r.id === ctx.runId, state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state;
       const s = cur ? { t: model.totals(feed.state), ran: matchingRan(feed.state), report: have } : got(r.id);
       const why = CUT.includes(state) ? '<span class="rp-why"> · not all checked</span>' : state === 'partial' ? '<span class="rp-why"> · partly</span>' : '';
-      const word = state === 'done' ? 'Finished' : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
+      const word = state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
       const rb = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(r.id)}`;
       const rep = !s || s.report.html === null ? '' : s.report.html ? `<a href="${rb}/report" target="_blank" rel="noopener">Report</a>` : '<span class="rp-quiet">No report yet</span>';   // null: not looked at yet, so nothing is said
       const pdf = s && s.report.pdf ? `<a href="${rb}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
@@ -163,12 +189,14 @@ export function mount(host, feed, ctx) {
     const s = feed.state, live = s.phase.live, all = feed.devices();
     const lan = stats(all.filter((v) => v.service !== 'external'));
     const ran = (live || matchingRan(s)) && lan.rows != null;   // not checked in this scan: the figures read "Not checked", never 0
-    const run = feed.meta.run, state = s.run.state, ended = !live && state !== 'idle';
+    const hn = heldNow();
+    heldIds = hn ? hn.ids : new Set(); heldFailed = Boolean(hn && hn.failed);
+    const run = feed.meta.run, sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';
     const stages = s.stages || [], k = stages.filter((x) => x.state === 'done').length;
-    const result = live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : state === 'idle' ? '<span class="rp-state">Waiting to start</span>'
+    const result = sf ? `<span class="rp-state warn">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</span>` : live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : state === 'idle' ? '<span class="rp-state">Waiting to start</span>'
       : state === 'done' ? '<span class="rp-state ok">Finished</span>'
         : `<span class="rp-state warn">${esc(CUT_CHIP[state] || END[state] || state)}${CUT.includes(state) && stages.length ? ` · ${esc(`${k} of ${stages.length}`)} steps finished` : ''}</span>`;
-    const notes = s.notes.filter((n) => n.kind !== 'import'), imports = s.notes.filter((n) => n.kind === 'import');
+    const notes = s.notes.filter((n) => n.kind !== 'import' && !(sf && n.kind === 'stopped')), imports = s.notes.filter((n) => n.kind === 'import');
     const cov = Object.entries(s.coverage || {}), said = (w) => cov.filter(([, c]) => c?.word === w).map(([a]) => (AREA_WORDS[a] || a));
     const checkedList = said('checked'), partlyList = said('partly checked'), notList = cov.filter(([a, c]) => c?.word === 'not checked in this scan' && a !== 'agent').map(([a]) => (AREA_WORDS[a] || a));
     const nowList = said('being checked').map((a) => `${a} (running now)`), laterList = said('waiting');
@@ -183,7 +211,7 @@ export function mount(host, feed, ctx) {
     const hero = `<section class="rp-card" aria-label="This scan's report">
       <div class="rp-card-h"><div><span class="rp-eyebrow">This scan · your networks</span><h2>${esc(fmtTime(run.started))}</h2></div>${result}</div>
       <div class="rp-card-b">
-        <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv(CUT.includes(state) ? 'Ended' : 'Finished', ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${took}</span>` : '') : '<span class="muted">Not yet</span>')}
+        <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class="muted">${heldFailed ? 'Not confirmed: it may still be running' : 'Under way: not confirmed yet'}</span>` : ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${took}</span>` : '') : '<span class="muted">Not yet</span>')}
           ${kv('Devices', `${lan.n == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.n)) + soFar}${lan.fragile && !live ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.ports)) + soFar)}${kv('Known exploited', live && lan.kev == null ? '<span class="muted">Not checked yet</span>' : live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
         <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran, live)}</div>
           <div><h3>Confirmed or not</h3>${confBar(lan, ran, live)}</div></div>
@@ -212,11 +240,21 @@ export function mount(host, feed, ctx) {
     if (html === last) return; last = html; root.innerHTML = html;
   }
 
-  const offs = ['reset'].map((ev) => feed.on(ev, () => { dirty = true; }));
-  const onProbed = () => { last = ''; dirty = true; };
+  let obsSig = stopFailed() + '|' + stopping();
+  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the manager's slot changed
+  // r4 SHOULD-1: a run that ends (reset) or a report probe while this page is open reads the slot again, so another tab's stop
+  // that fails in the finishing gap is read before Make report shows (the slot's idle 'stopping' keeps it reading)
+  const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));
+  const onProbed = () => { slot.again(); last = ''; dirty = true; };
   window.addEventListener('report-probed', onProbed);
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
+  const box = document.querySelector('.ui-stop');
+  const obs = box ? new MutationObserver(() => {                  // the Stop's lines changed what a page says: draw again (NIT-3)
+    const sig = stopFailed() + '|' + stopping();
+    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }
+  }) : null;
+  obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
   for (const r of runs.filter((x) => x.id !== ctx.runId && !LIVE.includes(x.state)).slice(0, LIST_RUNS)) load(r);
   render(); dirty = false;
-  return { destroy() { gone = true; clearInterval(timer); window.removeEventListener('report-probed', onProbed); host.removeEventListener('click', onClick); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-reports'); } };
+  return { destroy() { gone = true; slot(); clearInterval(timer); obs?.disconnect(); window.removeEventListener('report-probed', onProbed); host.removeEventListener('click', onClick); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-reports'); } };
 }
