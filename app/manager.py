@@ -1034,6 +1034,15 @@ class ScanManager:
             return None
         return left["note"]
 
+    def stop_out(self, site: str, run_id: str) -> bool:
+        """Whether this console's stop sequence of exactly this run is still out (`_stop_running`: set at the Stop click, cleared
+        with its verdict, in one locked step with `last_stop_failed`). Read only, under the lock (NEXT 165 b): the report, CSV and
+        analyst routes refuse while it is true, so the finishing gap (engine gone, slot freed, sweep still running, no verdict
+        yet) never lets a report be written for what then becomes a failed stop."""
+        with self._lock:
+            out = self._stop_running
+        return out is not None and (out["site"], out["run_id"]) == (site, run_id)
+
     def _left_fields_locked(self) -> dict:
         """NO_STOP_FIELDS, or, while a failed stop's tool lives on or cannot be checked (O-1), that
         stop's kind, stop_failed True and `stop_note` (the sentence): a reload or a second tab still
