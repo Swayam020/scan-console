@@ -29,7 +29,10 @@ export function mount(host, feed, ctx) {
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./history.css', import.meta.url).href; document.head.appendChild(link);
   const site = (ctx.sites || []).find((s) => s.site === ctx.site) || null;
-  const runs = site ? site.runs || [] : [];
+  // the frame's site list is read at boot: the run on screen takes its state from its own feed, so a scan stopped in this load
+  // reads as stopped here, not running (rehearsal 27 Nov 17:1x)
+  const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;
+  const runs = (site ? site.runs || [] : []).map((r) => (fedEnded && r.id === ctx.runId && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r));
   const done = runs.filter((r) => FINISHED.includes(r.state));
   const running = runs.some((r) => LIVE.includes(r.state));
   const name = site?.display_name || ctx.site || 'this network';

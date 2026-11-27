@@ -99,3 +99,11 @@ def test_b1_a_partly_checked_scan_is_never_read_as_an_improvement():
     assert "big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}${pc}`)" in cmp and "big(open, `still open${pc}`)" in cmp
     assert cmp.count("big(") == 5                                                     # 2 device + 3 match tiles; only noLonger may light
     assert "${hl && n > 0 ? `<span class=\"hl\">" in cmp                            # never a highlighted 0
+
+
+def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
+    # rehearsal 27 Nov: a scan stopped in this load read "Running" and "No finished scan" (the frame's site list is from boot)
+    h = _code(HIST.read_text())
+    assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;" in h
+    assert "fedEnded && r.id === ctx.runId && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r" in h
+    assert h.index("const runs = ") < h.index("const done = runs.filter((r) => FINISHED.includes(r.state));")
