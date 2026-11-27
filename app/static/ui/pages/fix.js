@@ -1,6 +1,9 @@
 import { buildPlan } from './plan.js';
 // rework/js/pages/fix.js: Fix first. A ranked action plan from the findings and the CVE matches (feed only, no invented metric).
 // Ranking: known-exploited first, then level, then confirmed before not confirmed, then the devices a fix reaches.
+// Seam (T04, 27 Nov): planData() ranks and counts (through plan.js) and view.item draws one step; mount() wires the events
+// and the 250 ms repaint. The page template stays in render(): it holds a LAN branch (the "Run the scan again" words),
+// which moves only in a SAFETY commit (UI-EFFORT-1). A reskin swaps view and that template (and fix.css), never planData.
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
   const { esc, sevMark, kevTag, svgIcon, nameOf, totalsBlock } = ui;
@@ -14,41 +17,14 @@ export function mount(host, feed, ctx) {
   const root = host.querySelector('#fx');
 
   let filter = 'all'; const expanded = new Set(); let dirty = true, last = '';
-  const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
-  const rankOf = (l) => LEVEL_RANK[l] ?? 0;
 
-  const build = () => { const items = buildPlan(feed, model); return { items, info: items.info }; };
-
-  const itemHTML = (it, i) => {
-    const devs = [...it.devs], open = expanded.has(it.key), shown = open ? devs : devs.slice(0, 6), unsure = !it.sure;
-    const cves = [...it.cves];
-    return `<li class="fx-item ${unsure ? 'unsure' : ''} lv-${levelClass(it.level)}" data-key="${esc(it.key)}">
-      <div class="fx-rank" aria-label="Step ${i + 1}">${i + 1}</div>
-      <div class="fx-body">
-        <div class="row">${sevMark(it.level)}${it.kev ? kevTag() : ''}${unsure ? '<span class="conf">not confirmed</span>' : ''}${it.kind === 'finding' ? '<span class="fx-kind">Finding</span>' : '<span class="fx-kind">Known vulnerabilities</span>'}</div>
-        <h3>${esc(it.title)}</h3>
-        <p><b class="steel">What to do:</b> ${esc(it.text)}</p>
-        ${cves.length ? `<div class="chips fx-cves">${cves.slice(0, 4).map((c) => `<button class="chip btnchip mono" data-cve="${esc(c)}">${esc(c)}</button>`).join('')}${cves.length > 4 ? `<span class="chip">+${cves.length - 4} more</span>` : ''}</div>` : ''}
-        <div class="chips">${shown.map(([id, nm]) => `<button class="chip btnchip" data-dev="${esc(id)}">${esc(nm)}</button>`).join('')}${devs.length > 6 ? `<button class="chip btnchip fx-more" data-more="${esc(it.key)}" aria-expanded="${open}">${open ? 'Show fewer' : `+${devs.length - 6} more`}</button>` : ''}</div>
-        <div class="row fx-act"><button class="btn small soon" data-soon="Sends this fix to Patching for approval.">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div>
-      </div>
-      <div class="fx-reach" title="Devices this fix applies to"><b>${it.devs.size}</b><span>${it.devs.size === 1 ? 'device' : 'devices'}</span>${it.cves.size ? `<small>${plural(it.cves.size, 'CVE', 'CVEs')}</small>` : ''}</div>
-    </li>`;
-  };
+  const itemHTML = (it, i) => view.item(it, i, { model, ui, expanded });
 
   function render() {
-    const s = feed.state, { items, info } = build();
-    const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
-    const ranRan = matchingRan(s), fragile = feed.devices().filter((v) => v.fragile).length;
-    const kevN = items.filter((x) => x.kev).length;
-    // cumulative reach of the first fixes
-    const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
-    const total = all.size || 1;
+    const { s, items, info, all, ranRan, fragile, kevN, steps, total, shownItems, cnt } = planData(feed, model, filter);
     const chart = steps.length ? `<ol class="fx-steps" aria-label="How many devices the first fixes reach">${steps.map((st, i) => `<li><span class="n">${i + 1}</span><span class="lab" title="${esc(st.it.title)}">${esc(st.it.title)}</span>
       <span class="track"><i class="prev" style="width:${((st.cum - st.add) / total) * 100}%"></i><i class="add lv-${levelClass(st.it.level)} ${st.it.sure ? '' : 'unsure'}" style="width:${(st.add / total) * 100}%"></i></span>
       <span class="num">${st.cum}<small> of ${all.size}</small></span></li>`).join('')}</ol>` : '';
-    const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
-    const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
     const notes = [];
     if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(model.uncheckedWhy(s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
     if (fragile) notes.push(`${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`);
@@ -84,3 +60,40 @@ export function mount(host, feed, ctx) {
   render(); dirty = false;
   return { destroy() { clearInterval(timer); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-fix'); } };
 }
+
+// ----- data: the plan and its counts, no markup
+export function planData(feed, model, filter) {
+  const s = feed.state, items = buildPlan(feed, model), info = items.info;
+  const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
+  const ranRan = model.matchingRan(s), fragile = feed.devices().filter((v) => v.fragile).length;
+  const kevN = items.filter((x) => x.kev).length;
+  // cumulative reach of the first fixes
+  const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
+  const total = all.size || 1;
+  const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
+  const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
+  return { s, items, info, all, ranRan, fragile, kevN, steps, total, shownItems, cnt };
+}
+
+const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+
+// ----- view: markup and words only (k = { model, ui, expanded })
+export const view = {
+  item(it, i, { model, ui, expanded }) {
+    const { esc, sevMark, kevTag, svgIcon } = ui, { levelClass } = model;
+    const devs = [...it.devs], open = expanded.has(it.key), shown = open ? devs : devs.slice(0, 6), unsure = !it.sure;
+    const cves = [...it.cves];
+    return `<li class="fx-item ${unsure ? 'unsure' : ''} lv-${levelClass(it.level)}" data-key="${esc(it.key)}">
+      <div class="fx-rank" aria-label="Step ${i + 1}">${i + 1}</div>
+      <div class="fx-body">
+        <div class="row">${sevMark(it.level)}${it.kev ? kevTag() : ''}${unsure ? '<span class="conf">not confirmed</span>' : ''}${it.kind === 'finding' ? '<span class="fx-kind">Finding</span>' : '<span class="fx-kind">Known vulnerabilities</span>'}</div>
+        <h3>${esc(it.title)}</h3>
+        <p><b class="steel">What to do:</b> ${esc(it.text)}</p>
+        ${cves.length ? `<div class="chips fx-cves">${cves.slice(0, 4).map((c) => `<button class="chip btnchip mono" data-cve="${esc(c)}">${esc(c)}</button>`).join('')}${cves.length > 4 ? `<span class="chip">+${cves.length - 4} more</span>` : ''}</div>` : ''}
+        <div class="chips">${shown.map(([id, nm]) => `<button class="chip btnchip" data-dev="${esc(id)}">${esc(nm)}</button>`).join('')}${devs.length > 6 ? `<button class="chip btnchip fx-more" data-more="${esc(it.key)}" aria-expanded="${open}">${open ? 'Show fewer' : `+${devs.length - 6} more`}</button>` : ''}</div>
+        <div class="row fx-act"><button class="btn small soon" data-soon="Sends this fix to Patching for approval.">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div>
+      </div>
+      <div class="fx-reach" title="Devices this fix applies to"><b>${it.devs.size}</b><span>${it.devs.size === 1 ? 'device' : 'devices'}</span>${it.cves.size ? `<small>${plural(it.cves.size, 'CVE', 'CVEs')}</small>` : ''}</div>
+    </li>`;
+  },
+};

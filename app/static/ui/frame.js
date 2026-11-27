@@ -107,9 +107,14 @@ const NAV = [
 ];
 let route = 'dashboard', viz = null, selected = null, ledger = null;
 
+// Seam (T04, 27 Nov): the frame's markup lives in small view functions: navItemHTML (one nav entry), statusDot, totalsHTML,
+// PAGES.* (inline pages), the dashboard rail (feedPush, fixRail, seedFeed), noScansHTML, runList and the two drawers. Data and
+// logic stay in feed.js, model.js, the net helpers and uistop.js. openDevice, NAV and render() hold LAN branches: they change
+// only in a SAFETY commit (UI-EFFORT-1).
+const navItemHTML = (n) => n.group ? `<div class="nav-group">${n.group}</div>` :
+    `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag" title="Not set up yet: planned for a later release">Later</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`;
 function renderNav() {
-  $('#nav').innerHTML = NAV.map((n) => n.group ? `<div class="nav-group">${n.group}</div>` :
-    `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag" title="Not set up yet: planned for a later release">Later</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`).join('');
+  $('#nav').innerHTML = NAV.map(navItemHTML).join('');
 }
 // the top-bar dot: the pulsing live dot only while a run is live; otherwise a still dot coloured by the outcome
 const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
