@@ -65,7 +65,7 @@ def build_client(tmp_path, monkeypatch):
 
 def test_dashboard_get_root_is_html_with_empty_state(tmp_path, monkeypatch):
     _app, client = build_client(tmp_path, monkeypatch)
-    resp = client.get("/")
+    resp = client.get("/classic")
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
     assert "Scan console" in resp.text            # base shell title (brief: Title "Scan console")
@@ -77,7 +77,7 @@ def test_dashboard_lists_a_planted_run(tmp_path, monkeypatch):
     _app, client = build_client(tmp_path, monkeypatch)
     plant_run(tmp_path / "runs", counts={"devices": 3, "findings": 2, "addresses": 3,
                                          "rule_errors": 0})
-    resp = client.get("/")
+    resp = client.get("/classic")
     assert resp.status_code == 200
     assert RUN_ID in resp.text                    # the run's id (links to it)
     assert RANGE in resp.text                     # the range it scanned
@@ -89,7 +89,7 @@ def test_the_page_carries_its_own_icon_as_an_inline_svg(tmp_path, monkeypatch):
     """No file to fetch and no 404 to explain: every page names its own mark, as a percent-encoded
     SVG so the attribute cannot be broken out of and the tab shows something."""
     _app, client = build_client(tmp_path, monkeypatch)
-    link = re.search(r'<link rel="icon" href="([^"]*)">', client.get("/").text)
+    link = re.search(r'<link rel="icon" href="([^"]*)">', client.get("/classic").text)
     assert link, "no favicon link on the page"
     href = link.group(1)
     assert href.startswith("data:image/svg+xml,")
@@ -109,14 +109,14 @@ def test_favicon_ico_is_answered_with_nothing_to_serve(tmp_path, monkeypatch):
 
 def test_wrong_host_is_rejected_with_bad_host(tmp_path, monkeypatch):
     _app, client = build_client(tmp_path, monkeypatch)
-    resp = client.get("/", headers={"host": "evil.example:8765"})
+    resp = client.get("/classic", headers={"host": "evil.example:8765"})
     assert resp.status_code == 400
     assert resp.text == "bad host"
 
 
 def test_localhost_host_is_allowed(tmp_path, monkeypatch):
     _app, client = build_client(tmp_path, monkeypatch)
-    resp = client.get("/", headers={"host": "localhost:8765"})
+    resp = client.get("/classic", headers={"host": "localhost:8765"})
     assert resp.status_code == 200
 
 

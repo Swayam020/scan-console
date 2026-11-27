@@ -21,7 +21,8 @@ from scanengine.report_vulns import SEVERITY_BANDS, vuln_totals
 from ui_fixture import MUST_GO
 
 LAN_TOP = {"id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-           "duration", "events", "totals", "coverage", "shape"}
+           "duration", "events", "totals", "coverage", "shape",
+           "stop_unconfirmed"}   # SAFETY NEXT 162 (a bool); NEXT 187: every snapshot carries it, loopback too
 LAN_TOTALS = {"devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed", "by_severity",
               "possible", "possible_kev", "ruled_out", "findings"}
 LAN_BANDS = {"critical", "high", "medium", "low", "unknown"}
@@ -819,3 +820,66 @@ def test_a_port_that_is_not_an_int_is_dropped_wherever_the_lan_feed_has_one(plac
     assert read(out) is None, place
     good = feedview._copy(build(443), feedview._LAN_EVENT_SHAPES[event["type"]])
     assert read(good) == 443
+
+
+# -- SAFETY NEXT 162: one more top-level key, a bool --------------------------------------------------------------------------
+
+def test_next162_lan_top_grows_by_exactly_the_stop_flag():
+    import app.feedview as fv
+    assert fv.LAN_TOP == ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
+                          "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed")
+    assert fv._LAN_PARTS["stop_unconfirmed"] == fv.BOOL
+
+
+def test_next162_the_flag_is_a_plain_file_seen_by_lstat_only(tmp_path):
+    import app.feedview as fv
+    from app.manager import STOP_MARKER
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    assert fv.stop_unconfirmed(run_dir) is False                              # missing: today's output
+    (tmp_path / "file").write_text("x")
+    (run_dir / STOP_MARKER).symlink_to(tmp_path / "file")
+    assert fv.stop_unconfirmed(run_dir) is False                              # a link is no marker
+    (run_dir / STOP_MARKER).unlink()
+    (run_dir / STOP_MARKER).mkdir()
+    assert fv.stop_unconfirmed(run_dir) is False                              # nor a folder
+    (run_dir / STOP_MARKER).rmdir()
+    (run_dir / STOP_MARKER).write_bytes(b"")
+    assert fv.stop_unconfirmed(run_dir) is True
+    assert fv.stop_unconfirmed(tmp_path / "no-such") is False                 # unreadable: False, never raised
+    src = Path(fv.__file__).read_text()
+    body = src[src.index("def stop_unconfirmed("):src.index("\n\n\n", src.index("def stop_unconfirmed("))]
+    assert "os.lstat(run_dir / STOP_MARKER)" in body and "open(" not in body and "read" not in body.split('"""')[2]
+
+
+def test_next162_187_both_snapshots_carry_it_and_the_lan_copy_is_a_bool(tmp_path):
+    from app.manager import STOP_MARKER
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    assert _snap_of(run_dir)["stop_unconfirmed"] is False                     # NEXT 187: the loopback shape carries it too
+    assert _snap_of(run_dir, lan=True)["stop_unconfirmed"] is False
+    (run_dir / STOP_MARKER).write_bytes(b"")
+    assert _snap_of(run_dir)["stop_unconfirmed"] is True                      # a restarted loopback console's pages read it
+    snap = _snap_of(run_dir, lan=True)
+    assert snap["stop_unconfirmed"] is True and lan_view(snap)["stop_unconfirmed"] is True
+    assert lan_view({**snap, "stop_unconfirmed": "yes"})["stop_unconfirmed"] is False     # anything but True is False
+    assert set(lan_view(snap)) == LAN_TOP
+
+
+def test_next162_while_the_stop_is_not_confirmed_no_lan_reason_says_stopped(tmp_path):
+    """The client's view never says a step "was stopped" while the loopback console marks the stop as not confirmed; without the
+    marker, today's sentence. Every other reason is unchanged."""
+    from app.manager import STOP_MARKER
+    run_dir = ui_fixture.plant(tmp_path, "stopped_unanalysed")[0]
+    plain = lan_view(_snap_of(run_dir, lan=True))
+    assert plain["coverage"]["vulns"]["reason"] == PLAIN_REASON_LITERAL["stopped"]
+    (run_dir / STOP_MARKER).write_bytes(b"")
+    marked = lan_view(_snap_of(run_dir, lan=True))
+    assert marked["coverage"]["vulns"]["reason"] == (
+        "This step was still running when the stop was asked, and the scan did not confirm it stopped.")
+    assert marked["coverage"]["findings"] == plain["coverage"]["findings"] == {
+        "word": "not checked in this scan", "reason": "This step did not run in this scan."}
+    for area, c in marked["coverage"].items():
+        assert c["reason"] != PLAIN_REASON_LITERAL["stopped"], area
+        if c != plain["coverage"][area]:
+            assert plain["coverage"][area]["reason"] == PLAIN_REASON_LITERAL["stopped"], area
+    assert feedview.PLAIN_REASON == PLAIN_REASON_LITERAL                       # the table itself unchanged

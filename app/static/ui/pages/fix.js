@@ -1,10 +1,18 @@
 import { buildPlan } from './plan.js';
+import { said, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
+import { siteWhere } from './where.js';
 // rework/js/pages/fix.js: Fix first. A ranked action plan from the findings and the CVE matches (feed only, no invented metric).
 // Ranking: known-exploited first, then level, then confirmed before not confirmed, then the devices a fix reaches.
+// Seam (T04, 27 Nov): planData() ranks and counts (through plan.js); view.head, view.why and view.item draw the head, the
+// right-hand panel and one step; mount() wires the events and the 250 ms repaint. The page template stays in render(): it
+// holds a LAN branch (the "Run the scan again" words), which moves only in a SAFETY commit (UI-EFFORT-1).
+// T08 (27 Nov): design 3's Broadsheet frame (6-fix-first.png, paper): a kicker, the plan's own count as the headline with one
+// highlighted phrase, the ranked list (one compact row per fix: its tags, CVEs and devices on one line, as the frame; no
+// per-row buttons, the plan's one "Patch the top N" sits in the panel), and "Why these" beside it. No date, deadline, fix
+// tracking or score estimate is shown: the console has none of them.
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
-  const { esc, sevMark, kevTag, svgIcon, nameOf, totalsBlock } = ui;
-  const { levelOf, honesty, LEVEL_RANK, LEVEL_LABEL, fixFor, clientText, matchingRan, levelClass } = model;
+  const { esc, sevMark } = ui;
 
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./fix.css', import.meta.url).href;
@@ -14,64 +22,28 @@ export function mount(host, feed, ctx) {
   const root = host.querySelector('#fx');
 
   let filter = 'all'; const expanded = new Set(); let dirty = true, last = '';
-  const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
-  const rankOf = (l) => LEVEL_RANK[l] ?? 0;
 
-  const build = () => { const items = buildPlan(feed, model); return { items, info: items.info }; };
-
-  const itemHTML = (it, i) => {
-    const devs = [...it.devs], open = expanded.has(it.key), shown = open ? devs : devs.slice(0, 6), unsure = !it.sure;
-    const cves = [...it.cves];
-    return `<li class="fx-item ${unsure ? 'unsure' : ''} lv-${levelClass(it.level)}" data-key="${esc(it.key)}">
-      <div class="fx-rank" aria-label="Step ${i + 1}">${i + 1}</div>
-      <div class="fx-body">
-        <div class="row">${sevMark(it.level)}${it.kev ? kevTag() : ''}${unsure ? '<span class="conf">not confirmed</span>' : ''}${it.kind === 'finding' ? '<span class="fx-kind">Finding</span>' : '<span class="fx-kind">Known vulnerabilities</span>'}</div>
-        <h3>${esc(it.title)}</h3>
-        <p><b class="steel">What to do:</b> ${esc(it.text)}</p>
-        ${cves.length ? `<div class="chips fx-cves">${cves.slice(0, 4).map((c) => `<button class="chip btnchip mono" data-cve="${esc(c)}">${esc(c)}</button>`).join('')}${cves.length > 4 ? `<span class="chip">+${cves.length - 4} more</span>` : ''}</div>` : ''}
-        <div class="chips">${shown.map(([id, nm]) => `<button class="chip btnchip" data-dev="${esc(id)}">${esc(nm)}</button>`).join('')}${devs.length > 6 ? `<button class="chip btnchip fx-more" data-more="${esc(it.key)}" aria-expanded="${open}">${open ? 'Show fewer' : `+${devs.length - 6} more`}</button>` : ''}</div>
-        <div class="row fx-act"><button class="btn small soon" data-soon="Sends this fix to Patching for approval.">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div>
-      </div>
-      <div class="fx-reach" title="Devices this fix applies to"><b>${it.devs.size}</b><span>${it.devs.size === 1 ? 'device' : 'devices'}</span>${it.cves.size ? `<small>${plural(it.cves.size, 'CVE', 'CVEs')}</small>` : ''}</div>
-    </li>`;
-  };
+  const itemHTML = (it, i) => view.item(it, i, { model, ui, expanded });
+  const where = () => siteWhere(ctx, feed);   // Q8: a range said once, as Home's kicker (pages/where.js)
 
   function render() {
-    const s = feed.state, { items, info } = build();
-    const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
-    const ranRan = matchingRan(s), fragile = feed.devices().filter((v) => v.fragile).length;
-    const kevN = items.filter((x) => x.kev).length;
-    // cumulative reach of the first fixes
-    const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
-    const total = all.size || 1;
-    const chart = steps.length ? `<ol class="fx-steps" aria-label="How many devices the first fixes reach">${steps.map((st, i) => `<li><span class="n">${i + 1}</span><span class="lab" title="${esc(st.it.title)}">${esc(st.it.title)}</span>
-      <span class="track"><i class="prev" style="width:${((st.cum - st.add) / total) * 100}%"></i><i class="add lv-${levelClass(st.it.level)} ${st.it.sure ? '' : 'unsure'}" style="width:${(st.add / total) * 100}%"></i></span>
-      <span class="num">${st.cum}<small> of ${all.size}</small></span></li>`).join('')}</ol>` : '';
-    const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
-    const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
+    const d = planData(feed, model, filter);
+    const { s, items, info, ranRan, fragile, shownItems, cnt } = d;
+    const sw = said(ctx);   // SAFETY T08b (r2): while a Stop is out (not confirmed, or stopping), no stopped / ended words and no run-again
+    const k = { model, ui, where: where(), sw, he: heldEnd(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read
     const notes = [];
-    if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(model.uncheckedWhy(s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
+    if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(whyNot(ctx, model, s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
     if (fragile) notes.push(`${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`);
-    const html = `${totalsBlock()}
-      <div class="page-head"><div><h1>Fix first</h1><p>One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.</p></div>
-        ${items.length ? `<button class="btn small soon" data-soon="Sends the whole plan to Patching as one change for approval." >${svgIcon('patch')}Patch the top ${Math.min(5, items.length)}</button>` : ''}</div>
-      ${items.length ? `<section class="panel fx-hero" aria-label="Plan summary">
-        <div class="fx-sum"><div class="fx-big"><b>${items.length}</b><span>${items.length === 1 ? 'fix' : 'fixes'} in the plan</span></div>
-          <div class="fx-big${ranRan ? ' kev' : ''}"><b>${ranRan ? kevN : '—'}</b><span>fixes for known-exploited CVEs<small>${ranRan ? 'on the CISA list' : 'not checked in this scan'}</small></span></div>
-          <div class="fx-big"><b>${all.size}</b><span>of ${ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>have a finding or a match</small></span></div></div>
-        <div class="fx-chart"><h2>The first ${steps.length} ${steps.length === 1 ? 'fix reaches' : 'fixes reach'} ${steps[steps.length - 1].cum} of ${all.size} ${model.pl(all.size, 'device', 'devices')} that need attention</h2>${chart}</div></section>` : ''}
+    const html = `<div class="fx-grid"><div class="fx-main">${view.head(d, k)}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
-      <section class="panel fx-plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">
+      <section class="fx-plan" aria-label="The plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">
         <button data-f="all" aria-pressed="${filter === 'all'}">All ${items.length}</button><button data-f="kev" aria-pressed="${filter === 'kev'}">Known exploited ${cnt('kev')}</button>
         <button data-f="finding" aria-pressed="${filter === 'finding'}">Findings ${cnt('finding')}</button><button data-f="vuln" aria-pressed="${filter === 'vuln'}">Vulnerabilities ${cnt('vuln')}</button></div></div>
-        <div class="panel-b"><ol class="fx-list">${shownItems.map((it) => itemHTML(it, items.indexOf(it))).join('') || `<li class="fx-empty">${items.length ? 'Nothing in this view.' : (s.phase.live ? 'Nothing yet. Fixes appear here as the scan checks the devices.' : !ranRan ? `Nothing could be ranked: ${model.capFirst(model.uncheckedWhy(s))}. That is not the same as nothing found.${model.ON_LAN ? '' : ' Run the scan again to get a plan.'}` : 'Nothing to fix was found. That is not a promise the network is safe: the scan cannot see inside devices.')}</li>`}</ol></div></section>
-      ${info.length ? `<section class="panel fx-info"><div class="panel-h"><h2>Good to know</h2><span class="muted small">Not problems on their own</span></div><div class="panel-b"><ul>${info.map((it) => `<li>${sevMark('info', 'Info')}<div><b>${esc(it.title)}</b><p>${esc(it.text)} <span class="muted">${plural(it.devs.size, 'device', 'devices')}</span></p></div></li>`).join('')}</ul></div></section>` : ''}`;
-    // the frame refreshes #totals on its own: keep that node, compare the rest
-    const sig = html.replace(/<div class="totals"[\s\S]*?<\/div>\s*(?=<div class="page-head">)/, '');
-    if (sig === last) return; last = sig;
-    const tot = root.querySelector('#totals');
+        <div class="panel-b"><ol class="fx-list">${shownItems.map((it) => itemHTML(it, items.indexOf(it))).join('') || `<li class="fx-empty">${items.length ? 'Nothing in this view.' : (s.phase.live ? 'Nothing yet. Fixes appear here as the scan checks the devices.' : !ranRan ? `Nothing could be ranked: ${model.capFirst(whyNot(ctx, model, s))}. That is not the same as nothing found.${model.ON_LAN || actionsOff(ctx) ? '' : ' Run the scan again to get a plan.'}` : 'Nothing to fix was found. That is not a promise the network is safe: the scan cannot see inside devices.')}</li>`}</ol></div></section>
+      ${info.length ? `<section class="fx-info"><div class="panel-h"><h2>Good to know</h2><span class="muted small">Not problems on their own</span></div><div class="panel-b"><ul>${info.map((it) => `<li>${sevMark('info', 'Info')}<div><b>${esc(it.title)}</b><p>${esc(it.text)} <span class="muted">${plural(it.devs.size, 'device', 'devices')}</span></p></div></li>`).join('')}</ul></div></section>` : ''}</div>
+      ${view.why(d, k)}</div>`;
+    if (html === last) return; last = html;
     root.innerHTML = html;
-    if (tot) root.querySelector('#totals').replaceWith(tot);
   }
 
   root.addEventListener('click', (e) => {
@@ -82,5 +54,73 @@ export function mount(host, feed, ctx) {
   offs.push(feed.on('reset', () => { dirty = true; }));
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
   render(); dirty = false;
-  return { destroy() { clearInterval(timer); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-fix'); } };
+  const unslot = readSlot(ctx, () => { last = ''; render(); });   // T08b r2 MUST-1: a stop out on a run this view does not show
+  return { destroy() { unslot(); clearInterval(timer); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-fix'); }, stopChanged() { last = ''; render(); unslot.again(); } };   // T08b
 }
+
+// ----- data: the plan and its counts, no markup
+export function planData(feed, model, filter) {
+  const s = feed.state, items = buildPlan(feed, model), info = items.info;
+  const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
+  const ranRan = model.matchingRan(s), fragile = feed.devices().filter((v) => v.fragile).length;
+  const kevN = items.filter((x) => x.kev).length;
+  // cumulative reach of the first fixes
+  const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
+  const total = all.size || 1;
+  const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
+  const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
+  return { s, items, info, all, ranRan, fragile, kevN, steps, total, shownItems, cnt };
+}
+
+const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
+const numWord = (n) => WORDS[n] || String(n);
+// how a run ended, word for word as History says it (pages/history.js END; T01 N1): said only when it did not end done
+const END = { partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
+const endWord = (st) => (!st || st === 'done' || st === 'idle' || st === 'running' || st === 'starting' ? '' : (END[st] || 'Could not be read'));
+
+// ----- view: markup and words only (k = { model, ui, expanded } for an item; { model, ui, where } for the head and the panel)
+export const view = {
+  // the kicker (page · site, range), the plan's own count as the headline (one highlighted phrase), one sub line
+  head(d, k) {
+    const { esc } = k.ui, n = d.items.length;
+    const end = k.he ?? endWord(d.s.run && d.s.run.state);   // T08b: a Stop is out, never "Stopped"; r6: Checking… before the first slot read
+    const first = n ? `${numWord(n)} ${n === 1 ? 'fix' : 'fixes'} ${end ? 'from what the scan found' : 'in the plan'}.` :   // 3B: a run that ended short says where the fixes came from
+      !d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.';   // review d4d5693c SHOULD-2
+    const kev = d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
+    return `<p class="fx-kicker">Fix first · ${esc(k.where)}${end ? ` · <b class="fx-end">${esc(end)}</b>` : ''}</p>
+      <h1 class="fx-h">${n ? `<span class="hl">${esc(first)}</span>` : esc(first)}</h1>
+      <p class="fx-sub">One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.${esc(kev)}</p>`;
+  },
+  // "Why these": the plan's three figures, how far the first fixes reach, and the two ways on
+  why(d, k) {
+    const { model, ui } = k, { esc, svgIcon } = ui, { levelClass } = model;
+    const { s, items, all, ranRan, kevN, steps, total } = d;
+    if (!items.length) return '<aside class="fx-why" aria-label="Why these fixes"><h2>The plan</h2><p class="steel">Fixes appear here once the scan finds something to fix.</p></aside>';
+    const chart = `<ol class="fx-steps" aria-label="How many devices the first fixes reach">${steps.map((st, i) => `<li><span class="n">${i + 1}</span><span class="lab" title="${esc(st.it.title)}">${esc(st.it.title)}</span>
+      <span class="track"><i class="prev" style="width:${((st.cum - st.add) / total) * 100}%"></i><i class="add lv-${levelClass(st.it.level)} ${st.it.sure ? '' : 'unsure'}" style="width:${(st.add / total) * 100}%"></i></span>
+      <span class="num">${st.cum}<small> of ${all.size}</small></span></li>`).join('')}</ol>`;
+    return `<aside class="fx-why" aria-label="Why these fixes"><h2>Why ${items.length === 1 ? 'this one' : `these ${numWord(items.length).toLowerCase()}`}</h2>
+      <div class="fx-sum"><div class="fx-big"><b>${items.length}</b><span>${items.length === 1 ? 'fix' : 'fixes'} in the plan</span></div>
+        <div class="fx-big${ranRan ? ' kev' : ''}"><b>${ranRan ? kevN : '—'}</b><span>fixes for known-exploited CVEs<small>${ranRan ? 'on the CISA list' : 'not checked in this scan'}</small></span></div>
+        <div class="fx-big"><b>${all.size}</b><span>of ${ui.fmt(model.totals(s).devices)} ${model.pl(model.totals(s).devices, 'device', 'devices')}<small>have a finding or a match</small></span></div></div>
+      <div class="fx-chart"><h3>The first ${steps.length} ${steps.length === 1 ? 'fix reaches' : 'fixes reach'} ${steps[steps.length - 1].cum} of ${all.size} ${model.pl(all.size, 'device', 'devices')} that need attention</h3>${chart}</div>
+      <div class="fx-why-f"><button class="btn soon" data-soon="Sends the whole plan to Patching as one change for approval.">${svgIcon('patch')}Patch the top ${Math.min(5, items.length)}</button><a class="btn" href="#/reports">Reports</a></div></aside>`;
+  },
+  item(it, i, { model, ui, expanded }) {
+    const { esc, sevMark, kevTag } = ui, { levelClass } = model;
+    const devs = [...it.devs], open = expanded.has(it.key), shown = open ? devs : devs.slice(0, 6), unsure = !it.sure;
+    const cves = [...it.cves];
+    return `<li class="fx-item ${unsure ? 'unsure' : ''} lv-${levelClass(it.level)}" data-key="${esc(it.key)}">
+      <div class="fx-rank" aria-label="Step ${i + 1}">${i + 1}</div>
+      <div class="fx-body">
+        <h3>${esc(it.title)}</h3>
+        <p><b class="steel">What to do:</b> ${esc(it.text)}</p>
+        <div class="row fx-tags">${sevMark(it.level)}${it.kev ? kevTag() : ''}${unsure ? '<span class="conf">not confirmed</span>' : ''}${it.kind === 'finding' ? '<span class="fx-kind">Finding</span>' : '<span class="fx-kind">Known vulnerabilities</span>'}
+          ${cves.length ? `<span class="chips fx-cves">${cves.slice(0, 4).map((c) => `<button class="chip btnchip mono" data-cve="${esc(c)}">${esc(c)}</button>`).join('')}${cves.length > 4 ? `<span class="chip">+${cves.length - 4} more</span>` : ''}</span>` : ''}
+          <span class="chips fx-devs">${shown.map(([id, nm]) => `<button class="chip btnchip mono" data-dev="${esc(id)}">${esc(nm)}</button>`).join('')}${devs.length > 6 ? `<button class="chip btnchip fx-more" data-more="${esc(it.key)}" aria-expanded="${open}">${open ? 'Show fewer' : `+${devs.length - 6} more`}</button>` : ''}</span></div>
+      </div>
+      <div class="fx-reach" title="Devices this fix applies to"><b>${it.devs.size}</b><span>${it.devs.size === 1 ? 'device' : 'devices'}</span>${it.cves.size ? `<small>${plural(it.cves.size, 'CVE', 'CVEs')}</small>` : ''}</div>
+    </li>`;
+  },
+};

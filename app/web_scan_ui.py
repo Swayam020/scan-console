@@ -34,6 +34,7 @@ from app.console import Console, console
 from app.manager import RunInProgress, StaleAnswer, ToolLeftRunning, stop_fields
 from app.scanprogress import progress_fields
 from app.security import check_token
+from app.web_scans import A_SCAN_STARTING, ANOTHER_CONSOLE
 from app.web_ui import NO_STORE, _json, _no_constant, _status
 from scanengine.site import SiteError, load_site
 
@@ -72,7 +73,7 @@ def _strict(value):
 def scan(request: Request, token: str = Form(default=""), action: str = Form(default=""),
          ack: str = Form(default=""), cidr: str = Form(default=""), site: str = Form(default=""),
          answer: str = Form(default=""), run: str = Form(default="")):
-    """One click. 202 `{run_id}`; 409 `{error: running, site, run_id}` while any scan runs; 409
+    """One click. 202 `{run_id}`; 409 `{error: running, site, run_id, detail}` while any scan runs; 409
     `{error: stale, detail}` when the click does not match the held answer; 403 without the token.
     `action=stop`: `_stop` (202 `{stopped, status}`, 400 `fields`, 409 with the reason)."""
     c = console(request)
@@ -94,9 +95,13 @@ def scan(request: Request, token: str = Form(default=""), action: str = Form(def
     except ToolLeftRunning as exc:          # a failed stop's tool still alive (O-1): the fixed sentence
         return _answer(409, {"error": "running", "site": exc.site, "run_id": exc.run_id, "detail": str(exc)})
     except RunInProgress as exc:
-        # the names, never the text: a SlotBusy (another console's start) has neither, and its
-        # message would read "site None is already running" (null here is "not known")
-        return _answer(409, {"error": "running", "site": exc.site, "run_id": exc.run_id})
+        # item 9: a plain line the page shows (it showed "out of date" for every refusal), worded as the
+        # classic start route words it (web_scans.py): the manager's own sentence when both names are
+        # known; else "a scan is starting" for this console's slot, "another console's" otherwise (a
+        # SlotBusy), never "site None" (null here is "not known"). No fact beyond the names.
+        known = exc.site is not None and exc.run_id is not None
+        line = str(exc) if known else A_SCAN_STARTING if exc.here is True else ANOTHER_CONSOLE
+        return _answer(409, {"error": "running", "site": exc.site, "run_id": exc.run_id, "detail": line})
     except OSError as exc:                  # the launch failed: never cached, the path not shown
         LOG.error("quickstart call could not be started: %s", exc)
         return _answer(500, {"error": "failed", "detail": START_FAILED})
@@ -176,7 +181,8 @@ def _phase_and_held(manager) -> tuple[dict, dict | None]:
 def state(request: Request):
     """`{phase, site, run_id, here, answer, answer_id, log_tail, run}` (spec §5.2), plus this
     console's own slot's stop fields `kind, stoppable, stopping, stop_failed, stop_phase` (P2 §7.2;
-    for anything else None/False/False/False/None), and `stop_note`: the sentence while a failed
+    for anything else None/False/False/False/None, except `stopping` True and the stop's `kind` on an
+    idle or answered phase while this console's stop is still answering, T08b r3), and `stop_note`: the sentence while a failed
     stop's tool lives on or cannot be checked (O-1), else null."""
     if request.url.query:
         raise HTTPException(status_code=400, detail=NO_QUERY, headers=NO_STORE)

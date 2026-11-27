@@ -1,0 +1,6 @@
+/* empty.css: the dashed outlines of the empty History, Reports and Settings views (empty.js; card.md "Patterns": a dashed
+   outline where a section would hold a picture or a report page). Tokens only; every rule under .es-page. */
+.es-page .ese-go { margin-top: 14px; }
+.es-page .rp-card.ese-dash { border: 1.5px dashed var(--rule); background: transparent; gap: 10px; }
+.es-page .ese-h { margin: 0; }
+.es-page .ese-sheet { min-height: 320px; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--steel); border: 1.5px dashed var(--rule); border-radius: 6px; font-size: .875rem; }

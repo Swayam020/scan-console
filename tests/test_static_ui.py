@@ -22,7 +22,9 @@ def _ui_files(*suffixes):
 
 def test_the_ui_files_exist():
     for name in ("frame.js", "model.js", "icons.js", "ledger.js", "feed.js", "catalog.js", "tokens.css", "css/app.css",
-                 "dash/flow-2d/main.js", "dash/flow-2d/style.css", "pages/plan.js", "fonts/OFL-sora.txt"):
+                 "dash/flow-2d/main.js", "dash/flow-2d/style.css", "dash/atlas/main.js", "dash/atlas/style.css", "dash/atlas/scene.js",
+                 "pages/map.js", "pages/map.css", "pages/plan.js",
+                 "fonts/OFL-sora.txt"):
         assert (UI / name).is_file(), name
     assert len(list((UI / "pages").glob("*.js"))) >= 10
 
@@ -71,7 +73,9 @@ def test_the_analyst_bundle_is_not_under_static():
 def test_the_frame_imports_analyst_only_on_loopback():
     frame = (UI / "frame.js").read_text()
     assert "analyst/pipeline/main.js" in frame and "route === 'analyst' && !LAN" in frame
-    assert "...(LAN ? [] : [{ id: 'analyst'" in frame
+    plat = frame[frame.index("const PLATFORM = { group: 'platform'"):frame.index("const NAV = [")]
+    assert "tab('analyst', 'Analyst portal', { team: true })" in plat and "...(LAN ? [] : [PLATFORM])," in frame   # T06b: the portal sits in the Platform group, left out of the LAN nav
+    assert frame.count("tab('analyst'") == 1
     assert "feed.play" not in frame and "feed.seek" not in frame and "feed.restart" not in frame
 
 
@@ -100,17 +104,37 @@ REQUEST_API = re.compile(REQUEST_API.pattern + r"""|\bnew\s+Audio\b|\blocation\s
 REQUEST_API_ALLOWED = {}
 # Exact statements a file may keep although the scan would flag them, with the reason.
 ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();"],      # the site picker reloads the page on the same origin with ?site=
-                    # P2-AFTER-START-26N: the Scan page opens this console's own run page once (same origin, a GET)
-                    "page.js": ["location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));"]}
-HELPERS = ("getJSON", "headOk", "postForm", "postAnswer")     # postAnswer: P2's run-page Stop (loopback bundle only)
+                    # P2-AFTER-START-26N, P2b: the Scan page opens this console's own run on the live dashboard once (same origin, a GET)
+                    "page.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"],
+                    # T03 (pen Q2): the Advanced form opens the run it started on the live dashboard, the same statement
+                    "advanced.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"]}
+# postAnswer: P2's run-page Stop; getPage, postPage: T03's Advanced form (all three loopback bundle only)
+HELPERS = ("getJSON", "headOk", "postForm", "postAnswer", "getPage", "postPage")
 # the exact URL templates a helper may be called with (loopback-only ones are the report POST and the analyst imports)
 URL_OK = (r"'/api/sites'",
           r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed`",
+          # P2b: the live poll, with its cursor (sinceQuery: '' or ?since=<the encoded cursor>, pinned in test_ui_live_static.py)
+          r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed\$\{sinceQuery\(\)\}`",
+          # P2b Home: each network's finished scans (pages/home.js)
+          r"`/api/runs/\$\{encodeURIComponent\(site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",
+          r"`/api/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",     # P2b History
           r"`\$\{runBase\(\)\}/report`", r"`\$\{runBase\(\)\}/report\.pdf`",
           r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`",
-          r"'/ui/scan'", r"'/api/scan/state'")             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
+          r"'/ui/scan'", r"'/api/scan/state'",             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
+          # T03: the Advanced form (app/static_analyst/scan/advanced.js): the classic page with only a site and a profile, and its POST
+          r"`/scans/new\?site=\$\{encodeURIComponent\(q\.site\)\}&profile=\$\{encodeURIComponent\(q\.profile\)\}`", r"'/scans'")
+# T03 S1 (safety review fa05582c): the two page templates each belong to one helper, and the two page helpers take only them
+# (pen Q4: the 30 s wait is for GET /scans/new only; '/scans' is the start's POST only). URL_OK alone accepts any listed
+# template for any helper.
+SCANS_NEW = URL_OK[-2]
+URL_ONLY_FOR = {SCANS_NEW: "getPage", r"'/scans'": "postPage"}
+HELPER_ONLY = {"getPage": (SCANS_NEW,), "postPage": (r"'/scans'",)}
 IMPORT_OK = (r"'\./[A-Za-z0-9_./-]+\.js'", r"'\.\./[A-Za-z0-9_./-]+\.js'", r"`\./pages/\$\{route\}\.js`", r"`\./dash/\$\{VERSION\}/main\.js`",
-             r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'")
+             r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'",
+             r"'/static/ui/analyst/scan/uistop\.js'",                # P2b: the new console's Stop (loopback bundle)
+             r"'/static/ui/analyst/scan/slotstate\.js'",             # T06b-2: the scan slot at boot (loopback bundle; frame.js, never on LAN)
+             r"'/static/ui/analyst/scan/stopslot\.js'",              # T08b r2: a stop out anywhere (loopback bundle; pages/unconfirmed.js, never on LAN)
+             r"'/static/ui/analyst/scan/advanced\.js'")              # T03 N8: page.js loads the Advanced form only for its route
 SCAN_PAGE_DIR = APP_DIR / "static_analyst" / "scan"      # P3 Task 4: the scan page, loopback only, scanned like the UI
 
 
@@ -154,9 +178,23 @@ def _helper_misuse(text):
                 problems.append(f"{name} used other than as a direct call")
     for name in HELPERS:
         for arg in _call_args(rest, name):
-            if not any(re.fullmatch(p, arg) for p in URL_OK):
+            ok = [p for p in URL_OK if re.fullmatch(p, arg)]
+            if not ok or any(URL_ONLY_FOR.get(p, name) != name for p in ok) or (name in HELPER_ONLY and not set(ok) & set(HELPER_ONLY[name])):
                 problems.append(f"{name}({arg})")
     return problems
+
+
+def test_the_audit_holds_each_page_template_to_its_own_helper():
+    """T03 S1: the misuses the safety review names are caught, and the two real calls pass."""
+    q = "`/scans/new?site=${encodeURIComponent(q.site)}&profile=${encodeURIComponent(q.profile)}`"
+    assert assert_ok(f"const r = await getPage({q});") and assert_ok("const r = await postPage('/scans', body);")
+    for bad in ("getPage('/api/sites')", "getPage('/ui/scan')", "postPage('/api/scan/state', b)", "postForm('/scans', b)",
+                f"getJSON({q})", f"postPage({q}, b)", "getPage('/scans')"):
+        assert _helper_misuse(bad), bad
+
+
+def assert_ok(text):
+    return not _helper_misuse(text)
 
 
 def test_every_request_goes_through_net_js_with_an_allow_listed_url():
@@ -166,7 +204,7 @@ def test_every_request_goes_through_net_js_with_an_allow_listed_url():
         text = f.read_text()
         scan_page = f.parent == SCAN_PAGE_DIR
         if f.name == "net.js":
-            assert text.count("fetch(") == 4, "net.js holds exactly the four helpers' fetch calls"
+            assert text.count("fetch(") == 6, "net.js holds exactly the six helpers' fetch calls"
             continue
         if f.name not in REQUEST_API_ALLOWED:
             scanned = text
@@ -192,7 +230,7 @@ def test_lan_reachable_files_carry_no_scan_urls():
         raw = f.read_text(errors="replace")
         assert "/ui/scan" not in raw and "/api/scan" not in raw, f
     page = (SCAN_PAGE_DIR / "page.js").read_text()
-    assert "postForm('/ui/scan'" in page and "getJSON('/api/scan/state')" in page
+    assert "postAnswer('/ui/scan'" in page and "getJSON('/api/scan/state')" in page
 
 
 def test_frame_imports_the_scan_page_only_on_loopback():
@@ -232,9 +270,14 @@ def test_net_js_gives_every_request_a_timeout():
 def test_csv_and_analyst_urls_are_loopback_only():
     assert "${ctx.lan ? '' : `<a class=\"btn small\" href=\"/runs/" in (UI / "pages" / "vulns.js").read_text()
     for f in UI.rglob("*.js"):
-        if f.name != "frame.js" and f.name != "model.js":
+        if f.name != "frame.js" and f.name != "model.js" and f != UI / "pages" / "unconfirmed.js":
             assert "/static/ui/analyst/" not in f.read_text(), f
     assert "!LAN" in (UI / "frame.js").read_text()
+    # T08b r2 (MUST-1): pages/unconfirmed.js names one analyst module, the loopback slot read, only behind its LAN return
+    u = (UI / "pages" / "unconfirmed.js").read_text()
+    assert u.count("/static/ui/analyst/") == 1 and u.count("import('/static/ui/analyst/scan/stopslot.js')") == 1
+    rs = u[u.index("export function readSlot(ctx, then) {"):]
+    assert rs.index("  if (!ctx || ctx.lan) return stop;\n") < rs.index("import('/static/ui/analyst/scan/stopslot.js')")
 
 
 # -- pins for the fix round (C1, I1-I5, M4) ----------------------------------------------------------------------
@@ -248,7 +291,7 @@ def test_pin_c1_report_word_follows_the_probe_and_head_routes_exist():
 
 def test_pin_i1_lan_never_routes_to_analyst():
     frame = (UI / "frame.js").read_text()
-    assert "(LAN && route === 'analyst')" in frame and "?.label || 'Dashboard'" in frame
+    assert "(LAN && route === 'analyst')" in frame and "|| {}).label || 'Overview');" in frame       # T06: tabLabel never throws on a route without a tab
     assert frame.count("NAV.find((n) => n.id === route).label") == 0
 
 
@@ -268,7 +311,7 @@ def test_pin_i3_ports_need_the_ports_area_checked():
 
 
 def test_pin_i4_the_scene_end_word_follows_the_run_state():
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "interrupted: 'Interrupted'" in flow and "failed: 'Failed'" in flow and "imported: 'Imported'" in flow
     assert "'interrupted', 'failed', 'imported'" in (UI / "model.js").read_text()
     assert "198.51.100.11" not in flow
@@ -290,8 +333,8 @@ def test_pin_m2_the_fetch_times_out_and_the_shell_has_a_watchdog():
 
 # -- fix round 2 ---------------------------------------------------------------------------------------------
 def test_pin_r2_the_end_word_is_sized_for_its_slot():
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
-    assert "measure(word, c) <= room" in flow and "w: W - pad * 2 - 76" in flow and "w: W - pad * 2 - 54" not in flow
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the big word takes the largest size that fits its slot
+    assert "measure(word, c) <= room" in flow and "const room = gateText.clientWidth" in flow
 
 
 def test_pin_r4_area_words_keep_their_capitals():
@@ -325,7 +368,7 @@ def test_pin_r8_the_watchdog_never_overwrites_a_rendered_page():
 
 
 def test_pin_r9_an_unchecked_area_is_not_headed_none_matched():
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()
     assert "Not checked for known vulnerabilities" in flow and "M.matchingRan(s) ?" in flow
 
 
@@ -334,9 +377,26 @@ def test_pin_r10_per_device_ports_need_the_ports_area_checked():
         assert "model.portsChecked(feed.state) ? v.open_ports : '—'" in (UI / name).read_text(), name
 
 
-def test_pin_r11_the_live_tag_shows_only_on_a_live_run():
+def test_pin_r11_the_bands_live_sign_shows_only_on_a_live_run():
+    """P2 R11 [H], re-anchored at T12 (pen ruling 27 Nov): since T06 every working tab carries a fixed "Live" tag (the tab works
+    today: no title or aria text says so, none added), so the live-run sign is the band's pulsing dot. It is drawn only on
+    feed.state.phase.live; the failed and stopping lines never draw it. The tab tag names no scan. ("Live" on idle tabs: G3.)"""
     frame = (UI / "frame.js").read_text()
-    assert "feed.state.phase?.live ? '<span class=\"tag live\">Live</span>'" in frame
+    upd = frame[frame.index("function updateStatus() {"):]
+    upd = upd[:upd.index("\n}\n")]
+    assert "  const s = feed.state," in upd
+    assert upd.count("live-dot") == 1
+    assert "${s.phase.live ? '<span class=\"live-dot\"></span>' : statusDot(s.run.state)}" in upd
+    # r11 b (fix-reader SHOULD): the band's other dot, statusDot, never returns the live sign for any state: one fixed span of the
+    # still stat-dot class, its colour from DOT, whose values are colour keys only (the pulse is .live-dot's alone)
+    assert "const statusDot = (state) => `<span class=\"stat-dot ${DOT[state] || 'idle'}\"></span>`;" in frame
+    dots = next(l for l in frame.splitlines() if l.startswith("const DOT = {"))
+    assert set(re.findall(r":\s*'([^']*)'", dots)) <= {"ok", "warn", "bad", "signal"} and "live" not in dots
+    assert frame.count("const statusDot") == 1 and frame.count("const DOT =") == 1
+    assert frame.count("$('#status-text').innerHTML") == upd.count("$('#status-text').innerHTML") == 4   # the band is written only here
+    tag = next(l for l in frame.splitlines() if l.startswith("const tagOf = "))
+    assert '<span class="nv-s live">Live</span>' in tag and not re.search(r"(?i)scan|running|in progress|looking", tag)
+    assert 'class="tag live"' not in frame
     assert 'aria-label="Map of your network"' in frame and "Live view of your networks" not in frame
 
 
@@ -370,8 +430,9 @@ def test_n2_one_helper_words_why_the_check_did_not_run():
     model = (UI / "model.js").read_text()
     assert "this scan did not check for known vulnerabilities" in model and "this scan ended before the check for known vulnerabilities ran" in model
     assert "['done', 'partial', 'imported'].includes(state.run?.state)" in model and "the check for known vulnerabilities could not finish" in model
-    for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/flow-2d/main.js"):
-        assert "uncheckedWhy" in (UI / name).read_text(), name
+    for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/atlas/main.js"):
+        t = (UI / name).read_text()   # T08b: a page may reach it through pages/unconfirmed.js whyNot, which calls it unless the stop was not confirmed
+        assert "uncheckedWhy" in t or "whyNot(ctx, model, s)" in t or (name == "ledger.js" and "whyNot(ctx, model, feed.state)" in t), name   # T07d: the ledger too
 
 
 # The only places the three phrases may appear: the helper's own body, and these exemptions (file, a substring of the exact line, why).
@@ -402,8 +463,9 @@ def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
 
 
 def test_i_a_the_run_again_halves_are_loopback_only():
-    assert "model.ON_LAN ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()
+    assert "model.ON_LAN || actionsOff(ctx) ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()   # T08b: nor while a Stop is out
     assert "M.ON_LAN ? '' : ' Run a full scan to see them.'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "${M.ON_LAN ? '' : ' Run a full scan to see them.'}" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: back on Live
 
 
 def test_n3_the_status_dot_pulses_only_while_live():
@@ -540,8 +602,8 @@ def test_no_quoted_string_holds_a_template_substitution():
 def test_5b_the_three_notes_use_the_one_helper():
     for name in ("pages/fix.js", "pages/vulns.js", "pages/devices.js"):
         text = (UI / name).read_text()
-        assert "did not finish" not in text and "uncheckedWhy" in text, name
-    assert "model.capFirst(model.uncheckedWhy(s))}, so only findings are ranked here" in (UI / "pages" / "fix.js").read_text()
+        assert "did not finish" not in text and ("uncheckedWhy" in text or "whyNot(ctx, model, s)" in text), name   # T08b: whyNot wraps it
+    assert "model.capFirst(whyNot(ctx, model, s))}, so only findings are ranked here" in (UI / "pages" / "fix.js").read_text()   # T08b: whyNot wraps it
 
 
 def test_5b_a_fixture_kind_without_vulns_data_plants_no_vuln_finding(tmp_path):
@@ -584,8 +646,8 @@ def test_5c_the_helper_names_the_check():
 
 
 def test_5c_the_prefix_does_not_repeat_the_area():
-    assert "`<p class=\"steel\">Not checked: ${esc(model.uncheckedWhy(feed.state))}." in (UI / "frame.js").read_text()
-    assert "Not checked: ${esc(model.uncheckedWhy(feed.state))}</span>`" in (UI / "ledger.js").read_text()
+    assert "`<p class=\"steel\">Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}." in (UI / "frame.js").read_text()   # T07d: a Stop out says its words
+    assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in (UI / "ledger.js").read_text()
     assert "lan = feed.devices()" not in (UI / "pages" / "fix.js").read_text()
 
 
@@ -710,7 +772,7 @@ def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
 
 
 def test_5e_i2_no_device_list_reads_not_checked():
-    assert "noDevs ? 'Not checked in this scan' : 'None found'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "noDevs ? 'Not checked in this scan' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
     frame = (UI / "frame.js").read_text()
     assert "totals(s).devices == null ? 'Devices: not checked in this scan.'" in frame
     reports = (UI / "pages" / "reports.js").read_text()
@@ -762,7 +824,7 @@ def test_5e_m4_a_ruled_out_row_is_a_tier_and_counts_nowhere():
 
 def test_5e_m5_live_wording_is_gated_on_phase_live():
     assert "feed.state.phase.live ? 'Devices appear here the moment they answer.'" in (UI / "ledger.js").read_text()
-    assert "live ? '<tspan class=\"f2-cap-dim\"> · looking</tspan>'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "s.phase.live && !halting ? ' · looking' : ''" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: and never while stopping
     settings = (UI / "pages" / "settings.js").read_text()
     assert "found${st.phase.live ? ' so far' : ''}" in settings and "st.phase.live ? 'No networks found yet." in settings
 
@@ -814,7 +876,8 @@ def test_5e_p1_a_level_row_reads_a_dash_when_the_check_did_not_run():
 
 
 def test_5e_l_csv_is_not_offered_on_lan():
-    assert "${ctx.lan ? '' : '<button data-soon=\"Every match as a CSV file.\">CSV</button>'}" in (UI / "pages" / "reports.js").read_text()
+    # B1 Reports (ui-3): the CSV is a real link now (/runs/{site}/{run}/cves.csv), still never on LAN, and only for a run that checked
+    assert "const csv = !ctx.lan && ran ? `<a class=\"btn rp-btn\" href=\"${base}/cves.csv\" download>CSV</a>` : '';" in (UI / "pages" / "reports.js").read_text()
 
 
 def test_5e_plurals_use_the_one_helper():
@@ -826,11 +889,11 @@ def test_5e_plurals_use_the_one_helper():
 
 # -- Task 5e review round (5e-2) ----------------------------------------------------------------------------------
 def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "const noDevs = ended && M.totals(s).devices == null;" in flow
-    assert "${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}" in flow                        # the phone banks
-    assert "if (noDevs) lab += `<text class=\"f2-tray-n\" x=\"${x}\" y=\"${cy + 4}\">Not checked in this scan</text>`;" in flow   # the folded levels line
-    assert "x + full <= room" in flow and "None at the other levels" in flow              # the folded line fits or shortens
+    assert "${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}" in flow                        # the big device count after the run
+    assert "const levels = noDevs ? 'Not checked in this scan.'" in flow                              # the levels line
+    assert "None at the other levels" in flow                    # an HTML line wraps, so the SVG fit check (x + full <= room) has no Atlas form
     assert "filter((n) => n.id !== 'external' && n.id !== 'other').length" in flow                  # item 13
 
 
@@ -856,7 +919,8 @@ def test_5e2_plurals_at_the_listed_sites():
                          ("pages/vulns.js", "model.pl(list.length, 'CVE', 'CVEs')} shown"), ("ledger.js", "model.pl(t.matches, 'match', 'matches')"),
                          ("pages/settings.js", "ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found"),
                          ("pages/patching.js", "ctx.model.pl(kevFix, 'fix', 'fixes')"), ("pages/patching.js", "ctx.model.pl(selCves.size, 'CVE', 'CVEs')"),
-                         ("pages/services.js", "ctx.model.pl(n, 'device', 'devices')} found on your networks"), ("pages/fix.js", "model.pl(all.size, 'device', 'devices')} that need attention")):
+                         ("pages/services.js", "model.pl(withPorts, 'device', 'devices')} with open ports"),   # T11b: the catalogue's site became the head figure
+                         ("pages/fix.js", "model.pl(all.size, 'device', 'devices')} that need attention")):
         assert needle in (UI / name).read_text(), (name, needle)
 
 
@@ -886,7 +950,7 @@ def test_5e2_a_possible_only_device_says_no_confirmed_or_likely_vulnerability():
 
 def test_5e2_the_fallback_stubs_follow_the_page_rules():
     frame = (UI / "frame.js").read_text()
-    assert "LAN ? '' : '<button class=\"btn small\" data-soon=\"Exports every match as a CSV file" in frame
+    assert "LAN || heldWords(PAGE_CTX) ? '' : '<button class=\"btn small\" data-soon=\"Exports every match as a CSV file" in frame   # SAFETY sweep B1
     assert "${fmt(totals(feed.state).devices)}</td>" in frame and "!model.matchingRan(feed.state) ? 'Not checked' : v.possible.length" in frame
 
 
@@ -895,7 +959,7 @@ def test_5e3_the_baseline_words_for_each_end_state():
     mon = (UI / "pages" / "monitoring.js").read_text()
     assert "['stopped', 'interrupted'].includes(rs) ? 'Stopped part way: not a full baseline'" in mon
     assert "['failed', 'unreadable'].includes(rs) ? 'Did not finish: not a full baseline' : 'This scan is the baseline'" in mon
-    assert "${baseWord}" in mon and "stopped ? 'Stopped" not in mon
+    assert "${esc(baseWord)}" in mon and "stopped ? 'Stopped" not in mon
 
 
 def test_5e3_the_small_fixes():
@@ -907,7 +971,7 @@ def test_5e3_the_small_fixes():
     assert "${noDev ? 'not checked' : ST.map(" in devices and "(noDev ? '' : chip('all', 'All'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}" in frame            # the minibar of the stub list
-    assert "'None at the other levels'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "'None at the other levels'" in (UI / "dash" / "atlas" / "main.js").read_text()
 
 
 def test_next94_ma_a_made_report_shows_even_when_the_re_read_fails():
@@ -973,20 +1037,75 @@ def test_the_narrow_nav_strip_scrolls_without_a_drawn_scrollbar():
     assert "overflow-x: auto;" in side.group(1) and "scrollbar-width: none;" in side.group(1), side.group(1)
 
 
-def test_dashboard_card_links_to_the_run_page():
-    """P2 R7: the dashboard's card for this console's own run is the run page's link: no call button, no POST from it;
+def test_dashboard_card_links_to_the_live_dashboard():
+    """P2 R7, P2b: the dashboard's card for this console's own run is its live dashboard's link (never the classic run page): no call button, no POST from it;
     another console's run keeps the outside card. postAnswer (the stop's helper) is the loopback bundle's only."""
     frame = (UI / "frame.js").read_text()
     draw = next(l for l in frame.splitlines() if l.startswith("const drawScanCard"))
     assert "scanMod.runCard(scanState)" in draw and "postForm" not in draw and "postAnswer" not in draw
+    assert "scanState.run_id !== boot.run?.id" in draw                 # P2b: never over the run the page shows
     page = (SCAN_PAGE_DIR / "page.js").read_text()
-    run_card = page[page.index("export function runCard(st)"):]
+    run_card = page[page.index("export function runCard(st, page = false)"):]      # B1: page = true only on the Scan page itself
     run_card = run_card[:run_card.index("\n}\n")]
-    assert "st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st)" in run_card
+    assert "st && st.here === true && st.site ? (page ? ownRunScreen(st) : ownRunLine(st)) : scanningCard(st)" in run_card
     own = page[page.index("function ownRunLine(st)"):]
     own = own[:own.index("\n}\n")]
-    assert "Your scan is running" in own and '<a class="btn small" href="/runs/' in own
+    assert "Your scan is running" in own and '<a class="btn small" href="/ui?site=' in own and "/runs/" not in own
     assert "data-call" not in own and "callBtn" not in own and "send(" not in own
     users = [f.name for f in list(UI.rglob("*.js")) + list(SCAN_PAGE_DIR.rglob("*.js"))
              if "postAnswer(" in f.read_text() and f.name != "net.js"]
-    assert users == ["runstop.js"], users
+    assert sorted(users) == ["page.js", "runstop.js", "uistop.js"], users   # the two Stops (P2b) and the Scan page's click (item 9), loopback bundle
+
+
+# -- T06A review (27 Nov): print keeps the run-state words; every font carries its licence; the CSS fetches nothing outside ----------
+def _css_block(css, head):
+    start = css.index(head)
+    depth = 0
+    for i in range(start, len(css)):
+        if css[i] == "{":
+            depth += 1
+        elif css[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return css[start:i + 1]
+    raise AssertionError(f"{head} is not closed")
+
+
+def test_t06a_print_never_hides_the_run_state_words():
+    """MUST-1: the top bar is the only place some pages say how the run ended (stopped, partly finished, the failed-stop line),
+    so print keeps it as a plain header and hides only its controls."""
+    block = _css_block((UI / "css" / "app.css").read_text(), "@media print {")
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", block):
+        if "display: none" not in body and "visibility: hidden" not in body:
+            continue
+        for one in (re.sub(r"\s*([>+~])\s*", r" \1 ", x.strip()) for x in sel.split(",")):   # ".top>*" reads as ".top > *" (T07 review NIT-3)
+            last = one.split()[-1]
+            assert last not in (".top", "header", ".status", "#status", ".ui-stop"), one
+            assert not (".top" in one and last.lstrip(">") in ("*", "")), one      # no blanket hide of the bar's children
+            assert "status-row" not in one and "status-text" not in one and not last.startswith(".ui-stop-line"), one
+    assert ".top { display: flex !important;" in block
+    html = (APP_DIR / "templates" / "ui.html").read_text()
+    top = html[html.index('<header class="top">'):html.index("</header>")]
+    assert 'id="status-text"' in top
+
+
+def test_t06a_every_font_has_its_licence_and_the_css_fetches_nothing_outside():
+    """SHOULD-4: a woff2 never ships without its OFL file, every @font-face url exists, and no stylesheet imports or loads a URL."""
+    fonts = UI / "fonts"
+    woffs = sorted(fonts.glob("*.woff2"))
+    assert woffs
+    for f in woffs:
+        family = f.stem.split("-")[0].lower()
+        assert (fonts / f"OFL-{family}.txt").is_file(), f.name
+    tokens = (UI / "tokens.css").read_text()
+    faces = re.findall(r"@font-face\s*\{[^}]*\}", tokens)
+    assert len(faces) >= 7
+    for face in faces:
+        urls = re.findall(r"url\(\s*['\"]?([^'\")]+)", face)
+        assert urls, face
+        for u in urls:
+            assert (UI / u).is_file(), u
+    for f in _ui_files(".css"):
+        text = f.read_text()
+        assert "@import" not in text, f
+        assert not re.search(r"url\(\s*['\"]?(?:https?:)?//", text), f

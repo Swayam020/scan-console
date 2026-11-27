@@ -11,7 +11,7 @@ from fastapi.responses import RedirectResponse
 
 from app.console import console
 from app.security import check_token
-from app.web_runs import _run_dir, _status
+from app.web_runs import ANALYSIS, _held, _run_dir, _status
 from scanengine import analyst
 from scanengine.run import RUN_ID_RE
 from scanengine.site import SiteError, load_site
@@ -88,6 +88,9 @@ def start_analyst(request: Request, site: str, run_id: str, token: str = Form(de
     c = console(request)
     check_token(c, token)
     run_dir = _run_dir(c, site, run_id)
+    # NEXT 165 b S2: the analyst writes into the run folder; not while a stop of this run failed or is still out
+    if (held := _held(c, site, run_id, ANALYSIS)) is not None:
+        raise HTTPException(status_code=409, detail=held)
     if _status(c, site, run_id)["state"] == "running":
         raise HTTPException(status_code=409, detail=f"run {site}/{run_id} is still running")
     try:
@@ -128,6 +131,9 @@ def _cite_link(site: str, run_id: str, cite: str) -> str | None:
 @router.get("/runs/{site}/{run_id}/analyst")
 def analyst_page(request: Request, site: str, run_id: str):
     c = console(request)
+    # 165 d: the notes page is the analysis of a run whose tools may still be running: held as its POST is (NEXT 165 b, 165 c)
+    if (held := _held(c, site, run_id, ANALYSIS)) is not None:
+        raise HTTPException(status_code=409, detail=held)
     try:
         data = json.loads((_run_dir(c, site, run_id) / "analyst.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):

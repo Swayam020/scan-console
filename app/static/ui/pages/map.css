@@ -1,0 +1,89 @@
+/* pages/map.css: the Network map (T10; design 3, Atlas, frame 3-network-map.png). The scene and its ink cards come from
+   ../dash/atlas/style.css; this file places the map's own cards. Colours are the design-3 tokens; the night surface sets --ink,
+   --steel, --faint and --rule. */
+.page-map { position: relative; height: max(640px, calc(100vh - var(--top))); }
+.page-map .mp { position: absolute; inset: 0; }
+.mp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.mp .btn.small { min-height: 34px; font-size: 12.5px; padding: 0 12px; }
+
+/* find and filter */
+.mp-find { left: 24px; top: 20px; width: min(640px, 46%); padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 10px 12px; align-items: center; }
+.mp-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid var(--rule); border-radius: 999px; background: rgb(255 255 255 / .03); color: var(--steel); }
+.mp-search svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; flex: none; }
+.mp-search input { flex: 1; min-width: 0; background: none; border: 0; color: var(--ink); font: inherit; font-size: 13px; outline: none; }
+.mp-search input::placeholder { color: var(--faint); }
+.mp-search:focus-within { border-color: var(--d3-live); }
+.mp-count { font-size: 12.5px; color: var(--steel); white-space: nowrap; }
+.mp-chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.mp-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 14px; border: 1px solid var(--rule); border-radius: 999px; background: transparent; color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+.mp-chip .c { font-family: var(--d3-mono); font-size: 12px; color: var(--faint); }
+.mp-chip:hover:not([disabled]) { border-color: var(--ink); }
+.mp-chip[aria-pressed="true"] { border-color: var(--d3-lime); background: rgb(212 255 30 / .1); }
+.mp-chip[aria-pressed="true"] .c { color: var(--ink); }
+.mp-chip[disabled] { cursor: default; color: var(--faint); }
+.mp-chip .g { flex: none; display: block; }
+.mp-chip .g.inet { width: 14px; height: 2px; border-radius: 2px; background: var(--d3-inet); }
+.mp-chip .g.frag { width: 10px; height: 10px; border-radius: 50%; border: 1.5px dashed var(--d3-frag); }
+.mp-chip .g.new { width: 9px; height: 9px; border-radius: 50%; background: var(--d3-live); }
+
+/* devices by worst problem */
+.mp-legend { right: 24px; top: 20px; width: 272px; padding: 16px 18px; }
+.mp-legend h2 { font-size: 20px; line-height: 1.15; }
+.mp-legend ul { list-style: none; margin: 10px 0 0; padding: 0; }
+.mp-legend li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+.mp-legend li b { font-weight: 500; font-size: 12px; color: var(--steel); }
+.mp-legend .mp-unsure { font-family: var(--d3-text); font-size: 11.5px; color: var(--faint); }
+.mp-legend li.none { color: var(--faint); }
+.mp-note { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--steel); line-height: 1.45; }
+.mp-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.mp-desc { margin: 10px 0 0; font-size: 12.5px; color: var(--steel); line-height: 1.45; }
+.mp-desc[hidden] { display: none; }
+
+/* one key per device state: the level shapes of design 3, the dashed ring for fragile, grey for the device states */
+.mp-k { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; white-space: nowrap; }
+.mp-k::before { content: ""; width: 10px; height: 10px; flex: none; background: currentColor; }
+.mp-k.critical { color: var(--d3-crit); } .mp-k.critical::before { clip-path: polygon(25% 0, 75% 0, 100% 25%, 100% 75%, 75% 100%, 25% 100%, 0 75%, 0 25%); }
+.mp-k.high { color: var(--d3-high); } .mp-k.high::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.mp-k.medium { color: var(--d3-med); } .mp-k.medium::before { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.mp-k.low { color: var(--d3-low); } .mp-k.low::before { border-radius: 50%; }
+.mp-k.unknown { color: #B3ACA2; } .mp-k.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.mp-k.none { color: var(--d3-none); } .mp-k.none::before { border-radius: 2.5px; }
+.mp-k.fragile { color: var(--d3-frag); } .mp-k.fragile::before { border-radius: 50%; background: transparent; border: 1.5px dashed currentColor; box-sizing: border-box; }
+.mp-k.checking { color: var(--steel); } .mp-k.checking::before { border-radius: 50%; background: #6B7598; }
+.mp-k.not-checked { color: var(--steel); } .mp-k.not-checked::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px #B6C1E0; }
+
+/* the device shown */
+.mp-dev { left: 24px; right: calc(24px + 300px + 16px); bottom: 24px; padding: 18px 22px; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .9fr) minmax(0, 1.15fr); gap: 26px; }
+.mp-dev h2 { font-size: 34px; line-height: 1.1; margin: 6px 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-dev h3 { font-size: 12.5px; font-weight: 500; color: var(--steel); margin: 0 0 8px; }
+.mp-dev p { margin: 8px 0 0; font-size: 13.5px; line-height: 1.45; }
+.mp-dev .mono { font-family: var(--d3-mono); font-size: 12px; }
+.mp-cap { display: block; font-size: 12px; color: var(--faint); }
+.mp-tags { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.mp-tags .sev, .mp-tags .mp-k { font-size: 13px; }
+.mp-inet { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; color: var(--d3-inet); border: 1px solid rgb(255 197 110 / .45); border-radius: 999px; padding: 1px 9px; }
+.mp-reach p { color: var(--steel); }
+.mp-probs { list-style: none; margin: 0; padding: 0; }
+.mp-probs li { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--rule); font-size: 13.5px; }
+.mp-probs li:last-child { border-bottom: 0; }
+.mp-probs li .sev { flex: none; }
+.mp-probs li > span:not(.sev) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }   /* the full words are in the title and on the device page */
+.mp-probs-col .mp-btns { margin-top: 12px; }
+.mp-none { margin: 0; color: var(--steel); font-size: 14px; grid-column: 1 / -1; }
+
+/* the 2D view: the twin, drawn large over the scene; a dot picks its device */
+.mp-flat { position: absolute; inset: 0; z-index: 2; background: var(--d3-night); padding: 150px 300px 230px 48px; }
+.mp-flat[hidden] { display: none; }
+.mp-flat svg { display: block; width: 100%; height: 100%; }
+.mp-flat [data-id] { cursor: pointer; }
+.mp.flat .at-labs { display: none; }
+
+/* narrow: the scene keeps its picture, the cards sit under it */
+@media (max-width: 1100px) {
+  .page-map { height: auto; }
+  .page-map .mp { position: relative; inset: auto; display: grid; gap: 12px; padding: 452px 12px 12px; background: transparent; }
+  .mp-find, .mp-legend, .mp-dev { position: relative; left: auto; right: auto; top: auto; bottom: auto; width: auto; }
+  .mp-dev { grid-template-columns: 1fr; gap: 14px; }
+  .mp-flat { inset: 0 0 auto 0; height: 440px; padding: 24px; }
+  .mp .at-lab { font-size: 11px; } .mp .at-lab b { font-size: 16px; } .mp .at-lab .mono { font-size: 10.5px; }   /* the scene is drawn smaller: so are its names */
+}

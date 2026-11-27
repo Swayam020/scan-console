@@ -1,6 +1,6 @@
 // frame.js: the console's frame (P1): the sidebar, the top bar, the pages and the dashboard mount.
 // Data: the finished run's feed only (GET /api/runs/{site}/{run_id}/feed, through feed.js). The
-// dashboard lives in dash/flow-2d/main.js and exports
+// dashboard (Live) lives in dash/<VERSION>/main.js (dash/atlas: the night landscape, design 3) and exports
 //   mount(el, feed, ctx) -> { destroy(), highlight(id|null), screenPosition(id) -> [x, y] | null }
 // ctx = { openDevice(id), tip (a positioned tooltip element), model (model.js) }.
 // The shape is the instance's (<meta name="scan-shape">): on the LAN console there is no Analyst
@@ -11,6 +11,9 @@ import { AREA_WORDS } from './catalog.js';
 import * as model from './model.js';
 import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
+import { emptyHTML } from './empty.js';
+import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
+import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -20,23 +23,44 @@ const Q = new URLSearchParams(location.search);
 const meta = (n) => document.querySelector(`meta[name="${n}"]`)?.content || '';
 const LAN = meta('scan-shape') === 'lan';          // the instance's shape, never the URL's
 const TOKEN = LAN ? '' : meta('scan-token');       // the form token: loopback only
-const VERSION = 'flow-2d';
-const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a run can be shown in
+const VERSION = 'atlas';
+// T06 (27 Nov): the page's surface by route only (card.md; Q5, no LAN branch): client pages paper, analyst pages carbon, Live
+// and the map night. css/app.css maps the tokens per surface. Painted from the hash at once, then after each render call
+// (render() may send an unknown route to the dashboard), so render() itself is untouched.
+const SURFACE = { home: 'paper', fix: 'paper', reports: 'paper', history: 'paper', changes: 'paper', dashboard: 'night', map: 'night', internet: 'night',
+  devices: 'carbon', vulns: 'carbon', services: 'carbon', settings: 'carbon', scope: 'carbon', analyst: 'carbon', planned: 'carbon', scan: 'carbon' };   // T06 SAFETY: each from its frame (round 5 card.md, b3 card.md)
+const paintSurface = (r) => { document.body.dataset.surface = LAN && r === 'planned' ? 'paper' : SURFACE[r] || 'carbon'; };   // 33-client-planned: the client's planned pages on paper
+paintSurface((location.hash.replace(/^#\/?/, '') || 'home').split('/')[0]);
+const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a finished run can be shown in
+const LIVE = ['running', 'starting'];               // P2b: a live run is shown too, and followed by the 2 s poll (loopback only today)
 // the scan page and the Scan button (P3): loopback only, from the analyst bundle; the LAN console never imports it
 let scanMod = null;
 if (!LAN) { try { scanMod = await import('/static/ui/analyst/scan/page.js'); } catch (err) { console.warn('scan page not ready', err); } }
 
-// ---------- which run: /api/sites, then the feed ----------
+// ---------- which run: the scan slot (loopback), /api/sites, then the feed ----------
+// T06b-2 (pen ruling on b36176c5): on loopback, the manager's own slot names the run that is running, or whose stop did not confirm
+// (a failed stop's run lists as stopped in /api/sites while its tools live on). The read is the analyst bundle's (LAN never mounts it
+// and never calls this), at most BOOT_SLOT_MS; a failed, odd or slow read is null: the old choice stands (fail open to it, never to no Stop).
+const BOOT_SLOT_MS = 3000;
+const slotScan = () => Promise.race([import('/static/ui/analyst/scan/slotstate.js').then((m) => m.slotScan()),
+  new Promise((done) => setTimeout(done, BOOT_SLOT_MS, null))]).catch(() => null);
 const boot = { sites: [], site: null, run: null, snapshot: null, problem: '' };
 try {
   const body = await getJSON('/api/sites');
   boot.sites = Array.isArray(body) ? body : (body.sites || []);
-  const finished = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state));
+  // P2b: the shown run is ?run=, else the site's live run (LAN too since LAN-LIVE-26N passed its review), else its newest finished one
+  const showable = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state) || LIVE.includes(r.state));
   const want = Q.get('site');
-  boot.site = boot.sites.find((s) => s.site === want) || boot.sites.find((s) => finished(s).length) || boot.sites[0] || null;
+  // T06b-2: the slot's run wins over the /api/sites choice unless ?run= names a run, or ?site= names another site (the picker's choice)
+  const slot = LAN || Q.get('run') ? null : await slotScan();
+  const slotSite = slot && (!want || want === slot.site) ? boot.sites.find((s) => s.site === slot.site) || null : null;
+  const slotRun = (slotSite && (slotSite.runs || []).find((r) => r.id === slot.runId)) || null;   // only a listed run: else the old choice
+  // T06b (ui-3 Q1): no ?site= picks the site with a LIVE run first, so a fresh load while a scan runs shows that run and its Stop
+  boot.site = (slotRun && slotSite) || boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))
+    || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;
   if (boot.site) {
-    const runs = finished(boot.site);                                     // newest first: the newest finished one, not latest_run
-    boot.run = (boot.site.runs || []).find((r) => r.id === Q.get('run')) || runs[0] || null;       // ?run= may name any listed run, an unreadable one too
+    const runs = showable(boot.site);                                     // newest first: a live run, or the newest finished one, not latest_run
+    boot.run = slotRun || (boot.site.runs || []).find((r) => r.id === Q.get('run')) || runs[0] || null;   // ?run= may name any listed run, an unreadable one too
     if (boot.run) {
       try { boot.snapshot = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`); }
       catch { boot.problem = 'This scan could not be loaded.'; }
@@ -64,58 +88,166 @@ function totalsHTML(s) {
   // One count: totals.matches is the headline; totals.cves is a labelled sub-line only. A value the run did not check is null: "—".
   const t = totals(s), sum = (t.byLevel ? LEVELS.reduce((n, x) => n + t.byLevel[x], 0) : 0) || 1;
   const checked = model.matchingRan(s) && t.matches != null;
-  const NC = '<span class="n nc-dash" title="Not checked in this scan">—</span>';
+  // P2b: while the run is live a value not there yet is "not checked yet" (the check may still come), never "not checked in this scan"
+  const NOT = s.phase.live ? 'not checked yet' : 'not checked in this scan';
+  const NC = `<span class="n nc-dash" title="${s.phase.live ? 'Not checked yet' : 'Not checked in this scan'}">—</span>`;
   const num = (n) => (n == null || !checked ? NC : `<span class="n">${fmt(n)}</span>`);
-  const sub = (txt) => (checked ? `<small>${txt}</small>` : '<small>not checked in this scan</small>');
+  const sub = (txt) => (checked ? `<small>${txt}</small>` : `<small>${NOT}</small>`);
   const devNum = t.devices == null ? NC : `<span class="n">${fmt(t.devices)}</span>`;
-  const devSub = t.devices == null ? 'not checked in this scan' : t.ports == null ? '— open ports: not checked in this scan' : `${fmt(t.ports)} open ${model.pl(t.ports, 'port', 'ports')}`;
+  const devSub = t.devices == null ? NOT : t.ports == null ? `— open ports: ${NOT}` : `${fmt(t.ports)} open ${model.pl(t.ports, 'port', 'ports')}`;
   const possible = t.possible ? `<small class="possible">${fmt(t.possible)} possible: the distribution has most likely patched these</small>` : '';
   return `
   <div class="tot">${devNum}<span class="l">${model.pl(t.devices, 'device', 'devices')} found<small>${devSub}</small></span></div>
   <div class="tot">${num(t.matches)}<span class="l">vulnerability ${model.pl(t.matches, 'match', 'matches')}${sub(`${fmt(t.unique)} different ${model.pl(t.unique, 'CVE', 'CVEs')}`)}${checked ? possible : ''}</span></div>
   <div class="tot"><span class="l">Known vulnerabilities (CVE) by level</span>
-    ${!checked || !t.byLevel ? '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>' : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
+    ${!checked || !t.byLevel ? (s.phase.live ? '<p class="nc-line">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>' : '<p class="nc-line">Not checked in this scan: devices were not checked for known vulnerabilities.</p>') : `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${t.byLevel[x]} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${t.byLevel[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
     <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmt(t.byLevel[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${t.byLevel.unknown ? `<span class="sev unknown"><b>${fmt(t.byLevel.unknown)}</b>no score</span>` : ''}</div>`}</div>
   <div class="tot kev">${num(t.kev)}<span class="l">known-exploited ${model.pl(t.kev, 'match', 'matches')}${sub('on the CISA KEV list')}</span></div>
   <div class="tot">${num(t.notConfirmed)}<span class="l">${model.pl(t.notConfirmed, 'match', 'matches')} not confirmed${sub('from the version a service shows')}</span></div>`;
 }
 
 // ---------- frame ----------
+// T06 SAFETY (27 Nov): the suite nav (b3 nav-1..4, card.md "Suite nav", the pen's 11:27 tab list, Swayam's pick 11:33/11:41).
+// The band holds Overview (the home link, no menu) and 7 group menus; every tab is in its menu with its status: Live (works
+// today), Planned or Planned · Phase n (opens the ONE shared planned page, #/planned/<key>, pages/planned.js), Team (the
+// Analyst portal: loopback only). Inside a menu the Live tabs come first, then a hairline, then the planned ones. Nothing sits
+// behind "More". The LAN view (nav-4) leaves out Scan this network and the whole Platform group (Settings, Scope & fragile
+// devices, the Analyst portal and its planned tabs); it never has Stop (mountStop is loopback only). Counts only through
+// model.totals and only once that area was checked: a figure not checked is no count, never 0.
+const tab = (id, label, o = {}) => ({ id, label, href: `#/${id}`, ...o });
+const planned = (key) => ({ id: `planned/${key}`, label: PLANNED[key].name, href: `#/planned/${key}`, phase: PLANNED[key].phase, planned: true });
+// the Platform group, built on both views: the LAN view leaves it out of the nav and closes every one of its routes (T06b, review SHOULD-1)
+const PLATFORM = { group: 'platform', label: 'Platform', tabs: [tab('settings', 'Settings'), tab('scope', 'Scope & fragile devices'), tab('analyst', 'Analyst portal', { team: true }),
+  planned('engagements'), planned('integrations'), planned('sensors'), planned('users')] };
 const NAV = [
-  { group: 'Overview' },
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', tag: 'live' },   // the tag shows only while the run is live (renderNav); P1 shows finished runs, so never
-  { id: 'devices', label: 'Devices', icon: 'devices' },
-  { id: 'vulns', label: 'Vulnerabilities', icon: 'vulns' },
-  { id: 'fix', label: 'Fix first', icon: 'fix' },
-  { group: 'Act' },
-  { id: 'patching', label: 'Patching', icon: 'patch', tag: 'soon' },
-  { id: 'monitoring', label: 'Monitoring', icon: 'monitor', tag: 'soon' },
-  { id: 'changes', label: 'Changes', icon: 'changes' },
-  { id: 'reports', label: 'Reports', icon: 'reports' },
-  { group: 'Setup' },
-  { id: 'services', label: 'Services', icon: 'services' },
-  { id: 'settings', label: 'Settings', icon: 'settings' },
-  ...(LAN ? [] : [{ id: 'analyst', label: 'Analyst portal', icon: 'analyst', tag: 'team' }]),
+  { group: 'scan', label: 'Scan', tabs: [...(LAN ? [] : [tab('scan', 'Scan this network')]), tab('dashboard', 'Live'), tab('map', 'Network map'), tab('internet', 'Internet-facing & domains'),
+    planned('logged-in'), planned('active-directory'), planned('cloud'), planned('web-apps')] },
+  { group: 'results', label: 'Results', tabs: [tab('vulns', 'Findings', { count: 'matches' }), tab('devices', 'Devices', { count: 'devices' }), tab('services', 'Services'), tab('changes', 'Changes'), tab('history', 'History'), planned('ai-mcp')] },
+  { group: 'fix', label: 'Fix', tabs: [tab('fix', 'Fix first'), planned('patching'), planned('hardening')] },
+  { group: 'prove', label: 'Prove', tabs: [planned('proof'), planned('attack-validation'), planned('detection-gap')] },
+  { group: 'monitor', label: 'Monitor', tabs: [planned('monitoring'), planned('siem'), planned('alerts')] },
+  { group: 'report', label: 'Report', tabs: [tab('reports', 'Reports'), planned('compliance')] },
+  ...(LAN ? [] : [PLATFORM]),
 ];
 let route = 'dashboard', viz = null, selected = null, ledger = null;
 
+// Seam (T04, 27 Nov): the frame's markup lives in small view functions: navTabHTML / renderNav (the band and one menu), statusDot, totalsHTML,
+// PAGES.* (inline pages), the dashboard rail (feedPush, fixRail, seedFeed), noScansHTML, runList and the two drawers. Data and
+// logic stay in feed.js, model.js, the net helpers and uistop.js. These hold LAN branches and change only in a SAFETY commit
+// (UI-EFFORT-1): NAV, render(), openDevice (the device drawer) and PAGES.vulns (its LAN-gated "Exports every match" button).
+const hereId = () => (route === 'planned' ? `planned/${location.hash.replace(/^#\/?/, '').split('/')[1] || ''}` : route);
+const allTabs = () => NAV.flatMap((g) => g.tabs);
+const tabLabel = (r) => (r === 'home' ? 'Overview' : (allTabs().find((t) => t.id === (r === route ? hereId() : r)) || {}).label || 'Overview');
+const tagOf = (t) => (t.planned ? plannedTag(t.phase) : `${t.team ? '<span class="nv-s team">Team</span>' : ''}<span class="nv-s live">Live</span>`);
+const countOf = (t) => {
+  if (!t.count || !boot.snapshot || feed.state.phase.live) return null;          // T06b (NIT-1): a live run's devices are still being found: no count yet
+  const tt = totals(feed.state);
+  return t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null ? tt.matches : null;
+};
+// the planned page lists the other tabs of its menu, with their tags, from this nav
+const navGroup = (k) => { const g = NAV.find((x) => x.group === k); return g ? { label: g.label, tabs: g.tabs.map((t) => ({ label: t.label, href: t.href, tag: tagOf(t) })) } : null; };
+const CARET = '<svg class="nv-caret" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.2 5 6.8l3.5-3.6"/></svg>';
+const navTabHTML = (t, cur) => { const n = countOf(t);
+  return `<a class="nv-mi${t.planned ? ' p' : ''}" href="${t.href}"${t.id === cur ? ' aria-current="page"' : ''}><span class="nv-l">${esc(t.label)}</span>${n != null ? `<em>${fmt(n)}</em>` : ''}<span class="r">${tagOf(t)}</span></a>`; };
+const menuHTML = (g, cur) => { const live = g.tabs.filter((t) => !t.planned), plan = g.tabs.filter((t) => t.planned);
+  return `<h5>${g.label}</h5>${live.map((t) => navTabHTML(t, cur)).join('')}${live.length && plan.length ? '<hr>' : ''}${plan.map((t) => navTabHTML(t, cur)).join('')}`; };
+let openGroup = null, closeTimer = 0;
 function renderNav() {
-  $('#nav').innerHTML = NAV.map((n) => n.group ? `<div class="nav-group">${n.group}</div>` :
-    `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag">Soon</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`).join('');
+  const cur = hereId();
+  $('#nav').innerHTML = `<a class="nv-ov" href="#/home"${cur === 'home' ? ' aria-current="page"' : ''}>Overview</a>${NAV.map((g) => { const on = g.tabs.find((t) => t.id === cur);
+    return `<button type="button" class="nv-g${on ? ' on' : ''}" data-group="${g.group}" aria-expanded="${openGroup === g.group}" aria-controls="nv-menu">${g.label}${on ? `<span class="cur">${esc(on.label)}</span>` : ''}${CARET}</button>`; }).join('')}`;
+  if (openGroup) openMenu(openGroup);
+}
+// one menu at a time, hung 6 px under its label (fixed, so the band's overflow never clips it); it closes on a pick, Escape,
+// a click outside, leaving it with the pointer, a resize and every route change
+function openMenu(k, focusFirst = false) {
+  const g = NAV.find((x) => x.group === k), btn = $(`.nv-g[data-group="${k}"]`), menu = $('#nv-menu'); if (!g || !btn || !menu) return;
+  clearTimeout(closeTimer); openGroup = k;
+  menu.innerHTML = menuHTML(g, hereId()); menu.hidden = false;
+  const r = btn.getBoundingClientRect();
+  menu.style.top = `${Math.round(r.bottom + 6)}px`;
+  menu.style.left = `${Math.round(Math.max(8, Math.min(r.left - 8, innerWidth - menu.offsetWidth - 8)))}px`;
+  document.querySelectorAll('.nv-g').forEach((b) => b.setAttribute('aria-expanded', String(b === btn)));
+  if (focusFirst) menu.querySelector('a')?.focus();
+}
+function closeMenu(refocus = false) {
+  clearTimeout(closeTimer); if (!openGroup) return;
+  const btn = $(`.nv-g[data-group="${openGroup}"]`); openGroup = null;
+  const menu = $('#nv-menu'); if (menu) { menu.hidden = true; menu.innerHTML = ''; }
+  document.querySelectorAll('.nv-g').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  if (refocus) btn?.focus();
+}
+function wireNav() {
+  const nav = $('#nav'), menu = $('#nv-menu');
+  nav.addEventListener('click', (e) => { const b = e.target.closest('.nv-g'); if (!b) return; if (openGroup === b.dataset.group) closeMenu(); else openMenu(b.dataset.group); });
+  nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g'); if (b && e.key === 'ArrowDown') { e.preventDefault(); openMenu(b.dataset.group, true); } });
+  const stopPop = () => Boolean(document.querySelector('.ui-stop-pop:not([hidden])'));   // T06b (NIT-2): a menu never opens over the Stop confirm or note
+  nav.addEventListener('pointerover', (e) => { const b = e.target.closest('.nv-g'); if (b && e.pointerType === 'mouse' && openGroup !== b.dataset.group && !stopPop()) openMenu(b.dataset.group); });
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]')) closeMenu(); }, true);
+  const later = (e) => { if (e.pointerType !== 'mouse' || !openGroup) return; const to = e.relatedTarget; if (to && (menu.contains(to) || to.closest?.('.nv-g'))) return; closeTimer = setTimeout(() => closeMenu(), 250); };
+  nav.addEventListener('pointerout', later); menu.addEventListener('pointerout', later);
+  menu.addEventListener('pointerover', () => clearTimeout(closeTimer));
+  menu.addEventListener('click', (e) => { if (e.target.closest('a')) closeMenu(); });
+  menu.addEventListener('keydown', (e) => {
+    const items = [...menu.querySelectorAll('a')], i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus(); }
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && openGroup) closeMenu(true); });
+  document.addEventListener('click', (e) => { if (openGroup && !menu.contains(e.target) && !e.target.closest('.nv-g')) closeMenu(); });
+  menu.addEventListener('focusout', (e) => { if (openGroup && e.relatedTarget && !menu.contains(e.relatedTarget) && !e.relatedTarget.closest('.nv-g')) closeMenu(); });
+  window.addEventListener('resize', () => closeMenu());
+  window.addEventListener('hashchange', () => closeMenu());
 }
 // the top-bar dot: the pulsing live dot only while a run is live; otherwise a still dot coloured by the outcome
 const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
 const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></span>`;
+const STOP_FAILED = 'The scan did not confirm it stopped';                    // uistop.js's failed line, word for word
+// T06b-3 (review MUST-1): a real failed stop settles into the state route as idle (no site, no run_id, stop_failed, a stop_note) once the
+// engine exits and a tool lives on; uistop then hides its failed line but still shows its note. Either one showing is a failed stop (fails closed).
+// SAFETY T07d (T07c review SHOULD-1): a stop from another tab, or a reload in the ~2 s idle gap before stop_failed lands, leaves this
+// tab's Stop with no line and no poll. So the manager's slot counts too (ui-2's pages/unconfirmed.js readSlot, the one signal the pages
+// use; loopback only). SAFETY T07d c (bundle review SHOULD-1): whatever the shown run's state: a stop can fail after run.json reads
+// done or partial (B1 r3 MUST-1), so no state test; a stop out anywhere holds the shown run, as heldRun after r5 (fails closed).
+const slotHeld = () => !LAN;
+// SAFETY NEXT 162 (pen 22:01): the client's LAN view has no Stop and no slot; its feed says whether the loopback console marked the
+// shown run's stop as not confirmed (feedview.stop_unconfirmed). A missing or unread flag is false: today's output. No by-hand note.
+const lanUnconfirmed = () => LAN && feed.meta.stop_unconfirmed === true;
+const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)
+  || (slotHeld() && slotFailed({ lan: LAN })) || lanUnconfirmed();
+// SAFETY T07 (rehearsal Q6): the Stop says it is stopping (its own two stopping lines); Live's card says so too, never "Live"
+// T07b: the Stop's "Scan stopped" line counts too while the feed still reads live (it can lead the feed by a tick): never "Live" after it
+const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]${feed.state.phase.live ? ', .ui-stop [data-stop-line="stopped"]' : ''}`)].some((l) => !l.hidden)
+  || (slotHeld() && slotStopping({ lan: LAN }));
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
-  if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No finished scans yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
+  $('#status').classList.toggle('live', s.phase.live);     // P2b: room for "step k of n · this step about N % (estimate)" on one line
+  if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No scan yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
   // the top bar says "Scan complete, partly" for a partial run (the long sentence would wrap and squeeze the report word); the full sentence is the tooltip
+  // T06b (ui-3 Q2, 3B 08-stop-*-failed): while the Stop says the scan did not confirm it stopped, the bar says so too, in red:
+  // never "Scan stopped" (the feed can read stopped while the slot's tool group still runs: stop_failed); uistop.js's line is the one source
+  if (stopFailed()) {
+    $('#status').classList.add('failed');
+    $('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`; $('#status-text').title = STOP_FAILED; $('#status-text').setAttribute('aria-label', STOP_FAILED);
+    $('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;
+  }
+  $('#status').classList.remove('failed');
+  // SAFETY T07d b (pen 21:1x): while a stop is out and has not answered, the bar says "Stopping…" (uistop's stopping line and the
+  // pages' END_STOPPING, word for word), never the feed's "Scan stopped" nor a live step: a stop that has not answered is not confirmed
+  // SAFETY NEXT 162 (pen 22:35, ui-2's r7 check): before the first slot read answers (loopback; slotRead is true on LAN) the slot's
+  // false is unread, not "no failed stop": the bar says "Checking…" (r6's CHECKING), never stopped, ended or complete; a read that
+  // never answers or always errs keeps it so (fails closed). The Scan button holds itself until its own first good read (page.js).
+  const held = stopping() ? END_STOPPING : slotRead({ lan: LAN }) ? '' : CHECKING;
+  if (held) {
+    $('#status-text').innerHTML = `${statusDot(held === CHECKING ? 'idle' : 'stopped')}${held}`; $('#status-text').title = held; $('#status-text').setAttribute('aria-label', held);
+    $('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;
+  }
   const word = !s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s);
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
   $('#status-text').title = clientPhase(s); $('#status-text').setAttribute('aria-label', clientPhase(s));
   const rs = s.run.state, ph = s.phase;
-  $('#status-pct').textContent = !done ? (ph.total ? `step ${ph.step} of ${ph.total}` : `${Math.round(s.progress * 100)}%`)
+  // live (P2b): "step 3 of 9 · this step about 40 % (estimate)": the running step's own estimate, never a whole-run figure (N4)
+  $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)
     : report.html === null ? '' : !report.html ? 'No report yet' : ['done', 'imported'].includes(rs) ? 'Report ready' : 'Partial report';   // the word follows the report file (HEAD probe), never the run state
   $('#status-bar').style.width = `${model.barShare(s) * 100}%`;   // a stopped run fills only to the share checked
   const tot = $('#totals'); if (tot) tot.innerHTML = totalsHTML(s);
@@ -164,12 +296,16 @@ function closeDrawer() {
   selected = null; viz?.highlight?.(null); lastFocus?.focus?.({ preventScroll: true });
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+// the empty views' "Scan this network" (empty.js) is the top bar's Scan button: one way to start a scan (loopback only)
+document.addEventListener('click', (e) => { if (e.target.closest('[data-scan-now]')) $('#scan-btn')?.click(); });
 $('#drawer').addEventListener('click', (e) => { if (e.target.closest('.close')) closeDrawer(); });
 
 function openDevice(id) {
   const v = feed.device(id); if (!v) return;
   selected = id; viz?.highlight?.(id);
   const st = deviceStatus(v, feed.state), mk = deviceMark(v);
+  const held = heldWords(PAGE_CTX);                    // SAFETY T07d: while a Stop is out, its words, no "ended" words and no scan hint;
+                                                       // NEXT 162 (bundle read): before the first slot read too (r7's words(): CHECKING's why)
   const rows = [...v.vulns].sort((a, b) => b.cvss - a.cvss);
   const fnd = v.findings;
   openDrawer(`
@@ -181,7 +317,7 @@ function openDevice(id) {
     <div class="drawer-b">
       ${st === 'fragile' ? '<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.</p>' : ''}
       ${st === 'checking' ? '<p class="steel"><span class="live-dot"></span>Still being checked. Its known vulnerabilities appear here as soon as they are matched.</p>' : ''}
-      ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(model.uncheckedWhy(feed.state))}.${LAN ? '' : ' The next full scan will check it.'}</p>` : ''}
+      ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>` : ''}
       <dl class="kv">
         <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
@@ -224,24 +360,55 @@ function openCve(id) {
 const head = (title, sub, right = '') => `<div class="page-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${right}</div>`;
 const totalsBlock = () => `<div class="totals" id="totals">${totalsHTML(feed.state)}</div>`;
 const soonBanner = (icon, title, text) => `<div class="soon-banner"><span class="soon-ic">${svgIcon(icon)}</span><div><b>${title}</b><p>${text}</p></div></div>`;
+let covDrawn = '';                                    // T07d (T07c NIT-2): the caveat list last built, so a redraw only follows a change
 function coverageHTML() {
-  const s = feed.state, notes = s.notes;
+  // SAFETY T07c (ui-2's T08b read SHOULD-1): while the Stop says it did not confirm, the run's "stopped" note takes the bar's words;
+  // while it says stopping, the note is left out (the feed's run word can lead the tools' own end)
+  const unconfirmed = stopFailed(), halting = !unconfirmed && stopping();
+  const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));
+  // T07c (pen 18:5x, item b): nor an area's raw stage reason ("killed by console"): only the area and its word, beside the bar's words
+  const bare = (n) => { const why = (unconfirmed || halting) && n.area ? s.coverage?.[n.area]?.reason : null;
+    return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };
   const fragile = feed.devices().filter((v) => v.fragile).length;
   const checked = Object.entries(s.coverage || {}).filter(([, c]) => c?.word === 'checked').map(([a]) => AREA_WORDS[a] || a);
-  return `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', '))}.</span>` : ''}
+  return covDrawn = `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', '))}.</span>` : ''}
     <span><b>Not checked:</b> inside the devices (patches, antivirus)${fragile ? `, ${fragile} fragile device${fragile > 1 ? 's' : ''} left alone on purpose` : ''}, cloud services.</span>
-    ${notes.map((n) => n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(n.text))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
+    ${notes.map((n) => n.kind === 'stopped' && unconfirmed ? `<span class="unconfirmed"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>` : n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(bare(n)))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
 // build-out (24 Nov): each page can live in js/pages/<id>.js (mount(host, feed, ctx) -> { destroy }); stubs keep the inline page
-const PAGE_MODS = ['devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
+// SAFETY (ui-1 sweep B1, pen 03:0x): a page with its own module paints LOADING until the module resolves, never the inline page
+// first (the inline Reports row said the feed's "Scan stopped" while a stop was not confirmed, for the whole load). Only when the
+// module fails does the inline page show, and its words are held: heldWords (words(): the Stop's words, failed first, which read
+// the frame's stopFailed, or Checking… before the first slot read) comes before clientPhase.
+// (review N3, left as is) an import that never settles keeps this up: no timeout; a failed one falls back to the held inline page
+const LOADING = '<div class="page"><p class="steel">Loading…</p></div>';
+const inlineResult = () => { const held = heldWords(PAGE_CTX);
+  return held ? `<b class="warn">${esc(held.end)}</b>` : feed.state.phase.live ? '<span class="steel"><span class="live-dot"></span>Running</span>' : esc(clientPhase(feed.state)); };
+const inlineActs = () => (heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Opens the report as a web page.">Report</button> <button class="btn small ghost" data-soon="Downloads the report as a PDF.">PDF</button>');
+// the inline Vulnerabilities CSV offer: none on LAN, none while held (frame held b, review S1: redrawn with the cells below)
+const inlineCsv = () => (LAN || heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Exports every match as a CSV file (the console has this today).">Download CSV</button>');
+// a slot answer or a Stop change redraws the inline pages' held cells (drawn once, at render): the Reports row and the CSV offer
+const redrawInline = () => { for (const td of document.querySelectorAll('[data-inline-result]')) td.innerHTML = inlineResult();
+  for (const td of document.querySelectorAll('[data-inline-acts]')) td.innerHTML = inlineActs();
+  for (const el of document.querySelectorAll('[data-inline-csv]')) el.innerHTML = inlineCsv(); };
+const PAGE_MODS = ['home', 'history', 'internet', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
 const PAGES = {
-  dashboard: () => `<div class="page"><div id="scan-card"></div>${totalsBlock()}
+  home: () => '<div class="page"></div>',                    // drawn by pages/home.js
+  history: () => '<div class="page"></div>',                 // drawn by pages/history.js
+  internet: () => '<div class="page"></div>',                // drawn by its page module (the Internet-facing page)
+  map: () => '<div class="page"></div>',                     // drawn by pages/map.js (T10, the Network map; Scan > Network map)
+  planned: () => '<div class="page"></div>',                 // drawn by pages/planned.js (T06: the ONE shared planned page, #/planned/<key>)
+  scope: () => '<div class="page"></div>',                   // drawn by ui-2's pages/scope.js; until it is on this branch, Settings (its scope and never-probe lists) shows
+  // Live (T07, design 3): the scene fills the page under the bar, "Happening now" sits on it as a card; the figures, the device
+  // list, Fix first and the coverage note follow below it
+  dashboard: () => `<div class="page page-live"><div id="scan-card"></div>
     <div class="dash">
       <section class="panel stage-panel" aria-label="Map of your network"><div class="viz" id="viz"></div></section>
       <div class="rail">
         <section class="panel"><div class="panel-h"><h2>Happening now</h2><span class="muted" style="font-size:var(--fs-xs)">newest first</span></div><div class="panel-b"><ul class="feed" id="feedlist" aria-live="polite"></ul></div></section>
-        <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>
-      </div></div><section class="panel ledger" id="ledger" data-testid="device-ledger" aria-label="Devices and their known vulnerabilities"></section>${coverageHTML()}</div>`,
+      </div></div>
+    <div class="live-more">${totalsBlock()}<section class="panel ledger" id="ledger" data-testid="device-ledger" aria-label="Devices and their known vulnerabilities"></section>
+      <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>${coverageHTML()}</div></div>`,
   devices: () => { const ds = feed.devices(); const counts = Object.fromEntries(CLASSES.map((c) => [c.id, ds.filter((v) => classOf(v) === c.id).length]));
     return `<div class="page">${totalsBlock()}${head('Devices', totals(feed.state).devices == null && !feed.state.phase.live ? 'Devices: not checked in this scan.' : `${fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select one to see every known vulnerability on it.`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a name, an address or a CVE id" aria-label="Search devices">
@@ -249,7 +416,7 @@ const PAGES = {
         ${CLASSES.filter((c) => counts[c.id]).map((c) => `<button class="filter" data-f="${c.id}" aria-pressed="false">${c.label}<span class="c">${counts[c.id]}</span></button>`).join('')}
         <button class="filter" data-f="kev" aria-pressed="false">Known exploited</button></div>
       <section class="panel" data-testid="list-view"><div class="table-wrap"><table class="t"><thead><tr><th>Device</th><th>Address</th><th class="hide-sm">Type</th><th class="num hide-sm">Open ports</th><th>Known vulnerabilities</th><th>Worst</th></tr></thead><tbody id="rows"></tbody></table></div></section></div>`; },
-  vulns: () => `<div class="page">${totalsBlock()}${head('Vulnerabilities', 'Every known vulnerability (CVE) we matched, on every device, with how sure we are.', LAN ? '' : '<button class="btn small" data-soon="Exports every match as a CSV file (the console has this today).">Download CSV</button>')}
+  vulns: () => `<div class="page">${totalsBlock()}${head('Vulnerabilities', 'Every known vulnerability (CVE) we matched, on every device, with how sure we are.', `<span data-inline-csv>${inlineCsv()}</span>`)}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a CVE id or a product" aria-label="Search vulnerabilities">
         <button class="filter" data-f="all" aria-pressed="true">All levels</button>${LEVELS.map((x) => `<button class="filter" data-f="${x}" aria-pressed="false">${LEVEL_LABEL[x]}</button>`).join('')}
         <button class="filter" data-f="kev" aria-pressed="false">Known exploited</button></div>
@@ -287,10 +454,10 @@ const PAGES = {
         ${(d.new || []).map((id) => { const v = feed.device(id); return `<li class="bad"><h3>New device: <button class="linkish" data-dev="${esc(id)}">${esc(v ? nameOf(v) : id)}</button></h3><p>${esc(v ? roleLabel(v) : '')} at <span class="mono">${esc(id)}</span>${v?.vulns.length ? ` · ${v.vulns.length} known vulnerabilities` : ''}</p></li>`; }).join('')}
         ${(d.changes || []).map((c) => `<li><h3>Ports changed on <button class="linkish" data-dev="${esc(c.id)}">${esc(nameOf(feed.device(c.id) || { ip: c.id }))}</button></h3><p>${(c.opened || []).map((p) => `opened <span class="mono">${portText(p.port)}</span> ${esc(p.product || '')}`).join(', ')}${(c.closed || []).map((p) => ` closed <span class="mono">${portText(p.port)}</span>`).join(',')}</p></li>`).join('')}
         ${(d.gone || []).map((id) => `<li><h3>No longer found: <span class="mono">${esc(id)}</span></h3><p>It may be switched off or removed.</p></li>`).join('')}</ol>`}</div></section></div>`; },
-  reports: () => { const m = feed.meta;
+  reports: () => { const m = feed.meta;   // SAFETY (sweep B1): shown only when pages/reports.js failed to load; its Result is held (inlineResult)
     return `<div class="page">${head('Reports', 'Every scan, its report, and a comparison between two scans.', '<button class="btn small soon" data-soon="Compares two scans side by side (the console has this today).">Compare two scans</button>')}
       <section class="panel"><div class="table-wrap"><table class="t"><thead><tr><th>Scan</th><th>Profile</th><th class="num">Devices</th><th>Result</th><th></th></tr></thead><tbody>
-      <tr><td class="name">${esc(fmtTime(m.run.started))}</td><td>${esc(m.run.profile || '')}</td><td class="num">${fmt(totals(feed.state).devices)}</td><td>${feed.state.phase.live ? '<span class="steel"><span class="live-dot"></span>Running</span>' : esc(clientPhase(feed.state))}</td><td style="text-align:right;white-space:nowrap"><button class="btn small" data-soon="Opens the report as a web page.">Report</button> <button class="btn small ghost" data-soon="Downloads the report as a PDF.">PDF</button></td></tr>
+      <tr><td class="name">${esc(fmtTime(m.run.started))}</td><td>${esc(m.run.profile || '')}</td><td class="num">${fmt(totals(feed.state).devices)}</td><td data-inline-result>${inlineResult()}</td><td style="text-align:right;white-space:nowrap" data-inline-acts>${inlineActs()}</td></tr>
       </tbody></table></div><div class="panel-b"><p class="muted" style="margin:12px 0 0;font-size:var(--fs-sm)">Earlier scans of this site are listed here as they happen.</p></div></section></div>`; },
   services: () => { const lab = { live: 'Live', preview: 'Preview', planned: 'Coming soon' };
     const cat = [...feed.meta.services, { group: 'Act on findings', name: 'Patching', status: 'planned', says: 'Applies fixes with your approval. Needs our device agent.' }, { group: 'Act on findings', name: 'Continuous monitoring', status: 'planned', says: 'Repeating scans and an alert when something changes.' }];
@@ -340,7 +507,7 @@ function wireTable(kind) {
   };
   document.querySelectorAll('.filter').forEach((b) => b.addEventListener('click', () => { f = b.dataset.f; document.querySelectorAll('.filter').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); draw(); }));
   $('#q').addEventListener('input', (e) => { q = e.target.value.trim().toLowerCase(); draw(); });
-  rows.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.closest('tr')?.click(); });
+  rows.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const r = e.target.closest('tr.click'); if (r) { e.preventDefault(); r.click(); } } });   // item 11: no Enter activation on the drawer's Close
   $('#refresh-btn')?.addEventListener('click', draw);
   draw();
   return draw;
@@ -351,7 +518,7 @@ let buf = { devices: [], vulns: new Map() };
 function feedPush(html, cls = '') {
   const ul = $('#feedlist'); if (!ul) return;
   const li = document.createElement('li'); const c = feed.state.clock, m = Math.floor(c / 60), s = Math.floor(c % 60);
-  li.innerHTML = `<span class="ico ${cls}">${cls === 'crit' ? '◆' : cls === 'found' ? '+' : '•'}</span><span>${html}</span><time>${m}:${String(s).padStart(2, '0')}</time>`;
+  li.innerHTML = `<span class="ico ${cls}">${cls === 'crit' ? '<i class="oct" aria-hidden="true"></i>' : cls === 'found' ? '+' : '•'}</span><span>${html}</span><time>${m}:${String(s).padStart(2, '0')}</time>`;
   ul.prepend(li); while (ul.children.length > 7) ul.lastChild.remove();
 }
 function fixRail() {                                  // the same ranked plan as the Fix first page (js/pages/plan.js; Swayam 24 Nov: "Confirmed first")
@@ -375,7 +542,7 @@ function flush() {
 function seedFeed() {
   const ul = $('#feedlist'); if (!ul) return; ul.innerHTML = '';
   const s = feed.state;
-  if (!s.devices.size) { feedPush(totals(s).devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.'); return; }
+  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
   const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
@@ -386,8 +553,18 @@ feed.on('reset', () => { updateStatus(); if (route === 'dashboard') { seedFeed()
 
 // The runs of the shown site, each a link that loads it (?run=): the run picker of the Reports page and of the no-scan page.
 const RUN_WORD = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', failed: 'Failed', interrupted: 'Interrupted', imported: 'Imported', unreadable: 'Could not be read' };
-const runList = () => { const runs = boot.site?.runs || [];
-  return runs.length ? `<ul class="run-pick" aria-label="Scans of this site">${runs.map((r) => `<li><a href="?site=${encodeURIComponent(boot.site.site)}&run=${encodeURIComponent(r.id)}#/reports"${r.id === boot.run?.id ? ' aria-current="true"' : ''}>${esc(fmtTime(r.started))}</a> <span class="muted">${esc(RUN_WORD[r.state] || 'Not finished')}</span> <span class="muted mono run-id">${esc(r.id)}</span></li>`).join('')}</ul>` : ''; };
+// SAFETY (ui-1 sweep B3, pen 03:0x): a run's end word only when nothing holds it. While a Stop is out or the slot is unread (heldWords;
+// loopback: fail closed for every row, as pages/unconfirmed.js r2), and always on LAN (the run list carries no stop_unconfirmed and this
+// page reads no row's feed: NEXT 162 c, an unread finished row is never its end word), a finished row reads "Not read" (failed too: review N2).
+const ENDED_ROW = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
+const runWord = (r, held) => (held && ENDED_ROW.includes(r.state) ? 'Not read' : RUN_WORD[r.state] || 'Not finished');
+// the run list's own slot reader (loopback; mountSlot reads only with a boot run): its first answer and every change redraw the list.
+// It polls with the tab's one slot read while the no-snapshot page shows; render() releases it (review N1) and that page arms it again.
+let runPickWatch = null;
+const watchRunPick = () => { if (LAN || runPickWatch) return;
+  runPickWatch = readSlot({ lan: false }, () => { const rp = document.querySelector('.run-pick'); if (rp) rp.outerHTML = runList(); }); };
+const runList = () => { const runs = boot.site?.runs || [], held = LAN || Boolean(heldWords(PAGE_CTX));
+  return runs.length ? `<ul class="run-pick" aria-label="Scans of this site">${runs.map((r) => `<li><a href="?site=${encodeURIComponent(boot.site.site)}&run=${encodeURIComponent(r.id)}#/reports"${r.id === boot.run?.id ? ' aria-current="true"' : ''}>${esc(fmtTime(r.started))}</a> <span class="muted">${esc(runWord(r, held))}</span> <span class="muted mono run-id">${esc(r.id)}</span></li>`).join('')}</ul>` : ''; };
 const noRun = () => !(boot.site?.runs || []).length;       // no run folder at all, as against runs that cannot be shown
 const noScansHTML = () => {
   const unread = (boot.site?.runs || []).some((r) => r.state === 'unreadable');
@@ -397,18 +574,24 @@ const noScansHTML = () => {
 };
 // The Scanning card on the dashboard while a run started anywhere is running (the scan page reads the state; loopback only).
 let scanState = null;
-const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' ? scanMod.runCard(scanState) : ''; };
+// not for the run this page already shows (P2b): the card is for a run the page is not showing (render, 26 Nov: after a
+// failed stop run.json reads stopped while the slot still holds the run, and the card linked the page to itself)
+const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && scanState.run_id !== boot.run?.id ? scanMod.runCard(scanState) : ''; };
 const showScanState = (st) => { scanState = st; drawScanCard(); };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', toast, report, probeReport, markReport, runs: boot.site?.runs || [],
+const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup,
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------
 let renderSeq = 0;
 async function render() {
   viz?.destroy?.(); viz = null; tableDraw = null; ledger?.destroy(); ledger = null;
-  route = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/')[0];
-  if ((!PAGES[route] && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan')) route = 'dashboard';   // the LAN console has no analyst and no scan page
+  runPickWatch?.(); runPickWatch = null;                 // review N1: the run list's slot reader goes with its page
+  route = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];          // P2b: the console opens on Home
+  // the LAN console has no scan page and no Platform group (nav-4): every Platform tab's route, its planned pages too, lands on the
+  // dashboard (fails closed: the list is the group itself, T06b review SHOULD-1); a route with no page of its own does too (Object.hasOwn: NIT-3)
+  if ((!Object.hasOwn(PAGES, route) && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan')
+      || (LAN && PLATFORM.tabs.some((t) => t.id === hereId()))) route = 'dashboard';
   renderNav();
   if (route === 'scan') {                     // before the no-scan page: a fresh machine has no finished scan yet
     const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host); $('#main').scrollTop = 0;
@@ -416,21 +599,30 @@ async function render() {
     else host.innerHTML = '<div class="page"><div class="page-head"><div><h1>Scan this network</h1><p>This page could not be loaded. Reload to try again.</p></div></div></div>';
     updateStatus(); document.title = 'Scan this network · Scan Console'; return;
   }
-  if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
-  $('#main').innerHTML = PAGES[route]();
+  if (route === 'planned') {                  // T06: the shared planned page shows no scan data, so it opens before the no-scan page too
+    const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host); $('#main').scrollTop = 0;
+    try { const mod = await import('./pages/planned.js'); if (route === 'planned' && host.isConnected) viz = mod.mount(host, feed, PAGE_CTX); }
+    catch (err) { console.warn('planned page failed', err); host.innerHTML = '<div class="page"><div class="page-head"><div><h1>Planned</h1><p>This page could not be loaded. Reload to try again.</p></div></div></div>'; }
+    updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return;
+  }
+  // P2b item 6 (option C): before this site's first scan every page shows its designed empty view; runs that cannot be
+  // shown (unreadable, or none finished) keep the run list
+  if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return; }
+  if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); watchRunPick(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
+  $('#main').innerHTML = PAGE_MODS.includes(route) ? LOADING : PAGES[route]();   // SAFETY (sweep B1): no inline page before its module
   $('#main').scrollTop = 0;
   if (route === 'dashboard') {
     drawScanCard(); seedFeed(); fixRail();
-    ledger = mountLedger($('#ledger'), feed);
+    ledger = mountLedger($('#ledger'), feed, PAGE_CTX);
     const host = $('#viz');
     try {
       const mod = await import(`./dash/${VERSION}/main.js`);
       if (route !== 'dashboard' || !host.isConnected) return;
-      viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model });
+      viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }) });   // SAFETY T07: Live's step card reads the Stop's own lines too
       if (selected) viz?.highlight?.(selected);
     } catch (err) {
       console.warn('dashboard not ready', err);
-      host.innerHTML = '<div class="viz-empty"><h2>Signal flow</h2><p>The picture could not be drawn. The numbers and the list below still show this scan.</p></div>';
+      host.innerHTML = '<div class="viz-empty"><h2>Map of your network</h2><p>The picture could not be drawn. The numbers and the list below still show this scan.</p></div>';
     }
   }
   if (route === 'analyst' && !LAN) {
@@ -447,18 +639,20 @@ async function render() {
   if (PAGE_MODS.includes(route)) {
     const myRoute = route, myRender = ++renderSeq;
     try {
-      const mod = await import(`./pages/${route}.js`);
+      const mod = await import(`./pages/${route}.js`).catch((err) => (route === 'scope' ? import('./pages/settings.js') : Promise.reject(err)));   // T06b: Settings until scope.js lands
       if (myRender !== renderSeq || route !== myRoute) return;            // the user moved on while it loaded (review 24 Nov)
       if (mod.mount && $('#main').isConnected) {
         const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host);
         viz = mod.mount(host, feed, PAGE_CTX);
-        updateStatus(); document.title = `${NAV.find((n) => n.id === route)?.label || 'Dashboard'} · Scan Console`; return;
+        updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return;
       }
-    } catch (err) { console.warn('page module failed, inline page kept', route, err); }
+    } catch (err) { console.warn('page module failed, inline page shown', route, err); }
+    if (myRender !== renderSeq || route !== myRoute) return;            // moved on: the newer render paints
+    $('#main').innerHTML = PAGES[route]();                              // SAFETY (sweep B1): the module failed: the inline page, held words
   }
   if (route === 'devices' || route === 'vulns') tableDraw = wireTable(route);
   updateStatus();
-  document.title = `${NAV.find((n) => n.id === route)?.label || 'Dashboard'} · Scan Console`;
+  document.title = `${tabLabel(route)} · Scan Console`;
 }
 
 function wireTop() {
@@ -468,7 +662,7 @@ function wireTop() {
   sel.addEventListener('change', () => { const u = new URL(location.href); u.searchParams.set('site', sel.value); u.searchParams.delete('run'); location.href = u.toString(); });
   const scan = $('#scan-btn');                           // loopback only (the LAN shell has none): one click checks the network, then the confirm screen
   if (scan && scanMod) scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState });
-  else if (scan) scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> Reload to try again.'));
+  else if (scan) { scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> Reload to try again.')); }   // NEXT 162: the template ships it off; this one only says why
 }
 
 // test hooks (BRIEF §11)
@@ -479,9 +673,113 @@ window.__draft = {
   screenPosition(id) { return viz?.screenPosition?.(id) || null; },
   show(view) { const to = { overview: 'dashboard', findings: 'fix', services: 'services', list: 'devices' }[view]; if (to) location.hash = `#/${to}`; },
 };
-window.addEventListener('hashchange', () => { closeDrawer(); render(); });
-wireTop();
+window.addEventListener('hashchange', () => { closeDrawer(); render(); paintSurface(route); });
+wireTop(); wireNav();
+// ---------- P2b: the live poll ----------
+// While the shown run is live (loopback), its feed is asked for every 2 s with the last cursor: `unchanged` leaves the page as
+// it is, a full snapshot replaces the state (feed.load) and the pages redraw what changed. A 400 drops the cursor (the next ask
+// gets a whole snapshot); a 400 or no answer keeps the last good snapshot on screen and tries again: never a blank page. The
+// poll ends once a snapshot says the run has ended; that last one is the full, final snapshot.
+const POLL_MS = 2000, MIN_REPAINT_MS = 250;           // at most 4 repaints a second
+let cursor = typeof boot.snapshot?.cursor === 'string' ? boot.snapshot.cursor : '';
+let lastLoad = 0;
+const sinceQuery = () => (cursor ? `?since=${encodeURIComponent(cursor)}` : '');
+// SAFETY NEXT 162: on LAN the stop's flag lands up to ~12 s after the run reads ended (the stop sequence's tail: proc.wait 10 s +
+// TOOLS_GONE_WAIT), so the LAN frame follows the feed for LAN_SETTLE_MS after it first sees the run ended (one small cached request
+// every 2 s; a since= answer is "unchanged")
+const LAN_SETTLE_MS = 30000;
+// SAFETY NEXT 162 b SHOULD-1: the flag can land much later. The engine may write stopped and then hang in its post-scan stages,
+// which the stop waits on until post_grace after the SIGINT (manager.py, 120 s), and only a failed force after that writes the
+// flag (about post_grace + the stop's tail: proc.wait 10 s + TOOLS_GONE_WAIT). So after the settle the LAN frame keeps a slow
+// follow (one small cached request every LAN_SLOW_MS) until LAN_SLOW_FOR_MS after it saw the run end, while the shown run is its
+// site's newest and reads stopped or interrupted (pinned against post_grace in test_ui_nav_static)
+const LAN_SLOW_MS = 10000, LAN_SLOW_FOR_MS = 180000;
+let lanSettleUntil = 0, lanSlowUntil = 0, lanWasLive = false, lanFlag = false;
+const lanEnded = () => { lanSettleUntil = Date.now() + LAN_SETTLE_MS; lanSlowUntil = Date.now() + LAN_SLOW_FOR_MS; };
+// NEXT 162 c NIT-3: shownNewest reads the boot-time runs list (never refreshed); the LAN_SLOW_FOR_MS bound covers a newer run later
+const shownNewest = () => { const runs = boot.site?.runs || []; return !runs.some((r) => r.id === boot.run?.id) || runs[0].id === boot.run.id; };   // a shown run missing from the boot list is newer than it
+// NEXT 162 c SHOULD-2: any ended state (a failed stop's run may read done or partial; _post_scan_state waits post_grace for each)
+const lanSlow = () => LAN && Date.now() < lanSlowUntil && shownNewest() && FINISHED.includes(feed.state.run?.state);
+const lanFast = () => feed.state.phase.live || (LAN && Date.now() < lanSettleUntil);
+const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? lanFast() || lanSlow() : LIVE.includes(boot.run.state));
+function afterLoad(first) {
+  if (LAN) {                                           // SAFETY NEXT 162: settle after the end; a flag change redraws every page once
+    const live = feed.state.phase.live; if (lanWasLive && !live) lanEnded(); lanWasLive = live;
+    // NIT-1: render() redraws every page but does not probe the report, so it is probed here (a later poll may be unchanged)
+    if (lanUnconfirmed() !== lanFlag) { lanFlag = lanUnconfirmed(); render(); if (!feed.state.phase.live) probeReport(); return; }
+  }
+  stopBox?.update();
+  if (!feed.state.phase.live) slotWatch?.again();     // SAFETY T07d: the run reads ended: read the slot now, its stop's answer may be in
+  if (first) { render(); return; }                     // the first good snapshot of a run whose first ask failed: draw the pages
+  renderNav(); updateStatus(); drawScanCard();
+  if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw();
+  if (!feed.state.phase.live) probeReport();          // the run has ended: its report may exist now
+}
+async function poll() {
+  if (!following()) return;
+  try {
+    const body = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed${sinceQuery()}`);
+    if (body && typeof body.cursor === 'string') cursor = body.cursor;
+    if (body && body.unchanged !== true) {
+      const wait = MIN_REPAINT_MS - (performance.now() - lastLoad);
+      if (wait > 0) await new Promise((r) => { setTimeout(r, wait); });
+      const first = !boot.snapshot;
+      if (feed.load(body)) { lastLoad = performance.now(); boot.snapshot = body; boot.problem = ''; afterLoad(first); }
+    }
+  } catch (err) {
+    if (err && err.message === '400') cursor = '';     // a cursor the server no longer takes: ask for the whole snapshot next
+  }
+  if (following()) setTimeout(poll, boot.snapshot && !lanFast() ? LAN_SLOW_MS : POLL_MS);   // NEXT 162 b: the slow follow's pace
+}
+
+// P2b item 5: the shown run's Stop on the top bar (loopback only; the analyst bundle, which LAN never mounts): P2's run-page
+// Stop with every pin, its failed-stop note from the state route, so a reload keeps it
+let stopBox = null;
+async function mountStop() {
+  if (LAN || !boot.site || !boot.run || !$('#scan-btn')) return;
+  try {
+    const mod = await import('/static/ui/analyst/scan/uistop.js');
+    stopBox = mod.mount($('#scan-btn'), { site: boot.site.site, runId: boot.run.id, token: TOKEN, live: () => feed.state.phase.live });
+    // T06b (Q2): the bar follows the Stop's own lines (uistop.js unchanged; this only watches which line shows)
+    const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    updateStatus();
+  } catch (err) { console.warn('the Stop could not be loaded', err); }
+}
+// What follows the Stop's signal (this tab's Stop lines or the slot): the bar, Live's card, the empty feed line, the caveat list.
+// T07d (T07c NIT-2): the caveat list is rebuilt only when its words change (a rebuild every poll took keyboard focus off its link).
+function stopSignal() {
+  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();
+  redrawInline();                                       // SAFETY (sweep B1): the inline Reports row's held cells follow the slot too
+  const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
+}
+// SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot; since
+// r6 every mounted reader's then() is told on a change and on the first answer. The frame also looks at the signal itself every
+// SLOT_TICK_MS (no request), so the bar and the Stop do not depend on a page's reader being mounted (NEXT 162: comment brought up to r6).
+// The reader reads every 2 s for as long as it is mounted (r4), so it needs no settle window of its own (T07d c, NIT-4).
+// A change asks this tab's Stop to read the state route now, so a failed stop's note (how to stop it by hand) shows here too; and
+// while the slot says a stop is out the tick asks it each time (T07d c SHOULD-1: a run that reads done or partial is not followed by
+// the feed, so afterLoad never asks; uistop.update() is a no-op while its poll is scheduled or its read is in flight).
+const SLOT_TICK_MS = 2000;
+let slotWatch = null, stopKey = '';
+function stopMoved() {
+  const was = stopKey; stopKey = `${stopFailed()}|${stopping()}|${slotRead({ lan: LAN })}`;   // NEXT 162: the first answer redraws the bar
+  return stopKey !== was;
+}
+function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }
+function mountSlot() {
+  if (LAN || !boot.site || !boot.run) return;
+  slotWatch = readSlot({ lan: LAN }, slotMoved); stopMoved();     // the reading at mount is the baseline
+  const tick = () => { slotMoved(); if (slotFailed({ lan: LAN }) || slotStopping({ lan: LAN })) stopBox?.update(); setTimeout(tick, SLOT_TICK_MS); };
+  setTimeout(tick, SLOT_TICK_MS);
+}
+
 feed.start();
-await render();
+const firstRender = render(); paintSurface(route);
+await firstRender;
 probeReport();
+mountStop(); mountSlot();
+if (LAN && boot.snapshot) {                            // SAFETY NEXT 162: a load of an ended run (a reload in the gap) settles too
+  lanWasLive = feed.state.phase.live; lanFlag = lanUnconfirmed(); if (!lanWasLive) lanEnded();
+}
+if (following()) setTimeout(poll, POLL_MS);
 window.__draft.ready = true;

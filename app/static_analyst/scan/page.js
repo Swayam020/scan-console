@@ -2,7 +2,7 @@
 // bundle (/static/ui/analyst/scan/), which the LAN console never mounts, and only frame.js imports it, behind !LAN.
 // The page shows what the engine answered and decides nothing: every value comes from the engine's own object
 // (screen.lines verbatim, all through esc()), every click is one POST through send(), and nothing is ever resent.
-import { getJSON, postForm } from '/static/ui/net.js';
+import { getJSON, postAnswer } from '/static/ui/net.js';
 import { esc } from '/static/ui/model.js';
 
 const STEPS = ['Check network', 'Confirm', 'Scanning'];
@@ -18,7 +18,37 @@ let building = [];                       // the calls of the screen being built;
 let shownId = null;                      // the answer id of the shown screen (P3-ANSWER-BIND-25N)
 let page = null;                         // the mounted page: { refresh }
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
-let lastPhase = null;
+let refusedLine = '';                    // that refusal's own line from the server ('' = the out-of-date screen's own words)
+// item 9 (pen 28 Nov): a refused click says the server's reason, except the real stale case: a 409 whose line is the stale
+// sentence (manager.py STALE_SCREEN, word for word), or a 403 (an old form token after a console restart). No body, no
+// string detail, or no answer at all keeps the out-of-date screen as it was. One line, whitespace folded, capped, then esc()
+const STALE_LINE = 'This screen is out of date: ask again';
+const LINE_MAX = 200;
+let lastPhase = null, lastStopping = false, lastFailed = false;
+// SAFETY B1-scan r2 (review r1 MUST-1): on a real failed stop the engine exits, the slot frees and the state route reads idle with
+// no stop fields for up to TOOLS_GONE_WAIT (2 s, manager.py) before stop_failed is set. So the button and this page also follow
+// the Stop's own lines (the frame's test: ctx.stopFailed / ctx.stopping since T07b, else the same DOM test as frame.js), re-read
+// on every change of those lines, and once a stop is seen they keep reading every 2 s, held, until the reads have shown no stop
+// for SETTLE_MS (longer than that gap). The button is held until the first good read (SHOULD-1).
+const SETTLE_MS = 4000;
+let ready = false, stopSeen = false, seenWhy = '', cleanSince = 0, btnSeq = 0, stopObs = null, obsTimer = null, obsSig = '', wiredAt = 0;
+const LIVE_PH = ['running', 'starting'];
+// a load (or reload) inside that gap has seen no stop yet: it keeps reading every 2 s for SETTLE_MS too, so a stop_failed set then is seen
+const justLoaded = () => Date.now() - wiredAt < SETTLE_MS;
+const shows = (sel) => [...document.querySelectorAll(sel)].some((l) => !l.hidden);
+const domFailed = () => (typeof C?.stopFailed === 'function' ? C.stopFailed() : shows('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]'));
+const domStopping = () => (typeof C?.stopping === 'function' ? C.stopping() : shows('.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]'));
+// r3 SHOULD-1: a fresh load at idle or answered holds too, for SETTLE_MS (a reload can land in that gap), unless no scan was ever
+// run or the answer held is a proposal being read (ask / choose: its confirm is a start, which the server refuses in the gap)
+let lastAsk = false;
+const quietLoad = () => justLoaded() && (lastPhase === 'idle' || (lastPhase === 'answered' && !lastAsk)) && !firstRun();
+const stopHeld = () => lastStopping || stopSeen || domStopping() || quietLoad();
+// what a hold says: a stop seen (a read or the Stop's lines) is 'Stopping…'; a run that just ended or a fresh load is 'Checking…'
+const holdWord = () => (lastStopping || domStopping() || seenWhy === 'stop' ? 'Stopping…' : 'Checking…');
+function hold(why) { seenWhy = why === 'stop' || (stopSeen && seenWhy === 'stop') ? 'stop' : 'check'; stopSeen = true; cleanSince = 0; }
+// any line of the Stop that follows a stop click (not its button, not "not yet"): a stop happened, so hold through the gap
+const STOP_SEEN = '.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"], .ui-stop [data-stop-line="stopped"], .ui-stop [data-stop-line="done"], '
+  + '.ui-stop [data-stop-line="stale"], .ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]';
 
 const list = (x) => (Array.isArray(x) ? x : []);
 const each = (xs, fn) => list(xs).map(fn).join('');
@@ -88,12 +118,24 @@ async function send(fields) {
   disableCalls();
   const body = new URLSearchParams({ ...fields, token: String(C?.token ?? '') });
   if (ANSWER_BOUND.includes(fields.action)) body.set('answer', String(shownId ?? ''));
-  try { return await postForm('/ui/scan', body); } finally { pending = false; }
+  try { return await postAnswer('/ui/scan', body, 120000); } finally { pending = false; }
 }
-// After a call: read the state once (a 409 running shows the Scanning card; a refused click shows "out of date").
+// The server's line for a refused click, or '' for the out-of-date words; r is send()'s answer: an
+// object with status and json, 'slow' or false
+function refusalLine(r) {
+  if (!r || typeof r !== 'object' || r.status === 403) return '';
+  // every control character or space folds to one space (no regex literal on this page)
+  const d = r.json && typeof r.json === 'object' && typeof r.json.detail === 'string'
+    ? Array.from(r.json.detail, (ch) => (ch <= ' ' ? ' ' : ch)).join('').split(' ').filter(Boolean).join(' ') : '';
+  if (!d || d === STALE_LINE) return '';
+  return d.length > LINE_MAX ? d.slice(0, LINE_MAX - 1) + '…' : d;
+}
+// After a call: read the state once (a 409 running shows the Scanning card; a refused click shows its line or "out of date").
 // Anything but a 2xx or a slow answer is a refused click, a busy answer too.
 function afterCall(r) {
-  clickRefused = r !== true && r !== 'slow';
+  const ok = r === 'slow' || Boolean(r && typeof r === 'object' && r.status >= 200 && r.status < 300);
+  clickRefused = !ok;
+  refusedLine = ok ? '' : refusalLine(r);
   if (page) page.refresh(); else readButton();
 }
 async function onClick(e) {
@@ -112,25 +154,63 @@ async function onTopClick() {
 }
 
 // ---------- the top-bar button and the dashboard card hook ----------
+// a good read of the state route: what it says, and the Stop's own lines, together (a stop seen by either one holds the button)
 function publish(st) {
+  const was = lastPhase;
   lastPhase = st?.phase || null;
-  const running = lastPhase === 'running';
-  if (topBtn) {
-    topBtn.disabled = pending || running;
-    if (topLabel) topLabel.nodeValue = running ? 'Scan running' : topWord;
-  }
+  lastAsk = ['ask', 'choose'].includes(st?.answer?.status);
+  lastFailed = st?.stop_failed === true || domFailed();
+  // the state route's stopping holds in every phase (fail closed): the stop's finishing window can read idle with stopping (T08b r3)
+  lastStopping = !lastFailed && (st?.stopping === true || domStopping());
+  if (lastFailed || lastStopping) hold('stop');
+  // r3 MUST-1: a stop from another tab or console can be over between two reads (no read says stopping, this tab's Stop shows
+  // nothing): any move from running or starting to idle or answered holds SETTLE_MS too, so the gap's stop_failed is still read
+  // (a check that ends in a proposal, ask / choose, is no run: its confirm is a start, which the server refuses in the gap)
+  else if (LIVE_PH.includes(was) && !LIVE_PH.includes(lastPhase) && !lastAsk) hold('check');
+  else if (stopSeen) { cleanSince = cleanSince || Date.now(); if (Date.now() - cleanSince >= SETTLE_MS) { stopSeen = false; seenWhy = ''; } }
+  ready = true;
+  paint();
   if (onState) { try { onState(st); } catch (err) { console.warn('scan card', err); } }
 }
+// rehearsal 27 Nov Q4: the button follows the same phase as the bar; a stop under way or not confirmed never enables it (every
+// start is refused then, manager.py), so it says why instead; held until the first good read
+function paint() {
+  observeStop();
+  if (!topBtn) return;
+  const running = lastPhase === 'running', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
+  topBtn.disabled = !ready || pending || running || failed || stopping;
+  if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? holdWord() : running ? 'Scan running' : topWord;
+}
+// one observer on the Stop's lines: a change paints at once, then reads the state route (the page's loop when it is shown)
+function observeStop() {
+  const box = document.querySelector('.ui-stop');
+  if (!box || stopObs) return;
+  stopObs = new MutationObserver(() => {
+    const sig = domFailed() + '|' + domStopping() + '|' + shows(STOP_SEEN);     // NIT-3: a poll that changes no line reads nothing
+    if (sig === obsSig) return;
+    obsSig = sig;
+    if (shows(STOP_SEEN)) hold('stop');
+    paint(); clearTimeout(obsTimer); obsTimer = setTimeout(() => (page ? page.refresh() : readButton()), 300);
+  });
+  stopObs.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+}
+const goodRead = (st) => st !== null && typeof st === 'object' && typeof st.phase === 'string';      // NIT-1: a 2xx with no phase is no read
 async function readButton() {
   clearTimeout(btnTimer); btnTimer = null;
-  try { publish(await getJSON('/api/scan/state')); } catch { /* the button keeps its last state */ }
-  if ((lastPhase === 'starting' || lastPhase === 'running') && !page) btnTimer = setTimeout(readButton, 10000);
+  const my = ++btnSeq;                  // NIT-4: an older read that answers late is dropped
+  let ok = false;
+  try { const st = await getJSON('/api/scan/state'); if (my !== btnSeq) return; if (goodRead(st)) { publish(st); ok = true; } } catch { /* kept as it was: read again below */ }
+  if (my !== btnSeq || page) return;    // the page, when shown, reads for both
+  const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;
+  if (ms) btnTimer = setTimeout(readButton, ms);
 }
 export function wireButton(btn, ctx) {
   C = ctx; topBtn = btn; onState = typeof ctx?.onState === 'function' ? ctx.onState : null;
   style();
   topLabel = [...btn.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()) || null;
   topWord = topLabel ? topLabel.nodeValue : '';
+  wiredAt = Date.now();
+  btn.disabled = true;                  // SHOULD-1: held until the first good read (the template may start it disabled; this sets it from the first read)
   btn.addEventListener('click', onTopClick);
   readButton();
 }
@@ -151,26 +231,58 @@ function progressWords(run) {
 // no Stop here (I-8)
 export function scanningCard(st) {
   const run = st && st.run ? st.run : null;
-  return `<section class="panel sc-card" data-testid="scanning-card"><div class="panel-b">
+  return `<section class="panel sc-card sc-out" data-testid="scanning-card"><div class="panel-b">
     <h2><span class="live-dot"></span>Scanning ${esc(run ? run.site_name : st?.site)}</h2>
     ${run ? `<p>${esc(progressWords(run))}</p><p>started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min</p>` : "<p>This scan's folder is not there yet</p>"}
     <p class="muted sc-sm">refreshes every 10 s</p><p>Results appear when the scan finishes</p>
-    <p class="steel">Started outside this console</p>
+    <p><span class="sc-tag">Started outside this console</span></p>
     <p class="steel sc-sm">To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code></p>
   </div></section>`;
 }
-// this console's own running scan: one line and its run page, where its Stop is (P2-AFTER-START-26N)
+// this console's own running scan: one line and its live dashboard, where its Stop is (P2-AFTER-START-26N, P2b)
 function ownRunLine(st) {
   return `<section class="panel sc-card" data-testid="own-run"><div class="panel-b">
     <h2><span class="live-dot"></span>Your scan is running</h2>
-    <a class="btn small" href="/runs/${esc(encodeURIComponent(st.site ?? ''))}/${esc(encodeURIComponent(st.run_id ?? ''))}">Open its run page</a>
+    <a class="btn small" href="/ui?site=${esc(encodeURIComponent(st.site ?? ''))}&amp;run=${esc(encodeURIComponent(st.run_id ?? ''))}#/dashboard">Watch it live</a>
   </div></section>`;
 }
-// the running scan's card: this console's own (here, its site known) is the line and the link, any other the card
-export function runCard(st) {
-  return st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st);
+// this console's own running scan on the Scan page itself (01-scan-running, B1): the run's own words, the step estimate as a bar
+// only when the server sent a percent (never past its estimate), the same live link twice (Watch it live, Open the live map),
+// and what Stop does: Stop itself is the top bar's (uistop.js), never a control here
+const pctOf = (run) => {
+  const n = Number(run && run.step_pct);
+  return run && run.step_pct != null && run.step_over !== true && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
+};
+// the run's live page (the same href ownRunLine has), escaped for an attribute
+function liveHref(st) {
+  return `/ui?site=${esc(encodeURIComponent(st.site ?? ''))}&amp;run=${esc(encodeURIComponent(st.run_id ?? ''))}#/dashboard`;
 }
-// once per run id (a sessionStorage mark): this console's own run, its folder known, opens its run page; back on #/scan
+// the frame mounts the top bar's Stop for the site and run it opened on (PAGE_CTX site, runId): when that is not this scan,
+// the page says so and links to this scan's page instead of pointing at a Stop that is not there (render 27 Nov, Q to the pen)
+const barHolds = (st) => !!C && C.site === st.site && C.runId === st.run_id;
+function ownRunScreen(st) {
+  const run = st && st.run ? st.run : null;
+  return `<div class="sc-run" data-testid="own-run"><div class="sc-run-col">
+    <section class="panel sc-runcard"><div class="panel-b">
+      <p class="sc-livehead"><span class="live-dot"></span>Your scan is running</p>
+      <h2 class="sc-hero">Scanning ${esc(run ? run.site_name : st.site)}</h2>
+      ${run ? `<p class="sc-prog">${esc(progressWords(run))}</p>${pctOf(run) != null ? `<div class="sc-bar" aria-hidden="true"><i style="width:${esc(pctOf(run))}%"></i></div>` : ''}<p class="sc-meta"><span>started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min</span><span>refreshes every 10 s</span></p>` : "<p class=\"sc-prog\">This scan's folder is not there yet</p>"}
+      <div class="row sc-actions"><a class="btn primary" href="${liveHref(st)}">Watch it live</a><span class="sc-sm steel">Results appear when the scan finishes</span></div>
+    </div></section>
+    <section class="panel sc-stopnote"><div class="panel-b"><div class="sc-stopnote-h"><h2>Stop</h2><span class="mono sc-sm steel">top bar, every page, while this scan runs</span></div>
+      <p>Stop scan asks first: <q>Stop this scan? The steps not finished will read 'not checked'.</q> <b>Yes, stop it</b> or <b>Keep scanning</b>. One click sends one stop, never resent.</p>
+      ${barHolds(st) ? '' : `<p class="sc-barelse">The top bar's Stop is not this scan's: <a href="${liveHref(st)}">open this scan</a> to bring its Stop scan button into the top bar.</p>`}
+      <p class="steel sc-sm">No second scan starts while this one runs: the Scan button is replaced by the live line and Stop until it ends.</p></div></section>
+  </div>
+  <section class="panel sc-mapcard"><span class="sc-mapcap">The live map: devices light up as they are found</span><a class="btn sc-mapbtn" href="${liveHref(st)}">Open the live map</a></section></div>`;
+}
+// the running scan's card: this console's own (here, its site known) is the line and the link, any other the card; on the
+// Scan page itself (page = true) this console's own run is the page's running screen
+export function runCard(st, page = false) {
+  return st && st.here === true && st.site ? (page ? ownRunScreen(st) : ownRunLine(st)) : scanningCard(st);
+}
+// once per run id (a sessionStorage mark): this console's own run, its folder known, opens its live dashboard (P2b: the
+// signal flow of that run, never the classic run page); back on #/scan
 // the operator sees the line and the link, never a second jump (P5)
 function jumpOnce(st) {
   if (!(st && st.phase === 'running' && st.here === true && st.site && st.run_id)) return false;
@@ -179,13 +291,14 @@ function jumpOnce(st) {
     if (sessionStorage.getItem(mark)) return false;
     sessionStorage.setItem(mark, '1');
   } catch { return false; }
-  location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));
+  location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');
   return true;
 }
 
 // ---------- the screens ----------
 function stepOf(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
+  if (st?.stop_failed === true || domFailed() || (ph !== 'running' && stopHeld())) return { cur: 0, stop: false };     // NIT-3
   if (ph === 'running') return { cur: 3, stop: false };
   if (ph === 'starting') return { cur: 1, stop: false };
   if (refused) return { cur: 2, stop: false };
@@ -193,18 +306,22 @@ function stepOf(st, refused) {
   if (!a) return { cur: 1, stop: true };
   if (s === 'ask') return { cur: 2, stop: false };
   if (s === 'choose') return { cur: 1, stop: false };
-  if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : { cur: 4, stop: false };
+  if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : st.run ? { cur: 4, stop: false }
+    : { cur: 3, stop: true };                        // NEXT 172 (2): no saved state: Scanning stopped, never every step done
   return { cur: 1, stop: true };                      // refused: step 1 stopped
 }
 function stepsHTML(st, refused) {
   const p = stepOf(st, refused);
   return `<ol class="sc-steps" aria-label="Steps">${each(STEPS, (w, i) => `<li data-s="${i + 1 < p.cur ? 'done' : i + 1 === p.cur ? (p.stop ? 'stopped' : 'now') : 'todo'}"${i + 1 === p.cur ? ' aria-current="step"' : ''}><span class="sc-n">${esc(i + 1)}</span>${esc(w)}${i + 1 === p.cur && p.stop ? '<small>stopped</small>' : ''}</li>`)}</ol>`;
 }
-function screenHTML(st, refused) {
+function screenHTML(st, refused, line = '') {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
-  // a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2)
-  if ((ph === 'idle' || ph === 'answered') && st.stop_failed === true) return stopFailedScreen(st);
-  return ph === 'running' ? runCard(st) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
+  if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});
+  // ^ a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2); the slot
+  // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
+  // A stop still under way (or inside that gap) shows its own card, never a start
+  if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen(holdWord());
+  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen(line) : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
@@ -212,30 +329,80 @@ function screenHTML(st, refused) {
 // marker): never "this machine's" check (NEXT 119)
 function startingScreen(st) {
   const here = Boolean(st && st.here === true);
-  return `<p class="steel sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</p>`;
+  return `<section class="panel sc-msg sc-starting"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</h2>${here && st.kind === 'quickstart' ? "<p class=\"steel\">Reads this machine's own address, network and gateway. Nothing is scanned yet.</p>" : ''}<p class="sc-dots" aria-hidden="true"><i></i><i></i><i></i></p></div></section>`;
+}
+// a stop under way, or just over and not yet confirmed either way: no call button
+function stoppingScreen(word) {
+  return word === 'Stopping…'
+    ? '<section class="panel sc-msg sc-starting" data-testid="stopping"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Stopping…</h2><p>The scan is stopping. A new scan can start once the stop is confirmed.</p></div></section>'
+    : '<section class="panel sc-msg sc-starting" data-testid="checking"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Checking…</h2><p>A new scan can start in a moment, once the console confirms no scan is still running.</p></div></section>';
 }
 // the server's own sentence (stop_note), and where to find the run; no call button while it holds
 function stopFailedScreen(st) {
-  return `<section class="panel sc-msg" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. Find it under Runs in the menu: its run page says how to stop it by hand.</p></div></section>`;
+  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
+}
+// item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the run page's and the Stop's own words
+// (run.html, uistop.js), with a direct link to that run's page when the state names the run; else the words alone
+// item 6 b (review NIT): the path and the link only for a site name and a run id the server itself makes (scanengine/site.py
+// NAME_RE, scanengine/run.py RUN_ID_RE + RUN_ID_MAX; the Advanced form holds the same two): never ".", "..", a slash or a non-string
+// (strings, not regex literals: the page's escaping walker reads `/` as division)
+const SITE_NAME = new RegExp('^[a-z0-9][a-z0-9-]{0,40}$'), RUN_NAME = new RegExp('^\\d{8}_\\d{6}(-\\d+)?$'), RUN_MAX = 128;
+function byHand(st) {
+  const site = typeof st.site === 'string' && SITE_NAME.test(st.site) ? st.site : null;
+  const id = typeof st.run_id === 'string' && st.run_id.length <= RUN_MAX && RUN_NAME.test(st.run_id) ? st.run_id : null;
+  if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\'s <code>engine.pid</code>, in its folder under <code>runs/</code>.';
+  return `Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>. <a href="/runs/${esc(encodeURIComponent(site))}/${esc(encodeURIComponent(id))}">Its run page</a> says the same.`;
+}
+// "nothing scanned yet": no site on this console has a run folder (ctx.sites, /api/sites); never guessed from one site
+// review SHOULD-2: PAGE_CTX.sites is read once, at load; a scan seen running or ran in this load is a run too, so the first-run
+// screen never comes back after it (ranHere is set by draw() from the server's own state, before any screen is built)
+let ranHere = false;
+const firstRun = () => !ranHere && !list(C?.sites).some((s) => list(s && s.runs).length > 0);
+const FLOW = [
+  ['Connect the scanner', 'This machine is on the network. The scanner finds the range itself: you never type one.'],
+  ['Scan this network', "One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm."],
+  ['Review what to fix first', 'After the first scan, the problems to fix come here, worst first, in plain words.'],
+  ['Send the report', 'Each finished scan makes a report you can open here and download as a PDF.']];
+const FILLS = ['Devices found', 'Vulnerability matches', 'Known exploited', 'Open ports'];
+// before any scan (01-scan): what one click does, and what the first scan fills in; every figure a dash, never a zero
+function firstRunScreen() {
+  return `<div class="sc-first"><div class="sc-first-main">
+    <p class="sc-kicker">First run · nothing scanned yet</p>
+    <h1 class="sc-hero">See every device on this network and what to fix first.</h1>
+    <p class="sc-lede">Four steps. The scanner does the finding; you confirm what it may scan, then read what it found.</p>
+    <ol class="sc-flow">${each(FLOW, (f, i) => `<li data-s="${i === 0 ? 'done' : i === 1 ? 'now' : 'todo'}"><span class="sc-n">${esc(i + 1)}</span><div><h3>${esc(f[0])}${i === 0 ? ' <span class="sc-ok">Done</span>' : ''}</h3><p>${esc(f[1])}</p>${i === 1 ? `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div>` : ''}</div></li>`)}</ol>
+  </div><aside class="sc-first-side"><section class="panel sc-fills"><div class="sc-fills-h"><h2>What the first scan fills in</h2><p class="steel sc-sm">Every figure waits for a finished scan; none is a zero.</p></div>
+    <div class="sc-tiles">${each(FILLS, (w) => `<div><b class="mono">—</b><span>${esc(w)}</span><small>after the first scan</small></div>`)}</div>
+    <div class="sc-levels"><span>Known vulnerabilities (CVE) by level</span><p aria-hidden="true"><i></i><i></i><i></i><i></i></p><small>After the first scan.</small></div>
+    <div class="sc-score"><b aria-hidden="true">?</b><div><span>Score: not measured yet</span><small>A score needs a finished scan. Until one is measured this slot stays empty: no grade is guessed.</small></div></div></section>
+    <p class="sc-sm steel">Agentless: the scanner looks at devices from the network. It cannot see inside them yet; a logged-in scan is not set up (Settings).</p></aside></div>`;
 }
 function startScreen() {
-  return `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div>`;
+  return firstRun() ? firstRunScreen() : `<section class="panel sc-msg sc-start"><div class="panel-b"><p>One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
 }
-function staleScreen() {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>This screen is out of date: ask again</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+function staleScreen(line = '') {
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(line || STALE_LINE)}</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function noAnswerScreen(st) {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<p class="steel">The last lines of its log:</p><pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function refusedScreen(a) {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>Nothing was scanned</h2>${each(a.refusals, (line) => `<p class="mono sc-line">${esc(line)}</p>`)}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>Nothing was scanned</h2>${list(a.refusals).length ? `<p class="steel">The engine's refusal, line by line, as it wrote it:</p><div class="sc-lines">${each(a.refusals, (line) => `<p class="mono sc-line">${esc(line)}</p>`)}</div>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function chooseScreen(a) {
-  return `<section class="panel"><div class="panel-h"><h2>Pick the network to scan</h2></div><div class="panel-b sc-choices">${each(a.choices, (ch) => callBtn((ch || {}).cidr, { action: 'choose', cidr: (ch || {}).cidr }, 'sc-choice', list((ch || {}).remove).length ? ['leaves out', list(ch.remove).join(', ')].join(' ') : ''))}</div></section>`;
+  return `<section class="panel sc-msg sc-choose"><div class="panel-h"><h2>Pick the network to scan</h2></div><div class="panel-b"><p class="steel">This machine is on ${esc(list(a.choices).length)} ${list(a.choices).length === 1 ? 'network' : 'networks'}.${list(a.choices).length > 1 ? ` Each button scans one and leaves out the ${list(a.choices).length === 2 ? 'other' : 'others'}.` : ''}</p></div><div class="panel-b sc-choices">${each(a.choices, (ch) => callBtn((ch || {}).cidr, { action: 'choose', cidr: (ch || {}).cidr }, 'sc-choice', list((ch || {}).remove).length ? ['leaves out', list(ch.remove).join(', ')].join(' ') : ''))}</div></section>`;
 }
 function ranScreen(st) {
   const a = st.answer;
-  return st.run && st.run.state === 'running' ? runCard(st) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
+  // NEXT 172 (2): the engine exited before it saved this run's first state (an answered slot runs no engine; st.run is null with
+  // no run folder or no readable run.json). Never "Open the report" over it, and words true in both cases (item 6 b, review
+  // SHOULD: a run.json made unreadable later is not a scan that "did not start"). The slot is free, so a new scan is offered,
+  // the same call as the start screen's. "Open the report" opens Reports (rehearsal 3: with no route it opened Home)
+  if (!st.run) return notStartedScreen();
+  return st.run && st.run.state === 'running' ? runCard(st, true) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}#/reports">Open the report</a></div></div></section>`;
+}
+function notStartedScreen() {
+  return `<section class="panel sc-msg sc-bad" data-testid="not-started"><div class="panel-b"><h2>This scan could not be read</h2><p>The scan engine stopped before this scan's state could be read.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
 }
 function banners(a) {
   return `${list(a.asked_again).length ? `<div class="sc-banner" role="status">${each(a.asked_again, (line) => `<p>${esc(line)}</p>`)}</div>` : ''}${a.widened ? `<div class="sc-banner"><p>was <span class="mono">${esc(list(a.widened.was).join(', '))}</span> → now <span class="mono">${esc(a.widened.now)}</span></p></div>` : ''}`;
@@ -253,29 +420,36 @@ function agreement(sc) {
 }
 function gridPanel(a) {
   const g = gridOf(a);
-  return g ? `<section class="panel sc-grid"><div class="panel-h"><h2>What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
-    <div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}"${q.f ? ' data-f="1"' : ''}${q.g ? ' data-g="1"' : ''} title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
+  return g ? `<section class="panel sc-grid"><div class="panel-h"><h2 data-sc-head tabindex="-1">What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
+    <div class="sc-gridwrap"><div><div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}"${q.f ? ' data-f="1"' : ''}${q.g ? ' data-g="1"' : ''} title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
     ${g.more > 0 ? `<p class="sc-sm steel">${esc(g.more)} more blocks of 256 addresses are not drawn</p>` : ''}
-    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div></section>` : '';
+    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div>${gridFacts(a, g)}</div></div></section>` : '';
+}
+// beside the grid: the matched network's own address count and interface, the discover estimate only when the proposal holds
+// this one network (its estimate is for every proposed network), and what a square is
+function gridFacts(a, g) {
+  const b = a?.screen?.binds, nets = list(a?.proposal?.networks), nw = nets.find((n) => n && n.cidr === b?.cidr) || {};
+  const est = nets.length === 1 && Number.isFinite(Number(a.proposal.discover_estimate_s)) && a.proposal.discover_estimate_s != null && typeof a.proposal.discover_estimate === 'string' ? a.proposal.discover_estimate : '';
+  return `<div class="sc-facts">${Number.isInteger(nw.address_count) ? `<div><b class="mono">${esc(nw.address_count)}</b><p>addresses, found by this machine${typeof nw.iface === 'string' && nw.iface ? ` on ${esc(nw.iface)}` : ''}. No range was typed.</p></div>` : ''}${est ? `<div><b class="mono">about ${esc(est)}</b><p>to find the devices (estimate). The full scan time depends on how many devices are found.</p></div>` : ''}<p>${g.blocks ? 'Each square is a block of 256 addresses.' : 'Each square is one address.'} Nothing outside this network is touched; a never-touched address is skipped by every scan.</p></div>`;
 }
 const statementOf = (sc) => { const l = list(sc.lines).map(String).find((x) => x.trim().startsWith('statement:')); return l ? l.slice(l.indexOf(':') + 1).trim() : ''; };
 function askScreen(a) {
   const sc = a.screen || {};
-  return `${banners(a)}<div class="sc-confirm">${gridPanel(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section></div>${confirmBar(sc)}`;
+  return `${banners(a)}<div class="sc-confirm">${gridPanel(a)}<section class="panel sc-list"><div class="panel-h"><h2 data-sc-head tabindex="-1">What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}${confirmBar(sc)}</div></section></div>`;
 }
 // after the last bound value, in DOM order, never sticky (spec §6 change 2); the confirm needs a token and at least one
 // screen line, so a click never acknowledges a screen the operator did not see
 function confirmBar(sc) {
   const words = statementOf(sc);
   return `<section class="sc-agree">${words ? `<p class="sc-statement">${esc(words)}</p>` : ''}<div class="row sc-actions">
-    ${typeof sc.token === 'string' && sc.token && list(sc.lines).length > 0 ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<a class="btn ghost" href="#/dashboard">Cancel</a></div></section>`;
+    ${typeof sc.token === 'string' && sc.token && list(sc.lines).length > 0 ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<a class="btn ghost" href="#/dashboard" data-sc-cancel>Cancel</a></div></section>`;
 }
 // the cover ask (QSPN-LIST-25N): the lines as always, then one card per covering site; no confirm of the page's own
 function coverScreen(a) {
   const sc = a.screen || {};
-  return `${banners(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section>
+  return `${banners(a)}<section class="panel sc-list"><div class="panel-h"><h2 data-sc-head tabindex="-1">What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section>
     <div class="sc-covers">${each(a.cover, (item) => coverCard(item || {}))}</div>
-    <div class="row sc-actions">${a.cover_new != null ? callBtn('Make a new site for this network', { action: 'new_site' }) : ''}<a class="btn ghost" href="#/dashboard">Cancel</a></div>`;
+    <div class="row sc-actions">${a.cover_new != null ? callBtn('Make a new site for this network', { action: 'new_site' }) : ''}<a class="btn ghost" href="#/dashboard" data-sc-cancel>Cancel</a></div>`;
 }
 // every field from the cover item itself (QSPN-FIELDS-25N)
 function coverCard(item) {
@@ -291,26 +465,51 @@ function countLine(n, word) {
   return Number.isInteger(n) && n >= 0 ? ` · ${esc(n)} ${esc(word)} ${n === 1 ? 'line' : 'lines'}` : '';
 }
 function pageHTML() {
-  return `<div class="page sc-page" data-testid="scan-page"><div class="page-head"><div><h1>Scan this network</h1></div></div>
-    <div class="sc-steps-host"></div><div class="sc-body" aria-live="polite"></div>
-    <p class="sc-adv"><a href="/scans/new">Advanced: choose range, profile and stages</a></p></div>`;
+  return `<div class="page sc-page" data-testid="scan-page"><div class="page-head sc-head"><h1>Scan this network</h1>
+    <div class="sc-steps-host"></div><p class="sc-adv"><a href="#/scan/advanced">Advanced: choose range, profile and stages</a></p></div>
+    <div class="sc-body" aria-live="polite"></div></div>`;
+}
+
+// ---------- #/scan/advanced (T03) ----------
+// T03 N8: the Advanced form's module is loaded only here, so a broken one can never take the Scan page or the top-bar Scan
+// button down (frame.js imports this file). A failed load says so and links back to the Scan page; it never sends anything.
+function advancedPage(host) {
+  style();                                                              // the Advanced skin is in scan/style.css (review NIT-3)
+  let gone = false, handle = null;
+  import('/static/ui/analyst/scan/advanced.js')
+    .then((m) => { if (!gone) handle = m.mountAdvanced(host); })
+    .catch((err) => {
+      console.warn('advanced form not ready', err);
+      if (gone) return;
+      const wrap = document.createElement('div'), p = document.createElement('p'), a = document.createElement('a');
+      p.textContent = 'The Advanced form could not be loaded. Reload to try again, or ';
+      a.href = '#/scan'; a.textContent = 'go back to Scan this network';
+      p.append(a, '.');
+      wrap.className = 'page'; wrap.append(p);
+      host.replaceChildren(wrap);
+    });
+  return { destroy() { gone = true; handle?.destroy(); } };
 }
 
 // ---------- the page: #/scan ----------
 export function mount(host, ctx) {
+  if (location.hash === '#/scan/advanced') return advancedPage(host);     // T03: the Advanced form, its own page under #/scan
   C = ctx;
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
-  let timer = null, seq = 0, gone = false;
+  let timer = null, seq = 0, gone = false, headFor;   // headFor: the answer whose authorise screen last took the focus (K4)
   function draw(st) {
+    if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
+    const line = refused ? refusedLine : '';
     clickRefused = false;
+    refusedLine = '';
     const next = [];
     building = next;
     let html, stepsHtml;
     try {
-      html = screenHTML(st, refused);
+      html = screenHTML(st, refused, line);
       stepsHtml = stepsHTML(st, refused);
     } catch (err) {
       // a builder threw: one plain line and no call button (the old ones go with the old markup), no resend, no timer
@@ -320,26 +519,36 @@ export function mount(host, ctx) {
     }
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
+    const wasIn = body.contains(document.activeElement);
     body.innerHTML = html;
     steps.innerHTML = stepsHtml;
     if (pending) disableCalls();
+    // K4: an authorise screen takes the focus on its heading (tabindex -1), once per answer or when a redraw took it from inside
+    // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
+    const head = body.querySelector('[data-sc-head]');
+    if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus(); }
   }
   // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)
   async function refresh() {
     clearTimeout(timer); timer = null;
     const my = ++seq;
     let st;
-    try { st = await getJSON('/api/scan/state'); } catch { if (!gone && my === seq) timer = setTimeout(refresh, 10000); return; }
+    try { st = await getJSON('/api/scan/state'); if (!goodRead(st)) throw new Error('no phase'); } catch { if (!gone && my === seq) timer = setTimeout(refresh, stopHeld() || lastFailed ? 2000 : 10000); return; }
     if (gone || my !== seq) return;
     publish(st);
-    if (jumpOnce(st)) return;           // the run page is loading: nothing more to draw here
+    if (jumpOnce(st)) return;           // its live dashboard is loading: nothing more to draw here
     draw(st);
-    const ms = st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? 10000 : 0;
+    const ms = st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() ? 2000 : st?.phase === 'running' ? 10000 : 0;
     if (ms) timer = setTimeout(refresh, ms);
   }
   const me = { refresh };
   page = me;
   host.addEventListener('click', onClick);
+  // K4: Escape on an authorise screen is its Cancel (the link to #/dashboard); a key handled elsewhere first, or one an open
+  // device drawer takes (the frame closes it), is left alone
+  const onKey = (e) => { if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('#drawer:not([hidden])')) return; const c = body.querySelector('[data-sc-cancel]'); if (c) { e.preventDefault(); c.click(); } };
+  host.addEventListener('keydown', onKey);
+  observeStop();
   refresh();
-  return { destroy() { gone = true; clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
+  return { destroy() { gone = true; host.removeEventListener('keydown', onKey); clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
 }

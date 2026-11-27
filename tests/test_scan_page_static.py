@@ -5,8 +5,14 @@ engine, the confirm buttons come after the last bound value, every engine value 
 the Stop link is only for this console's own run, and every call goes through one send() (one click =
 one POST). The request allow-list for this folder is in tests/test_static_ui.py.
 """
+import json
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
+
+from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 
 REPO = Path(__file__).resolve().parents[1]
 SCAN = REPO / "app" / "static_analyst" / "scan"
@@ -137,9 +143,11 @@ def _args(inner):
 
 
 # HTML builders: functions in page.js that return markup built by the same rules (each is checked below)
-BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScreen", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
+BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScreen", "stoppingScreen", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
             "noAnswerScreen", "refusedScreen", "chooseScreen", "askScreen", "coverScreen", "coverCard", "ranScreen",
-            "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine")
+            "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine",
+            "ownRunScreen", "liveHref", "firstRunScreen", "gridFacts", "byHand",        # B1 (27 Nov): the carbon look's builders
+            "notStartedScreen")                                                  # NEXT 172 (2)
 SAFE_CALLS = ("esc",) + BUILDERS
 
 
@@ -214,6 +222,8 @@ def test_confirm_buttons_after_the_last_bound_value():
         assert page.count(label) == 1 and page.index(label) > loop, label
     ask, cover = _function_body(page, "askScreen"), _function_body(page, "coverScreen")
     assert ask.index("agreement(sc)") < ask.index("confirmBar(sc)") and ask.index("gridPanel(a)") < ask.index("agreement(sc)")
+    # B1: the confirm sits at the foot of "What you are agreeing to", right after the rows, inside the same panel
+    assert "${agreement(sc)}${confirmBar(sc)}</div></section></div>`" in ask
     assert cover.index("agreement(sc)") < cover.index("coverCard(") < cover.index("Make a new site for this network")
     assert "I am authorised: scan this network" in _function_body(page, "confirmBar")
     css = STYLE.read_text()
@@ -255,7 +265,7 @@ def test_scan_card_only_for_outside_runs():
     card = _function_body(page, "scanningCard")
     assert "/runs/" not in card and "<a" not in card and "Stop it on the classic console" not in page
     assert "callBtn" not in card and "data-call" not in card and "<button" not in card
-    assert '<p class="steel">Started outside this console</p>' in card
+    assert '<p><span class="sc-tag">Started outside this console</span></p>' in card       # B1: the tag look, same words
     assert "To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code>" in card
     assert "This scan's folder is not there yet" in card
     for words in ("Scanning ${esc(", "<p>${esc(progressWords(run))}</p>", "started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min",
@@ -263,11 +273,19 @@ def test_scan_card_only_for_outside_runs():
         assert words in card, words
     own = _function_body(page, "ownRunLine")
     assert "Your scan is running" in own
-    assert '<a class="btn small" href="/runs/${esc(encodeURIComponent(st.site ?? \'\'))}/${esc(encodeURIComponent(st.run_id ?? \'\'))}">Open its run page</a>' in own
-    assert "st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st)" in _function_body(page, "runCard")
-    assert "ph === 'running' ? runCard(st)" in _function_body(page, "screenHTML")
-    assert "st.run.state === 'running' ? runCard(st)" in _function_body(page, "ranScreen")
-    assert "export function runCard(st)" in page and "export function scanningCard(st)" in page
+    assert '<a class="btn small" href="/ui?site=${esc(encodeURIComponent(st.site ?? \'\'))}&amp;run=${esc(encodeURIComponent(st.run_id ?? \'\'))}#/dashboard">Watch it live</a>' in own
+    assert "/runs/" not in own                                        # P2b: the live dashboard, never the classic run page
+    # B1: the dashboard's card (runCard(st), frame.js) is the line and the link as before; the Scan page itself asks for its
+    # running screen (runCard(st, true)): this console's own run is ownRunScreen, any other run the same Scanning card
+    assert "st && st.here === true && st.site ? (page ? ownRunScreen(st) : ownRunLine(st)) : scanningCard(st)" in _function_body(page, "runCard")
+    assert "ph === 'running' ? runCard(st, true)" in _function_body(page, "screenHTML")
+    assert "st.run.state === 'running' ? runCard(st, true)" in _function_body(page, "ranScreen")
+    assert "export function runCard(st, page = false)" in page and "export function scanningCard(st)" in page
+    screen = _function_body(page, "ownRunScreen")
+    assert "/runs/" not in screen and "callBtn" not in screen and "data-call" not in screen and "<button" not in screen
+    assert screen.count('href="${liveHref(st)}"') == 3 and "Watch it live" in screen and "Open the live map" in screen
+    assert ("return `/ui?site=${esc(encodeURIComponent(st.site ?? ''))}&amp;run=${esc(encodeURIComponent(st.run_id ?? ''))}#/dashboard`;"
+            in _function_body(page, "liveHref"))
 
 
 def test_the_outside_card_says_the_step_and_its_estimate():
@@ -289,7 +307,8 @@ def test_jump_to_the_run_page_once_after_the_start():
     assert "if (!(st && st.phase === 'running' && st.here === true && st.site && st.run_id)) return false;" in jump
     assert jump.index("sessionStorage.getItem(mark)") < jump.index("sessionStorage.setItem(mark, '1')") < jump.index("location.assign(")
     assert "const mark = 'scan-run-opened:' + st.run_id;" in jump
-    assert "location.assign('/runs/' + encodeURIComponent(st.site) + '/' + encodeURIComponent(st.run_id));" in jump
+    assert "location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');" in jump
+    assert "/runs/" not in jump                                       # P2b: never the classic run page
     assert "catch { return false; }" in jump                       # no storage: no jump (never a jump loop)
     assert page.count("location.assign(") == 1 and page.count("jumpOnce(") == 2   # its definition and one call
     refresh = _function_body(page, "refresh")
@@ -310,10 +329,11 @@ def test_starting_words_by_kind():
 def test_call_buttons_go_through_one_send():
     page = re.sub(r"(^|\s)//[^\n]*", r"\1", _page())            # code only: the comments name send() too
     code = page.split("\n", 1)[1]
-    assert code.count("postForm(") == 1 and page.count("postForm('/ui/scan', body)") == 1
+    assert "postForm" not in code                                   # item 9: the answer itself, so a refusal can say why
+    assert code.count("postAnswer(") == 1 and page.count("postAnswer('/ui/scan', body, 120000)") == 1
     send = _function_body(page, "send")
-    assert "postForm('/ui/scan', body)" in send
-    assert send.index("if (pending) return null;") < send.index("pending = true;") < send.index("disableCalls();") < send.index("postForm(")
+    assert "postAnswer('/ui/scan', body, 120000)" in send
+    assert send.index("if (pending) return null;") < send.index("pending = true;") < send.index("disableCalls();") < send.index("postAnswer(")
     assert "finally { pending = false; }" in send
     assert not re.search(r"\b(setTimeout|setInterval|for|while|do)\b", send), "no timer or loop around the POST"
     # P3-ANSWER-BIND-25N, B-1: only the clicks that answer the held answer carry its id; never `start`
@@ -336,7 +356,8 @@ def test_call_buttons_go_through_one_send():
     assert "if (pending) disableCalls();" in _function_body(page, "draw")     # a poll that renders mid-POST keeps them off
     # nothing is resent: no state read starts a call, and a stale or failed click only shows the screen
     after = _function_body(page, "afterCall")       # anything but a 2xx or a slow answer is a refused click ('busy' too)
-    assert "clickRefused = r !== true && r !== 'slow';" in after and "r === false" not in after
+    assert "const ok = r === 'slow' || Boolean(r && typeof r === 'object' && r.status >= 200 && r.status < 300);" in after
+    assert "clickRefused = !ok;" in after and "refusedLine = ok ? '' : refusalLine(r);" in after and "r === false" not in after
 
 
 def test_cover_buttons_follow_the_contract():
@@ -366,16 +387,20 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     for sig in ("export function wireButton(btn, ctx)", "export function mount(host, ctx)", "export function scanningCard(st)"):
         assert sig in page, sig
     refresh = _function_body(page, "refresh")
-    assert "st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? 10000 : 0" in refresh
+    assert "st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() ? 2000 : st?.phase === 'running' ? 10000 : 0" in refresh
     # off the page the button and the dashboard card keep reading while starting too, so leaving #/scan or a reload
     # during starting still finds the run (spec §5.3)
-    assert "if ((lastPhase === 'starting' || lastPhase === 'running') && !page) btnTimer = setTimeout(readButton, 10000);" in _function_body(page, "readButton")
-    assert "topLabel.nodeValue = running ? 'Scan running' : topWord" in page and "topBtn.disabled = pending || running" in page
+    rb = _function_body(page, "readButton")
+    assert "const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;" in rb
+    assert "if (my !== btnSeq || page) return;" in rb and "if (ms) btnTimer = setTimeout(readButton, ms);" in rb
+    assert "topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? holdWord() : running ? 'Scan running' : topWord" in page   # r3
+    assert "topBtn.disabled = !ready || pending || running || failed || stopping;" in page   # B1 r2: never enabled over a stop
     assert "const STEPS = ['Check network', 'Confirm', 'Scanning'];" in page
     for words in ("Nothing was scanned", "The scan command stopped before answering", "This screen is out of date: ask again",
                   "Check again", "Open the report", "/ui?site=${esc(encodeURIComponent(a.site ?? ''))}",
                   "The full scan time depends on how many devices are found", "check code",
-                  "What will be scanned", "What you are agreeing to", "<a href=\"/scans/new\">Advanced: choose range, profile and stages</a>"):
+                  "What will be scanned", "What you are agreeing to",
+                  "<a href=\"#/scan/advanced\">Advanced: choose range, profile and stages</a>"):     # T03: the new console's own form
         assert words in page, words
     grid = _function_body(page, "gridOf")
     assert "a?.screen?.binds" in grid and "a.proposal?.networks" in grid and "b.fragile" in grid and "lines" not in grid
@@ -393,15 +418,18 @@ def test_the_style_uses_tokens_only():
 def test_the_page_imports_only_the_shared_ui_modules():
     page = _page()
     imports = re.findall(r"^import .* from '([^']+)';$", page, re.M)
+    # T03 N8: its own Advanced form is a dynamic import, only for #/scan/advanced (test_ui_advanced.py), never a static one
     assert sorted(imports) == ["/static/ui/model.js", "/static/ui/net.js"]
     for ref in imports:
-        assert (REPO / "app" / ref.lstrip("/")).is_file(), ref
+        path = ref.replace("/static/ui/analyst/", "/static_analyst/", 1)
+        assert (REPO / "app" / path.lstrip("/")).is_file(), ref
 
 
 def test_the_out_of_date_screen_says_to_reload_if_it_comes_back():
     """A console restart makes every old-token click a 403: Check again alone would loop (pen opus minor 3)."""
     stale = _function_body(_page(), "staleScreen")
-    assert "This screen is out of date: ask again" in stale and "If this comes back, reload the page." in stale
+    assert "const STALE_LINE = 'This screen is out of date: ask again';" in _page()
+    assert "<h2>${esc(line || STALE_LINE)}</h2>" in stale and "If this comes back, reload the page." in stale
     assert stale.index("If this comes back, reload the page.") < stale.index("callBtn('Check again'")
 
 
@@ -414,7 +442,7 @@ def test_draw_builds_the_screen_before_it_assigns():
     (T4 re-read nit 1): no resend, no timer, calls and shownId untouched."""
     page = _page()
     draw = _function_body(page, "draw")
-    order = ["const next = [];", "building = next;", "let html, stepsHtml;", "try {", "html = screenHTML(st, refused);",
+    order = ["const next = [];", "building = next;", "let html, stepsHtml;", "try {", "html = screenHTML(st, refused, line);",
              "stepsHtml = stepsHTML(st, refused);", "} catch (err) {", f"body.innerHTML = '<p class=\"steel\">{UNSHOWN}</p>';",
              "return;", "calls = next;", "shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;", "body.innerHTML = html;",
              "steps.innerHTML = stepsHtml;"]
@@ -498,10 +526,11 @@ def test_a_line_is_a_heading_only_when_it_is_not_indented():
 
 
 def test_the_step_arrow_stays_with_the_step_before_it():
-    """L nit 2: at 390 px the arrow wrapped to the start of the next line on its own; it now ends the step before it."""
+    """L nit 2: at 390 px the arrow wrapped to the start of the next line on its own; it now ends the step before it.
+    B1: the connector is the frame's line (01-scan-proposal), still drawn by the step before it."""
     css = STYLE.read_text()
     assert "li + li::before" not in css
-    assert re.search(r'\.sc-steps li:not\(:last-child\)::after\s*\{[^}]*content:\s*"→"', css)
+    assert re.search(r'\.sc-steps li:not\(:last-child\)::after\s*\{[^}]*content:\s*""[^}]*width:\s*54px', css)
 
 
 def test_a_scan_starting_outside_this_console_is_not_called_this_machines_check():
@@ -520,9 +549,85 @@ def test_a_failed_stop_shows_its_sentence_and_no_start():
     server's sentence through esc() and where to find the run, and no call button: every start would be refused."""
     page = _page()
     screen = _function_body(page, "screenHTML")
-    assert "if ((ph === 'idle' || ph === 'answered') && st.stop_failed === true) return stopFailedScreen(st);" in screen
-    assert screen.index("st.stop_failed === true") < screen.index("refused ? staleScreen()")
+    # B1 r2 (review SHOULD-2): the failed-stop check is the first statement after `const ph`, in every phase, the server's field or
+    # the Stop's own lines; a stop under way (or in the gap after the engine exits) is the next one, before any start
+    head = "const ph = st?.phase, a = st?.answer, s = a && a.status;\n  if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});\n"
+    assert screen.startswith("\n  " + head)
+    code = re.sub(r"(^|\s)//[^\n]*", r"\1", screen)
+    stmts = [x.strip() for x in code.split("\n") if x.strip()]
+    assert stmts[1] == "if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});"
+    assert stmts[2] == "if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen(holdWord());"
+    assert stmts[3].startswith("return ph === 'running' ? runCard(st, true)")
     failed = _function_body(page, "stopFailedScreen")
     assert "${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}" in failed
-    assert "Find it under Runs in the menu: its run page says how to stop it by hand." in failed
+    assert "No new scan starts until it is gone. ${byHand(st)}</p>" in failed and "Runs in the menu" not in page   # item 6
+    hand = _function_body(page, "byHand")
+    assert "Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>." in hand
+    assert '<a href="/runs/${esc(encodeURIComponent(site))}/${esc(encodeURIComponent(id))}">Its run page</a> says the same.' in hand
+    assert "if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\\'s <code>engine.pid</code>" in hand
+    assert "callBtn" not in hand and "data-call" not in hand and "<button" not in hand
+    run_html = (REPO / "app/templates/run.html").read_text()      # the words are the run page's own
+    assert "Stop it by hand:\n  <code>kill -INT</code> the pid in <code>runs/{{ site }}/{{ run_id }}/engine.pid</code>." in run_html
     assert "callBtn" not in failed and "data-call" not in failed and "<button" not in failed
+
+
+# ---------- item 9 (pen 28 Nov): a refused click says the server's own line, except the real stale case ----------
+def test_item9_a_refused_click_carries_its_line_into_the_one_out_of_date_screen():
+    """No new state and the same buttons: the line rides with clickRefused, is taken once in draw(), and only staleScreen shows it,
+    through esc(). The real stale case keeps the stale sentence, which is the manager's STALE_SCREEN word for word."""
+    from app.manager import STALE_SCREEN
+    page = _page()
+    assert f"const STALE_LINE = '{STALE_SCREEN}';" in page
+    draw = _function_body(page, "draw")
+    assert ("const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';\n"
+            "    const line = refused ? refusedLine : '';\n    clickRefused = false;\n    refusedLine = '';") in draw
+    assert "html = screenHTML(st, refused, line);" in draw and "stepsHTML(st, refused)" in draw   # the steps strip: unchanged
+    sh = _function_body(page, "screenHTML")
+    assert "refused ? staleScreen(line) :" in sh
+    # a failed stop, a stop still out, a running or starting slot all still win over the refusal, in the same order
+    assert sh.index("stopFailedScreen(") < sh.index("stoppingScreen(") < sh.index("runCard(") < sh.index("staleScreen(line)")
+    stale = _function_body(page, "staleScreen")
+    assert stale.count("callBtn(") == 1 and "callBtn('Check again', { action: 'start' })" in stale   # the same one button
+    assert page.count("refusedLine") == 4 and page.count("refusalLine(") == 2      # declared, set, read, reset; defined, called
+
+
+REFUSAL_HARNESS = r"""
+const [, , src, casesJson] = process.argv;
+const STALE_LINE = 'This screen is out of date: ask again';
+const LINE_MAX = 200;
+const refusalLine = new Function('STALE_LINE', 'LINE_MAX', `return function refusalLine(r) {${src}};`)(STALE_LINE, LINE_MAX);
+console.log(JSON.stringify(JSON.parse(casesJson).map((r) => refusalLine(r))));
+"""
+
+
+@needs_node
+def test_item9_refusal_line_runs_in_node_for_every_answer_the_route_gives(tmp_path):
+    from app.manager import STALE_SCREEN, CHOOSE_A_LISTED_SITE, STOP_FINISHING, TOOL_LEFT_RUNNING
+    from app.web_scan_ui import NO_MANAGER, START_FAILED
+    from app.security import TOKEN_ERROR
+    if NODE is None:
+        pytest.fail(f"a node was found but does not run, so the page was not run:\n{NODE_BROKEN}")
+    src = _function_body(_page(), "refusalLine")
+    long = "x" * 500
+    cases = [
+        ({"status": 409, "json": {"error": "stale", "detail": STALE_SCREEN}}, ""),              # the real stale case
+        ({"status": 403, "json": {"detail": TOKEN_ERROR}}, ""),                                 # an old token: out of date
+        ({"status": 409, "json": {"error": "stale", "detail": CHOOSE_A_LISTED_SITE}}, CHOOSE_A_LISTED_SITE),
+        ({"status": 409, "json": {"error": "running", "site": "s", "run_id": "r", "detail": STOP_FINISHING}}, STOP_FINISHING),
+        ({"status": 409, "json": {"error": "running", "site": "s", "run_id": "r", "detail": TOOL_LEFT_RUNNING}}, TOOL_LEFT_RUNNING),
+        ({"status": 500, "json": {"error": "failed", "detail": START_FAILED}}, START_FAILED),
+        ({"status": 503, "json": {"detail": NO_MANAGER}}, NO_MANAGER),
+        ({"status": 409, "json": {"error": "running", "site": "s", "run_id": "r"}}, ""),        # no detail: as before
+        ({"status": 400, "json": None}, ""),                                                     # a plain-text refusal
+        ({"status": 422, "json": {"detail": [{"msg": "x"}]}}, ""),                              # a detail that is no string
+        ({"status": 409, "json": {"detail": "  two\n\tlines  "}}, "two lines"),                 # one line, folded
+        ({"status": 409, "json": {"detail": long}}, "x" * 199 + "…"),                           # capped
+        ({"status": 409, "json": {"detail": "<b>x</b>"}}, "<b>x</b>"),                          # raw here: esc() is in staleScreen
+        (False, ""), ("slow", ""), (None, ""),
+    ]
+    (tmp_path / "h.mjs").write_text(REFUSAL_HARNESS)
+    path, env = NODE
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), src, json.dumps([c for c, _ in cases])], env=env,
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == [want for _, want in cases]

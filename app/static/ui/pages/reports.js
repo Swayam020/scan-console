@@ -1,38 +1,87 @@
-// pages/reports.js: Reports. The run's report card, the scans the feed actually has, what was and was not checked,
-// and scheduled reports (Soon). Never invents a past scan.
+// pages/reports.js: Reports (design round 5, frame 03-reports; paper). The shown scan's report card with page 1 of its report
+// in preview, the scans of this site, what the report checked and what it did not, and two features that are not set up yet
+// (scheduled reports, compliance packs). Every figure goes through model.totals; a value this page's data does not have is
+// a grey bar in the preview, never invented text. Report and PDF are real links (LAN too); the CSV of every CVE the lookup
+// decided is loopback only (the LAN view does not serve it). Never invents a past scan.
 import { AREA_WORDS } from '../catalog.js';
-import { postForm } from '../net.js';
+import { getJSON, postForm } from '../net.js';
+import { createFeed } from '../feed.js';
+import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
+
+const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
+const LIVE = ['running', 'starting'];
+const CUT = ['stopped', 'interrupted', 'failed'];                // ended part way: "not all checked"
+const CUT_HEAD = { stopped: 'stopped part way', interrupted: 'was interrupted', failed: 'failed' };
+const HELD = 'held';                                            // the run on screen while its stop is not confirmed
+const CUT_CHIP = { stopped: 'Stopped part way', interrupted: 'Interrupted', failed: 'Failed' };
+const LIST_RUNS = 5;
+// SAFETY NEXT 178 (pen 28 Nov 02:4x, as history.js): on LAN a listed finished run whose own feed this page has not read says
+// "Not read", never run.json's end word (every listed run is read today: toRead() covers the list; this holds if that changes)
+const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
+const dayOf = (iso) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) : ''; };
+
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
-  const { esc, sevMark, svgIcon, fmtTime } = ui;
-  const { matchingRan, clientPhase, clientText, LEVELS, LEVEL_LABEL } = model;
+  const { esc, fmt, fmtTime } = ui;
+  const { matchingRan, clientText, LEVELS, LEVEL_LABEL } = model;
   const base = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}`;
   const have = ctx.report;                                // { html, pdf }: null = not asked yet; the frame asks the real routes with HEAD (one probe for the top bar and this page)
+  const site = (ctx.sites || []).find((x) => x.site === ctx.site) || null;
+  const runs = ctx.runs || [];
+  const runHref = (id) => `?site=${encodeURIComponent(ctx.site)}&run=${encodeURIComponent(id)}#/reports`;
 
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./reports.css', import.meta.url).href;
   document.head.appendChild(link);
   host.classList.add('pg-reports');
-  host.innerHTML = '<div class="page"><div id="rp"></div></div>';
+  host.innerHTML = '<div class="page rp-page" id="rp"></div>';
   const root = host.querySelector('#rp');
-  let dirty = true, last = '', making = false;          // making: a print is running (NEXT 95 m-b1)
+  let dirty = true, last = '', making = false, gone = false;   // making: a print is running (NEXT 95 m-b1)
+  // a stop that did not confirm (pen 17:58 sweep): the run on screen is 'held', never read as stopped, ended or finished, and no
+  // report is made from it while its tool may still write.
+  // The test is pages/unconfirmed.js, the one copy every page reads (ui-2 T08b r2; pen 18:57 + 19:0x): the frame's test, its DOM
+  // test, or the manager's slot (readSlot below: a ?run= or ?site= view has no Stop band of its own). r3 SHOULD-2: a stop under way
+  // holds too: no "stopped part way" and no Make report yet
+  const stopFailed = () => unconfirmed(ctx);
+  const stopping = () => isStopping(ctx);
+  // r4 MUST-1 (round 3): once the slot frees, nothing says which run the Stop is about, and a failed stop's run can read done or
+  // partial (manager.py: the stop fails when a tool outlives the wait, before the run's state is read). So, failing closed: while a
+  // Stop is out, the site's NEWEST run is held whatever its state (a shown run missing from the boot list is newer than the list);
+  // r2's rule stays: when the frame's own Stop signal says so, the shown run is held too. Older runs keep their report.
+  const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));
+  // B1 r5 (r6 MUST-1's class, pen 27 Nov): before the first slot read answers nothing says a Stop is not out, so the newest run is
+  // held then too (heldNewest: no Make report, no CSV, no "Finished"); its word is heldEnd's "Checking…" and the first answer draws
+  // again. LAN: slotRead() is true there, so the LAN view is unchanged.
+  let heldIds = new Map(), heldFailed = false;                     // NEXT 162 b: run id -> its hold (holdOf)
+  const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? 'Stop not confirmed' : holdWords(ctx, k)?.end ?? 'Stopping…'; };   // Stopping… / Checking…
+  const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
+  // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf; on LAN per run, from its own feed's stop flag (the shown run's from
+  // the frame's feed, every listed run's from the feed this page read for it, undefined until read); loopback as before
+  const markOf = (id) => { if (id === ctx.runId) return feed.meta.stop_unconfirmed === true; const v = snaps.get(id); return v && v !== 'failed' ? v.mark === true : undefined; };
+  // the listed runs whose feeds this page reads (the shown run's is the frame's); NEXT 162 c SHOULD-1: on LAN each is 'checking'
+  // until its own flag is known (not read yet, or its read failed)
+  const toRead = () => runs.filter((x) => x.id !== ctx.runId && !LIVE.includes(x.state)).slice(0, LIST_RUNS);
+  function heldNow() {
+    const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;
+    const reads = perRun(ctx) ? new Set(toRead().map((r) => r.id)) : null;   // NEXT 187: loopback too, while a stop is not confirmed
+    const ids = new Map();
+    for (const r of [...runs.filter((x) => x.id !== ctx.runId), { id: ctx.runId, state: feed.state.run.state }]) {
+      const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
+      if (k) ids.set(r.id, k);
+    }
+    return ids.size ? { ids, failed: stopFailed() || ids.get(ctx.runId) === 'failed' } : null;
+  }
   const plural = (n, a, b) => (n == null ? `— ${b}` : `${n} ${n === 1 ? a : b}`);
   const fmtN = (n) => (n == null ? '—' : String(n));
+  const num = (n) => (n == null ? '—' : fmt(n));
   const PROFILE = { standard: 'Standard', external: 'Internet-facing', quick: 'Quick', deep: 'Deep' };
   const profile = (p) => PROFILE[p] || (p ? p[0].toUpperCase() + p.slice(1) : '—');
   const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)', unknown: 'var(--info)' };
   const dur = (a, b) => { const m = Math.round((new Date(b) - new Date(a)) / 60000); return Number.isFinite(m) && m > 0 ? (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`) : ''; };
 
-  // Report and PDF are real links. LAN: links only (a run with no report says so). Loopback: "Make report" posts the token.
-  const actions = (what, current = true) => {
-    if (!current) return '<div class="row rp-act"><button class="btn small ghost" data-soon="Comparing two scans comes with a later release.">Compare</button></div>';
-    const pdf = have.pdf ? `<a class="btn small" href="${base}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
-    const mk = ctx.lan || have.html === null ? '' : `<button class="btn small primary" data-make-report${making ? ' disabled' : ''}>${svgIcon('reports')}Make report</button>`;
-    const rep = have.html ? `<a class="btn small primary" href="${base}/report" target="_blank" rel="noopener">${svgIcon('reports')}Report</a>${pdf}` : have.html === false ? `${mk}<span class="muted small rp-none-yet">No report yet</span>` : '';
-    return `<div class="row rp-act">${rep}<button class="btn small ghost" data-soon="Comparing two scans comes with a later release.">Compare</button></div>`;
-  };
   async function makeReport() {                          // loopback only: the form token goes in the POST body
     if (making) return;                                  // a second click must not start a second print
+    if (heldNow()?.ids.has(ctx.runId)) { last = ''; dirty = true; return; }   // r5: a click drawn before a hold (a Stop, the first read) prints nothing
     making = true; last = ''; dirty = true;              // the button reads disabled on the next draw (within 250 ms)
     try {
       const body = new URLSearchParams({ token: ctx.token });
@@ -46,78 +95,188 @@ export function mount(host, feed, ctx) {
   const onClick = (e) => { if (e.target.closest('[data-make-report]')) { e.preventDefault(); makeReport(); } };
   host.addEventListener('click', onClick);
 
+  // the other scans in the list: each one's own feed, read once, for its devices, its matches and whether its folder holds a report
+  const snaps = new Map();                               // run id -> { t, ran, report } | 'failed' | null while it loads
+  const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
+  async function load(run) {
+    if (snaps.has(run.id)) return;
+    snaps.set(run.id, null);
+    try {
+      const snap = await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`);
+      const f = createFeed({ snapshot: snap });
+      snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
+    } catch { snaps.set(run.id, 'failed'); }
+    if (!gone) { last = ''; dirty = true; }
+  }
+
   // One count: the figures come from state.totals (model.totals); no row of a vulnerability list is counted for a total.
   function stats(devices) {
     const t = model.totals(feed.state), rows = t.matches, unsure = t.notConfirmed;
     return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows != null && unsure != null ? rows - unsure : null, unsure, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible };
   }
-  function levelBar(st, ran) {
-    if (!ran) return '<p class="rp-none">Not checked. The check for known vulnerabilities did not run in this scan. That is not the same as nothing found.</p>';
+  function levelBar(st, ran, live) {
+    if (!ran) return live ? '<p class="rp-none">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>'
+      : '<p class="rp-none">Not checked. The check for known vulnerabilities did not run in this scan. That is not the same as nothing found.</p>';
     const sum = LEVELS.reduce((n, x) => n + st.c[x], 0) + (st.c.unknown || 0) || 1;
     return `<div class="sevbar" role="img" aria-label="${LEVELS.map((x) => `${fmtN(st.c[x])} ${x}`).join(', ')}">${LEVELS.map((x) => `<i style="flex-grow:${st.c[x] / sum};background:${SEVC[x]}"></i>`).join('')}</div>
-      <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmtN(st.c[x])}</b>${LEVEL_LABEL[x].toLowerCase()}</span>`).join('')}${st.c.unknown ? `<span class="sev info"><b>${fmtN(st.c.unknown)}</b>no score</span>` : ''}</div>`;
+      <div class="sevlegend">${LEVELS.map((x) => `<span class="sev ${x}"><b>${fmtN(st.c[x])}</b>${LEVEL_LABEL[x]}</span>`).join('')}${st.c.unknown ? `<span class="sev info"><b>${fmtN(st.c.unknown)}</b>no score</span>` : ''}</div>`;
   }
-  function confBar(st, ran) {
-    if (!ran || !st.rows) return `<p class="rp-none">${ran ? 'No matches to confirm.' : 'Nothing to confirm: the known-vulnerability check did not run.'}</p>`;
+  function confBar(st, ran, live) {
+    if (!ran || !st.rows) return `<p class="rp-plain">${ran ? 'No matches to confirm.' : live ? 'Nothing to confirm yet.' : 'Nothing to confirm: the known-vulnerability check did not run.'}</p>`;
     return `<div class="rp-conf" role="img" aria-label="${fmtN(st.sure)} confirmed, ${fmtN(st.unsure)} not confirmed"><i class="yes" style="flex-grow:${Number(st.sure) || 0}"></i><i class="no" style="flex-grow:${Number(st.unsure) || 0}"></i></div>
-      <div class="rp-conf-key"><span><i class="yes"></i><b>${fmtN(st.sure)}</b> confirmed by the installed version</span><span><i class="no"></i><b>${fmtN(st.unsure)}</b> not confirmed, from the version a service shows</span></div>`;
+      <div class="rp-conf-key"><span><b>${fmtN(st.sure)}</b> confirmed by the installed version</span><span><b>${fmtN(st.unsure)}</b> not confirmed, from the version a service shows</span></div>`;
+  }
+
+  // the head: a sentence that states where this scan's report stands, with one highlighted phrase
+  function headline(state, live, ran, run) {
+    const day = esc(dayOf(run.started)) || 'this';
+    if (state === HELD && checking()) return ['<span class="hl">Checking…</span> the state of this scan.',
+      `Make report waits: ${esc(words(ctx).first)}. What was found so far is below; the steps not reached read “not checked”, never zero.`];
+    if (state === HELD && !heldFailed) return ['This scan is <span class="hl">stopping</span>.',
+      'Its report can be made once the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
+    if (state === HELD) return ['The stop of this scan is <span class="hl">not confirmed</span>: it may still be running.',
+      'Nothing here counts it as over until the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
+    if (live) return ['The report is <span class="hl">written as the scan runs</span>.', 'It is ready when the scan finishes. The figures below say “so far” until then.'];
+    if (state === 'idle') return ['This scan <span class="hl">has not started yet</span>.', 'Its report is written as it runs and is ready when it finishes.'];
+    if (!ran && CUT.includes(state)) return [`This scan ${CUT_HEAD[state]}: <span class="hl">known vulnerabilities were not checked</span>.`,
+      `Its report covers what was found${state === 'stopped' ? ' before the stop' : ''}. The steps not finished read “not checked”, never zero.`];
+    if (!ran) return [`The ${day} scan <span class="hl">did not check known vulnerabilities</span>.`, 'Its report lists every device it found; the steps not run read “not checked”, never zero.'];
+    // a run that ended part way, or partly finished, says so in the head too, before what its report holds (review B1-hr SHOULD 2)
+    const cut = CUT.includes(state) ? `This scan ${CUT_HEAD[state]}; ` : state === 'partial' ? 'This scan partly finished; ' : '';
+    const sub = 'Its report covers what was found; the steps not finished read “not checked”, never zero.';
+    if (cut && have.html === false) return [`${cut}it has <span class="hl">no report yet</span>.`, ctx.lan
+      ? 'Once it is made on the console that ran the scan, it opens here and downloads as a PDF.'
+      : 'Make report writes it from this scan’s folder; it then opens here and downloads as a PDF.'];
+    if (cut && have.html) return [`${cut}its report is <span class="hl">ready to open</span> and download.`, sub];
+    if (cut) return [`${cut}this is its report.`, sub];
+    if (have.html === false) return [`The ${day} scan has <span class="hl">no report yet</span>.`, ctx.lan
+      ? 'Once it is made on the console that ran the scan, it opens here and downloads as a PDF.'
+      : 'Make report writes it from this scan’s folder; it then opens here and downloads as a PDF.'];
+    if (have.html) return [`The ${day} report is <span class="hl">ready to open</span> and download.`, 'The report lists every device and every match, with what to do.'];
+    return [`The ${day} report.`, 'The report lists every device and every match, with what to do.'];
+  }
+
+  // Report and PDF are real links. LAN: links only (a run with no report says so). Loopback: "Make report" posts the token.
+  const actions = (live, ran, state) => {
+    if (state === HELD) return `${have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>` : ''}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${checking() ? `Make report waits: ${esc(words(ctx).why)}.` : 'Make report waits until the stop is confirmed: the scan may still be running.'}</span>`;
+    if (live) return '<span class="btn rp-btn" aria-disabled="true">Report</span><span class="rp-note">The report is written as the scan runs and is ready when it finishes.</span>';
+    const mk = ctx.lan || have.html === null ? '' : `<button class="btn rp-btn solid" data-make-report${making ? ' disabled' : ''}>Make report</button>`;
+    const pdf = have.pdf ? `<a class="btn rp-btn" href="${base}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
+    const rep = have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>${pdf}` : have.html === false ? `${mk}<span class="rp-quiet rp-none-yet">No report yet</span>` : '';
+    const csv = !ctx.lan && ran ? `<a class="btn rp-btn" href="${base}/cves.csv" download>CSV</a>` : '';   // every CVE the lookup decided (loopback only)
+    const note = CUT.includes(state) ? 'The report of what was found before the stop.' : 'The report lists every device and every match, with what to do.';
+    return `${rep}${csv}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${note}</span>`;
+  };
+
+  // page 1 of the client report, as scanengine/templates/report.html lays out its cover and section 1: only what this page's
+  // data has is written; every other value (the report's own organisation name, authority, finding counts) is a grey bar
+  const gb = (w) => `<i class="rp-gb" style="width:${w}px"></i>`;
+  function preview(live, lan, state) {
+    const r = feed.meta.run || {}, s = feed.state;
+    const mv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
+    const win = live || state === HELD || !s.run.finished ? gb(130) : esc(`${fmtTime(r.started)} to ${fmtTime(s.run.finished)}`);
+    const tiles = [[live || lan.n == null ? gb(40) : esc(num(lan.n)), `Devices found; ${gb(16)} of unknown role`], [gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']];
+    const label = live ? 'Preview · when it finishes' : have.pdf ? 'Preview · page 1 of the PDF' : 'Preview · page 1 of the report';
+    return `<div class="rp-prev-l">${label}</div>
+      <div class="rp-sheet${live ? ' dim' : ''}" aria-label="A preview of page 1 of this scan's report">
+        <div class="rp-sh-t">Internal Network Scan</div><div class="rp-sh-org">${gb(96)} · site ${esc(ctx.site)}</div>
+        <div class="rp-sh-meta">${mv('Run', esc(ctx.runId))}${mv('Range scanned', r.range ? esc(r.range) : gb(90))}${mv('Profile', r.profile ? esc(r.profile) : gb(60))}${mv('Authorisation', gb(120))}
+          ${mv('Scanner address', r.scanner_ip ? esc(r.scanner_ip) : gb(80))}${mv('Run window', win)}${mv('Site folder', esc(ctx.site))}${mv('Report generated', gb(110))}</div>
+        <div class="rp-sh-h">1 Executive summary</div>
+        <div class="rp-sh-kpi">${tiles.map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join('')}</div>
+        <div class="rp-sh-lines">${gb(250)}${[300, 330, 280, 310, 240].map((w) => `<p><i class="dot"></i>${gb(w)}</p>`).join('')}</div>
+      </div>`;
+  }
+
+  // the scans of this site (newest first; a running one is on History and in the top bar): each opens its own Reports page
+  function list() {
+    const shown = runs.filter((r) => !LIVE.includes(r.state) || r.id === ctx.runId).filter((r) => !(r.id === ctx.runId && feed.state.phase.live)).slice(0, LIST_RUNS);
+    if (!shown.length) return '<p class="rp-quiet rp-nolist">No other scan of this site yet.</p>';
+    return `<table class="rp-t"><tbody>${shown.map((r) => {
+      const cur = r.id === ctx.runId, state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state;
+      const s = cur ? { t: model.totals(feed.state), ran: matchingRan(feed.state), report: have } : got(r.id);
+      const why = CUT.includes(state) ? '<span class="rp-why"> · not all checked</span>' : state === 'partial' ? '<span class="rp-why"> · partly</span>' : '';
+      const word = perRun(ctx) && !cur && NOT_READ.includes(state) && !s ? '<b class="rp-end">Not read</b>'   // SAFETY NEXT 178 (NEXT 187: loopback too)
+        : state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${esc(heldWord(r.id))}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
+      const rb = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(r.id)}`;
+      const rep = !s || s.report.html === null ? '' : s.report.html ? `<a href="${rb}/report" target="_blank" rel="noopener">Report</a>` : '<span class="rp-quiet">No report yet</span>';   // null: not looked at yet, so nothing is said
+      const pdf = s && s.report.pdf ? `<a href="${rb}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
+      return `<tr${cur ? ' class="cur"' : ''}><td><a class="rp-day" href="${runHref(r.id)}"${cur ? ' aria-current="true"' : ''}>${esc(fmtTime(r.started))}</a></td><td>${word}</td>
+        <td class="num">${s ? num(s.t.devices) : '—'}</td><td class="num">${s && s.ran ? num(s.t.matches) : '—'}</td><td class="rp-l">${rep}</td><td class="rp-l">${pdf}</td></tr>`;
+    }).join('')}</tbody></table>`;
   }
 
   function render() {
+    if (gone) return;
     const s = feed.state, live = s.phase.live, all = feed.devices();
-    const lan = stats(all.filter((v) => v.service !== 'external')), ext = null;
+    const lan = stats(all.filter((v) => v.service !== 'external'));
     const ran = (live || matchingRan(s)) && lan.rows != null;   // not checked in this scan: the figures read "Not checked", never 0
-    const run = feed.meta.run, ended = !live && s.run.state !== 'idle';
-    const result = live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : s.run.state === 'idle' ? '<span class="rp-state">Waiting to start</span>' : `<span class="rp-state ${s.run.state === 'done' ? 'ok' : 'warn'}">${esc(clientPhase(s))}</span>`;
-    const notes = s.notes.filter((n) => n.kind !== 'import'), imports = s.notes.filter((n) => n.kind === 'import');
+    const hn = heldNow();
+    heldIds = hn ? hn.ids : new Map(); heldFailed = Boolean(hn && hn.failed);
+    const run = feed.meta.run, sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';
+    const stages = s.stages || [], k = stages.filter((x) => x.state === 'done').length;
+    const result = sf ? `<span class="rp-state warn">${esc(heldWord())}</span>` : live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : state === 'idle' ? '<span class="rp-state">Waiting to start</span>'
+      : state === 'done' ? '<span class="rp-state ok">Finished</span>'
+        : `<span class="rp-state warn">${esc(CUT_CHIP[state] || END[state] || state)}${CUT.includes(state) && stages.length ? ` · ${esc(`${k} of ${stages.length}`)} steps finished` : ''}</span>`;
+    const notes = s.notes.filter((n) => n.kind !== 'import' && !(sf && (n.kind === 'stopped' || n.kind === 'failed'))), imports = s.notes.filter((n) => n.kind === 'import');
     const cov = Object.entries(s.coverage || {}), said = (w) => cov.filter(([, c]) => c?.word === w).map(([a]) => (AREA_WORDS[a] || a));
     const checkedList = said('checked'), partlyList = said('partly checked'), notList = cov.filter(([a, c]) => c?.word === 'not checked in this scan' && a !== 'agent').map(([a]) => (AREA_WORDS[a] || a));
+    const nowList = said('being checked').map((a) => `${a} (running now)`), laterList = said('waiting');
     const took = ended && s.run.finished ? dur(run.started, s.run.finished) : '';
-    const kv = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+    const kv = (k2, v) => `<div><dt>${k2}</dt><dd>${v}</dd></div>`;
+    const soFar = live ? ' <span class="muted">so far</span>' : '';
+    const [h, sub] = headline(state, live, ran, run);
+    const name = site?.display_name || ctx.site || 'this network';
 
-    const hero = `<section class="panel rp-card" aria-label="This scan's report">
+    const head = `<header class="rp-head"><p class="rp-kick">Reports · ${esc(name)}</p><h1>${h}</h1><p class="rp-sub">${sub}</p></header>`;
+
+    const hero = `<section class="rp-card" aria-label="This scan's report">
       <div class="rp-card-h"><div><span class="rp-eyebrow">This scan · your networks</span><h2>${esc(fmtTime(run.started))}</h2></div>${result}</div>
       <div class="rp-card-b">
-        <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv('Finished', ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${took}</span>` : '') : '<span class="muted">Not yet</span>')}
-          ${kv('Devices', `${lan.n == null ? '— <span class="muted">not checked in this scan</span>' : fmtN(lan.n)}${lan.fragile ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? '— <span class="muted">not checked in this scan</span>' : fmtN(lan.ports))}${kv('Known exploited', live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
-        <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran)}</div>
-          <div><h3>Confirmed or not</h3>${confBar(lan, ran)}</div></div>
+        <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class="muted">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>` : ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${took}</span>` : '') : '<span class="muted">Not yet</span>')}
+          ${kv('Devices', `${lan.n == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.n)) + soFar}${lan.fragile && !live ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.ports)) + soFar)}${kv('Known exploited', live && lan.kev == null ? '<span class="muted">Not checked yet</span>' : live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
+        <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran, live)}</div>
+          <div><h3>Confirmed or not</h3>${confBar(lan, ran, live)}</div></div>
       </div>
       ${lan.possible ? `<p class="rp-together">${fmtN(lan.possible)} possible: the distribution has most likely patched these.</p>` : ''}
-      <div class="rp-card-f">${actions('this scan\'s')}<span class="muted small">${live ? 'The report is written as the scan runs and is ready when it finishes.' : 'The report lists every device and every match, with what to do.'}</span></div>
+      <div class="rp-card-f">${actions(live, ran, state)}</div>
     </section>`;
 
-    const pv = s.diff && s.diff.previous, pvStamp = pv ? (/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)/.exec(pv) || []) : [];
-    const pvText = pvStamp.length ? new Date(Date.UTC(+pvStamp[1], +pvStamp[2] - 1, +pvStamp[3], +pvStamp[4], +pvStamp[5])).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) : '';
-    const rows = [`<tr><td class="name">${esc(fmtTime(run.started))}<div class="muted small">This scan</div></td><td>${esc(profile(run.profile))}</td><td class="num">${lan.n == null ? '<span class="muted">Not checked</span>' : fmtN(lan.n)}</td><td class="num hide-sm">${ran ? fmtN(lan.rows) : '<span class="muted">Not checked</span>'}</td><td>${result}</td><td class="rp-r">${actions('this scan\'s')}</td></tr>`];
-    if (pvText) rows.push(`<tr><td class="name">${esc(pvText)}<div class="muted small">Previous scan</div></td><td class="muted">—</td><td class="num muted">—</td><td class="num hide-sm muted">—</td><td><span class="muted">Compared on the <a href="#/changes" class="rp-tlink">Changes</a> page</span></td><td class="rp-r">${actions('previous', false)}</td></tr>`);
-    const history = `<section class="panel rp-hist"><div class="panel-h"><h2>Scans in this view</h2><button class="btn small" data-soon="Comparing two scans comes with a later release.">Compare two scans</button></div>
-      <div class="table-wrap"><table class="t"><thead><tr><th>Scan</th><th>Profile</th><th class="num">Devices</th><th class="num hide-sm">Matches</th><th>Result</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table></div>
-      <div class="panel-b rp-tl"><div class="rp-line" aria-hidden="true"><i class="now"></i><i class="ghost"></i><i class="ghost"></i></div><p class="muted small">${s.diff && s.diff.previous === null ? 'This is the first scan of this site. ' : pv ? 'These are the scans this view knows about. ' : 'No earlier scan is known to this view. '}Later scans are added to this list as they happen; a comparison needs two.</p></div></section>`;
+    const all9 = runs.length ? `<a class="rp-tlink" href="#/history">All ${fmt(runs.length)} in History</a>` : '';
+    const scans = `<section class="rp-scans"><div class="rp-sec-h"><h2>Scans of this site</h2>${all9}</div>${list()}</section>`;
 
-    const cover = `<section class="panel rp-cover"><div class="panel-h"><h2>What this report checked, and what it did not</h2></div><div class="panel-b rp-cols">
-      <div class="yes"><h3>Checked</h3><p>${checkedList.length ? esc(`${checkedList.join(', ')}.`) : 'Nothing was fully checked in this scan.'}${partlyList.length ? ` Partly: ${esc(partlyList.join(', '))}.` : ''}</p></div>
-      <div class="no"><h3>Not checked</h3><p>${notList.length ? `${esc(notList.join(', '))}. ` : ''}Inside the devices (patches, antivirus), cloud services${lan.fragile ? `, and ${plural(lan.fragile, 'fragile device', 'fragile devices')} left alone on purpose` : ''}.</p></div>
+    const cover = `<section class="rp-cover"><h2>What this report checked, and what it did not</h2>
+      <div class="yes"><h3>${live ? 'Checked so far' : 'Checked'}</h3><p>${checkedList.length ? esc(`${checkedList.join(', ')}.`) : live ? 'Nothing yet.' : 'Nothing was fully checked in this scan.'}${partlyList.length ? ` Partly: ${esc(partlyList.join(', '))}.` : ''}</p></div>
+      <div class="no"><h3>${live ? 'Not checked yet' : 'Not checked'}</h3><p>${live && nowList.concat(laterList).length ? `${esc(nowList.concat(laterList).join(', '))}. ` : ''}${notList.length ? `${esc(notList.join(', '))}. ` : ''}Inside the devices (patches, antivirus), cloud services${lan.fragile ? `, and ${plural(lan.fragile, 'fragile device', 'fragile devices')} left alone on purpose` : ''}.</p></div>
       ${notes.length ? `<div class="part"><h3>Partial</h3>${notes.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}
-      ${imports.length ? `<div class="part imp"><h3>Recorded by an import</h3>${imports.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}</div></section>`;
+      ${imports.length ? `<div class="part imp"><h3>Recorded by an import</h3>${imports.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}</section>`;
 
-    const sched = `<section class="panel rp-sched"><div class="panel-h"><h2>Scheduled reports <span class="pill planned">Soon</span></h2><button class="btn small soon" data-soon="Sends a report on a schedule you set. Needs repeating scans (Monitoring) and a mail account.">Add a scheduled report</button></div>
-      <div class="panel-b"><div class="rp-form" aria-label="Scheduled report (not available yet)">
-        <div class="f"><label>How often</label><div class="seg" role="group"><button data-soon="Sends the report every week." >Weekly</button><button data-soon="Sends the report every month.">Monthly</button><button data-soon="Sends the report after every scan.">After each scan</button></div></div>
-        <div class="f"><label>Send to</label><button class="rp-field" data-soon="Your security lead and anyone you add, by email.">name@company.example</button></div>
-        <div class="f"><label>Format</label><div class="seg" role="group"><button data-soon="A PDF report." >PDF</button>${ctx.lan ? '' : '<button data-soon="Every match as a CSV file.">CSV</button>'}</div></div></div>
-        <p class="rp-empty">No scheduled reports yet. Once repeating scans are on, each report arrives by email and is kept here.</p></div></section>`;
+    // features the product does not have yet: a dashed "Not set up yet" chip, what it would do, and what it needs (no form, no control)
+    const sched = `<section class="rp-nsy"><div class="rp-nsy-h"><h2>Scheduled reports</h2><span class="rp-chip">Not set up yet</span></div>
+      <p>No scheduled reports yet. Once repeating scans are on, each report arrives by email and is kept here.</p><p class="rp-next">Next: needs repeating scans (Monitoring) and a mail account.</p></section>`;
+    // P2b (UI-TABS-26N, compliance): one honest line, no pack and no number until findings are mapped to a framework (CMP1, Later)
+    const comply = `<section class="rp-nsy"><div class="rp-nsy-h"><h2>Compliance packs</h2><span class="rp-chip">Not set up yet</span></div>
+      <p>A compliance pack maps this scan's findings to a framework you follow; none is mapped today, so this report makes no compliance claim.</p><p class="rp-next">Next: a pack for the framework you follow.</p></section>`;
 
-    const html = `<div class="page-head"><div><h1>Reports</h1><p>The report for each scan of this site, to open, download or compare.</p></div>
-      <button class="btn small soon" data-soon="Downloads every report of this site as one bundle.">Download all</button></div>
-      ${hero}${history}<section class="panel rp-runs"><div class="panel-h"><h2>Scans of this site</h2></div><div class="panel-b">${ui.runList() || '<p class="muted">No scan folders yet.</p>'}</div></section><div class="rp-grid">${cover}${sched}</div>`;
+    const html = `${head}${hero}<aside class="rp-prev">${preview(live, lan, state)}</aside><div class="rp-low">${scans}${cover}</div><div class="rp-side">${sched}${comply}</div>`;
     if (html === last) return; last = html; root.innerHTML = html;
   }
 
-  const offs = ['reset'].map((ev) => feed.on(ev, () => { dirty = true; }));
-  const onProbed = () => { last = ''; dirty = true; };
+  let obsSig = stopFailed() + '|' + stopping();
+  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the manager's slot changed, and its first answer (r5)
+  // r4 SHOULD-1: a run that ends (reset) or a report probe while this page is open reads the slot again, so another tab's stop
+  // that fails in the finishing gap is read before Make report shows (the slot's idle 'stopping' keeps it reading)
+  const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));
+  const onProbed = () => { slot.again(); last = ''; dirty = true; };
   window.addEventListener('report-probed', onProbed);
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
+  const box = document.querySelector('.ui-stop');
+  const obs = box ? new MutationObserver(() => {                  // the Stop's lines changed what a page says: draw again (NIT-3)
+    const sig = stopFailed() + '|' + stopping();
+    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }
+  }) : null;
+  obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  for (const r of toRead()) load(r);
   render(); dirty = false;
-  return { destroy() { clearInterval(timer); window.removeEventListener('report-probed', onProbed); host.removeEventListener('click', onClick); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-reports'); } };
+  return { destroy() { gone = true; slot(); clearInterval(timer); obs?.disconnect(); window.removeEventListener('report-probed', onProbed); host.removeEventListener('click', onClick); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-reports'); } };
 }

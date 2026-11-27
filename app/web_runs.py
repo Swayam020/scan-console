@@ -353,6 +353,28 @@ def run_page(request: Request, site: str, run_id: str):
     return _run_page(request, site, run_id)
 
 
+# NEXT 165 / 165 b: the server's own refusal behind the UI's held buttons, from the same facts (`_held`)
+REPORT, CSV, ANALYSIS = "the report", "the CVE list", "the analysis"
+
+
+def _held(c, site: str, run_id: str, what: str) -> str | None:
+    """The 409 line when `what` (REPORT, CSV, ANALYSIS) of this run must wait, else None (NEXT 165, 165 b, 165 c): a stop of this run
+    that did not confirm it stopped (`_stop_failed`, the run page's and the UI's fact), or this console's stop of this run still
+    out (`manager.stop_out`: from the Stop click to its verdict, the finishing gap included), or (165 c, on BOTH consoles) the
+    run folder's stop-not-confirmed marker (manager.STOP_MARKER, ui-1's NEXT 162), read as the LAN feed reads it
+    (`feedview.stop_unconfirmed`: lstat + S_ISREG, never opened or followed). The in-memory facts are the loopback console's
+    only; the marker is what the LAN instance can see, and what outlives a restart of the loopback console (its record lives
+    in memory, P2 I-8): written with the record, removed when the record drops, so after a restart it stays (fail closed)."""
+    if _stop_failed(c, site, run_id) is not None:
+        return f"The scan did not confirm it stopped; {what} waits until its tools are gone."
+    if not c.readonly and c.manager is not None and c.manager.stop_out(site, run_id):
+        return f"The stop is still being confirmed; {what} waits until it is."
+    from app.feedview import stop_unconfirmed      # here, not at the top: feedview imports this module
+    if stop_unconfirmed(_run_dir(c, site, run_id)):
+        return f"The scan did not confirm it stopped; {what} waits until its tools are gone."
+    return None
+
+
 def _stop_failed(c, site: str, run_id: str) -> dict | None:
     """`{note}` when a stop of this run did not confirm it stopped, else None (P2 final I-1, pen 26 Nov):
     this console's live run whose stop said not_stopped (`own`, the same gate as /status), or a failed
@@ -492,6 +514,10 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
     c = console(request)
     check_token(c, token)
     run_dir = _run_dir(c, site, run_id)
+    # NEXT 165 / 165 b: a run whose stop failed or is still out gets no report, before any lock or write (the UI holds the
+    # button on the same facts; this is the server's own refusal). Its own line, not "still running".
+    if (held := _held(c, site, run_id, REPORT)) is not None:
+        raise HTTPException(status_code=409, detail=held)
     if c.manager is not None and c.manager.active() == (site, run_id):
         raise HTTPException(status_code=409, detail=f"run {site}/{run_id} is still running")
     status = _status(c, site, run_id)
@@ -526,7 +552,10 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
 
 @router.api_route("/runs/{site}/{run_id}/report", methods=["GET", "HEAD"])
 def report_page(request: Request, site: str, run_id: str):
-    page = _run_dir(console(request), site, run_id) / "report.html"
+    c = console(request)
+    if (held := _held(c, site, run_id, REPORT)) is not None:   # NEXT 165 b S1: a page written before the stop is not served
+        raise HTTPException(status_code=409, detail=held)
+    page = _run_dir(c, site, run_id) / "report.html"
     if not report.is_plain_file(page):               # a planted link is not served (NEXT 127 N4)
         raise HTTPException(status_code=404, detail="no report generated for this run")
     return FileResponse(page, media_type="text/html")
@@ -535,6 +564,8 @@ def report_page(request: Request, site: str, run_id: str):
 @router.api_route("/runs/{site}/{run_id}/report.pdf", methods=["GET", "HEAD"])
 def report_pdf(request: Request, site: str, run_id: str):
     c = console(request)
+    if (held := _held(c, site, run_id, REPORT)) is not None:   # NEXT 165 b S1: as report_page
+        raise HTTPException(status_code=409, detail=held)
     pdf = _run_dir(c, site, run_id) / "report.pdf"
     if not report.is_plain_file(pdf):
         raise HTTPException(status_code=404, detail="no report PDF generated for this run")
@@ -556,6 +587,8 @@ def run_cves_csv(request: Request, site: str, run_id: str):
     no rows (a lookup that decided nothing, when nothing was looked up)."""
     c = console(request)
     run_dir = _run_dir(c, site, run_id)
+    if (held := _held(c, site, run_id, CSV)) is not None:   # NEXT 165 / 165 b: as make_report, before the rows are built
+        raise HTTPException(status_code=409, detail=held)
     text, error = cli.cves_csv(run_dir)
     if text is None:
         raise HTTPException(status_code=404, detail=error)

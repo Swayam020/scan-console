@@ -15,12 +15,27 @@ header or cookie is read to choose it. So:
   no such memo, so a LAN body and an analyst body can never meet in one.
 
 Run state is `manager.status` (I2); a folder holding a run.json that status cannot read is
-`unreadable`, a snapshot, never a 404 (I3). `?since=` is P2 (N8): any `since` parameter is a 400.
-Every answer, errors included, is `Cache-Control: no-store`.
+`unreadable`, a snapshot, never a 404 (I3). Every answer, errors included, is `Cache-Control: no-store`.
+
+The live poll (P2b, the UI session's contract P2B-SPLIT-26N): the loopback feed carries `cursor`, the
+SHA-256 of the answer's own state (the snapshot, and `progress` while the run is live: an opaque hash
+that names no path and no address). `?since=<cursor>` is answered with exactly `{"cursor": c,
+"unchanged": true}` when the state hashes the same, else with the whole snapshot and its new cursor
+(the page swaps the snapshot; there is no delta to get wrong, so a stale or unknown cursor is a reset,
+never a partial stream). A `since` that is not one 64-digit lowercase hex cursor is a 400, checked
+before anything is read. While the run is `starting` or `running` the snapshot also carries
+`progress` (`scanprogress.progress_fields`, the run page's own step estimate).
+
+LAN live (LAN-LIVE-26N): the same rules, through the LAN allow-list only. The LAN body is
+`lan_view(snapshot(..., lan=True))` as before (no audit, no logs), `progress` in it only as plain words
+(`feedview.LAN_PROGRESS`), and its cursor is the SHA-256 of that allow-listed body, never of the
+analyst snapshot: the cursor moves only when what the client may see moves, so a change on the analyst
+side alone (a guard line, a log tail, a raw stage reason) tells a LAN client nothing.
 """
 import hashlib
 import json
 import logging
+import re
 import threading
 from collections import OrderedDict
 
@@ -31,6 +46,7 @@ from app import feedview
 from app.console import Console, console
 from app.manager import ScanManager
 from app.rundata import run_dir_for
+from app.scanprogress import progress_fields
 from scanengine.run import RUN_ID_RE
 from scanengine.site import SiteError, load_site
 
@@ -38,7 +54,8 @@ router = APIRouter()
 LOG = logging.getLogger("scan-console.ui")
 
 NO_STORE = {"Cache-Control": "no-store"}
-SINCE_NOT_YET = "since is not supported yet"
+BAD_CURSOR = "since takes the cursor of an earlier answer"
+CURSOR_RE = re.compile(r"[0-9a-f]{64}")
 NO_SUCH_RUN = "no such run"
 LAN_BODIES_MAX = 16                     # at ~1.7 MiB per 1000-device run: a bounded few tens of MiB
 
@@ -50,26 +67,31 @@ def _json(value, *, sort: bool = False) -> bytes:
 
 
 class LanBodies:
-    """One LAN instance's feed bodies, by the SHA-256 of the (lan=True) snapshot each was made from.
-    `lan_view` reads nothing but its argument, so an equal snapshot gives an equal body: a hit is
-    exact, never stale. Least recently used goes first past `max_entries`. In memory only."""
+    """One LAN instance's feed answers, by the SHA-256 of the (lan=True) snapshot each was made from:
+    `(body, cursor)`, the cursor the SHA-256 of the allow-listed body it is sent with, the body that
+    body with the cursor in it. `lan_view` reads nothing but its argument, so an equal snapshot gives
+    an equal answer: a hit is exact, never stale. Least recently used goes first past `max_entries`.
+    In memory only."""
 
     def __init__(self, max_entries: int = LAN_BODIES_MAX):
         self.max_entries = max_entries
         self._lock = threading.Lock()
-        self._bodies: OrderedDict[str, bytes] = OrderedDict()
+        self._bodies: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
 
     def __len__(self) -> int:
         return len(self._bodies)
 
-    def body(self, snap: dict) -> bytes:
+    def answer(self, snap: dict) -> tuple[bytes, str]:
         key = hashlib.sha256(_json(snap, sort=True)).hexdigest()
         with self._lock:
             hit = self._bodies.get(key)
             if hit is not None:
                 self._bodies.move_to_end(key)
                 return hit
-        made = _json(feedview.lan_view(snap))         # outside the lock: two misses may both make it
+        view = feedview.lan_view(snap)                # outside the lock: two misses may both make it
+        assert "cursor" not in view                   # LAN_TOP names no cursor: the hash is of the view
+        cursor = hashlib.sha256(_json(view, sort=True)).hexdigest()
+        made = (_json({**view, "cursor": cursor}), cursor)
         with self._lock:
             self._bodies[key] = made
             self._bodies.move_to_end(key)
@@ -167,19 +189,34 @@ def sites(request: Request):
 
 @router.get("/api/runs/{site}/{run_id}/feed")
 def feed(request: Request, site: str, run_id: str):
-    """One run as the UI's recording: the analyst shape on loopback, the client shape on LAN."""
-    if "since" in request.query_params:
-        raise HTTPException(status_code=400, detail=SINCE_NOT_YET, headers=NO_STORE)
+    """One run as the UI's recording: the analyst shape on loopback, the client shape on LAN, each
+    with its `cursor`, and `?since=` answered as the module docstring says."""
     c = console(request)
+    since = request.query_params.getlist("since")
+    if since and (len(since) != 1 or not CURSOR_RE.fullmatch(since[0])):
+        raise HTTPException(status_code=400, detail=BAD_CURSOR, headers=NO_STORE)
     run_dir = run_dir_for(c.runs_root, site, run_id)
     try:
         if run_dir is None or not run_dir.is_dir() or not (run_dir / "run.json").is_file():
             raise _no_such_run()
     except OSError:                             # any other filesystem refusal (the run id is already capped at RUN_ID_MAX, NEXT 73)
         raise _no_such_run() from None
-    snap = feedview.snapshot(c.runs_root, site, run_id, _status(c, site, run_id),
-                             lan=c.readonly, sites_root=c.sites_root)
+    status = _status(c, site, run_id)
+    snap = feedview.snapshot(c.runs_root, site, run_id, status, lan=c.readonly, sites_root=c.sites_root)
     if snap is None:
         raise _no_such_run()
-    body = request.app.state.lan_bodies.body(snap) if c.readonly else _json(snap)
+    if snap["run"]["state"] in feedview.LIVE:
+        # run_dir_for's path is runs_root/site/run_id, the key the run page's /status and the state
+        # route use, so a figure shown on one never goes back on another (scanprogress keeps the
+        # highest shown per run folder and stage)
+        snap["progress"] = progress_fields(status, run_dir)
+    if c.readonly:                              # the allow-listed body, and the hash of exactly that
+        body, cursor = request.app.state.lan_bodies.answer(snap)
+    else:
+        cursor = hashlib.sha256(_json(snap, sort=True)).hexdigest()
+        body = None                                     # built only when it is the answer
+    if since == [cursor]:
+        body = _json({"cursor": cursor, "unchanged": True})
+    elif body is None:
+        body = _json({**snap, "cursor": cursor})
     return Response(body, media_type="application/json", headers=NO_STORE)

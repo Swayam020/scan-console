@@ -68,12 +68,14 @@ const bestName = (rec) => rec.names?.netbios || rec.names?.rdp || (rec.names?.tl
 const agentState = (rec) => (!rec.wazuh_checked ? 'not-checked' : rec.wazuh ? rec.wazuh.status : 'absent');
 
 export function createFeed({ snapshot }) {
-  const snap = snapshot || {};
-  const events = Array.isArray(snap.events) ? snap.events : [];
+  // P2b: a live run swaps in a whole new snapshot of the same run on every changed poll (`load`), so these follow it
+  let snap = snapshot || {};
+  let events = Array.isArray(snap.events) ? snap.events : [];
   const lan = snap.shape === 'lan';
   const stageCatalog = (!lan && snap.meta?.stages) || Object.fromEntries(Object.entries(STAGE_WORDS).map(([k, plain]) => [k, { plain }]));
-  const lastT = events.reduce((m, e) => (Number(e.t) > m ? Number(e.t) : m), 0);
-  const duration = Math.max(Number(snap.duration) || 0, lastT);   // a run with no `finished` can have events past its duration
+  const spanOf = (s, evs) => Math.max(Number(s.duration) || 0, evs.reduce((m, e) => (Number(e.t) > m ? Number(e.t) : m), 0));
+  let duration = spanOf(snap, events);   // a run with no `finished` can have events past its duration
+  let topProgress = 0;                    // the highest live share shown for this run: the gate and the bar never go back (N4)
 
   const handlers = new Map();
   const on = (type, fn) => { if (!handlers.has(type)) handlers.set(type, new Set()); handlers.get(type).add(fn); return () => handlers.get(type).delete(fn); };
@@ -86,8 +88,9 @@ export function createFeed({ snapshot }) {
   const agentWord = snap.coverage?.agent?.word;
   const meta = {
     label: snap.label || '', sample: false, shape: lan ? 'lan' : 'analyst',
-    site: snap.site || { id: '', display_name: '' }, engagement: snap.engagement || {}, scope: snap.scope || { allow: [], fragile: [] },
+    site: snap.site || { id: '', display_name: '' }, engagement: snap.engagement || {}, scope: snap.scope || { allow: [], fragile: [] }, scope_known: snap.scope != null,   // T06b: a null scope is unknown, never an empty one (feedview.py)
     run: snap.run || {}, knowledge_base: snap.knowledge_base || null,
+    stop_unconfirmed: snap.stop_unconfirmed === true,            // SAFETY NEXT 162: the feed's one stop flag (false when missing); NEXT 187: loopback too
     siem: WORD_RAN.slice(0, 2).includes(agentWord) ? 'connected' : 'none',      // the SIEM is an optional add-on: unchecked agents mean none
     services: SERVICES, stages: stageCatalog, severities: SEVERITIES, duration,
   };
@@ -166,6 +169,8 @@ export function createFeed({ snapshot }) {
     const running = state.stages.find((s) => s.state === 'running');
     const finished = state.stages.filter((s) => ['done', 'failed', 'skipped', 'stopped', 'partial'].includes(s.state)).length;
     if (rs === 'idle') return { text: 'Waiting to start', step: 0, total, live: false };
+    // LAN live (LAN-LIVE-26N): no stage list reaches LAN, so no step index: the server's plain step sentence, and no whole-run share
+    if ((rs === 'running' || rs === 'starting') && lan) return { text: (typeof snap.progress?.step_name === 'string' && snap.progress.step_name) || 'Scanning', step: 0, total: 0, live: true };
     if (rs === 'running' || rs === 'starting') return { text: running ? stageCatalog[running.name]?.plain || running.name : 'Working', step: Math.min(total, finished + 1), total, live: true };
     return { text: END_WORDS[rs] || 'Scan ended', step: total, total, live: false };
   }
@@ -220,14 +225,63 @@ export function createFeed({ snapshot }) {
       for (const text of lines) state.logs.push({ t: at, stage, stream: 'tool', text: String(text) });
     }
     for (const name of snap.files || []) state.files.push({ t: duration, stage: null, name });
-    state.clock = duration; state.progress = 1;
+    state.clock = duration;
     relink(); recount(); state.notes = notes(); state.phase = phase();
+    state.progress = state.phase.live ? liveShare() : 1;
+    state.step = state.phase.live ? stepWords() : null;
+    state.progressKnown = !(state.phase.live && !state.phase.total);     // false on LAN live: the gate says "Scanning", never a made-up %
     feed.state = state;
+  }
+
+  // The live share of the run: whole steps done plus the running step's own estimate (the server's progress_fields, capped at
+  // 95 % and kept from going back per stage), over the fixed number of steps; kept at the highest value shown, so it never goes back.
+  function liveShare() {
+    const ph = state.phase, p = snap.progress || {};
+    if (!ph.total) return topProgress;
+    const pct = Number.isFinite(p.step_pct) && !p.step_over ? Math.max(0, Math.min(95, p.step_pct)) / 100 : (p.step_over ? 0.95 : 0);
+    const share = Math.max(0, Math.min(0.99, (ph.step - 1 + pct) / ph.total));
+    topProgress = Math.max(topProgress, share);
+    return topProgress;
+  }
+  // The running step's estimate in words, from the server's fields only (no figure the engine did not give).
+  function stepWords() {
+    const p = snap.progress || {};
+    if (p.step_over === true) return 'this step is taking longer than estimated';
+    if (Number.isFinite(p.step_pct)) return `this step about ${p.step_pct} % (estimate)`;
+    return '';
+  }
+  // Swap in a newer snapshot of the same run (the live poll) and tell the pages what changed, as the events they already
+  // handle: new devices, changed devices, new rows, stage and run changes, then a tick; `done` once the run has ended.
+  // A different run, or a snapshot with no events list, is a full `reset`.
+  function load(next) {
+    if (!next || typeof next !== 'object' || !Array.isArray(next.events)) return false;
+    const before = state, sameRun = (next.run?.id ?? null) === (snap.run?.id ?? null) && (next.site?.id ?? null) === (snap.site?.id ?? null);
+    snap = next; events = next.events; duration = spanOf(snap, events);
+    meta.stop_unconfirmed = snap.stop_unconfirmed === true;                        // SAFETY NEXT 162; NEXT 187: loopback too
+    meta.run = snap.run || {}; meta.duration = duration; meta.engagement = snap.engagement || {}; meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;   // T06b: the empty lists stay for older readers; scope_known says whether they are real
+    if (!sameRun) topProgress = 0;
+    rebuild();
+    if (!sameRun || !before) { emit('reset', {}); return true; }
+    const after = state;
+    for (const s of after.stages) { const o = before.stages.find((x) => x.name === s.name); if (!o || o.state !== s.state) emit('stage', { name: s.name, state: s.state }); }
+    for (const [id, v] of after.devices) {
+      const o = before.devices.get(id);
+      if (!o) emit('device', { id, device: v });
+      else if (JSON.stringify(o.record) !== JSON.stringify(v.record)) emit('update', { id, patch: {} });
+    }
+    for (const row of after.vulns.slice(before.vulns.length)) emit('vuln', { row });
+    for (const f of after.findings.slice(before.findings.length)) emit('finding', { finding: f });
+    if (JSON.stringify(before.diff) !== JSON.stringify(after.diff)) emit('diff', { diff: after.diff });
+    if (before.run.state !== after.run.state) emit('run', { state: after.run.state });
+    emit('tick', {});
+    if (before.phase.live && !after.phase.live) emit('done', {});
+    return true;
   }
 
   const feed = {
     meta, state: null, on,
     start() { rebuild(); emit('reset', {}); return feed; },
+    load,
     devices: () => [...state.devices.values()],
     device: (id) => state.devices.get(id) || null,
     findingsFor: (id) => state.findings.filter((f) => (f.devices || []).some((d) => d.id === id)),

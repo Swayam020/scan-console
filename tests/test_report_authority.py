@@ -143,7 +143,7 @@ def test_the_dashboard_with_no_sites_names_scan_quickstart(tmp_path):
     runs_root, sites_root = tmp_path / "runs", tmp_path / "sites"
     runs_root.mkdir(), sites_root.mkdir()
     body = TestClient(create_app(runs_root, sites_root, launcher=None),
-                      base_url="http://127.0.0.1:8765").get("/").text
+                      base_url="http://127.0.0.1:8765").get("/classic").text
     assert "No sites to show" in body and QUICKSTART in body
 
 

@@ -18,7 +18,8 @@ if TYPE_CHECKING:
     from app.manager import ScanManager      # Task 3; the shell works without it
 
 APP_DIR = Path(__file__).resolve().parent
-NAV = (("/", "Dashboard"), ("/scans/new", "New scan"), ("/runs", "Runs"), ("/ui", "New console (preview)"))
+# P2b: `/` opens the new console (/ui); the classic dashboard moved to /classic, kept for old links
+NAV = (("/ui", "Console"), ("/classic", "Dashboard"), ("/scans/new", "New scan"), ("/runs", "Runs"))
 # On LAN only /ui is a page (UI-MOVE-2 a): error.html still renders through base.html there, so its
 # sidebar may name nothing else.
 NAV_READONLY = (("/ui", "Console"),)

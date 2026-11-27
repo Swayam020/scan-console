@@ -372,7 +372,8 @@ def test_a_start_while_a_scan_runs_is_busy(e2e, roots):
     running = e2e.wait_phase("running")
     assert (running["site"], running["run_id"], running["here"]) == (KEY, run_id, True)
     r = e2e.post("start")
-    assert r.status_code == 409 and r.json() == {"error": "running", "site": KEY, "run_id": run_id}
+    assert r.status_code == 409 and r.json() == {"error": "running", "site": KEY, "run_id": run_id,
+                                                 "detail": f"site {KEY} is already running run {run_id}: one scan at a time"}
     assert len(e2e.launcher.calls) == 2 and run_folders(runs) == {(KEY, run_id)}
     child = e2e.launcher.procs[-1]
     assert child.poll() is None

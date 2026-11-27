@@ -355,11 +355,11 @@ export function mount(el, feed, ctx) {
   const fmt = (n) => Number(n).toLocaleString('en-IN');
   const sevMark = (l, x, y) => {
     if (l === 'unknown') return `<circle cx="${x}" cy="${y}" r="4.2" fill="url(#${uid}-h-unknown)" stroke="${C.unknown}" stroke-width="1.2"/>`;
-    if (l === 'unchecked') return `<circle cx="${x}" cy="${y}" r="4" fill="${C.none}" fill-opacity=".22" stroke="${C.none}" stroke-dasharray="2 1.5"/>`;     // the frame's level shapes: diamond, triangle, square, circle
+    if (l === 'unchecked') return `<circle cx="${x}" cy="${y}" r="4" fill="${C.none}" fill-opacity=".22" stroke="${C.none}" stroke-dasharray="2 1.5"/>`;     // design 3's level shapes: octagon, triangle, diamond, circle
     const c = C[l] || C.none;
-    if (l === 'critical') return `<rect x="${x - 3.6}" y="${y - 3.6}" width="7.2" height="7.2" fill="${c}" transform="rotate(45 ${x} ${y})"/>`;
+    if (l === 'critical') return `<path d="M${x - 2.4},${y - 4.8}h4.8l2.4,2.4v4.8l-2.4,2.4h-4.8l-2.4,-2.4v-4.8z" fill="${c}"/>`;   // design 3: octagon, 25 % cut
     if (l === 'high') return `<path d="M${x},${y - 4.6}L${x + 4.8},${y + 3.8}H${x - 4.8}Z" fill="${c}"/>`;
-    if (l === 'medium') return `<rect x="${x - 4}" y="${y - 4}" width="8" height="8" rx="1.5" fill="${c}"/>`;
+    if (l === 'medium') return `<path d="M${x},${y - 5}L${x + 5},${y}L${x},${y + 5}L${x - 5},${y}Z" fill="${c}"/>`;   // design 3: diamond
     if (l === 'low') return `<circle cx="${x}" cy="${y}" r="4.2" fill="${c}"/>`;
     if (l === 'fragile') return `<rect x="${x - 4.5}" y="${y - 4.5}" width="9" height="9" rx="2" fill="url(#${uid}-h-fragile)" stroke="${c}" stroke-dasharray="2 1.5"/>`;
     return `<circle cx="${x}" cy="${y}" r="3.8" fill="none" stroke="${C.none}" stroke-width="1.5"/>`;
@@ -421,7 +421,7 @@ export function mount(el, feed, ctx) {
       gate += `<rect x="${gt.x}" y="${gt.y}" width="${gt.w}" height="${gt.h}" rx="${gt.w / 2}" class="f2-gate"/>`;
       gate += `<g clip-path="url(#${uid}-gclip)"><rect class="f2-gate-fill${ended ? ' done' : ''}${stopped ? ' stopped' : ''}" x="${gt.x}" y="${gt.y + gt.h - fh}" width="${gt.w}" height="${fh}" fill="url(#${uid}-gfill)"/></g>`;
       // the end word is sized for the slot between the banks and the shelves: the longest word ("Interrupted") steps down a size until it fits
-      const word = ended ? endWord : `${Math.round(prog * 100)}%`, room = sx - bx - bw - 12;
+      const word = ended ? endWord : s.progressKnown === false ? 'Scanning' : `${Math.round(prog * 100)}%`, room = sx - bx - bw - 12;
       const wcls = ['f2-gate-n', 'f2-gate-n long', 'f2-gate-n sm'].find((c) => measure(word, c) <= room) || 'f2-gate-n sm';
       lab += `<text class="${wcls}" x="${gt.cx}" y="${gt.y + gt.h + 26}" text-anchor="middle">${word}</text>`;
       const sub = s.run.state === 'idle' ? 'Waiting to start' : g.waiting ? `${fmt(g.waiting)} being checked` : [nChecked - g.nUnchecked ? `${fmt(nChecked - g.nUnchecked)} checked` : '', g.nUnchecked ? `${fmt(g.nUnchecked)} not checked` : '', nFragile ? `${nFragile} left alone` : ''].filter(Boolean).join(' · ');
@@ -451,7 +451,7 @@ export function mount(el, feed, ctx) {
       const gt = g.gate, fw = gt.w * fillP;
       gate += `<rect x="${gt.x}" y="${gt.y}" width="${gt.w}" height="${gt.h}" rx="${gt.h / 2}" class="f2-gate"/>`;
       gate += `<g clip-path="url(#${uid}-gclip)"><rect class="f2-gate-fill${ended ? ' done' : ''}${stopped ? ' stopped' : ''}" x="${gt.x}" y="${gt.y}" width="${fw}" height="${gt.h}" fill="url(#${uid}-gfill-h)"/></g>`;
-      lab += `<text class="f2-gate-n sm" x="${W - 10}" y="${gt.y + 11}" text-anchor="end">${ended ? (partial ? 'Partly' : endWord) : `${Math.round(prog * 100)}%`}</text>`;
+      lab += `<text class="f2-gate-n sm" x="${W - 10}" y="${gt.y + 11}" text-anchor="end">${ended ? (partial ? 'Partly' : endWord) : s.progressKnown === false ? 'Scanning' : `${Math.round(prog * 100)}%`}</text>`;
       if (g.lane) { bg += `<rect class="f2-lane" x="${g.lane.x}" y="${g.lane.y}" width="${g.lane.w}" height="${g.lane.h}" rx="8"/>`; lab += `<text class="f2-lane-l" x="${g.lane.x + 8}" y="${g.lane.y + 13}">Being checked · ${fmt(g.waiting)}</text>`; }
     }
     // shelves
@@ -781,7 +781,7 @@ export function mount(el, feed, ctx) {
       if (p !== lastFill) {
         lastFill = p;
         if (gt.horizontal) gateFill.setAttribute('width', gt.w * p); else { gateFill.setAttribute('y', gt.y + gt.h * (1 - p)); gateFill.setAttribute('height', gt.h * p); }
-        const pct = Math.round(p * 100); if (pct !== lastPct && gateText) { gateText.textContent = `${pct}%`; lastPct = pct; }
+        const pct = Math.round(p * 100); if (pct !== lastPct && gateText && s.progressKnown !== false) { gateText.textContent = `${pct}%`; lastPct = pct; }
       }
     }
     if (now - lastSync > 250) { lastSync = now; sync(true); }

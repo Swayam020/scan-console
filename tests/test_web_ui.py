@@ -193,15 +193,17 @@ def test_unreadable_run_is_a_snapshot_on_lan(lan_client, planted_unreadable):
     assert r.status_code == 200 and r.json()["run"]["state"] == "unreadable" and r.json()["shape"] == "lan"
 
 
-def test_since_is_400_in_p1(client, planted_full):
+def test_a_malformed_since_is_400(client, planted_full):
     assert client.get(f"/api/runs/lab/{planted_full}/feed?since=abc").status_code == 400
 
 
+# P2b: both instances take a cursor (tests/test_feed_live.py; LAN through its allow-list, LAN-LIVE-26N);
+# a malformed one is a 400 with its own detail on both
 @pytest.mark.parametrize("query", ["?since=abc", "?since=", "?since", "?x=1&since=0"])
 def test_since_is_400_with_its_detail_on_both_instances(client, lan_client, planted_full, query):
     for c in (client, lan_client):
         r = c.get(f"/api/runs/lab/{planted_full}/feed{query}")
-        assert (r.status_code, r.json()) == (400, {"detail": "since is not supported yet"})
+        assert (r.status_code, r.json()) == (400, {"detail": "since takes the cursor of an earlier answer"})
 
 
 def test_the_feed_and_the_lists_are_no_store(client, lan_client, planted_full):
@@ -243,8 +245,10 @@ def test_the_lan_feed_is_lan_view_of_the_lan_snapshot(lan_app, lan_client, plant
     c = lan_app.state.console
     assert [(k["lan"], k["sites_root"]) for k in calls] == [(True, c.sites_root)]
     status = c.manager.status("lab", planted_full)
-    assert body == json.loads(json.dumps(feedview.lan_view(real(c.runs_root, "lab", planted_full, status, lan=True,
-                                                                sites_root=c.sites_root))))
+    view = json.loads(json.dumps(feedview.lan_view(real(c.runs_root, "lab", planted_full, status, lan=True,
+                                                        sites_root=c.sites_root))))
+    # LAN-LIVE-26N: and its cursor, the hash of exactly that allow-listed view
+    assert {k: v for k, v in body.items() if k != "cursor"} == view and set(body) - set(view) == {"cursor"}
 
 
 def test_the_loopback_feed_is_the_analyst_snapshot(app, client, planted_full, monkeypatch):
@@ -327,7 +331,7 @@ def test_two_lan_instances_keep_their_own_memo(base, planted_full, monkeypatch):
 def test_the_lan_memo_is_bounded(lan_app):
     bodies = lan_app.state.lan_bodies
     for i in range(bodies.max_entries + 5):
-        bodies.body({"id": i, "events": [], "run": {"state": "done"}})
+        bodies.answer({"id": i, "events": [], "run": {"state": "done"}})
     assert len(bodies) == bodies.max_entries
 
 
@@ -537,7 +541,7 @@ def test_a_lan_handler_404_page_points_only_at_ui(lan_client, lan_app, planted_f
 
 def test_loopback_nav_offers_the_new_console(client):
     r = client.get("/api/runs/lab/not-a-run/feed", headers={"accept": "text/html"})
-    assert _nav_links(r.text) == ["/", "/scans/new", "/runs", "/ui"]
+    assert _nav_links(r.text) == ["/ui", "/classic", "/scans/new", "/runs"]     # P2b: the new console first; / opens it
     assert 'href="/scans/new"' in r.text
 
 

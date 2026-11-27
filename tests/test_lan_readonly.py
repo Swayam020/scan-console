@@ -317,7 +317,8 @@ def test_get_scans_new_and_the_dashboard_are_closed_in_lan_mode(tmp_path):
 
 def test_loopback_instance_needs_no_password_and_still_offers_a_new_scan(tmp_path):
     _app, client = loopback_client(tmp_path)
-    resp = client.get("/")
+    assert client.get("/", follow_redirects=False).headers["location"] == "/ui"     # P2b: / opens the new console
+    resp = client.get("/classic")                                                  # the classic dashboard, kept by URL
     assert resp.status_code == 200
     assert "New scan" in resp.text
     assert 'href="/scans/new"' in resp.text
@@ -338,3 +339,73 @@ def test_loopback_instance_still_rejects_a_wrong_host(tmp_path):
     # a LAN address is not accepted on the loopback instance
     lan = client.get("/", headers={"host": f"{LAN}:8765"})
     assert lan.status_code == 400
+
+
+def test_33_a_browser_gets_the_refusal_as_a_page_with_the_same_words(tmp_path):
+    """33-client-login-refused: a browser's own navigation (Accept names text/html) gets a constant page around the same words;
+    every other caller keeps the plain line. Nothing about the network is on it."""
+    _app, client = lan_client(tmp_path)
+    html = {"accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+    r = client.get("/ui", headers=html)
+    assert r.status_code == 401 and r.headers["www-authenticate"] == security.AUTH_REALM
+    assert r.headers["content-type"].startswith("text/html") and "401 · password required" in r.text and "Password required." in r.text
+    assert r.headers["cache-control"] == "no-store" and "default-src 'none'" in r.headers["content-security-policy"]
+    assert "192.0.2" not in r.text and "198.51.100" not in r.text and "<script" not in r.text
+    plain = client.get("/ui")
+    assert plain.status_code == 401 and plain.text == security.AUTH_REQUIRED
+    w = client.post("/ui/scan", headers={**auth_header(PASSWORD), **html}, data={"token": "x"})
+    assert w.status_code == 403 and "403 · this console is read-only" in w.text
+    assert client.post("/ui/scan", headers=auth_header(PASSWORD), data={"token": "x"}).text == security.READ_ONLY
+
+
+def test_33_the_refusal_page_is_constant_and_only_for_the_401_and_the_read_only_403(tmp_path):
+    """The page is built once from constants (no request value, no site, no address, no script, nothing loaded) and is used
+    only by the password's 401 and the read-only 403; the bad-host 400, cross-origin 403 and the 404 stay one plain line."""
+    for code, page in security._REFUSAL_PAGES.items():
+        text = page.decode("utf-8")
+        assert code in (401, 403) and "{" not in text.split("<style>")[0] + text.split("</style>")[1]   # every slot filled
+        assert "<script" not in text and "src=" not in text and "<link" not in text and "@import" not in text and "url(" not in text
+        assert "192.0.2" not in text and "198.51.100" not in text and "example" not in text
+    assert "401 · password required" in security._REFUSAL_PAGES[401].decode() and "403 · this console is read-only" in security._REFUSAL_PAGES[403].decode()
+    src = (Path(security.__file__)).read_text()
+    assert src.count("page=True") == 2                                       # BasicPassword's 401 and ReadOnlyLan's method 403 only
+    assert "await _refuse(scope, receive, send, 404, NOT_FOUND)" in src and "await _refuse(scope, receive, send, 400, BAD_HOST)" in src
+    assert "await _refuse(scope, receive, send, 403, CROSS_ORIGIN)" in src
+    _app, client = lan_client(tmp_path)
+    html = {"accept": "text/html"}
+    nf = client.get("/no-such-page", headers={**auth_header(PASSWORD), **html})
+    assert nf.status_code == 404 and not nf.headers["content-type"].startswith("text/html")
+    head = client.head("/ui", headers=html)
+    assert head.status_code == 401 and head.headers["www-authenticate"] == security.AUTH_REALM
+    wrong = client.get("/ui", headers={**auth_header("not-the-password"), **html})
+    assert wrong.status_code == 401 and wrong.content == security._REFUSAL_PAGES[401]
+
+
+def test_33_the_client_views_planned_pages_sit_on_paper_and_the_teams_stay_carbon():
+    """33-client-planned (b3 card, pen Q10): every planned tab in the client view opens the one planned frame on paper; the team's
+    planned pages stay carbon (nav-3). The branch keys on the instance's shape (LAN, from the page's meta), never the URL."""
+    frame = (Path(security.__file__).parent / "static/ui/frame.js").read_text()
+    assert ("const paintSurface = (r) => { document.body.dataset.surface = LAN && r === 'planned' ? 'paper' : SURFACE[r] || 'carbon'; };") in frame
+    assert "planned: 'carbon'" in frame                                        # the team's planned frame keeps nav-3's carbon
+    assert frame.index("const LAN = meta('scan-shape') === 'lan';") < frame.index("const paintSurface = ")   # LAN is set before the first paint
+
+
+def test_33_nit1_the_refusal_pages_own_headers_win_over_a_callers():
+    """33 review NIT-1: a caller's headers never override the page's no-store, nosniff or policy (merge order: the page's last)."""
+    src = Path(security.__file__).read_text()
+    assert "headers={**(headers or {}), **_REFUSAL_HEADERS}" in src and "{**_REFUSAL_HEADERS, **(headers or {})}" not in src
+    import asyncio
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    scope = {"type": "http", "method": "GET", "path": "/ui", "headers": [(b"accept", b"text/html")]}
+    asyncio.run(security._refuse(scope, receive, send, 401, security.AUTH_REQUIRED,
+                                 headers={"Cache-Control": "public, max-age=600", "WWW-Authenticate": security.AUTH_REALM}, page=True))
+    got = {k.decode().lower(): v.decode() for k, v in sent[0]["headers"]}
+    assert sent[0]["status"] == 401 and got["cache-control"] == "no-store" and got["www-authenticate"] == security.AUTH_REALM
+    assert got["content-type"].startswith("text/html") and "default-src 'none'" in got["content-security-policy"]

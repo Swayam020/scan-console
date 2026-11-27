@@ -1,0 +1,158 @@
+// dash/atlas/main.js: Live as a night landscape (design 3, "Atlas"; frame 2-live.png). The contract of every dash version:
+//   mount(el, feed, ctx) -> { destroy(), highlight(id|null), screenPosition(id) -> [x, y] | null }
+// The landscape itself (lights, districts, the 2D twin, pointer and keyboard) is ./scene.js, shared with the Network map. This file
+// draws Live's own words: the step card, the step strip and the empty line. Data: only `feed` and `ctx.model`; the districts are the
+// detected networks (model.networksOf); the share is the feed's own estimate (state.progress), labelled as one. The feed gives
+// pages no step share, rate or time left, so none is drawn. It repaints at most once per 250 ms, and only when the feed changes.
+import { createScene } from './scene.js';
+import { CHECKING } from '../../pages/unconfirmed.js';
+const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
+  ssh: 'Remote sign-in', wazuh: 'Monitoring', vulns: 'Known CVEs', analyse: 'Findings', analyst: 'Notes', report: 'Report' };   // no score is shown: 'Findings' (rehearsal Q6)
+const BIG = { 'at-big': 104, 'at-big md': 76, 'at-big sm': 54 };
+const LEVEL_WORD = { critical: 'critical', high: 'high', medium: 'medium', low: 'low' };
+
+export function mount(el, feed, ctx) {
+  const M = ctx.model, esc = M.esc;
+  if (!document.getElementById('atlas-css')) {
+    const l = document.createElement('link'); l.id = 'atlas-css'; l.rel = 'stylesheet'; l.href = new URL('./style.css', import.meta.url).href; document.head.appendChild(l);
+  }
+  const css = getComputedStyle(document.documentElement), tok = (n, f) => css.getPropertyValue(n).trim() || f;
+
+  // ---------- DOM ----------
+  el.innerHTML = '';
+  const root = document.createElement('div'); root.className = 'at';
+  root.innerHTML = `
+    <canvas class="at-scene" tabindex="0" role="application" aria-roledescription="network landscape"
+      aria-label="Your network as a landscape of light: each light is a device, coloured by its worst level. Arrow keys move between devices, Enter opens a device. The 2D twin shows the same devices top-down."></canvas>
+    <div class="at-grain" aria-hidden="true"></div>
+    <div class="at-labs" aria-hidden="true"></div>
+    <div class="at-empty" hidden></div>
+    <section class="at-hud at-step" aria-label="Where the scan is">
+      <div class="at-pill"><i></i><span></span></div>
+      <h2 class="at-ttl"></h2>
+      <div class="at-big"></div>
+      <p class="at-sub"></p>
+      <p class="at-key"></p>
+      <p class="at-stub" hidden></p>
+    </section>
+    <section class="at-hud at-steps" aria-label="The steps of this scan" hidden><ol></ol></section>
+    <section class="at-hud at-twin" aria-label="2D twin"><div class="at-twin-h"><h2>2D twin</h2><span>same devices, top-down</span></div><div class="at-twin-b"></div></section>
+    <div class="at-live" role="status" aria-live="polite" aria-atomic="true"></div>`;
+  el.appendChild(root);
+  const empty = root.querySelector('.at-empty');
+  const hud = { pill: root.querySelector('.at-pill'), pillText: root.querySelector('.at-pill span'), ttl: root.querySelector('.at-ttl'), sub: root.querySelector('.at-sub'),
+    key: root.querySelector('.at-key'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
+  const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
+  const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
+  const fmt = (n) => Number(n).toLocaleString('en-IN');
+
+  // ---------- the fit check: the big word takes the largest size that fits its slot ----------
+  const mctx = document.createElement('canvas').getContext('2d');
+  const measure = (word, c) => { mctx.font = `400 ${BIG[c]}px ${tok('--d3-disp', 'Georgia, serif')}`; return mctx.measureText(word).width; };
+  function fitBig(word, ended = false) {
+    const room = gateText.clientWidth || 316;
+    const wcls = (Object.keys(BIG).find((c) => measure(word, c) <= room) || 'at-big sm') + (ended ? ' ended' : '');
+    if (gateText.className !== wcls) gateText.className = wcls;
+    if (gateText.textContent !== word) gateText.textContent = word;
+  }
+
+  // ---------- the words: the empty line, the step card, the step strip ----------
+  function emptyLine() {                                  // nothing drawn yet: the scene says why
+    const s = feed.state, isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', noDevs = ended && M.totals(s).devices == null;
+    empty.hidden = sc.recs().size > 0;
+    const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07: no "looking" line while the Stop says it is stopping or not confirmed
+    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : 'None found'}</p>`);
+  }
+  // NEXT 162: true while the frame's slot has not answered its first read (fails closed only where the frame passes slotRead)
+  const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();
+  function stepCard() {
+    const s = feed.state, isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', rs = s.run.state;
+    const t = M.totals(s), n = t.devices;
+    const noDevs = ended && M.totals(s).devices == null;    // the run never listed devices: every empty word reads "not checked", never "None"
+    const endWord = { done: 'Finished', stopped: 'Stopped', partial: 'Finished, partly', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Not read' }[rs] || 'Ended';
+    // SAFETY T07 (pen ruling 2 on T06b): while the Stop says the scan did not confirm it stopped, the card says so too, never "Scan stopped"
+    // (the feed can read stopped while the tools run on); the one source is the Stop's own line (frame.js's stopFailed, loopback only)
+    const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());   // halting: rehearsal Q6, the Stop's stopping lines
+    // SAFETY NEXT 162 (pen 23:1x, ui-3's Phase F): before the first slot read answers, an unread slot is not "no failed stop": the
+    // card says "Checking…" (r6's CHECKING, as the bar), never Finished, Stopped or "Scan complete"; the frame passes slotRead (LAN: true)
+    const checking = !unconfirmed && !halting && checkingSlot();
+    hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking); hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);
+    set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ? (s.phase.total ? `Live, step ${s.phase.step} of ${s.phase.total}` : 'Live') : ended ? endWord : 'Waiting to start'));
+    set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
+    gateText.hidden = !isLive && !ended;
+    if (isLive) fitBig(s.progressKnown === false ? 'Scanning' : `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`);
+    else if (ended) fitBig(`${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}`, true);
+    set(hud.sub, esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
+      : ended ? (noDevs ? 'Devices: not checked in this scan.' : `${M.pl(n, 'device', 'devices')} found.`) : 'Devices appear here the moment they answer.'));
+    // the key: what each mark means, with counts of the devices drawn
+    const all = [...sc.recs().values()], nFrag = all.filter((r) => r.status === 'fragile').length, nWait = all.filter((r) => !r.lit && r.status === 'checking').length;
+    const nUnchecked = all.filter((r) => !r.lit && r.status === 'not-checked').length, nRecent = all.filter((r) => r.recent && r.status !== 'fragile').length;
+    const nClean = all.filter((r) => r.lit && r.level === 'none').length, nNoScore = all.filter((r) => r.lit && r.level === 'unknown').length;
+    const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks
+    const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (r.lit && by[r.level] != null) by[r.level] += 1;
+    const shown = Object.keys(by).filter((l) => by[l]), yet = isLive;
+    const unsure = all.filter((r) => r.lit && by[r.level] != null && !r.sure).length;   // levels from a version match only, said as such (T07 review MUST-2)
+    const levels = noDevs ? 'Not checked in this scan.' : shown.length
+      ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}`
+      : (yet ? 'No worst level known yet.' : 'No device has a known vulnerability or finding.');
+    const parts = [`<b>Devices found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live && !halting ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
+    if (nClean) parts.push(`Green: nothing found (${fmt(nClean)}).`);
+    if (nNoScore) parts.push(`Warm grey: a match with no score (${fmt(nNoScore)}).`);
+    if (nWait) parts.push(`Grey: found, still being checked (${fmt(nWait)}).`);
+    if (nRecent) parts.push(`Aqua rings: news in the last minute (${fmt(nRecent)}).`);
+    if (nUnchecked) parts.push(`Grey rings: not checked for known vulnerabilities (${fmt(nUnchecked)}).`);
+    if (all.some((r) => r.lit && !r.sure)) parts.push('A hollow centre: not confirmed.');
+    if (nFrag) parts.push(`Dashed rings: fragile devices, left alone (${fmt(nFrag)}).`);
+    hud.key.hidden = !all.length && !isLive;                  // nothing drawn after the run: the sub line and the scene say why
+    // the colour of each level, with the shape and word every page uses (T07 review SHOULD-6: the lights alone are colour only)
+    const legend = all.some((r) => r.lit) ? `<div class="at-levels" aria-hidden="true">${['critical', 'high', 'medium', 'low'].map((l) => `<span class="sev ${l}">${M.LEVEL_LABEL[l]}</span>`).join('')}<span class="sev none">Nothing found</span>${nNoScore ? '<span class="sev unknown">No score</span>' : ''}</div>` : '';
+    set(hud.key, legend + parts.join(' '));
+    // an area the run did not check is never headed "none matched"
+    const showStub = ended && M.matchingDone(s) && !(t.matches > 0);
+    hud.stub.hidden = !showStub;
+    // SAFETY T07 (T07 review SHOULD-4): the run-again half is loopback only: the client view cannot start a scan
+    // SAFETY T07b (T07 MUST-1): while the stop is not confirmed, no "ended" clause and no run-again half under the red alarm
+    // NEXT 162 (bundle read): nor while a Stop is out or before the first slot read (the run's own state may be a failed stop's)
+    if (showStub) set(hud.stub, M.matchingRan(s) ? '<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
+      : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);
+  }
+  function stepStrip() {
+    const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle', unconfirmed = Boolean(ctx.stopFailed?.());   // T07b MUST-1
+    const checking = !unconfirmed && checkingSlot();                                     // NEXT 162: a stopped step before the first read
+    hud.steps.hidden = !s.stages.length;                     // no stage list (the client view): the step card's sentence says the step
+    if (!s.stages.length) return;
+    const dur = (a, b) => { const d = Math.max(0, Math.round(b - a)); return `${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}`; };
+    const html = s.stages.map((st) => {
+      const full = st.plain || STEP_SHORT[st.name] || 'A step', short = STEP_SHORT[st.name] || full;
+      // rehearsal Q6: one source with the card: a vulnerability step the feed calls done whose check left no result (coverage: not checked) says so
+      const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);
+      const word = noResult ? 'no result' : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
+        : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
+          : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
+      const k = noResult ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
+      return `<li class="at-st ${k}" title="${esc(`${full}: ${word}`)}"><b>${esc(short)}</b><i></i><span>${esc(word)}</span></li>`;
+    }).join('');
+    hud.stepList.style.setProperty('--n', String(s.stages.length));
+    set(hud.stepList, html);
+  }
+  // ---------- the scene: Live picks open the device; the page's words follow each repaint (at most every 250 ms) ----------
+  const sc = createScene(root, feed, ctx, { districts: () => M.networksOf(feed.meta, feed.state), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
+    twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards });
+  function cards() {                                         // the step card and "Happening now" (frame.js's rail) on the scene: rows keep beside them
+    const c = root.querySelector('.at-scene').getBoundingClientRect();
+    return [root.querySelector('.at-step'), root.closest('.page-live')?.querySelector('.rail')].filter(Boolean).map((e) => e.getBoundingClientRect())
+      .filter((a) => a.width && a.top < c.bottom).map((a) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 }));
+  }
+  const off = feed.on('tick', () => {
+    const s = feed.state;
+    if (gateText && s.progressKnown !== false && s.phase.live) { const w = `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`; if (gateText.textContent !== w) fitBig(w); }
+  });
+  sc.render();
+
+  return {
+    destroy() { off(); sc.destroy(); root.remove(); },
+    highlight(id) { sc.select(id); },
+    stopChanged() { emptyLine(); stepCard(); stepStrip(); },                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
+    screenPosition: (id) => sc.screenPosition(id),
+  };
+}

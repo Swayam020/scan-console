@@ -12,21 +12,31 @@ Stage files are not written atomically: a JSON decode error means "not yet". `Fi
 last good parse of a file keyed on (path, mtime, size) and returns `NOT_YET` when there never was
 one, and the site's `audit.jsonl` is tailed by byte offset, filtered on the run id. `lan_view`
 (below) makes the client's copy of this shape; nothing else here is sent to a client as is.
+
+A live run (P2b, spec §5.4 "Live device events"): while the run is `starting` or `running` and has no
+readable `inventory.json` yet (analyse writes it), its devices are built from the per-stage files as
+they land (`hosts.json`, `ports.json`, `versions.json`, ...) by the engine's own `inventory.build`,
+memoised on every input's (mtime, size), so a poll of an unchanged run builds nothing. A device appears
+when hosts.json lists it, an area's updates when its stage is done; no event is invented. A stage file
+that cannot be parsed yet keeps the last good build, else reads "not yet" (never 0, never a 500).
 """
 import ipaddress
 import json
 import math
+import os
 import re
 import sqlite3
+import stat
 import string
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from app.manager import STAGE_LOGS
+from app.manager import STAGE_LOGS, STOP_MARKER
 from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
+from scanengine import inventory, oui
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
@@ -84,6 +94,82 @@ STAGE_CATALOG = {'discover': {'plain': 'Finding devices on the network',
  'report': {'plain': 'Building the report',
             'tool': 'report builder',
             'does': 'Builds the HTML and PDF report.'}}
+
+# -- live runs (P2b) ---------------------------------------------------------------------------------
+OUI_PATH = oui.DEFAULT_OUI             # the vendor table the engine's analyse reads (scan update-oui)
+# every file inventory.build reads, and run.json (its `started`, the auto-fragile record): the key a
+# live build is memoised on
+LIVE_INPUTS = ("run.json", "hosts.json", "ports.json", "versions.json", "smb.json", "tls.json", "ssh.json",
+               "nuclei.jsonl", "httpx.json", inventory.AGENTS_JSON, inventory.AGENTS_TXT)
+SCOPE_FILES = ("site.yml", "scope.allow", "scope.deny", "scope.fragile")
+# what inventory.build raises on a stage file that is half written or not the shape it reads
+LIVE_BUILD_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError)
+LIVE_ENTRIES = 4                       # live builds kept: one run is live at a time, a past one never read
+
+
+class _Unjudged(Exception):
+    """The fragile list of a live run cannot be made: no device is drawn (fail closed)."""
+
+
+def _live_scope(sites_root: Path, site: str, auto) -> object:
+    """The site's scope with this run's auto-fragile hosts, for the one thing a live device takes
+    from it: its fragile flag (a fragile host gets no version, web or TLS probe, and is drawn so).
+    The record is checked as `scanengine.cli.run_scope` checks it (a mapping of entries, each with a
+    non-blank `signature` and `why`); one that cannot be applied whole is `_Unjudged`, never a device
+    drawn as an ordinary one. The app does not import the CLI (it pulls in the guard)."""
+    try:
+        scope = load_site(site, sites_root).scope()
+    except (SiteError, OSError, ValueError) as exc:
+        raise _Unjudged from exc
+    if auto is None:
+        return scope
+    if not isinstance(auto, dict) or not all(
+            isinstance(e, dict) and all(isinstance(e.get(k), str) and e[k].strip() for k in ("signature", "why"))
+            for e in auto.values()):
+        raise _Unjudged
+    try:
+        return scope.with_auto_fragile(list(auto))
+    except (TypeError, ValueError) as exc:
+        raise _Unjudged from exc
+
+
+def _auto_key(auto) -> str:
+    """The auto-fragile record in canonical form, for the live memo's key: the build follows the
+    record the poll's status carries, not only run.json's stat (the status is read before the stat)."""
+    try:
+        return json.dumps(auto, sort_keys=True)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise _Unjudged from exc
+
+
+_OUI_LOCK = threading.Lock()
+_OUI: dict = {"key": None, "table": {}}
+
+
+def _oui_table() -> dict:
+    """The vendor table at OUI_PATH (3.8 MB as `scan update-oui` installs it), read once per
+    (path, mtime, size): a web step's growing nuclei.jsonl rebuilds the devices at every poll, never
+    the table. No table, or one that cannot be read: {} (vendors read "Unknown vendor")."""
+    path = Path(OUI_PATH)
+    key = (path, _stat_key(path))
+    with _OUI_LOCK:
+        if _OUI["key"] == key:
+            return _OUI["table"]
+        try:
+            table = oui.load_oui(path)
+        except (OSError, ValueError, UnicodeDecodeError):
+            table = {}
+        _OUI.update(key=key, table=table)
+        return table
+
+
+def _stat_key(path: Path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
 
 # -- coverage words (spec §5.4) -------------------------------------------------------------------
 CHECKED, BEING, WAITING, PARTLY, NOT_CHECKED = (
@@ -171,15 +257,18 @@ class FileMemo:
     last good value (a half-written file is "not yet", never 0), else NOT_YET, and a missing file
     returns None. The audit tails are kept per (file, run id) with the offset they have read to."""
 
-    def __init__(self, max_entries: int = 512):
+    def __init__(self, max_entries: int = 512, live_entries: int = LIVE_ENTRIES):
         self.max_entries = max_entries
+        self.live_entries = live_entries
         self._lock = threading.Lock()
         self._json: dict[Path, tuple] = {}
         self._good: dict[Path, object] = {}
         self._audit: dict[tuple, _AuditState] = {}
+        self._live: dict[Path, tuple] = {}
+        self._live_good: dict[Path, list] = {}
 
-    def _evict(self, table: dict) -> None:
-        while len(table) > self.max_entries:
+    def _evict(self, table: dict, limit: int | None = None) -> None:
+        while len(table) > (self.max_entries if limit is None else limit):
             table.pop(next(iter(table)))
 
     def read_json(self, path: Path):
@@ -235,6 +324,47 @@ class FileMemo:
             self._audit[(path, run_id)] = state
             self._evict(self._audit)
             return list(state.lines)
+
+    def live_devices(self, run_dir: Path, sites_root: Path, site: str, auto):
+        """A live run's devices from its stage files (`inventory.build`), memoised on every input's
+        (mtime, size) and the auto-fragile record: None before hosts.json exists; a build that trips on
+        a half-written file is the last good one if it was made with the same fragile list (scope files
+        and record), else NOT_YET; a fragile list that cannot be made is NOT_YET, never an earlier
+        build (fail closed). A good build is read back as a stage file is (NaN, Infinity: None)."""
+        run_dir = Path(run_dir)
+        try:
+            auto_key = _auto_key(auto)
+        except _Unjudged:
+            return NOT_YET
+        judged_by = (tuple(_stat_key(Path(sites_root) / site / n) for n in SCOPE_FILES), auto_key)
+        key = (tuple(_stat_key(run_dir / n) for n in LIVE_INPUTS), judged_by, _stat_key(Path(OUI_PATH)))
+        with self._lock:
+            hit = self._live.get(run_dir)
+            if hit is not None and hit[0] == key:
+                return hit[1]
+        if key[0][LIVE_INPUTS.index("hosts.json")] is None:
+            value, good = None, False
+        else:
+            try:
+                scope = _live_scope(Path(sites_root), site, auto)
+                try:
+                    built = inventory.build(run_dir, _oui_table(), scope)
+                    value = json.loads(json.dumps(built), parse_constant=_no_constant, parse_float=_finite)
+                    good = True
+                except LIVE_BUILD_ERRORS:
+                    value, good = None, None             # half written: the last good build, if any
+            except _Unjudged:
+                value, good = NOT_YET, False
+        with self._lock:
+            if good:
+                self._live_good[run_dir] = (judged_by, value)
+            elif good is None:
+                last = self._live_good.get(run_dir)
+                value = last[1] if last is not None and last[0] == judged_by else NOT_YET
+            self._live[run_dir] = (key, value)
+            self._evict(self._live, self.live_entries)
+            self._evict(self._live_good, self.live_entries)
+            return value
 
 
 _MEMO = FileMemo()
@@ -464,8 +594,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     def read(name):
         return memo.read_json(run_dir / name) if reads else None
 
+    sites_path = Path(sites_root) if sites_root is not None else sites_dir()
     inv, vdata, fdata, ddata = (read(n) for n in
                                 ("inventory.json", "vulns.json", "findings.json", "diff.json"))
+    if state in LIVE and not isinstance(inv, list):  # before analyse: the devices the stages found so far
+        inv = memo.live_devices(run_dir, sites_path, site, (status or {}).get("auto_fragile"))
     devices = None
     if isinstance(inv, list):
         devices = sorted((d for d in inv if isinstance(d, dict) and isinstance(d.get("id"), str)),
@@ -611,8 +744,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     if state not in LIVE:
         events.append({"t": max(duration, events[-1]["t"]), "type": "done"})
 
-    site_out, engagement, scope = _site_meta(
-        Path(sites_root) if sites_root is not None else sites_dir(), site, status)
+    site_out, engagement, scope = _site_meta(sites_path, site, status)
     run = {"id": run_id, "profile": None, "started": None, "finished": None, "stage_order": [],
            "state": state,
            # whether the report files exist now: the page probes /report only when this says so (T6 sweep S1)
@@ -628,7 +760,19 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "events": events, "totals": totals, "coverage": coverage, "shape": "analyst",
             "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
-            "audit_note": None if (lan or audit) else NO_AUDIT_NOTE}
+            "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
+            # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
+            # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
+            "stop_unconfirmed": stop_unconfirmed(run_dir)}
+
+
+def stop_unconfirmed(run_dir: Path) -> bool:
+    """Whether the loopback console marked this run's stop as not confirmed (manager.STOP_MARKER): a plain file there,
+    looked at with lstat (a link is no marker), never opened or read. Anything unreadable is False: today's output."""
+    try:
+        return stat.S_ISREG(os.lstat(run_dir / STOP_MARKER).st_mode)
+    except OSError:
+        return False
 
 
 # -- the LAN shape (I6, N2, B4, B5) -----------------------------------------------------------------
@@ -637,7 +781,11 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
 # do not name is not copied, so it is not sent; nothing is ever deleted from a deny list. Each list
 # is global-constraints.md "LAN feed shape", verbatim.
 LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-           "duration", "events", "totals", "coverage", "shape")
+           "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed")
+# LAN live (LAN-LIVE-26N): the running step's estimate in plain words only. `step_name` passes only as
+# one of STAGE_CATALOG's own `plain` sentences (a value allow-list: never a stage key, tool or count),
+# `step_pct` only as a whole number 0-95 (the estimate's cap), `step_over` only as a bool
+LAN_PROGRESS = ("step_name", "step_pct", "step_over")
 LAN_SITE = ("id", "display_name", "timezone")
 LAN_ENGAGEMENT = ("id", "from", "to")
 LAN_SCOPE = ("allow", "fragile")                    # lists of CIDR strings; `deny` is not sent
@@ -689,6 +837,8 @@ PLAIN_REASON = {
     "recorded": "From an imported scan file, not a scan this console ran.",
     "fragile": "Not probed, on purpose: this device is marked fragile.",
 }
+# SAFETY NEXT 162: on LAN, while the loopback console marks the run's stop as not confirmed, a step's "was stopped" reads this instead
+UNCONFIRMED_REASON = "This step was still running when the stop was asked, and the scan did not confirm it stopped."
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
 _FILE_REASONS = ("missing", "unreadable")
 
@@ -768,6 +918,9 @@ def _lan_text(s: str) -> str:
 # template ids, and every id, state and word) is SCALAR / STRINGS, through client_text. Every
 # string, either kind, is capped at LAN_TEXT_MAX.
 SCALAR, STRINGS, BOOL, SEEN, INT, CIDRS = "scalar", "strings", "bool", "seen_by", "int", "cidrs"
+STEP_WORD, STEP_PCT = "step_word", "step_pct"     # LAN progress (LAN-LIVE-26N)
+STEP_WORDS = frozenset(entry["plain"] for entry in STAGE_CATALOG.values())
+STEP_PCT_MAX = 95                                 # app/scanprogress.py CAP: a live step never reads more
 SEVERITY = "severity"         # a finding's severity: one of rules.SEVERITIES, else None (XSS audit F1)
 TEXT = "text"                 # a string only, through client_text; anything else (a 5 in a stamp) is None
 RAW, RAW_STRINGS = "raw", "raw_strings"
@@ -811,6 +964,8 @@ _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
               "run": _obj(LAN_RUN, started=TEXT, finished=TEXT,
                            report=_obj(LAN_REPORT, html=BOOL, pdf=BOOL)),          # stamps: strings or None
               "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
+              "progress": _obj(LAN_PROGRESS, step_name=STEP_WORD, step_pct=STEP_PCT, step_over=BOOL),
+              "stop_unconfirmed": BOOL,                    # NEXT 162: True or False, nothing else
               # every total is a count: an int or None, never a string, float or bool (XSS audit F2)
               "totals": _obj(LAN_TOTALS, **{**dict.fromkeys(LAN_TOTALS, INT), "by_severity": _obj(
                   LAN_BY_SEVERITY, **dict.fromkeys(LAN_BY_SEVERITY, INT))})}
@@ -862,6 +1017,11 @@ def _copy(value, shape):
         return value if value in SEEN_BY else None
     if shape == SEVERITY:
         return _severity(value)
+    if shape == STEP_WORD:
+        return value if isinstance(value, str) and value in STEP_WORDS else None
+    if shape == STEP_PCT:
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= STEP_PCT_MAX \
+            else None
     if shape == INT:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
     if shape == TEXT:
@@ -896,9 +1056,10 @@ def _not_checked_reason(run_state, state) -> str:
     return PLAIN_REASON["not checked"]
 
 
-def _lan_coverage(coverage, run_state) -> dict:
+def _lan_coverage(coverage, run_state, unconfirmed: bool = False) -> dict:
     """Per area `{word, reason}`: the analyst's word, the reason a plain sentence chosen by the
-    analyst-only `state`; a word this console does not use, or a missing area, reads not checked."""
+    analyst-only `state`; a word this console does not use, or a missing area, reads not checked.
+    SAFETY NEXT 162: `unconfirmed` (the stop-not-confirmed marker) swaps "was stopped" for UNCONFIRMED_REASON."""
     coverage = coverage if isinstance(coverage, dict) else {}
     out = {}
     for area in LAN_COVERAGE_AREAS:
@@ -913,6 +1074,8 @@ def _lan_coverage(coverage, run_state) -> dict:
             reason = _not_checked_reason(run_state, state)
         else:
             word, reason = NOT_CHECKED, PLAIN_REASON["not checked"]
+        if unconfirmed and reason == PLAIN_REASON["stopped"]:
+            reason = UNCONFIRMED_REASON
         out[area] = {"word": client_text(word), "reason": reason}
     return out
 
@@ -936,7 +1099,7 @@ def lan_view(snap: dict) -> dict:
     out["events"] = [_copy(e, _LAN_EVENT_SHAPES[e["type"]]) for e in events
                      if isinstance(e, dict) and isinstance(e.get("type"), str) and e["type"] in LAN_EVENTS]
     run = snap.get("run") if isinstance(snap.get("run"), dict) else {}
-    out["coverage"] = _lan_coverage(snap.get("coverage"), run.get("state"))
+    out["coverage"] = _lan_coverage(snap.get("coverage"), run.get("state"), snap.get("stop_unconfirmed") is True)
     out["external"] = None                          # P1: no external view
     out["shape"] = "lan"
     return {k: out[k] for k in LAN_TOP if k in out}

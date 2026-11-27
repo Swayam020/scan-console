@@ -43,7 +43,8 @@ export const matchingDone = (state) => { const w = vulnsWord(state); return w !=
 /** Why the vulnerability check has no result, in one clause (lower case, no full stop): the one wording every page uses.
  *  A run that finished (done or partial: partial is a complete run, some check failed) or was imported simply did not check; a partial run whose
  *  vulnerability check itself failed says it could not finish; any other end (stopped, interrupted, failed) reads as cut short. */
-export const uncheckedWhy = (state) => (state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed' || state.coverage?.vulns?.reason === 'This step could not finish.') ? 'the check for known vulnerabilities could not finish'
+export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'   // T07b (T07 NIT-4): it ran, its file is missing
+  : state.run?.state === 'partial' && (state.coverage?.vulns?.state === 'failed' || state.coverage?.vulns?.reason === 'This step could not finish.') ? 'the check for known vulnerabilities could not finish'
   : ['done', 'partial', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
 /** The noun for a count: one, else many (a count that is not known reads the many form). */
 export const pl = (n, one, many) => (n === 1 ? one : many);
@@ -138,6 +139,21 @@ export function networksOf(meta, state) {
   }
   return [...out.filter((o) => o.devices.length), ...(other.devices.length ? [other] : []), ...(ext.devices.length ? [ext] : [])];
 }
+/** The Network map's districts (T10): each detected network (networksOf) split by device class (classOf, in CLASSES order), so one
+ *  /24 still reads as Servers, Endpoints, Network devices …; the other-addresses and internet-facing buckets stay whole. A scope
+ *  with many networks keeps them whole once the split would pass MAX_DISTRICTS (the map stays readable). Each district carries
+ *  `name` (a class label, or the bucket's label), `cidr` ('' for a bucket) and its devices; nothing is named that was not detected. */
+export const MAX_DISTRICTS = 9;
+export function districtsOf(meta, state) {
+  const nets = networksOf(meta, state), known = new Set(CLASSES.map((c) => c.id));
+  const split = (n) => {
+    const groups = CLASSES.map((c) => ({ c, devices: n.devices.filter((v) => (known.has(classOf(v)) ? classOf(v) : 'unknown') === c.id) })).filter((g) => g.devices.length);
+    return groups.map(({ c, devices }) => ({ id: `${n.id}|${c.id}`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices }));
+  };
+  const whole = (n) => ({ id: n.id, cidr: n.cidr, name: n.cidr ? 'Network' : n.label, label: n.label, cls: null, net: n.id, devices: n.devices });
+  const parts = nets.map((n) => (n.cidr ? split(n) : [whole(n)]));
+  return parts.flat().length <= MAX_DISTRICTS ? parts.flat() : nets.map(whole);
+}
 function cidrTest(cidr) {
   const [base, bits] = cidr.split('/'); const n = Number(bits || 32);
   const toInt = (ip) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0);
@@ -160,11 +176,11 @@ export const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.rol
 export function clientPhase(state) {
   if (state.run.state === 'idle') return 'Waiting to start';
   if (!state.phase.live) return state.phase.text;                       // "Scan complete", "… did not finish", "Scan stopped"
-  const st = state.current_stage;
-  if (!st) return matchingDone(state) ? 'Preparing your report' : state.devices.size && state.stages.some((x) => x.name !== 'discover' && x.state === 'done') ? 'Checking devices for known vulnerabilities' : 'Finding devices on your network';   // between two steps
-  if (st === 'discover' || st === 'ports') return 'Finding devices on your network';
-  if (['analyse', 'analyst', 'report'].includes(st)) return 'Preparing your report';
-  return 'Checking devices for known vulnerabilities';
+  // P2b (pen, 26 Nov: the client must never read the wrong step): ONE word list on both instances, the running step's own plain
+  // sentence from feedview's STAGE_CATALOG. Loopback reads it from the snapshot's stage catalogue (meta.stages), LAN gets it as
+  // progress.step_name, which the server lets through only from that same list. No step known (between steps): "Scanning".
+  const t = state.phase.text;
+  return t && t !== 'Working' ? t : 'Scanning';
 }
 /** Engine text shown to a client, with tool names turned into plain words (BRIEF §3.4). */
 /** Engine text shown to a client. On LAN the server's client_text has already run, so this is the identity there. On the

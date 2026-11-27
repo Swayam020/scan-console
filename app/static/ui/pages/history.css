@@ -1,0 +1,64 @@
+/* History (pages/history.js; B1 design 3, frames design-round5-pages/02-history*.png): paper, a list column and the compare
+   panel at the right, level with the head. Colours are the surface's token names (app.css remaps them per surface). */
+.pg-history { display: grid; grid-template-columns: minmax(0, 860fr) minmax(300px, 460fr); gap: var(--s5) 40px; align-items: start; padding: 24px 40px var(--s7); }
+.pg-history > * { min-width: 0; }
+.pg-history .quiet { color: var(--faint); font-size: .78125rem; line-height: 1.5; margin: 6px 0 0; }
+.pg-history .steel { color: var(--steel); }
+.pg-history .muted { color: var(--faint); }
+.pg-history .hi-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; }
+.pg-history .hi-main > * { min-width: 0; }
+.pg-history .hi-kick { margin: 0; color: var(--faint); font-size: .875rem; }
+.pg-history .hi-head h1 { font-family: var(--head); font-weight: 400; font-size: clamp(2.25rem, 3.3vw, 3.125rem); line-height: 1.04; letter-spacing: -.02em; margin: 6px 0 10px; max-width: 26ch; text-wrap: balance; }
+.pg-history .hi-sub { margin: 0; color: var(--steel); font-size: .96875rem; max-width: 72ch; }
+.pg-history h2 { font-family: var(--head); font-weight: 400; font-size: 1.4375rem; letter-spacing: -.01em; margin: 0; }
+.pg-history .hi-sec-h { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); flex-wrap: wrap; margin-bottom: 10px; }
+.pg-history .hi-key { display: flex; gap: 12px; flex-wrap: wrap; font-size: .71875rem; }
+
+/* the chart: one column per finished scan, oldest left; the newest finished scan outlined */
+.pg-history .hi-chart { display: flex; align-items: flex-end; gap: 14px; height: 200px; overflow-x: auto; }
+.pg-history .hi-col { flex: 1 1 0; min-width: 44px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
+.pg-history .hi-n { font-family: var(--mono); font-size: .78125rem; margin-bottom: 5px; color: var(--ink); }
+.pg-history .hi-day { font-size: .75rem; color: var(--faint); margin-top: 6px; white-space: nowrap; }
+.pg-history .hi-col.now .hi-n, .pg-history .hi-col.now .hi-day { font-weight: 650; color: var(--ink); }
+.pg-history .hi-bar { width: 100%; display: flex; flex-direction: column-reverse; border-radius: 4px; overflow: hidden; position: relative; }
+.pg-history .hi-col.now .hi-bar:not(.nc):not(.wait) { box-shadow: 0 0 0 2px var(--ink); }
+.pg-history .hi-bar i { display: block; }
+.pg-history .hi-bar i.critical { background: var(--critical); } .pg-history .hi-bar i.high { background: var(--high); }
+.pg-history .hi-bar i.medium { background: var(--medium); } .pg-history .hi-bar i.low { background: var(--low); }
+.pg-history .hi-bar.part::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--panel) 70%, transparent) 0 3px, transparent 3px 8px); }
+.pg-history .hi-bar.nc { height: 0; border-top: 2px dashed var(--faint); border-radius: 0; margin-bottom: 0; }
+.pg-history .hi-bar.wait { height: 24px; border: 1.5px dashed var(--rule-strong); }
+.pg-history .hi-bar.ghost { height: 90px; border: 1.5px dashed var(--rule); }
+
+/* the list of scans */
+.pg-history .hi-table { overflow-x: auto; }
+.pg-history .hi-t { width: 100%; border-collapse: collapse; font-size: .8125rem; }
+.pg-history .hi-t th { text-align: left; font-weight: 500; color: var(--steel); font-size: .75rem; padding: 4px 8px 6px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+.pg-history .hi-t td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.pg-history .hi-t td:first-child, .pg-history .hi-t th:first-child { padding-left: 0; width: 30px; }
+.pg-history .hi-t input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--ink); margin: 0; }
+.pg-history .num { text-align: left; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pg-history .hi-t th.num { font-family: var(--text); }
+.pg-history .took { color: var(--faint); }
+.pg-history .hi-t td:nth-child(2), .pg-history .hi-t td:nth-child(3), .pg-history .hi-t td.num { white-space: nowrap; }
+.pg-history .hi-end { color: var(--high); font-weight: 650; }
+.pg-history .hi-why { color: var(--faint); font-size: .71875rem; }
+.pg-history .hi-live { display: inline-flex; align-items: center; gap: 7px; color: var(--signal); font-weight: 650; }
+.pg-history .hi-running td { background: color-mix(in srgb, var(--signal) 7%, transparent); }
+.pg-history .go { text-align: right; white-space: nowrap; }
+.pg-history .go a { color: var(--steel); text-decoration: underline; text-underline-offset: 3px; }
+.pg-history .hi-running .go a { color: var(--ink); font-weight: 650; }
+.pg-history .hi-none { padding: 14px 0; border-top: 1px solid var(--line); margin: 0; }
+.pg-history .hi-none a { color: var(--ink); font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+
+/* the compare: a panel2 box beside the list */
+.pg-history .hi-side { background: var(--ear); border-radius: 20px; padding: 24px 26px; display: grid; gap: 10px; align-content: start; }
+.pg-history .hi-side h2 { font-size: 1.75rem; }
+.pg-history .hi-side .steel { margin: 0; font-size: .875rem; }
+.pg-history .hi-cmp { display: grid; grid-template-columns: 1fr 1fr; column-gap: 22px; }
+.pg-history .hi-big { padding: 12px 0; border-top: 1px solid var(--rule); }
+.pg-history .hi-big b { display: block; font-family: var(--head); font-weight: 400; font-size: 2.75rem; line-height: 1; }
+.pg-history .hi-big > span { display: block; color: var(--steel); font-size: .84375rem; margin-top: 4px; }
+
+@media (max-width: 1100px) { .pg-history { grid-template-columns: minmax(0, 1fr); padding: 20px 24px var(--s7); } }
+@media (max-width: 560px) { .pg-history { padding: 16px; } .pg-history .hi-chart { gap: 8px; } .pg-history .hi-col { min-width: 30px; } }

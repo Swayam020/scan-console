@@ -1,56 +1,84 @@
-/* Vulnerabilities page (build-out). Every rule scoped under .pg-vulns. */
+/* Vulnerabilities page (pages/vulns.js): design 3's Telemetry frame (4-findings.png, carbon; T09 27 Nov). Every rule scoped
+   under .pg-vulns. Tokens only: the carbon surface maps --ink, --steel, --faint, --rule, --line, --ear, --panel and the levels. */
 .pg-vulns [hidden] { display: none !important; }
-.pg-vulns .vn-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s4); margin-bottom: var(--s4); }
+.pg-vulns .page-head { display: flex; align-items: flex-end; gap: var(--s3) var(--s4); flex-wrap: wrap; margin-bottom: var(--s3); }
+.pg-vulns .page-head > div:first-child { display: flex; align-items: baseline; gap: 6px 18px; flex-wrap: wrap; flex: 1 1 520px; min-width: 0; }
+.pg-vulns .page-head h1 { margin: 0; }
+.pg-vulns .page-head p { margin: 0; color: var(--steel); font-size: var(--fs-sm); }
+.pg-vulns .toolbar { margin-bottom: var(--s3); }
+.pg-vulns .vn-chips { display: contents; }
+.pg-vulns .vn-note { margin: 0 0 var(--s3); padding: var(--s3) var(--s4); border-radius: 12px; background: var(--busy-bg); border: 1px solid var(--rule); color: var(--steel); font-size: var(--fs-sm); }
+.pg-vulns .refresh { display: none; align-items: center; gap: var(--s2); color: var(--steel); font-size: var(--fs-sm); }
+.pg-vulns .refresh.on { display: inline-flex; }
+.pg-vulns .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* the list beside the summary column */
+.pg-vulns .vn-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 420px); gap: var(--s4); align-items: start; }
+.pg-vulns .vn-list { min-width: 0; }
+.pg-vulns .table-wrap { max-height: calc(100vh - 200px); }
+.pg-vulns .t th { font-size: .75rem; font-weight: 650; color: var(--faint); }
+.pg-vulns .t td { padding-top: 10px; padding-bottom: 10px; vertical-align: top; }
+.pg-vulns .t td.num { vertical-align: middle; }
+.pg-vulns .vn-grp td { padding-top: 14px; padding-bottom: 6px; background: transparent; cursor: default; }
+.pg-vulns .vn-grp .sev { font-weight: 650; }
+.pg-vulns .vn-gn { margin-left: 10px; color: var(--faint); font-size: .8125rem; }
+.pg-vulns .vn-t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; color: var(--ink); line-height: 1.35; overflow-wrap: anywhere; }
+.pg-vulns .vn-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; color: var(--steel); font-size: .75rem; }
+.pg-vulns .vn-meta .mono { color: var(--steel); }
+.pg-vulns .vn-poss .vn-t { color: var(--steel); font-weight: 500; }
+
+/* the summary column: the four panels, stacked and compact */
+.pg-vulns .vn-sum { display: grid; gap: var(--s3); position: sticky; top: 12px; }
 .pg-vulns .vn-sum .panel-h { padding-bottom: var(--s1); }
-.pg-vulns .vn-sum .panel-b { padding-top: var(--s2); display: flex; flex-direction: column; gap: 2px; }
-.pg-vulns .vn-row { display: grid; grid-template-columns: minmax(5.5rem, 40%) minmax(30px, 1fr) 3.5ch; align-items: center; gap: var(--s3); min-height: 36px; width: 100%; padding: 2px var(--s2); border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; font: inherit; transition: background var(--t-fast), border-color var(--t-fast); }
-.pg-vulns .vn-row:hover { background: rgb(51 177 255 / .07); }
-.pg-vulns .vn-row[aria-pressed="true"] { background: rgb(51 177 255 / .12); border-color: var(--signal); }
-.pg-vulns .vn-row b, .pg-vulns .vn-tier b { font-family: var(--head); font-variant-numeric: tabular-nums; text-align: right; font-size: var(--fs-md); }
+.pg-vulns .vn-sum .panel-h h2 { font-size: 1.125rem; }
+.pg-vulns .vn-sum .panel-b { padding-top: var(--s1); display: flex; flex-direction: column; gap: 2px; }
+.pg-vulns .vn-row { display: grid; grid-template-columns: minmax(5.5rem, 38%) minmax(30px, 1fr) 3.5ch; align-items: center; gap: var(--s3); min-height: 30px; width: 100%; padding: 2px var(--s2); border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; font: inherit; transition: background var(--t-fast), border-color var(--t-fast); }
+.pg-vulns .vn-row:hover { background: var(--hover); }
+.pg-vulns .vn-row[aria-pressed="true"] { background: var(--hover); border-color: var(--d3-lime); }
+.pg-vulns .vn-row b, .pg-vulns .vn-tier b { font: 500 .875rem/1 var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
 .pg-vulns .vn-lab { font-size: var(--fs-sm); color: var(--steel); min-width: 0; overflow-wrap: anywhere; }
-.pg-vulns .vn-lab small { display: block; color: var(--faint); font-size: var(--fs-xs); }
-.pg-vulns .vn-bar { display: flex; height: 8px; border-radius: 8px; background: var(--ear); overflow: hidden; }
+.pg-vulns .vn-lab small { display: block; color: var(--faint); font-size: .6875rem; }
+.pg-vulns .vn-bar { display: flex; height: 6px; border-radius: 6px; background: var(--ear); overflow: hidden; }
 .pg-vulns .vn-bar i { display: block; height: 100%; transition: width .5s var(--ease); }
 .pg-vulns .vn-bar i.hatch { background: repeating-linear-gradient(135deg, var(--c) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--c); }
-.pg-vulns .vn-big { display: flex; align-items: center; gap: var(--s4); margin-bottom: var(--s2); }
-.pg-vulns .vn-big .n { font-family: var(--head); font-size: 2.25rem; font-weight: 600; letter-spacing: -.03em; color: var(--critical); line-height: 1; font-variant-numeric: tabular-nums; }
+.pg-vulns .vn-big { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s2); }
+.pg-vulns .vn-big .n { font: 400 2.5rem/1 var(--head); color: var(--critical); font-variant-numeric: tabular-nums; }
 .pg-vulns .vn-big .l { color: var(--steel); font-size: var(--fs-sm); }
-.pg-vulns .vn-big .l small { display: block; color: var(--faint); font-size: var(--fs-xs); margin-top: 2px; }
-.pg-vulns .vn-kev { list-style: none; margin: 0 0 var(--s3); padding: 0; }
-.pg-vulns .vn-kev li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: 32px; border-top: 1px solid var(--line); }
-.pg-vulns .vn-kev .linkish { min-height: 28px; }
+.pg-vulns .vn-big .l small { display: block; color: var(--faint); font-size: .6875rem; margin-top: 2px; }
+.pg-vulns .vn-kev { list-style: none; margin: 0 0 var(--s2); padding: 0; }
+.pg-vulns .vn-kev li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: 30px; border-top: 1px solid var(--line); }
+.pg-vulns .vn-kev .linkish { min-height: 28px; white-space: nowrap; }
+.pg-vulns .vn-kev li > span { white-space: nowrap; }
 .pg-vulns .vn-kevcard .btn { align-self: flex-start; }
-.pg-vulns .vn-kevcard .btn[aria-pressed="true"] { border-color: var(--signal); background: rgb(51 177 255 / .12); }
-.pg-vulns .vn-stack { display: flex; height: 10px; border-radius: 10px; overflow: hidden; gap: 2px; background: var(--ear); margin: 2px 0 var(--s3); }
+.pg-vulns .vn-kevcard .btn[aria-pressed="true"] { border-color: var(--d3-lime); }
+.pg-vulns .vn-stack { display: flex; height: 6px; border-radius: 6px; overflow: hidden; gap: 2px; background: var(--ear); margin: 2px 0 var(--s2); }
 .pg-vulns .vn-stack i { display: block; height: 100%; min-width: 4px; transition: flex-grow .5s var(--ease); }
 .pg-vulns .t-confirmed { background: var(--ok); }
 .pg-vulns .t-likely { background: repeating-linear-gradient(135deg, var(--medium) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--medium); }
 .pg-vulns .t-possible { background: transparent; box-shadow: inset 0 0 0 2px var(--faint); }
-.pg-vulns .vn-tier { display: grid; grid-template-columns: auto minmax(0, 1fr) 4ch; align-items: center; gap: var(--s3); padding: 5px var(--s2); }
-.pg-vulns .vn-dot { width: 10px; height: 10px; border-radius: 50%; }
-.pg-vulns .vn-foot { margin: var(--s2) 0 0; font-size: var(--fs-xs); color: var(--faint); }
+.pg-vulns .vn-tier { display: grid; grid-template-columns: auto minmax(0, 1fr) 4ch; align-items: center; gap: var(--s3); padding: 3px var(--s2); }
+.pg-vulns .vn-dot { width: 9px; height: 9px; border-radius: 50%; }
+.pg-vulns .vn-foot { margin: var(--s2) 0 0; font-size: .6875rem; color: var(--faint); }
 .pg-vulns .sw { display: inline-block; width: 12px; height: 8px; border-radius: 3px; margin: 0 4px 0 0; vertical-align: middle; background: var(--steel); }
 .pg-vulns .sw.hatch { background: repeating-linear-gradient(135deg, var(--steel) 0 2px, transparent 2px 4px); box-shadow: inset 0 0 0 1px var(--steel); margin-left: var(--s3); }
-.pg-vulns .vn-note { margin: 0 0 var(--s3); padding: var(--s3) var(--s4); border-radius: 12px; background: var(--busy-bg); border: 1px solid var(--rule); color: var(--steel); font-size: var(--fs-sm); }
-.pg-vulns .vn-chips { display: contents; }
 .pg-vulns .nc .sev::before { background: transparent; box-shadow: inset 0 0 0 2px currentColor; }
-.pg-vulns .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.pg-vulns .refresh { display: none; }
-.pg-vulns .refresh.on { display: inline-flex; }
-.pg-vulns .table-wrap { max-height: calc(100vh - 260px); }
-.pg-vulns .t td .kevtag { margin-left: var(--s2); }
-@media (max-width: 1700px) { .pg-vulns .vn-sum { grid-template-columns: 1fr 1fr; } }
+
+@media (max-width: 1180px) { .pg-vulns .vn-grid { grid-template-columns: minmax(0, 1fr); } .pg-vulns .vn-sum { position: static; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); } }
 @media (max-width: 860px) {
-  .pg-vulns .vn-sum { grid-template-columns: 1fr; }
-  .pg-vulns .search { min-width: 0; width: 100%; }
+  .pg-vulns .search { min-width: 0; width: 100%; flex: 1 1 100%; }
   .pg-vulns .table-wrap { max-height: none; }
   .pg-vulns .vn-row { min-height: 44px; }
-}
-.pg-vulns .vn-kev .linkish { white-space: nowrap; } .pg-vulns .vn-kev li > span { white-space: nowrap; }
-.pg-vulns .vn-idsm { display: none; }
-.pg-vulns .vn-notrun { grid-column: 1 / -1; }
-@media (max-width: 520px) {
-  .pg-vulns .vn-idcol { display: none; }
-  .pg-vulns .vn-idsm { display: block; color: var(--steel); font-size: var(--fs-xs); }
   .pg-vulns .t td, .pg-vulns .t th { padding-left: var(--s2); padding-right: var(--s2); }
 }
+
+/* 3B: a run that did not check for known vulnerabilities: the dashed block under its findings, and the coverage panels */
+.pg-vulns .vn-kvrow td { border-bottom: 0; padding-top: 18px; }
+.pg-vulns .vn-kv { border-top: 1px dashed var(--rule); padding-top: 14px; display: grid; gap: 6px; }
+.pg-vulns .vn-kv-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pg-vulns .vn-kv h2 { font: 400 1.5rem/1.1 var(--head); margin: 0; }
+.pg-vulns .vn-kv p { margin: 0; white-space: normal; }
+.pg-vulns .vn-nc { font-size: var(--fs-xs); font-weight: 650; padding: 2px 9px; border: 1px dashed var(--faint); border-radius: 999px; color: var(--steel); }
+.pg-vulns .vn-cov ul { list-style: none; margin: 0; padding: 0; }
+.pg-vulns .vn-cov li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); }
+.pg-vulns .vn-cov li:last-child { border-bottom: 0; }
+.pg-vulns .vn-end { font-size: var(--fs-xs); font-weight: 650; color: var(--high); border: 1px solid var(--high); border-radius: 999px; padding: 1px 9px; }

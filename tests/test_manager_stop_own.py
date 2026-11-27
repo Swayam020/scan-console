@@ -841,7 +841,8 @@ def test_no_start_is_accepted_while_a_stop_still_runs(kind, entry, qs, runs_root
     """F-1 (P2-T1-FIX2-26N), through either entry (M-1 a: the classic route's `stop` too): the watcher
     frees the slot when the engine exits; a start from a second caller before the stop has answered
     is refused with STOP_FINISHING (N-1, the phase still reads idle), and accepted once it has said
-    "stopped"."""
+    "stopped". T08b r3 (pen ruling 27 Nov): in that gap the idle phase says stopping True and the stop's
+    kind (the stop's answer is still coming), never "no stop out"; cleared once the stop has answered."""
     o = Own(qs, kind, stop_grace=5)
     run = o.start()
     release = threading.Event()
@@ -856,8 +857,10 @@ def test_no_start_is_accepted_while_a_stop_still_runs(kind, entry, qs, runs_root
     else:
         t, out = in_thread(o.m.stop_own, run.run_id)
     assert wait_until(lambda: o.m._active is None, WAIT), "the watcher never freed the slot"
-    phase = o.m.quickstart_phase()                                   # no new state (N-1)
-    assert phase["phase"] in ("idle", "answered") and phase["stopping"] is False
+    phase = o.m.quickstart_phase()                                   # no new state (N-1) …
+    assert phase["phase"] in ("idle", "answered")
+    # … but its stop fields say the stop is still out (T08b r3): stopping, its kind, nothing failed yet
+    assert (phase["stopping"], phase["kind"], phase["stop_failed"]) == (True, kind, False)
     with pytest.raises(manager_module.StopFinishing) as refused:
         if kind == "classic":
             o.m.start(request())
@@ -869,8 +872,43 @@ def test_no_start_is_accepted_while_a_stop_still_runs(kind, entry, qs, runs_root
     t.join(60)
     assert out == [True if entry == "stop" else "stopped"]
     assert o.m._stop_running is None and o.m.last_stop_failed is None
+    assert o.m.quickstart_phase()["stopping"] is False                # the stop answered: no stop out
     again = o.start()                                                # accepted now
     assert o.m.stop_own(again.run_id) == "stopped"
+
+
+@KINDS
+def test_a_failing_stop_reads_stopping_after_the_engine_exits_until_stop_failed(kind, qs, runs_root, sent,
+                                                                                monkeypatch):
+    """T08b r3 MUST-1 (pen ruling 27 Nov): the engine exits, its watcher frees the slot, and the stop's last
+    check (_tools_gone, up to TOOLS_GONE_WAIT) is still out: the state reads idle/answered with stopping True,
+    never the "no stop out" a page would read as a finished stop. When that check finds a tool left, the
+    finally sets last_stop_failed and the same read says stop_failed: there is no read in between that says
+    neither."""
+    o = Own(qs, kind, stop_grace=5)
+    run = o.start()
+    release = threading.Event()
+
+    def held_gone(run_dir):
+        release.wait(30)                    # the stop's last check, held open by the test …
+        return False                        # … and it finds a tool still alive: the stop fails
+    monkeypatch.setattr(o.m, "_tools_gone", held_gone)
+    monkeypatch.setattr(o.m, "_tool_left_locked",
+                        lambda: None if o.m.last_stop_failed is None else {**o.m.last_stop_failed,
+                                                                             "note": manager_module.TOOL_LEFT_RUNNING})
+    t, out = in_thread(o.m.stop_own, run.run_id)
+    assert wait_until(lambda: o.m._active is None, WAIT), "the watcher never freed the slot"
+    gap = o.m.quickstart_phase()
+    assert gap["phase"] in ("idle", "answered")
+    assert (gap["stopping"], gap["kind"], gap["stop_failed"]) == (True, kind, False)
+    assert set(gap) == {"phase", "site", "run_id", "here", *manager_module.NO_STOP_FIELDS}   # the same keys, no new one
+    release.set()
+    t.join(60)
+    assert out == ["not_stopped"] and o.m._stop_running is None
+    after = o.m.quickstart_phase()
+    assert after["phase"] in ("idle", "answered")
+    assert (after["stop_failed"], after["kind"], after["stopping"]) == (True, kind, False)
+    assert after["stop_note"] == manager_module.TOOL_LEFT_RUNNING
 
 
 def _break_tools(tools):
@@ -943,3 +981,158 @@ def _still_refused(o, kind):
                 o.m.start_quickstart("start")
         assert str(refused.value) == manager_module.TOOLS_UNCHECKED
         assert o.m.last_stop_failed is not None                     # the record kept
+
+
+# -- SAFETY NEXT 162: the failed stop, marked on disk for the client's LAN console (its own process) ----------------------------
+
+def _marker(run_dir: Path) -> Path:
+    return run_dir / manager_module.STOP_MARKER
+
+
+@KINDS
+def test_next162_a_failed_stop_marks_its_run_folder_until_the_record_drops(kind, qs, runs_root, sent, monkeypatch):
+    """The marker is there exactly while the run is kept as last_stop_failed: a plain file, 0600, holding {"launched": ...} (NEXT 187 b S4), written in the stop's
+    finally; removed by the read that drops the record (the tools gone). A restart keeps it (option i): fail closed, and true."""
+    o = Own(qs, kind, stop_grace=1)
+    run = o.start({"FAKE_LEAVE_TOOL": "1"})
+    left = tool_pgids(run.run_dir)
+    monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")      # the group survives
+    assert not _marker(run.run_dir).exists()
+    assert o.m.stop_own(run.run_id) == "not_stopped"
+    o.finished()
+    st = os.lstat(_marker(run.run_dir))
+    assert o.m.last_stop_failed is not None and (st.st_mode & 0o777) == 0o600
+    # NEXT 187 b S4: its body is whether tools had been launched, the record's own `launched`
+    assert json.loads(_marker(run.run_dir).read_text()) == {"launched": o.m.last_stop_failed["launched"]}
+    assert os.path.isfile(_marker(run.run_dir)) and not os.path.islink(_marker(run.run_dir))
+    assert ScanManager(runs_root, clock=CLOCK).last_stop_failed is None and _marker(run.run_dir).is_file()   # a restart keeps the file
+    for pgid in left:                                                # the operator stops it by hand
+        REAL_KILLPG(pgid, signal.SIGKILL)
+    assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
+    assert _marker(run.run_dir).is_file()                            # no timer: only the read that drops the record
+    assert o.m.failed_stop(run.site, run.run_id) is None and o.m.last_stop_failed is None
+    assert not _marker(run.run_dir).exists()
+    again = o.start()
+    assert o.m.stop_own(again.run_id) == "stopped" and not _marker(again.run_dir).exists()   # a confirmed stop writes none
+
+
+def test_next162_the_marker_never_follows_a_link_and_an_oserror_is_logged_not_raised(tmp_path, caplog):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    target = tmp_path / "elsewhere"
+    target.write_text("keep")
+    _marker(run_dir).symlink_to(target)
+    manager_module._mark_stop_unconfirmed(run_dir)                   # O_NOFOLLOW: ELOOP, logged
+    assert target.read_text() == "keep" and _marker(run_dir).is_symlink()
+    assert "stop-not-confirmed marker was not written (OSError)" in caplog.text
+    manager_module._unmark_stop_unconfirmed(run_dir)                 # the link goes, never its target
+    assert not _marker(run_dir).is_symlink() and target.read_text() == "keep"
+    manager_module._unmark_stop_unconfirmed(run_dir)                 # missing: fine, nothing logged
+    assert "was not removed" not in caplog.text
+    gone = tmp_path / "no-such-folder"
+    manager_module._mark_stop_unconfirmed(gone)                      # ENOENT: logged, never raised
+    assert not gone.exists()
+    _marker(run_dir).mkdir()
+    manager_module._unmark_stop_unconfirmed(run_dir)                 # a folder in its place: unlink refuses, logged
+    assert "stop-not-confirmed marker was not removed" in caplog.text and _marker(run_dir).is_dir()
+
+
+def test_next162_b_a_fifo_in_the_markers_place_never_blocks_and_only_a_regular_file_passes(tmp_path, caplog):
+    """NEXT 162 b SHOULD-2 (pen 00:3x): the marker is written under self._lock, so a FIFO of its name must never block: O_NONBLOCK
+    makes a write-only open of a FIFO with no reader fail (ENXIO, logged); with a reader the open succeeds, and fstat on the fd
+    (not a regular file) is logged and nothing is written. Either way the call returns at once and never raises."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    os.mkfifo(_marker(run_dir))
+    done = threading.Event()
+    t = threading.Thread(target=lambda: (manager_module._mark_stop_unconfirmed(run_dir), done.set()), daemon=True)
+    t.start()
+    assert done.wait(5), "the marker's open blocked on a FIFO"         # without O_NONBLOCK this open waits for a reader for ever
+    assert "stop-not-confirmed marker was not written (OSError)" in caplog.text
+    caplog.clear()
+    reader = os.open(_marker(run_dir), os.O_RDONLY | os.O_NONBLOCK)    # a reader: the write-only open now succeeds
+    try:
+        manager_module._mark_stop_unconfirmed(run_dir)
+        assert "stop-not-confirmed marker is not a regular file" in caplog.text
+        assert os.read(reader, 16) == b""                                  # nothing was written into it
+    finally:
+        os.close(reader)
+    flags = manager_module.STOP_MARKER_FLAGS
+    for f in (os.O_WRONLY, os.O_CREAT, os.O_NOFOLLOW, os.O_NONBLOCK):
+        assert flags & f == f
+    assert not flags & (os.O_TRUNC | os.O_APPEND | os.O_RDWR)
+
+
+def test_next162_the_marker_is_written_under_the_lock_beside_the_record_and_dropped_with_it():
+    src = Path(manager_module.__file__).read_text()
+    seq = src[src.index("    def _run_stop_sequence("):src.index("    def _set_stop_phase(")]
+    assert seq.index("with self._lock:") < seq.index("if status is None:") < seq.index("self.last_stop_failed = {") \
+        < seq.index("_mark_stop_unconfirmed(run_dir, launched)") < seq.index("return status")
+    assert src.count("_mark_stop_unconfirmed(run_dir, launched)") == 1 and src.count("_unmark_stop_unconfirmed(run_dir)") == 2
+    assert src.count("_mark_stop_unconfirmed(") == 2                   # its definition and that one call
+    # SAFETY NEXT 187: the one other removal, of a marker no record speaks for, only once its engine and tools are confirmed gone
+    marked = src[src.index("    def _marked_note_locked("):src.index("    def _marked_left_locked(")]
+    assert ("        if engine is True and tools is None:\n            _unmark_stop_unconfirmed(run_dir)") in marked
+    left = src[src.index("    def _tool_left_locked("):src.index("    def _run_stop_sequence(")]
+    assert "            self.last_stop_failed = None\n            _unmark_stop_unconfirmed(run_dir)" in left
+    assert src.count("self.last_stop_failed = None") == 1
+    # NEXT 162 b SHOULD-2 (L99 re-anchor): the same open, its flags named (O_NONBLOCK added: a FIFO never blocks the lock)
+    assert "STOP_MARKER_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK" in src
+    assert "fd = os.open(run_dir / STOP_MARKER, STOP_MARKER_FLAGS, 0o600)" in src
+
+
+# -- SAFETY NEXT 171 (ui-3's repro on a --stop-fails kit, pen 01:0x): the record and the marker outlive the tools while the engine holds the slot
+
+@KINDS
+def test_next171_a_stuck_engine_keeps_the_record_and_the_marker_after_its_tools_are_gone(kind, runs_root, owned, sent, monkeypatch):
+    """The stop failed because the engine will not die; its tool groups are gone (none recorded: the check finds none alive). The
+    slot still holds stop_failed for that run, so _tool_left_locked must keep last_stop_failed AND the stop-not-confirmed marker:
+    the loopback console says not confirmed, and the LAN console (which reads only the marker) must too, never "Stopped", and
+    never serve a report. Both drop on the first read after the engine is confirmed gone: poll() reports the exit, or the
+    watcher frees the slot."""
+    s = stuck_slot(runs_root, kind, owned, sent, monkeypatch)
+    run_dir = runs_root / SITE / STUB_ID
+    assert s.m.stop_own(STUB_ID) == "not_stopped"
+    assert _marker(run_dir).is_file() and s.m.last_stop_failed is not None
+    for _ in range(3):                                                    # every read: a start, a phase read, a report gate
+        with s.m._lock:
+            left = s.m._tool_left_locked()
+        assert left is not None and left["run_id"] == STUB_ID and left["note"] == manager_module.TOOL_LEFT_RUNNING
+        assert s.m.failed_stop(SITE, STUB_ID) == manager_module.TOOL_LEFT_RUNNING
+        assert s.m.quickstart_phase()["stop_failed"] is True
+        assert _marker(run_dir).is_file() and s.m.last_stop_failed is not None
+    # only this run's failed stop holds it: a slot of another run, or one without stop_failed, does not
+    with s.m._lock:
+        assert s.m._slot_holds_failed_locked(STUB_ID) is True
+        assert s.m._slot_holds_failed_locked("20261117_000000") is False
+        s.m._active["stop_failed"] = False
+        assert s.m._slot_holds_failed_locked(STUB_ID) is False
+        s.m._active["stop_failed"] = True
+    # a proc whose poll cannot be read counts as alive (fail closed)
+    real_poll = s.stub.poll
+    s.stub.poll = lambda: (_ for _ in ()).throw(OSError("no poll"))
+    with s.m._lock:
+        assert s.m._slot_holds_failed_locked(STUB_ID) is True and s.m._tool_left_locked() is not None
+    s.stub.poll = real_poll
+    assert _marker(run_dir).is_file()
+    # the engine exits (poll reports it) while the slot is still there: the record and the marker drop on the next read
+    s.stub.returncode = -signal.SIGKILL
+    assert s.m.failed_stop(SITE, STUB_ID) is None
+    assert s.m.last_stop_failed is None and not _marker(run_dir).exists()
+
+
+@KINDS
+def test_next171_the_record_drops_once_the_watcher_frees_the_slot(kind, runs_root, owned, sent, monkeypatch):
+    """The other way out: the engine exits and its watcher frees the slot (_active None); the next read drops both."""
+    s = stuck_slot(runs_root, kind, owned, sent, monkeypatch)
+    run_dir = runs_root / SITE / STUB_ID
+    assert s.m.stop_own(STUB_ID) == "not_stopped"
+    with s.m._lock:
+        assert s.m._tool_left_locked() is not None
+    assert _marker(run_dir).is_file()
+    with s.m._lock:                                                       # what the watcher does once the child has exited
+        s.stub.returncode = -signal.SIGKILL
+        s.m._active = None
+    phase = s.m.quickstart_phase()
+    assert phase["stop_failed"] is False and phase["phase"] in ("idle", "answered")
+    assert s.m.last_stop_failed is None and not _marker(run_dir).exists()

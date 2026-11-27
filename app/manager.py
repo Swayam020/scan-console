@@ -27,12 +27,14 @@ a `.quickstart/<id>.pid` marker names, or a run reading `running` whose engine.p
 "an engine" meaning exactly `quickstart_launch.is_engine_argv` of that pid's argv (M5). A call's files
 start in `runs/.quickstart/`; once its run folder appears the log moves to the classic
 `runs/<site>/.<id>.engine.log` (M2), and the rest is deleted once the child is gone (M1)."""
+import errno
 import fcntl
 import json
 import logging
 import os
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -50,6 +52,97 @@ from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_o
 from scanengine.site import NAME_RE
 
 LOG = logging.getLogger("scan-console.manager")
+
+# SAFETY NEXT 162 (pen 22:01): the client's LAN console is its own process with its own manager, so it never sees this
+# console's failed-stop record. While a run is kept as `last_stop_failed`, an empty file of this name sits in its run folder:
+# written (never through a link) when the stop fails, removed when the record drops. The LAN feed reads only whether it
+# is there (feedview.stop_unconfirmed). After a restart of this console the record is gone but the file stays: the LAN
+# view keeps saying the stop was not confirmed, which is true (fail closed).
+STOP_MARKER = "stop-not-confirmed"
+
+
+# NEXT 162 b SHOULD-2: the flags the marker is opened with. O_NONBLOCK: this runs under self._lock, so a FIFO of that name can
+# never block it (a write-only open of a FIFO with no reader fails with ENXIO, which is logged)
+STOP_MARKER_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+# SAFETY NEXT 187 b S1: how the small files a phase read can open under self._lock, in any run folder, are read (tool-pgids,
+# engine.pid, a quickstart pid marker, the stop marker's body): never through a link (O_NOFOLLOW: the last path part), never
+# blocking (O_NONBLOCK: a FIFO opens at once and the fstat check then refuses it unread), a regular file only, at most a cap
+# of bytes. Anything else is an OSError, which every caller reads as unreadable (the marker is then kept: fail closed)
+SAFE_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+PID_FILE_MAX = 64                     # a pid line: 10 digits and a newline, with room
+MARKER_BODY_MAX = 4096                # the stop marker's JSON body (S4)
+TOOL_PGIDS_MAX = 1 << 20              # one line per tool group (~11 bytes): far past any run. A kill reads it too (it must
+                                      # reach every group), so never a small cap
+
+
+def _read_small(path: Path, cap: int) -> bytes:
+    """The bytes of a regular file of at most `cap` bytes, opened with SAFE_READ_FLAGS; else OSError (FileNotFoundError when
+    nothing is there, so a caller can tell missing from unreadable)."""
+    fd = os.open(path, SAFE_READ_FLAGS)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        if info.st_size > cap:
+            raise OSError(errno.EFBIG, "larger than its cap", str(path))
+        chunks, total = [], 0
+        while total <= cap:
+            chunk = os.read(fd, cap + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    finally:
+        os.close(fd)
+    if total > cap:                                        # it grew after the fstat
+        raise OSError(errno.EFBIG, "larger than its cap", str(path))
+    return b"".join(chunks)
+
+
+def _marker_launched(run_dir: Path) -> bool:
+    """SAFETY NEXT 187 b S4: whether the run's STOP_MARKER says tools had been launched when its stop failed (N-3), read the
+    S1 way. False only for a body that is exactly a JSON object whose `launched` is false; anything else, an old empty marker,
+    junk, or a read that fails, is True (fail closed: a missing tool-pgids then cannot be checked)."""
+    try:
+        body = json.loads(_read_small(run_dir / STOP_MARKER, MARKER_BODY_MAX))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(body, dict) and body.get("launched") is False)
+
+
+def _mark_stop_unconfirmed(run_dir: Path, launched: bool = True) -> None:
+    """Create the run's STOP_MARKER, 0600, holding `{"launched": <bool>}` (SAFETY NEXT 187 b S4: whether tools had been
+    launched, N-3, so a restarted console still knows); an OSError is logged, never raised.
+
+    O_NOFOLLOW guards only the last part of the path (the marker's own name is never followed when it is a link); run_dir
+    itself is trusted (the console's own run folder). O_NONBLOCK and the fstat check (a regular file, else it is logged and
+    left alone, nothing written) keep anything but a plain file from holding up the manager lock. The body replaces any old
+    one (ftruncate after the check, never O_TRUNC before it)."""
+    try:
+        fd = os.open(run_dir / STOP_MARKER, STOP_MARKER_FLAGS, 0o600)
+    except OSError as exc:
+        LOG.warning("run %s: the stop-not-confirmed marker was not written (%s)", run_dir.name, type(exc).__name__)
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            LOG.warning("run %s: the stop-not-confirmed marker is not a regular file", run_dir.name)
+        else:
+            os.ftruncate(fd, 0)
+            os.write(fd, json.dumps({"launched": bool(launched)}).encode("ascii"))
+    except OSError as exc:
+        LOG.warning("run %s: the stop-not-confirmed marker was not checked (%s)", run_dir.name, type(exc).__name__)
+    finally:
+        os.close(fd)
+
+
+def _unmark_stop_unconfirmed(run_dir: Path) -> None:
+    """Remove the run's STOP_MARKER (a link itself, never its target); missing is fine; an OSError is logged, never raised."""
+    try:
+        (run_dir / STOP_MARKER).unlink(missing_ok=True)
+    except OSError as exc:
+        LOG.warning("run %s: the stop-not-confirmed marker was not removed (%s)", run_dir.name, type(exc).__name__)
 REPO_ROOT = Path(__file__).resolve().parents[1]        # the engine is launched from the repo root
 # the logs a running stage writes, as run-folder globs: a stage that calls several tools, or one
 # tool per target, is tailed at whichever of its logs was written last
@@ -132,7 +225,8 @@ class ToolLeftRunning(RunInProgress):
     """A start refused by a stop of this console's own run, with a fixed sentence (its str) that the
     routes show beside the run's link: here, a stop that said `not_stopped` left a checked tool group
     of that run alive, or one that cannot be checked (P2-T2-RULINGS-26N, O-1): no new scan starts
-    until it is gone. Memory only: a restarted console forgets it (P2 I-8, still Swayam's)."""
+    until it is gone. The record is memory only: a restarted console forgets it (P2 I-8), but its run's STOP_MARKER stays, and
+    a start is refused by that too until the run's engine and tools are confirmed gone (SAFETY NEXT 187)."""
 
     def __init__(self, site: str, run_id: str, note: str | None = None):
         Exception.__init__(self, note or TOOL_LEFT_RUNNING)
@@ -149,9 +243,15 @@ class StopFinishing(ToolLeftRunning):
 
 
 TOOL_LEFT_RUNNING = "a stopped scan left a tool running: stop it by hand"
-# the record cannot be checked (run.json or its tools unreadable): kept, never cleared on a guess (pen 26 Nov)
-TOOLS_UNCHECKED = "a stopped scan's tools cannot be checked: check by hand, or restart the console"
+# the record cannot be checked (run.json or its tools unreadable): kept, never cleared on a guess (pen 26 Nov). SAFETY NEXT 187 b
+# (pen 03:0x): no restart advice: since 187 a restart only leads to the marker's STOP_LEFT_UNCHECKED refusal
+TOOLS_UNCHECKED = "a stopped scan's tools cannot be checked: check by hand that none is still running (the runbook's by-hand step)"
 STOP_FINISHING = "a stop is still finishing; try again in a few seconds"
+# SAFETY NEXT 187: a stop-not-confirmed marker that outlived the console that wrote it (a restart: its record lived in memory,
+# P2 I-8). Its run's engine or a checked tool group is alive, or either cannot be checked: no new scan starts until it is gone.
+STOP_LEFT_RUNNING = "a scan whose stop was not confirmed may still be running: stop it by hand"
+STOP_LEFT_UNCHECKED = ("a scan whose stop was not confirmed cannot be checked: check by hand, then remove its "
+                       "stop-not-confirmed file")
 
 
 SLOT_LOCK_WAIT = 3.0                # seconds a start waits for another console's slot lock
@@ -235,6 +335,24 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _engine_gone(run_dir: Path) -> bool | None:
+    """SAFETY NEXT 187: whether this run's engine is confirmed gone. True: engine.pid names a pid that no process holds
+    (kill(pid, 0) says ESRCH: `_pid_alive`), or a live pid whose argv reads and is no engine's (the pid reused after the
+    engine died: M5's one identity check, which errs to "engine"). False: a live engine. None, cannot tell (the caller keeps
+    the marker: fail closed): no engine.pid, a line that is no pid (`_read_pid`), a live pid whose argv cannot be read (a
+    zombie, a process whose files are not ours), or a pid that can only be junk (1, this console's own or its parent's: the
+    engine writes its own pid; NEXT 187 b S3). Reads only; never signals anything but 0."""
+    pid = _read_pid(run_dir / "engine.pid")
+    if pid is None or pid <= 1 or pid in (os.getpid(), os.getppid()):
+        return None                                        # SAFETY NEXT 187 b S3: init or this console is never its engine: junk
+    if not _pid_alive(pid):
+        return True
+    argv = _proc_argv(pid)
+    if argv is None:
+        return None
+    return not quickstart_launch.is_engine_argv(argv)
+
+
 def _kill_group(pgid: int) -> None:
     try:
         os.killpg(pgid, signal.SIGKILL)
@@ -293,7 +411,7 @@ def _tool_pgid_read(run_dir: Path) -> list[str] | None:
     replaced (U+FFFD), never in the locale's strict encoding: a byte that is not text makes its own
     line junk, and cannot raise out of a kill or stop the lines beside it from parsing."""
     try:
-        return (run_dir / "tool-pgids").read_bytes().decode("ascii", "replace").split()
+        return _read_small(run_dir / "tool-pgids", TOOL_PGIDS_MAX).decode("ascii", "replace").split()   # NEXT 187 b S1
     except FileNotFoundError:
         return []
     except OSError:
@@ -435,10 +553,10 @@ def _same_token(ack, token) -> bool:
 
 def _read_pid(path: Path) -> int | None:
     """The pid a one-line pid file names (a `.quickstart/<id>.pid` marker, a run's engine.pid), or
-    None: no file, or a line that is not 1 to 10 ASCII digits worth 1 .. 2**31-1 (`_pgid`'s rule)."""
+    None: no file, or a line that is not 1 to 10 ASCII digits worth 1 .. 2**31-1 (`_pgid`'s rule); also a link, a FIFO or
+    anything not a regular file, or one over PID_FILE_MAX bytes (SAFETY NEXT 187 b S1: never blocks the lock)."""
     try:
-        with open(path, "rb") as handle:
-            raw = handle.read(64)
+        raw = _read_small(path, PID_FILE_MAX)
     except OSError:
         return None
     return _pgid(raw.decode("ascii", "replace").strip())
@@ -946,16 +1064,30 @@ class ScanManager:
         `answered` while an answer is held, else `idle`. The five stop fields are this console's own
         slot's (P2 §7.2: `kind` "quickstart" | "classic", `stoppable` the one predicate `stop_own`
         refuses by, `stopping`, `stop_failed`, `stop_phase` "signalled" | "finishing_report"); for
-        anything else (an outside run, a held answer, idle) None, False, False, False, None. Read
+        anything else (an outside run, a held answer, idle) None, False, False, False, None, except
+        that an idle or answered phase while this console's stop sequence still runs (`_stop_running`,
+        the slot already freed) says `stopping` True and that stop's `kind` (T08b r3). Read
         under the lock, which a stop never holds while it waits."""
         with self._lock:
             run = self._running_locked()
             if run is not None:
                 folder = run["site"] is not None and (self.runs_root / run["site"] / run["run_id"]).is_dir()
-                return {"phase": "running" if folder else "starting", **run,
-                        **self._stop_fields_locked(run)}
+                fields = self._stop_fields_locked(run)
+                if run["here"] is not True:
+                    # SAFETY NEXT 187: a scan this console did not start, while a marker holds (a restart left that run's
+                    # engine running after its stop did not confirm, run.json still `running`): it says so, never a plain run
+                    marked = self._marked_left_locked()
+                    if marked is not None:
+                        fields = {**fields, "stop_failed": True, "stop_note": marked["note"]}
+                return {"phase": "running" if folder else "starting", **run, **fields}
             held = self.last_answer
             left = self._left_fields_locked()              # a failed stop's tool still alive (O-1)
+            if self._stop_running is not None:
+                # T08b r3 (pen ruling, 27 Nov): the engine has exited and its watcher freed the slot, but the
+                # stop's answer is still coming (its tool sweep and _tools_gone): starts are refused for that
+                # reason (StopFinishing), and the reply says it too, never "no stop out", so a page that
+                # reads this gap keeps reading until stop_failed lands or the stop clears. Same keys.
+                left = {**left, "stopping": True, "kind": left["kind"] or self._stop_running["kind"]}
             if held is not None:
                 return {"phase": "answered", "site": held["site"], "run_id": held["run_id"], "here": True,
                         **left}
@@ -968,28 +1100,98 @@ class ScanManager:
         unreadable, or holding a line that names no group; tool-pgids missing or empty although the
         record says tools had been launched (N-3); or the check raising: never cleared on a guess, a
         restart is the way out, P2 I-8); else None, the record dropped. Re-checked on every start and
-        every phase read; no timer."""
+        every phase read; no timer. SAFETY NEXT 171: never dropped while this console's slot still holds that run's failed
+        stop with its engine not confirmed gone (`_slot_holds_failed_locked`), whatever its tool groups."""
         left = self.last_stop_failed
         if left is None:
             return None
         run_dir = self.runs_root / left["site"] / left["run_id"]
+        note = self._tools_note(run_dir, bool(left.get("launched")), left["run_id"])
+        if note == TOOLS_UNCHECKED:
+            return {**left, "note": TOOLS_UNCHECKED}
+        if note is None and not self._slot_holds_failed_locked(left["run_id"]):
+            self.last_stop_failed = None
+            _unmark_stop_unconfirmed(run_dir)              # NEXT 162: the LAN view's flag drops with the record
+            return None
+        # SAFETY NEXT 171: a tool alive, or the tools gone while this run's engine still holds the slot with its failed stop
+        # (stuck after the kill): the record and the LAN marker stay; the engine is what is left running
+        return {**left, "note": TOOL_LEFT_RUNNING}
+
+    def _tools_note(self, run_dir: Path, launched: bool, run_id: str) -> str | None:
+        """What a stopped run's tool groups say (O-1): TOOLS_UNCHECKED when that cannot be checked (run.json unreadable, its
+        `tools` no mapping, groups recorded but no exe to check them by; tool-pgids present but unreadable, or holding a line
+        that names no group; tool-pgids missing or empty although `launched` says tools had been (N-3); or the check raising),
+        TOOL_LEFT_RUNNING while a checked group is alive, None when they are gone. Never raises. Shared by the failed stop's
+        record (`_tool_left_locked`) and, after a restart, its marker (`_marked_note_locked`, SAFETY NEXT 187)."""
         try:
             state = self._load_quiet(run_dir)
             tools = state.tools if state is not None else None
             lines = _tool_pgid_read(run_dir)
             pgids = [pgid for pgid in map(_pgid, lines or []) if pgid is not None]
             if (not isinstance(tools, dict) or lines is None or len(pgids) != len(lines)
-                    or (left.get("launched") and not lines) or (pgids and not _tool_exes(tools))):
-                return {**left, "note": TOOLS_UNCHECKED}
-            alive = bool(_live_tool_groups(run_dir, tools, pgids))
+                    or (launched and not lines) or (pgids and not _tool_exes(tools))):
+                return TOOLS_UNCHECKED
+            return TOOL_LEFT_RUNNING if _live_tool_groups(run_dir, tools, pgids) else None
         except Exception as exc:                           # noqa: BLE001 — cannot tell: keep it
             # the cause named (N-2), not a trace: every phase read (2 s) meets the same failure
-            LOG.warning("run %s: left-tool check failed (%r); the refusal stays", left["run_id"], exc)
-            return {**left, "note": TOOLS_UNCHECKED}
-        if not alive:
-            self.last_stop_failed = None
+            LOG.warning("run %s: left-tool check failed (%r); the refusal stays", run_id, exc)
+            return TOOLS_UNCHECKED
+
+    def _marked_note_locked(self, run_dir: Path) -> str | None:
+        """SAFETY NEXT 187: the refusal a run folder's STOP_MARKER still holds, when no record of this console speaks for it.
+        None: no marker there (read as the LAN feed and the report gates read it: feedview.stop_unconfirmed, lstat + S_ISREG),
+        or the run is this console's own record's or slot's (the in-memory rules, O-1 and NEXT 171, govern those), or its
+        engine (`_engine_gone`) and its tool groups (`_tools_note`) are both confirmed gone: then the marker is removed here,
+        the one place a marker goes without its record. Else STOP_LEFT_RUNNING (the engine, or a checked tool group, alive)
+        or STOP_LEFT_UNCHECKED (either cannot be checked: kept, fail closed; the runbook's by-hand step is the way out).
+        After a restart the marker's body says whether tools had been launched (NEXT 187 b S4; an old empty one says they
+        had); run.json must be a regular file (lstat) before it is read, else the tools cannot be checked. Under the lock."""
+        from app.feedview import stop_unconfirmed      # here, not at the top: feedview imports this module
+        site, run_id = run_dir.parent.name, run_dir.name
+        if not stop_unconfirmed(run_dir):
             return None
-        return {**left, "note": TOOL_LEFT_RUNNING}
+        left, slot = self.last_stop_failed, self._active
+        if ((left is not None and (left["site"], left["run_id"]) == (site, run_id))
+                or (slot is not None and slot.get("run_id") == run_id)):
+            return None
+        engine = _engine_gone(run_dir)
+        if engine is False:
+            return STOP_LEFT_RUNNING
+        try:                                               # NEXT 187 b S1: run.json is read by RunState.load (read_text):
+            plain = stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode)   # a FIFO or link there would block or lead out
+        except OSError:
+            plain = False
+        # NEXT 187 b S4: whether tools had been launched, from the marker's own body (old, empty or junk: launched)
+        tools = self._tools_note(run_dir, _marker_launched(run_dir), run_id) if plain else TOOLS_UNCHECKED
+        if engine is True and tools is None:
+            _unmark_stop_unconfirmed(run_dir)
+            LOG.info("run %s: stop-not-confirmed marker removed: its engine and tools are gone", run_id)
+            return None
+        return STOP_LEFT_RUNNING if tools == TOOL_LEFT_RUNNING else STOP_LEFT_UNCHECKED
+
+    def _marked_left_locked(self) -> dict | None:
+        """SAFETY NEXT 187: the newest run (by run id) whose marker still holds (`_marked_note_locked`), shaped as a failed
+        stop's record with no kind, `{site, run_id, kind: None, note}`; else None. One lstat per run folder (the phase read
+        already walks them all, `_outside_run`); engine.pid, /proc and tool-pgids are read only for a marked one. Under the lock."""
+        found = None
+        for run_dir in self._run_dirs():
+            note = self._marked_note_locked(run_dir)
+            if note is not None and (found is None or run_dir.name > found["run_id"]):
+                found = {"site": run_dir.parent.name, "run_id": run_dir.name, "kind": None, "note": note}
+        return found
+
+    def _slot_holds_failed_locked(self, run_id: str) -> bool:
+        """SAFETY NEXT 171: whether this console's slot still holds a failed stop of `run_id` whose engine is not confirmed
+        gone: `stop_failed` on the slot and its proc's poll() still None (a proc with no poll, or a poll that raises, counts as
+        not gone: fail closed). poll() never blocks. Once the watcher frees the slot (the engine exited), or poll() reports
+        the exit, it is False and the record may drop with its tools gone. Under the lock."""
+        slot = self._active
+        if slot is None or slot.get("stop_failed") is not True or slot.get("run_id") != run_id:
+            return False
+        try:
+            return slot["proc"].poll() is None
+        except Exception:                                  # noqa: BLE001 — cannot tell: the engine may live
+            return True
 
     def failed_stop(self, site: str, run_id: str) -> str | None:
         """The note (TOOL_LEFT_RUNNING / TOOLS_UNCHECKED) of a failed stop of exactly this run whose tool
@@ -998,15 +1200,27 @@ class ScanManager:
         slot has freed and `own` is null (P2 final I-1)."""
         with self._lock:
             left = self._tool_left_locked()
-        if left is None or (left["site"], left["run_id"]) != (site, run_id):
-            return None
-        return left["note"]
+            if left is not None and (left["site"], left["run_id"]) == (site, run_id):
+                return left["note"]
+            # SAFETY NEXT 187: no record of this run (a restart forgot it): its marker, a checked name only
+            if not (isinstance(site, str) and NAME_RE.fullmatch(site) and isinstance(run_id, str) and RUN_ID_RE.fullmatch(run_id)):
+                return None
+            return self._marked_note_locked(self.runs_root / site / run_id)
+
+    def stop_out(self, site: str, run_id: str) -> bool:
+        """Whether this console's stop sequence of exactly this run is still out (`_stop_running`: set at the Stop click, cleared
+        with its verdict, in one locked step with `last_stop_failed`). Read only, under the lock (NEXT 165 b): the report, CSV and
+        analyst routes refuse while it is true, so the finishing gap (engine gone, slot freed, sweep still running, no verdict
+        yet) never lets a report be written for what then becomes a failed stop."""
+        with self._lock:
+            out = self._stop_running
+        return out is not None and (out["site"], out["run_id"]) == (site, run_id)
 
     def _left_fields_locked(self) -> dict:
         """NO_STOP_FIELDS, or, while a failed stop's tool lives on or cannot be checked (O-1), that
         stop's kind, stop_failed True and `stop_note` (the sentence): a reload or a second tab still
         shows the fail-closed line."""
-        left = self._tool_left_locked()
+        left = self._tool_left_locked() or self._marked_left_locked()     # SAFETY NEXT 187: the marker after a restart too
         if left is None:
             return dict(NO_STOP_FIELDS)
         return {**NO_STOP_FIELDS, "kind": left["kind"], "stop_failed": True, "stop_note": left["note"]}
@@ -1120,8 +1334,11 @@ class ScanManager:
                     # is still alive refuses the next start and keeps stop_failed shown (O-1)
                     # with whether tools had been launched: a tool-pgids that is then missing
                     # cannot be checked (N-3)
-                    self.last_stop_failed = {**(record or self._stop_record(slot)),
-                                             "launched": _tools_launched(run_dir)}
+                    launched = _tools_launched(run_dir)
+                    self.last_stop_failed = {**(record or self._stop_record(slot)), "launched": launched}
+                    # NEXT 162: under the same lock, so a phase read can never drop the record before the file is there;
+                    # NEXT 187 b S4: the marker keeps `launched`, for a restarted console
+                    _mark_stop_unconfirmed(run_dir, launched)
         return status
 
     def _set_stop_phase(self, slot: dict, phase: str) -> None:
@@ -1428,10 +1645,16 @@ class ScanManager:
 
     def _refuse_start_locked(self) -> None:
         """Raise the refusal a start of either kind meets now, else return (pinned 2, 2b, 2c), in this
-        order: a scan running (`RunInProgress`; `here` only words it, X NIT-5); this console's stop
+        order: a scan running (`RunInProgress`; `here` only words it, X NIT-5; one this console did not start while a
+        STOP_MARKER holds is `ToolLeftRunning` with the marker's note, SAFETY NEXT 187); this console's stop
         still finishing after its engine has exited (`StopFinishing`, F-1, N-1); a failed stop's tool
-        alive or not checkable (`ToolLeftRunning`, O-1). Detection only: nothing is killed here."""
+        alive or not checkable (`ToolLeftRunning`, O-1); a STOP_MARKER whose engine or tools are not confirmed gone, after a
+        restart (`ToolLeftRunning`, SAFETY NEXT 187). Detection only: nothing is killed here."""
         run = self._running_locked()
+        if run is not None and run["here"] is not True:
+            marked = self._marked_left_locked()            # SAFETY NEXT 187: the by-hand words before "already running"
+            if marked is not None:
+                raise ToolLeftRunning(marked["site"], marked["run_id"], marked["note"])
         if run is not None:
             raise RunInProgress(run["site"], run["run_id"], run["here"] is True)
         if self._stop_running is not None:
@@ -1439,6 +1662,9 @@ class ScanManager:
         left = self._tool_left_locked()
         if left is not None:
             raise ToolLeftRunning(left["site"], left["run_id"], left["note"])
+        marked = self._marked_left_locked()                # SAFETY NEXT 187: a failed stop's marker that outlived its record
+        if marked is not None:
+            raise ToolLeftRunning(marked["site"], marked["run_id"], marked["note"])
 
     def _running_locked(self) -> dict | None:
         current = self._active_locked()
@@ -1576,15 +1802,29 @@ class ScanManager:
         return self.runs_root / site / run_id
 
     def _run_dirs(self, site: str | None = None) -> list[Path]:
+        """Every run folder, of one site or all: `<runs_root>/<site>/<run_id>` where the site's name passes NAME_RE and the
+        run's RUN_ID_RE, and both are real folders (lstat: SAFETY NEXT 187 b S2, a symlinked site or run folder is never
+        walked, so nothing outside runs/ is read, killed or unlinked, and no bad name reaches a refusal). A folder that
+        cannot be listed is skipped."""
+        def real_dir(path: Path) -> bool:
+            try:
+                return stat.S_ISDIR(os.lstat(path).st_mode)
+            except OSError:
+                return False
+
+        def listed(path: Path) -> list[Path]:
+            try:
+                return list(path.iterdir())
+            except OSError:
+                return []
         if site is not None:
             if not (isinstance(site, str) and NAME_RE.fullmatch(site)):
                 return []
             bases = [self.runs_root / site]
         else:
-            bases = [d for d in (self.runs_root.iterdir() if self.runs_root.is_dir() else ())
-                     if d.is_dir()]
-        return [folder for base in bases if base.is_dir() for folder in base.iterdir()
-                if folder.is_dir() and RUN_ID_RE.fullmatch(folder.name)]
+            bases = [d for d in listed(self.runs_root) if NAME_RE.fullmatch(d.name)]
+        return [folder for base in bases if real_dir(base) for folder in listed(base)
+                if RUN_ID_RE.fullmatch(folder.name) and real_dir(folder)]
 
     @staticmethod
     def _load(run_dir: Path) -> RunState | None:
