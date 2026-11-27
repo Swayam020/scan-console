@@ -381,7 +381,7 @@ function agreement(sc) {
 }
 function gridPanel(a) {
   const g = gridOf(a);
-  return g ? `<section class="panel sc-grid"><div class="panel-h"><h2>What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
+  return g ? `<section class="panel sc-grid"><div class="panel-h"><h2 data-sc-head tabindex="-1">What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
     <div class="sc-gridwrap"><div><div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}"${q.f ? ' data-f="1"' : ''}${q.g ? ' data-g="1"' : ''} title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
     ${g.more > 0 ? `<p class="sc-sm steel">${esc(g.more)} more blocks of 256 addresses are not drawn</p>` : ''}
     <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div>${gridFacts(a, g)}</div></div></section>` : '';
@@ -396,21 +396,21 @@ function gridFacts(a, g) {
 const statementOf = (sc) => { const l = list(sc.lines).map(String).find((x) => x.trim().startsWith('statement:')); return l ? l.slice(l.indexOf(':') + 1).trim() : ''; };
 function askScreen(a) {
   const sc = a.screen || {};
-  return `${banners(a)}<div class="sc-confirm">${gridPanel(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}${confirmBar(sc)}</div></section></div>`;
+  return `${banners(a)}<div class="sc-confirm">${gridPanel(a)}<section class="panel sc-list"><div class="panel-h"><h2 data-sc-head tabindex="-1">What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}${confirmBar(sc)}</div></section></div>`;
 }
 // after the last bound value, in DOM order, never sticky (spec §6 change 2); the confirm needs a token and at least one
 // screen line, so a click never acknowledges a screen the operator did not see
 function confirmBar(sc) {
   const words = statementOf(sc);
   return `<section class="sc-agree">${words ? `<p class="sc-statement">${esc(words)}</p>` : ''}<div class="row sc-actions">
-    ${typeof sc.token === 'string' && sc.token && list(sc.lines).length > 0 ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<a class="btn ghost" href="#/dashboard">Cancel</a></div></section>`;
+    ${typeof sc.token === 'string' && sc.token && list(sc.lines).length > 0 ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<a class="btn ghost" href="#/dashboard" data-sc-cancel>Cancel</a></div></section>`;
 }
 // the cover ask (QSPN-LIST-25N): the lines as always, then one card per covering site; no confirm of the page's own
 function coverScreen(a) {
   const sc = a.screen || {};
-  return `${banners(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section>
+  return `${banners(a)}<section class="panel sc-list"><div class="panel-h"><h2 data-sc-head tabindex="-1">What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section>
     <div class="sc-covers">${each(a.cover, (item) => coverCard(item || {}))}</div>
-    <div class="row sc-actions">${a.cover_new != null ? callBtn('Make a new site for this network', { action: 'new_site' }) : ''}<a class="btn ghost" href="#/dashboard">Cancel</a></div>`;
+    <div class="row sc-actions">${a.cover_new != null ? callBtn('Make a new site for this network', { action: 'new_site' }) : ''}<a class="btn ghost" href="#/dashboard" data-sc-cancel>Cancel</a></div>`;
 }
 // every field from the cover item itself (QSPN-FIELDS-25N)
 function coverCard(item) {
@@ -459,7 +459,7 @@ export function mount(host, ctx) {
   style();
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
-  let timer = null, seq = 0, gone = false;
+  let timer = null, seq = 0, gone = false, headFor;   // headFor: the answer whose authorise screen last took the focus (K4)
   function draw(st) {
     if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
@@ -478,9 +478,14 @@ export function mount(host, ctx) {
     }
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
     shownId = st?.phase === 'answered' ? st.answer_id ?? null : null;
+    const wasIn = body.contains(document.activeElement);
     body.innerHTML = html;
     steps.innerHTML = stepsHtml;
     if (pending) disableCalls();
+    // K4: an authorise screen takes the focus on its heading (tabindex -1), once per answer or when a redraw took it from inside
+    // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
+    const head = body.querySelector('[data-sc-head]');
+    if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus(); }
   }
   // polls: every 1 s while starting, every 10 s while running, none when answered or idle (a failed read tries again in 10 s)
   async function refresh() {
@@ -498,7 +503,11 @@ export function mount(host, ctx) {
   const me = { refresh };
   page = me;
   host.addEventListener('click', onClick);
+  // K4: Escape on an authorise screen is its Cancel (the link to #/dashboard); a key handled elsewhere first, or one an open
+  // device drawer takes (the frame closes it), is left alone
+  const onKey = (e) => { if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('#drawer:not([hidden])')) return; const c = body.querySelector('[data-sc-cancel]'); if (c) { e.preventDefault(); c.click(); } };
+  host.addEventListener('keydown', onKey);
   observeStop();
   refresh();
-  return { destroy() { gone = true; clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
+  return { destroy() { gone = true; host.removeEventListener('keydown', onKey); clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
 }
