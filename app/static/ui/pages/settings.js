@@ -17,27 +17,31 @@ export function mount(host, feed, ctx) {
     const siemOn = m.siem !== 'none';
     const approver = [m.engagement.approver?.name, m.engagement.approver?.role].filter(Boolean).join(', ');
     const allow = m.scope.allow || [], deny = m.scope.deny;           // deny: the site's never-touched list (the LAN feed does not carry it)
+    const known = m.scope_known === true;                               // T06b: an unreadable scope is unknown, never "0 networks" (review B1-settings MUST 1)
+    const NA = 'Not available: the scope file could not be read.';
     const nDev = ctx.model.totals(st).devices;
     const nFrag = nDev == null ? '—' : fmt(fragile.length);          // no device count yet: the fragile count is not checked either, never 0
     const tile = (n, l, cls = '') => `<div class="st-tile ${cls}"><b>${n}</b><span>${l}</span></div>`;
-    const strip = `<div class="st-strip">${tile(fmt(allow.length), allow.length === 1 ? 'network found by the scanner' : 'networks found by the scanner')}
+    const strip = `<div class="st-strip">${known ? tile(fmt(allow.length), allow.length === 1 ? 'network found by the scanner' : 'networks found by the scanner') : tile('—', 'networks: not available')}
       ${tile(fmt(ctx.model.totals(st).devices), (nDev == null ? (st.phase.live ? 'devices: not checked yet' : 'devices: not checked in this scan') : `${ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found${st.phase.live ? ' so far' : ''}`))}${tile(nFrag, 'never probed, on purpose', 'frag')}
       ${tile(siemOn ? 'Connected' : 'None', 'SIEM, optional add-on', 'txt')}${tile(esc(fmtWindow()), 'approved scan window', 'txt wide')}</div>`;
     const maxN = Math.max(1, ...nets.map((n) => n.devices.length));
     const inC = (ip, c) => { const [b, bits] = c.split('/'), sz = 2 ** (32 - Number(bits)), q = (x) => x.split('.').reduce((a, y) => a * 256 + Number(y), 0); return /^\d+\.\d+\.\d+\.\d+$/.test(ip) && Math.floor(q(ip) / sz) === Math.floor(q(b) / sz); };
     const extDevs = devs.filter((v) => v.service === 'external');
-    const netRows = allow.length ? allow.map((c) => { const n = nets.find((x) => x.cidr === c); const pub = extDevs.filter((v) => inC(v.ip, c)).length; const k = n ? n.devices.length : 0;   // public-range devices are counted once, in the Internet-facing row (review 2)
+    const netRows = !known ? `<p class="muted st-note">${NA}</p>` : allow.length ? allow.map((c) => { const n = nets.find((x) => x.cidr === c); const pub = extDevs.filter((v) => inC(v.ip, c)).length; const k = n ? n.devices.length : 0;   // public-range devices are counted once, in the Internet-facing row (review 2)
       return `<div class="st-netrow"><div class="st-net"><b class="mono">${esc(c)}</b><span class="muted">${pub ? `approved public range · its ${fmt(pub)} internet-facing device${pub === 1 ? '' : 's'} are counted below` : `found automatically · ${k ? `${fmt(k)} devices` : st.phase.live ? 'no devices yet' : 'no devices found'}`}</span>
         <span class="st-bar" aria-hidden="true"><i style="width:${Math.round(k / maxN * 100)}%"></i></span></div>
         <button class="switch" role="switch" aria-checked="true" aria-label="Scan ${esc(c)}" data-soon="Leaving a network out narrows the scan; it needs no new approval."></button></div>`; }).join('')
       : `<p class="muted st-note">${st.phase.live ? 'No networks found yet. The scanner finds them when it runs.' : 'No networks were found in this scan.'}</p>`;
     const ext = nets.find((n) => n.id === 'external'), oth = nets.find((n) => n.id === 'other');
-    const nets3 = `${netRows}${oth ? `<div class="st-netrow"><div class="st-net"><b>Other addresses</b><span class="muted">${fmt(oth.devices.length)} device${oth.devices.length === 1 ? '' : 's'} in no listed network</span></div></div>` : ''}${ext ? `<div class="st-netrow"><div class="st-net"><b>Internet-facing</b><span class="muted">${fmt(ext.devices.length)} public service${ext.devices.length === 1 ? '' : 's'} · only addresses you approved</span></div><span class="chip">Approved</span></div>` : ''}
+    const nets3 = `${netRows}${known && oth ? `<div class="st-netrow"><div class="st-net"><b>Other addresses</b><span class="muted">${fmt(oth.devices.length)} device${oth.devices.length === 1 ? '' : 's'} in no listed network</span></div></div>` : ''}${ext ? `<div class="st-netrow"><div class="st-net"><b>Internet-facing</b><span class="muted">${fmt(ext.devices.length)} public service${ext.devices.length === 1 ? '' : 's'} · only addresses you approved</span></div><span class="chip">Approved</span></div>` : ''}
       <p class="muted st-note">Switching a network off narrows the scan and needs no new approval. Adding one is never typed: if the scanner finds it, it appears here.</p>`;
     // never touched: the site's deny list, as written; it wins over every network that is switched on
     const allAddr = Array.isArray(deny) && deny.every((c) => String(c).endsWith('/32'));
-    const denyTag = !Array.isArray(deny) ? '<span class="chip">—</span>' : `<span class="chip">${deny.length ? `${fmt(deny.length)} ${allAddr ? ctx.model.pl(deny.length, 'address', 'addresses') : ctx.model.pl(deny.length, 'entry', 'entries')}` : 'none'}</span>`;
-    const denyRows = !Array.isArray(deny) ? '<p class="muted st-note">This view does not list them: the never-touched list is kept on the console that runs the scans.</p>'
+    const lanNoDeny = ctx.lan && known && !Array.isArray(deny), noDeny = !known || (!ctx.lan && !Array.isArray(deny));
+    const denyTag = !Array.isArray(deny) || !known ? '<span class="chip">—</span>' : `<span class="chip">${deny.length ? `${fmt(deny.length)} ${allAddr ? ctx.model.pl(deny.length, 'address', 'addresses') : ctx.model.pl(deny.length, 'entry', 'entries')}` : 'none'}</span>`;
+    const denyRows = noDeny ? `<p class="muted st-note">${NA} Nothing is assumed untouched.</p>`
+      : lanNoDeny ? '<p class="muted st-note">This view does not list them: the never-touched list is kept on the console that runs the scans.</p>'
       : deny.length ? deny.map((c) => `<div class="st-deny"><span class="mono">${esc(addr(c))}</span><span class="muted">never touched · from the site's list</span></div>`).join('')
         : '<p class="muted st-note">None yet. Addresses the client asks us to skip go here; every scan skips them, whatever else it is told.</p>';
     const never = `${denyRows}<p class="muted st-note">Never touched wins: an address on this list is skipped even inside a network that is switched on.</p>`;

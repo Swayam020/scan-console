@@ -39,7 +39,8 @@ def test_the_card_safety_words_are_kept():
 def test_never_touched_is_the_sites_own_list_and_said_apart_on_lan():
     s = _code(ST.read_text())
     assert "deny = m.scope.deny;" in s
-    assert "!Array.isArray(deny) ? '<p class=\"muted st-note\">This view does not list them: the never-touched list is kept on the console that runs the scans.</p>'" in s
+    assert ": lanNoDeny ? '<p class=\"muted st-note\">This view does not list them: the never-touched list is kept on the console that runs the scans.</p>'" in s
+    assert "const lanNoDeny = ctx.lan && known && !Array.isArray(deny)" in s           # the LAN words only on the LAN view
     assert "never touched · from the site's list" in s
     # the LAN feed has no deny list (so the branch above is the LAN one)
     assert 'LAN_SCOPE = ("allow", "fragile")' in (REPO / "app" / "feedview.py").read_text()
@@ -60,3 +61,18 @@ def test_three_columns_from_the_frame():
     for kick in ("What we scan, and what we leave alone", "Who approved it, and how it runs", "What this console cannot see yet"):
         assert f'<p class="st-kick">{kick}</p>' in s, kick
     assert s.index("sec('Networks found'") < s.index("sec('Never touched'") < s.index("sec('Devices we never probe'") < s.index("sec('Authorisation'")
+
+
+def test_an_unreadable_scope_is_not_available_never_zero_or_untouched():
+    # review B1-settings MUST 1: feed.meta.scope_known !== true (loopback) -> networks "not available", never 0 or "No networks
+    # were found"; Never touched says it could not be read and assumes nothing; the LAN words stay LAN only
+    s = _code(ST.read_text())
+    assert "const known = m.scope_known === true;" in s
+    assert "const NA = 'Not available: the scope file could not be read.';" in s
+    assert "${known ? tile(fmt(allow.length)," in s and ": tile('—', 'networks: not available')}" in s
+    assert "const netRows = !known ? `<p class=\"muted st-note\">${NA}</p>` : allow.length ?" in s
+    assert "noDeny = !known || (!ctx.lan && !Array.isArray(deny));" in s
+    assert "const denyRows = noDeny ? `<p class=\"muted st-note\">${NA} Nothing is assumed untouched.</p>`" in s
+    assert "const denyTag = !Array.isArray(deny) || !known ? '<span class=\"chip\">—</span>'" in s
+    assert "const nets3 = `${netRows}${known && oth ? `" in s                            # no "in no listed network" against an unknown list
+    assert "scope_known: snap.scope != null" in (UI / "feed.js").read_text()          # the flag this reads (T06b)
