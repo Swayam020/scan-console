@@ -27,9 +27,9 @@ def test_n1_a_latest_finished_scan_that_did_not_end_done_says_how_it_ended():
     assert end_line in home                                          # the same words as History, word for word
     assert "const endWord = (st) => (st === 'done' ? '' : (END[st] || 'Could not be read'));" in home
     card = _slice(home, "function card(s) {", "function liveStrip() {")
-    assert "endWord(run.state)" in card                              # the network's card footer
+    assert "endOf(s.site, latest.id, run.state)" in card and "(unc() && isThisRun(ctx, site, id) ? END_UNCONF : endWord(st))" in home   # the card footer (T08b: endOf)
     scans = _slice(home, "function scans() {", "function render() {")
-    assert "endWord(sr.state)" in scans                              # "Last finished" in the Scans list
+    assert "endOf(s.site, lastRun.id, sr.state)" in scans                              # "Last finished" in the Scans list
     kicker = _slice(home, "function kicker() {", "function headline() {")
     assert "endWord(run.state)" in kicker                            # the head line over the headline
 

@@ -6,6 +6,7 @@
 // page says so in two places. "Not checked" is never 0 and never "nothing found"; a level from a version match only says "not confirmed".
 // This page has no scan control: the band keeps Scan this network and Stop; with no scan at all the frame's no-scan page shows instead.
 import { createScene } from '../dash/atlas/scene.js';
+import { END_UNCONF, unconfirmed, whyNot } from './unconfirmed.js';
 
 const SHOW = ['names found', 'the addresses they point to', 'in scope or not', 'services that answer', 'problems found'];
 const END = { done: 'Finished', stopped: 'Stopped', partial: 'Finished, partly', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Not read' };
@@ -70,7 +71,7 @@ export function mount(host, feed, ctx) {
   function runLine(s) {
     if (s.phase.live) return `<span class="at-pill on"><i></i>${esc(s.phase.total ? `Running, step ${s.phase.step} of ${s.phase.total}` : 'Running')}</span>`;
     if (s.run.state === 'idle') return '<span class="at-pill"><i></i>Waiting to start</span>';
-    const word = END[s.run.state] || 'Ended', when = feed.meta?.run?.started ? `${esc(fmtTime(feed.meta.run.started))} · ` : '';
+    const word = unconfirmed(ctx) ? END_UNCONF : END[s.run.state] || 'Ended', when = feed.meta?.run?.started ? `${esc(fmtTime(feed.meta.run.started))} · ` : '';
     return `<span class="in-when">${when}<b class="in-end ${s.run.state === 'done' ? 'ok' : 'warn'}">${esc(word)}</b></span>`;
   }
   function seen() {
@@ -90,7 +91,7 @@ export function mount(host, feed, ctx) {
     const n = ext.length, ended = !live && s.run.state !== 'idle';
     const lead = live && !M.matchingDone(s) ? 'Found on the public addresses you approved; known vulnerabilities are not checked yet:'
       : `This scan found ${fmt(n)} ${M.pl(n, 'device', 'devices')} on the public addresses you approved:`;
-    const why = ended && !M.matchingRan(s) ? `<p class="in-mute in-why">Problems: not checked, because ${esc(M.uncheckedWhy(s))}.</p>` : '';
+    const why = ended && !M.matchingRan(s) ? `<p class="in-mute in-why">Problems: not checked, because ${esc(whyNot(ctx, M, s))}.</p>` : '';
     set(el.seen, `<div class="in-run">${runLine(s)}</div>
       <h2 class="in-ttl"><span class="in-n">${fmt(n)} ${M.pl(n, 'device', 'devices')}</span> ${M.pl(n, 'answers', 'answer')} from the internet</h2>
       <p>${lead}</p><ul class="in-rows">${ext.map((v) => row(v, s)).join('')}</ul><p class="in-more" hidden></p>${why}`);
@@ -124,5 +125,6 @@ export function mount(host, feed, ctx) {
   return {
     destroy() { sc.destroy(); window.removeEventListener('resize', more); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
     highlight(id) { sc.select(id); },
+    stopChanged() { sc.render(); },   // SAFETY T08b: the run line follows the Stop's own lines
   };
 }

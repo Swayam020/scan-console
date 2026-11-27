@@ -1,3 +1,4 @@
+import { END_UNCONF, unconfirmed } from './unconfirmed.js';
 // Services page: what runs on the network (design round 5, 06-services, -running, -empty, -states; carbon; pen 27 Nov: option A;
 // T11b 27 Nov). Rows of product + version grouped here from the feed's device ports (no feed change); each row's open problems are
 // the confirmed and likely matches the feed ties to that device and port (pen Q4/Q10: grouped by device + port; a match whose port
@@ -65,6 +66,7 @@ export function mount(host, feed, ctx) {
     const portsRan = model.portsChecked(s), matched = model.matchingRan(s);
     const svcWord = s.coverage?.services?.word;
     const stoppedFirst = !live && ['stopped', 'interrupted', 'failed'].includes(rs) && !['checked', 'partly checked'].includes(svcWord);
+    const unc = unconfirmed(ctx), first = unc ? 'the scan did not confirm it stopped' : 'the scan stopped first';   // SAFETY T08b: never "stopped" under a failed stop
     const frag = feed.devices().filter((v) => v.fragile).length;
     const all = portsRan ? rowsOf() : [];
     const named = all.filter((r) => r.product);
@@ -84,7 +86,7 @@ export function mount(host, feed, ctx) {
       return matched ? '<span class="sv-clean">Nothing found</span>' : `<span class="muted">${live ? 'Not checked yet' : 'Not checked'}</span>`;
     };
     const flags = (r) => `${r.kev ? kevTag() : ''}${r.ext ? '<span class="sv-flag">Internet</span>' : ''}`;
-    const nameCell = (r) => r.loose ? '<b>On the device, no port</b>' : r.none ? `<i>${stoppedFirst ? 'Not identified: the scan stopped first' : live ? 'Being identified' : 'Not identified yet'}</i>`
+    const nameCell = (r) => r.loose ? '<b>On the device, no port</b>' : r.none ? `<i>${stoppedFirst ? `Not identified: ${first}` : live ? 'Being identified' : 'Not identified yet'}</i>`
       : `<b>${esc(r.product)}</b>${r.version ? ` <span class="mono sv-ver">${esc(r.version)}</span>` : ' <span class="muted">no version</span>'}`;
     const whatCell = (r) => r.loose ? 'matches and findings with no port' : r.none ? 'gave no name' : esc([...r.what].join(', ') || '—');
     const portCell = (r) => r.loose ? '—' : r.none ? `${fmt(r.ports.size)} ${model.pl(r.ports.size, 'port', 'ports')}` : esc([...r.ports].sort((a, b) => a - b).join(', '));
@@ -94,7 +96,7 @@ export function mount(host, feed, ctx) {
         ${shown.map((r) => `<tr class="${r.none || r.loose ? 'sv-quiet' : ''}"><td>${nameCell(r)}</td><td class="hide-sm steel">${whatCell(r)}</td><td class="mono">${portCell(r)}</td><td class="num">${fmt(r.devices.size)}</td><td>${problems(r)}</td><td class="hide-sm"><div class="sv-flags">${flags(r)}</div></td></tr>`).join('')
           || `<tr><td colspan="6" class="steel">${all.length ? 'No service matches the search.' : live ? 'No device has answered on an open port yet.' : 'No open ports were found on the devices checked.'}</td></tr>`}</tbody></table>`;
     const fragLine = frag ? `<div class="sv-frag"><b>${fmt(frag)} ${model.pl(frag, 'device', 'devices')} left alone, on purpose</b><span>Their services are not checked: a fragile device gets no version, web or TLS probe.</span><a href="#/devices">Show them in Devices</a></div>` : '';
-    const stopNote = stoppedFirst ? `<p class="sv-stop"><b class="sv-end">${esc(model.capFirst(rs))}</b> · The services were not identified: the scan stopped first. Its open ports are known; what answers on them is not, and nothing reads "none".</p>` : '';
+    const stopNote = stoppedFirst ? `<p class="sv-stop"><b class="sv-end">${esc(unc ? END_UNCONF : model.capFirst(rs))}</b> · The services were not identified: ${first}. Its open ports are known; what answers on them is not, and nothing reads "none".</p>` : '';
 
     // the side column: three cards from the checks' findings
     const word = (area) => { const w = s.coverage?.[area]?.word; return stoppedFirst ? 'stopped' : ['checked', 'partly checked'].includes(w) ? w : live ? 'later' : 'no'; };
@@ -103,11 +105,11 @@ export function mount(host, feed, ctx) {
     const card = (title, w, finds, emptyWords, foot) => `<section class="sv-card"><div class="sv-card-h"><h2>${title}</h2>${w === 'findings' ? '<span class="sv-chip">from findings</span>' : chip(w)}</div>
       ${finds.length ? `<ul class="sv-list">${finds.map(item).join('')}</ul>` : `<p class="steel">${emptyWords}</p>`}<p class="muted small">${foot}</p></section>`;
     const fs = s.findings || [];
-    const notYet = (w) => w === 'stopped' ? 'Not checked: the scan stopped first.' : w === 'later' ? 'Not checked yet: filled in when this check runs.' : 'Not checked in this scan.';
+    const notYet = (w) => w === 'stopped' ? `Not checked: ${first}.` : w === 'later' ? 'Not checked yet: filled in when this check runs.' : 'Not checked in this scan.';
     const tlsW = word('tls'), smbW = word('smb');
     const support = fs.filter((f) => SUPPORT.test(String(f.title || '')));
     const side = `<aside class="sv-side" aria-label="From the checks' findings"><p class="sv-label">From the checks' findings</p>
-      ${card('Out of support', 'findings', support, stoppedFirst ? 'Not checked: the scan stopped first.' : live && !matched ? 'Filled from the findings once known vulnerabilities are matched.' : 'No finding says a product here is out of support.', 'Marked only where a finding says so, in its words. The scan does not guess a product\'s support dates.')}
+      ${card('Out of support', 'findings', support, stoppedFirst ? `Not checked: ${first}.` : live && !matched ? 'Filled from the findings once known vulnerabilities are matched.' : 'No finding says a product here is out of support.', 'Marked only where a finding says so, in its words. The scan does not guess a product\'s support dates.')}
       ${card('Encryption (SSL / TLS)', tlsW, ['checked', 'partly checked'].includes(tlsW) || live ? fs.filter((f) => /^tls-/.test(f.rule || '')) : [], ['checked', 'partly checked'].includes(tlsW) ? 'The encryption check found nothing to list.' : notYet(tlsW), 'From the encryption check\'s findings. A service the check did not reach reads "not checked", never 0.')}
       ${card('Windows file sharing (SMB)', smbW, ['checked', 'partly checked'].includes(smbW) || live ? fs.filter((f) => /smb/.test(f.rule || '')) : [], ['checked', 'partly checked'].includes(smbW) ? 'The file-sharing check found nothing to list.' : notYet(smbW), 'From the file-sharing check\'s findings.')}
       ${aiHTML()}</aside>`;
@@ -127,5 +129,5 @@ export function mount(host, feed, ctx) {
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device', 'vuln', 'update'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   last = sig(); render();
-  return { destroy() { offs.forEach((o) => o()); clearTimeout(timer); host.removeEventListener('input', onInput); link.remove(); } };
+  return { destroy() { offs.forEach((o) => o()); clearTimeout(timer); host.removeEventListener('input', onInput); link.remove(); }, stopChanged() { render(); } };   // SAFETY T08b
 }

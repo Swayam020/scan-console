@@ -410,7 +410,8 @@ def test_n2_one_helper_words_why_the_check_did_not_run():
     assert "this scan did not check for known vulnerabilities" in model and "this scan ended before the check for known vulnerabilities ran" in model
     assert "['done', 'partial', 'imported'].includes(state.run?.state)" in model and "the check for known vulnerabilities could not finish" in model
     for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/atlas/main.js"):
-        assert "uncheckedWhy" in (UI / name).read_text(), name
+        t = (UI / name).read_text()   # T08b: a page may reach it through pages/unconfirmed.js whyNot, which calls it unless the stop was not confirmed
+        assert "uncheckedWhy" in t or "whyNot(ctx, model, s)" in t, name
 
 
 # The only places the three phrases may appear: the helper's own body, and these exemptions (file, a substring of the exact line, why).
@@ -441,7 +442,7 @@ def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
 
 
 def test_i_a_the_run_again_halves_are_loopback_only():
-    assert "model.ON_LAN ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()
+    assert "model.ON_LAN || unc ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()   # T08b: nor under a failed stop
     assert "M.ON_LAN ? '' : ' Run a full scan to see them.'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
     assert "${M.ON_LAN ? '' : ' Run a full scan to see them.'}" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: back on Live
 
@@ -580,8 +581,8 @@ def test_no_quoted_string_holds_a_template_substitution():
 def test_5b_the_three_notes_use_the_one_helper():
     for name in ("pages/fix.js", "pages/vulns.js", "pages/devices.js"):
         text = (UI / name).read_text()
-        assert "did not finish" not in text and "uncheckedWhy" in text, name
-    assert "model.capFirst(model.uncheckedWhy(s))}, so only findings are ranked here" in (UI / "pages" / "fix.js").read_text()
+        assert "did not finish" not in text and ("uncheckedWhy" in text or "whyNot(ctx, model, s)" in text), name   # T08b: whyNot wraps it
+    assert "model.capFirst(whyNot(ctx, model, s))}, so only findings are ranked here" in (UI / "pages" / "fix.js").read_text()   # T08b: whyNot wraps it
 
 
 def test_5b_a_fixture_kind_without_vulns_data_plants_no_vuln_finding(tmp_path):
