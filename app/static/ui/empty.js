@@ -74,9 +74,9 @@ function history(lan) {
   const ghost = '<div class="hi-col"><div class="hi-bar ghost"></div></div>'.repeat(9);
   return `<div class="page pg-history es-page" data-empty="history"><div class="hi-main">
   <div class="hi-head"><p class="hi-kick">History · before the first scan</p><h1>No finished scan of this network yet.</h1><p class="hi-sub">Every scan of this network is listed here, with a chart across them and a compare of any two.</p></div>
-  <section class="hi-sec"><div class="hi-sec-h"><h2>Across finished scans</h2><span class="hi-key">${key}</span></div><div class="hi-chart hi-ghost" aria-hidden="true">${ghost}</div>
+  <section><div class="hi-sec-h"><h2>Across finished scans</h2><span class="hi-key">${key}</span></div><div class="hi-chart" aria-hidden="true">${ghost}</div>
     <p class="quiet">Confirmed and likely matches per scan, by level. Hatched: not every step of the scan finished. A dash: it did not check for known vulnerabilities.</p></section>
-  <section class="hi-sec"><div class="hi-sec-h"><h2>Scans</h2><span class="quiet">none yet</span></div><div class="hi-table">
+  <section><div class="hi-sec-h"><h2>Scans</h2><span class="quiet">none yet</span></div><div class="hi-table">
     <table class="t hi-t"><thead><tr><th><span class="sr-only">Compare</span></th><th>Started</th><th>How it ended</th><th class="num">Devices</th><th class="num">Matches</th><th class="num">Known-exploited</th><th class="num">Took</th><th></th></tr></thead></table>
     <p class="steel hi-none">No scan of this network yet. The first one is listed here as it runs.</p><div class="ese-go">${button(lan)}</div></div></section>
   </div><aside class="hi-side"><h2>Compare two scans</h2><p class="steel">Tick two finished scans in the list to compare them.</p><p class="quiet">A compare needs two finished scans of this network; the first one becomes the start of this page.</p></aside></div>`;
@@ -102,15 +102,15 @@ function settings(lan) {
   pageCss('settings', 'empty');
   const tile = (l, cls = '') => `<div class="st-tile ${cls}"><b>—</b><span>${l}</span></div>`;
   const sec = (title, tag, body, cls = '') => `<section class="panel st-sec${cls ? ` ${cls}` : ''}"><div class="panel-h"><h2>${title}</h2>${tag}</div><div class="panel-b">${body}</div></section>`;
-  const row = (k, v) => `<div class="st-row"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+  const row = (k, v) => `<div class="st-row"><span class="k">${k}</span><span>${v}</span></div>`;
   const later = '<p class="muted st-note">Read from the site with its first scan.</p>';
   return `<div class="page pg-settings es-page" data-empty="settings"><div class="st-head"><h1>Settings</h1><p>How this site is scanned. You never type a range: the scanner finds its networks itself.</p></div>
   <div class="st-strip">${tile('networks found by the scanner')}${tile('devices: after the first scan')}${tile('never probed, on purpose', 'frag')}${tile('SIEM, optional add-on', 'txt')}${tile('approved scan window', 'txt wide')}</div>
   <div class="st-cols">
     <div class="st-col"><p class="st-kick">What we scan, and what we leave alone</p>
-      ${sec('Networks found', '<span class="chip">No typing needed</span>', '<p class="muted st-note">No networks were found yet. The scanner finds them when it runs.</p>')}
+      ${sec('Networks found', '<span class="chip">No typing needed</span>', '<p class="muted st-note">The networks the scanner finds are listed here once it has run. Read from the site with its first scan.</p>')}
       ${sec('Never touched', '<span class="chip">—</span>', `<p class="muted st-note">The site's never-touched list shows here with the first scan. Never touched wins: an address on this list is skipped even inside a network that is switched on.</p>`)}
-      ${sec('Devices we never probe', '<span class="chip frag">— found</span>', '<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p><p class="muted st-note">None found yet. The scanner marks a device fragile itself, while it scans.</p>', 'grow')}
+      ${sec('Devices we never probe', '<span class="chip frag">— found</span>', '<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p><p class="muted st-note">Read from the site with its first scan. The scanner marks a device fragile itself, while it scans.</p>', 'grow')}
       <p class="muted st-note">No scan yet. The networks a scan finds, and the devices it must leave alone, show here after the first scan.</p><div class="ese-go">${button(lan)}</div></div>
     <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
       ${sec('Authorisation', '', `${row('Approved by', '—')}${row('Window', '—')}${row('Scans run only', 'Inside this window, on the networks listed here')}${later}`)}

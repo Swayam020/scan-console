@@ -46,7 +46,10 @@ def test_every_figure_is_a_dash_and_no_value_is_guessed():
     assert "<b>—</b>" in st and st.count("${tile(") == 5                    # the five tiles, each a dash
     assert "${row('Approved by', '—')}${row('Window', '—')}" in st and "${row('Status', '—')}" in st
     assert "'<span class=\"chip\">—</span>'" in st and "— found" in st
-    assert "None yet" not in st                                           # the never-touched list is not read here: never "none"
+    # review M1 (4508c410): a list the view cannot read is never "none" / "no ... found"
+    assert "The networks the scanner finds are listed here once it has run. Read from the site with its first scan." in st
+    assert "Read from the site with its first scan. The scanner marks a device fragile itself, while it scans." in st
+    assert "None found" not in st and "No networks were found" not in st and "None yet" not in st
 
 
 def test_the_kept_words():
@@ -64,10 +67,10 @@ def test_every_class_the_empty_views_use_exists_in_their_css():
     # they borrow ui-3's page classes: a rename there must fail here, not leave an unstyled empty page
     css = " ".join((UI / p).read_text() for p in ("pages/history.css", "pages/reports.css", "pages/settings.css", "empty.css", "css/app.css", "tokens.css"))
     for r in ("history", "reports", "settings"):
-        b, page = _body(r), (UI / "pages" / f"{r}.js").read_text()      # or a plain marker class the page's own markup uses too
-        names = {n for g in re.findall(r'class="([^"]*)"', b) for n in re.sub(r"\$\{[^}]*\}", " ", g).split()}
+        b = _body(r)                                                       # review S3: every class has a CSS rule
+        names = {n for g in re.findall(r'class="([^"]*)"', b) for n in g.split() if re.fullmatch(r"[a-z][\w-]*", n)}   # template parts dropped
         missing = sorted(n for n in names if n not in ("es-page", "sev", "critical", "high", "medium", "low", "t")
-                         and not re.search(r"\." + re.escape(n) + r"(?![\w-])", css) and not re.search(r'class="[^"]*(?<![\w-])' + re.escape(n) + r"(?![\w-])", page))
+                         and not re.search(r"\." + re.escape(n) + r"(?![\w-])", css))
         assert not missing, (r, missing)
 
 
