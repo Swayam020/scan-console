@@ -991,7 +991,7 @@ def _marker(run_dir: Path) -> Path:
 
 @KINDS
 def test_next162_a_failed_stop_marks_its_run_folder_until_the_record_drops(kind, qs, runs_root, sent, monkeypatch):
-    """The marker is there exactly while the run is kept as last_stop_failed: an empty plain file, 0600, written in the stop's
+    """The marker is there exactly while the run is kept as last_stop_failed: a plain file, 0600, holding {"launched": ...} (NEXT 187 b S4), written in the stop's
     finally; removed by the read that drops the record (the tools gone). A restart keeps it (option i): fail closed, and true."""
     o = Own(qs, kind, stop_grace=1)
     run = o.start({"FAKE_LEAVE_TOOL": "1"})
@@ -1001,7 +1001,9 @@ def test_next162_a_failed_stop_marks_its_run_folder_until_the_record_drops(kind,
     assert o.m.stop_own(run.run_id) == "not_stopped"
     o.finished()
     st = os.lstat(_marker(run.run_dir))
-    assert o.m.last_stop_failed is not None and (st.st_mode & 0o777) == 0o600 and st.st_size == 0
+    assert o.m.last_stop_failed is not None and (st.st_mode & 0o777) == 0o600
+    # NEXT 187 b S4: its body is whether tools had been launched, the record's own `launched`
+    assert json.loads(_marker(run.run_dir).read_text()) == {"launched": o.m.last_stop_failed["launched"]}
     assert os.path.isfile(_marker(run.run_dir)) and not os.path.islink(_marker(run.run_dir))
     assert ScanManager(runs_root, clock=CLOCK).last_stop_failed is None and _marker(run.run_dir).is_file()   # a restart keeps the file
     for pgid in left:                                                # the operator stops it by hand
@@ -1065,8 +1067,9 @@ def test_next162_the_marker_is_written_under_the_lock_beside_the_record_and_drop
     src = Path(manager_module.__file__).read_text()
     seq = src[src.index("    def _run_stop_sequence("):src.index("    def _set_stop_phase(")]
     assert seq.index("with self._lock:") < seq.index("if status is None:") < seq.index("self.last_stop_failed = {") \
-        < seq.index("_mark_stop_unconfirmed(run_dir)") < seq.index("return status")
-    assert src.count("_mark_stop_unconfirmed(run_dir)") == 1 and src.count("_unmark_stop_unconfirmed(run_dir)") == 2
+        < seq.index("_mark_stop_unconfirmed(run_dir, launched)") < seq.index("return status")
+    assert src.count("_mark_stop_unconfirmed(run_dir, launched)") == 1 and src.count("_unmark_stop_unconfirmed(run_dir)") == 2
+    assert src.count("_mark_stop_unconfirmed(") == 2                   # its definition and that one call
     # SAFETY NEXT 187: the one other removal, of a marker no record speaks for, only once its engine and tools are confirmed gone
     marked = src[src.index("    def _marked_note_locked("):src.index("    def _marked_left_locked(")]
     assert ("        if engine is True and tools is None:\n            _unmark_stop_unconfirmed(run_dir)") in marked

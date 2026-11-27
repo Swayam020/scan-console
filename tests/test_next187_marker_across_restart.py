@@ -67,10 +67,11 @@ def engine(procs, monkeypatch):
     return lambda: procs(sys.executable, "-c", SLEEPER, ENGINE_TAG, marker=ENGINE_TAG)
 
 
-def marked_run(runs_root: Path, pid: int | None, run_id: str = OLD, **kw) -> Path:
-    """What the console before the restart left: a stopped run, its engine.pid, its marker (written as the manager writes it)."""
+def marked_run(runs_root: Path, pid: int | None, run_id: str = OLD, launched: bool = False, **kw) -> Path:
+    """What the console before the restart left: a stopped run, its engine.pid, its marker (written as the manager writes it,
+    NEXT 187 b S4: with whether tools had been launched; none here unless the test says so)."""
     run_dir = plant_run(runs_root, run_id, state="stopped", pid=pid, **kw)
-    manager_module._mark_stop_unconfirmed(run_dir)
+    manager_module._mark_stop_unconfirmed(run_dir, launched)
     assert (run_dir / STOP_MARKER).is_file()
     return run_dir
 
@@ -274,7 +275,7 @@ def test_next187_n8_an_outside_running_run_with_its_marker_says_stop_failed_and_
     with pytest.raises(manager_module.RunInProgress) as busy:
         m.start(request())
     assert type(busy.value) is manager_module.RunInProgress
-    manager_module._mark_stop_unconfirmed(run_dir)                       # the stop that did not confirm, before the restart
+    manager_module._mark_stop_unconfirmed(run_dir, False)                # the stop that did not confirm, before the restart
     phase = m.quickstart_phase()
     assert (phase["phase"], phase["site"], phase["run_id"], phase["here"]) == ("running", SITE, OLD, False)
     assert (phase["stop_failed"], phase["stop_note"]) == (True, STOP_LEFT_RUNNING)   # never a plain running scan
@@ -287,3 +288,141 @@ def test_next187_n8_an_outside_running_run_with_its_marker_says_stop_failed_and_
     eng.wait(10)
     phase = m.quickstart_phase()                                         # the engine confirmed gone, no tools: cleared
     assert (phase["phase"], phase["stop_failed"]) == ("idle", False) and not (run_dir / STOP_MARKER).exists()
+
+
+
+# -- SAFETY NEXT 187 b (the 985758fc read's four SHOULDs) --
+
+def _phase_within(m: ScanManager, seconds: float = 5.0) -> dict:
+    """quickstart_phase on a thread: it must answer (a FIFO must never block it under the lock)."""
+    import threading
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(m.quickstart_phase()), daemon=True)
+    t.start()
+    t.join(seconds)
+    assert not t.is_alive(), "quickstart_phase blocked"
+    return out
+
+
+@pytest.mark.parametrize("name", ["tool-pgids", "engine.pid", "run.json"])
+def test_next187b_s1_a_fifo_in_a_marked_run_never_blocks_the_phase_and_keeps_the_marker(runs_root, name):
+    import os
+    run_dir = marked_run(runs_root, dead_pid())
+    (run_dir / name).unlink(missing_ok=True)
+    os.mkfifo(run_dir / name)
+    m = restarted(runs_root)
+    phase = _phase_within(m)
+    assert (phase["stop_failed"], phase["stop_note"]) == (True, STOP_LEFT_UNCHECKED)   # unreadable: kept
+    assert (run_dir / STOP_MARKER).is_file()
+    with pytest.raises(ToolLeftRunning):
+        m.start(request())
+
+
+@pytest.mark.parametrize("what", ["pid-link", "pid-big", "pgids-link", "pgids-big"])
+def test_next187b_s1_a_link_or_an_oversized_file_is_unreadable(runs_root, tmp_path, what):
+    run_dir = marked_run(runs_root, dead_pid())
+    name = "engine.pid" if what.startswith("pid") else "tool-pgids"
+    (run_dir / name).unlink(missing_ok=True)
+    if what.endswith("link"):
+        target = tmp_path / "elsewhere"
+        target.write_text(f"{dead_pid()}\n")                             # a dead pid, behind a link: never followed
+        (run_dir / name).symlink_to(target)
+    else:
+        cap = manager_module.PID_FILE_MAX if name == "engine.pid" else manager_module.TOOL_PGIDS_MAX
+        with open(run_dir / name, "wb") as f:
+            f.write(f"{dead_pid()}\n".encode())
+            f.truncate(cap + 1)                                          # over its cap
+    assert_holds(restarted(runs_root), run_dir, STOP_LEFT_UNCHECKED)
+
+
+def test_next187b_s1_the_safe_read_flags_and_caps():
+    src = Path(manager_module.__file__).read_text()
+    assert "SAFE_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK" in src
+    body = src[src.index("def _read_small("):src.index("def _marker_launched(")]
+    assert body.index("fd = os.open(path, SAFE_READ_FLAGS)") < body.index("if not stat.S_ISREG(info.st_mode):") < body.index("os.read(")
+    assert "_read_small(run_dir / \"tool-pgids\", TOOL_PGIDS_MAX)" in src and "raw = _read_small(path, PID_FILE_MAX)" in src
+    assert manager_module.TOOL_PGIDS_MAX >= 1 << 20                     # a kill reads it too: it must reach every group
+    assert manager_module.PID_FILE_MAX == 64 and manager_module.MARKER_BODY_MAX == 4096
+
+
+def test_next187b_s1_a_long_real_tool_pgids_is_still_read_whole(tmp_path):
+    lines = [str(1000 + i) for i in range(20000)]                        # 20 000 groups: ~100 kB
+    (tmp_path / "tool-pgids").write_text("\n".join(lines) + "\n")
+    assert manager_module._tool_pgid_read(tmp_path) == lines
+
+
+def test_next187b_s2_a_symlinked_run_folder_or_a_bad_site_name_is_never_walked(tmp_path):
+    import os
+    runs = tmp_path / "runs"
+    outside = tmp_path / "outside"
+    for base in (outside / "a" / OLD, outside / "b" / OLD):                # two runs outside runs/, marked, engine gone
+        base.mkdir(parents=True)
+        (base / "engine.pid").write_text(f"{dead_pid()}\n")
+        (base / "run.json").write_text("{}")
+        manager_module._mark_stop_unconfirmed(base, False)
+    (runs / SITE).mkdir(parents=True)
+    (runs / SITE / OLD).symlink_to(outside / "a" / OLD)                    # a symlinked run folder in a good site
+    (runs / "Bad Name!").symlink_to(outside / "b")                         # a bad site name, symlinked out
+    (runs / "Bad Name 2!" / OLDER).mkdir(parents=True)                     # a bad site name, a real folder
+    manager_module._mark_stop_unconfirmed(runs / "Bad Name 2!" / OLDER, False)
+    (runs / "lab2").symlink_to(outside / "b")                              # a good name, symlinked out
+    m = restarted(runs)
+    assert m._run_dirs() == [] and m._run_dirs(SITE) == [] and m._run_dirs("lab2") == []
+    phase = m.quickstart_phase()
+    assert (phase["stop_failed"], phase.get("stop_note")) == (False, None)
+    for base in (outside / "a" / OLD, outside / "b" / OLD, runs / "Bad Name 2!" / OLDER):
+        assert (base / STOP_MARKER).is_file()                            # nothing outside or misnamed was unlinked
+    site, run_id = None, None
+    try:
+        m.start(request())
+    except Exception as exc:                                             # noqa: BLE001 — whatever refuses, never with that name
+        site = getattr(exc, "site", None)
+    assert site not in ("Bad Name!", "Bad Name 2!", "lab2")
+    assert os.path.islink(runs / SITE / OLD)
+
+
+@pytest.mark.parametrize("which", ["one", "self", "parent"])
+def test_next187b_s3_init_or_this_console_is_never_the_engine(runs_root, which):
+    import os
+    pid = {"one": 1, "self": os.getpid(), "parent": os.getppid()}[which]
+    run_dir = marked_run(runs_root, pid)
+    assert manager_module._engine_gone(run_dir) is None
+    assert_holds(restarted(runs_root), run_dir, STOP_LEFT_UNCHECKED)
+
+
+@pytest.mark.parametrize("body, holds", [(None, False), (b"", True), (b'{"launched": true}', True), (b"junk", True),
+                                         (b'{"launched": 0}', True), (b"[]", True)],
+                         ids=["written-false", "old-empty", "true", "junk", "not-a-bool", "not-an-object"])
+def test_next187b_s4_the_marker_keeps_launched_and_fails_closed(runs_root, body, holds):
+    """With the engine gone and no tool-pgids: only a marker that says no tools had been launched clears; an old empty one,
+    junk, or `launched` true keeps it (N-3 after a restart: the missing tool-pgids cannot be checked)."""
+    run_dir = marked_run(runs_root, dead_pid())
+    if body is not None:
+        (run_dir / STOP_MARKER).write_bytes(body)
+    m = restarted(runs_root)
+    if holds:
+        assert_holds(m, run_dir, STOP_LEFT_UNCHECKED)
+    else:
+        assert json.loads((run_dir / STOP_MARKER).read_text()) == {"launched": False}
+        assert_clears(m, run_dir)
+
+
+def test_next187b_s4_the_marker_is_written_with_launched_and_replaces_an_old_body(tmp_path):
+    import os
+    manager_module._mark_stop_unconfirmed(tmp_path, True)
+    assert json.loads((tmp_path / STOP_MARKER).read_text()) == {"launched": True}
+    manager_module._mark_stop_unconfirmed(tmp_path, False)
+    assert json.loads((tmp_path / STOP_MARKER).read_text()) == {"launched": False}
+    assert (os.lstat(tmp_path / STOP_MARKER).st_mode & 0o777) == 0o600
+    assert manager_module._marker_launched(tmp_path) is False
+    (tmp_path / STOP_MARKER).unlink()
+    assert manager_module._marker_launched(tmp_path) is True                # no marker, or unreadable: launched
+
+
+def test_next187b_tools_unchecked_gives_no_restart_advice():
+    """pen 03:0x (ui-1's NIT d): since 187 a restart only leads to the marker's STOP_LEFT_UNCHECKED refusal, so TOOLS_UNCHECKED
+    no longer offers it: check by hand, the runbook's by-hand step."""
+    assert manager_module.TOOLS_UNCHECKED == ("a stopped scan's tools cannot be checked: check by hand that none is still "
+                                              "running (the runbook's by-hand step)")
+    for note in (manager_module.TOOLS_UNCHECKED, STOP_LEFT_UNCHECKED, STOP_LEFT_RUNNING, manager_module.TOOL_LEFT_RUNNING):
+        assert "restart" not in note
