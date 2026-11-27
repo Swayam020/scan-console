@@ -140,7 +140,8 @@ def _args(inner):
 BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScreen", "stoppingScreen", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
             "noAnswerScreen", "refusedScreen", "chooseScreen", "askScreen", "coverScreen", "coverCard", "ranScreen",
             "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine",
-            "ownRunScreen", "liveHref", "firstRunScreen", "gridFacts")          # B1 (27 Nov): the carbon look's builders
+            "ownRunScreen", "liveHref", "firstRunScreen", "gridFacts", "byHand",        # B1 (27 Nov): the carbon look's builders
+            "notStartedScreen")                                                  # NEXT 172 (2)
 SAFE_CALLS = ("esc",) + BUILDERS
 
 
@@ -550,5 +551,12 @@ def test_a_failed_stop_shows_its_sentence_and_no_start():
     assert stmts[3].startswith("return ph === 'running' ? runCard(st, true)")
     failed = _function_body(page, "stopFailedScreen")
     assert "${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}" in failed
-    assert "Find it under Runs in the menu: its run page says how to stop it by hand." in failed
+    assert "No new scan starts until it is gone. ${byHand(st)}</p>" in failed and "Runs in the menu" not in page   # item 6
+    hand = _function_body(page, "byHand")
+    assert "Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>." in hand
+    assert '<a href="/runs/${esc(encodeURIComponent(site))}/${esc(encodeURIComponent(id))}">Its run page</a> says the same.' in hand
+    assert "if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\\'s <code>engine.pid</code>" in hand
+    assert "callBtn" not in hand and "data-call" not in hand and "<button" not in hand
+    run_html = (REPO / "app/templates/run.html").read_text()      # the words are the run page's own
+    assert "Stop it by hand:\n  <code>kill -INT</code> the pid in <code>runs/{{ site }}/{{ run_id }}/engine.pid</code>." in run_html
     assert "callBtn" not in failed and "data-call" not in failed and "<button" not in failed

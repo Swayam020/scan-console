@@ -288,7 +288,8 @@ function stepOf(st, refused) {
   if (!a) return { cur: 1, stop: true };
   if (s === 'ask') return { cur: 2, stop: false };
   if (s === 'choose') return { cur: 1, stop: false };
-  if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : { cur: 4, stop: false };
+  if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : st.run ? { cur: 4, stop: false }
+    : { cur: 3, stop: true };                        // NEXT 172 (2): no saved state: Scanning stopped, never every step done
   return { cur: 1, stop: true };                      // refused: step 1 stopped
 }
 function stepsHTML(st, refused) {
@@ -320,7 +321,14 @@ function stoppingScreen(word) {
 }
 // the server's own sentence (stop_note), and where to find the run; no call button while it holds
 function stopFailedScreen(st) {
-  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. Find it under Runs in the menu: its run page says how to stop it by hand.</p></div></section>`;
+  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
+}
+// item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the run page's and the Stop's own words
+// (run.html, uistop.js), with a direct link to that run's page when the state names the run; else the words alone
+function byHand(st) {
+  const site = typeof st.site === 'string' && st.site ? st.site : null, id = typeof st.run_id === 'string' && st.run_id ? st.run_id : null;
+  if (!site || !id) return 'Stop it by hand: <code>kill -INT</code> the pid in that run\'s <code>engine.pid</code>, in its folder under <code>runs/</code>.';
+  return `Stop it by hand: <code>kill -INT</code> the pid in <code>runs/${esc(site)}/${esc(id)}/engine.pid</code>. <a href="/runs/${esc(encodeURIComponent(site))}/${esc(encodeURIComponent(id))}">Its run page</a> says the same.`;
 }
 // "nothing scanned yet": no site on this console has a run folder (ctx.sites, /api/sites); never guessed from one site
 // review SHOULD-2: PAGE_CTX.sites is read once, at load; a scan seen running or ran in this load is a run too, so the first-run
@@ -363,7 +371,14 @@ function chooseScreen(a) {
 }
 function ranScreen(st) {
   const a = st.answer;
+  // NEXT 172 (2): the engine exited before it saved this run's first state (an answered slot runs no engine; st.run is null with
+  // no run folder or no readable run.json). Never "Open the report" over it: the scan did not start. The slot is free, so a
+  // new scan is offered, the same call as the start screen's
+  if (!st.run) return notStartedScreen();
   return st.run && st.run.state === 'running' ? runCard(st, true) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
+}
+function notStartedScreen() {
+  return `<section class="panel sc-msg sc-bad" data-testid="not-started"><div class="panel-b"><h2>The scan did not start</h2><p>The scan engine stopped before it saved anything for this scan, so there is no report of it.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
 }
 function banners(a) {
   return `${list(a.asked_again).length ? `<div class="sc-banner" role="status">${each(a.asked_again, (line) => `<p>${esc(line)}</p>`)}</div>` : ''}${a.widened ? `<div class="sc-banner"><p>was <span class="mono">${esc(list(a.widened.was).join(', '))}</span> → now <span class="mono">${esc(a.widened.now)}</span></p></div>` : ''}`;

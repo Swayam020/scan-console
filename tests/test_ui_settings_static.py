@@ -144,6 +144,7 @@ WIN = {"id": "eng-1", "from": "2026-11-12T14:30:00+05:30", "to": "2026-11-30T14:
 CASES = {
     "no engagement": {"engagement": {}, "siem": "none"},                       # feedview None -> feed.js {}
     "unreadable engagement": {"engagement": {"id": "eng-1", "from": None, "to": None}, "siem": "none"},
+    "window, no id": {"engagement": {k: v for k, v in WIN.items() if k != "id"}, "siem": "none"},   # review NIT: no id is unread too
     "window, no approver field": {"engagement": WIN, "siem": "none"},          # every real feed today
     "empty-string approver": {"engagement": {**WIN, "approver": ""}, "siem": "none"},
     "empty approver object": {"engagement": {**WIN, "approver": {"name": "", "role": ""}}, "siem": "none"},
@@ -170,7 +171,7 @@ def _render(tmp_path):
 def test_b_the_page_reads_not_read_for_every_unknown_and_not_set_only_for_a_carried_empty(tmp_path):
     out = _render(tmp_path)
     NR = {"approved": "Not read", "window": "Not read", "windowTile": "Not read"}
-    for case in ("no engagement", "unreadable engagement"):                    # the feed cannot tell these apart: fail closed
+    for case in ("no engagement", "unreadable engagement", "window, no id"):   # the feed cannot tell these apart: fail closed
         assert {k: out[case][k] for k in NR} == NR, (case, out[case])
     w = "2026-11-12T14:30:00+05:30 to 2026-11-30T14:30:00+05:30 IST"
     assert out["window, no approver field"] == {"approved": "Not read", "window": w, "windowTile": w,
