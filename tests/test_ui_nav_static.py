@@ -337,8 +337,9 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     assert "export function readSlot(ctx, then) {" in unc and "if (!ctx || ctx.lan) return stop;" in unc
     assert "export const unconfirmed = (ctx) =>" in unc and "export const stopping = (ctx) =>" in unc
     # r4 (review f8c867ab SHOULD-1): the reader reads every SLOT_MS for as long as it is mounted; again() reads at once
-    assert "const later = () => { if (!gone && !timer) timer = setTimeout(read, SLOT_MS); };" in unc
-    assert "stop.again = () => { clearTimeout(timer); timer = 0; read(); };" in unc
+    # (T08b r6: one shared read for every reader in the tab, the frame's included; every mounted reader's then() fires on a change)
+    assert "const later = () => { if (readers.size && !timer) timer = setTimeout(read, SLOT_MS); };" in unc
+    assert "stop.again = () => { if (me.gone) return; clearTimeout(timer); timer = 0; read(); };" in unc
     # ORed into the frame's own tests, whatever the shown run's state (T07d c), and never on LAN
     assert "const slotHeld = () => !LAN;" in frame
     assert ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN }));" in frame

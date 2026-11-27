@@ -9,7 +9,7 @@
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
-import { said, heldRun, readSlot, whyNot } from './unconfirmed.js';
+import { said, heldNewest, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
 import { siteWhere } from './where.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
@@ -38,8 +38,9 @@ export function mount(host, feed, ctx) {
   // nothing offers a scan; fail closed: every site's newest run, whatever its state, reads the Stop's words (r5; pages/unconfirmed.js)
   const W = () => said(ctx);   // r2: one signal (frame, DOM or slot), the run shown or not
   const newest = (s, r) => Boolean(s && r) && (s.runs || [])[0]?.id === r.id;   // /api/sites: runs newest first (web_ui.py)
-  const held = (s, r) => heldRun(ctx, newest(s, r));
-  const endOf = (s, r, st) => (held(s, r) ? W().end : endWord(st));
+  const held = (s, r) => heldNewest(ctx, newest(s, r));   // r6 (NEXT 164): also before the first slot read answers
+  const endOf = (s, r, st) => (held(s, r) ? heldEnd(ctx) : endWord(st));
+  const H = () => Boolean(heldEnd(ctx));   // r6: the shown run's end word is held (a Stop out, or the slot not read yet)
   const pl = ctx.model.pl;
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./home.css', import.meta.url).href; document.head.appendChild(link);
@@ -96,7 +97,7 @@ export function mount(host, feed, ctx) {
       return w ? `<li class="st-${w}"><span class="dot"></span><b>${label}</b><span>${w === 'stopped' && W() ? W().step : STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
       : Object.entries(s.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent').map(([a, c]) => { const ok = ['checked', 'partly checked'].includes(c?.word);
         return `<li class="st-${ok ? 'done' : 'stopped'}"><span class="dot"></span><b>${esc(AREA_WORDS[a])}</b><span>${esc(c?.word || 'not checked in this scan')}</span></li>`; }).join('');
-    return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(W() ? W().end : endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
+    return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(heldEnd(ctx) ?? endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
       <ul class="hm-steps">${rows}</ul>${byName.size && W() ? `<p class="quiet small">${W().step === 'stopping' ? 'The Stop is waiting for its answer: a step marked stopping' : 'The Stop did not confirm: a step marked not confirmed'} may still be running, and what it would have found is not checked, never none.</p>` : byName.size ? `<p class="quiet small">A step marked stopped was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
   }
   function scoreSlot() {
@@ -108,7 +109,7 @@ export function mount(host, feed, ctx) {
   function kicker() {
     const run = feed.state.run || {};
     const where = `${esc(siteWhere(ctx, feed))}.`;   // Q8: a range said once; "range not read" for an unread scope (pages/where.js)
-    if (W() && run.started) return `<p class="hm-kicker">${where} Started ${esc(fmtTime(run.started))}. <b class="hm-end">${esc(W().end)}</b></p>`;   // before live: fail closed
+    if (H() && run.started) return `<p class="hm-kicker">${where} Started ${esc(fmtTime(run.started))}. <b class="hm-end">${esc(heldEnd(ctx))}</b></p>`;   // before live: fail closed (r6: and before the first slot read)
     if (feed.state.phase.live) return `<p class="hm-kicker">${where} Scanning now, started ${esc(fmtTime(run.started))}.</p>`;
     if (run.state === 'idle' || !run.started) return `<p class="hm-kicker">${where}</p>`;
     const t = run.finished ? took(run.started, run.finished) : '';
@@ -208,13 +209,13 @@ export function mount(host, feed, ctx) {
     if (gone) return;
     const site = (ctx.sites || []).find((x) => x.site === ctx.site), many = (ctx.sites || []).length > 1;
     const html = `<div class="page pg-home">
-      <div class="page-head"><div><h1>Home</h1><p>Every network this console scans, from its latest ${W() ? '' : 'finished '}scan.</p></div>${ctx.lan || W() ? '' : '<button class="btn primary es-go" type="button" data-scan-now>Scan this network</button>'}</div>
+      <div class="page-head"><div><h1>Home</h1><p>Every network this console scans, from its latest ${H() ? '' : 'finished '}scan.</p></div>${ctx.lan || actionsOff(ctx) ? '' : '<button class="btn primary es-go" type="button" data-scan-now>Scan this network</button>'}</div>
       <div class="hm-top"><div class="hm-head">${kicker()}${headline()}${lede()}</div>${scoreSlot()}</div>
       ${liveStrip()}
       <div class="hm-cols">
         <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">${esc(site?.display_name || ctx.site)} · ${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${attention()}<a class="btn small" href="#/fix">The whole plan</a></section>
         <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${numbers()}</section>
-        <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">each from its latest ${W() ? '' : 'finished '}scan</p><div class="hm-cards">${(ctx.sites || []).map(card).join('')}
+        <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">each from its latest ${H() ? '' : 'finished '}scan</p><div class="hm-cards">${(ctx.sites || []).map(card).join('')}
         ${ctx.lan ? '' : '<section class="panel hm-card hm-more"><b>Another network</b><p class="quiet">Plug this machine into another network and scan it: it gets its own card here.</p></section>'}</div>
           <div class="hm-scans"><h3>Scans</h3>${scans()}</div></section></div></div>`;
     if (html !== last) { last = html; host.innerHTML = html; }

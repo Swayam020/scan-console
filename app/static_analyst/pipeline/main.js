@@ -15,7 +15,7 @@ const presetByValues = () => null;
 const rateKeyFor = () => null;
 
 const AFTER = new Set(['vulns', 'analyse', 'analyst', 'report']);            // grouping only: "after the scan" steps
-import { said, readSlot } from '/static/ui/pages/unconfirmed.js';
+import { said, heldEnd, readSlot } from '/static/ui/pages/unconfirmed.js';
 const ENDED = ['done', 'failed', 'skipped', 'stopped'];
 const WORD = { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed', skipped: 'Skipped', stopped: 'Stopped' };
 const RUN_WORD = { idle: 'Waiting to start', running: 'Running', done: 'Done', partial: 'Finished, partly', stopped: 'Stopped' };
@@ -53,8 +53,10 @@ export function mount(host, feed, ctx) {
   // SAFETY T08b (r2): while a Stop is out (not confirmed, or its answer still coming; pages/unconfirmed.js said(), which holds the
   // frame's DOM test for a view mounted without ctx.stopFailed), this run never reads stopped / ended / finished
   const W = () => said(ctx), unc = () => Boolean(W());
+  // r6 (NEXT 164): the run's end words are held until the first slot read answers too (Checking…; pages/unconfirmed.js heldEnd)
+  const HE = () => heldEnd(ctx), held = () => Boolean(HE());
   const eng = (r) => (unc() && r ? `What the engine wrote: ${r}` : r);   // SHOULD-3: the engine's own text, labelled, never a UI "stopped"
-  const runWord = (st) => (unc() && st !== 'running' && st !== 'idle' ? W().end : RUN_WORD[st] || st);
+  const runWord = (st) => (held() && st !== 'running' && st !== 'idle' ? HE() : RUN_WORD[st] || st);
   const stWord = (st) => (unc() && st === 'stopped' ? W().step.charAt(0).toUpperCase() + W().step.slice(1) : WORD[st] || st);
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./style.css', import.meta.url).href; document.head.appendChild(link);
@@ -377,7 +379,7 @@ export function mount(host, feed, ctx) {
       <pattern id="ap-hatch" patternUnits="userSpaceOnUse" width="5" height="5" patternTransform="rotate(45)"><rect width="1.4" height="5" style="fill:var(--warn)" opacity=".55"/></pattern></defs>`;
     const segState = (s) => (['done', 'failed', 'running'].includes(s.state) ? 'lit' : s.state === 'stopped' ? 'stopped' : s.state === 'skipped' ? 'skipped' : 'queued');
     const endSt = V.run.state === 'done' ? 'done' : V.run.state === 'partial' ? 'partial' : V.run.state === 'stopped' ? 'stopped' : 'open';
-    const endWord = runLive() ? 'Not reached yet' : V.run.stopT != null ? `Stopped by analyst · ${clock(V.run.stopT)}` : `${runWord(V.run.state)}${V.run.finished && !unc() ? ` · ${fmtClockTime(V.run.finished)}` : ''}`;
+    const endWord = runLive() ? 'Not reached yet' : V.run.stopT != null ? `Stopped by analyst · ${clock(V.run.stopT)}` : `${runWord(V.run.state)}${V.run.finished && !held() ? ` · ${fmtClockTime(V.run.finished)}` : ''}`;
     if (!g.vertical) {
       const { ty, nodes } = g;
       const firstAfter = ST.findIndex((s) => AFTER.has(s.name));
@@ -493,14 +495,14 @@ export function mount(host, feed, ctx) {
       const h = S.audit.find((x) => keyOf(x) === acts.held[0]);
       E.now.innerHTML = `<span class="ap-now-k">Waiting for you</span><span class="ap-now-none"><span class="mono">${esc(h?.tool || '')}</span> is held before it runs (Next up, below); the replay is paused</span>`;
     } else if (V.noGuard) {
-      E.now.innerHTML = `<span class="ap-now-k">${st === 'running' ? 'Executing now' : unc() ? W().end : 'Run ended'}</span><span class="ap-now-none">Guard log not in this recording: the commands are not listed</span>`;
+      E.now.innerHTML = `<span class="ap-now-k">${st === 'running' ? 'Executing now' : held() ? HE() : 'Run ended'}</span><span class="ap-now-none">Guard log not in this recording: the commands are not listed</span>`;
     } else if (st === 'running') {
       E.now.innerHTML = `<span class="ap-now-k">Executing now</span><span class="ap-now-none">${run.length ? `No command running for ${esc(run[0].name)}` : 'Waiting for the next stage'}</span>`;
     } else if (st === 'idle') {
       E.now.innerHTML = `<span class="ap-now-k">Executing now</span><span class="ap-now-none">Nothing yet: the run has not started</span>`;
     } else {
       const fin = V.run.stopT != null ? `${clock(V.run.stopT)}, stopped by analyst` : V.run.finished ? fmtTime(V.run.finished) : '';
-      E.now.innerHTML = `<span class="ap-now-k">${unc() ? W().end : 'Run ended'}</span><span class="ap-now-none">${fin && !unc() ? `at ${esc(fin)} · ` : ''}${plural(V.audit.filter((a) => !a.analyst).length, 'command')} approved</span>`;
+      E.now.innerHTML = `<span class="ap-now-k">${held() ? HE() : 'Run ended'}</span><span class="ap-now-none">${fin && !held() ? `at ${esc(fin)} · ` : ''}${plural(V.audit.filter((a) => !a.analyst).length, 'command')} approved</span>`;
     }
     const chips = [];
     for (const s of V.stages.filter((x) => x.state === 'failed')) chips.push(`<button type="button" class="ap-chip" data-s="failed" data-go="${esc(s.name)}" title="${esc(s.reason || '')}">${markHTML('failed', 12)}<b>${esc(s.name)}</b> failed</button>`);
@@ -653,10 +655,10 @@ export function mount(host, feed, ctx) {
       : canStop ? `<div class="ap-stoprow"><button type="button" class="ap-btn stop" data-ask="stage" data-name="${esc(s.name)}" aria-expanded="${asking}">${markHTML('stopped', 11)}Stop this stage</button>${SOON}<span class="ap-dim">Ends <span class="mono">${esc(s.name)}</span> now; the scan goes on with the next stage.</span></div>
       ${asking ? `<div class="ap-confirm" role="alertdialog" aria-label="Stop this stage"><p><b>Stop <span class="mono">${esc(s.name)}</span> now, at ${clock(V.clock)}?</b> Skipped: ${lc ? `the running command (<span class="mono">${esc(lc.tool)}</span>) and ` : ''}any <span class="mono">${esc(s.name)}</span> command not started yet; it writes no counts. ${later.length ? `Later stages that read its output get less: ${later.map((x) => `<span class="mono">${esc(x.name)}</span>`).join(', ')}.` : 'No later stage reads its output.'} The guard record and the log get an analyst line.</p><p class="ap-replay-l">In the replay the next stage still starts at its recorded time.</p><div class="ap-cbtns"><button type="button" class="ap-btn stop solid" data-do="stage" data-name="${esc(s.name)}">Stop ${esc(s.name)}</button><button type="button" class="ap-btn" data-cancel>Cancel</button></div></div>` : ''}`
       : (live || V.run.state === 'idle') && s.state === 'queued' ? skipBlock(s)
-      : `<div class="ap-stoprow"><button type="button" class="ap-btn stop" disabled>${markHTML('stopped', 11)}Stop this stage</button><span class="ap-dim">${!live ? (unc() ? `${W().head}.` : 'The run has ended.') : s.skipPending != null ? `Set to be skipped at ${clock(s.skipPending)}.` : 'This stage is not running.'}</span></div>`;
+      : `<div class="ap-stoprow"><button type="button" class="ap-btn stop" disabled>${markHTML('stopped', 11)}Stop this stage</button><span class="ap-dim">${!live ? (unc() ? `${W().head}.` : held() ? HE() : 'The run has ended.') : s.skipPending != null ? `Set to be skipped at ${clock(s.skipPending)}.` : 'This stage is not running.'}</span></div>`;
     const qf = document.activeElement?.matches?.('.ap-leave-q') ? document.activeElement.selectionStart : null;
     const ctlH = `<div class="ap-sec-h"><h3>Control</h3><span class="ap-replay" title="CONTROLS-DESIGN.md: the scanner side (live limit change, stop one command, stop one stage, rate telemetry) is still to be built">Acts on the replay only</span><span class="ap-dim">needs the scanner work in the controls design before it can act on a live scan</span></div>
-      ${!live ? `<p class="ap-empty">${V.run.state === 'idle' ? 'The run has not started.' : unc() ? `${W().head}. ${W().note}` : 'The run has ended: nothing left to control.'}</p>` : ''}
+      ${!live ? `<p class="ap-empty">${V.run.state === 'idle' ? 'The run has not started.' : unc() ? `${W().head}. ${W().note}` : held() ? HE() : 'The run has ended: nothing left to control.'}</p>` : ''}
       <div class="ap-spds">${speed}</div>${stop}${runWide()}`;
     if (setH(E.ctl, ctlH) && qf != null) { const q = E.ctl.querySelector('.ap-leave-q'); if (q) { q.focus(); q.setSelectionRange(qf, qf); } }
   }
@@ -717,7 +719,7 @@ export function mount(host, feed, ctx) {
     const r = meta.run, sc = meta.scope || {};
     E.head.innerHTML = `<div class="ap-d-title"><h2>Run</h2>${pill(V.run.state === 'partial' ? 'failed' : V.run.state === 'idle' ? 'queued' : V.run.state, runWord(V.run.state))}<span class="ap-d-grp mono">${esc(r.id)}</span>${ui.pinned ? `<button type="button" class="ap-follow">Back to following the run</button>` : ''}</div>
       <p class="ap-d-plain"><b>${esc(meta.site?.display_name || meta.site?.id || r.site || '')}</b> · engagement <span class="mono">${esc(meta.engagement?.id || r.engagement || '')}</span> · ${esc(r.profile || '')} profile · range <span class="mono">${esc(r.range || '')}</span></p>
-      <p class="ap-d-does">Started ${esc(fmtTime(r.started))}${V.run.stopT != null ? ` · stopped by analyst at ${clock(V.run.stopT)}` : V.run.finished && !unc() ? ` · finished ${esc(fmtTime(V.run.finished))}` : ''} · scanner <span class="mono">${esc(r.scanner_ip || '')}</span> · ${r.privileged ? 'privileged' : 'not privileged'}</p>
+      <p class="ap-d-does">Started ${esc(fmtTime(r.started))}${V.run.stopT != null ? ` · stopped by analyst at ${clock(V.run.stopT)}` : V.run.finished && !held() ? ` · finished ${esc(fmtTime(V.run.finished))}` : ''} · scanner <span class="mono">${esc(r.scanner_ip || '')}</span> · ${r.privileged ? 'privileged' : 'not privileged'}</p>
       <div class="ap-scope">${[['Allowed', sc.allow], ['Denied', sc.deny], ['Fragile: found, never probed', sc.fragile]].map(([l, v]) => `<div><span>${l}</span>${(v || []).length ? v.map((x) => `<code class="mono">${esc(x)}</code>`).join('') : '<em>none</em>'}</div>`).join('')}</div>`;
     setH(E.ctl, `<div class="ap-sec-h"><h3>Control</h3><span class="ap-replay">Acts on the replay only</span></div><p class="ap-empty">Select a stage for its speed settings, stop and skip. Stop scan is in the header.</p>${runWide()}`);
     E.cmdn.textContent = V.audit.length ? `${plural(V.audit.length, 'entry', 'entries')} in the whole run` : '';

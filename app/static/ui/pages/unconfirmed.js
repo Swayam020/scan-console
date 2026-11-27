@@ -1,4 +1,4 @@
-// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold; r4: read while mounted; r5: the newest run whatever its state): the words a page says while a Stop is out.
+// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold; r4: read while mounted; r5: the newest run whatever its state; r6: one shared read, held until the first read): the words a page says while a Stop is out.
 // A failed stop's run reads "stopped" in the feed and in /api/sites while its tools may still be running; while the Stop's POST is
 // out the feed already reads stopped about 2 s before the answer (manager.py _mark_stopped_quiet, _tools_gone). While either holds,
 // no page says a run stopped, ended or finished, nor offers to scan again: it says the Stop's own words and "not checked".
@@ -37,36 +37,53 @@ const shown = (sel) => typeof document !== 'undefined' && [...document.querySele
 // gone, the stop's tool check still out: TOOLS_GONE_WAIT 2 s + proc.wait 10 s). Its stopping words stand and it reads every 2 s
 // for HOLD_MS from the first clear read; failed or stopping again ends the hold at once. Module-level, as the slot: a page mounted
 // during the hold keeps it. (The server says stopping in that gap too, manager.py quickstart_phase; this is the second guard.)
+// r6 (bundle read 81846442 NITs; pen 21:34): ONE read for every reader in this tab (the frame and the page): one timer and at most
+// one GET in flight, every SLOT_MS while any reader is mounted; a mount or again() reads now. Every mounted reader's then() fires on
+// a change (B2: never a reader that is gone, nor any once all are gone). NEXT 164 (first paint): slotRead() is false until a read
+// has answered; until then a page keeps its actions off and its end words held (heldEnd, actionsOff), and every reader's then()
+// fires on that first answer. A route that never answers keeps them so (fail closed). LAN: no Stop, no read, slotRead() true.
 let slot = { failed: false, stopping: false };
-let clearAt = 0;   // when a stopping slot first read clear (0: no hold)
+let clearAt = 0;      // when a stopping slot first read clear (0: no hold)
+let answered = false; // a read has answered (this page load)
 const SLOT_MS = 2000, HOLD_MS = 15000;
-/** watch the slot for one page mount: every SLOT_MS while mounted; then() re-renders on a change. Returns stop() (call on destroy);
- *  stop.again() reads now (call on stopChanged). LAN: never reads. */
+const readers = new Set();
+let timer = 0, busy = false;
+/** watch the slot for one page mount: every SLOT_MS while mounted (one shared read); then() re-renders on a change. Returns stop()
+ *  (call on destroy); stop.again() reads now (call on stopChanged). LAN: never reads. */
 export function readSlot(ctx, then) {
-  let timer = 0, busy = false, gone = false;
-  const stop = () => { gone = true; clearTimeout(timer); timer = 0; };
+  const me = { then, gone: false };
+  const stop = () => { me.gone = true; readers.delete(me); if (!readers.size) { clearTimeout(timer); timer = 0; } };
   stop.again = () => {};
   if (!ctx || ctx.lan) return stop;
-  const later = () => { if (!gone && !timer) timer = setTimeout(read, SLOT_MS); };   // r4: always, while mounted
-  function read() {
-    timer = 0; if (gone || busy) return;
-    busy = true;
-    import('/static/ui/analyst/scan/stopslot.js').then((m) => m.stopSlot()).then((next) => {
-      busy = false; if (gone) return;
-      if (next && slot.stopping && !next.failed && !next.stopping) {
-        clearAt = clearAt || Date.now();
-        if (Date.now() - clearAt < HOLD_MS) { later(); return; }   // hold: the stopping words stand, read again in 2 s
-      }
-      if (next) clearAt = 0;
-      if (next && (next.failed !== slot.failed || next.stopping !== slot.stopping)) { slot = next; if (then) then(); }
-      later();
-    }, () => { busy = false; later(); });
-  }
-  stop.again = () => { clearTimeout(timer); timer = 0; read(); };   // a read in flight calls later() itself
+  readers.add(me);
+  stop.again = () => { if (me.gone) return; clearTimeout(timer); timer = 0; read(); };   // a read in flight calls later() itself
   stop.again();
   return stop;
 }
+const later = () => { if (readers.size && !timer) timer = setTimeout(read, SLOT_MS); };   // r4: always, while a reader is mounted
+const tell = () => { for (const r of [...readers]) if (!r.gone && r.then) r.then(); };   // B2: only readers still mounted
+function read() {
+  timer = 0; if (busy || !readers.size) return;
+  busy = true;
+  import('/static/ui/analyst/scan/stopslot.js').then((m) => m.stopSlot()).then((next) => {
+    busy = false; if (!readers.size) return;   // B2: every reader gone: no then(), no next read
+    if (!next) { later(); return; }   // unread: the last value stands
+    const first = !answered; answered = true;
+    if (slot.stopping && !next.failed && !next.stopping) {
+      clearAt = clearAt || Date.now();
+      if (Date.now() - clearAt < HOLD_MS) { later(); return; }   // hold: the stopping words stand, read again in 2 s
+    }
+    clearAt = 0;
+    const moved = next.failed !== slot.failed || next.stopping !== slot.stopping;
+    if (moved) slot = next;
+    if (moved || first) tell();
+    later();
+  }, () => { busy = false; later(); });
+}
 
+/** NEXT 164: true once a slot read has answered (loopback); always on LAN (no Stop there, no read). Fails closed: false before that. */
+export const slotRead = (ctx) => Boolean(ctx && (ctx.lan || answered));
+export const CHECKING = 'Checking…';   // the end word before the first slot read answers
 /** true while a Stop did not confirm: the frame's test, its DOM, or the slot (never on LAN: no Stop, no slot read). Fails closed. */
 export const unconfirmed = (ctx) => Boolean((typeof ctx?.stopFailed === 'function' && ctx.stopFailed()) || shown(FAILED) || (ctx && !ctx.lan && slot.failed));
 /** true while a Stop's answer is still coming (and not already failed) */
@@ -78,5 +95,11 @@ export const heldSaid = said;   // the name History / Reports (ui-3) first read;
  *  fails when its tools are not gone, and manager.py _stop_sequence says so before it reads the run's state, so the failed run may
  *  already read done or partial. The caller passes whether the run is its site's newest (/api/sites lists runs newest first). */
 export const heldRun = (ctx, newest) => Boolean(said(ctx)) && newest === true;
+/** NEXT 164: a page's actions (a scan offer, a run-again) are off while a Stop is out or before the first slot read answers */
+export const actionsOff = (ctx) => Boolean(said(ctx)) || !slotRead(ctx);
+/** NEXT 164: the end word that replaces a run's own: the Stop's while one is out, Checking… before the first slot read; else null */
+export const heldEnd = (ctx) => said(ctx)?.end ?? (slotRead(ctx) ? null : CHECKING);
+/** heldRun before the first slot read too: the newest run's end word is held (heldEnd) until the slot has answered */
+export const heldNewest = (ctx, newest) => newest === true && actionsOff(ctx);
 /** model.uncheckedWhy, unless a Stop is out */
 export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);

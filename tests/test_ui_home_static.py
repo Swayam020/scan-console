@@ -56,4 +56,4 @@ def test_the_live_strip_links_to_the_runs_live_dashboard():
 
 def test_lan_home_has_no_scan_button():
     home = _code(HOME.read_text())
-    assert "${ctx.lan || W() ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home   # T08b r2: nor while a Stop is out
+    assert "${ctx.lan || actionsOff(ctx) ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home   # T08b r2: nor while a Stop is out

@@ -6,7 +6,7 @@
 // page says so in two places. "Not checked" is never 0 and never "nothing found"; a level from a version match only says "not confirmed".
 // This page has no scan control: the band keeps Scan this network and Stop; with no scan at all the frame's no-scan page shows instead.
 import { createScene } from '../dash/atlas/scene.js';
-import { said, readSlot, whyNot } from './unconfirmed.js';
+import { said, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
 const SHOW = ['names found', 'the addresses they point to', 'in scope or not', 'services that answer', 'problems found'];
 const END = { done: 'Finished', stopped: 'Stopped', partial: 'Finished, partly', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Not read' };
@@ -69,8 +69,8 @@ export function mount(host, feed, ctx) {
         <span class="in-what">${esc(M.roleLabel(v))} · ${st === 'fragile' ? '' : `${ports} · `}${probs}</span><span class="in-kev">${kev}</span></button></li>`;
   }
   function runLine(s) {
-    const sw = said(ctx);
-    if (sw) return `<span class="in-when">${feed.meta?.run?.started ? `${esc(fmtTime(feed.meta.run.started))} · ` : ''}<b class="in-end warn">${esc(sw.end)}</b></span>`;   // SAFETY T08b: before live, fail closed
+    const he = heldEnd(ctx);   // r6 (NEXT 164): the Stop's word, or Checking… before the first slot read
+    if (he) return `<span class="in-when">${feed.meta?.run?.started ? `${esc(fmtTime(feed.meta.run.started))} · ` : ''}<b class="in-end warn">${esc(he)}</b></span>`;   // SAFETY T08b: before live, fail closed
     if (s.phase.live) return `<span class="at-pill on"><i></i>${esc(s.phase.total ? `Running, step ${s.phase.step} of ${s.phase.total}` : 'Running')}</span>`;
     if (s.run.state === 'idle') return '<span class="at-pill"><i></i>Waiting to start</span>';
     const word = END[s.run.state] || 'Ended', when = feed.meta?.run?.started ? `${esc(fmtTime(feed.meta.run.started))} · ` : '';

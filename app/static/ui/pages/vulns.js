@@ -9,7 +9,7 @@
 // button: the feed carries no first-seen date, and patching is not set up.
 
 import { AREA_WORDS } from '../catalog.js';
-import { said, readSlot, whyNot } from './unconfirmed.js';
+import { said, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
 export function mount(host, feed, ctx) {
   const { ui } = ctx;
@@ -20,7 +20,7 @@ export function mount(host, feed, ctx) {
   document.head.appendChild(link);
 
   const f = { lvl: 'all', kev: false, sure: '', prod: '', q: '' };
-  const k = { feed, model, ui, f, sw: () => said(ctx) };
+  const k = { feed, model, ui, f, sw: () => said(ctx), he: () => heldEnd(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read
 
   host.innerHTML = `<div class="page pg-vulns">
     <div class="page-head"><div><h1>Vulnerabilities</h1><p id="vn-sub">Every known vulnerability (CVE) we matched, on every device, with how sure we are.</p></div>
@@ -189,10 +189,10 @@ export const view = {
       <p>${esc(capFirst(uncheckedWhy(feed.state)))}. An empty list here means not checked, not safe.</p>${also.length ? `<p class="muted">Also not checked in this scan: ${esc(also.join(' · '))}.</p>` : ''}</div></td></tr>`;
   },
   // 3B: the right column of a run that did not check for known vulnerabilities: what this scan checked and what it did not
-  coverage({ feed, model, ui, sw }) {
+  coverage({ feed, model, ui, he }) {
     const { esc } = ui, cov = Object.entries(feed.state.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent' && a !== 'findings');
     const ok = cov.filter(([, c]) => ['checked', 'partly checked', 'recorded by an import'].includes(c?.word)), no = cov.filter(([, c]) => !['checked', 'partly checked', 'recorded by an import'].includes(c?.word));
-    const end = sw?.() ? sw().end : { stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', partial: 'Partly finished' }[feed.state.run?.state];   // T08b
+    const end = he?.() ?? { stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', partial: 'Partly finished' }[feed.state.run?.state];   // T08b
     const li = ([a, c]) => `<li><span>${esc(AREA_WORDS[a])}</span><span class="steel">${esc(c?.word || 'not checked in this scan')}</span></li>`;
     return (ok.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>Checked</h2></div><div class="panel-b"><ul>${ok.map(li).join('')}</ul></div></section>` : '')
       + (no.length ? `<section class="panel vn-cov"><div class="panel-h"><h2>Not checked in this scan</h2>${end ? `<span class="vn-end">${esc(end)}</span>` : ''}</div><div class="panel-b"><ul>${no.map(li).join('')}</ul></div></section>` : '');

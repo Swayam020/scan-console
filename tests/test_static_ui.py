@@ -448,7 +448,7 @@ def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
 
 
 def test_i_a_the_run_again_halves_are_loopback_only():
-    assert "model.ON_LAN || sw ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()   # T08b: nor while a Stop is out
+    assert "model.ON_LAN || actionsOff(ctx) ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()   # T08b: nor while a Stop is out
     assert "M.ON_LAN ? '' : ' Run a full scan to see them.'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
     assert "${M.ON_LAN ? '' : ' Run a full scan to see them.'}" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: back on Live
 
