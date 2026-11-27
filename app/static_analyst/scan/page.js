@@ -2,7 +2,7 @@
 // bundle (/static/ui/analyst/scan/), which the LAN console never mounts, and only frame.js imports it, behind !LAN.
 // The page shows what the engine answered and decides nothing: every value comes from the engine's own object
 // (screen.lines verbatim, all through esc()), every click is one POST through send(), and nothing is ever resent.
-import { getJSON, postForm } from '/static/ui/net.js';
+import { getJSON, postAnswer } from '/static/ui/net.js';
 import { esc } from '/static/ui/model.js';
 
 const STEPS = ['Check network', 'Confirm', 'Scanning'];
@@ -18,6 +18,12 @@ let building = [];                       // the calls of the screen being built;
 let shownId = null;                      // the answer id of the shown screen (P3-ANSWER-BIND-25N)
 let page = null;                         // the mounted page: { refresh }
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
+let refusedLine = '';                    // that refusal's own line from the server ('' = the out-of-date screen's own words)
+// item 9 (pen 28 Nov): a refused click says the server's reason, except the real stale case: a 409 whose line is the stale
+// sentence (manager.py STALE_SCREEN, word for word), or a 403 (an old form token after a console restart). No body, no
+// string detail, or no answer at all keeps the out-of-date screen as it was. One line, whitespace folded, capped, then esc()
+const STALE_LINE = 'This screen is out of date: ask again';
+const LINE_MAX = 200;
 let lastPhase = null, lastStopping = false, lastFailed = false;
 // SAFETY B1-scan r2 (review r1 MUST-1): on a real failed stop the engine exits, the slot frees and the state route reads idle with
 // no stop fields for up to TOOLS_GONE_WAIT (2 s, manager.py) before stop_failed is set. So the button and this page also follow
@@ -112,12 +118,24 @@ async function send(fields) {
   disableCalls();
   const body = new URLSearchParams({ ...fields, token: String(C?.token ?? '') });
   if (ANSWER_BOUND.includes(fields.action)) body.set('answer', String(shownId ?? ''));
-  try { return await postForm('/ui/scan', body); } finally { pending = false; }
+  try { return await postAnswer('/ui/scan', body, 120000); } finally { pending = false; }
 }
-// After a call: read the state once (a 409 running shows the Scanning card; a refused click shows "out of date").
+// The server's line for a refused click, or '' for the out-of-date words; r is send()'s answer: an
+// object with status and json, 'slow' or false
+function refusalLine(r) {
+  if (!r || typeof r !== 'object' || r.status === 403) return '';
+  // every control character or space folds to one space (no regex literal on this page)
+  const d = r.json && typeof r.json === 'object' && typeof r.json.detail === 'string'
+    ? Array.from(r.json.detail, (ch) => (ch <= ' ' ? ' ' : ch)).join('').split(' ').filter(Boolean).join(' ') : '';
+  if (!d || d === STALE_LINE) return '';
+  return d.length > LINE_MAX ? d.slice(0, LINE_MAX - 1) + '…' : d;
+}
+// After a call: read the state once (a 409 running shows the Scanning card; a refused click shows its line or "out of date").
 // Anything but a 2xx or a slow answer is a refused click, a busy answer too.
 function afterCall(r) {
-  clickRefused = r !== true && r !== 'slow';
+  const ok = r === 'slow' || Boolean(r && typeof r === 'object' && r.status >= 200 && r.status < 300);
+  clickRefused = !ok;
+  refusedLine = ok ? '' : refusalLine(r);
   if (page) page.refresh(); else readButton();
 }
 async function onClick(e) {
@@ -295,14 +313,14 @@ function stepsHTML(st, refused) {
   const p = stepOf(st, refused);
   return `<ol class="sc-steps" aria-label="Steps">${each(STEPS, (w, i) => `<li data-s="${i + 1 < p.cur ? 'done' : i + 1 === p.cur ? (p.stop ? 'stopped' : 'now') : 'todo'}"${i + 1 === p.cur ? ' aria-current="step"' : ''}><span class="sc-n">${esc(i + 1)}</span>${esc(w)}${i + 1 === p.cur && p.stop ? '<small>stopped</small>' : ''}</li>`)}</ol>`;
 }
-function screenHTML(st, refused) {
+function screenHTML(st, refused, line = '') {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
   if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});
   // ^ a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2); the slot
   // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
   // A stop still under way (or inside that gap) shows its own card, never a start
   if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen(holdWord());
-  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
+  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen(line) : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
@@ -349,8 +367,8 @@ function firstRunScreen() {
 function startScreen() {
   return firstRun() ? firstRunScreen() : `<section class="panel sc-msg sc-start"><div class="panel-b"><p>One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
 }
-function staleScreen() {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>This screen is out of date: ask again</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+function staleScreen(line = '') {
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(line || STALE_LINE)}</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function noAnswerScreen(st) {
   return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<p class="steel">The last lines of its log:</p><pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
@@ -463,12 +481,14 @@ export function mount(host, ctx) {
   function draw(st) {
     if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
+    const line = refused ? refusedLine : '';
     clickRefused = false;
+    refusedLine = '';
     const next = [];
     building = next;
     let html, stepsHtml;
     try {
-      html = screenHTML(st, refused);
+      html = screenHTML(st, refused, line);
       stepsHtml = stepsHTML(st, refused);
     } catch (err) {
       // a builder threw: one plain line and no call button (the old ones go with the old markup), no resend, no timer

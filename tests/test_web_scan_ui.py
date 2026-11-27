@@ -169,7 +169,8 @@ def test_start_is_202_on_loopback(qs_rig, tmp_path):
     assert qs_rig.launcher.calls[0][1:4] == ["-m", "scanengine.cli", "quickstart"]
     again = qs_rig.post("start")                       # one scan at a time: the slot's run, no site yet
     assert again.status_code == 409
-    assert again.json() == {"error": "running", "site": None, "run_id": run_id}
+    assert again.json() == {"error": "running", "site": None, "run_id": run_id,
+                            "detail": "a scan is starting: one scan at a time"}         # item 9: this console's slot, no site yet
     assert len(qs_rig.launcher.calls) == 1
     gate.touch()
     assert qs_rig.wait_phase("answered")["answer"]["status"] == "ask"
@@ -409,7 +410,8 @@ def test_state_shows_a_run_started_elsewhere(roots, plants, monkeypatch):
         assert (s["run"]["step_name"], s["run"]["step_pct"], s["run"]["step_over"]) == (
             "Finding devices on the network", 40, False)
         r = rig.post("start")
-        assert r.status_code == 409 and r.json() == {"error": "running", "site": SITE, "run_id": OLD_ID}
+        assert r.status_code == 409 and r.json() == {"error": "running", "site": SITE, "run_id": OLD_ID,
+                                                     "detail": f"site {SITE} is already running run {OLD_ID}: one scan at a time"}
         assert launcher.calls == []
     finally:
         launcher.close()
@@ -834,3 +836,34 @@ def test_a_start_while_a_stop_finishes_says_so(qs_rig, monkeypatch):
     assert r.json() == {"error": "running", "site": SITE, "run_id": OLD_ID,
                         "detail": manager_module.STOP_FINISHING}
     assert qs_rig.launcher.calls == []
+
+
+# ---------- item 9 (pen 28 Nov): a busy start says a plain line the page shows, worded as the classic route words it ----------
+@pytest.mark.parametrize("exc, line", [
+    (manager_module.SlotBusy(), "another console's scan is starting: one scan at a time"),
+    (manager_module.RunInProgress(None, None, False), "another console's scan is starting: one scan at a time"),
+    (manager_module.RunInProgress(None, "20261128_010000", True), "a scan is starting: one scan at a time"),
+    (manager_module.RunInProgress(SITE, None, True), "a scan is starting: one scan at a time"),
+    (manager_module.RunInProgress(SITE, OLD_ID, False), f"site {SITE} is already running run {OLD_ID}: one scan at a time"),
+], ids=["slot-busy", "no-names-elsewhere", "no-site-here", "no-run-here", "named"])
+def test_item9_a_busy_start_carries_one_plain_line(qs_rig, monkeypatch, exc, line):
+    def busy(*a, **kw):
+        raise exc
+    monkeypatch.setattr(qs_rig.manager, "start_quickstart", busy)
+    r = qs_rig.post("start")
+    assert r.status_code == 409
+    assert r.json() == {"error": "running", "site": exc.site, "run_id": exc.run_id, "detail": line}
+    assert "None" not in r.json()["detail"]                    # never "site None is already running"
+    assert qs_rig.launcher.calls == []
+
+
+def test_item9_the_busy_line_is_the_classic_route_s_wording():
+    import inspect
+    from app import web_scans
+    src = inspect.getsource(web_scan_ui.scan)
+    assert "known = exc.site is not None and exc.run_id is not None" in src
+    assert "line = str(exc) if known else A_SCAN_STARTING if exc.here is True else ANOTHER_CONSOLE" in src
+    assert '"detail": line})' in src
+    assert web_scan_ui.A_SCAN_STARTING is web_scans.A_SCAN_STARTING and web_scan_ui.ANOTHER_CONSOLE is web_scans.ANOTHER_CONSOLE
+    classic = inspect.getsource(web_scans.create_scan)
+    assert "errors.append(A_SCAN_STARTING if exc.here is True else ANOTHER_CONSOLE)" in classic   # the same rule, both routes
