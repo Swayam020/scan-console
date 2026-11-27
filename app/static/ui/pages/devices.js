@@ -209,7 +209,7 @@ export function mount(host, feed, ctx) {
     tableBusy = false; drawAll();
   });
   $('#dv-q').addEventListener('input', (e) => { f.q = e.target.value.trim().toLowerCase(); tableBusy = false; const rows = info(); drawChips(rows); drawTable(rows); });
-  $('#dv-rows').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.closest('tr')?.click(); });
+  $('#dv-rows').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const r = e.target.closest('tr.click'); if (r) { e.preventDefault(); r.click(); } } });   // item 11: no Enter activation on the drawer's Close
 
   const offs = ['reset', 'device', 'update', 'vuln', 'finding', 'run'].map((ev) => feed.on(ev, ev === 'reset' ? drawAll : schedule));
   let lastTick = 0;
