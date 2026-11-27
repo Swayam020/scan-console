@@ -96,7 +96,9 @@ export const view = {
     }).join('');
 
     const stBar = ST.map((x) => st[x.id] ? `<i class="st-${x.id}" style="flex-grow:${st[x.id]}" title="${esc(x.label)}: ${st[x.id]}"></i>` : '').join('');
-    const stHTML = ST.map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? (feed.state.phase?.live ? '<span class="live-dot"></span>' : '<span class="stat-dot idle"></span>') : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${noDev ? '—' : fmt(st[x.id])}</b></button>`).join('');
+    // T09 stop legend (pen 17:1x): nothing is being checked once a run has ended, so that row (and its live dot) shows only while live or while a device still is (then a still dot, R4)
+    const live = Boolean(feed.state.phase?.live);
+    const stHTML = ST.filter((x) => x.id !== 'checking' || live || st.checking).map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? (live ? '<span class="live-dot"></span>' : '<span class="stat-dot idle"></span>') : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${noDev ? '—' : fmt(st[x.id])}</b></button>`).join('');
 
     return `
       <section class="dv-grp"><h2>What it is</h2>${typeHTML}</section>

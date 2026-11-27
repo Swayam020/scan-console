@@ -85,3 +85,9 @@ def test_review_t09_must_a_fragile_device_reads_a_dash_for_ports_never_0():
     rows = _between(_code(DEVICES.read_text()), "  rows(list, {", "  },\n")
     assert "<td class=\"num hide-sm\">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td>" in rows
     assert 'placeholder="Name, address or CVE id"' in DEVICES.read_text()   # NIT-1: the placeholder fits the box
+
+
+def test_t09_stop_legend_nothing_is_being_checked_once_a_run_has_ended():
+    dv = re.sub(r"(^|\s)//[^\n]*", r"\1", (PAGES / "devices.js").read_text())   # pen 17:1x: the row and its live dot only while live
+    assert "ST.filter((x) => x.id !== 'checking' || live || st.checking).map(" in dv
+    assert "${x.id === 'checking' ? (live ? '<span class=\"live-dot\"></span>' : '<span class=\"stat-dot idle\"></span>') : ''}" in dv
