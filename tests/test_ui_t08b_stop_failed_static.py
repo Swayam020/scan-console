@@ -53,11 +53,20 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     # the slot read (conditions 1-3): loopback only, after the LAN return; 2 s reads for 4 s after mount and while held; an unread
     # answer keeps the last value and reads again; stop() for destroy, stop.again() for stopChanged
     rs = u[u.index("export function readSlot(ctx, then) {"):u.index("export const unconfirmed")]
-    assert "const SLOT_MS = 2000, SETTLE_MS = 4000;" in u
+    assert "const SLOT_MS = 2000, SETTLE_MS = 4000, HOLD_MS = 15000;" in u
     assert rs.index("if (!ctx || ctx.lan) return stop;") < rs.index("import('/static/ui/analyst/scan/stopslot.js')")
     assert "const later = (bad) => { if (!gone && !timer && (bad || slot.failed || slot.stopping || Date.now() < until)) timer = setTimeout(read, SLOT_MS); };" in rs
     assert "if (next && (next.failed !== slot.failed || next.stopping !== slot.stopping)) { slot = next; if (then) then(); }" in rs
     assert "later(!next);" in rs and "}, () => { busy = false; later(true); });" in rs
+    # r3 MUST-1 (review 5b8e8681): a stopping slot that reads clear without failed holds its stopping words and keeps reading every
+    # 2 s for at least 15 s from the first clear read (the gap before stop_failed lands); failed or stopping again ends the hold;
+    # the hold comes before the slot is replaced, and its clock is module-level (a page mounted during the hold keeps it)
+    assert "let clearAt = 0;" in u and "const SLOT_MS = 2000, SETTLE_MS = 4000, HOLD_MS = 15000;" in u
+    assert u.index("let clearAt = 0;") < u.index("export function readSlot(ctx, then) {")
+    hold = ("      if (next && slot.stopping && !next.failed && !next.stopping) {\n        clearAt = clearAt || Date.now();\n"
+            "        if (Date.now() - clearAt < HOLD_MS) { later(false); return; }")
+    assert hold in rs
+    assert rs.index(hold) < rs.index("      if (next) clearAt = 0;\n") < rs.index("if (next && (next.failed !== slot.failed")
     assert "stop.again = () => { until = Date.now() + SETTLE_MS; if (!timer) read(); };" in rs
     assert "const stop = () => { gone = true; clearTimeout(timer); timer = 0; };" in rs
     assert "/api/scan" not in u                                       # the LAN-reachable file names no scan route (P3 pinned 9)
@@ -145,6 +154,7 @@ def test_t08b_changes():
     assert "import { said, readSlot } from './unconfirmed.js';" in c
     assert c.index("${said(ctx) ? said(ctx).change : ['stopped',") < c.index("'This scan stopped before it could be compared")
     assert "${said(ctx) ? `<p class=\"quiet\">${nowDay} · <b class=\"ch-end\">${esc(said(ctx).end.charAt(0).toLowerCase() + said(ctx).end.slice(1))}</b></p>` : END[s.run.state]" in c
+    assert "const unslot = readSlot(ctx, () => { last = ''; render(); });" in c and "destroy() { unslot(); " in c   # r2 mutation run: mount + destroy
     assert "stopChanged() { last = ''; render(); unslot.again(); }" in c
 
 

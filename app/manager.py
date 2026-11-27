@@ -946,7 +946,9 @@ class ScanManager:
         `answered` while an answer is held, else `idle`. The five stop fields are this console's own
         slot's (P2 §7.2: `kind` "quickstart" | "classic", `stoppable` the one predicate `stop_own`
         refuses by, `stopping`, `stop_failed`, `stop_phase` "signalled" | "finishing_report"); for
-        anything else (an outside run, a held answer, idle) None, False, False, False, None. Read
+        anything else (an outside run, a held answer, idle) None, False, False, False, None, except
+        that an idle or answered phase while this console's stop sequence still runs (`_stop_running`,
+        the slot already freed) says `stopping` True and that stop's `kind` (T08b r3). Read
         under the lock, which a stop never holds while it waits."""
         with self._lock:
             run = self._running_locked()
@@ -956,6 +958,12 @@ class ScanManager:
                         **self._stop_fields_locked(run)}
             held = self.last_answer
             left = self._left_fields_locked()              # a failed stop's tool still alive (O-1)
+            if self._stop_running is not None:
+                # T08b r3 (pen ruling, 27 Nov): the engine has exited and its watcher freed the slot, but the
+                # stop's answer is still coming (its tool sweep and _tools_gone): starts are refused for that
+                # reason (StopFinishing), and the reply says it too, never "no stop out", so a page that
+                # reads this gap keeps reading until stop_failed lands or the stop clears. Same keys.
+                left = {**left, "stopping": True, "kind": left["kind"] or self._stop_running["kind"]}
             if held is not None:
                 return {"phase": "answered", "site": held["site"], "run_id": held["run_id"], "here": True,
                         **left}

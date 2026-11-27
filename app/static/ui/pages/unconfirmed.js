@@ -1,4 +1,4 @@
-// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f): the words a page says while a Stop is out.
+// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold): the words a page says while a Stop is out.
 // A failed stop's run reads "stopped" in the feed and in /api/sites while its tools may still be running; while the Stop's POST is
 // out the feed already reads stopped about 2 s before the answer (manager.py _mark_stopped_quiet, _tools_gone). While either holds,
 // no page says a run stopped, ended or finished, nor offers to scan again: it says the Stop's own words and "not checked".
@@ -32,8 +32,13 @@ const shown = (sel) => typeof document !== 'undefined' && [...document.querySele
 // imports it) says whether a stop is out anywhere. Read at mount, again every 2 s for 4 s, and every 2 s while it reads failed or
 // stopping. An unread answer (a failed import, a read error, an answer without a phase) never turns a failed or stopping reading
 // back to false: the last value stands and it reads again in 2 s.
+// r3 (review 5b8e8681 MUST-1): a stopping slot that reads clear, not failed, may be the gap before stop_failed lands (the engine
+// gone, the stop's tool check still out: TOOLS_GONE_WAIT 2 s + proc.wait 10 s). Its stopping words stand and it reads every 2 s
+// for HOLD_MS from the first clear read; failed or stopping again ends the hold at once. Module-level, as the slot: a page mounted
+// during the hold keeps it. (The server says stopping in that gap too, manager.py quickstart_phase; this is the second guard.)
 let slot = { failed: false, stopping: false };
-const SLOT_MS = 2000, SETTLE_MS = 4000;
+let clearAt = 0;   // when a stopping slot first read clear (0: no hold)
+const SLOT_MS = 2000, SETTLE_MS = 4000, HOLD_MS = 15000;
 /** watch the slot for one page mount; then() re-renders on a change. Returns stop() (call on destroy); stop.again() re-reads now
  *  and settles 4 s more (call on stopChanged). LAN: never reads. */
 export function readSlot(ctx, then) {
@@ -47,6 +52,11 @@ export function readSlot(ctx, then) {
     busy = true;
     import('/static/ui/analyst/scan/stopslot.js').then((m) => m.stopSlot()).then((next) => {
       busy = false; if (gone) return;
+      if (next && slot.stopping && !next.failed && !next.stopping) {
+        clearAt = clearAt || Date.now();
+        if (Date.now() - clearAt < HOLD_MS) { later(false); return; }   // hold: the stopping words stand, read again in 2 s
+      }
+      if (next) clearAt = 0;
       if (next && (next.failed !== slot.failed || next.stopping !== slot.stopping)) { slot = next; if (then) then(); }
       later(!next);
     }, () => { busy = false; later(true); });
