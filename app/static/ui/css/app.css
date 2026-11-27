@@ -705,8 +705,11 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 .top .status.live .status-row { flex-direction: column; gap: 1px; }
 .top .status.live .status-row > b, .top .status.live .status-row > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
 .top .ui-stop { flex: none; }
-@media (max-width: 1500px) { .nav .nv-g .cur { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 10px; } }
-@media (max-width: 1280px) { .top { gap: 10px; padding: 0 16px; } .top .status:not(.live) .status-row > span { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 9px; } .top .brand b { display: none; } }
+/* rehearsal Q5: with the site, the status and the Stop's own line all showing, the nav scrolled Platform out of sight at 1440 and 1366;
+   below 1500 px the tabs tighten, and below 1400 px the brand words hide (the mark and the site stay), so every group label stays whole */
+@media (max-width: 1500px) { .nav .nv-g .cur { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 6px; } .nav .nv-caret { margin-left: 5px; } .top .site-pick { flex-basis: 104px; max-width: 104px; } }
+@media (max-width: 1400px) { .top .brand b { display: none; } }
+@media (max-width: 1280px) { .top { gap: 10px; padding: 0 16px; } .top .status:not(.live) .status-row > span { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 6px; } .top .brand b { display: none; } }
 @media (max-width: 1200px) { .top .site-pick { display: none; } }
 @media (max-width: 860px) {
   .app { grid-template-rows: auto minmax(0, 1fr); }
@@ -717,3 +720,13 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
   .top .site-pick { display: flex; }
 }
 @media print { .nav, .nv-menu { display: none !important; } .top .cv { border: 0; color: #121417; } }
+/* the device drawer (no drawer frame; restyled to design-3 tokens, pen 17:2x): the Devices page's carbon parts, words and markup unchanged */
+.drawer-h h2 { font-size: 2.1rem; line-height: 1.05; letter-spacing: -.02em; }
+.drawer-h .mono { font-size: .95rem; letter-spacing: .01em; }
+.drawer-b h3 { font: 650 .75rem/1.4 var(--text); color: var(--faint); letter-spacing: 0; margin: var(--s6) 0 var(--s2); }
+.drawer-b .kv { padding: var(--s3) var(--s4); border: 1px solid var(--rule); border-radius: var(--r); background: var(--glass); }
+.drawer-b .t { border: 1px solid var(--rule); border-radius: var(--r); border-collapse: separate; border-spacing: 0; overflow: hidden; }
+.drawer-b .t td { padding-block: 9px; }
+.drawer-b .t td.mono { font-variant-numeric: tabular-nums; color: var(--ink); }
+.drawer-b .t tr:last-child td { border-bottom: 0; }
+.drawer-b .cve-list > li { padding-block: var(--s3); border-bottom: 1px solid var(--rule); }

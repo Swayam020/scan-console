@@ -262,3 +262,19 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     assert "export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'" in model
     # NIT-6: each pill rule carries its own comment
     assert ".at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }   /* SAFETY T07: stopping (rehearsal Q6) */\n" in css
+
+
+def test_drawer_restyle_and_rehearsal_q5_platform_stays_whole():
+    """Drawer page commit (pen 17:2x: no drawer frame; restyled to design-3 tokens, CSS only, words and markup unchanged) and
+    ui-3's rehearsal Q5: with the site, the status and the Stop's own line all showing, the band's tabs tighten below 1500 px and
+    the brand words hide below 1400 px (the mark and the site stay), so the Platform group label stays whole at 1440/1366/1280."""
+    css = (UI / "css/app.css").read_text()
+    assert ("@media (max-width: 1500px) { .nav .nv-g .cur { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 6px; } "
+            ".nav .nv-caret { margin-left: 5px; } .top .site-pick { flex-basis: 104px; max-width: 104px; } }") in css
+    assert "@media (max-width: 1400px) { .top .brand b { display: none; } }" in css
+    assert "padding: 0 10px; } }" not in css and "padding: 0 9px; } .top .brand b" not in css     # no later rule widens the tabs back
+    assert ".top .site-pick select { width: 100%; text-overflow: ellipsis; }" in css               # the site is cut with an ellipsis, never hidden
+    for rule in (".drawer-b .kv { padding: var(--s3) var(--s4); border: 1px solid var(--rule); border-radius: var(--r); background: var(--glass); }",
+                 ".drawer-b h3 { font: 650 .75rem/1.4 var(--text); color: var(--faint);",
+                 ".drawer-b .t { border: 1px solid var(--rule); border-radius: var(--r);"):
+        assert rule in css
