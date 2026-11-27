@@ -16,9 +16,12 @@ The dry run's header is pinned here too, because `trash=on(Noned)` is what an un
 the line is what an operator reads before agreeing to a plan.
 
 The planted site is the synthetic `lab` under `tmp_path`, its site folder and its run-data root both
-under it through `SCAN_SITES_DIR` / `SCAN_RUNS_DIR`; ages come off the real clock, because the command
-reads `datetime.now()` itself. RFC 5737 addresses only, no network, no real tools, nothing deleted
-outside `tmp_path`.
+under it through `SCAN_SITES_DIR` / `SCAN_RUNS_DIR`. The command reads `datetime.now()` itself, once per call
+(`scanengine/cli.py` cmd_purge), and the apply names its trash folder by that instant's local day
+(`purge_delete.apply`). TEST NEXT 176 (the midnight flake): the trash-forever tests freeze that clock (`clock`,
+`scanengine.cli.datetime` patched, test only) and take DAY from the same instant the apply read, at, just past and
+across a faked midnight; a module-level DAY taken at import named the wrong folder when a run crossed midnight.
+RFC 5737 addresses only, no network, no real tools, nothing deleted outside `tmp_path`.
 """
 import json
 from datetime import datetime, timedelta
@@ -26,7 +29,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from helpers import plant_run
-from scanengine import cli, purge
+from scanengine import cli, purge, purge_delete
 from scanengine.site import DEFAULT_RETENTION, Retention, load_site
 from scanengine.sitelock import LOCK_FILE
 from test_site import make_site, site_config
@@ -40,14 +43,48 @@ RAW = {"ports.xml": "<nmaprun/>\n", "tls/192.0.2.5_443.log": "tls 192.0.2.5:443\
 DERIVED = {"inventory.json": "[]\n"}
 STRAY = {"notes.txt": "an operator note no class covers\n"}
 PLANTED = {**RAW, **DERIVED, **STRAY}
-DAY = datetime.now().astimezone().strftime("%Y-%m-%d")   # the day a purge names its trash folder
+# TEST NEXT 176: the instants the frozen clock is set to, local and naive as datetime.now() returns them; a June day,
+# so no zone's daylight-saving change falls on it
+EVE = datetime(2026, 6, 15, 23, 59, 59, 999999)          # the last instant of 15 June
+MIDNIGHT = datetime(2026, 6, 16, 0, 0, 0)                 # the first of 16 June
+JUST_AFTER = datetime(2026, 6, 16, 0, 0, 0, 1)
 
 
-def ago(days, minutes=0):
-    """A run id `days` and `minutes` before this instant: the command reads the real clock, so an age
-    has to be built off it (tests/test_cli_purge_apply.py:39 does the same)."""
-    return (datetime.now().astimezone()
+def day_of(at) -> str:
+    """The trash folder an apply at `at` makes: its local day, in purge_delete.TRASH_DATE."""
+    return at.astimezone().strftime(purge_delete.TRASH_DATE)
+
+
+def ago(days, minutes=0, at=None):
+    """A run id `days` and `minutes` before `at` (default: this instant on the real clock, which the
+    command reads unless `clock` froze it; tests/test_cli_purge_apply.py:39 does the same)."""
+    return ((at or datetime.now()).astimezone()
             - timedelta(days=days, minutes=minutes)).strftime("%Y%m%d_%H%M%S")
+
+
+class Clock:
+    """What `scanengine.cli.datetime.now()` returns while the `clock` fixture is in force: `at`, set
+    before each command."""
+
+    def __init__(self, at):
+        self.at = at
+
+
+@pytest.fixture
+def clock(request, monkeypatch):
+    """Freeze the clock the command reads (cmd_purge's `datetime.now()`), test only: a datetime whose
+    now() is `clock.at` (with a tz: that instant in it); every other datetime use is the real class's.
+    It starts at the test's `at` parameter when it has one (so the fixture's run ages are off it), else EVE."""
+    callspec = getattr(request.node, "callspec", None)
+    c = Clock(callspec.params.get("at", EVE) if callspec else EVE)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return c.at if tz is None else c.at.astimezone(tz)
+
+    monkeypatch.setattr(cli, "datetime", Frozen)
+    return c
 
 
 def make_lab(tmp_path, monkeypatch, **retention):
@@ -83,14 +120,14 @@ def audit(site_dir) -> list[dict]:
 # --- trash_days: null — the trash keeps its bytes, and an apply survives ---------------------------
 
 @pytest.fixture
-def trash_forever(tmp_path, monkeypatch):
+def trash_forever(tmp_path, monkeypatch, clock):
     """A site that purges raw at 30 days, parks it in the trash, and never expires that trash; two
-    runs of one profile, one 200 days old, one the quota holds."""
+    runs of one profile, one 200 days old, one the quota holds; their ages off the frozen clock."""
     site = make_lab(tmp_path, monkeypatch, raw_days=30, derived_days=365, keep_last=1,
                     trash=True, trash_days=None)
     d = runs_at(tmp_path)
-    old = ago(200)                      # once: two calls a clock-second apart name two different runs (NEXT 111)
-    for run_id in (old, ago(1)):
+    old = ago(200, at=clock.at)         # once: two calls a clock-second apart name two different runs (NEXT 111)
+    for run_id in (old, ago(1, at=clock.at)):
         plant_run(d, run_id, profile="quick", files=dict(PLANTED))
     (d / AUDIT).write_text(SEED, encoding="utf-8")
     return site, d, old
@@ -108,13 +145,18 @@ def test_trash_days_null_loads_as_never_and_leaves_the_other_knobs_alone(tmp_pat
         assert getattr(got, knob) == getattr(DEFAULT_RETENTION, knob)
 
 
+@pytest.mark.parametrize("at", [EVE, MIDNIGHT, JUST_AFTER], ids=["eve", "midnight", "just-after"])
 def test_a_purge_of_a_site_whose_trash_never_expires_runs_twice_and_parks_everything(
-        trash_forever, capsys):
+        at, clock, trash_forever, capsys):
     """`scan purge --site lab` twice, each time dry then `--apply`: both applies exit 0 (an unfixed
     `expire_trash` raised a TypeError comparing a folder's day against None, and a TypeError is no CLI
     refusal), the second dry run because the first apply took the whole plan, and the bytes the first
-    apply parked are still in `.trash` — nothing here had a cap to expire against."""
+    apply parked are still in `.trash` — nothing here had a cap to expire against. TEST NEXT 176: on
+    the frozen clock, at the last instant of a day, at midnight and just past it; DAY is the day of the
+    instant the apply read."""
     _site, site_dir, old = trash_forever
+    assert clock.at == at                                          # the runs were planted off this instant too
+    DAY = day_of(at)
     assert cli.main(["purge", "--site", SITE]) == 0
     said = capsys.readouterr().out
     assert "trash=on(never expires)" in said, said                 # the header, not `trash=on(Noned)`
@@ -205,3 +247,23 @@ def test_a_dry_run_of_a_site_that_purges_nothing_says_so_and_an_apply_deletes_no
     assert [l for l in audit(site_dir) if l["action"] == "purge"] == []
     summaries = [l for l in audit(site_dir) if l["action"] == "purge_summary"]
     assert [s["files"] for s in summaries] == [0]                      # and the log says nothing went
+
+
+def test_next176_an_apply_past_midnight_parks_under_its_own_day_not_the_dry_runs(clock, trash_forever, capsys):
+    """TEST NEXT 176: the dry run at the last instant of 15 June, the apply just past midnight. The apply names the trash
+    folder by the instant it read itself (16 June); nothing is parked under the dry run's day, and the plan, whose hash
+    holds no `now`, is still the apply's to spend. The second pass, on 16 June, finds nothing left to park."""
+    _site, site_dir, old = trash_forever
+    clock.at = EVE
+    assert cli.main(["purge", "--site", SITE]) == 0
+    clock.at = JUST_AFTER
+    assert cli.main(["purge", "--site", SITE, "--apply", "--operator", OPERATOR]) == 0
+    assert day_of(EVE) != day_of(JUST_AFTER)
+    files = tree(site_dir)
+    trash = {p for p, size in files.items() if p.startswith(f"{purge.TRASH}/") and size != "dir"}
+    assert trash == {f"{purge.TRASH}/{day_of(JUST_AFTER)}/{old}/ports.xml",
+                     f"{purge.TRASH}/{day_of(JUST_AFTER)}/{old}/192.0.2.5_443.log"}
+    assert not (site_dir / purge.TRASH / day_of(EVE)).exists()
+    capsys.readouterr()
+    assert cli.main(["purge", "--site", SITE]) == 0
+    assert "totals: 0 files" in capsys.readouterr().out
