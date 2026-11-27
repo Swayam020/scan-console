@@ -273,7 +273,7 @@ async def _refuse(scope: dict, receive, send, status_code: int, message: str,
     read-only 403 only), a browser's own navigation (Accept names text/html) gets the same words as a constant page instead."""
     if page and status_code in _REFUSAL_PAGES and "text/html" in Headers(scope=scope).get("accept", ""):
         await Response(_REFUSAL_PAGES[status_code], status_code=status_code, media_type="text/html; charset=utf-8",
-                       headers={**_REFUSAL_HEADERS, **(headers or {})})(scope, receive, send)
+                       headers={**(headers or {}), **_REFUSAL_HEADERS})(scope, receive, send)   # the page's own headers win (33 review NIT-1)
         return
     await PlainTextResponse(message, status_code=status_code, headers=headers)(scope, receive, send)
 

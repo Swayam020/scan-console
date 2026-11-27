@@ -339,6 +339,8 @@ def test_loopback_instance_still_rejects_a_wrong_host(tmp_path):
     # a LAN address is not accepted on the loopback instance
     lan = client.get("/", headers={"host": f"{LAN}:8765"})
     assert lan.status_code == 400
+
+
 def test_33_a_browser_gets_the_refusal_as_a_page_with_the_same_words(tmp_path):
     """33-client-login-refused: a browser's own navigation (Accept names text/html) gets a constant page around the same words;
     every other caller keeps the plain line. Nothing about the network is on it."""
@@ -386,3 +388,24 @@ def test_33_the_client_views_planned_pages_sit_on_paper_and_the_teams_stay_carbo
     assert ("const paintSurface = (r) => { document.body.dataset.surface = LAN && r === 'planned' ? 'paper' : SURFACE[r] || 'carbon'; };") in frame
     assert "planned: 'carbon'" in frame                                        # the team's planned frame keeps nav-3's carbon
     assert frame.index("const LAN = meta('scan-shape') === 'lan';") < frame.index("const paintSurface = ")   # LAN is set before the first paint
+
+
+def test_33_nit1_the_refusal_pages_own_headers_win_over_a_callers():
+    """33 review NIT-1: a caller's headers never override the page's no-store, nosniff or policy (merge order: the page's last)."""
+    src = Path(security.__file__).read_text()
+    assert "headers={**(headers or {}), **_REFUSAL_HEADERS}" in src and "{**_REFUSAL_HEADERS, **(headers or {})}" not in src
+    import asyncio
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    scope = {"type": "http", "method": "GET", "path": "/ui", "headers": [(b"accept", b"text/html")]}
+    asyncio.run(security._refuse(scope, receive, send, 401, security.AUTH_REQUIRED,
+                                 headers={"Cache-Control": "public, max-age=600", "WWW-Authenticate": security.AUTH_REALM}, page=True))
+    got = {k.decode().lower(): v.decode() for k, v in sent[0]["headers"]}
+    assert sent[0]["status"] == 401 and got["cache-control"] == "no-store" and got["www-authenticate"] == security.AUTH_REALM
+    assert got["content-type"].startswith("text/html") and "default-src 'none'" in got["content-security-policy"]
