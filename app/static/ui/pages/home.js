@@ -89,7 +89,7 @@ export function mount(host, feed, ctx) {
       : Object.entries(s.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent').map(([a, c]) => { const ok = ['checked', 'partly checked'].includes(c?.word);
         return `<li class="st-${ok ? 'done' : 'stopped'}"><span class="dot"></span><b>${esc(AREA_WORDS[a])}</b><span>${esc(c?.word || 'not checked in this scan')}</span></li>`; }).join('');
     return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
-      <ul class="hm-steps">${rows}</ul>${byName.size ? '<p class="quiet small">A step marked stopped was cut short by the Stop: what it would have found is not checked, never none.</p>' : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
+      <ul class="hm-steps">${rows}</ul>${byName.size ? `<p class="quiet small">A step marked stopped was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
   }
   function scoreSlot() {
     if (stopNote()) return thisScan();

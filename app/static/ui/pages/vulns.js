@@ -146,7 +146,7 @@ export const view = {
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
     const { T, n, lvl, maxL, lvRows, kevCves, kevDevs, tier, top, maxP, notRun } = sd;
-    if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui });
+    if (notRun) return `<section class="panel vn-notrun"><div class="panel-h"><h2>Not checked</h2></div><div class="panel-b"><p class="steel">${model.totals(feed.state).devices == null ? 'Devices: not checked in this scan.' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device was', 'devices were')} found.`} ${model.capFirst(model.uncheckedWhy(feed.state))}. There are no known-vulnerability levels, known-exploited counts or products to show. That is not the same as nothing found.</p></div></section>` + view.coverage({ feed, model, ui });
 
     const w = (k) => (100 * k / maxL).toFixed(1);
     const lvlHTML = lvRows.map((l) => { const o = lvl[l], un = o.n - o.sure;
@@ -174,7 +174,7 @@ export const view = {
   // (its findings, by level; Info as "Good to know") and a dashed block that says the vulnerabilities were not checked
   findingRows({ feed, model, ui }) {
     const { esc, sevMark, fmt } = ui, { LEVEL_LABEL, LEVELS, nameOf, capFirst, uncheckedWhy } = model;
-    const fs = feed.state.findings || [], order = [...LEVELS, 'info'];
+    const fs = feed.state.findings || [], order = [...LEVELS, 'unknown', 'info'];   // review 3B MUST: a finding with no level is listed (No score), never dropped
     const who = (f) => { const ds = (f.devices || []).map((h) => { const v = feed.device(h.id); return v ? nameOf(v) : h.name || h.id; }); return `${ds.slice(0, 3).join(', ')}${ds.length > 3 ? ` +${ds.length - 3} more` : ''}`; };
     const groups = order.map((lv) => [lv, fs.filter((f) => (f.severity || 'info') === lv)]).filter(([, l]) => l.length).map(([lv, l]) => {
       const head = lv === 'info' ? '<tr class="vn-grp"><td colspan="5"><span class="conf">Info</span><span class="vn-gn">Good to know · not a problem on its own</span></td></tr>'

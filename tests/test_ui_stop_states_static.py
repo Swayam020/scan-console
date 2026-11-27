@@ -68,3 +68,40 @@ def test_t11b_review_words():
     assert "none could be used as the baseline" in ch and "same range with the same profile" not in ch   # 7f091c79 S2
     sv = (PAGES / "services.js").read_text()
     assert "(${fmt(named.filter((r) => r.version).length)} with a version)" in sv                       # 7f091c79 N1
+
+
+def test_vulns_an_unchecked_run_lists_a_finding_with_no_level_never_drops_it():
+    vn = _code((PAGES / "vulns.js").read_text())    # review 3B MUST: feed.js keeps an odd severity as 'unknown'; sub() counts it
+    rows = vn[vn.index("  findingRows({"):vn.index("  coverage({")]
+    assert "order = [...LEVELS, 'unknown', 'info'];" in rows
+    assert "fs.filter((f) => (f.severity || 'info') === lv)" in rows
+    feed = (REPO / "app" / "static" / "ui" / "feed.js").read_text()
+    assert "export const severityKey = (s) => (SEVERITIES.includes(s) ? s : 'unknown');" in feed
+    model = (REPO / "app" / "static" / "ui" / "model.js").read_text()
+    assert "unknown: 'No score'" in model                                                  # the group's words (LEVEL_LABEL)
+
+
+def test_the_stopped_findings_fixture_carries_a_finding_with_no_level():
+    import ui_fixture
+    assert ui_fixture.ODD_FINDING["severity"] not in ("critical", "high", "medium", "low", "info")
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        run_dir, _ = ui_fixture.plant(Path(d), "stopped_findings")
+        import json
+        fs = json.loads((run_dir / "findings.json").read_text())["findings"]
+    assert ui_fixture.ODD_FINDING in fs
+
+
+def test_stop_words_name_how_the_run_ended_and_what_the_panel_lacks():
+    home = _code((PAGES / "home.js").read_text())    # review 3B SHOULD 2: an interrupted run had no Stop
+    assert "cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}" in home
+    vn = (PAGES / "vulns.js").read_text()             # review 3B SHOULD 3: the list beside it shows finding levels
+    assert "There are no known-vulnerability levels, known-exploited counts or products to show." in vn
+
+
+def test_devices_a_stopped_run_reads_not_checked_from_the_model():
+    dv = _code((PAGES / "devices.js").read_text())   # review 3B NIT 1: Devices already holds the 08-stop-devices frame
+    assert "{ id: 'not-checked', label: 'Not checked', get hint() { return model.capFirst(model.uncheckedWhy(feed.state)); } }" in dv
+    assert "if (ended && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}." in dv
+    assert "st === 'fragile' ? '<span class=\"muted\">Not probed, on purpose</span>'" in dv
+    assert "${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}" in dv
