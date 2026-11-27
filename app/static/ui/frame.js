@@ -204,6 +204,8 @@ const STOP_FAILED = 'The scan did not confirm it stopped';                    //
 // T06b-3 (review MUST-1): a real failed stop settles into the state route as idle (no site, no run_id, stop_failed, a stop_note) once the
 // engine exits and a tool lives on; uistop then hides its failed line but still shows its note. Either one showing is a failed stop (fails closed).
 const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden);
+// SAFETY T07 (rehearsal Q6): the Stop says it is stopping (its own two stopping lines); Live's card says so too, never "Live"
+const stopping = () => [...document.querySelectorAll('.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]')].some((l) => !l.hidden);
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
@@ -559,7 +561,7 @@ async function render() {
     try {
       const mod = await import(`./dash/${VERSION}/main.js`);
       if (route !== 'dashboard' || !host.isConnected) return;
-      viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model });
+      viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping });   // SAFETY T07: Live's step card reads the Stop's own lines too
       if (selected) viz?.highlight?.(selected);
     } catch (err) {
       console.warn('dashboard not ready', err);
@@ -657,7 +659,7 @@ async function mountStop() {
     const mod = await import('/static/ui/analyst/scan/uistop.js');
     stopBox = mod.mount($('#scan-btn'), { site: boot.site.site, runId: boot.run.id, token: TOKEN, live: () => feed.state.phase.live });
     // T06b (Q2): the bar follows the Stop's own lines (uistop.js unchanged; this only watches which line shows)
-    const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => updateStatus()).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
     updateStatus();
   } catch (err) { console.warn('the Stop could not be loaded', err); }
 }

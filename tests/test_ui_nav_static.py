@@ -142,9 +142,10 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     u = frame[frame.index("function updateStatus() {"):]
     assert u.index("if (stopFailed()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
-    assert "new MutationObserver(() => updateStatus()).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame
+    assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
     assert ".top .status.failed #status-text { color: var(--bad); }" in css
-    assert ".top:has(.status.failed) .site-pick, .top:has(.status.failed) .brand b { display: none; }" in css   # the band fits at 1440 (render)
+    assert ".top:has(.status.failed) .brand b { display: none; }" in css and ".top:has(.status.failed) .site-pick" not in css   # the site stays named (T07 NIT)
+    assert "@media (min-width: 861px) { .top .status.failed { flex-basis: 170px; min-width: 140px; } }" in css   # room for the site at 1440; full row at <=860
 
 
 def test_t06b_the_stop_pop_stays_a_bottom_sheet_on_narrow_screens_and_no_menu_covers_it():
@@ -188,9 +189,47 @@ def test_t06b3_the_platform_group_is_named_three_times_and_holds_every_platform_
     """Review NIT-5: PLATFORM is defined once, spread once (loopback nav) and gated once (LAN); every planned page whose group is
     platform is one of its tabs, so the LAN gate (PLATFORM.tabs) closes each of them."""
     frame = FRAME.read_text()
-    assert frame.count("PLATFORM") == 3
+    assert _code(frame).count("PLATFORM") == 3                                 # code only: a comment naming it never counts (T07 NIT)
     plat = frame[frame.index("const PLATFORM = {"):frame.index("const NAV = [")]
     ids = set(re.findall(r"planned\('([a-z-]+)'\)", plat))
     planned = (UI / "pages/planned.js").read_text()
     keys = set(re.findall(r"^  ([a-z-]+): \{ name: '[^']*', group: 'platform'", planned, re.M))
     assert keys and keys <= ids, (keys, ids)
+
+
+def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirmed():
+    """Pen ruling 2 on T06b: Live's step card follows the Stop's own failed line (frame.js stopFailed, passed in ctx; the same
+    one source as the bar), and the frame tells Live when that line changes, since a failed stop changes no feed field."""
+    frame, live = FRAME.read_text(), (UI / "dash/atlas/main.js").read_text()
+    css = (UI / "dash/atlas/style.css").read_text()
+    assert "viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping });" in frame
+    assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); })" in frame
+    assert "const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
+    assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : isLive ?" in live
+    assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : M.clientPhase(s)));" in live
+    assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting);" in live      # no live pulse beside a failed stop or while stopping
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); }," in live
+    assert ".at-pill.bad { color: var(--bad); } .at-pill.bad i { background: var(--bad); }" in css
+
+
+def test_safety_t07_the_run_again_line_is_back_on_live_loopback_only():
+    live = (UI / "dash/atlas/main.js").read_text()
+    assert live.count("Run a full scan") == 1 and "${M.ON_LAN ? '' : ' Run a full scan to see them.'}" in live
+
+
+def test_safety_t07_rehearsal_q6_stopping_and_one_source_for_the_vulnerability_step():
+    """ui-3's rehearsal Q6: while the Stop shows its stopping lines, Live's card says it is stopping (never "Live" / "looking");
+    a vulnerability step the feed calls done whose check left no result (coverage not checked) says "no result", never "done in",
+    so the strip and the card's "not checked" line agree; the step strip names no score."""
+    frame, live = FRAME.read_text(), (UI / "dash/atlas/main.js").read_text()
+    stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
+    assert 'data-stop-line="stopping" hidden>Stopping…</span>' in stop and 'data-stop-line="finishing" hidden>Stopping… finishing the report' in stop
+    assert ("const stopping = () => [...document.querySelectorAll('.ui-stop [data-stop-line=\"stopping\"], .ui-stop [data-stop-line=\"finishing\"]')]"
+            ".some((l) => !l.hidden);") in frame
+    assert "halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
+    assert "s.phase.live && !halting ? ' · looking' : ''" in live
+    assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in live
+    assert ("const noResult = st.name === 'vulns' && st.state === 'done' && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);") in live
+    assert "const word = noResult ? 'no result' : st.state === 'done' ?" in live and "const k = noResult ? 'wait' :" in live
+    assert "analyse: 'Findings'" in live and "'Scoring'" not in live
+    assert ".at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }" in (UI / "dash/atlas/style.css").read_text()

@@ -443,6 +443,7 @@ def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
 def test_i_a_the_run_again_halves_are_loopback_only():
     assert "model.ON_LAN ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()
     assert "M.ON_LAN ? '' : ' Run a full scan to see them.'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "${M.ON_LAN ? '' : ' Run a full scan to see them.'}" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: back on Live
 
 
 def test_n3_the_status_dot_pulses_only_while_live():
@@ -801,7 +802,7 @@ def test_5e_m4_a_ruled_out_row_is_a_tier_and_counts_nowhere():
 
 def test_5e_m5_live_wording_is_gated_on_phase_live():
     assert "feed.state.phase.live ? 'Devices appear here the moment they answer.'" in (UI / "ledger.js").read_text()
-    assert "live ? ' · looking' : ''" in (UI / "dash" / "atlas" / "main.js").read_text()
+    assert "s.phase.live && !halting ? ' · looking' : ''" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: and never while stopping
     settings = (UI / "pages" / "settings.js").read_text()
     assert "found${st.phase.live ? ' so far' : ''}" in settings and "st.phase.live ? 'No networks found yet." in settings
 
