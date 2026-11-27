@@ -492,7 +492,7 @@ function wireTable(kind) {
   };
   document.querySelectorAll('.filter').forEach((b) => b.addEventListener('click', () => { f = b.dataset.f; document.querySelectorAll('.filter').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); draw(); }));
   $('#q').addEventListener('input', (e) => { q = e.target.value.trim().toLowerCase(); draw(); });
-  rows.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.closest('tr')?.click(); });
+  rows.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const r = e.target.closest('tr.click'); if (r) { e.preventDefault(); r.click(); } } });   // item 11: no Enter activation on the drawer's Close
   $('#refresh-btn')?.addEventListener('click', draw);
   draw();
   return draw;

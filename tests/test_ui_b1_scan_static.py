@@ -153,7 +153,7 @@ def test_the_first_run_screen_never_comes_back_after_a_run_in_the_same_load():
     draw = page[page.index("  function draw(st) {", m):]
     first = draw.split("\n")[1].strip()
     assert first == "if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;"
-    assert draw.index("ranHere = true") < draw.index("screenHTML(st, refused)")
+    assert draw.index("ranHere = true") < draw.index("screenHTML(st, refused, line)")
 
 
 def test_one_network_reads_in_the_singular():

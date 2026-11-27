@@ -230,7 +230,7 @@ def test_lan_reachable_files_carry_no_scan_urls():
         raw = f.read_text(errors="replace")
         assert "/ui/scan" not in raw and "/api/scan" not in raw, f
     page = (SCAN_PAGE_DIR / "page.js").read_text()
-    assert "postForm('/ui/scan'" in page and "getJSON('/api/scan/state')" in page
+    assert "postAnswer('/ui/scan'" in page and "getJSON('/api/scan/state')" in page
 
 
 def test_frame_imports_the_scan_page_only_on_loopback():
@@ -1054,7 +1054,7 @@ def test_dashboard_card_links_to_the_live_dashboard():
     assert "data-call" not in own and "callBtn" not in own and "send(" not in own
     users = [f.name for f in list(UI.rglob("*.js")) + list(SCAN_PAGE_DIR.rglob("*.js"))
              if "postAnswer(" in f.read_text() and f.name != "net.js"]
-    assert sorted(users) == ["runstop.js", "uistop.js"], users        # the run page's Stop and the new console's (P2b), both loopback bundle
+    assert sorted(users) == ["page.js", "runstop.js", "uistop.js"], users   # the two Stops (P2b) and the Scan page's click (item 9), loopback bundle
 
 
 # -- T06A review (27 Nov): print keeps the run-state words; every font carries its licence; the CSS fetches nothing outside ----------
