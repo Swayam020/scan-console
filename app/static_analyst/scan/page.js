@@ -4,6 +4,7 @@
 // (screen.lines verbatim, all through esc()), every click is one POST through send(), and nothing is ever resent.
 import { getJSON, postForm } from '/static/ui/net.js';
 import { esc } from '/static/ui/model.js';
+import { mountAdvanced } from '/static/ui/analyst/scan/advanced.js';
 
 const STEPS = ['Check network', 'Confirm', 'Scanning'];
 const KIND = { created: 'created', modified: 'modified' };
@@ -294,11 +295,12 @@ function countLine(n, word) {
 function pageHTML() {
   return `<div class="page sc-page" data-testid="scan-page"><div class="page-head"><div><h1>Scan this network</h1></div></div>
     <div class="sc-steps-host"></div><div class="sc-body" aria-live="polite"></div>
-    <p class="sc-adv"><a href="/scans/new">Advanced: choose range, profile and stages</a></p></div>`;
+    <p class="sc-adv"><a href="#/scan/advanced">Advanced: choose range, profile and stages</a></p></div>`;
 }
 
 // ---------- the page: #/scan ----------
 export function mount(host, ctx) {
+  if (location.hash === '#/scan/advanced') return mountAdvanced(host);     // T03: the Advanced form, its own page under #/scan
   C = ctx;
   style();
   host.innerHTML = pageHTML();

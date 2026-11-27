@@ -101,8 +101,11 @@ REQUEST_API_ALLOWED = {}
 # Exact statements a file may keep although the scan would flag them, with the reason.
 ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();"],      # the site picker reloads the page on the same origin with ?site=
                     # P2-AFTER-START-26N, P2b: the Scan page opens this console's own run on the live dashboard once (same origin, a GET)
-                    "page.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"]}
-HELPERS = ("getJSON", "headOk", "postForm", "postAnswer")     # postAnswer: P2's run-page Stop (loopback bundle only)
+                    "page.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"],
+                    # T03 (pen Q2): the Advanced form opens the run it started on the live dashboard, the same statement
+                    "advanced.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"]}
+# postAnswer: P2's run-page Stop; getPage, postPage: T03's Advanced form (all three loopback bundle only)
+HELPERS = ("getJSON", "headOk", "postForm", "postAnswer", "getPage", "postPage")
 # the exact URL templates a helper may be called with (loopback-only ones are the report POST and the analyst imports)
 URL_OK = (r"'/api/sites'",
           r"`/api/runs/\$\{encodeURIComponent\(boot\.site\.site\)\}/\$\{encodeURIComponent\(boot\.run\.id\)\}/feed`",
@@ -113,7 +116,9 @@ URL_OK = (r"'/api/sites'",
           r"`/api/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(run\.id\)\}/feed`",     # P2b History
           r"`\$\{runBase\(\)\}/report`", r"`\$\{runBase\(\)\}/report\.pdf`",
           r"`/runs/\$\{encodeURIComponent\(ctx\.site\)\}/\$\{encodeURIComponent\(ctx\.runId\)\}/report`",
-          r"'/ui/scan'", r"'/api/scan/state'")             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
+          r"'/ui/scan'", r"'/api/scan/state'",             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
+          # T03: the Advanced form (app/static_analyst/scan/advanced.js): the classic page with only a site and a profile, and its POST
+          r"`/scans/new\?site=\$\{encodeURIComponent\(q\.site\)\}&profile=\$\{encodeURIComponent\(q\.profile\)\}`", r"'/scans'")
 IMPORT_OK = (r"'\./[A-Za-z0-9_./-]+\.js'", r"'\.\./[A-Za-z0-9_./-]+\.js'", r"`\./pages/\$\{route\}\.js`", r"`\./dash/\$\{VERSION\}/main\.js`",
              r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'",
              r"'/static/ui/analyst/scan/uistop\.js'")                # P2b: the new console's Stop (loopback bundle)
@@ -172,7 +177,7 @@ def test_every_request_goes_through_net_js_with_an_allow_listed_url():
         text = f.read_text()
         scan_page = f.parent == SCAN_PAGE_DIR
         if f.name == "net.js":
-            assert text.count("fetch(") == 4, "net.js holds exactly the four helpers' fetch calls"
+            assert text.count("fetch(") == 6, "net.js holds exactly the six helpers' fetch calls"
             continue
         if f.name not in REQUEST_API_ALLOWED:
             scanned = text

@@ -377,7 +377,8 @@ def test_the_page_exports_and_polls_as_the_brief_says():
     for words in ("Nothing was scanned", "The scan command stopped before answering", "This screen is out of date: ask again",
                   "Check again", "Open the report", "/ui?site=${esc(encodeURIComponent(a.site ?? ''))}",
                   "The full scan time depends on how many devices are found", "check code",
-                  "What will be scanned", "What you are agreeing to", "<a href=\"/scans/new\">Advanced: choose range, profile and stages</a>"):
+                  "What will be scanned", "What you are agreeing to",
+                  "<a href=\"#/scan/advanced\">Advanced: choose range, profile and stages</a>"):     # T03: the new console's own form
         assert words in page, words
     grid = _function_body(page, "gridOf")
     assert "a?.screen?.binds" in grid and "a.proposal?.networks" in grid and "b.fragile" in grid and "lines" not in grid
@@ -395,9 +396,11 @@ def test_the_style_uses_tokens_only():
 def test_the_page_imports_only_the_shared_ui_modules():
     page = _page()
     imports = re.findall(r"^import .* from '([^']+)';$", page, re.M)
-    assert sorted(imports) == ["/static/ui/model.js", "/static/ui/net.js"]
+    # T03: and its own Advanced form, beside it in the loopback bundle (/static/ui/analyst/ is app/static_analyst/)
+    assert sorted(imports) == ["/static/ui/analyst/scan/advanced.js", "/static/ui/model.js", "/static/ui/net.js"]
     for ref in imports:
-        assert (REPO / "app" / ref.lstrip("/")).is_file(), ref
+        path = ref.replace("/static/ui/analyst/", "/static_analyst/", 1)
+        assert (REPO / "app" / path.lstrip("/")).is_file(), ref
 
 
 def test_the_out_of_date_screen_says_to_reload_if_it_comes_back():
