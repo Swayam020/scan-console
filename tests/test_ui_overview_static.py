@@ -100,3 +100,15 @@ def test_should1_a_run_that_ended_short_never_reads_as_a_clean_result():
     assert "esc(devs + vul + short + none)" in lede
     head = home[home.index("function headline() {"):home.index("function lede() {")]
     assert "SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'" in head
+
+
+def test_safety_t08_home_before_the_first_scan_keeps_the_overview_layout():
+    em = (REPO / "app" / "static" / "ui" / "empty.js").read_text()   # SAFETY T08 (pen 12:07): the 'home' view only, button(lan) unchanged
+    assert "if (route === 'home') return home(lan);" in em
+    body = em[em.index("function home(lan) {"):em.index("/** The page `route` shows")]
+    assert '<div class="hm-es-go">${button(lan)}</div>' in body and body.count("button(lan)") == 1
+    assert "<link" not in body and "new URL('./pages/home.css', import.meta.url).href" in body   # CSS from JS, no <link> in the markup
+    assert "No scan of this network yet." in body and "no number is guessed" in body
+    assert body.count('<span class="hm-n hm-nc">—</span>') == 1 and body.count("${row(") == 4   # every figure a dash
+    assert ("const button = (lan) => (lan\n  ? '<p class=\"es-lan\">No scan has been run on this network yet. Your security team starts scans from its own console.</p>'\n"
+            "  : `<button class=\"btn primary es-go\" type=\"button\" data-scan-now>${svgIcon('search')}Scan this network</button>`);") in em

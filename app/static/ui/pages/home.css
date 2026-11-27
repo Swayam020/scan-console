@@ -115,3 +115,6 @@
 .pg-home .hm-steps .st-stopped .dot, .pg-home .hm-steps .st-failed .dot { background: var(--high); border-radius: 2px; }
 .pg-home .hm-steps .st-stopped > span:last-child, .pg-home .hm-steps .st-failed > span:last-child { color: var(--high); }
 .pg-home .hm-run .hm-go { margin-top: auto; color: var(--ink); text-decoration: underline; }
+
+/* SAFETY T08: Home before the first scan (empty.js home view): the Scan button under the lede */
+.pg-home .hm-es-go { margin-top: 24px; }
