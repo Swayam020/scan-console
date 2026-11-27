@@ -10,7 +10,9 @@ from scanengine import cli, report
 from test_web_report import ANALYSED, fake_print, post
 from test_web_runs import DONE_ID, SITE, build, plant_run
 
-from app import security, web_analyst, web_runs
+from app import manager as manager_module, security, web_analyst, web_runs
+from app.main import create_app
+from fastapi.testclient import TestClient
 
 OTHER_ID = "20261112_150000"
 REPORT_LINE = "The scan did not confirm it stopped; the report waits until its tools are gone."
@@ -129,7 +131,12 @@ def test_next165_the_routes_read_the_ui_s_fact():
     assert 'return f"The scan did not confirm it stopped; {what} waits until its tools are gone."' in held
     assert 'return f"The stop is still being confirmed; {what} waits until it is."' in held
     assert "if not c.readonly and c.manager is not None and c.manager.stop_out(site, run_id):" in held
-    assert "a restart is the way out" in held and "P2 I-8" in held                      # N2
+    assert "outlives a restart of the loopback console" in held and "P2 I-8" in held      # N2, closed by 165 c's marker
+    # 165 c: the marker, read on BOTH consoles (no readonly test before it), by the LAN feed's own reader, last
+    assert "from app.feedview import stop_unconfirmed" in held and "if stop_unconfirmed(_run_dir(c, site, run_id)):" in held
+    assert held.index("c.manager.stop_out(site, run_id)") < held.index("if stop_unconfirmed(") < held.rindex("return None")
+    tail = held[held.index("if stop_unconfirmed("):]
+    assert "readonly" not in tail and 'return f"The scan did not confirm it stopped; {what} waits until its tools are gone."' in tail
     gate = "if (held := _held(c, site, run_id, {})) is not None:"
     for fn, what, first in ((web_runs.make_report, "REPORT", "c.manager.active()"), (web_runs.run_cves_csv, "CSV", "cli.cves_csv("),
                             (web_runs.report_page, "REPORT", '/ "report.html"'), (web_runs.report_pdf, "REPORT", '/ "report.pdf"'),
@@ -199,7 +206,7 @@ def test_next165b_a_failed_stop_holds_the_report_pages_and_the_analyst_too(tmp_p
 
 
 def test_next165b_a_read_only_console_holds_nothing(tmp_path, monkeypatch):
-    # the LAN instance has no stop state (165 c brings ui-1's marker); its GET report stays as it was
+    # the LAN instance has no in-memory stop state: with no marker (165 c) its GET report stays as it was
     app, _l, client = build(tmp_path, monkeypatch)
     plant_run(tmp_path / "runs", DONE_ID, state="stopped", files={**ANALYSED, "report.html": "<p>old</p>"})
     _failed(app, monkeypatch)
@@ -227,3 +234,78 @@ def test_next165b_n1_the_real_last_stop_failed_path_holds_the_report_until_the_t
     m.last_stop_failed = {**m.last_stop_failed, "launched": False}
     assert post(client, app).status_code == 303 and (run_dir / "report.html").is_file()
     assert m.last_stop_failed is None                                   # the re-check dropped the record
+
+
+FAILED = lambda what: {"detail": f"The scan did not confirm it stopped; {what} waits until its tools are gone."}   # noqa: E731
+
+
+def _marked(run_dir):
+    (run_dir / manager_module.STOP_MARKER).write_text("")
+    assert manager_module.STOP_MARKER == "stop-not-confirmed"
+
+
+def test_next165c_the_marker_holds_every_loopback_route_after_a_restart(tmp_path, monkeypatch):
+    # a fresh console (a restart: no last_stop_failed, no stop out, no slot) over a run folder ui-1's NEXT 162 marked
+    app, _l, client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, state="stopped", files={**ANALYSED, "report.html": "<p>old</p>",
+                                                                           "report.pdf": "%PDF-1.4 old"})
+    fake_print(monkeypatch)
+    _csv(monkeypatch)
+    called = _no_generate(monkeypatch)
+    m = app.state.manager
+    assert m.last_stop_failed is None and m._stop_running is None and m._active is None
+    _marked(run_dir)
+    r = post(client, app)
+    assert r.status_code == 409 and r.json() == FAILED("the report") and called == []
+    assert (run_dir / "report.html").read_text() == "<p>old</p>"
+    for path in ("report", "report.pdf"):
+        r = client.get(f"/runs/{SITE}/{DONE_ID}/{path}")
+        assert r.status_code == 409 and r.json() == FAILED("the report"), path
+    r = client.get(f"/runs/{SITE}/{DONE_ID}/cves.csv")
+    assert r.status_code == 409 and r.json() == FAILED("the CVE list")
+    r = client.post(f"/runs/{SITE}/{DONE_ID}/analyst", data={"token": app.state.console.token}, follow_redirects=False)
+    assert r.status_code == 409 and r.json() == FAILED("the analysis") and not (run_dir / "analyst.status").exists()
+    (run_dir / manager_module.STOP_MARKER).unlink()                     # the marker gone: served again
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/report").status_code == 200
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/cves.csv").status_code == 200
+
+
+def test_next165c_the_lan_console_refuses_the_report_and_pdf_while_marked(tmp_path):
+    # the real LAN instance (its own process, no stop state): the two report routes it serves refuse on the marker
+    runs, sites = tmp_path / "runs", tmp_path / "sites"
+    sites.mkdir()
+    run_dir = plant_run(runs, DONE_ID, state="stopped", files={"report.html": "<p>synthetic report</p>", "report.pdf": "%PDF-1.4 x"})
+    lan = TestClient(create_app(runs, sites, lan_addr="192.0.2.50", lan_password="pw", port=8765), base_url="http://192.0.2.50:8765")
+    lan.auth = ("x", "pw")
+    assert lan.get(f"/runs/{SITE}/{DONE_ID}/report").status_code == 200
+    _marked(run_dir)
+    for path in ("report", "report.pdf"):
+        r = lan.get(f"/runs/{SITE}/{DONE_ID}/{path}")
+        assert r.status_code == 409 and r.json() == FAILED("the report"), path
+        assert "synthetic report" not in r.text
+    other = plant_run(runs, OTHER_ID, files={"report.html": "<p>other report</p>"})
+    assert lan.get(f"/runs/{SITE}/{OTHER_ID}/report").status_code == 200 and other.is_dir()     # another run: unchanged
+
+
+def test_next165c_a_link_or_a_folder_at_the_marker_is_no_marker(tmp_path, monkeypatch):
+    # read exactly as the LAN feed reads it (feedview.stop_unconfirmed: lstat + S_ISREG): a link is no marker, and nothing is followed
+    app, _l, client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, state="stopped", files={**ANALYSED, "report.html": "<p>old</p>"})
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    (run_dir / manager_module.STOP_MARKER).symlink_to(target)
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/report").status_code == 200
+    (run_dir / manager_module.STOP_MARKER).unlink()
+    (run_dir / manager_module.STOP_MARKER).mkdir()
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/report").status_code == 200
+
+
+def test_next165c_the_manager_s_own_marker_write_and_removal_hold_and_free_the_report(tmp_path, monkeypatch):
+    # the manager's own helpers (NEXT 162: written beside last_stop_failed, removed where the record drops), not a planted file
+    app, _l, client = build(tmp_path, monkeypatch)
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, state="stopped", files={**ANALYSED, "report.html": "<p>old</p>"})
+    manager_module._mark_stop_unconfirmed(run_dir)
+    r = client.get(f"/runs/{SITE}/{DONE_ID}/report")
+    assert r.status_code == 409 and r.json() == FAILED("the report")
+    manager_module._unmark_stop_unconfirmed(run_dir)
+    assert client.get(f"/runs/{SITE}/{DONE_ID}/report").status_code == 200
