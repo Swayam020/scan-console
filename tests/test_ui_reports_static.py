@@ -8,6 +8,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 UI = REPO / "app" / "static" / "ui"
 RP = UI / "pages" / "reports.js"
+UNCONF = UI / "pages" / "unconfirmed.js"
 
 
 def _code(text):
@@ -50,7 +51,7 @@ def test_make_report_is_kept_loopback_only():
 def test_the_other_scans_are_read_from_their_own_feeds():
     rp = _code(RP.read_text())
     assert rp.count("getJSON(") == 1
-    assert "snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {} });" in rp
+    assert "snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });" in rp   # NEXT 162 b: + its LAN flag
     lst = _fn(rp, "function list() {", "\n  }\n")
     assert "s.report.html ? `<a href=\"${rb}/report\"" in lst and "'<span class=\"rp-quiet\">No report yet</span>'" in lst
     assert "s && s.ran ? num(s.t.matches) : '—'" in lst                                # not checked is a dash, never 0
@@ -108,7 +109,9 @@ def test_a_report_not_looked_at_yet_is_not_called_missing():
     assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, heldEnd, heldNewest, heldSaid, words } from './unconfirmed.js';"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words } from './unconfirmed.js';"
+HOLD_CALL = "const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id) });"   # NEXT 162 b MUST-1: each run's hold, through the one helper (its loopback branch: heldNewest + own)
+HOLD_LOOP = "  if (!heldNewest(ctx, newest) && !own) return null;"
 
 
 def test_b1_reports_reads_the_one_copy_of_the_stop_test():
@@ -135,22 +138,25 @@ def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
     # r4 MUST-1 (round 3): the NEWEST run whatever its state (a failed stop's run can read done or partial), never by state
     assert "HELD_FROM" not in p
     assert "const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));" in p
-    assert "if (!heldNewest(ctx, true)) return null;" in held                       # r5: a Stop out, or the slot not read yet
+    # NEXT 162 b (L99 re-anchor): every run (the listed ones, then the shown one) through holdOf, whose loopback branch is
+    # heldNewest's newest (r5: a Stop out, or the slot not read yet) or the shown run under its own Stop (ownStop's test): as before
+    assert HOLD_CALL in held and HOLD_LOOP in UNCONF.read_text()
     assert "const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;" in held
-    assert "return { ids: new Set([newest, ownStop() ? ctx.runId : null].filter(Boolean)), failed };" in held
-    assert "const hn = heldNow();\n    heldIds = hn ? hn.ids : new Set(); heldFailed = Boolean(hn && hn.failed);" in p
+    assert "for (const r of [...runs.filter((x) => x.id !== ctx.runId), { id: ctx.runId, state: feed.state.run.state }]) {" in held
+    assert "return ids.size ? { ids, failed: stopFailed() || ids.get(ctx.runId) === 'failed' } : null;" in held
+    assert "const hn = heldNow();\n    heldIds = hn ? hn.ids : new Map(); heldFailed = Boolean(hn && hn.failed);" in p
     assert "sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
     head = _fn(p, "function headline(", "const actions")
     assert head.index("if (state === HELD && !heldFailed)") < head.index("if (state === HELD)") < head.index("if (live)")
     assert "The stop of this scan is <span class=\"hl\">not confirmed</span>: it may still be running." in head
     assert "This scan is <span class=\"hl\">stopping</span>." in head
-    assert "const heldWord = () => (heldFailed ? 'Stop not confirmed' : heldEnd(ctx) ?? 'Stopping…');" in p   # r5: Checking… before the first read
+    assert "const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? 'Stop not confirmed' : holdWords(ctx, k)?.end ?? 'Stopping…'; };" in p   # r5: Checking… before the first read (NEXT 162 b: per run)
     assert "const result = sf ? `<span class=\"rp-state warn\">${esc(heldWord())}</span>` : live ?" in p
     assert "kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class=\"muted\">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>`" in p
     assert "!(sf && (n.kind === 'stopped' || n.kind === 'failed'))" in p            # r7 follow-up: nor "could not finish"
     assert "live || state === HELD || !s.run.finished ? gb(130)" in p
     assert "state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state" in p
-    assert "state === HELD ? `<b class=\"rp-end\">${esc(heldWord())}</b>`" in p
+    assert "state === HELD ? `<b class=\"rp-end\">${esc(heldWord(r.id))}</b>`" in p   # NEXT 162 b: the row's own hold
 
 
 def _held_ids(runs, run_id, failed, stopping, own=False, read=True):
@@ -210,7 +216,7 @@ def test_b1_r5_reports_holds_the_newest_run_until_the_first_slot_read():
     assert "const checking = () => !heldSaid(ctx) && Boolean(words(ctx));" in p     # r7: words(ctx), the checking set
     assert "export const words = (ctx) => said(ctx) ?? (slotRead(ctx) ? null : C);" in u
     held = _fn(p, "function heldNow() {", "const plural")
-    assert "if (!heldNewest(ctx, true)) return null;" in held
+    assert HOLD_CALL in held and HOLD_LOOP in u   # NEXT 162 b re-anchor: heldNewest inside holdOf
     head = _fn(p, "function headline(", "const actions")
     assert head.index("if (state === HELD && checking())") < head.index("if (state === HELD && !heldFailed)")
     chk = head[head.index("if (state === HELD && checking())"):head.index("if (state === HELD && !heldFailed)")]

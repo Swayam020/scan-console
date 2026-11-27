@@ -6,7 +6,7 @@
 import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, heldEnd, heldNewest, heldSaid, words } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words } from './unconfirmed.js';
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
@@ -49,14 +49,20 @@ export function mount(host, feed, ctx) {
   // B1 r5 (r6 MUST-1's class, pen 27 Nov): before the first slot read answers nothing says a Stop is not out, so the newest run is
   // held then too (heldNewest: no Make report, no CSV, no "Finished"); its word is heldEnd's "Checking…" and the first answer draws
   // again. LAN: slotRead() is true there, so the LAN view is unchanged.
-  let heldIds = new Set(), heldFailed = false;
-  const heldWord = () => (heldFailed ? 'Stop not confirmed' : heldEnd(ctx) ?? 'Stopping…');   // Stopping… / Checking…
+  let heldIds = new Map(), heldFailed = false;                     // NEXT 162 b: run id -> its hold (holdOf)
+  const heldWord = (id = ctx.runId) => { const k = heldIds.get(id); return k === 'failed' ? 'Stop not confirmed' : holdWords(ctx, k)?.end ?? 'Stopping…'; };   // Stopping… / Checking…
   const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
+  // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf; on LAN per run, from its own feed's stop flag (the shown run's from
+  // the frame's feed, every listed run's from the feed this page read for it, undefined until read); loopback as before
+  const markOf = (id) => { if (id === ctx.runId) return feed.meta.stop_unconfirmed === true; const v = snaps.get(id); return v && v !== 'failed' ? v.mark === true : undefined; };
   function heldNow() {
-    const failed = stopFailed();
-    if (!heldNewest(ctx, true)) return null;
     const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;
-    return { ids: new Set([newest, ownStop() ? ctx.runId : null].filter(Boolean)), failed };
+    const ids = new Map();
+    for (const r of [...runs.filter((x) => x.id !== ctx.runId), { id: ctx.runId, state: feed.state.run.state }]) {
+      const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id) });
+      if (k) ids.set(r.id, k);
+    }
+    return ids.size ? { ids, failed: stopFailed() || ids.get(ctx.runId) === 'failed' } : null;
   }
   const plural = (n, a, b) => (n == null ? `— ${b}` : `${n} ${n === 1 ? a : b}`);
   const fmtN = (n) => (n == null ? '—' : String(n));
@@ -91,7 +97,7 @@ export function mount(host, feed, ctx) {
     try {
       const snap = await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`);
       const f = createFeed({ snapshot: snap });
-      snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {} });
+      snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
     } catch { snaps.set(run.id, 'failed'); }
     if (!gone) { last = ''; dirty = true; }
   }
@@ -183,7 +189,7 @@ export function mount(host, feed, ctx) {
       const cur = r.id === ctx.runId, state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state;
       const s = cur ? { t: model.totals(feed.state), ran: matchingRan(feed.state), report: have } : got(r.id);
       const why = CUT.includes(state) ? '<span class="rp-why"> · not all checked</span>' : state === 'partial' ? '<span class="rp-why"> · partly</span>' : '';
-      const word = state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${esc(heldWord())}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
+      const word = state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${esc(heldWord(r.id))}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
       const rb = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(r.id)}`;
       const rep = !s || s.report.html === null ? '' : s.report.html ? `<a href="${rb}/report" target="_blank" rel="noopener">Report</a>` : '<span class="rp-quiet">No report yet</span>';   // null: not looked at yet, so nothing is said
       const pdf = s && s.report.pdf ? `<a href="${rb}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
@@ -198,7 +204,7 @@ export function mount(host, feed, ctx) {
     const lan = stats(all.filter((v) => v.service !== 'external'));
     const ran = (live || matchingRan(s)) && lan.rows != null;   // not checked in this scan: the figures read "Not checked", never 0
     const hn = heldNow();
-    heldIds = hn ? hn.ids : new Set(); heldFailed = Boolean(hn && hn.failed);
+    heldIds = hn ? hn.ids : new Map(); heldFailed = Boolean(hn && hn.failed);
     const run = feed.meta.run, sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';
     const stages = s.stages || [], k = stages.filter((x) => x.state === 'done').length;
     const result = sf ? `<span class="rp-state warn">${esc(heldWord())}</span>` : live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : state === 'idle' ? '<span class="rp-state">Waiting to start</span>'

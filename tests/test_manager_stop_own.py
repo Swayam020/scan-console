@@ -1035,6 +1035,32 @@ def test_next162_the_marker_never_follows_a_link_and_an_oserror_is_logged_not_ra
     assert "stop-not-confirmed marker was not removed" in caplog.text and _marker(run_dir).is_dir()
 
 
+def test_next162_b_a_fifo_in_the_markers_place_never_blocks_and_only_a_regular_file_passes(tmp_path, caplog):
+    """NEXT 162 b SHOULD-2 (pen 00:3x): the marker is written under self._lock, so a FIFO of its name must never block: O_NONBLOCK
+    makes a write-only open of a FIFO with no reader fail (ENXIO, logged); with a reader the open succeeds, and fstat on the fd
+    (not a regular file) is logged and nothing is written. Either way the call returns at once and never raises."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    os.mkfifo(_marker(run_dir))
+    done = threading.Event()
+    t = threading.Thread(target=lambda: (manager_module._mark_stop_unconfirmed(run_dir), done.set()), daemon=True)
+    t.start()
+    assert done.wait(5), "the marker's open blocked on a FIFO"         # without O_NONBLOCK this open waits for a reader for ever
+    assert "stop-not-confirmed marker was not written (OSError)" in caplog.text
+    caplog.clear()
+    reader = os.open(_marker(run_dir), os.O_RDONLY | os.O_NONBLOCK)    # a reader: the write-only open now succeeds
+    try:
+        manager_module._mark_stop_unconfirmed(run_dir)
+        assert "stop-not-confirmed marker is not a regular file" in caplog.text
+        assert os.read(reader, 16) == b""                                  # nothing was written into it
+    finally:
+        os.close(reader)
+    flags = manager_module.STOP_MARKER_FLAGS
+    for f in (os.O_WRONLY, os.O_CREAT, os.O_NOFOLLOW, os.O_NONBLOCK):
+        assert flags & f == f
+    assert not flags & (os.O_TRUNC | os.O_APPEND | os.O_RDWR)
+
+
 def test_next162_the_marker_is_written_under_the_lock_beside_the_record_and_dropped_with_it():
     src = Path(manager_module.__file__).read_text()
     seq = src[src.index("    def _run_stop_sequence("):src.index("    def _set_stop_phase(")]
@@ -1044,4 +1070,6 @@ def test_next162_the_marker_is_written_under_the_lock_beside_the_record_and_drop
     left = src[src.index("    def _tool_left_locked("):src.index("    def _run_stop_sequence(")]
     assert "            self.last_stop_failed = None\n            _unmark_stop_unconfirmed(run_dir)" in left
     assert src.count("self.last_stop_failed = None") == 1
-    assert "os.open(run_dir / STOP_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)" in src
+    # NEXT 162 b SHOULD-2 (L99 re-anchor): the same open, its flags named (O_NONBLOCK added: a FIFO never blocks the lock)
+    assert "STOP_MARKER_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK" in src
+    assert "fd = os.open(run_dir / STOP_MARKER, STOP_MARKER_FLAGS, 0o600)" in src

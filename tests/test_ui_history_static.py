@@ -25,7 +25,7 @@ def test_history_is_a_tab():
 def test_history_figures_are_the_feeds_own():
     h = _code(HIST.read_text())
     assert h.count("getJSON(") == 1
-    assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state) });" in h
+    assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });" in h   # NEXT 162 b: + its LAN flag
     assert "const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in h
     assert "    done = runs.filter((r) => FINISHED.includes(r.state));" in h      # B1: in compute(), read again when the Stop changes
     chart = h[h.index("function chart() {"):h.index("function table() {")]
@@ -107,10 +107,15 @@ def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
     assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;" in h
     assert "(r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r)" in h
     comp = h[h.index("function compute() {"):h.index("compute();\n")]
-    assert comp.index("runs = ") < comp.index("if (held) runs = runs.map(") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")
+    assert comp.index("runs = ") < comp.index("runs = runs.map((r, i) => { const hold = holdOf(") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")   # NEXT 162 b
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, heldEnd, heldNewest, heldSaid, words, CHECKING } from './unconfirmed.js';"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING } from './unconfirmed.js';"
+HOLD_CALL = "runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id) });"   # NEXT 162 b MUST-1: each run's hold, through the one helper
+# holdOf's loopback branch: heldNewest's newest run, or the shown run under the frame's own Stop (ownStop's test), as before 162 b
+HOLD_LOOP = ("  const own = shown && Boolean((typeof ctx?.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx?.stopping === 'function' && ctx.stopping()));\n"
+             "  if (!heldNewest(ctx, newest) && !own) return null;\n"
+             "  return unconfirmed(ctx) ? 'failed' : stopping(ctx) ? 'stopping' : 'checking';")
 STOP_FAILED = "const stopFailed = () => unconfirmed(ctx);"
 STOPPING = "const stopping = () => isStopping(ctx);"
 UNCONF = UI / "pages" / "unconfirmed.js"
@@ -137,21 +142,24 @@ def test_b1_a_failed_stop_never_reads_as_stopped():
     h = _code(HIST.read_text())
     assert STOP_FAILED in h and STOPPING in h
     comp = h[h.index("function compute() {"):h.index("compute();\n")]
-    assert comp.index("heldFailed = stopFailed(); held = actionsOff(ctx);") < comp.index("runs = ") < comp.index("if (held) runs = runs.map(")
+    # NEXT 162 b (L99 re-anchor): each run's hold is holdOf's; heldFailed / held are read from the result (loopback: the same values)
+    assert comp.index("runs = ") < comp.index(HOLD_CALL) < comp.index("heldFailed = stopFailed() || runs.some((r) => r.hold === 'failed');")
+    assert "held = actionsOff(ctx) || runs.some((r) => r.state === HELD);" in comp and HOLD_LOOP in UNCONF.read_text()
     # r4 MUST-1 (round 3): the NEWEST run whatever its state (a failed stop's run can read done or partial), never by state
     assert "const HELD = 'held';" in h and "HELD_FROM" not in h
     assert "const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));" in h
     assert "const listed = runs.some((r) => r.id === ctx.runId);" in comp
-    assert "if (held) runs = runs.map((r, i) => (heldNewest(ctx, i === 0 && listed) || (r.id === ctx.runId && ownStop()) ? { ...r, state: HELD } : r));" in comp
+    assert HOLD_CALL in comp and "return hold ? { ...r, state: HELD, hold, was: r.state } : r; });" in comp
     assert "newest first" in (REPO / "app" / "web_ui.py").read_text()               # the list's order: the latest is the first
     for const in ("const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];", "const LIVE = ['running', 'starting'];"):
         assert const in h
     ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
-    assert "if (r.state === HELD) return heldFailed ? '<b class=\"hi-end\">Stop not confirmed</b> <span class=\"hi-why\">· it may still be running</span>'" in ended
+    assert "if (r.state === HELD) return r.hold === 'failed' ? '<b class=\"hi-end\">Stop not confirmed</b> <span class=\"hi-why\">· it may still be running</span>'" in ended
     assert "'<b class=\"hi-end\">Stopping…</b> <span class=\"hi-why\">· not confirmed yet</span>'" in ended
     assert "held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running." in h
-    assert "held ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'" in h
-    assert "`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : stopping() ? 'stopping' : 'being checked'}`" in h
+    assert "held && !ctx.lan ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'" in h   # LAN: no stopping
+    assert "for (const [k, w] of [['failed', 'stop not confirmed'], ['stopping', 'stopping'], ['checking', 'being checked']]) {" in h
+    assert "const nHeld = runs.filter((r) => r.state === HELD && r.hold === k).length;" in h and "if (nHeld) parts.push(`${fmt(nHeld)} ${w}`);" in h
 
 
 def _held(runs, run_id, fed_state, held, own=False):
@@ -214,14 +222,14 @@ def test_b1_r5_history_holds_the_newest_run_until_the_first_slot_read():
         assert line in u
     assert IMPORT in h
     comp = h[h.index("function compute() {"):h.index("compute();\n")]
-    assert "heldFailed = stopFailed(); held = actionsOff(ctx);" in comp
-    assert "heldNewest(ctx, i === 0 && listed) || (r.id === ctx.runId && ownStop())" in comp
+    assert "held = actionsOff(ctx) || runs.some((r) => r.state === HELD);" in comp   # NEXT 162 b re-anchor: holdOf (HOLD_LOOP) as before
+    assert HOLD_CALL in comp and HOLD_LOOP in u
     head = h[h.index("function headline() {"):h.index("function chart()")]
     assert head.index("if (!slotRead(ctx)) return esc(CHECKING);") < head.index("if (!done.length)")
     ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
-    assert ended.index("heldFailed ? '<b class=\"hi-end\">Stop not confirmed</b>") < ended.index("stopping() ? '<b class=\"hi-end\">Stopping…</b>") \
-        < ended.index(": `<b class=\"hi-end\">${esc(heldEnd(ctx))}</b> <span class=\"hi-why\">· ${esc(words(ctx)?.why ?? '')}</span>`;") < ended.index("const word = esc(END[r.state] || r.state);")
-    assert "${heldFailed ? 'stop not confirmed' : stopping() ? 'stopping' : 'being checked'}" in h
+    assert ended.index("r.hold === 'failed' ? '<b class=\"hi-end\">Stop not confirmed</b>") < ended.index("r.hold === 'stopping' ? '<b class=\"hi-end\">Stopping…</b>") \
+        < ended.index(": `<b class=\"hi-end\">${esc(holdWords(ctx, 'checking').end)}</b> <span class=\"hi-why\">· ${esc(holdWords(ctx, 'checking').why)}</span>`;") < ended.index("const word = esc(END[r.state] || r.state);")
+    assert "['checking', 'being checked']" in h and "holdWords = (ctx, kind) =>" in u and "kind === 'checking' ? C : null" in u   # Checking… · C's why
     cmp = h[h.index("function compare() {"):h.index("const ids = done.filter")]
     assert "if (!slotRead(ctx)) return `<p class=\"steel\">${esc(CHECKING)}</p>`;" in cmp
     render = h[h.index("function render() {"):h.index("const onChange")]

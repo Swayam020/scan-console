@@ -660,12 +660,23 @@ const sinceQuery = () => (cursor ? `?since=${encodeURIComponent(cursor)}` : '');
 // TOOLS_GONE_WAIT), so the LAN frame follows the feed for LAN_SETTLE_MS after it first sees the run ended (one small cached request
 // every 2 s; a since= answer is "unchanged")
 const LAN_SETTLE_MS = 30000;
-let lanSettleUntil = 0, lanWasLive = false, lanFlag = false;
-const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live || (LAN && Date.now() < lanSettleUntil) : LIVE.includes(boot.run.state));
+// SAFETY NEXT 162 b SHOULD-1: the flag can land much later. The engine may write stopped and then hang in its post-scan stages,
+// which the stop waits on until post_grace after the SIGINT (manager.py, 120 s), and only a failed force after that writes the
+// flag (about post_grace + the stop's tail: proc.wait 10 s + TOOLS_GONE_WAIT). So after the settle the LAN frame keeps a slow
+// follow (one small cached request every LAN_SLOW_MS) until LAN_SLOW_FOR_MS after it saw the run end, while the shown run is its
+// site's newest and reads stopped or interrupted (pinned against post_grace in test_ui_nav_static)
+const LAN_SLOW_MS = 10000, LAN_SLOW_FOR_MS = 180000;
+let lanSettleUntil = 0, lanSlowUntil = 0, lanWasLive = false, lanFlag = false;
+const lanEnded = () => { lanSettleUntil = Date.now() + LAN_SETTLE_MS; lanSlowUntil = Date.now() + LAN_SLOW_FOR_MS; };
+const shownNewest = () => { const runs = boot.site?.runs || []; return !runs.some((r) => r.id === boot.run?.id) || runs[0].id === boot.run.id; };   // a shown run missing from the boot list is newer than it
+const lanSlow = () => LAN && Date.now() < lanSlowUntil && shownNewest() && ['stopped', 'interrupted'].includes(feed.state.run?.state);
+const lanFast = () => feed.state.phase.live || (LAN && Date.now() < lanSettleUntil);
+const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? lanFast() || lanSlow() : LIVE.includes(boot.run.state));
 function afterLoad(first) {
   if (LAN) {                                           // SAFETY NEXT 162: settle after the end; a flag change redraws every page once
-    const live = feed.state.phase.live; if (lanWasLive && !live) lanSettleUntil = Date.now() + LAN_SETTLE_MS; lanWasLive = live;
-    if (lanUnconfirmed() !== lanFlag) { lanFlag = lanUnconfirmed(); render(); return; }
+    const live = feed.state.phase.live; if (lanWasLive && !live) lanEnded(); lanWasLive = live;
+    // NIT-1: render() redraws every page but does not probe the report, so it is probed here (a later poll may be unchanged)
+    if (lanUnconfirmed() !== lanFlag) { lanFlag = lanUnconfirmed(); render(); if (!feed.state.phase.live) probeReport(); return; }
   }
   stopBox?.update();
   if (!feed.state.phase.live) slotWatch?.again();     // SAFETY T07d: the run reads ended: read the slot now, its stop's answer may be in
@@ -688,7 +699,7 @@ async function poll() {
   } catch (err) {
     if (err && err.message === '400') cursor = '';     // a cursor the server no longer takes: ask for the whole snapshot next
   }
-  if (following()) setTimeout(poll, POLL_MS);
+  if (following()) setTimeout(poll, boot.snapshot && !lanFast() ? LAN_SLOW_MS : POLL_MS);   // NEXT 162 b: the slow follow's pace
 }
 
 // P2b item 5: the shown run's Stop on the top bar (loopback only; the analyst bundle, which LAN never mounts): P2's run-page
@@ -737,7 +748,7 @@ await firstRender;
 probeReport();
 mountStop(); mountSlot();
 if (LAN && boot.snapshot) {                            // SAFETY NEXT 162: a load of an ended run (a reload in the gap) settles too
-  lanWasLive = feed.state.phase.live; lanFlag = lanUnconfirmed(); if (!lanWasLive) lanSettleUntil = Date.now() + LAN_SETTLE_MS;
+  lanWasLive = feed.state.phase.live; lanFlag = lanUnconfirmed(); if (!lanWasLive) lanEnded();
 }
 if (following()) setTimeout(poll, POLL_MS);
 window.__draft.ready = true;
