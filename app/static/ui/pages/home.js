@@ -104,7 +104,8 @@ export function mount(host, feed, ctx) {
     // rehearsal Q8: a site the CLI names "Network <cidr>" already says its range: say it once (whole words, so /2 never matches /24)
     const said = allow.length > 0 && allow.every((c) => words.includes(String(c)));
     const scope = said ? '' : allow.join(' · ');
-    const where = `${esc(name)}${scope ? `, ${esc(scope)}` : ''}.`;
+    // review SHOULD (53df22e7): a scope the console could not read is said so, never left looking like no range at all
+    const where = `${esc(name)}${feed.meta.scope_known === false ? ', range not read' : scope ? `, ${esc(scope)}` : ''}.`;
     if (feed.state.phase.live) return `<p class="hm-kicker">${where} Scanning now, started ${esc(fmtTime(run.started))}.</p>`;
     if (run.state === 'idle' || !run.started) return `<p class="hm-kicker">${where}</p>`;
     const t = run.finished ? took(run.started, run.finished) : '';

@@ -55,6 +55,78 @@ function dashboard(lan) {
   </div></div>`;
 }
 
+// History, Reports and Settings before the first scan (pen 17:4x; frames design-round5-pages 02/03/04-*-empty, card.md
+// "Patterns": empty state). Each keeps its page's layout and classes (ui-3's pages/<page>.css, loaded as the pages load it,
+// plus empty.css for the dashed outlines), every figure is a dash, and the one action is button(lan). empty.js has no feed: a
+// value the page reads from a scan's feed (approver, window, SIEM, the never-touched list) is a dash here, never guessed.
+function pageCss(...names) {
+  for (const n of names) {
+    if (document.querySelector(`link[data-empty-css="${n}"]`)) continue;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet'; link.href = new URL(n === 'empty' ? './empty.css' : `./pages/${n}.css`, import.meta.url).href; link.dataset.emptyCss = n; document.head.appendChild(link);
+  }
+}
+const LV = [['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']];
+
+function history(lan) {
+  pageCss('history', 'empty');
+  const key = LV.map(([k, l]) => `<span class="sev ${k}">${l}</span>`).join('');
+  const ghost = '<div class="hi-col"><div class="hi-bar ghost"></div></div>'.repeat(9);
+  return `<div class="page pg-history es-page" data-empty="history"><div class="hi-main">
+  <div class="hi-head"><p class="hi-kick">History · before the first scan</p><h1>No finished scan of this network yet.</h1><p class="hi-sub">Every scan of this network is listed here, with a chart across them and a compare of any two.</p></div>
+  <section><div class="hi-sec-h"><h2>Across finished scans</h2><span class="hi-key">${key}</span></div><div class="hi-chart" aria-hidden="true">${ghost}</div>
+    <p class="quiet">Confirmed and likely matches per scan, by level. Hatched: not every step of the scan finished. A dash: it did not check for known vulnerabilities.</p></section>
+  <section><div class="hi-sec-h"><h2>Scans</h2><span class="quiet">none yet</span></div><div class="hi-table">
+    <table class="t hi-t"><thead><tr><th><span class="sr-only">Compare</span></th><th>Started</th><th>How it ended</th><th class="num">Devices</th><th class="num">Matches</th><th class="num">Known-exploited</th><th class="num">Took</th><th></th></tr></thead></table>
+    <p class="steel hi-none">No scan of this network yet. The first one is listed here as it runs.</p><div class="ese-go">${button(lan)}</div></div></section>
+  </div><aside class="hi-side"><h2>Compare two scans</h2><p class="steel">Tick two finished scans in the list to compare them.</p><p class="quiet">A compare needs two finished scans of this network; the first one becomes the start of this page.</p></aside></div>`;
+}
+
+function reports(lan) {
+  pageCss('reports', 'empty');
+  return `<div class="pg-reports es-page" data-empty="reports"><div class="page rp-page">
+  <header class="rp-head"><p class="rp-kick">Reports · before the first scan</p><h1>No report yet.</h1><p class="rp-sub">Each finished scan makes a report you can open here and download as a PDF.</p></header>
+  <section class="rp-card ese-dash" aria-label="This scan's report, before the first scan"><h2 class="ese-h">This scan</h2>
+    <p class="steel">Nothing has been scanned on this network yet, so there is nothing to report. The first finished scan puts its report here.</p><div class="ese-go">${button(lan)}</div></section>
+  <aside class="rp-prev"><div class="rp-prev-l">Preview · page 1 of the PDF</div><div class="ese-sheet">Page 1 of the report shows here once a scan has finished.</div></aside>
+  <div class="rp-low"><section class="rp-scans"><div class="rp-sec-h"><h2>Scans of this site</h2></div><p class="steel">No scan folders yet.</p></section>
+    <section class="rp-cover"><h2>What this report checked, and what it did not</h2><p>Said for every report, once a scan has run.</p></section></div>
+  <div class="rp-side"><section class="rp-nsy"><div class="rp-nsy-h"><h2>Scheduled reports</h2><span class="rp-chip">Not set up yet</span></div>
+      <p>No scheduled reports yet. Once repeating scans are on, each report arrives by email and is kept here.</p><p class="rp-next">Next: needs repeating scans (Monitoring) and a mail account.</p></section>
+    <section class="rp-nsy"><div class="rp-nsy-h"><h2>Compliance packs</h2><span class="rp-chip">Not set up yet</span></div>
+      <p>A compliance pack maps this scan's findings to a framework you follow; none is mapped today, so this report makes no compliance claim.</p><p class="rp-next">Next: a pack for the framework you follow.</p></section></div>
+  </div></div>`;
+}
+
+function settings(lan) {
+  pageCss('settings', 'empty');
+  const tile = (l, cls = '') => `<div class="st-tile ${cls}"><b>—</b><span>${l}</span></div>`;
+  const sec = (title, tag, body, cls = '') => `<section class="panel st-sec${cls ? ` ${cls}` : ''}"><div class="panel-h"><h2>${title}</h2>${tag}</div><div class="panel-b">${body}</div></section>`;
+  const row = (k, v) => `<div class="st-row"><span class="k">${k}</span><span>${v}</span></div>`;
+  const later = '<p class="muted st-note">Read from the site with its first scan.</p>';
+  return `<div class="page pg-settings es-page" data-empty="settings"><div class="st-head"><h1>Settings</h1><p>How this site is scanned. You never type a range: the scanner finds its networks itself.</p></div>
+  <div class="st-strip">${tile('networks found by the scanner')}${tile('devices: after the first scan')}${tile('never probed, on purpose', 'frag')}${tile('SIEM, optional add-on', 'txt')}${tile('approved scan window', 'txt wide')}</div>
+  <div class="st-cols">
+    <div class="st-col"><p class="st-kick">What we scan, and what we leave alone</p>
+      ${sec('Networks found', '<span class="chip">No typing needed</span>', '<p class="muted st-note">The networks the scanner finds are listed here once it has run. Read from the site with its first scan.</p>')}
+      ${sec('Never touched', '<span class="chip">—</span>', `<p class="muted st-note">The site's never-touched list shows here with the first scan. Never touched wins: an address on this list is skipped even inside a network that is switched on.</p>`)}
+      ${sec('Devices we never probe', '<span class="chip frag">— found</span>', '<p class="steel st-lead">Fragile devices are found but never probed. The scanner detects them itself; you can add more, never remove its own.</p><p class="muted st-note">Read from the site with its first scan. The scanner marks a device fragile itself, while it scans.</p>', 'grow')}
+      <p class="muted st-note">No scan yet. The networks a scan finds, and the devices it must leave alone, show here after the first scan.</p><div class="ese-go">${button(lan)}</div></div>
+    <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
+      ${sec('Authorisation', '', `${row('Approved by', '—')}${row('Window', '—')}${row('Scans run only', 'Inside this window, on the networks listed here')}${later}`)}
+      ${sec('Scanning', '', `${lan ? '' : row('Simple scan', 'One click on safe defaults <span class="muted">· the button at the top of every page</span>')}${row('Scan speed', 'Automatic <span class="muted">· adapts to your network.</span>')}${row('Fragile devices', 'Left alone, on purpose')}`)}
+      ${sec('SIEM connection', '<span class="chip">Optional add-on</span>', `${row('Status', '—')}<p class="muted st-note">Everything works without it. A SIEM only adds context; its logs never leave your network.</p>${later}`, 'grow')}</div>
+    <div class="st-col"><p class="st-kick">What this console cannot see yet</p>
+      <section class="panel st-sec st-nsy"><div class="panel-h"><h2>Logged-in scan</h2><span class="chip">Not set up</span></div><div class="panel-b">
+        <p class="steel st-lead">Scans here look at devices from the network, without signing in. A logged-in scan reads installed software and patches from inside each device and finds much more.</p>
+        <p class="muted st-note">Next: it needs a read-only login that you create for the scanner. Its password is never shown here.</p></div></section>
+      <section class="panel st-sec st-nsy"><div class="panel-h"><h2>Cloud accounts</h2><span class="chip">Not connected</span></div><div class="panel-b">
+        <p class="steel st-lead">No cloud account is connected, so this console checks nothing inside your cloud services.</p>
+        <p class="muted st-note">Next: the outside scan comes first; reading a cloud account later needs a read-only login you create.</p></div></section>
+      ${sec('Users and access', '', '<p class="muted st-lead">Choose who can scan and who can only view.</p>', 'grow')}</div>
+  </div></div>`;
+}
+
 // Home before the first scan (SAFETY T08, pen 12:07): the Overview's own layout (round 5: a page keeps its layout when empty), every
 // figure a dash, the one action the same button as every other empty page. Its CSS is pages/home.css, loaded the way the pages load
 // theirs (a link made from import.meta.url), so no <link> sits in the markup.
@@ -81,6 +153,9 @@ function home(lan) {
 /** The page `route` shows before this site's first scan. */
 export function emptyHTML(route, { lan }) {
   if (route === 'home') return home(lan);
+  if (route === 'history') return history(lan);
+  if (route === 'reports') return reports(lan);
+  if (route === 'settings') return settings(lan);
   if (route === 'dashboard' || !PAGES[route]) return dashboard(lan);
   const [title, icon, headline, text] = PAGES[route];
   return `<div class="page es-page" data-empty="${route}">
