@@ -32,6 +32,7 @@
 .mp-legend ul { list-style: none; margin: 10px 0 0; padding: 0; }
 .mp-legend li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
 .mp-legend li b { font-weight: 500; font-size: 12px; color: var(--steel); }
+.mp-legend .mp-unsure { font-family: var(--d3-text); font-size: 11.5px; color: var(--faint); }
 .mp-legend li.none { color: var(--faint); }
 .mp-note { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--steel); line-height: 1.45; }
 .mp-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
@@ -45,7 +46,7 @@
 .mp-k.high { color: var(--d3-high); } .mp-k.high::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .mp-k.medium { color: var(--d3-med); } .mp-k.medium::before { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .mp-k.low { color: var(--d3-low); } .mp-k.low::before { border-radius: 50%; }
-.mp-k.unknown { color: #A3AFBE; } .mp-k.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.mp-k.unknown { color: #B3ACA2; } .mp-k.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
 .mp-k.none { color: var(--d3-none); } .mp-k.none::before { border-radius: 2.5px; }
 .mp-k.fragile { color: var(--d3-frag); } .mp-k.fragile::before { border-radius: 50%; background: transparent; border: 1.5px dashed currentColor; box-sizing: border-box; }
 .mp-k.checking { color: var(--steel); } .mp-k.checking::before { border-radius: 50%; background: #6B7598; }
@@ -84,4 +85,5 @@
   .mp-find, .mp-legend, .mp-dev { position: relative; left: auto; right: auto; top: auto; bottom: auto; width: auto; }
   .mp-dev { grid-template-columns: 1fr; gap: 14px; }
   .mp-flat { inset: 0 0 auto 0; height: 440px; padding: 24px; }
+  .mp .at-lab { font-size: 11px; } .mp .at-lab b { font-size: 16px; } .mp .at-lab .mono { font-size: 10.5px; }   /* the scene is drawn smaller: so are its names */
 }

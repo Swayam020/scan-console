@@ -17,9 +17,8 @@
 //   opt.twin          the element the 2D twin is drawn in
 //   opt.after()       the page's own words, after each repaint
 export const W0 = 1440, H0 = 900;                            // the scene's own units (the frames' canvas)
-const CX = 800, HOR = 330, CAM = 300, FOC = 760, CH = 250, SKY = [930, 150];
+const CX = 800, HOR0 = 330, CAM = 300, FOC = 760, CH0 = 250, SKY = [930, 150];
 const elev = (x, z) => 26 * Math.sin(x / 210) * Math.cos(z / 260) + 14 * Math.sin((x + z) / 330);
-const prj = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };
 const RECENT_S = 60;                                         // "news in the last minute": found or changed within the last 60 s of the run clock
 const MIN_PAINT_MS = 250;                                    // at most 4 repaints a second
 const LIFT = { critical: 150, high: 104, medium: 70, low: 44, unknown: 44, none: 22 };   // the map: the height of a light, worst tallest
@@ -28,16 +27,19 @@ export function createScene(root, feed, ctx, opt) {
   const M = ctx.model, tip = ctx.tip, esc = M.esc;
   const css = getComputedStyle(document.documentElement), tok = (n, f) => css.getPropertyValue(n).trim() || f;
   const COL = { critical: tok('--d3-crit', '#FF4B3E'), high: tok('--d3-high', '#FF8B22'), medium: tok('--d3-med', '#FFC63B'), low: tok('--d3-low', '#7DB4FF'),
-    none: tok('--d3-none', '#3BD996'), fragile: tok('--d3-frag', '#B49BFF'), live: tok('--d3-live', '#6FF3E0'), inet: tok('--d3-inet', '#FFC56E'), unknown: '#A3AFBE', wait: '#B6C1E0' };
+    none: tok('--d3-none', '#3BD996'), fragile: tok('--d3-frag', '#B49BFF'), live: tok('--d3-live', '#6FF3E0'), inet: tok('--d3-inet', '#FFC56E'), unknown: '#B3ACA2', wait: '#B6C1E0' };
   const rgba = (hex, a) => { const h = /^#([0-9a-f]{6})$/i.exec(hex) ? hex.slice(1) : 'A3AFBE'; const n = parseInt(h, 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
   const cv = root.querySelector('.at-scene'), labs = root.querySelector('.at-labs'), live = root.querySelector('.at-live');
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
   const dim = (r) => Boolean(opt.dim?.(r));
   const sky = [SKY[0] + (opt.shift || 0) * 0.9, SKY[1]];   // "The internet", moved with the districts
+  // the camera: Live keeps the frame's; the map (opt.view) looks down more steeply, so its rows of districts sit apart on screen
+  const HOR = opt.view?.hor ?? HOR0, CH = opt.view?.ch ?? CH0, DEPTH = opt.view?.depth || [470, 980, 1450];
+  const prj = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };
 
   // ---------- the model: districts and one record per device ----------
-  let recs = new Map(), dists = [], order = [];
+  let recs = new Map(), dists = [], order = [], labTop = null;   // labTop: the highest name's top at the last paint, from the scene's top (the map's fit)
   let selected = null, hovered = null, foc = null, kbOn = false, ptr = false;
   function layout(nets) {
     const ds = nets.map((n, i) => {
@@ -45,23 +47,49 @@ export function createScene(root, feed, ctx, opt) {
       const rx = Math.min(720, Math.max(opt.minR || 200, k * Math.sqrt(c) + 70));
       return { n, i, c, k, rx, rz: rx * 0.5 };
     });
-    const DEPTH = [470, 980, 1450], rows = [[]];
-    for (const d of ds) {
-      const r = rows.length - 1, z = DEPTH[r], room = 1.7 * 720 * (z + CAM) / FOC, used = rows[r].reduce((a, x) => a + 2.16 * x.rx, 0);
-      if (rows[r].length && used + 2.16 * d.rx > room && rows.length < DEPTH.length) rows.push([]);
-      rows[rows.length - 1].push(d);
-    }
+    // rows: nearest first, each as wide as its depth allows; when the rows cannot hold every district, every district is drawn
+    // smaller (down to 40 %) until they do, so no light is pushed off the scene (T07 review SHOULD-5: 16 networks x 30 devices)
+    const pack = (g) => {
+      const rows = [[]];
+      for (const d of ds) {
+        const r = rows.length - 1, room = 1.7 * 720 * (DEPTH[r] + CAM) / FOC, used = rows[r].reduce((a, x) => a + 2.16 * x.rx * g, 0);
+        if (rows[r].length && used + 2.16 * d.rx * g > room) { if (rows.length === DEPTH.length) return null; rows.push([]); }
+        rows[rows.length - 1].push(d);
+      }
+      return rows;
+    };
+    let g = 1, rows = pack(1);
+    while (!rows && g > 0.45) { g -= 0.1; rows = pack(g); }
+    if (!rows) { rows = DEPTH.map(() => []); ds.forEach((d, i) => rows[Math.min(DEPTH.length - 1, Math.floor(i * DEPTH.length / ds.length))].push(d)); }
+    const grow = (d, f) => { d.rx *= f; d.rz *= f; d.k *= f; };
+    if (g < 1) ds.forEach((d) => grow(d, g));
+    // each row stays inside the host (24 px in) and out of the cards: opt.keep() lists card boxes on the host ({ l, r, b });
+    // a row whose lights could reach above a card's foot keeps to the side of it; a row that is still too wide is drawn smaller
+    const keep = opt.keep?.() || [], X = (h, sz) => ((h - ox) / sc - CX) / sz;
     rows.forEach((row, r) => {
-      const total = row.reduce((a, x) => a + 2.16 * x.rx, 0), sz = FOC / (DEPTH[r] + CAM), left = (-ox / sc + 24 - CX) / sz;   // a shifted row never starts off the left edge
-      let x = opt.shift ? Math.max(-40 + opt.shift - total / 2, left) : -40 - total / 2;
+      if (!row.length) return;
+      const sz = FOC / (DEPTH[r] + CAM), deep = Math.max(...row.map((d) => d.rz)), top = oy + (prj(0, DEPTH[r] + deep * 1.3)[1] - 40) * sc;
+      let lo = 24, hi = W - 24;
+      for (const c of keep) if (top < c.b) { if (c.l + c.r < W) lo = Math.max(lo, c.r + 16); else hi = Math.min(hi, c.l - 16); }
+      const a = X(lo, sz), room = X(hi, sz) - a;
+      let total = row.reduce((t, d) => t + 2.16 * d.rx, 0);
+      if (total > room && room > 0) { const f = Math.max(0.4, room / total); row.forEach((d) => grow(d, f)); total *= f; }
+      const want = opt.shift ? -40 + opt.shift - total / 2 : -40 - total / 2;
+      let x = Math.min(Math.max(want, a), a + Math.max(0, room - total));
       for (const d of row) { d.cx = x + 1.08 * d.rx; d.cz = DEPTH[r] + d.rz * (r ? 0.3 : 0.5); x += 2.16 * d.rx; }
     });
     return ds;
   }
+
   const ipKey = (ip) => String(ip).split('.').reduce((a, b) => a * 256 + (Number(b) || 0), 0);
   function sync() {
     const s = feed.state;
     dists = layout(opt.districts());
+    if (opt.floor) {   // the map: the nearest row's middle stays 40 px above the card at the scene's foot; names cut off at the top come down if there is room
+      const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj(d.cx, d.cz + d.rz)[1])) * sc - 80;
+      const dy = room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;
+      if (dy) { oy += dy; dists = layout(opt.districts()); }
+    }
     const next = new Map();
     for (const d of dists) {
       const list = d.n.devices.slice().sort((a, b) => (a.found_t - b.found_t) || (ipKey(a.ip) - ipKey(b.ip)));
@@ -69,7 +97,7 @@ export function createScene(root, feed, ctx, opt) {
         const r = d.k * Math.sqrt(i + 0.5), a = i * 2.39996 + d.i, mk = M.deviceMark(v), status = M.deviceStatus(v, s);
         const lit = status !== 'fragile' && (mk.level !== 'none' || status === 'done');
         next.set(v.id, { id: v.id, v, d, x: d.cx + Math.cos(a) * r, z: d.cz + Math.sin(a) * r * 0.5, level: mk.level, sure: mk.sure, status, lit,
-          lift: opt.tall && lit ? (LIFT[mk.level] ?? LIFT.unknown) : 0, recent: s.phase.live && s.clock - Math.max(v.found_t || 0, v.updated_t || 0) <= RECENT_S,
+          lift: opt.tall && lit ? (LIFT[mk.level] ?? LIFT.unknown) * (opt.view?.lift ?? 1) : 0, recent: s.phase.live && s.clock - Math.max(v.found_t || 0, v.updated_t || 0) <= RECENT_S,
           inet: M.classOf(v) === 'internet', name: M.nameOf(v), cls: M.classOf(v), cves: v.vulns.length, kev: M.hasKev(v) });
       });
     }
@@ -90,10 +118,10 @@ export function createScene(root, feed, ctx, opt) {
   // ---------- paint: the still scene (sky, ground, pools of light) is cached; the lights are drawn on each repaint ----------
   let bgCan = null, bgKey = '';
   function paintGround(g) {
-    const bg = g.createLinearGradient(0, 0, 0, H0); bg.addColorStop(0, '#03050B'); bg.addColorStop(.38, '#071028'); bg.addColorStop(.52, '#0B1736'); bg.addColorStop(1, '#060A18');
-    g.fillStyle = bg; g.fillRect(-W0, 0, W0 * 3, H0 * 1.4);
+    const bg = g.createLinearGradient(0, 0, 0, H0); bg.addColorStop(0, '#03050B'); bg.addColorStop((HOR + 12) / H0, '#071028'); bg.addColorStop((HOR + 138) / H0, '#0B1736'); bg.addColorStop(1, '#060A18');
+    g.fillStyle = bg; g.fillRect(-W0, -H0, W0 * 3, H0 * 2.4);
     const sky = g.createRadialGradient(CX, HOR + 40, 40, CX, HOR + 40, 900); sky.addColorStop(0, 'rgba(60,110,190,.32)'); sky.addColorStop(.45, 'rgba(30,50,110,.12)'); sky.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = sky; g.fillRect(-W0, 0, W0 * 3, H0 * 1.4);
+    g.fillStyle = sky; g.fillRect(-W0, -H0, W0 * 3, H0 * 2.4);
     for (let i = 0; i < 140; i++) { const x = (i * 197.3) % W0, y = (i * 83.7) % (HOR - 20); g.fillStyle = `rgba(220,230,255,${0.12 + (i % 7) * 0.05})`; const p = i % 11 === 0 ? 2 : 1; g.fillRect(x, y, p, p); }
     const au = g.createLinearGradient(0, HOR - 120, 0, HOR + 10); au.addColorStop(0, rgba(COL.live, 0)); au.addColorStop(.7, rgba(COL.live, .08)); au.addColorStop(1, 'rgba(169,155,255,.10)');
     g.fillStyle = au; g.fillRect(-W0, HOR - 120, W0 * 3, 130);
@@ -110,7 +138,7 @@ export function createScene(root, feed, ctx, opt) {
     }
   }
   function ground() {
-    const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}`).join(';')}`;
+    const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${oy | 0}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}`).join(';')}`;
     if (bgKey === key && bgCan) return bgCan;
     bgCan = bgCan || document.createElement('canvas'); bgCan.width = cv.width; bgCan.height = cv.height;
     const g = bgCan.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy); paintGround(g); bgKey = key;
@@ -177,8 +205,9 @@ export function createScene(root, feed, ctx, opt) {
     let html = dists.map((d) => {
       // Live: over the district's middle; the map: just behind its back edge, so a near row's names stay under the row behind it
       const [x, y] = opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
+      const unsure = d.n.devices.filter((v) => { const mk = M.deviceMark(v); return M.LEVELS.includes(mk.level) && !mk.sure; }).length;   // a level from a version match only: said as such (T07 review MUST-2)
       const name = d.n.name || (d.n.cidr ? 'Network' : d.n.label);
-      return `<div class="at-lab" data-z="${d.cz | 0}" style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${esc(name)}</b>${d.n.cidr ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}</div></div>`;
+      return `<div class="at-lab" data-z="${d.cz | 0}" style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${esc(name)}</b>${d.n.cidr ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
     }).join('');
     const nInet = [...recs.values()].filter((r) => r.inet).length;
     if (nInet) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46); html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}</span></div>`; }
@@ -189,25 +218,45 @@ export function createScene(root, feed, ctx, opt) {
     }
     if (labs.dataset.h !== html) { set(labs, html); unclash(); }
   }
-  function unclash() {                                     // a name that would sit on a nearer one moves up, clear of it (the nearer stays put)
+  function unclash() {
+    // a district's name block never sits on a nearer one's (the nearer stays put); on the map (opt.tall) it also keeps off every
+    // light and name tag: it climbs clear of them, at most 120 px; if no spot that high is clear, it takes the lowest spot clear of
+    // the other names (only a light or a tag can lose then). Live keeps its names over the districts' middles, as its frame does.
+    const box = (x, y, w, h) => ({ x, y, w, h });
+    const dots = !opt.tall ? [] : [...recs.values()].map((r) => { const [x, y] = hostPos(r), k = r.id === selected ? 30 : r.lit ? 11 : 5; return box(x - k, y - k, 2 * k, 2 * k); })
+      .concat([...labs.querySelectorAll('.at-tag')].map((e) => box(parseFloat(e.style.left) - e.offsetWidth / 2, parseFloat(e.style.top), e.offsetWidth, e.offsetHeight)));
+    const hit = (a, list, m) => list.find((p) => a.x < p.x + p.w + m && p.x < a.x + a.w + m && a.y < p.y + p.h + m / 2 && p.y < a.y + a.h + m / 2);
     const els = [...labs.querySelectorAll('.at-lab[data-z]')].sort((a, b) => a.dataset.z - b.dataset.z), placed = [];
+    const keep = opt.keep?.() || [];
     for (const e of els) {
-      const w = e.offsetWidth, h = e.offsetHeight, x = parseFloat(e.style.left) - w / 2;
-      let y = parseFloat(e.style.top) - h;
-      for (let k = 0; k < els.length; k++) {
-        const hit = placed.find((p) => x < p.x + p.w + 8 && p.x < x + w + 8 && y < p.y + p.h + 4 && p.y < y + h + 4);
-        if (!hit) break;
-        y = hit.y - h - 4;
+      const w = e.offsetWidth, h = e.offsetHeight, y0 = parseFloat(e.style.top) - h;
+      let x = Math.min(Math.max(parseFloat(e.style.left) - w / 2, 8), W - 8 - w);   // a name stays on the host and beside the cards
+      for (const c of keep) if (y0 < c.b) { if (c.l + c.r < W) x = Math.max(x, c.r + 8); else x = Math.min(x, c.l - 8 - w); }
+      e.style.left = `${(x + w / 2).toFixed(1)}px`;
+      let y = y0, fall = null;
+      for (let k = 0; k < 40; k++) {
+        const lab = hit(box(x, y, w, h), placed, 8);
+        if (lab) { y = lab.y - h - 4; continue; }
+        if (fall == null) fall = y;
+        const dot = hit(box(x, y, w, h), dots, 2);
+        if (!dot) break;
+        y = dot.y - h - 3;
       }
-      e.style.top = `${(y + h).toFixed(1)}px`; placed.push({ x, y, w, h });
+      if (y0 - y > 120 || hit(box(x, y, w, h), placed, 8)) y = fall ?? y;
+      e.style.top = `${(y + h).toFixed(1)}px`; placed.push(box(x, y, w, h));
     }
-    // a name tag sits under its light; if that covers a label it goes over the light; if both clash it stays under the light (on top)
+    if (opt.floor && placed.length) {                       // a name pushed off the top: paint once more, so the fit can bring the scene down
+      const t = Math.min(...placed.map((p) => p.y)), was = labTop; labTop = t - oy;
+      if (t < 4 && (was == null || Math.abs(was - labTop) > 2)) schedule();
+    }
+    // a name tag sits under its light; if that covers a name or an earlier tag it goes over the light, then to its right, then to
+    // its left; if every spot clashes it stays under the light (on top)
     const clash = (x, y, w, h) => placed.find((p) => x < p.x + p.w + 4 && p.x < x + w + 4 && y < p.y + p.h + 2 && p.y < y + h + 2);
     for (const e of labs.querySelectorAll('.at-tag')) {
-      const w = e.offsetWidth, h = e.offsetHeight, x = parseFloat(e.style.left) - w / 2, below = parseFloat(e.style.top), above = below - 12 - 24 - h;
-      let y = below;
-      if (clash(x, below, w, h) && !clash(x, above, w, h)) y = above;
-      e.style.top = `${y.toFixed(1)}px`; placed.push({ x, y, w, h });
+      const w = e.offsetWidth, h = e.offsetHeight, cx = parseFloat(e.style.left), below = parseFloat(e.style.top), mid = below - 12 - h / 2;
+      const spots = [[cx - w / 2, below], [cx - w / 2, below - 12 - 24 - h], [cx + 16, mid], [cx - 16 - w, mid]];
+      const [x, y] = spots.find(([sx, sy]) => !clash(sx, sy, w, h)) || spots[0];
+      e.style.left = `${(x + w / 2).toFixed(1)}px`; e.style.top = `${y.toFixed(1)}px`; placed.push({ x, y, w, h });
     }
   }
   function twinSVG(named = false) {                      // named: the map's large 2D view writes each district's name over it
@@ -241,14 +290,16 @@ export function createScene(root, feed, ctx, opt) {
   }
 
   // ---------- one repaint, at most every 250 ms ----------
-  let lastPaint = 0, pending = 0, raf = 0;
-  function render() { pending = 0; raf = 0; lastPaint = performance.now(); measureHost(); sync(); paint(); labels(); twin(); opt.after?.(); }
+  // raf: the frame of a full render; marksRaf: a paint-only frame (hover, keys, a pick). A render cancels a waiting paint-only frame,
+  // and schedule() never waits on one, so a feed update that lands beside a hover is never lost (T07 review SHOULD-1)
+  let lastPaint = 0, pending = 0, raf = 0, marksRaf = 0;
+  function render() { pending = 0; raf = 0; cancelAnimationFrame(marksRaf); marksRaf = 0; lastPaint = performance.now(); measureHost(); sync(); paint(); labels(); twin(); opt.after?.(); }
   function schedule() {
     if (pending || raf) return;
     const wait = Math.max(0, MIN_PAINT_MS - (performance.now() - lastPaint));
     pending = setTimeout(() => { pending = 0; raf = requestAnimationFrame(render); }, wait);
   }
-  const repaintMarks = () => { if (!raf && !pending) raf = requestAnimationFrame(() => { raf = 0; paint(); if (opt.tags) labels(); }); };
+  const repaintMarks = () => { if (!raf && !pending && !marksRaf) marksRaf = requestAnimationFrame(() => { marksRaf = 0; paint(); if (opt.tags) labels(); }); };
 
   // ---------- pointer: the nearest light within reach is picked; a tooltip on hover ----------
   function hostPos(r) { const [x, gy, s] = prj(r.x, r.z); return toHost(x, gy - r.lift * s); }
@@ -326,7 +377,7 @@ export function createScene(root, feed, ctx, opt) {
       return px < rc.left || px > rc.right || py < rc.top || py > rc.bottom ? null : [px, py];
     },
     destroy() {
-      offs.forEach((f) => f()); ro.disconnect(); clearTimeout(pending); cancelAnimationFrame(raf); clearTimeout(hoverT);
+      offs.forEach((f) => f()); ro.disconnect(); clearTimeout(pending); cancelAnimationFrame(raf); cancelAnimationFrame(marksRaf); clearTimeout(hoverT);
       cv.removeEventListener('pointermove', onMove); cv.removeEventListener('pointerleave', onLeave); cv.removeEventListener('click', onClick);
       cv.removeEventListener('keydown', onKey); cv.removeEventListener('focus', onFocus); cv.removeEventListener('blur', onBlur); cv.removeEventListener('pointerdown', onPtr, true);
       hideTip();

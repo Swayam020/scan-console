@@ -61,10 +61,19 @@ export function mount(host, feed, ctx) {
   const dimmed = (r) => Boolean(q || chip) && !matches(r);
 
   const sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
-    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, minR: 130, shift: -170, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
+    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, minR: 130, shift: -170, view: { hor: 160, ch: 470, depth: [430, 1200, 1700], lift: .7 }, keep: cards, floor: cardTop, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
   });
   function pick(id) { picked = id; sc.select(id); drawDevice(); }
+  function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
+    const c = $('.at-scene').getBoundingClientRect();
+    return [$('.mp-find'), $('.mp-legend')].map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
+      .map((a) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 }));
+  }
+  function cardTop() {                                       // the device card's top on the scene, or the scene's foot when the card sits below it
+    const a = $('.mp-dev').getBoundingClientRect(), c = $('.at-scene').getBoundingClientRect();
+    return a.width && a.top < c.bottom ? a.top - c.top : c.height;
+  }
   const ranked = () => [...sc.recs().values()].filter((r) => r.lit && r.level !== 'none').sort((a, b) => M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
   function tagIds() { const ids = ranked().slice(0, TAGS).map((r) => r.id); const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids; }
   // the card's default: the worst level first (confirmed before not confirmed, known exploited first), then the shared label order
@@ -95,7 +104,8 @@ export function mount(host, feed, ctx) {
   function bucket(r) { return r.status === 'fragile' ? 'fragile' : !r.lit ? r.status : r.level; }
   function drawLegend(all, noDevs) {
     const by = {}; for (const r of all) by[bucket(r)] = (by[bucket(r)] || 0) + 1;
-    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-k ${x.k}">${esc(x.label)}</span><b class="mono">${fmt(by[x.k])}</b></li>`).join('')
+    const unsure = {}; for (const r of all) if (r.lit && M.LEVELS.includes(r.level) && !r.sure) unsure[r.level] = (unsure[r.level] || 0) + 1;   // said as such (T07 review MUST-2)
+    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-k ${x.k}">${esc(x.label)}</span><b class="mono">${fmt(by[x.k])}${unsure[x.k] ? `<span class="mp-unsure"> · ${fmt(unsure[x.k])} not confirmed</span>` : ''}</b></li>`).join('')
       || `<li class="none">${feed.state.phase.live ? 'No devices yet.' : noDevs ? 'Devices: not checked in this scan.' : 'No devices found.'}</li>`);
     const note = ['Taller light = worse problem.'];
     if (all.some((r) => r.inet)) note.push('Gold line = a device on a public address you approved.');

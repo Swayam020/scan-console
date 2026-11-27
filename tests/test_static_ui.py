@@ -1048,7 +1048,7 @@ def test_t06a_print_never_hides_the_run_state_words():
     for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", block):
         if "display: none" not in body and "visibility: hidden" not in body:
             continue
-        for one in (x.strip() for x in sel.split(",")):
+        for one in (re.sub(r"\s*([>+~])\s*", r" \1 ", x.strip()) for x in sel.split(",")):   # ".top>*" reads as ".top > *" (T07 review NIT-3)
             last = one.split()[-1]
             assert last not in (".top", "header", ".status", "#status", ".ui-stop"), one
             assert not (".top" in one and last.lstrip(">") in ("*", "")), one      # no blanket hide of the bar's children

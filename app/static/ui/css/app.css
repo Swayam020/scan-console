@@ -577,6 +577,14 @@ body[data-surface="night"] .drawer { background: #0E1013; }
    run clock on the left; the figures, the device list, Fix first and the coverage note follow below. */
 .page-live { padding: 0 0 var(--s7); max-width: none; }
 .page-live > #scan-card:not(:empty) { margin: var(--s4) var(--s5) 0; }
+/* this console's own running scan, seen while another run is shown: its one line and link sit in the scene's top band, between the
+   step card and "Happening now", so Live still fits 1440 x 900 (pen 15:39). A scan started elsewhere keeps its full card above. */
+.page-live { position: relative; }
+.page-live > #scan-card:has(> [data-testid="own-run"]) { position: absolute; z-index: 5; top: 24px; left: 50%; transform: translateX(-50%); margin: 0; max-width: calc(100% - 2 * min(430px, 35%)); }
+.page-live #scan-card [data-testid="own-run"] { background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: var(--d3-r); box-shadow: none; }
+.page-live #scan-card [data-testid="own-run"] .panel-b { display: flex; flex-direction: row; align-items: center; gap: 14px; padding: 10px 14px 10px 18px; }
+.page-live #scan-card [data-testid="own-run"] .btn { align-self: center; margin: 0; }
+.page-live #scan-card [data-testid="own-run"] h2 { margin: 0; font-size: 1.0625rem; white-space: nowrap; }
 .page-live .dash { display: block; position: relative; }
 .page-live .stage-panel { height: max(620px, calc(100vh - var(--top))); min-height: 0; border: 0; border-radius: 0; background: var(--d3-night); box-shadow: none; }
 .page-live .rail { position: absolute; z-index: 4; top: 24px; right: 24px; width: min(380px, 30%); display: block; }
@@ -587,7 +595,7 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 .page-live .feed li { grid-template-columns: 62px minmax(0, 1fr); gap: 8px; padding: 9px 0; font-size: .8125rem; color: var(--steel); }
 .page-live .feed li .ico { display: none; }
 .page-live .feed li time { order: -1; font-family: var(--d3-mono); font-size: .71875rem; padding-top: 2px; }
-.page-live .feed li:has(.ico.crit) > span:not(.ico) { border-left: 3px solid var(--high); padding-left: 9px; color: var(--ink); font-weight: 600; }
+.page-live .feed li:has(.ico.crit) > span:not(.ico) { border-left: 3px solid var(--d3-crit); padding-left: 9px; color: var(--ink); font-weight: 600; }
 .page-live .live-more { padding: var(--s5) var(--s5) 0; max-width: 1680px; margin: 0 auto; display: grid; gap: var(--s4);
   grid-template-columns: minmax(0, 1fr) 380px; grid-template-areas: "tot tot" "led fix" "cov cov"; align-items: start; }
 .page-live .live-more > .totals { grid-area: tot; }

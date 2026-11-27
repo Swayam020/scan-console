@@ -2,7 +2,7 @@
    Live's step strip and the 2D twin; the map's own cards are in pages/map.css. Colours are the design-3 tokens (../../tokens.css, --d3-*); the night surface sets the shared names (--ink, --rule). */
 .at { position: absolute; inset: 0; overflow: hidden; background: var(--d3-night); color: var(--ink); font-family: var(--d3-text); }
 .at-scene { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; outline: none; }
-.at-scene:focus-visible { box-shadow: inset 0 0 0 2px var(--d3-live); }
+.at-scene:focus-visible { outline: 2px solid var(--d3-live); outline-offset: -2px; }   /* an outline is painted over the canvas; an inset shadow was under it (T07 review SHOULD-3) */
 .at-grain { position: absolute; inset: 0; pointer-events: none; opacity: .5; mix-blend-mode: overlay;
   background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
 
@@ -76,3 +76,8 @@
   .at-steps ol { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
   .at-empty { top: 220px; }
 }
+/* the key's colour line (T07 review SHOULD-6): each level's light colour with its shape and word; no score is a warm grey, apart from low's blue */
+.at-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
+.at-levels .sev { font-size: 12px; }
+.at-levels .sev.none { color: var(--d3-none); font-weight: 600; } .at-levels .sev.none::before { background: currentColor; box-shadow: none; }
+.at-levels .sev.unknown { color: #B3ACA2; } .at-levels .sev.unknown::before { border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }

@@ -83,3 +83,60 @@ def test_the_map_keeps_keyboard_and_screen_reader_paths():
     assert "e.target.closest('input, textarea, select, [contenteditable]')" in page                # T never fires while typing
     assert "role=\"status\" aria-live=\"polite\"" in page and "aria-pressed" in page and "aria-expanded" in page
     assert "live.textContent = `${r.name}, ${levelText(r).toLowerCase()}." in scene
+
+
+# -- T07 review (ea1ab052, 27 Nov) and the pen's T10 check (FIX-1): the fixes, pinned -------------------------------------------
+def test_t07_review_a_feed_update_beside_a_hover_is_never_lost():
+    """SHOULD-1: the paint-only frame has its own variable; schedule() never waits on it, and a full render cancels it."""
+    scene = _code(SCENE.read_text())
+    sched = scene[scene.index("function schedule() {"):scene.index("const repaintMarks")]
+    assert "if (pending || raf) return;" in sched and "marksRaf" not in sched
+    assert "function render() { pending = 0; raf = 0; cancelAnimationFrame(marksRaf); marksRaf = 0;" in scene
+    assert "marksRaf = requestAnimationFrame(() => { marksRaf = 0; paint();" in scene
+    assert "cancelAnimationFrame(raf); cancelAnimationFrame(marksRaf);" in scene                     # destroy() drops both
+
+
+def test_t07_review_counts_say_when_a_level_is_not_confirmed():
+    """MUST-2 (pen): a level from a version match only is said as such wherever it is counted: the district names, Live's key,
+    the map's key; the words are devices.js's."""
+    scene, live, page = _code(SCENE.read_text()), _code(LIVE.read_text()), _code(MAP.read_text())
+    assert "return M.LEVELS.includes(mk.level) && !mk.sure;" in scene and "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}" in scene
+    assert "all.filter((r) => r.lit && by[r.level] != null && !r.sure).length" in live
+    assert "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}." in live
+    assert "if (r.lit && M.LEVELS.includes(r.level) && !r.sure)" in page and "not confirmed</span>" in page
+
+
+def test_t07_review_the_scene_shows_focus():
+    """SHOULD-3: an outline is painted over the canvas (an inset shadow was painted under it)."""
+    css = (UI / "dash" / "atlas" / "style.css").read_text()
+    assert ".at-scene:focus-visible { outline: 2px solid var(--d3-live); outline-offset: -2px; }" in css
+    assert ".at-scene:focus-visible { box-shadow" not in css
+
+
+def test_t07_review_the_run_again_line_never_reaches_lan_from_the_atlas():
+    """SHOULD-4: the flow-2d pin guards code Live no longer mounts. Any 'Run a full scan' line in dash/atlas sits behind the
+    loopback gate (it returns on Live in the SAFETY T07 commit)."""
+    for f in (UI / "dash" / "atlas").rglob("*.js"):
+        text = f.read_text()
+        assert text.count("Run a full scan") == text.count("M.ON_LAN ? '' : ' Run a full scan"), f.name
+
+
+def test_t10_fix_names_keep_off_each_other_and_the_lights():
+    """FIX-1 (pen, T10 check): on the map a district's name climbs clear of nearer names, lights and tags; tags try over,
+    right and left of their light; back rows end left of the key card; the scene keeps the nearest row above the device card."""
+    scene, page = _code(SCENE.read_text()), _code(MAP.read_text())
+    clash = scene[scene.index("function unclash() {"):scene.index("function twinSVG(")]
+    assert "const dots = !opt.tall ? [] :" in clash and ".concat([...labs.querySelectorAll('.at-tag')]" in clash
+    assert "const spots = [[cx - w / 2, below], [cx - w / 2, below - 12 - 24 - h], [cx + 16, mid], [cx - 16 - w, mid]];" in clash
+    assert "const keep = opt.keep?.() || [], X = (h, sz) =>" in scene and "opt.floor()" in scene
+    assert "keep: cards, floor: cardTop," in page
+
+
+def test_t07_review_many_networks_stay_on_the_scene_and_off_the_cards():
+    """SHOULD-5: rows that cannot hold every district draw every district smaller (to 40 %), and each row keeps to the side of
+    the cards (Live: the step card and "Happening now"; the map: the find and key cards), so no light is drawn off the scene."""
+    scene, live = _code(SCENE.read_text()), _code(LIVE.read_text())
+    lay = scene[scene.index("function layout(nets) {"):scene.index("const ipKey")]
+    assert "while (!rows && g > 0.45) { g -= 0.1; rows = pack(g); }" in lay
+    assert "let lo = 24, hi = W - 24;" in lay and "const f = Math.max(0.4, room / total);" in lay
+    assert "keep: cards });" in live and "root.querySelector('.at-step')" in live and "querySelector('.rail')" in live

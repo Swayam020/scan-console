@@ -81,19 +81,22 @@ export function mount(el, feed, ctx) {
     const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks
     const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (r.lit && by[r.level] != null) by[r.level] += 1;
     const shown = Object.keys(by).filter((l) => by[l]), yet = isLive;
+    const unsure = all.filter((r) => r.lit && by[r.level] != null && !r.sure).length;   // levels from a version match only, said as such (T07 review MUST-2)
     const levels = noDevs ? 'Not checked in this scan.' : shown.length
-      ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}`
+      ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}`
       : (yet ? 'No worst level known yet.' : 'No device has a known vulnerability or finding.');
     const parts = [`<b>Devices found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
     if (nClean) parts.push(`Green: nothing found (${fmt(nClean)}).`);
-    if (nNoScore) parts.push(`Pale blue: a match with no score (${fmt(nNoScore)}).`);
+    if (nNoScore) parts.push(`Warm grey: a match with no score (${fmt(nNoScore)}).`);
     if (nWait) parts.push(`Grey: found, still being checked (${fmt(nWait)}).`);
     if (nRecent) parts.push(`Aqua rings: news in the last minute (${fmt(nRecent)}).`);
     if (nUnchecked) parts.push(`Grey rings: not checked for known vulnerabilities (${fmt(nUnchecked)}).`);
     if (all.some((r) => r.lit && !r.sure)) parts.push('A hollow centre: not confirmed.');
     if (nFrag) parts.push(`Dashed rings: fragile devices, left alone (${fmt(nFrag)}).`);
     hud.key.hidden = !all.length && !isLive;                  // nothing drawn after the run: the sub line and the scene say why
-    set(hud.key, parts.join(' '));
+    // the colour of each level, with the shape and word every page uses (T07 review SHOULD-6: the lights alone are colour only)
+    const legend = all.some((r) => r.lit) ? `<div class="at-levels" aria-hidden="true">${['critical', 'high', 'medium', 'low'].map((l) => `<span class="sev ${l}">${M.LEVEL_LABEL[l]}</span>`).join('')}<span class="sev none">Nothing found</span>${nNoScore ? '<span class="sev unknown">No score</span>' : ''}</div>` : '';
+    set(hud.key, legend + parts.join(' '));
     // an area the run did not check is never headed "none matched"
     const showStub = ended && M.matchingDone(s) && !(t.matches > 0);
     hud.stub.hidden = !showStub;
@@ -117,7 +120,12 @@ export function mount(el, feed, ctx) {
   }
   // ---------- the scene: Live picks open the device; the page's words follow each repaint (at most every 250 ms) ----------
   const sc = createScene(root, feed, ctx, { districts: () => M.networksOf(feed.meta, feed.state), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
-    twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); } });
+    twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards });
+  function cards() {                                         // the step card and "Happening now" (frame.js's rail) on the scene: rows keep beside them
+    const c = root.querySelector('.at-scene').getBoundingClientRect();
+    return [root.querySelector('.at-step'), root.closest('.page-live')?.querySelector('.rail')].filter(Boolean).map((e) => e.getBoundingClientRect())
+      .filter((a) => a.width && a.top < c.bottom).map((a) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 }));
+  }
   const off = feed.on('tick', () => {
     const s = feed.state;
     if (gateText && s.progressKnown !== false && s.phase.live) { const w = `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`; if (gateText.textContent !== w) fitBig(w); }
