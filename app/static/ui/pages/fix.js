@@ -1,5 +1,6 @@
 import { buildPlan } from './plan.js';
 import { said, readSlot, whyNot } from './unconfirmed.js';
+import { siteWhere } from './where.js';
 // rework/js/pages/fix.js: Fix first. A ranked action plan from the findings and the CVE matches (feed only, no invented metric).
 // Ranking: known-exploited first, then level, then confirmed before not confirmed, then the devices a fix reaches.
 // Seam (T04, 27 Nov): planData() ranks and counts (through plan.js); view.head, view.why and view.item draw the head, the
@@ -23,10 +24,7 @@ export function mount(host, feed, ctx) {
   let filter = 'all'; const expanded = new Set(); let dirty = true, last = '';
 
   const itemHTML = (it, i) => view.item(it, i, { model, ui, expanded });
-  const where = () => {
-    const site = (ctx.sites || []).find((x) => x.site === ctx.site), scope = Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow.join(' · ') : '';
-    return `${site?.display_name || ctx.site || ''}${scope ? `, ${scope}` : ''}`;
-  };
+  const where = () => siteWhere(ctx, feed);   // Q8: a range said once, as Home's kicker (pages/where.js)
 
   function render() {
     const d = planData(feed, model, filter);

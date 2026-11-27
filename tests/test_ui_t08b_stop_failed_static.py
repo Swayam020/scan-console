@@ -46,28 +46,35 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
             " || shown(HALTING) || (ctx && !ctx.lan && slot.stopping));") in u
     assert "export const said = (ctx) => (unconfirmed(ctx) ? U : stopping(ctx) ? S : null);" in u
     assert "export const heldSaid = said;" in u
-    # MUST-1: no "this run" narrowing: every site's latest stopped / interrupted run while a Stop is out anywhere
-    assert "export const heldRun = (ctx, state) => Boolean(said(ctx)) && (state === 'stopped' || state === 'interrupted');" in u
+    # MUST-1: no "this run" narrowing. r5 (ui-3 B1 r3 read MUST-1): a stop fails when its tools are not gone, before the manager reads
+    # the run's state, so the failed run may read done or partial: every site's NEWEST run is held, whatever its state
+    assert "export const heldRun = (ctx, newest) => Boolean(said(ctx)) && newest === true;" in u
+    hr = u[u.index("export const heldRun"):u.index("export const whyNot")]
+    assert not re.search(r"'(done|partial|stopped|interrupted|failed)'", hr) and "state" not in hr.split("=>", 1)[1]   # no state test
     assert "isThisRun" not in u and "runId" not in u
     assert "export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);" in u
-    # the slot read (conditions 1-3): loopback only, after the LAN return; 2 s reads for 4 s after mount and while held; an unread
-    # answer keeps the last value and reads again; stop() for destroy, stop.again() for stopChanged
+    # the slot read (conditions 1-3): loopback only, after the LAN return; r4 (review f8c867ab SHOULD-1): a 2 s read for as long as
+    # the page is mounted, whatever the slot says (no settle window, no condition on the timer); an unread answer keeps the last
+    # value and reads again; stop() for destroy, stop.again() reads at once for stopChanged
     rs = u[u.index("export function readSlot(ctx, then) {"):u.index("export const unconfirmed")]
-    assert "const SLOT_MS = 2000, SETTLE_MS = 4000, HOLD_MS = 15000;" in u
+    assert "const SLOT_MS = 2000, HOLD_MS = 15000;" in u and "SETTLE_MS" not in u and "until" not in rs
     assert rs.index("if (!ctx || ctx.lan) return stop;") < rs.index("import('/static/ui/analyst/scan/stopslot.js')")
-    assert "const later = (bad) => { if (!gone && !timer && (bad || slot.failed || slot.stopping || Date.now() < until)) timer = setTimeout(read, SLOT_MS); };" in rs
+    assert "  const later = () => { if (!gone && !timer) timer = setTimeout(read, SLOT_MS); };" in rs
+    code = re.sub(r"//[^\n]*", "", rs)
+    assert code.count("later()") == 3 and code.count("later(") == 3             # the hold, a read, a read error: no argument, no condition
     assert "if (next && (next.failed !== slot.failed || next.stopping !== slot.stopping)) { slot = next; if (then) then(); }" in rs
-    assert "later(!next);" in rs and "}, () => { busy = false; later(true); });" in rs
+    assert "      later();\n    }, () => { busy = false; later(); });" in rs
     # r3 MUST-1 (review 5b8e8681): a stopping slot that reads clear without failed holds its stopping words and keeps reading every
     # 2 s for at least 15 s from the first clear read (the gap before stop_failed lands); failed or stopping again ends the hold;
     # the hold comes before the slot is replaced, and its clock is module-level (a page mounted during the hold keeps it)
-    assert "let clearAt = 0;" in u and "const SLOT_MS = 2000, SETTLE_MS = 4000, HOLD_MS = 15000;" in u
+    assert "let clearAt = 0;" in u and "const SLOT_MS = 2000, HOLD_MS = 15000;" in u
     assert u.index("let clearAt = 0;") < u.index("export function readSlot(ctx, then) {")
     hold = ("      if (next && slot.stopping && !next.failed && !next.stopping) {\n        clearAt = clearAt || Date.now();\n"
-            "        if (Date.now() - clearAt < HOLD_MS) { later(false); return; }")
+            "        if (Date.now() - clearAt < HOLD_MS) { later(); return; }")
     assert hold in rs
     assert rs.index(hold) < rs.index("      if (next) clearAt = 0;\n") < rs.index("if (next && (next.failed !== slot.failed")
-    assert "stop.again = () => { until = Date.now() + SETTLE_MS; if (!timer) read(); };" in rs
+    assert "  stop.again = () => { clearTimeout(timer); timer = 0; read(); };" in rs
+    assert rs.index("if (!ctx || ctx.lan) return stop;") < rs.index("  stop.again();\n  return stop;\n}\n")   # the first read at mount, after the LAN return
     assert "const stop = () => { gone = true; clearTimeout(timer); timer = 0; };" in rs
     assert "/api/scan" not in u                                       # the LAN-reachable file names no scan route (P3 pinned 9)
     ss = (UI.parent.parent / "static_analyst" / "scan" / "stopslot.js").read_text()
@@ -84,8 +91,11 @@ def test_t08b_home():
     assert "import { said, heldRun, readSlot, whyNot } from './unconfirmed.js';" in h
     assert "isThisRun" not in h and "unc()" not in h
     assert "const W = () => said(ctx);" in h
-    assert "const held = (...states) => states.some((st) => heldRun(ctx, st));" in h
-    assert "const endOf = (st, ...more) => (held(st, ...more) ? W().end : endWord(st));" in h
+    # r5: held = the site's newest run (/api/sites lists runs newest first, web_ui.py folders.sort(reverse=True)), never a state
+    assert "const newest = (s, r) => Boolean(s && r) && (s.runs || [])[0]?.id === r.id;" in h
+    assert "const held = (s, r) => heldRun(ctx, newest(s, r));" in h
+    assert "const endOf = (s, r, st) => (held(s, r) ? W().end : endWord(st));" in h
+    assert h.count("heldRun(") == 1 and "folders.sort(reverse=True)" in (UI.parent.parent / "web_ui.py").read_text()
     # kicker (before the live line: fail closed), headline and lede: the Stop's words, before any stopped / ended line
     k = h.index("function kicker()")
     assert h.index("if (W() && run.started) return `<p class=\"hm-kicker\">", k) < h.index("if (feed.state.phase.live)", k) < h.index("Scanned ${esc(", k)
@@ -98,10 +108,13 @@ def test_t08b_home():
     assert "<b class=\"hm-end\">${esc(W() ? W().end : endWord(run.state))}</b>" in h
     assert "<span>${w === 'stopped' && W() ? W().step : STEP_WORD[w]}" in h
     assert "${byName.size && W() ? `<p class=\"quiet small\">" in h
-    # MUST-1: every network card and the Scans list, by the listed state of the site's latest run (fail closed)
-    assert "${held(latest.state, run.state) ? 'Latest scan' : 'Latest finished scan'}" in h
-    assert "endOf(run.state, latest.state)" in h and "endOf(sr.state, lastRun.state)" in h
-    assert "const mine = Boolean(lastRun && held(lastRun.state, sr.state));" in h
+    # MUST-1: every network card and the Scans list, by whether the run is its site's newest (r5: done / partial too; fail closed)
+    assert "${held(s, latest) ? 'Latest scan' : 'Latest finished scan'}" in h
+    assert "endOf(s, latest, run.state)" in h and "endOf(s, lastRun, sr.state)" in h
+    assert "const mine = held(s, lastRun);" in h
+    for r, st in (("latest", "run.state"), ("lastRun", "sr.state")):                  # the whole end word, condition and text
+        assert f"${{endOf(s, {r}, {st}) ? ` · <b class=\"hm-end\">${{esc(endOf(s, {r}, {st}))}}</b>` : ''}}" in h, r
+    assert not re.search(r"held\([^)]*state", h) and not re.search(r"endOf\([^)]*state[^)]*,", h)   # nothing holds by a state
     assert "<dt>${mine ? 'Last scan' : 'Last finished'}</dt>" in h
     assert "${t && !mine ? ` · took ${esc(t)}` : ''}" in h                              # NIT-1: no "took" for a held run
     assert "from its latest ${W() ? '' : 'finished '}scan.</p>" in h

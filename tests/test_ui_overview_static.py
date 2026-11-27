@@ -27,9 +27,9 @@ def test_n1_a_latest_finished_scan_that_did_not_end_done_says_how_it_ended():
     assert end_line in home                                          # the same words as History, word for word
     assert "const endWord = (st) => (st === 'done' ? '' : (END[st] || 'Could not be read'));" in home
     card = _slice(home, "function card(s) {", "function liveStrip() {")
-    assert "endOf(run.state, latest.state)" in card and "const endOf = (st, ...more) => (held(st, ...more) ? W().end : endWord(st));" in home   # the card footer (T08b r2: endOf)
+    assert "endOf(s, latest, run.state)" in card and "const endOf = (s, r, st) => (held(s, r) ? W().end : endWord(st));" in home   # the card footer (T08b r2/r5: endOf)
     scans = _slice(home, "function scans() {", "function render() {")
-    assert "endOf(sr.state, lastRun.state)" in scans                              # "Last finished" in the Scans list
+    assert "endOf(s, lastRun, sr.state)" in scans                              # "Last finished" in the Scans list
     kicker = _slice(home, "function kicker() {", "function headline() {")
     assert "endWord(run.state)" in kicker                            # the head line over the headline
 
@@ -131,17 +131,34 @@ def test_safety_t08_home_markup_holds_no_number_and_no_other_action():
 
 def test_home_kicker_says_a_range_once_when_the_site_name_already_holds_it():
     # ui-3 rehearsal Q8: scanengine/cli.py names a new site "Network <cidr>", so the kicker read "Network 203.0.113.0/24, 203.0.113.0/24."
-    home = re.sub(r"(^|\s)//[^\n]*", r"\1", (REPO / "app" / "static" / "ui" / "pages" / "home.js").read_text())
-    body = home[home.index("function kicker() {"):home.index("if (feed.state.phase.live) return `<p class=\"hm-kicker\">")]
-    assert "words = name.split(/[\\s,·]+/);" in body
-    assert "const said = allow.length > 0 && allow.every((c) => words.includes(String(c)));" in body
-    assert "const scope = said ? '' : allow.join(' · ');" in body
+    # one copy (pages/where.js) for every kicker that says "<site>, <range>": Home, Fix first, Changes
+    pages = REPO / "app" / "static" / "ui" / "pages"
+    w = re.sub(r"(^|\s)//[^\n]*", r"\1", (pages / "where.js").read_text())
+    assert "words = name.split(/[\\s,·]+/);" in w
+    assert "const once = allow.length > 0 && allow.every((c) => words.includes(String(c)));" in w
+    assert "return once || !allow.length ? name : `${name}, ${allow.join(' · ')}`;" in w
     assert 'f"Network {network.cidr}"' in (REPO / "scanengine" / "cli.py").read_text()      # the name this guards against
+    home = re.sub(r"(^|\s)//[^\n]*", r"\1", (pages / "home.js").read_text())
+    assert "import { siteWhere } from './where.js';" in home and "const where = `${esc(siteWhere(ctx, feed))}.`;" in home
+    for name in ("fix", "changes"):
+        src = (pages / f"{name}.js").read_text()
+        assert "import { siteWhere } from './where.js';" in src and "const where = () => siteWhere(ctx, feed);" in src, name
+    # Q8 b: siteWhere is plain text; each kicker escapes it (the site name and the range come from the console's files)
+    assert "<p class=\"fx-kicker\">Fix first · ${esc(k.where)}" in (pages / "fix.js").read_text()
+    assert "<p class=\"ch-kicker\">Changes · ${esc(where())}" in (pages / "changes.js").read_text()
+    for name in ("fix", "changes"):
+        src = (pages / f"{name}.js").read_text()
+        assert not re.search(r"(?<!esc\()(k\.where|where\(\))\}", src.replace("const where = () =>", "")), name   # never unescaped
+    for f in pages.glob("*.js"):                                          # no second copy of the range words
+        if f.name != "where.js":
+            assert "feed.meta.scope.allow" not in f.read_text() and "feed.meta.scope?.allow" not in f.read_text(), f.name
 
 
 def test_home_kicker_says_range_not_read_when_the_scope_is_unknown():
     # review SHOULD on 53df22e7 (pre-existing): feed.meta.scope_known === false (feed.js: snap.scope null) is not "no range"
-    home = re.sub(r"(^|\s)//[^\n]*", r"\1", (REPO / "app" / "static" / "ui" / "pages" / "home.js").read_text())
-    assert "${feed.meta.scope_known === false ? ', range not read' : scope ? `, ${esc(scope)}` : ''}." in home
+    w = (REPO / "app" / "static" / "ui" / "pages" / "where.js").read_text()
+    # Q8 b (review ad43e536 SHOULD): a missing scope_known is not read either: only true is a known scope (as scope.js)
+    assert "if (feed.meta.scope_known !== true) return `${name}, range not read`;" in w and "scope_known === false" not in w
+    assert w.index("scope_known !== true") < w.index("const once =")      # before the once-test: an unread scope never reads as a name alone
     feed = (REPO / "app" / "static" / "ui" / "feed.js").read_text()
     assert "scope_known" in feed

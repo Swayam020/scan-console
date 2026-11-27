@@ -10,6 +10,7 @@ import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
 import { said, heldRun, readSlot, whyNot } from './unconfirmed.js';
+import { siteWhere } from './where.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -34,10 +35,11 @@ const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', fa
 export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime } = ctx.ui;
   // SAFETY T08b (r2): while a Stop is out (not confirmed, or its answer still coming), no run reads stopped / ended / finished and
-  // nothing offers a scan; fail closed: every site's latest stopped or interrupted run reads the Stop's words (pages/unconfirmed.js)
+  // nothing offers a scan; fail closed: every site's newest run, whatever its state, reads the Stop's words (r5; pages/unconfirmed.js)
   const W = () => said(ctx);   // r2: one signal (frame, DOM or slot), the run shown or not
-  const held = (...states) => states.some((st) => heldRun(ctx, st));
-  const endOf = (st, ...more) => (held(st, ...more) ? W().end : endWord(st));
+  const newest = (s, r) => Boolean(s && r) && (s.runs || [])[0]?.id === r.id;   // /api/sites: runs newest first (web_ui.py)
+  const held = (s, r) => heldRun(ctx, newest(s, r));
+  const endOf = (s, r, st) => (held(s, r) ? W().end : endWord(st));
   const pl = ctx.model.pl;
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./home.css', import.meta.url).href; document.head.appendChild(link);
@@ -104,14 +106,8 @@ export function mount(host, feed, ctx) {
       <div class="hm-score-f"><p>No grade is shown until the engine measures the score and explains it.</p><p class="quiet">Until then this slot stays empty: no grade is guessed.</p></div></aside>`;
   }
   function kicker() {
-    const s = (ctx.sites || []).find((x) => x.site === ctx.site), run = feed.state.run || {};
-    const allow = Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow : [];
-    const name = String(s?.display_name || ctx.site || ''), words = name.split(/[\s,·]+/);
-    // rehearsal Q8: a site the CLI names "Network <cidr>" already says its range: say it once (whole words, so /2 never matches /24)
-    const said = allow.length > 0 && allow.every((c) => words.includes(String(c)));
-    const scope = said ? '' : allow.join(' · ');
-    // review SHOULD (53df22e7): a scope the console could not read is said so, never left looking like no range at all
-    const where = `${esc(name)}${feed.meta.scope_known === false ? ', range not read' : scope ? `, ${esc(scope)}` : ''}.`;
+    const run = feed.state.run || {};
+    const where = `${esc(siteWhere(ctx, feed))}.`;   // Q8: a range said once; "range not read" for an unread scope (pages/where.js)
     if (W() && run.started) return `<p class="hm-kicker">${where} Started ${esc(fmtTime(run.started))}. <b class="hm-end">${esc(W().end)}</b></p>`;   // before live: fail closed
     if (feed.state.phase.live) return `<p class="hm-kicker">${where} Scanning now, started ${esc(fmtTime(run.started))}.</p>`;
     if (run.state === 'idle' || !run.started) return `<p class="hm-kicker">${where}</p>`;
@@ -181,7 +177,7 @@ export function mount(host, feed, ctx) {
         <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>confirmed or likely${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(latest.state, run.state) ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(run.state, latest.state) ? ` · <b class="hm-end">${esc(endOf(run.state, latest.state))}</b>` : ''}${ok && t.notConfirmed ? ` · ${fmt(t.notConfirmed)} not confirmed, listed apart` : ''}</span>
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(s, latest) ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? ` · ${fmt(t.notConfirmed)} not confirmed, listed apart` : ''}</span>
         <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div></section>`;
   }
   function liveStrip() {
@@ -203,8 +199,8 @@ export function mount(host, feed, ctx) {
   function scans() {
     const s = (ctx.sites || []).find((x) => x.site === ctx.site), runs = s ? finished(s) : [], lastRun = runs[0], snap = lastRun ? snapOf(s.site, lastRun.id) : null, live = s ? liveRun(s) : null;
     const sr = snap ? snap.state.run || {} : {}, t = snap && sr.finished ? took(sr.started, sr.finished) : '';
-    const mine = Boolean(lastRun && held(lastRun.state, sr.state));   // T08b r2: any latest stopped / interrupted run while a Stop is out
-    return `<dl class="hm-dl"><dt>${mine ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(sr.state, lastRun.state) ? ` · <b class="hm-end">${esc(endOf(sr.state, lastRun.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
+    const mine = held(s, lastRun);   // T08b r5: the site's newest run, whatever its state, while a Stop is out
+    return `<dl class="hm-dl"><dt>${mine ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(s, lastRun, sr.state) ? ` · <b class="hm-end">${esc(endOf(s, lastRun, sr.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
       <dt>Running now</dt><dd>${live ? `Started ${esc(fmtTime(live.started))}` : 'Nothing'}</dd>
       <dt>Next</dt><dd class="steel">Not scheduled: scheduled scans are not set up yet</dd></dl>`;
   }

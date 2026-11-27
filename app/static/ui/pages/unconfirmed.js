@@ -1,4 +1,4 @@
-// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold): the words a page says while a Stop is out.
+// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold; r4: read while mounted; r5: the newest run whatever its state): the words a page says while a Stop is out.
 // A failed stop's run reads "stopped" in the feed and in /api/sites while its tools may still be running; while the Stop's POST is
 // out the feed already reads stopped about 2 s before the answer (manager.py _mark_stopped_quiet, _tools_gone). While either holds,
 // no page says a run stopped, ended or finished, nor offers to scan again: it says the Stop's own words and "not checked".
@@ -29,8 +29,9 @@ const shown = (sel) => typeof document !== 'undefined' && [...document.querySele
 // MUST-1 (r2): a view of another network or of an older run has no Stop of its own (uistop is mounted for the run shown), and while
 // the slot still holds a failed run the state route carries no note, so the frame's tests read false there. The manager's own slot
 // (its state route, read by the loopback bundle's analyst/scan/stopslot.js, as frame.js reads slotstate.js at boot; LAN never
-// imports it) says whether a stop is out anywhere. Read at mount, again every 2 s for 4 s, and every 2 s while it reads failed or
-// stopping. An unread answer (a failed import, a read error, an answer without a phase) never turns a failed or stopping reading
+// imports it) says whether a stop is out anywhere. Read at mount and every 2 s for as long as the page is mounted (r4, review
+// f8c867ab SHOULD-1: a settled tab in another window must see a stop whose engine exits fast; one local GET, uistop polls the same
+// route at that rate); stopChanged reads at once. An unread answer (a failed import, a read error, an answer without a phase) never turns a failed or stopping reading
 // back to false: the last value stands and it reads again in 2 s.
 // r3 (review 5b8e8681 MUST-1): a stopping slot that reads clear, not failed, may be the gap before stop_failed lands (the engine
 // gone, the stop's tool check still out: TOOLS_GONE_WAIT 2 s + proc.wait 10 s). Its stopping words stand and it reads every 2 s
@@ -38,15 +39,15 @@ const shown = (sel) => typeof document !== 'undefined' && [...document.querySele
 // during the hold keeps it. (The server says stopping in that gap too, manager.py quickstart_phase; this is the second guard.)
 let slot = { failed: false, stopping: false };
 let clearAt = 0;   // when a stopping slot first read clear (0: no hold)
-const SLOT_MS = 2000, SETTLE_MS = 4000, HOLD_MS = 15000;
-/** watch the slot for one page mount; then() re-renders on a change. Returns stop() (call on destroy); stop.again() re-reads now
- *  and settles 4 s more (call on stopChanged). LAN: never reads. */
+const SLOT_MS = 2000, HOLD_MS = 15000;
+/** watch the slot for one page mount: every SLOT_MS while mounted; then() re-renders on a change. Returns stop() (call on destroy);
+ *  stop.again() reads now (call on stopChanged). LAN: never reads. */
 export function readSlot(ctx, then) {
-  let timer = 0, busy = false, until = 0, gone = false;
+  let timer = 0, busy = false, gone = false;
   const stop = () => { gone = true; clearTimeout(timer); timer = 0; };
   stop.again = () => {};
   if (!ctx || ctx.lan) return stop;
-  const later = (bad) => { if (!gone && !timer && (bad || slot.failed || slot.stopping || Date.now() < until)) timer = setTimeout(read, SLOT_MS); };
+  const later = () => { if (!gone && !timer) timer = setTimeout(read, SLOT_MS); };   // r4: always, while mounted
   function read() {
     timer = 0; if (gone || busy) return;
     busy = true;
@@ -54,14 +55,14 @@ export function readSlot(ctx, then) {
       busy = false; if (gone) return;
       if (next && slot.stopping && !next.failed && !next.stopping) {
         clearAt = clearAt || Date.now();
-        if (Date.now() - clearAt < HOLD_MS) { later(false); return; }   // hold: the stopping words stand, read again in 2 s
+        if (Date.now() - clearAt < HOLD_MS) { later(); return; }   // hold: the stopping words stand, read again in 2 s
       }
       if (next) clearAt = 0;
       if (next && (next.failed !== slot.failed || next.stopping !== slot.stopping)) { slot = next; if (then) then(); }
-      later(!next);
-    }, () => { busy = false; later(true); });
+      later();
+    }, () => { busy = false; later(); });
   }
-  stop.again = () => { until = Date.now() + SETTLE_MS; if (!timer) read(); };
+  stop.again = () => { clearTimeout(timer); timer = 0; read(); };   // a read in flight calls later() itself
   stop.again();
   return stop;
 }
@@ -73,7 +74,9 @@ export const stopping = (ctx) => !unconfirmed(ctx) && Boolean((typeof ctx?.stopp
 /** the word set while a Stop is out anywhere (failed first), else null */
 export const said = (ctx) => (unconfirmed(ctx) ? U : stopping(ctx) ? S : null);
 export const heldSaid = said;   // the name History / Reports (ui-3) first read; the same function
-/** a run, by its listed state, that a Stop out may be about: every site's latest stopped or interrupted run (fail closed) */
-export const heldRun = (ctx, state) => Boolean(said(ctx)) && (state === 'stopped' || state === 'interrupted');
+/** a run a Stop out may be about: every site's NEWEST run, whatever its state (fail closed). r5 (ui-3 B1 r3 read MUST-1): a stop
+ *  fails when its tools are not gone, and manager.py _stop_sequence says so before it reads the run's state, so the failed run may
+ *  already read done or partial. The caller passes whether the run is its site's newest (/api/sites lists runs newest first). */
+export const heldRun = (ctx, newest) => Boolean(said(ctx)) && newest === true;
 /** model.uncheckedWhy, unless a Stop is out */
 export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);
