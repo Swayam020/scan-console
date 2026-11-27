@@ -99,3 +99,20 @@ def test_b1_a_partly_checked_scan_is_never_read_as_an_improvement():
     assert "big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}${pc}`)" in cmp and "big(open, `still open${pc}`)" in cmp
     assert cmp.count("big(") == 5                                                     # 2 device + 3 match tiles; only noLonger may light
     assert "${hl && n > 0 ? `<span class=\"hl\">" in cmp                            # never a highlighted 0
+
+
+def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
+    # rehearsal 27 Nov: a scan stopped in this load read "Running" and "No finished scan" (the frame's site list is from boot)
+    h = _code(HIST.read_text())
+    assert "const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live && !stopFailed;" in h
+    assert "fedEnded && r.id === ctx.runId && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r" in h
+    assert h.index("const runs = ") < h.index("const done = runs.filter((r) => FINISHED.includes(r.state));")
+
+
+def test_b1_a_failed_stop_never_reads_as_stopped():
+    # pen 17:3x: after a failed stop the feed can read "stopped" while the tool lives on; History keeps the list's own state then,
+    # by the top bar's own test (frame.js stopFailed), so the two never disagree
+    h = _code(HIST.read_text())
+    sel = """[...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)"""
+    assert f"const stopFailed = {sel};" in h and sel in (UI / "frame.js").read_text()
+    assert h.index("const stopFailed =") < h.index("fedEnded = ") < h.index("const runs = ")
