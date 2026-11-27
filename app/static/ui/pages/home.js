@@ -99,8 +99,12 @@ export function mount(host, feed, ctx) {
   }
   function kicker() {
     const s = (ctx.sites || []).find((x) => x.site === ctx.site), run = feed.state.run || {};
-    const scope = Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow.join(' · ') : '';
-    const where = `${esc(s?.display_name || ctx.site)}${scope ? `, ${esc(scope)}` : ''}.`;
+    const allow = Array.isArray(feed.meta.scope?.allow) ? feed.meta.scope.allow : [];
+    const name = String(s?.display_name || ctx.site || ''), words = name.split(/[\s,·]+/);
+    // rehearsal Q8: a site the CLI names "Network <cidr>" already says its range: say it once (whole words, so /2 never matches /24)
+    const said = allow.length > 0 && allow.every((c) => words.includes(String(c)));
+    const scope = said ? '' : allow.join(' · ');
+    const where = `${esc(name)}${scope ? `, ${esc(scope)}` : ''}.`;
     if (feed.state.phase.live) return `<p class="hm-kicker">${where} Scanning now, started ${esc(fmtTime(run.started))}.</p>`;
     if (run.state === 'idle' || !run.started) return `<p class="hm-kicker">${where}</p>`;
     const t = run.finished ? took(run.started, run.finished) : '';

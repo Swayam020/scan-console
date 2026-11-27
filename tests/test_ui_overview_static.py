@@ -112,3 +112,28 @@ def test_safety_t08_home_before_the_first_scan_keeps_the_overview_layout():
     assert body.count('<span class="hm-n hm-nc">—</span>') == 1 and body.count("${row(") == 4   # every figure a dash
     assert ("const button = (lan) => (lan\n  ? '<p class=\"es-lan\">No scan has been run on this network yet. Your security team starts scans from its own console.</p>'\n"
             "  : `<button class=\"btn primary es-go\" type=\"button\" data-scan-now>${svgIcon('search')}Scan this network</button>`);") in em
+
+
+def test_safety_t08_home_markup_holds_no_number_and_no_other_action():
+    # pen NIT-1 on 50680d60: the home() markup shows no digit outside its tags (no number is guessed), and its only action is the one
+    # button(lan) gives: no link, no href, no second data-scan-now.
+    em = (REPO / "app" / "static" / "ui" / "empty.js").read_text()
+    body = em[em.index("function home(lan) {"):em.index("/** The page `route` shows")]
+    code = re.sub(r"(^|\s)//[^\n]*", r"\1", body)
+    markup = code[code.index("const row = "):]                         # the row helper and the returned template, CSS loader excluded
+    text = re.sub(r"<[^>]*>", " ", markup)
+    assert not re.search(r"\d", text), re.findall(r".{0,20}\d.{0,20}", text)
+    assert "href" not in markup and not re.search(r"<a[\s>]", markup) and "data-scan-now" not in markup and "onclick" not in markup
+    assert markup.count("${button(lan)}") == 1
+    code_all = re.sub(r"(^|\s)//[^\n]*", r"\1", em)
+    assert code_all.count("data-scan-now") == 1                          # the one in button(lan)
+
+
+def test_home_kicker_says_a_range_once_when_the_site_name_already_holds_it():
+    # ui-3 rehearsal Q8: scanengine/cli.py names a new site "Network <cidr>", so the kicker read "Network 203.0.113.0/24, 203.0.113.0/24."
+    home = re.sub(r"(^|\s)//[^\n]*", r"\1", (REPO / "app" / "static" / "ui" / "pages" / "home.js").read_text())
+    body = home[home.index("function kicker() {"):home.index("if (feed.state.phase.live) return `<p class=\"hm-kicker\">")]
+    assert "words = name.split(/[\\s,·]+/);" in body
+    assert "const said = allow.length > 0 && allow.every((c) => words.includes(String(c)));" in body
+    assert "const scope = said ? '' : allow.join(' · ');" in body
+    assert 'f"Network {network.cidr}"' in (REPO / "scanengine" / "cli.py").read_text()      # the name this guards against

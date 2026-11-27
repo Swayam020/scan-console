@@ -110,3 +110,12 @@ def test_scope_class_names_never_meet_the_scan_pages_global_css():
     clash = sorted(n for n in names if re.search(r"\." + re.escape(n) + r"(?![\w-])", scan_css))
     assert not clash, clash
     assert not re.search(r'class="[^"]*\bsc-', sc)
+
+
+def test_a_denied_scanner_square_keeps_its_ring_and_shows_the_deny_slash():
+    sc = _code(SCOPE.read_text())    # pen post-demo NIT (now): the scanner square wins, and a denied one also carries the red slash
+    assert "class=\"c-${k}${k === 'me' && inAny(ip, deny) ? ' c-me-deny' : ''}\"" in sc
+    assert ": this scanner${inAny(ip, deny) ? ', never touched' : ''}" in sc
+    css = (PAGES / "scope.css").read_text()
+    assert ".pg-scope .c-me.c-me-deny { background: linear-gradient(135deg, transparent 44%, var(--critical) 44% 56%, transparent 56%); }" in css
+    assert ".pg-scope .c-me { box-shadow: inset 0 0 0 2px var(--d3-lime); }" in css
