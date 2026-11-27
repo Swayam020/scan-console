@@ -59,7 +59,7 @@ export const view = {
   page: () => `<div class="page pg-devices">
     <div class="page-head dv-head"><div><h1>Devices</h1><p id="dv-sub"></p></div><div class="dv-figs" id="dv-figs"></div>
       <span class="refresh" id="dv-refresh"><span class="live-dot"></span>New results <button class="btn small" id="dv-refresh-btn">Show them</button></span></div>
-    <div class="toolbar"><input class="search" id="dv-q" placeholder="Search a name, an address or a CVE id" aria-label="Search devices">
+    <div class="toolbar"><input class="search" id="dv-q" placeholder="Name, address or CVE id" aria-label="Search devices">
       <span id="dv-chips" class="dv-chips"></span>
       <button class="btn small ghost" id="dv-clear" hidden>Clear filters</button></div>
     <p class="dv-note" id="dv-note" hidden></p>
@@ -131,7 +131,7 @@ export const view = {
     const { esc, sevMark, svgIcon, nameOf, roleLabel } = ui;
     const nc = (mk) => (mk.sure ? '' : ' nc');
     return list.map(({ v, st, mk, cls }) => { const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
-      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
+      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
       st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
     }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${mk.sure ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : ''}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui })}</div></td></tr>`; }).join('')
       || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Not checked in this scan.' : 'No device matches. Clear the filters or the search.'}</td></tr>`;

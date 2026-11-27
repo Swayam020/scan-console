@@ -78,3 +78,10 @@ def test_3b_note1_a_not_checked_device_with_a_finding_shows_the_findings_level()
     assert "const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');" in rows
     assert "(st === 'done' || named) && mk.level !== 'none'" in rows
     assert "${named ? '<div class=\"conf\">from a finding</div>' : ''}" in rows
+
+
+def test_review_t09_must_a_fragile_device_reads_a_dash_for_ports_never_0():
+    """Review f645f5b4 MUST (pen-raised): a device left alone on purpose was not port-probed, so its Ports cell is "—", never 0."""
+    rows = _between(_code(DEVICES.read_text()), "  rows(list, {", "  },\n")
+    assert "<td class=\"num hide-sm\">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td>" in rows
+    assert 'placeholder="Name, address or CVE id"' in DEVICES.read_text()   # NIT-1: the placeholder fits the box
