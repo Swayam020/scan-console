@@ -41,17 +41,17 @@ export function mount(host, feed, ctx) {
   // holds too: no "stopped part way" and no Make report yet
   const stopFailed = () => unconfirmed(ctx);
   const stopping = () => isStopping(ctx);
-  // r3 MUST-2: once the slot frees, nothing says which run the Stop is about, so fail closed: the site's latest run that is running,
-  // stopped or interrupted is the held one (the shown run's state from its feed; a shown run not in the boot list counts as newest)
-  const HELD_FROM = ['running', 'starting', 'stopped', 'interrupted'];
-  let heldId = null, heldFailed = false;
+  // r4 MUST-1 (round 3): once the slot frees, nothing says which run the Stop is about, and a failed stop's run can read done or
+  // partial (manager.py: the stop fails when a tool outlives the wait, before the run's state is read). So, failing closed: while a
+  // Stop is out, the site's NEWEST run is held whatever its state (a shown run missing from the boot list is newer than the list);
+  // r2's rule stays: when the frame's own Stop signal says so, the shown run is held too. Older runs keep their report.
+  const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));
+  let heldIds = new Set(), heldFailed = false;
   function heldNow() {
     const failed = stopFailed();
     if (!failed && !stopping()) return null;
-    const cur = (r) => (r.id === ctx.runId ? { ...r, state: feed.state.run.state } : r);
-    const all = runs.some((r) => r.id === ctx.runId) ? runs.map(cur) : [cur({ id: ctx.runId }), ...runs];
-    const r = all.find((x) => HELD_FROM.includes(x.state));
-    return r ? { id: r.id, failed } : null;
+    const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;
+    return { ids: new Set([newest, ownStop() ? ctx.runId : null].filter(Boolean)), failed };
   }
   const plural = (n, a, b) => (n == null ? `— ${b}` : `${n} ${n === 1 ? a : b}`);
   const fmtN = (n) => (n == null ? '—' : String(n));
@@ -172,7 +172,7 @@ export function mount(host, feed, ctx) {
     const shown = runs.filter((r) => !LIVE.includes(r.state) || r.id === ctx.runId).filter((r) => !(r.id === ctx.runId && feed.state.phase.live)).slice(0, LIST_RUNS);
     if (!shown.length) return '<p class="rp-quiet rp-nolist">No other scan of this site yet.</p>';
     return `<table class="rp-t"><tbody>${shown.map((r) => {
-      const cur = r.id === ctx.runId, state = r.id === heldId ? HELD : cur ? feed.state.run.state : r.state;
+      const cur = r.id === ctx.runId, state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state;
       const s = cur ? { t: model.totals(feed.state), ran: matchingRan(feed.state), report: have } : got(r.id);
       const why = CUT.includes(state) ? '<span class="rp-why"> · not all checked</span>' : state === 'partial' ? '<span class="rp-why"> · partly</span>' : '';
       const word = state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
@@ -190,8 +190,8 @@ export function mount(host, feed, ctx) {
     const lan = stats(all.filter((v) => v.service !== 'external'));
     const ran = (live || matchingRan(s)) && lan.rows != null;   // not checked in this scan: the figures read "Not checked", never 0
     const hn = heldNow();
-    heldId = hn ? hn.id : null; heldFailed = Boolean(hn && hn.failed);
-    const run = feed.meta.run, sf = heldId === ctx.runId, state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';
+    heldIds = hn ? hn.ids : new Set(); heldFailed = Boolean(hn && hn.failed);
+    const run = feed.meta.run, sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';
     const stages = s.stages || [], k = stages.filter((x) => x.state === 'done').length;
     const result = sf ? `<span class="rp-state warn">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</span>` : live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : state === 'idle' ? '<span class="rp-state">Waiting to start</span>'
       : state === 'done' ? '<span class="rp-state ok">Finished</span>'
@@ -240,13 +240,15 @@ export function mount(host, feed, ctx) {
     if (html === last) return; last = html; root.innerHTML = html;
   }
 
-  const offs = ['reset'].map((ev) => feed.on(ev, () => { dirty = true; }));
-  const onProbed = () => { last = ''; dirty = true; };
+  let obsSig = stopFailed() + '|' + stopping();
+  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the manager's slot changed
+  // r4 SHOULD-1: a run that ends (reset) or a report probe while this page is open reads the slot again, so another tab's stop
+  // that fails in the finishing gap is read before Make report shows (the slot's idle 'stopping' keeps it reading)
+  const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));
+  const onProbed = () => { slot.again(); last = ''; dirty = true; };
   window.addEventListener('report-probed', onProbed);
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
   const box = document.querySelector('.ui-stop');
-  let obsSig = stopFailed() + '|' + stopping();
-  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the manager's slot changed
   const obs = box ? new MutationObserver(() => {                  // the Stop's lines changed what a page says: draw again (NIT-3)
     const sig = stopFailed() + '|' + stopping();
     if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }

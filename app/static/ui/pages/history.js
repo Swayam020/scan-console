@@ -40,9 +40,13 @@ export function mount(host, feed, ctx) {
   // too: the run is "Stopping…", not "Stopped"
   const stopFailed = () => unconfirmed(ctx);
   const stopping = () => isStopping(ctx);
-  // r3 MUST-2: once the slot frees nothing says which run the Stop is about, so fail closed: while it holds, this site's latest run
-  // that is running, stopped or interrupted is the held one, whichever run is on screen (?run=, ?site=)
-  const HELD = 'held', HELD_FROM = ['running', 'starting', 'stopped', 'interrupted'];
+  // r4 MUST-1 (round 3): once the slot frees nothing says which run the Stop is about, and a failed stop's run can read done or
+  // partial (manager.py: the stop fails when a tool outlives the wait, before the run's state is read). So, failing closed: while a
+  // Stop is out, this site's NEWEST run is held whatever its state, whichever run is on screen (?run=, ?site=); a shown run missing
+  // from the boot list is newer than the list, so it is the newest. r2's rule stays: when the frame's own Stop signal says so, the
+  // shown run is held too. Older runs keep their state.
+  const HELD = 'held';
+  const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));
   let runs = [], done = [], running = false, held = false, heldFailed = false;
   const picked = new Set();
   const holdSig = () => `${stopFailed()}|${stopping()}`;
@@ -50,8 +54,8 @@ export function mount(host, feed, ctx) {
     heldFailed = stopFailed(); held = heldFailed || stopping();
     const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;
     runs = (site ? site.runs || [] : []).map((r) => (r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r));
-    const h = held ? runs.findIndex((r) => HELD_FROM.includes(r.state)) : -1;      // runs are newest first
-    if (h >= 0) runs[h] = { ...runs[h], state: HELD };
+    const listed = runs.some((r) => r.id === ctx.runId);                           // runs are newest first
+    if (held) runs = runs.map((r, i) => ((i === 0 && listed) || (r.id === ctx.runId && ownStop()) ? { ...r, state: HELD } : r));
     done = runs.filter((r) => FINISHED.includes(r.state));
     running = runs.some((r) => LIVE.includes(r.state));
     for (const id of [...picked]) if (!done.some((r) => r.id === id)) picked.delete(id);

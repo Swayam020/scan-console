@@ -132,12 +132,14 @@ def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
     p = _code(RP.read_text())
     assert "const stopFailed = () => unconfirmed(ctx);" in p and "const stopping = () => isStopping(ctx);" in p
     held = _fn(p, "function heldNow() {", "const plural")
-    assert "const HELD_FROM = ['running', 'starting', 'stopped', 'interrupted'];" in p
+    # r4 MUST-1 (round 3): the NEWEST run whatever its state (a failed stop's run can read done or partial), never by state
+    assert "HELD_FROM" not in p
+    assert "const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));" in p
     assert "if (!failed && !stopping()) return null;" in held
-    assert "const all = runs.some((r) => r.id === ctx.runId) ? runs.map(cur) : [cur({ id: ctx.runId }), ...runs];" in held
-    assert "const r = all.find((x) => HELD_FROM.includes(x.state));" in held and "return r ? { id: r.id, failed } : null;" in held
-    assert "const hn = heldNow();\n    heldId = hn ? hn.id : null; heldFailed = Boolean(hn && hn.failed);" in p
-    assert "sf = heldId === ctx.runId, state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
+    assert "const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;" in held
+    assert "return { ids: new Set([newest, ownStop() ? ctx.runId : null].filter(Boolean)), failed };" in held
+    assert "const hn = heldNow();\n    heldIds = hn ? hn.ids : new Set(); heldFailed = Boolean(hn && hn.failed);" in p
+    assert "sf = heldIds.has(ctx.runId), state = sf ? HELD : s.run.state, ended = !live && !sf && state !== 'idle';" in p
     head = _fn(p, "function headline(", "const actions")
     assert head.index("if (state === HELD && !heldFailed)") < head.index("if (state === HELD)") < head.index("if (live)")
     assert "The stop of this scan is <span class=\"hl\">not confirmed</span>: it may still be running." in head
@@ -146,27 +148,34 @@ def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
     assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class=\"muted\">${heldFailed ? 'Not confirmed: it may still be running' : 'Under way: not confirmed yet'}</span>`" in p
     assert "!(sf && n.kind === 'stopped')" in p
     assert "live || state === HELD || !s.run.finished ? gb(130)" in p
-    assert "state = r.id === heldId ? HELD : cur ? feed.state.run.state : r.state" in p
+    assert "state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state" in p
     assert "state === HELD ? `<b class=\"rp-end\">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</b>`" in p
 
 
-def _held_id(runs, run_id, fed_state, failed, stopping):
+def _held_ids(runs, run_id, failed, stopping, own=False):
     """heldNow(), line for line"""
     if not failed and not stopping:
-        return None
-    cur = lambda r: dict(r, state=fed_state) if r["id"] == run_id else r
-    every = [cur(r) for r in runs] if any(r["id"] == run_id for r in runs) else [cur({"id": run_id}), *runs]
-    r = next((x for x in every if x["state"] in ("running", "starting", "stopped", "interrupted")), None)
-    return r["id"] if r else None
+        return set()
+    newest = runs[0]["id"] if any(r["id"] == run_id for r in runs) else run_id
+    return {x for x in (newest, run_id if own else None) if x}
 
 
 def test_b1_the_held_report_is_the_latest_whichever_run_is_shown():
     # review r2 MUST-2: ?run=<older> held the older run and left the failed one "Stopped · not all checked" with Make report
     runs = [{"id": "c", "state": "stopped"}, {"id": "b", "state": "done"}, {"id": "a", "state": "stopped"}]
-    assert _held_id(runs, "a", "stopped", True, False) == "c"
-    assert _held_id(runs, "c", "stopped", True, False) == "c" and _held_id(runs, "c", "running", False, True) == "c"
-    assert _held_id([{"id": "b", "state": "done"}], "c", "stopped", True, False) == "c"     # a run newer than the boot list
-    assert _held_id(runs, "a", "stopped", False, False) is None
+    assert _held_ids(runs, "a", True, False) == {"c"}                               # a keeps its report
+    assert _held_ids(runs, "a", True, False, own=True) == {"c", "a"}                # r2's rule: the frame's own Stop holds a too
+    assert _held_ids(runs, "c", True, False) == {"c"} and _held_ids(runs, "c", False, True) == {"c"}
+    assert _held_ids([{"id": "b", "state": "done"}], "c", True, False) == {"c"}     # a run newer than the boot list
+    assert _held_ids(runs, "a", False, False) == set()
+
+
+def test_b1_a_failed_stop_whose_run_reads_done_or_partial_holds_its_report():
+    # round 3 MUST-1: a failed stop's run can read done or partial; it is held (no Finished, no Make report, no CSV), never an
+    # older run in its place
+    for state in ("done", "partial"):
+        runs = [{"id": "c", "state": state}, {"id": "b", "state": "stopped"}]
+        assert _held_ids(runs, "c", True, False) == {"c"} and _held_ids(runs, "b", True, False) == {"c"}
 
 
 def test_b1_no_report_is_made_while_a_stop_is_not_confirmed():
@@ -178,5 +187,9 @@ def test_b1_no_report_is_made_while_a_stop_is_not_confirmed():
     assert "Make report waits until the stop is confirmed: the scan may still be running." in first
     # r3 NIT-3: a Stop poll that changes neither test draws nothing
     assert "let obsSig = stopFailed() + '|' + stopping();" in p
+    # r4 SHOULD-1: a run that ends or a report probe while the page is open reads the slot again (another tab's stop)
+    assert "const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));" in p
+    assert "const onProbed = () => { slot.again(); last = ''; dirty = true; };" in p
+    assert p.index("const slot = readSlot(ctx,") < p.index("const offs = ['reset']") < p.index("const onProbed = ")
     assert "const sig = stopFailed() + '|' + stopping();\n    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
     assert "obs?.disconnect();" in p
