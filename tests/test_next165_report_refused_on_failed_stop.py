@@ -6,6 +6,10 @@ while this console's stop of that run is still out (`manager.stop_out`, `_stop_r
 verdict yet), and the loopback GET report / report.pdf and the analyst POST refuse too (`web_runs._held`, one helper). The refusal is a 409 with a
 plain line, before any lock is taken and before anything is written. Any other run is unchanged; a LAN instance has neither
 route (POST is not a LAN method and cves.csv is not on its list). Synthetic data only, no print, no scanner."""
+import json
+
+import pytest
+
 from scanengine import cli, report
 from test_web_report import ANALYSED, fake_print, post
 from test_web_runs import DONE_ID, SITE, build, plant_run
@@ -140,7 +144,8 @@ def test_next165_the_routes_read_the_ui_s_fact():
     gate = "if (held := _held(c, site, run_id, {})) is not None:"
     for fn, what, first in ((web_runs.make_report, "REPORT", "c.manager.active()"), (web_runs.run_cves_csv, "CSV", "cli.cves_csv("),
                             (web_runs.report_page, "REPORT", '/ "report.html"'), (web_runs.report_pdf, "REPORT", '/ "report.pdf"'),
-                            (web_analyst.start_analyst, "ANALYSIS", "_status(c, site, run_id)")):
+                            (web_analyst.start_analyst, "ANALYSIS", "_status(c, site, run_id)"),
+                            (web_analyst.analyst_page, "ANALYSIS", '/ "analyst.json"')):                 # 165 d
         body = inspect.getsource(fn)
         assert gate.format(what) in body and "raise HTTPException(status_code=409, detail=held)" in body, fn.__name__
         assert body.index("_held(") < body.index(first), fn.__name__                       # before anything is read or written
@@ -270,6 +275,36 @@ def test_next165c_the_marker_holds_every_loopback_route_after_a_restart(tmp_path
     assert client.get(f"/runs/{SITE}/{DONE_ID}/cves.csv").status_code == 200
 
 
+def test_next165d_the_marker_holds_the_analyst_notes_page_after_a_restart(tmp_path, monkeypatch):
+    # 165 d (165 c review SHOULD-1): GET /analyst, the notes the analyst wrote, is held by the same _held as its POST
+    app, _l, client = build(tmp_path, monkeypatch)
+    notes = {"summary": [{"text": "synthetic notes", "cites": []}]}
+    run_dir = plant_run(tmp_path / "runs", DONE_ID, state="stopped", files={"analyst.json": json.dumps(notes)})
+    m = app.state.manager
+    assert m.last_stop_failed is None and m._stop_running is None and m._active is None   # a fresh console: a restart
+    _marked(run_dir)
+    r = client.get(f"/runs/{SITE}/{DONE_ID}/analyst")
+    assert r.status_code == 409 and r.json() == FAILED("the analysis")
+    assert "synthetic notes" not in r.text
+    r = client.get(f"/runs/{SITE}/{DONE_ID}/analyst/status")                      # a state word, not the notes: open
+    assert r.status_code == 200
+    (run_dir / manager_module.STOP_MARKER).unlink()
+    r = client.get(f"/runs/{SITE}/{DONE_ID}/analyst")
+    assert r.status_code == 200 and "synthetic notes" in r.text
+
+
+def test_next165d_a_stop_out_or_a_failed_stop_holds_the_analyst_notes_page(tmp_path, monkeypatch):
+    app, _l, client = build(tmp_path, monkeypatch)
+    plant_run(tmp_path / "runs", DONE_ID, state="stopped", files={"analyst.json": json.dumps({"summary": [{"text": "s", "cites": []}]})})
+    m = _stop_out(app)
+    r = client.get(f"/runs/{SITE}/{DONE_ID}/analyst")
+    assert r.status_code == 409 and r.json() == {"detail": "The stop is still being confirmed; the analysis waits until it is."}
+    m._stop_running = None
+    monkeypatch.setattr(web_runs, "_stop_failed", lambda c, site, run_id: {"run_id": run_id})
+    r = client.get(f"/runs/{SITE}/{DONE_ID}/analyst")
+    assert r.status_code == 409 and r.json() == FAILED("the analysis")
+
+
 def test_next165c_the_lan_console_refuses_the_report_and_pdf_while_marked(tmp_path):
     # the real LAN instance (its own process, no stop state): the two report routes it serves refuse on the marker
     runs, sites = tmp_path / "runs", tmp_path / "sites"
@@ -309,3 +344,73 @@ def test_next165c_the_manager_s_own_marker_write_and_removal_hold_and_free_the_r
     assert r.status_code == 409 and r.json() == FAILED("the report")
     manager_module._unmark_stop_unconfirmed(run_dir)
     assert client.get(f"/runs/{SITE}/{DONE_ID}/report").status_code == 200
+
+
+def _until(pred, timeout=10.0):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return bool(pred())
+
+
+@pytest.mark.parametrize("verdict", ["stopped", None], ids=["confirmed", "not-confirmed"])
+def test_next165b2_a_real_stop_own_through_the_finishing_gap_holds_the_report_until_its_verdict(tmp_path, monkeypatch, verdict):
+    """165 b2 (review S1 on 597da750): the real stop_own, not a planted _stop_running. Its kill sequence is held in the finishing
+    gap: the engine has exited, its watcher has freed the slot, no verdict yet. There the report, its pages and the CSV wait
+    (stop_out), with nothing written; at the verdict they follow it: a confirmed stop frees them, a failed one holds them by
+    the failed-stop line (last_stop_failed + NEXT 162's marker)."""
+    import threading
+    from scanengine.run import RunState
+    from test_web_runs import RUN_ID, start_active_run
+    app, _l, client = build(tmp_path, monkeypatch)
+    run_dir = start_active_run(app, tmp_path / "runs")
+    for name, content in ANALYSED.items():
+        (run_dir / name).write_text(content, encoding="utf-8")
+    fake_print(monkeypatch)
+    _csv(monkeypatch)
+    m = app.state.manager
+    gap, release = threading.Event(), threading.Event()
+
+    def held_sequence(slot, proc, rd):
+        proc.finish()                                               # the engine exits
+        assert _until(lambda: m._active is None), "the watcher never freed the slot"
+        state = RunState.load(rd)
+        state.state = "stopped"                                     # the engine's own last write
+        state.save(rd)
+        if verdict is None:                                         # a tool group that cannot be checked: the record stays
+            (rd / "tool-pgids").write_text("not-a-pid\n")            # (TOOLS_UNCHECKED; launched), as N1 plants it
+        gap.set()
+        assert release.wait(30), "the test never released the verdict"
+        return verdict
+    monkeypatch.setattr(m, "_stop_sequence", held_sequence)
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("r", m.stop_own(RUN_ID)), daemon=True)
+    t.start()
+    try:
+        assert gap.wait(30), "the stop never reached the finishing gap"
+        assert m._active is None and m.active() is None and m.last_stop_failed is None
+        assert m.stop_out(SITE, RUN_ID)
+        wait = lambda what: {"detail": f"The stop is still being confirmed; {what} waits until it is."}   # noqa: E731
+        r = post(client, app, run_id=RUN_ID)
+        assert r.status_code == 409 and r.json() == wait("the report")
+        assert not (run_dir / "report.html").exists()
+        r = client.get(f"/runs/{SITE}/{RUN_ID}/cves.csv")
+        assert r.status_code == 409 and r.json() == wait("the CVE list")
+        r = client.get(f"/runs/{SITE}/{RUN_ID}/report")
+        assert r.status_code == 409 and r.json() == wait("the report")
+    finally:
+        release.set()
+        t.join(30)
+    assert not t.is_alive() and not m.stop_out(SITE, RUN_ID)
+    if verdict == "stopped":
+        assert out["r"] == "stopped" and m.last_stop_failed is None
+        r = post(client, app, run_id=RUN_ID)
+        assert r.status_code == 303 and (run_dir / "report.html").is_file()
+    else:
+        assert out["r"] == "not_stopped" and m.last_stop_failed is not None
+        assert (run_dir / manager_module.STOP_MARKER).is_file()     # NEXT 162's marker, written with the record
+        r = post(client, app, run_id=RUN_ID)
+        assert r.status_code == 409 and r.json() == FAILED("the report") and not (run_dir / "report.html").exists()

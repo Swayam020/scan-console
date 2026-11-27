@@ -131,6 +131,9 @@ def _cite_link(site: str, run_id: str, cite: str) -> str | None:
 @router.get("/runs/{site}/{run_id}/analyst")
 def analyst_page(request: Request, site: str, run_id: str):
     c = console(request)
+    # 165 d: the notes page is the analysis of a run whose tools may still be running: held as its POST is (NEXT 165 b, 165 c)
+    if (held := _held(c, site, run_id, ANALYSIS)) is not None:
+        raise HTTPException(status_code=409, detail=held)
     try:
         data = json.loads((_run_dir(c, site, run_id) / "analyst.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
