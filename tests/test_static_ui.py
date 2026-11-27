@@ -862,7 +862,8 @@ def test_5e2_plurals_at_the_listed_sites():
                          ("pages/vulns.js", "model.pl(list.length, 'CVE', 'CVEs')} shown"), ("ledger.js", "model.pl(t.matches, 'match', 'matches')"),
                          ("pages/settings.js", "ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found"),
                          ("pages/patching.js", "ctx.model.pl(kevFix, 'fix', 'fixes')"), ("pages/patching.js", "ctx.model.pl(selCves.size, 'CVE', 'CVEs')"),
-                         ("pages/services.js", "ctx.model.pl(n, 'device', 'devices')} found on your networks"), ("pages/fix.js", "model.pl(all.size, 'device', 'devices')} that need attention")):
+                         ("pages/services.js", "model.pl(withPorts, 'device', 'devices')} with open ports"),   # T11b: the catalogue's site became the head figure
+                         ("pages/fix.js", "model.pl(all.size, 'device', 'devices')} that need attention")):
         assert needle in (UI / name).read_text(), (name, needle)
 
 
