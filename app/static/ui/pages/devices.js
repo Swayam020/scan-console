@@ -1,4 +1,5 @@
-// Devices page (build-out, 24 Nov): a summary row (by type, by worst level, checked or not) over the searchable table.
+// Devices page (build-out, 24 Nov; T09 27 Nov: the Telemetry frame): a side panel (by type, by worst level, checked or not)
+// beside the searchable table.
 // Everything comes from feed.state / feed.devices() / ctx.model. Nothing is invented. Contract: BUILDOUT-BRIEF.md.
 // Seam (T04, 27 Nov): the data functions (rowsInfo, summaryData, listData) count and filter; the view functions below
 // only turn their results into markup or words; mount() wires the events and the live schedule. A reskin swaps view
@@ -50,50 +51,62 @@ export function listData(rows, f, model, ui) {
 }
 
 // ----- view: markup and words only (k = { feed, model, ui, f, ST })
+// T09 (27 Nov): design 3's Telemetry frame (5-devices.png, carbon): the head row (title, the device figure from model.totals,
+// the left-alone and not-checked figures from the same status counts the side panel lists), the search and chips, then a
+// side panel of filters (what it is, worst problem, was it checked) beside the table (device, address, ports, known
+// vulnerabilities, worst, flags). No "new since", "from the internet" or "what runs" column: the feed carries none of them yet.
 export const view = {
   page: () => `<div class="page pg-devices">
-    <div id="dv-totals"></div>
-    <div class="page-head"><div><h1>Devices</h1><p id="dv-sub"></p></div>
+    <div class="page-head dv-head"><div><h1>Devices</h1><p id="dv-sub"></p></div><div class="dv-figs" id="dv-figs"></div>
       <span class="refresh" id="dv-refresh"><span class="live-dot"></span>New results <button class="btn small" id="dv-refresh-btn">Show them</button></span></div>
-    <div class="dv-sum" id="dv-sum"></div>
-    <p class="dv-note" id="dv-note" hidden></p>
-    <div class="toolbar"><input class="search" id="dv-q" placeholder="Search a name, an address or a CVE id" aria-label="Search devices">
+    <div class="toolbar"><input class="search" id="dv-q" placeholder="Name, address or CVE id" aria-label="Search devices">
       <span id="dv-chips" class="dv-chips"></span>
       <button class="btn small ghost" id="dv-clear" hidden>Clear filters</button></div>
-    <section class="panel" data-testid="list-view"><div class="table-wrap"><table class="t"><thead><tr><th>Device</th><th>Address</th><th class="hide-sm">Type</th><th class="num hide-sm">Open ports</th><th>Known vulnerabilities</th><th>Worst</th></tr></thead><tbody id="dv-rows"></tbody></table></div></section></div>`,
+    <p class="dv-note" id="dv-note" hidden></p>
+    <div class="dv-grid"><aside class="dv-sum" id="dv-sum" aria-label="Filters"></aside>
+    <section class="panel" data-testid="list-view"><div class="table-wrap"><table class="t"><thead><tr><th>Device</th><th>Address</th><th class="num hide-sm">Ports</th><th>Known vulnerabilities</th><th>Worst</th><th class="hide-sm">Flags</th></tr></thead><tbody id="dv-rows"></tbody></table></div></section></div></div>`,
+
+  // the head figures: the device count is the snapshot's (model.totals); left alone and not checked are the status counts of the side panel
+  figs(d, { feed, model, ui }) {
+    const { fmt } = ui, { noDev, st } = d, n = model.totals(feed.state).devices;
+    const fig = (cls, v, label) => `<div class="dv-fig ${cls}"><b>${v}</b><span>${label}</span></div>`;
+    return fig('', noDev ? '—' : fmt(n), noDev ? 'devices: not checked in this scan' : model.pl(n, 'device', 'devices'))
+      + (!noDev && st.fragile ? fig('frag', fmt(st.fragile), 'left alone, not probed') : '')
+      + (!noDev && st['not-checked'] ? fig('nc', fmt(st['not-checked']), 'not checked for known vulnerabilities') : '');
+  },
 
   minibar(v, { model }) {
     const { LEVELS } = model;
     const c = {}; for (const r of v.vulns) { const l = model.levelOf(r.cvss); const o = c[l] || (c[l] = { sure: 0, un: 0 }); if (model.honesty(r).confirmed) o.sure++; else o.un++; }
     const seg = (l) => { const o = c[l]; if (!o) return ''; return (o.sure ? `<i style="flex:${o.sure};background:${SEVC[l]}"></i>` : '') + (o.un ? `<i class="hatch" style="flex:${o.un};--c:${SEVC[l]}"></i>` : ''); };
-    return `<div class="devcell"><div class="minibar">${LEVELS.map(seg).join('')}</div><span class="mono">${v.vulns.length}</span></div>`;
+    return `<div class="devcell"><span class="mono">${v.vulns.length}</span><div class="minibar">${LEVELS.map(seg).join('')}</div></div>`;
   },
 
+  // the side panel: three filter groups, each row a label and its count (the same data-fc / data-fl / data-fs buttons as before)
   summary(d, { feed, model, ui, f, ST }) {
     const { esc, sevMark, svgIcon, fmt } = ui;
-    const { LEVELS, LEVEL_LABEL } = model;
+    const { LEVEL_LABEL } = model;
     const LV_WORD = { ...LEVEL_LABEL, none: 'Nothing found', unknown: 'No score' };
-    const { noDev, byCls, maxC, done, lvl, maxL, noCheck, lvRows, st } = d;
-    const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><span class="dv-bar"><i style="width:${(100 * x.n / maxC).toFixed(1)}%"></i></span><b>${fmt(x.n)}</b></button>`).join('') : `<p class="steel">${noDev ? 'Not checked in this scan.' : 'No device found yet.'}</p>`;
+    const { noDev, byCls, done, lvl, noCheck, lvRows, st } = d;
+    const typeHTML = byCls.length ? byCls.map((x) => `<button class="dv-row" data-fc="${x.c.id}" aria-pressed="${f.cls === x.c.id}"><span class="devico">${svgIcon(x.c.id)}</span><span class="dv-lab">${esc(x.c.label)}</span><b>${fmt(x.n)}</b></button>`).join('') : `<p class="steel">${noDev ? 'Not checked in this scan.' : 'No device found yet.'}</p>`;
 
     const lvlHTML = lvRows.map((l) => {
       const o = lvl[l], unsure = o.n - o.sure;
-      const w = (k) => (100 * k / maxL).toFixed(1);
-      return `<button class="dv-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="dv-lab">${l === 'none' ? `<span class="sev none">${LV_WORD[l]}</span>` : sevMark(l, LV_WORD[l])}</span><span class="dv-bar"><i class="solid" style="width:${w(o.sure)}%;background:${SEVC[l]}"></i><i class="hatch" style="width:${w(unsure)}%;--c:${SEVC[l]}"></i></span><b>${noCheck ? '—' : fmt(o.n)}</b>${unsure ? `<small>${unsure} not confirmed</small>` : ''}</button>`;
+      return `<button class="dv-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="dv-lab">${l === 'none' ? `<span class="sev none">${LV_WORD[l]}</span>` : sevMark(l, LV_WORD[l])}</span><b>${noCheck ? '—' : fmt(o.n)}</b>${unsure ? `<small>${unsure} not confirmed</small>` : ''}</button>`;
     }).join('');
 
     const stBar = ST.map((x) => st[x.id] ? `<i class="st-${x.id}" style="flex-grow:${st[x.id]}" title="${esc(x.label)}: ${st[x.id]}"></i>` : '').join('');
     const stHTML = ST.map((x) => `<button class="dv-row st" data-fs="${x.id}" aria-pressed="${f.st === x.id}"><span class="dv-dot st-${x.id}"></span><span class="dv-lab">${x.id === 'checking' ? (feed.state.phase?.live ? '<span class="live-dot"></span>' : '<span class="stat-dot idle"></span>') : ''}${esc(x.label)}<small>${esc(x.hint)}</small></span><b>${noDev ? '—' : fmt(st[x.id])}</b></button>`).join('');
 
     return `
-      <section class="panel"><div class="panel-h"><h2>By type</h2><span class="muted small">select to filter</span></div><div class="panel-b">${typeHTML}</div></section>
-      <section class="panel"><div class="panel-h"><h2>Worst level per device</h2><span class="muted small">checked devices</span></div><div class="panel-b">${lvlHTML}
-        ${done.length ? '' : '<p class="dv-foot">No device has been checked yet, so there is no level to show. This is not the same as nothing found.</p>'}<p class="dv-foot"><span class="sw solid"></span>confirmed <span class="sw hatch"></span>not confirmed. "Nothing found" is not the same as safe: we cannot see inside a device.</p></div></section>
-      <section class="panel"><div class="panel-h"><h2>Was it checked?</h2><span class="muted small">${noDev ? 'not checked' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device', 'devices')}`}</span></div><div class="panel-b">
-        <div class="dv-stack" role="img" aria-label="${noDev ? 'not checked' : ST.map((x) => `${st[x.id]} ${x.label.toLowerCase()}`).join(', ')}">${stBar}</div>${stHTML}</div></section>`;
+      <section class="dv-grp"><h2>What it is</h2>${typeHTML}</section>
+      <section class="dv-grp"><h2>Worst problem <small>checked devices</small></h2>${lvlHTML}
+        ${done.length ? '' : '<p class="dv-foot">No device has been checked yet, so there is no level to show. This is not the same as nothing found.</p>'}<p class="dv-foot"><span class="sw solid"></span>confirmed <span class="sw hatch"></span>not confirmed. "Nothing found" is not the same as safe: we cannot see inside a device.</p></section>
+      <section class="dv-grp"><h2>Was it checked? <small>${noDev ? 'not checked' : `${fmt(model.totals(feed.state).devices)} ${model.pl(model.totals(feed.state).devices, 'device', 'devices')}`}</small></h2>
+        <div class="dv-stack" role="img" aria-label="${noDev ? 'not checked' : ST.map((x) => `${st[x.id]} ${x.label.toLowerCase()}`).join(', ')}">${stBar}</div>${stHTML}</section>`;
   },
 
-  // the note above the toolbar: '' hides it
+  // the note above the table: '' hides it
   note(d, { model, ui }) {
     const { fmt } = ui, { s, ended, st } = d;
     if (ended && (st['not-checked'] || st.checking)) return `${model.capFirst(model.uncheckedWhy(s))}. ${fmt(st['not-checked'])} device${st['not-checked'] === 1 ? ' was' : 's were'} not checked for known vulnerabilities; "none found" would be wrong for them, so they say "Not checked".`;
@@ -109,12 +122,18 @@ export const view = {
       + chip('kev', 'Known exploited', null, f.kev);
   },
 
+  // the flags: known exploited (a CISA-listed match) and left alone (fragile, never probed)
+  flags(v, st, { model, ui }) {
+    return `${model.hasKev(v) ? ui.kevTag() : ''}${st === 'fragile' ? '<span class="dv-flag frag">Left alone</span>' : ''}`;
+  },
+
   rows(list, { feed, model, ui }) {
-    const { esc, sevMark, kevTag, svgIcon, nameOf, roleLabel } = ui, { hasKev } = model;
+    const { esc, sevMark, svgIcon, nameOf, roleLabel } = ui;
     const nc = (mk) => (mk.sure ? '' : ' nc');
-    return list.map(({ v, st, mk, cls }) => `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="hide-sm">${esc(roleLabel(v))}</td><td class="num hide-sm">${model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
-      st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? `${view.minibar(v, { model })}${hasKev(v) ? ` ${kevTag()}` : ''}` : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
-    }</td><td>${st === 'done' && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${mk.sure ? '' : '<div class="conf">not confirmed</div>'}` : ''}</td></tr>`).join('')
+    return list.map(({ v, st, mk, cls }) => { const named = st !== 'fragile' && st !== 'done' && v.findings.some((x) => x.severity !== 'info');   // 3B note 1: a finding names it
+      return `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><div class="devcell"><span class="devico">${svgIcon(cls)}</span><span class="name">${esc(nameOf(v))}</span><span class="dv-role">${esc(roleLabel(v))}</span></div></td><td class="mono steel">${esc(v.ip)}</td><td class="num hide-sm">${st !== 'fragile' && model.portsChecked(feed.state) ? v.open_ports : '—'}</td><td>${
+      st === 'fragile' ? '<span class="muted">Not probed, on purpose</span>' : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked</span>' : st === 'not-checked' ? '<span class="muted">Not checked</span>' : v.vulns.length ? view.minibar(v, { model }) : `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}</span>`
+    }</td><td>${(st === 'done' || named) && mk.level !== 'none' ? `<span class="${nc(mk).trim()}">${sevMark(mk.level)}</span>${mk.sure ? '' : '<div class="conf">not confirmed</div>'}${named ? '<div class="conf">from a finding</div>' : ''}` : ''}</td><td class="hide-sm"><div class="dv-flags">${view.flags(v, st, { model, ui })}</div></td></tr>`; }).join('')
       || `<tr><td colspan="6" class="steel">${model.totals(feed.state).devices == null && !feed.state.phase.live ? 'Not checked in this scan.' : 'No device matches. Clear the filters or the search.'}</td></tr>`;
   },
 
@@ -141,6 +160,7 @@ export function mount(host, feed, ctx) {
   function drawSummary(rows) {
     const d = summaryData(rows, feed, model, ST);
     $('#dv-sum').innerHTML = view.summary(d, k);
+    $('#dv-figs').innerHTML = view.figs(d, k);
     const note = $('#dv-note'), text = view.note(d, k);
     note.hidden = !text;
     if (text) note.textContent = text;
@@ -158,10 +178,9 @@ export function mount(host, feed, ctx) {
     $('#dv-refresh').classList.remove('on');
   }
 
-  function drawTotals() { $('#dv-totals').innerHTML = ui.totalsBlock(); }
-  function drawAll() { const rows = info(); drawTotals(); drawSummary(rows); drawChips(rows); drawTable(rows); }
-  function drawLive() {                               // summary and totals always; the table only when it is not in use
-    const rows = info(); drawTotals(); drawSummary(rows); drawChips(rows);
+  function drawAll() { const rows = info(); drawSummary(rows); drawChips(rows); drawTable(rows); }
+  function drawLive() {                               // the head figures and the side panel always; the table only when it is not in use
+    const rows = info(); drawSummary(rows); drawChips(rows);
     if (tableBusy) $('#dv-refresh').classList.add('on'); else drawTable(rows);
   }
 

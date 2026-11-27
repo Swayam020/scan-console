@@ -3,6 +3,10 @@
 // Seam (T04, 27 Nov): the data functions (collect, summaryData, listData) gather and count; the view functions below only
 // turn their results into markup or words; mount() wires the events and the live schedule. A reskin swaps view (and
 // vulns.css), never the data functions. The page head in mount() holds a LAN branch: it moves only in a SAFETY commit.
+// T09 (27 Nov): design 3's Telemetry frame (4-findings.png, carbon): the head row, the search and chips, then the list grouped
+// by level (one row per CVE: what it is, its id, where, the tags; devices, matches, CVSS, how sure) beside a column with the
+// four summary panels. A row still opens the CVE drawer (frame.js, unchanged). No "first seen", P-rank or per-row Patch
+// button: the feed carries no first-seen date, and patching is not set up.
 
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
@@ -14,15 +18,14 @@ export function mount(host, feed, ctx) {
   const k = { feed, model, ui, f };
 
   host.innerHTML = `<div class="page pg-vulns">
-    <div id="vn-totals"></div>
     <div class="page-head"><div><h1>Vulnerabilities</h1><p id="vn-sub">Every known vulnerability (CVE) we matched, on every device, with how sure we are.</p></div>
       <span class="refresh" id="vn-refresh"><span class="live-dot"></span>New results <button class="btn small" id="vn-refresh-btn">Show them</button></span>
       ${ctx.lan ? '' : `<a class="btn small" href="/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}/cves.csv">Download CSV</a>`}</div>
-    <p class="vn-note" id="vn-note" hidden></p>
-    <div class="vn-sum" id="vn-sum"></div>
     <div class="toolbar"><input class="search" id="vn-q" placeholder="Search a CVE id or a product" aria-label="Search vulnerabilities">
       <span id="vn-chips" class="vn-chips"></span></div>
-    <section class="panel"><div class="table-wrap"><table class="t"><thead><tr><th>Level</th><th class="vn-idcol">CVE</th><th>What it is, where</th><th class="num hide-sm">CVSS</th><th class="num">Matches</th><th class="num hide-sm">Devices</th><th class="hide-sm">How sure</th><th class="hide-sm"></th></tr></thead><tbody id="vn-rows"></tbody></table></div></section></div>`;
+    <p class="vn-note" id="vn-note" hidden></p>
+    <div class="vn-grid"><section class="panel vn-list"><div class="table-wrap"><table class="t"><thead><tr><th>Problem</th><th class="num">Devices</th><th class="num hide-sm">Matches</th><th class="num hide-sm">CVSS</th><th class="hide-sm">How sure</th></tr></thead><tbody id="vn-rows"></tbody></table></div></section>
+    <aside class="vn-sum" id="vn-sum" aria-label="Summary"></aside></div></div>`;
   const $ = (s) => host.querySelector(s);
 
   function drawSummary(d) {
@@ -43,10 +46,9 @@ export function mount(host, feed, ctx) {
   }
 
   const collectNow = () => collect(feed, model);
-  const drawTotals = () => { $('#vn-totals').innerHTML = ui.totalsBlock(); };
-  function drawAll() { const d = collectNow(); drawTotals(); drawSummary(d); drawChips(d); drawTable(d); }
+  function drawAll() { const d = collectNow(); drawSummary(d); drawChips(d); drawTable(d); }
   let tableBusy = false, timer = 0, dirty = false;
-  function drawLive() { const d = collectNow(); drawTotals(); drawSummary(d); drawChips(d); if (tableBusy) $('#vn-refresh').classList.add('on'); else drawTable(d); }
+  function drawLive() { const d = collectNow(); drawSummary(d); drawChips(d); if (tableBusy) $('#vn-refresh').classList.add('on'); else drawTable(d); }
   const wrap = $('.table-wrap');
   wrap.addEventListener('mouseenter', () => { tableBusy = true; });
   wrap.addEventListener('mouseleave', () => { tableBusy = wrap.contains(document.activeElement); });
@@ -183,17 +185,23 @@ export const view = {
   },
 
   // possible-tier CVEs: the tier word instead of a level, no count, no Patch button
-  possibleRows: (poss, { model, ui }) => poss.map((x) => {
+  possibleRows: (poss, { model, ui }) => (poss.length ? `<tr class="vn-grp poss"><td colspan="5"><span class="conf">Possible</span><span class="vn-gn">listed apart, never counted: the distribution has most likely patched these</span></td></tr>` : '') + poss.map((x) => {
     const { esc } = ui;
-    const ci = model.cveInfo(x.id);
-    return `<tr class="click vn-poss" data-cve="${esc(x.id)}" tabindex="0"><td><span class="conf">Possible</span></td><td class="mono nowrap vn-idcol">${esc(x.id)}</td><td>${ci.title !== x.id ? `<span class="mono vn-idsm">${esc(x.id)}</span>${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} <span class="muted small">the distribution has most likely patched this</span></td><td class="num hide-sm mono">—</td><td class="num">—</td><td class="num hide-sm">${x.devs.size}</td><td class="hide-sm"><span class="conf">Possible</span></td><td class="hide-sm"></td></tr>`; }).join(''),
+    const ci = model.cveInfo(x.id), where = [...x.where].filter(Boolean).join(', ');
+    return `<tr class="click vn-poss" data-cve="${esc(x.id)}" tabindex="0"><td><b class="vn-t">${ci.title !== x.id ? esc(ci.title) : esc(where || x.id)}</b><div class="vn-meta"><span class="mono">${esc(x.id)}</span>${ci.title !== x.id && where ? `<span>${esc(where)}</span>` : ''}<span class="muted">the distribution has most likely patched this</span></div></td><td class="num">${x.devs.size}</td><td class="num hide-sm">—</td><td class="num hide-sm mono">—</td><td class="hide-sm"><span class="conf">Possible</span></td></tr>`; }).join(''),
 
+  // the list, grouped by level (the order is CVSS first, so a level's rows sit together); each group row carries the level's
+  // shape and word, and each row repeats the word for screen readers
   rows(list, d, k) {
-    const { feed, model, ui, f } = k, { esc, sevMark, kevTag } = ui, { levelOf, cveInfo, matchingRan, matchingDone } = model;
-    return list.map((x) => { const ci = cveInfo(x.id), lv = levelOf(x.cvss);
-      return `<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td><span class="${x.sure ? '' : 'nc'}">${sevMark(lv)}</span></td><td class="mono nowrap vn-idcol">${esc(x.id)}</td><td>${ci.title !== x.id ? `<span class="mono vn-idsm">${esc(x.id)}</span>${esc(ci.title)}<div class="muted small">${esc([...x.where].join(', '))}</div>` : esc([...x.where].filter(Boolean).join(', ') || '—')} ${x.kev ? kevTag() : ''}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="num">${x.n}</td><td class="num hide-sm">${x.devs.size}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td><td class="hide-sm"><button class="btn small soon" data-soon="Patch every device with this CVE.">Patch</button></td></tr>`; }).join('')
-      + view.possibleRows(possibleList(d, f), k)
-      || `<tr><td colspan="8" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? `${model.capFirst(model.uncheckedWhy(feed.state))}: see the panel above.` : 'No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.'}</td></tr>`;
+    const { feed, model, ui, f } = k, { esc, sevMark, kevTag, fmt } = ui, { levelOf, cveInfo, matchingRan, matchingDone, LEVEL_LABEL } = model;
+    const LV_WORD = { ...LEVEL_LABEL, unknown: 'No score' };
+    let at = '';
+    const body = list.map((x) => { const ci = cveInfo(x.id), lv = levelOf(x.cvss), where = [...x.where].filter(Boolean).join(', ');
+      let grp = '';
+      if (lv !== at) { at = lv; const n = list.filter((y) => levelOf(y.cvss) === lv).length; grp = `<tr class="vn-grp"><td colspan="5">${sevMark(lv, LV_WORD[lv])}<span class="vn-gn">${fmt(n)} ${model.pl(n, 'CVE', 'CVEs')} listed</span></td></tr>`; }
+      return `${grp}<tr class="click" data-cve="${esc(x.id)}" tabindex="0"><td><span class="sr">${esc(LV_WORD[lv])}: </span><b class="vn-t">${ci.title !== x.id ? esc(ci.title) : esc(where || x.id)}</b><div class="vn-meta"><span class="mono">${esc(x.id)}</span>${ci.title !== x.id && where ? `<span>${esc(where)}</span>` : ''}${x.kev ? kevTag() : ''}</div></td><td class="num">${x.devs.size}</td><td class="num hide-sm">${x.n}</td><td class="num hide-sm mono">${Number(x.cvss).toFixed(1)}</td><td class="hide-sm">${x.sure ? `<span class="conf yes">${x.sure} confirmed</span>` : '<span class="conf">Not confirmed</span>'}</td></tr>`; }).join('');
+    return body + view.possibleRows(possibleList(d, f), k)
+      || `<tr><td colspan="5" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? `${model.capFirst(model.uncheckedWhy(feed.state))}: see the panel beside the list.` : 'No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.'}</td></tr>`;
   },
 
   sub(list, d, { feed, model, ui }) {
