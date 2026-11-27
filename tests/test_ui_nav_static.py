@@ -336,7 +336,9 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping, END_STOPPING } from './pages/unconfirmed.js';" in frame
     assert "export function readSlot(ctx, then) {" in unc and "if (!ctx || ctx.lan) return stop;" in unc
     assert "export const unconfirmed = (ctx) =>" in unc and "export const stopping = (ctx) =>" in unc
-    assert "stop.again = () => { until = Date.now() + SETTLE_MS; if (!timer) read(); };" in unc
+    # r4 (review f8c867ab SHOULD-1): the reader reads every SLOT_MS for as long as it is mounted; again() reads at once
+    assert "const later = () => { if (!gone && !timer) timer = setTimeout(read, SLOT_MS); };" in unc
+    assert "stop.again = () => { clearTimeout(timer); timer = 0; read(); };" in unc
     # ORed into the frame's own tests, for a live, stopped or interrupted shown run only, and never on LAN
     assert "const HELD = ['stopped', 'interrupted'];" in frame
     assert "const slotHeld = () => !LAN && (feed.state.phase.live || HELD.includes(feed.state.run.state));" in frame
