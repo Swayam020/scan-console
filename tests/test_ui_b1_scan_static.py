@@ -32,9 +32,11 @@ def test_first_run_only_when_no_site_has_a_run():
     start = _fn(page, "startScreen")
     assert "return firstRun() ? firstRunScreen() : `<section class=\"panel sc-msg sc-start\">" in start
     button = "callBtn('Scan this network', { action: 'start' }, 'primary')"
-    assert start.count(button) == 1 and _fn(page, "firstRunScreen").count(button) == 1 and page.count(button) == 2
-    # the top bar's one send + the two starts above + Check again on three answer screens (unchanged)
-    assert page.count("action: 'start'") == 6
+    assert start.count(button) == 1 and _fn(page, "firstRunScreen").count(button) == 1
+    # + NEXT 172 (2): the scan that did not start offers the same start (notStartedScreen; pinned in its own test)
+    assert _fn(page, "notStartedScreen").count(button) == 1 and page.count(button) == 3
+    # the top bar's one send + the three starts above + Check again on three answer screens (unchanged)
+    assert page.count("action: 'start'") == 7
 
 
 def test_first_run_figures_are_dashes_and_the_score_is_not_measured():
@@ -463,3 +465,29 @@ def test_a_late_read_is_dropped_and_the_steps_mark_none_over_a_hold():
     stmts = [x.strip() for x in step.split("\n") if x.strip()]
     assert stmts[1] == "const ph = st?.phase, a = st?.answer, s = a && a.status;"
     assert stmts[2].startswith("if (st?.stop_failed === true || domFailed() || (ph !== 'running' && stopHeld())) return { cur: 0, stop: false };")
+
+
+def test_a_ran_answer_with_no_saved_run_says_the_scan_did_not_start():
+    # NEXT 172 (2) (ui-2's status-None read): the engine dies between its run folder and its first save. The slot holds the
+    # 'ran' answer (an answered slot runs no engine) and the state route's run is null (no folder, or no readable run.json).
+    # Never "Open the report" and never every step done over it: "The scan did not start", and a new scan (the slot is free)
+    page = _code(PAGE.read_text())
+    ran = _fn(page, "ranScreen")
+    assert ran.index("if (!st.run) return notStartedScreen();") < ran.index("Open the report")
+    assert "st.run && st.run.state === 'running' ? runCard(st, true) :" in ran          # a running run: its card, as before
+    ns = _fn(page, "notStartedScreen")
+    assert '<h2>The scan did not start</h2>' in ns and "so there is no report of it." in ns
+    assert "Open the report" not in ns and "/ui?site=" not in ns and "href" not in ns   # no report link of any kind
+    assert ns.count("callBtn(") == 1 and "callBtn('Scan this network', { action: 'start' }, 'primary')" in ns
+    assert page.count("notStartedScreen()") == 2 and page.count("return notStartedScreen();") == 1   # its definition + ranScreen, its only caller
+    step = _fn(page, "stepOf")
+    assert ("if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : st.run ? { cur: 4, stop: false }\n"
+            "    : { cur: 3, stop: true };") in step                                   # no run: Scanning stopped, never step 4
+    # the facts this reads: the state route's run is null without a folder or a readable run.json, and an answered phase
+    # comes only when no engine runs
+    ui = (REPO / "app" / "web_scan_ui.py").read_text()
+    assert "None with no resolved site, no run folder, or a run.json\n    status cannot read." in ui
+    mg = (REPO / "app" / "manager.py").read_text()
+    i = mg.index("    def quickstart_phase(self) -> dict:")
+    q = mg[i:mg.index("\n    def ", i + 10)]
+    assert q.index("if run is not None:") < q.index('return {"phase": "answered"')
