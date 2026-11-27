@@ -397,9 +397,9 @@ function ranScreen(st) {
   // NEXT 172 (2): the engine exited before it saved this run's first state (an answered slot runs no engine; st.run is null with
   // no run folder or no readable run.json). Never "Open the report" over it, and words true in both cases (item 6 b, review
   // SHOULD: a run.json made unreadable later is not a scan that "did not start"). The slot is free, so a new scan is offered,
-  // the same call as the start screen's
+  // the same call as the start screen's. "Open the report" opens Reports (rehearsal 3: with no route it opened Home)
   if (!st.run) return notStartedScreen();
-  return st.run && st.run.state === 'running' ? runCard(st, true) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
+  return st.run && st.run.state === 'running' ? runCard(st, true) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}#/reports">Open the report</a></div></div></section>`;
 }
 function notStartedScreen() {
   return `<section class="panel sc-msg sc-bad" data-testid="not-started"><div class="panel-b"><h2>This scan could not be read</h2><p>The scan engine stopped before this scan's state could be read.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;

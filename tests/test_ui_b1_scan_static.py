@@ -573,3 +573,14 @@ def test_item6b_the_name_rules_are_the_servers_own():
     hand = _fn(PAGE.read_text(), "byHand")
     assert "const site = typeof st.site === 'string' && SITE_NAME.test(st.site) ? st.site : null;" in hand
     assert "const id = typeof st.run_id === 'string' && st.run_id.length <= RUN_MAX && RUN_NAME.test(st.run_id) ? st.run_id : null;" in hand
+
+
+def test_open_the_report_opens_reports():
+    # REHEARSAL 3 (28 Nov): the finished screen's "Open the report" linked /ui?site=… with no route, so it opened Home. It opens
+    # the site's Reports page; the guard order stays: no run -> the not-started screen, a running run -> its card, then the link
+    body = _fn(PAGE.read_text(), "ranScreen")
+    link = ('<a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? \'\'))}#/reports">Open the report</a>')
+    assert body.count(link) == 1 and body.count("Open the report</a>") == 1
+    guard, ran, card = (body.index("if (!st.run) return notStartedScreen();"), body.index("st.run.state === 'running' ? runCard(st, true)"),
+                        body.index(link))
+    assert guard < ran < card
