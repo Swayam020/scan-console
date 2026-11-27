@@ -103,8 +103,33 @@ def test_one_menu_at_a_time_and_it_closes():
 
 def test_t06b_q1_a_fresh_load_shows_the_live_run_and_its_stop():
     frame = FRAME.read_text()
-    assert ("boot.site = boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))\n"
+    assert ("boot.site = (slotRun && slotSite) || boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))\n"
             "    || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;") in frame
+
+
+def test_t06b2_boot_opens_on_the_slots_running_or_unconfirmed_run_on_loopback_only():
+    """Pen ruling on b36176c5: on loopback, boot reads the existing state route once (the analyst bundle's slotstate.js) and, when the
+    slot is running or its stop did not confirm, shows that site and run over the /api/sites choice. LAN never reads it; a failed,
+    odd or slow read keeps the old choice (fail open to it, never to no Stop); ?run= and a ?site= naming another site still win."""
+    frame = FRAME.read_text()
+    slot = (REPO / "app/static_analyst/scan/slotstate.js").read_text()
+    # the module: one GET of the existing route through net.js, running or stop_failed only, both names checked, else null
+    assert "import { getJSON } from '/static/ui/net.js';" in slot and slot.count("getJSON(") == 1
+    assert slot.count("'/api/scan/state'") == 1 and "postAnswer" not in slot and "postForm" not in slot
+    assert "if (!st || typeof st !== 'object' || !(st.phase === 'running' || st.stop_failed === true)) return null;" in slot
+    assert "return named(st.site) && named(st.run_id) ? { site: st.site, runId: st.run_id } : null;" in slot
+    # the frame: the read is the analyst bundle's import, bounded, and any failure is null
+    assert "/api/scan" not in frame                                            # LAN-reachable: names no scan route (P3 pinned 9)
+    assert "const BOOT_SLOT_MS = 3000;" in frame
+    assert ("const slotScan = () => Promise.race([import('/static/ui/analyst/scan/slotstate.js').then((m) => m.slotScan()),\n"
+            "  new Promise((done) => setTimeout(done, BOOT_SLOT_MS, null))]).catch(() => null);") in frame
+    assert frame.count("slotScan()") == 2                                      # the import's call and boot's one await
+    assert "const slot = LAN || Q.get('run') ? null : await slotScan();" in frame   # LAN never reads; ?run= is the analyst's own pick
+    assert "const slotSite = slot && (!want || want === slot.site) ? boot.sites.find((s) => s.site === slot.site) || null : null;" in frame
+    assert "const slotRun = (slotSite && (slotSite.runs || []).find((r) => r.id === slot.runId)) || null;" in frame
+    assert "boot.run = slotRun || (boot.site.runs || []).find((r) => r.id === Q.get('run')) || runs[0] || null;" in frame
+    b = frame[frame.index("const boot = { sites: []"):frame.index("const NO_SCAN = {")]
+    assert b.index("await getJSON('/api/sites')") < b.index("await slotScan()") < b.index("boot.site = (slotRun && slotSite)")
 
 
 def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():

@@ -132,6 +132,7 @@ HELPER_ONLY = {"getPage": (SCANS_NEW,), "postPage": (r"'/scans'",)}
 IMPORT_OK = (r"'\./[A-Za-z0-9_./-]+\.js'", r"'\.\./[A-Za-z0-9_./-]+\.js'", r"`\./pages/\$\{route\}\.js`", r"`\./dash/\$\{VERSION\}/main\.js`",
              r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'",
              r"'/static/ui/analyst/scan/uistop\.js'",                # P2b: the new console's Stop (loopback bundle)
+             r"'/static/ui/analyst/scan/slotstate\.js'",             # T06b-2: the scan slot at boot (loopback bundle; frame.js, never on LAN)
              r"'/static/ui/analyst/scan/advanced\.js'")              # T03 N8: page.js loads the Advanced form only for its route
 SCAN_PAGE_DIR = APP_DIR / "static_analyst" / "scan"      # P3 Task 4: the scan page, loopback only, scanned like the UI
 
