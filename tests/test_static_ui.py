@@ -73,8 +73,8 @@ def test_the_analyst_bundle_is_not_under_static():
 def test_the_frame_imports_analyst_only_on_loopback():
     frame = (UI / "frame.js").read_text()
     assert "analyst/pipeline/main.js" in frame and "route === 'analyst' && !LAN" in frame
-    plat = frame[frame.index("...(LAN ? [] : [{ group: 'platform'"):]
-    assert "tab('analyst', 'Analyst portal', { team: true })" in plat[:plat.index("]),")]        # T06: the portal sits in the LAN-gated Platform group
+    plat = frame[frame.index("const PLATFORM = { group: 'platform'"):frame.index("const NAV = [")]
+    assert "tab('analyst', 'Analyst portal', { team: true })" in plat and "...(LAN ? [] : [PLATFORM])," in frame   # T06b: the portal sits in the Platform group, left out of the LAN nav
     assert frame.count("tab('analyst'") == 1
     assert "feed.play" not in frame and "feed.seek" not in frame and "feed.restart" not in frame
 

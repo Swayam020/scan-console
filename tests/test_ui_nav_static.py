@@ -16,11 +16,12 @@ def _code(js: str) -> str:
 
 
 def _nav(frame: str) -> str:
-    return frame[frame.index("const NAV = ["):frame.index("let route = ")]
+    return frame[frame.index("const PLATFORM = {"):frame.index("let route = ")]           # T06b: the Platform group is built before NAV
 
 
 def test_overview_and_seven_groups_in_the_approved_order():
     nav = _nav(_code(FRAME.read_text()))
+    nav = nav[nav.index("const NAV = ["):].replace("...(LAN ? [] : [PLATFORM]),", "{ group: 'platform', label: 'Platform' }")
     groups = re.findall(r"\{ group: '(\w+)', label: '(\w+)'", nav)
     assert groups == [("scan", "Scan"), ("results", "Results"), ("fix", "Fix"), ("prove", "Prove"), ("monitor", "Monitor"),
                       ("report", "Report"), ("platform", "Platform")]
@@ -31,10 +32,18 @@ def test_the_lan_view_has_no_scan_no_stop_and_no_platform_group():
     frame = _code(FRAME.read_text())
     nav = _nav(frame)
     assert "...(LAN ? [] : [tab('scan', 'Scan this network')])" in nav and nav.count("tab('scan'") == 1
-    assert "...(LAN ? [] : [{ group: 'platform', label: 'Platform', tabs: [tab('settings', 'Settings'), tab('scope', 'Scope & fragile devices'), tab('analyst'," in nav
-    # the routes behind them are closed on LAN too, the Platform group's planned pages included
-    assert "|| (LAN && route === 'settings')" in frame and "(LAN && route === 'scan')" in frame and "(LAN && route === 'analyst')" in frame
-    assert "|| (LAN && route === 'planned' && PLANNED[location.hash.replace(/^#\\/?/, '').split('/')[1]]?.group === 'platform')) route = 'dashboard';" in frame
+    assert "const PLATFORM = { group: 'platform', label: 'Platform', tabs: [tab('settings', 'Settings'), tab('scope', 'Scope & fragile devices'), tab('analyst'," in nav
+    assert "...(LAN ? [] : [PLATFORM])," in nav
+    # T06b (review SHOULD-1, fails closed): on LAN every Platform tab's route lands on the dashboard, its planned pages included,
+    # with PAGES.scope present; the gate runs on the typed route, before anything maps scope to settings
+    r = frame[frame.index("async function render() {"):]
+    gate = "|| (LAN && PLATFORM.tabs.some((t) => t.id === hereId()))) route = 'dashboard';"
+    assert gate in r and "(LAN && route === 'scan')" in r and "(LAN && route === 'analyst')" in r
+    assert "scope: () => '<div class=\"page\"></div>'," in frame and "'settings', 'scope'];" in frame
+    assert "route === 'scope' ? import('./pages/settings.js')" in r and r.index(gate) < r.index("route === 'scope' ? import('./pages/settings.js')")
+    assert "if (route === 'scope' && !PAGES.scope)" not in frame
+    assert "const hereId = () => (route === 'planned' ? `planned/${location.hash.replace(/^#\\/?/, '').split('/')[1] || ''}` : route);" in frame
+    assert "(!Object.hasOwn(PAGES, route) && route !== 'scan')" in r                    # NIT-3: #/toString is no page
     assert "if (LAN || !boot.site || !boot.run || !$('#scan-btn')) return;" in frame          # Stop: loopback only, unchanged
     shell = SHELL.read_text()
     assert '{% if not readonly %}<button class="btn primary" id="scan-btn">' in shell
@@ -60,7 +69,7 @@ def test_planned_page_opens_without_a_scan_and_the_typed_old_routes_keep_working
     r = frame[frame.index("async function render() {"):]
     assert r.index("if (route === 'planned') {") < r.index("if (!boot.snapshot && noRun() && !boot.problem)")
     assert "'patching', 'monitoring'" in frame                                 # #/patching and #/monitoring still draw when typed
-    assert "if (route === 'scope' && !PAGES.scope) route = 'settings';" in frame   # Scope shows Settings until ui-2's page lands
+    assert ".catch((err) => (route === 'scope' ? import('./pages/settings.js') : Promise.reject(err)));" in frame   # Scope shows Settings until ui-2's page lands
 
 
 def test_every_page_has_its_surface():
@@ -90,3 +99,43 @@ def test_one_menu_at_a_time_and_it_closes():
         assert close in frame, close
     assert '<div class="nv-menu" id="nv-menu" hidden></div>' in SHELL.read_text()     # outside the band, so its overflow never clips it
     assert "esc(t.label)" in frame and "esc(on.label)" in frame
+
+
+def test_t06b_q1_a_fresh_load_shows_the_live_run_and_its_stop():
+    frame = FRAME.read_text()
+    assert ("boot.site = boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))\n"
+            "    || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;") in frame
+
+
+def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
+    frame, css = FRAME.read_text(), (UI / "css/app.css").read_text()
+    assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
+    stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
+    assert '<span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>' in stop   # the one source, word for word
+    assert "const stopFailed = () => { const l = document.querySelector('.ui-stop [data-stop-line=\"failed\"]'); return Boolean(l && !l.hidden); };" in frame
+    u = frame[frame.index("function updateStatus() {"):]
+    assert u.index("if (stopFailed()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
+    assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
+    assert "new MutationObserver(() => updateStatus()).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame
+    assert ".top .status.failed #status-text { color: var(--bad); }" in css
+    assert ".top:has(.status.failed) .site-pick, .top:has(.status.failed) .brand b { display: none; }" in css   # the band fits at 1440 (render)
+
+
+def test_t06b_the_stop_pop_stays_a_bottom_sheet_on_narrow_screens_and_no_menu_covers_it():
+    css, frame = (UI / "css/app.css").read_text(), _code(FRAME.read_text())
+    assert "@media (min-width: 861px) { .ui-stop-pop { top: 68px; } }" in css
+    assert re.search(r"^\.ui-stop-pop \{ top: 68px; \}", css, re.M) is None
+    assert "openGroup !== b.dataset.group && !stopPop()) openMenu(b.dataset.group);" in frame
+    assert "document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]')) closeMenu(); }, true);" in frame
+
+
+def test_t06b_no_menu_count_while_the_run_is_live():
+    assert "if (!t.count || !boot.snapshot || feed.state.phase.live) return null;" in FRAME.read_text()
+
+
+def test_t06b_a_null_scope_is_unknown_never_empty():
+    """Pen 16:41 (ui-2's T11c review MUST 1): feedview sends scope null when it is unknown, which is not an empty scope; the feed
+    keeps its empty-list fallback for other readers and says scope_known, so the Scope page never reads "deny 0" for an unreadable site."""
+    feed = (UI / "feed.js").read_text()
+    assert "scope: snap.scope || { allow: [], fragile: [] }, scope_known: snap.scope != null," in feed
+    assert "meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;" in feed
