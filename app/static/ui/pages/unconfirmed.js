@@ -120,9 +120,12 @@ export const words = (ctx) => said(ctx) ?? (slotRead(ctx) ? null : C);
  *  false once read, undefined while not read yet (or unreadable). LAN: per run (no Stop, no slot read there). A run whose own feed
  *  carries the flag, or the shown run while the frame's feed does (unconfirmed(ctx)), is 'failed'; a site's newest run whose feed
  *  is not read yet is 'checking' (fail closed: no end word before its flag is known); any other run keeps its state, so an
- *  unrelated site is never held. Loopback: unchanged (heldNewest's newest run, plus the shown run under the frame's own Stop). */
-export const holdOf = (ctx, { newest = false, shown = false, mark } = {}) => {
-  if (ctx?.lan) return mark === true || (shown && unconfirmed(ctx)) ? 'failed' : newest === true && mark === undefined ? 'checking' : null;
+ *  unrelated site is never held. Loopback: unchanged (heldNewest's newest run, plus the shown run under the frame's own Stop).
+ *  NEXT 162 c (57747faf review SHOULD-1): `read`: on LAN the page reads this finished run's feed (History's chart runs, Reports'
+ *  listed runs); while that flag is unknown (not read yet, or its read failed) the run is 'checking' too, never its end word: an
+ *  older run marked before a console restart, with a newer finished run above it. Loopback ignores `read`. */
+export const holdOf = (ctx, { newest = false, shown = false, mark, read = false } = {}) => {
+  if (ctx?.lan) return mark === true || (shown && unconfirmed(ctx)) ? 'failed' : (newest === true || read === true) && mark === undefined ? 'checking' : null;
   const own = shown && Boolean((typeof ctx?.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx?.stopping === 'function' && ctx.stopping()));
   if (!heldNewest(ctx, newest) && !own) return null;
   return unconfirmed(ctx) ? 'failed' : stopping(ctx) ? 'stopping' : 'checking';

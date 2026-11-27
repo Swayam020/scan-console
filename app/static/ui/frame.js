@@ -668,8 +668,10 @@ const LAN_SETTLE_MS = 30000;
 const LAN_SLOW_MS = 10000, LAN_SLOW_FOR_MS = 180000;
 let lanSettleUntil = 0, lanSlowUntil = 0, lanWasLive = false, lanFlag = false;
 const lanEnded = () => { lanSettleUntil = Date.now() + LAN_SETTLE_MS; lanSlowUntil = Date.now() + LAN_SLOW_FOR_MS; };
+// NEXT 162 c NIT-3: shownNewest reads the boot-time runs list (never refreshed); the LAN_SLOW_FOR_MS bound covers a newer run later
 const shownNewest = () => { const runs = boot.site?.runs || []; return !runs.some((r) => r.id === boot.run?.id) || runs[0].id === boot.run.id; };   // a shown run missing from the boot list is newer than it
-const lanSlow = () => LAN && Date.now() < lanSlowUntil && shownNewest() && ['stopped', 'interrupted'].includes(feed.state.run?.state);
+// NEXT 162 c SHOULD-2: any ended state (a failed stop's run may read done or partial; _post_scan_state waits post_grace for each)
+const lanSlow = () => LAN && Date.now() < lanSlowUntil && shownNewest() && FINISHED.includes(feed.state.run?.state);
 const lanFast = () => feed.state.phase.live || (LAN && Date.now() < lanSettleUntil);
 const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? lanFast() || lanSlow() : LIVE.includes(boot.run.state));
 function afterLoad(first) {

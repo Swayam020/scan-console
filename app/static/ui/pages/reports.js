@@ -55,11 +55,15 @@ export function mount(host, feed, ctx) {
   // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf; on LAN per run, from its own feed's stop flag (the shown run's from
   // the frame's feed, every listed run's from the feed this page read for it, undefined until read); loopback as before
   const markOf = (id) => { if (id === ctx.runId) return feed.meta.stop_unconfirmed === true; const v = snaps.get(id); return v && v !== 'failed' ? v.mark === true : undefined; };
+  // the listed runs whose feeds this page reads (the shown run's is the frame's); NEXT 162 c SHOULD-1: on LAN each is 'checking'
+  // until its own flag is known (not read yet, or its read failed)
+  const toRead = () => runs.filter((x) => x.id !== ctx.runId && !LIVE.includes(x.state)).slice(0, LIST_RUNS);
   function heldNow() {
     const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;
+    const reads = ctx.lan ? new Set(toRead().map((r) => r.id)) : null;
     const ids = new Map();
     for (const r of [...runs.filter((x) => x.id !== ctx.runId), { id: ctx.runId, state: feed.state.run.state }]) {
-      const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id) });
+      const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
       if (k) ids.set(r.id, k);
     }
     return ids.size ? { ids, failed: stopFailed() || ids.get(ctx.runId) === 'failed' } : null;
@@ -268,7 +272,7 @@ export function mount(host, feed, ctx) {
     if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }
   }) : null;
   obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
-  for (const r of runs.filter((x) => x.id !== ctx.runId && !LIVE.includes(x.state)).slice(0, LIST_RUNS)) load(r);
+  for (const r of toRead()) load(r);
   render(); dirty = false;
   return { destroy() { gone = true; slot(); clearInterval(timer); obs?.disconnect(); window.removeEventListener('report-probed', onProbed); host.removeEventListener('click', onClick); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-reports'); } };
 }

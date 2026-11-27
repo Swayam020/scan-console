@@ -49,7 +49,8 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     # MUST-1: no "this run" narrowing. r5 (ui-3 B1 r3 read MUST-1): a stop fails when its tools are not gone, before the manager reads
     # the run's state, so the failed run may read done or partial: every site's NEWEST run is held, whatever its state
     assert "export const heldRun = (ctx, newest) => Boolean(said(ctx)) && newest === true;" in u
-    hr = u[u.index("export const heldRun"):u.index("export const actionsOff")]   # NEXT 162 b re-anchor: holdOf sits after whyNot's old end
+    # NEXT 162 c NIT-1 (57747faf review): the slice runs to holdOf again (actionsOff, heldEnd, heldNewest, words), doc comments out
+    hr = re.sub(r"/\*\*.*?\*/", "", u[u.index("export const heldRun"):u.index("export const holdOf")], flags=re.S)
     assert not re.search(r"'(done|partial|stopped|interrupted|failed)'", hr) and "state" not in hr.split("=>", 1)[1]   # no state test
     # NEXT 162 b: nor does holdOf test a run's state (its 'failed' is the hold's kind; on LAN a run's own flag, never its state)
     ho = u[u.index("export const holdOf"):u.index("export const holdWords")]

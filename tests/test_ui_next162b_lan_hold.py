@@ -7,7 +7,12 @@ f.meta.stop_unconfirmed for every run whose feed it reads, and pages/unconfirmed
 run is 'failed' (UL's words: no end word, no "finished", no by-hand half), a site's newest run whose feed is not read yet is
 'checking' (fail closed), any other run keeps its state; loopback is unchanged. The real holdOf runs here under node.
 
-SHOULD-1: the LAN frame's follow after the end covers post_grace (the post-scan wait before the force) plus the stop's tail."""
+SHOULD-1: the LAN frame's follow after the end covers post_grace (the post-scan wait before the force) plus the stop's tail.
+
+NEXT 162 c (57747faf review): SHOULD-1, an older finished run the page reads (History's chart runs, Reports' listed runs) is
+'checking' on LAN until its own flag is known, so a run marked before a console restart, under a newer finished run, never reads
+"Stopped" while its feed is unread or unreadable (rows never read, History past CHART_RUNS: NEXT 178); SHOULD-2, the slow follow
+runs for any ended state."""
 import inspect
 import json
 import re
@@ -43,7 +48,12 @@ out.nit2_other = u.holdOf(lan(true), { newest: true, shown: false, mark: false }
 out.nit2_shown = u.holdOf(lan(true), { newest: true, shown: true, mark: false });   // the frame's newer flag wins for the shown run
 // fail closed while a feed is not read yet: the newest is 'checking', an older run keeps its state
 out.loading_newest = u.holdOf(lan(false), { newest: true, shown: false });
-out.loading_older = u.holdOf(lan(false), { newest: false, shown: false });
+out.loading_older = u.holdOf(lan(false), { newest: false, shown: false });   // not in the page's read set: its own state
+// NEXT 162 c SHOULD-1: an older finished run the page reads (History's chart, Reports' list) is 'checking' until its flag is known:
+// a failed stop, a console restart (the marker stays), a newer run B finished; row A never reads "Stopped" while unread/unreadable
+out.read_unread = u.holdOf(lan(false), { newest: false, shown: false, read: true });
+out.read_clear = u.holdOf(lan(false), { newest: false, shown: false, read: true, mark: false });
+out.read_marked = u.holdOf(lan(false), { newest: false, shown: false, read: true, mark: true });
 out.words_failed = u.holdWords(lan(false), 'failed');
 out.words_checking = u.holdWords(lan(false), 'checking');
 out.words_loop_failed = u.holdWords(loop(true, false), 'failed');
@@ -51,10 +61,10 @@ out.words_none = u.holdWords(lan(false), null);
 // loopback: holdOf is heldNewest's newest, or the shown run under the frame's own Stop, the mark ignored; the kind is said's
 out.loop = [];
 for (const failed of [false, true]) for (const stopping of [false, true]) for (const newest of [false, true])
-  for (const shown of [false, true]) for (const mark of [undefined, false, true]) {
+  for (const shown of [false, true]) for (const mark of [undefined, false, true]) for (const read of [false, true]) {
     const c = loop(failed, stopping);
     const before = u.heldNewest(c, newest) || (shown && (failed || stopping));
-    out.loop.push({ failed, stopping, newest, shown, mark: mark ?? null, kind: u.holdOf(c, { newest, shown, mark }), before,
+    out.loop.push({ failed, stopping, newest, shown, mark: mark ?? null, read, kind: u.holdOf(c, { newest, shown, mark, read }), before,
                     said: u.said(c) ? u.said(c).end : null, end: u.heldEnd(c) });
   }
 console.log(JSON.stringify(out));
@@ -80,6 +90,7 @@ def test_safety_next162_b_on_lan_the_marked_run_is_held_even_when_another_run_is
     assert o["older_marked"] == "failed"
     assert o["nit2_other"] is None and o["nit2_shown"] == "failed"           # NIT-2 closed: only the marked run is held
     assert o["loading_newest"] == "checking" and o["loading_older"] is None
+    assert o["read_unread"] == "checking" and o["read_clear"] is None and o["read_marked"] == "failed"   # NEXT 162 c SHOULD-1
     ul = o["words_failed"]
     # UL: the failed stop's words with LAN's note (no "stop it by hand"); no end word, no "finished"
     assert ul["end"] == "Did not confirm it stopped" and "hand" not in ul["note"] and "kill" not in ul["note"]
@@ -93,7 +104,7 @@ def test_safety_next162_b_on_lan_the_marked_run_is_held_even_when_another_run_is
 @needs_node
 def test_safety_next162_b_loopback_holds_exactly_as_before(tmp_path):
     rows = _run_driver(tmp_path)["loop"]
-    assert len(rows) == 48
+    assert len(rows) == 96                                                    # NEXT 162 c: read on and off, ignored on loopback
     for r in rows:
         assert bool(r["kind"]) == bool(r["before"]), r                       # the same runs held, whatever the mark
         if r["kind"]:                                                         # the same words: said's end, else Checking…
@@ -103,8 +114,8 @@ def test_safety_next162_b_loopback_holds_exactly_as_before(tmp_path):
 
 def test_safety_next162_b_each_page_keeps_every_read_runs_own_flag_and_holds_by_it():
     u = UNCONF.read_text()
-    assert ("  if (ctx?.lan) return mark === true || (shown && unconfirmed(ctx)) ? 'failed' : newest === true && mark === undefined"
-            " ? 'checking' : null;") in u
+    assert ("  if (ctx?.lan) return mark === true || (shown && unconfirmed(ctx)) ? 'failed' : (newest === true || read === true)"
+            " && mark === undefined ? 'checking' : null;") in u
     assert ("export const holdWords = (ctx, kind) => (kind === 'failed' ? (ctx?.lan ? UL : U) : kind === 'stopping' ? S"
             " : kind === 'checking' ? C : null);") in u
     pages = {p: (UI / "pages" / f"{p}.js").read_text() for p in ("home", "history", "reports")}
@@ -122,14 +133,21 @@ def test_safety_next162_b_each_page_keeps_every_read_runs_own_flag_and_holds_by_
     # History: every row through holdOf with its own id's flag; a read flag holds or frees its run (compute again); the held
     # finished runs are read too on LAN, so a 'checking' newest is always read
     hi = pages["history"]
-    assert "shown: r.id === ctx.runId, mark: markOf(r.id) });" in hi
+    assert "shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });" in hi
+    # NEXT 162 c SHOULD-1: the read set is the chart's finished runs (what toLoad reads), on LAN only
+    assert "const reads = ctx.lan ? new Set(runs.filter((r) => FINISHED.includes(r.state)).slice(0, CHART_RUNS).map((r) => r.id)) : null;" in hi
+    assert hi.index("const reads = ctx.lan") < hi.index("runs = runs.map((r, i) => { const hold = holdOf(")
     assert "if (ctx.lan) { compute(); tick(); for (const r of toLoad()) load(r); }" in hi
     assert "...(ctx.lan ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])" in hi
     assert "const tick = () => { if (ticked || (ctx.lan && runs.some((r) => r.hold === 'checking'))) return;" in hi
     # Reports: every listed run and the shown one; the shown run's flag is the frame's feed's, the others' their own feed's
     rp = pages["reports"]
     assert "const markOf = (id) => { if (id === ctx.runId) return feed.meta.stop_unconfirmed === true;" in rp
-    assert "shown: r.id === ctx.runId, mark: markOf(r.id) });" in rp
+    assert "shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });" in rp
+    # NEXT 162 c SHOULD-1: the read set is exactly the runs this page loads (one list for both)
+    assert "const toRead = () => runs.filter((x) => x.id !== ctx.runId && !LIVE.includes(x.state)).slice(0, LIST_RUNS);" in rp
+    assert "const reads = ctx.lan ? new Set(toRead().map((r) => r.id)) : null;" in rp and "for (const r of toRead()) load(r);" in rp
+    assert rp.count("slice(0, LIST_RUNS)") == 2                                   # toRead + the shown list, no third copy
     assert "if (!gone) { last = ''; dirty = true; }" in rp                         # a read feed draws again (heldNow per draw)
     # no page reads a hold from the shown run alone any more
     for src in pages.values():
@@ -149,8 +167,10 @@ def test_safety_next162_b_the_lan_follow_outlasts_post_grace_and_the_stop_tail()
     # slow poll later the frame has read it
     assert slow_for / 1000 >= post_grace + reap + gone + slow_ms / 1000, (slow_for, post_grace, reap, gone, slow_ms)
     assert slow_ms == 10000                                                        # the pen's pace: one small cached ask per 10 s
-    assert ("const lanSlow = () => LAN && Date.now() < lanSlowUntil && shownNewest() && ['stopped', 'interrupted']"
-            ".includes(feed.state.run?.state);") in frame
+    # NEXT 162 c SHOULD-2: any ended state (done / partial too: _post_scan_state waits post_grace whenever run.json is not running)
+    assert "const lanSlow = () => LAN && Date.now() < lanSlowUntil && shownNewest() && FINISHED.includes(feed.state.run?.state);" in frame
+    fin = re.search(r"^const FINISHED = \[([^\]]*)\];", frame, re.M).group(1)
+    assert all(f"'{s}'" in fin for s in ("done", "partial", "stopped", "interrupted"))
     assert ("const shownNewest = () => { const runs = boot.site?.runs || []; return !runs.some((r) => r.id === boot.run?.id)"
             " || runs[0].id === boot.run.id; };") in frame
     assert "if (following()) setTimeout(poll, boot.snapshot && !lanFast() ? LAN_SLOW_MS : POLL_MS);" in frame

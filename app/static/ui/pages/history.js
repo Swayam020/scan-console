@@ -63,7 +63,9 @@ export function mount(host, feed, ctx) {
     const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;
     runs = (site ? site.runs || [] : []).map((r) => (r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r));
     const listed = runs.some((r) => r.id === ctx.runId);                           // runs are newest first
-    runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id) });
+    // NEXT 162 c SHOULD-1: on LAN the chart's finished runs are read (toLoad), so each is 'checking' until its own flag is known
+    const reads = ctx.lan ? new Set(runs.filter((r) => FINISHED.includes(r.state)).slice(0, CHART_RUNS).map((r) => r.id)) : null;
+    runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
       return hold ? { ...r, state: HELD, hold, was: r.state } : r; });
     heldFailed = stopFailed() || runs.some((r) => r.hold === 'failed');
     held = actionsOff(ctx) || runs.some((r) => r.state === HELD);                  // a Stop out, the slot not read yet (r5), or a held run
