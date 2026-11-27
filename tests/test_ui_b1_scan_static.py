@@ -1,0 +1,165 @@
+"""B1 (27 Nov, builder 3): the Scan page and the Advanced form in the carbon look of design 3 (frames
+design-round5-pages/01-scan.png, -proposal, -running, -states). UI-EFFORT-1: the look changes, never what a control
+sends, its URL, its gating or its words; the words the frames add are listed here, one by one, so a review sees each.
+The suite runs no JavaScript: these read the files as text (the walker and the escaping rule are in
+tests/test_scan_page_static.py, which checks every new builder too)."""
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SCAN = REPO / "app" / "static_analyst" / "scan"
+PAGE = SCAN / "page.js"
+ADV = SCAN / "advanced.js"
+STYLE = SCAN / "style.css"
+
+
+def _code(text):
+    return re.sub(r"(^|\s)//[^\n]*", r"\1", text)
+
+
+def _fn(text, name):
+    m = re.search(r"(?:export\s+)?function\s+" + name + r"\s*\(", text)
+    assert m, name
+    rest = text[m.start():]
+    return rest[:rest.index("\n}\n") + 2]
+
+
+def test_first_run_only_when_no_site_has_a_run():
+    """01-scan's "First run · nothing scanned yet" is shown only when no site on this console has a run folder (the
+    frame's /api/sites list, ctx.sites); otherwise the plain start panel. Both start the same way: one call button."""
+    page = _code(PAGE.read_text())
+    assert "const firstRun = () => !ranHere && !list(C?.sites).some((s) => list(s && s.runs).length > 0);" in page
+    start = _fn(page, "startScreen")
+    assert "return firstRun() ? firstRunScreen() : `<section class=\"panel sc-msg sc-start\">" in start
+    button = "callBtn('Scan this network', { action: 'start' }, 'primary')"
+    assert start.count(button) == 1 and _fn(page, "firstRunScreen").count(button) == 1 and page.count(button) == 2
+    # the top bar's one send + the two starts above + Check again on three answer screens (unchanged)
+    assert page.count("action: 'start'") == 6
+
+
+def test_first_run_figures_are_dashes_and_the_score_is_not_measured():
+    first = _fn(PAGE.read_text(), "firstRunScreen")
+    tiles = first[first.index('<div class="sc-tiles">'):first.index('<div class="sc-levels">')]
+    assert '<b class="mono">—</b>' in tiles and not re.search(r">\s*0\s*<", first)
+    assert "Score: not measured yet" in first and "no grade is guessed" in first
+    assert "const FILLS = ['Devices found', 'Vulnerability matches', 'Known exploited', 'Open ports'];" in PAGE.read_text()
+
+
+# every word the frames add to the Scan page (B1), each in page.js once; a review reads this list against the frames
+NEW_WORDS = (
+    "First run · nothing scanned yet",
+    "See every device on this network and what to fix first.",
+    "Four steps. The scanner does the finding; you confirm what it may scan, then read what it found.",
+    "Connect the scanner", "This machine is on the network. The scanner finds the range itself: you never type one.",
+    "One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.",
+    "Review what to fix first", "After the first scan, the problems to fix come here, worst first, in plain words.",
+    "Send the report", "Each finished scan makes a report you can open here and download as a PDF.",
+    "What the first scan fills in", "Every figure waits for a finished scan; none is a zero.",
+    "after the first scan", "Known vulnerabilities (CVE) by level", "After the first scan.",
+    "A score needs a finished scan. Until one is measured this slot stays empty: no grade is guessed.",
+    "Agentless: the scanner looks at devices from the network. It cannot see inside them yet; a logged-in scan is not set up (Settings).",
+    "addresses, found by this machine", ". No range was typed.",
+    "to find the devices (estimate). The full scan time depends on how many devices are found.",
+    "Each square is a block of 256 addresses.", "Each square is one address.",
+    "Nothing outside this network is touched; a never-touched address is skipped by every scan.",
+    "Reads this machine's own address, network and gateway. Nothing is scanned yet.",
+    "The last lines of its log:", "The engine's refusal, line by line, as it wrote it:",
+    "Each button scans one and leaves out the ",
+    "top bar, every page, while this scan runs", "One click sends one stop, never resent.",
+    "No second scan starts while this one runs: the Scan button is replaced by the live line and Stop until it ends.",
+    "The live map: devices light up as they are found", "Open the live map",
+    "The top bar's Stop is not this scan's: ", " to bring its Stop scan button into the top bar.",
+)
+
+
+def test_the_new_words_are_the_frames_and_each_is_written_once():
+    page = _code(PAGE.read_text())
+    for words in NEW_WORDS:
+        assert words in page, words
+    for words in ("See every device on this network and what to fix first.", "What the first scan fills in", "Open the live map"):
+        assert page.count(words) == 1, words
+
+
+def test_the_running_screen_has_no_stop_of_its_own():
+    """01-scan-running: Stop is the top bar's (uistop.js); the page only says what it does, in its words. No control, no
+    call, no POST here; the step bar is drawn only from the server's own percent, and never past its estimate."""
+    page = PAGE.read_text()
+    screen = _fn(page, "ownRunScreen")
+    for bad in ("<button", "data-stop", "data-call", "callBtn", "send(", "postForm", "postAnswer", "/runs/"):
+        assert bad not in screen, bad
+    assert "<q>Stop this scan? The steps not finished will read 'not checked'.</q> <b>Yes, stop it</b> or <b>Keep scanning</b>." in screen
+    assert "${pctOf(run) != null ? `<div class=\"sc-bar\" aria-hidden=\"true\"><i style=\"width:${esc(pctOf(run))}%\"></i></div>` : ''}" in screen
+    assert ("return run && run.step_pct != null && run.step_over !== true && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;"
+            in page)
+    assert "${esc(progressWords(run))}" in screen and "started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min" in screen
+    assert "This scan's folder is not there yet" in screen
+
+
+def test_the_grid_facts_read_only_the_engines_own_values():
+    """Beside the grid: the matched network's address_count and iface from proposal.networks, the estimate only when the
+    proposal holds that one network (its estimate covers every proposed network), never a screen line parsed."""
+    facts = _fn(PAGE.read_text(), "gridFacts")
+    assert "nets.find((n) => n && n.cidr === b?.cidr)" in facts and "nets.length === 1" in facts
+    assert "Number.isInteger(nw.address_count)" in facts and "esc(nw.address_count)" in facts and "esc(nw.iface)" in facts
+    assert "esc(est)" in facts and "lines" not in facts
+    assert "${gridFacts(a, g)}" in _fn(PAGE.read_text(), "gridPanel")
+
+
+def test_the_head_holds_the_rail_and_advanced_and_steps_aside_for_the_first_run():
+    page = PAGE.read_text()
+    head = _fn(page, "pageHTML")
+    assert head.index("<h1>Scan this network</h1>") < head.index('<div class="sc-steps-host"></div>') < head.index(
+        '<a href="#/scan/advanced">Advanced: choose range, profile and stages</a>') < head.index('<div class="sc-body"')
+    assert '<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a>' in _fn(page, "firstRunScreen")
+    assert page.count('href="#/scan/advanced"') == 2
+    css = STYLE.read_text()
+    assert re.search(r"\.sc-page:has\(\.sc-first\) \.sc-head\s*\{\s*display:\s*none;\s*\}", css)
+
+
+def test_the_advanced_skin_adds_classes_only():
+    """The Advanced form keeps the server's words, fields and checks: advanced.js gains three class names and one wrapper,
+    nothing that reads, sends or decides; the skin is CSS in scan/style.css."""
+    adv = ADV.read_text()
+    assert ("note.className = 'adv-note'; box.className = 'adv-form'; page.className = 'page adv-page';" in adv
+            and "page.append(note, box);" in adv and "host.replaceChildren(page);" in adv)
+    assert "host.replaceChildren(note, box)" not in adv
+    css = STYLE.read_text()
+    for sel in (".adv-page", ".adv-form .panel", ".adv-form button.primary", ".adv-form .notice-bad", ".adv-form .check input"):
+        assert sel in css, sel
+    # the skin hides nothing the server shows: no display:none, visibility or zero size on a form part
+    skin = css[css.index("/* the Advanced form"):]
+    assert not re.search(r"\.adv-form[^{]*\{[^}]*(display:\s*none|visibility:\s*hidden)", skin)
+
+
+def test_the_stop_note_never_points_at_a_stop_the_bar_does_not_hold():
+    """The frame mounts the bar's Stop for the site and run it opened on (PAGE_CTX site, runId). When that is not this
+    scan (a fresh load lands on another site), the note says so and links to this scan's page; still no control here."""
+    page = PAGE.read_text()
+    assert "const barHolds = (st) => !!C && C.site === st.site && C.runId === st.run_id;" in page
+    screen = _fn(page, "ownRunScreen")
+    assert ("${barHolds(st) ? '' : `<p class=\"sc-barelse\">The top bar's Stop is not this scan's: "
+            "<a href=\"${liveHref(st)}\">open this scan</a> to bring its Stop scan button into the top bar.</p>`}") in screen
+    assert screen.count('href="${liveHref(st)}"') == 3
+
+
+def test_the_first_run_screen_never_comes_back_after_a_run_in_the_same_load():
+    """Review SHOULD-2 (86572ec4): PAGE_CTX.sites is fixed at load, so a scan that ran or is running in this load turns the
+    first-run screen off for the rest of it; draw() marks it from the server's state before any screen is built."""
+    page = PAGE.read_text()
+    assert page.count("let ranHere = false;") == 1 and page.count("ranHere = true") == 1
+    m = page.index("export function mount(host, ctx)")
+    draw = page[page.index("  function draw(st) {", m):]
+    first = draw.split("\n")[1].strip()
+    assert first == "if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;"
+    assert draw.index("ranHere = true") < draw.index("screenHTML(st, refused)")
+
+
+def test_one_network_reads_in_the_singular():
+    choose = _fn(PAGE.read_text(), "chooseScreen")
+    assert "${list(a.choices).length === 1 ? 'network' : 'networks'}" in choose
+    assert "${list(a.choices).length > 1 ? ` Each button scans one and leaves out the " in choose
+
+
+def test_the_advanced_page_loads_its_skin_itself():
+    adv = _fn(PAGE.read_text(), "advancedPage")
+    assert adv.split("\n")[1].strip().startswith("style();")

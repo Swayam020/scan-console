@@ -151,11 +151,11 @@ function progressWords(run) {
 // no Stop here (I-8)
 export function scanningCard(st) {
   const run = st && st.run ? st.run : null;
-  return `<section class="panel sc-card" data-testid="scanning-card"><div class="panel-b">
+  return `<section class="panel sc-card sc-out" data-testid="scanning-card"><div class="panel-b">
     <h2><span class="live-dot"></span>Scanning ${esc(run ? run.site_name : st?.site)}</h2>
     ${run ? `<p>${esc(progressWords(run))}</p><p>started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min</p>` : "<p>This scan's folder is not there yet</p>"}
     <p class="muted sc-sm">refreshes every 10 s</p><p>Results appear when the scan finishes</p>
-    <p class="steel">Started outside this console</p>
+    <p><span class="sc-tag">Started outside this console</span></p>
     <p class="steel sc-sm">To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code></p>
   </div></section>`;
 }
@@ -166,9 +166,40 @@ function ownRunLine(st) {
     <a class="btn small" href="/ui?site=${esc(encodeURIComponent(st.site ?? ''))}&amp;run=${esc(encodeURIComponent(st.run_id ?? ''))}#/dashboard">Watch it live</a>
   </div></section>`;
 }
-// the running scan's card: this console's own (here, its site known) is the line and the link, any other the card
-export function runCard(st) {
-  return st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st);
+// this console's own running scan on the Scan page itself (01-scan-running, B1): the run's own words, the step estimate as a bar
+// only when the server sent a percent (never past its estimate), the same live link twice (Watch it live, Open the live map),
+// and what Stop does: Stop itself is the top bar's (uistop.js), never a control here
+const pctOf = (run) => {
+  const n = Number(run && run.step_pct);
+  return run && run.step_pct != null && run.step_over !== true && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
+};
+// the run's live page (the same href ownRunLine has), escaped for an attribute
+function liveHref(st) {
+  return `/ui?site=${esc(encodeURIComponent(st.site ?? ''))}&amp;run=${esc(encodeURIComponent(st.run_id ?? ''))}#/dashboard`;
+}
+// the frame mounts the top bar's Stop for the site and run it opened on (PAGE_CTX site, runId): when that is not this scan,
+// the page says so and links to this scan's page instead of pointing at a Stop that is not there (render 27 Nov, Q to the pen)
+const barHolds = (st) => !!C && C.site === st.site && C.runId === st.run_id;
+function ownRunScreen(st) {
+  const run = st && st.run ? st.run : null;
+  return `<div class="sc-run" data-testid="own-run"><div class="sc-run-col">
+    <section class="panel sc-runcard"><div class="panel-b">
+      <p class="sc-livehead"><span class="live-dot"></span>Your scan is running</p>
+      <h2 class="sc-hero">Scanning ${esc(run ? run.site_name : st.site)}</h2>
+      ${run ? `<p class="sc-prog">${esc(progressWords(run))}</p>${pctOf(run) != null ? `<div class="sc-bar" aria-hidden="true"><i style="width:${esc(pctOf(run))}%"></i></div>` : ''}<p class="sc-meta"><span>started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min</span><span>refreshes every 10 s</span></p>` : "<p class=\"sc-prog\">This scan's folder is not there yet</p>"}
+      <div class="row sc-actions"><a class="btn primary" href="${liveHref(st)}">Watch it live</a><span class="sc-sm steel">Results appear when the scan finishes</span></div>
+    </div></section>
+    <section class="panel sc-stopnote"><div class="panel-b"><div class="sc-stopnote-h"><h2>Stop</h2><span class="mono sc-sm steel">top bar, every page, while this scan runs</span></div>
+      <p>Stop scan asks first: <q>Stop this scan? The steps not finished will read 'not checked'.</q> <b>Yes, stop it</b> or <b>Keep scanning</b>. One click sends one stop, never resent.</p>
+      ${barHolds(st) ? '' : `<p class="sc-barelse">The top bar's Stop is not this scan's: <a href="${liveHref(st)}">open this scan</a> to bring its Stop scan button into the top bar.</p>`}
+      <p class="steel sc-sm">No second scan starts while this one runs: the Scan button is replaced by the live line and Stop until it ends.</p></div></section>
+  </div>
+  <section class="panel sc-mapcard"><span class="sc-mapcap">The live map: devices light up as they are found</span><a class="btn sc-mapbtn" href="${liveHref(st)}">Open the live map</a></section></div>`;
+}
+// the running scan's card: this console's own (here, its site known) is the line and the link, any other the card; on the
+// Scan page itself (page = true) this console's own run is the page's running screen
+export function runCard(st, page = false) {
+  return st && st.here === true && st.site ? (page ? ownRunScreen(st) : ownRunLine(st)) : scanningCard(st);
 }
 // once per run id (a sessionStorage mark): this console's own run, its folder known, opens its live dashboard (P2b: the
 // signal flow of that run, never the classic run page); back on #/scan
@@ -205,7 +236,7 @@ function screenHTML(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
   // a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2)
   if ((ph === 'idle' || ph === 'answered') && st.stop_failed === true) return stopFailedScreen(st);
-  return ph === 'running' ? runCard(st) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
+  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
@@ -213,30 +244,54 @@ function screenHTML(st, refused) {
 // marker): never "this machine's" check (NEXT 119)
 function startingScreen(st) {
   const here = Boolean(st && st.here === true);
-  return `<p class="steel sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</p>`;
+  return `<section class="panel sc-msg sc-starting"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</h2>${here && st.kind === 'quickstart' ? "<p class=\"steel\">Reads this machine's own address, network and gateway. Nothing is scanned yet.</p>" : ''}<p class="sc-dots" aria-hidden="true"><i></i><i></i><i></i></p></div></section>`;
 }
 // the server's own sentence (stop_note), and where to find the run; no call button while it holds
 function stopFailedScreen(st) {
-  return `<section class="panel sc-msg" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. Find it under Runs in the menu: its run page says how to stop it by hand.</p></div></section>`;
+  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. Find it under Runs in the menu: its run page says how to stop it by hand.</p></div></section>`;
+}
+// "nothing scanned yet": no site on this console has a run folder (ctx.sites, /api/sites); never guessed from one site
+// review SHOULD-2: PAGE_CTX.sites is read once, at load; a scan seen running or ran in this load is a run too, so the first-run
+// screen never comes back after it (ranHere is set by draw() from the server's own state, before any screen is built)
+let ranHere = false;
+const firstRun = () => !ranHere && !list(C?.sites).some((s) => list(s && s.runs).length > 0);
+const FLOW = [
+  ['Connect the scanner', 'This machine is on the network. The scanner finds the range itself: you never type one.'],
+  ['Scan this network', "One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm."],
+  ['Review what to fix first', 'After the first scan, the problems to fix come here, worst first, in plain words.'],
+  ['Send the report', 'Each finished scan makes a report you can open here and download as a PDF.']];
+const FILLS = ['Devices found', 'Vulnerability matches', 'Known exploited', 'Open ports'];
+// before any scan (01-scan): what one click does, and what the first scan fills in; every figure a dash, never a zero
+function firstRunScreen() {
+  return `<div class="sc-first"><div class="sc-first-main">
+    <p class="sc-kicker">First run · nothing scanned yet</p>
+    <h1 class="sc-hero">See every device on this network and what to fix first.</h1>
+    <p class="sc-lede">Four steps. The scanner does the finding; you confirm what it may scan, then read what it found.</p>
+    <ol class="sc-flow">${each(FLOW, (f, i) => `<li data-s="${i === 0 ? 'done' : i === 1 ? 'now' : 'todo'}"><span class="sc-n">${esc(i + 1)}</span><div><h3>${esc(f[0])}${i === 0 ? ' <span class="sc-ok">Done</span>' : ''}</h3><p>${esc(f[1])}</p>${i === 1 ? `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div>` : ''}</div></li>`)}</ol>
+  </div><aside class="sc-first-side"><section class="panel sc-fills"><div class="sc-fills-h"><h2>What the first scan fills in</h2><p class="steel sc-sm">Every figure waits for a finished scan; none is a zero.</p></div>
+    <div class="sc-tiles">${each(FILLS, (w) => `<div><b class="mono">—</b><span>${esc(w)}</span><small>after the first scan</small></div>`)}</div>
+    <div class="sc-levels"><span>Known vulnerabilities (CVE) by level</span><p aria-hidden="true"><i></i><i></i><i></i><i></i></p><small>After the first scan.</small></div>
+    <div class="sc-score"><b aria-hidden="true">?</b><div><span>Score: not measured yet</span><small>A score needs a finished scan. Until one is measured this slot stays empty: no grade is guessed.</small></div></div></section>
+    <p class="sc-sm steel">Agentless: the scanner looks at devices from the network. It cannot see inside them yet; a logged-in scan is not set up (Settings).</p></aside></div>`;
 }
 function startScreen() {
-  return `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div>`;
+  return firstRun() ? firstRunScreen() : `<section class="panel sc-msg sc-start"><div class="panel-b"><p>One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
 }
 function staleScreen() {
   return `<section class="panel sc-msg"><div class="panel-b"><h2>This screen is out of date: ask again</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function noAnswerScreen(st) {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<p class="steel">The last lines of its log:</p><pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function refusedScreen(a) {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>Nothing was scanned</h2>${each(a.refusals, (line) => `<p class="mono sc-line">${esc(line)}</p>`)}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>Nothing was scanned</h2>${list(a.refusals).length ? `<p class="steel">The engine's refusal, line by line, as it wrote it:</p><div class="sc-lines">${each(a.refusals, (line) => `<p class="mono sc-line">${esc(line)}</p>`)}</div>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function chooseScreen(a) {
-  return `<section class="panel"><div class="panel-h"><h2>Pick the network to scan</h2></div><div class="panel-b sc-choices">${each(a.choices, (ch) => callBtn((ch || {}).cidr, { action: 'choose', cidr: (ch || {}).cidr }, 'sc-choice', list((ch || {}).remove).length ? ['leaves out', list(ch.remove).join(', ')].join(' ') : ''))}</div></section>`;
+  return `<section class="panel sc-msg sc-choose"><div class="panel-h"><h2>Pick the network to scan</h2></div><div class="panel-b"><p class="steel">This machine is on ${esc(list(a.choices).length)} ${list(a.choices).length === 1 ? 'network' : 'networks'}.${list(a.choices).length > 1 ? ` Each button scans one and leaves out the ${list(a.choices).length === 2 ? 'other' : 'others'}.` : ''}</p></div><div class="panel-b sc-choices">${each(a.choices, (ch) => callBtn((ch || {}).cidr, { action: 'choose', cidr: (ch || {}).cidr }, 'sc-choice', list((ch || {}).remove).length ? ['leaves out', list(ch.remove).join(', ')].join(' ') : ''))}</div></section>`;
 }
 function ranScreen(st) {
   const a = st.answer;
-  return st.run && st.run.state === 'running' ? runCard(st) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
+  return st.run && st.run.state === 'running' ? runCard(st, true) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}">Open the report</a></div></div></section>`;
 }
 function banners(a) {
   return `${list(a.asked_again).length ? `<div class="sc-banner" role="status">${each(a.asked_again, (line) => `<p>${esc(line)}</p>`)}</div>` : ''}${a.widened ? `<div class="sc-banner"><p>was <span class="mono">${esc(list(a.widened.was).join(', '))}</span> → now <span class="mono">${esc(a.widened.now)}</span></p></div>` : ''}`;
@@ -255,14 +310,21 @@ function agreement(sc) {
 function gridPanel(a) {
   const g = gridOf(a);
   return g ? `<section class="panel sc-grid"><div class="panel-h"><h2>What will be scanned</h2><span class="mono steel">${esc(g.cidr)}</span></div><div class="panel-b">
-    <div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}"${q.f ? ' data-f="1"' : ''}${q.g ? ' data-g="1"' : ''} title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
+    <div class="sc-gridwrap"><div><div class="sc-sqs ${g.blocks ? 'blk' : ''}" role="img" aria-label="${esc(g.cidr)}">${each(g.squares, (q) => `<i data-k="${esc(q.k)}"${q.f ? ' data-f="1"' : ''}${q.g ? ' data-g="1"' : ''} title="${esc(ipText(q.lo))}${q.per > 1 ? '/24' : ''}${q.marks.length ? `: ${esc(q.marks.join(', '))}` : ''}">${q.per > 1 ? `<b>${esc(q.per)}</b>` : ''}</i>`)}</div>
     ${g.more > 0 ? `<p class="sc-sm steel">${esc(g.more)} more blocks of 256 addresses are not drawn</p>` : ''}
-    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div></section>` : '';
+    <ul class="sc-legend"><li data-k="me">this machine</li><li data-k="gw">gateway</li><li data-k="fragile">fragile, not probed</li></ul></div>${gridFacts(a, g)}</div></div></section>` : '';
+}
+// beside the grid: the matched network's own address count and interface, the discover estimate only when the proposal holds
+// this one network (its estimate is for every proposed network), and what a square is
+function gridFacts(a, g) {
+  const b = a?.screen?.binds, nets = list(a?.proposal?.networks), nw = nets.find((n) => n && n.cidr === b?.cidr) || {};
+  const est = nets.length === 1 && Number.isFinite(Number(a.proposal.discover_estimate_s)) && a.proposal.discover_estimate_s != null && typeof a.proposal.discover_estimate === 'string' ? a.proposal.discover_estimate : '';
+  return `<div class="sc-facts">${Number.isInteger(nw.address_count) ? `<div><b class="mono">${esc(nw.address_count)}</b><p>addresses, found by this machine${typeof nw.iface === 'string' && nw.iface ? ` on ${esc(nw.iface)}` : ''}. No range was typed.</p></div>` : ''}${est ? `<div><b class="mono">about ${esc(est)}</b><p>to find the devices (estimate). The full scan time depends on how many devices are found.</p></div>` : ''}<p>${g.blocks ? 'Each square is a block of 256 addresses.' : 'Each square is one address.'} Nothing outside this network is touched; a never-touched address is skipped by every scan.</p></div>`;
 }
 const statementOf = (sc) => { const l = list(sc.lines).map(String).find((x) => x.trim().startsWith('statement:')); return l ? l.slice(l.indexOf(':') + 1).trim() : ''; };
 function askScreen(a) {
   const sc = a.screen || {};
-  return `${banners(a)}<div class="sc-confirm">${gridPanel(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section></div>${confirmBar(sc)}`;
+  return `${banners(a)}<div class="sc-confirm">${gridPanel(a)}<section class="panel sc-list"><div class="panel-h"><h2>What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}${confirmBar(sc)}</div></section></div>`;
 }
 // after the last bound value, in DOM order, never sticky (spec §6 change 2); the confirm needs a token and at least one
 // screen line, so a click never acknowledges a screen the operator did not see
@@ -292,15 +354,16 @@ function countLine(n, word) {
   return Number.isInteger(n) && n >= 0 ? ` · ${esc(n)} ${esc(word)} ${n === 1 ? 'line' : 'lines'}` : '';
 }
 function pageHTML() {
-  return `<div class="page sc-page" data-testid="scan-page"><div class="page-head"><div><h1>Scan this network</h1></div></div>
-    <div class="sc-steps-host"></div><div class="sc-body" aria-live="polite"></div>
-    <p class="sc-adv"><a href="#/scan/advanced">Advanced: choose range, profile and stages</a></p></div>`;
+  return `<div class="page sc-page" data-testid="scan-page"><div class="page-head sc-head"><h1>Scan this network</h1>
+    <div class="sc-steps-host"></div><p class="sc-adv"><a href="#/scan/advanced">Advanced: choose range, profile and stages</a></p></div>
+    <div class="sc-body" aria-live="polite"></div></div>`;
 }
 
 // ---------- #/scan/advanced (T03) ----------
 // T03 N8: the Advanced form's module is loaded only here, so a broken one can never take the Scan page or the top-bar Scan
 // button down (frame.js imports this file). A failed load says so and links back to the Scan page; it never sends anything.
 function advancedPage(host) {
+  style();                                                              // the Advanced skin is in scan/style.css (review NIT-3)
   let gone = false, handle = null;
   import('/static/ui/analyst/scan/advanced.js')
     .then((m) => { if (!gone) handle = m.mountAdvanced(host); })
@@ -326,6 +389,7 @@ export function mount(host, ctx) {
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
   let timer = null, seq = 0, gone = false;
   function draw(st) {
+    if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
     clickRefused = false;
     const next = [];

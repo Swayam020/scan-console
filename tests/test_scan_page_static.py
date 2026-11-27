@@ -139,7 +139,8 @@ def _args(inner):
 # HTML builders: functions in page.js that return markup built by the same rules (each is checked below)
 BUILDERS = ("callBtn", "scanningCard", "ownRunLine", "runCard", "stopFailedScreen", "screenHTML", "stepsHTML", "pageHTML", "startingScreen", "startScreen", "staleScreen",
             "noAnswerScreen", "refusedScreen", "chooseScreen", "askScreen", "coverScreen", "coverCard", "ranScreen",
-            "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine")
+            "banners", "agreement", "lineRow", "confirmBar", "gridPanel", "countLine",
+            "ownRunScreen", "liveHref", "firstRunScreen", "gridFacts")          # B1 (27 Nov): the carbon look's builders
 SAFE_CALLS = ("esc",) + BUILDERS
 
 
@@ -214,6 +215,8 @@ def test_confirm_buttons_after_the_last_bound_value():
         assert page.count(label) == 1 and page.index(label) > loop, label
     ask, cover = _function_body(page, "askScreen"), _function_body(page, "coverScreen")
     assert ask.index("agreement(sc)") < ask.index("confirmBar(sc)") and ask.index("gridPanel(a)") < ask.index("agreement(sc)")
+    # B1: the confirm sits at the foot of "What you are agreeing to", right after the rows, inside the same panel
+    assert "${agreement(sc)}${confirmBar(sc)}</div></section></div>`" in ask
     assert cover.index("agreement(sc)") < cover.index("coverCard(") < cover.index("Make a new site for this network")
     assert "I am authorised: scan this network" in _function_body(page, "confirmBar")
     css = STYLE.read_text()
@@ -255,7 +258,7 @@ def test_scan_card_only_for_outside_runs():
     card = _function_body(page, "scanningCard")
     assert "/runs/" not in card and "<a" not in card and "Stop it on the classic console" not in page
     assert "callBtn" not in card and "data-call" not in card and "<button" not in card
-    assert '<p class="steel">Started outside this console</p>' in card
+    assert '<p><span class="sc-tag">Started outside this console</span></p>' in card       # B1: the tag look, same words
     assert "To stop it: use the console that started it, or <code>kill -INT</code> the pid in <code>runs/${esc(st?.site ?? '')}/${esc(st?.run_id ?? '')}/engine.pid</code>" in card
     assert "This scan's folder is not there yet" in card
     for words in ("Scanning ${esc(", "<p>${esc(progressWords(run))}</p>", "started ${esc(hhmm(run.started))}, running ${esc(mins(run))} min",
@@ -265,10 +268,17 @@ def test_scan_card_only_for_outside_runs():
     assert "Your scan is running" in own
     assert '<a class="btn small" href="/ui?site=${esc(encodeURIComponent(st.site ?? \'\'))}&amp;run=${esc(encodeURIComponent(st.run_id ?? \'\'))}#/dashboard">Watch it live</a>' in own
     assert "/runs/" not in own                                        # P2b: the live dashboard, never the classic run page
-    assert "st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st)" in _function_body(page, "runCard")
-    assert "ph === 'running' ? runCard(st)" in _function_body(page, "screenHTML")
-    assert "st.run.state === 'running' ? runCard(st)" in _function_body(page, "ranScreen")
-    assert "export function runCard(st)" in page and "export function scanningCard(st)" in page
+    # B1: the dashboard's card (runCard(st), frame.js) is the line and the link as before; the Scan page itself asks for its
+    # running screen (runCard(st, true)): this console's own run is ownRunScreen, any other run the same Scanning card
+    assert "st && st.here === true && st.site ? (page ? ownRunScreen(st) : ownRunLine(st)) : scanningCard(st)" in _function_body(page, "runCard")
+    assert "ph === 'running' ? runCard(st, true)" in _function_body(page, "screenHTML")
+    assert "st.run.state === 'running' ? runCard(st, true)" in _function_body(page, "ranScreen")
+    assert "export function runCard(st, page = false)" in page and "export function scanningCard(st)" in page
+    screen = _function_body(page, "ownRunScreen")
+    assert "/runs/" not in screen and "callBtn" not in screen and "data-call" not in screen and "<button" not in screen
+    assert screen.count('href="${liveHref(st)}"') == 3 and "Watch it live" in screen and "Open the live map" in screen
+    assert ("return `/ui?site=${esc(encodeURIComponent(st.site ?? ''))}&amp;run=${esc(encodeURIComponent(st.run_id ?? ''))}#/dashboard`;"
+            in _function_body(page, "liveHref"))
 
 
 def test_the_outside_card_says_the_step_and_its_estimate():
@@ -503,10 +513,11 @@ def test_a_line_is_a_heading_only_when_it_is_not_indented():
 
 
 def test_the_step_arrow_stays_with_the_step_before_it():
-    """L nit 2: at 390 px the arrow wrapped to the start of the next line on its own; it now ends the step before it."""
+    """L nit 2: at 390 px the arrow wrapped to the start of the next line on its own; it now ends the step before it.
+    B1: the connector is the frame's line (01-scan-proposal), still drawn by the step before it."""
     css = STYLE.read_text()
     assert "li + li::before" not in css
-    assert re.search(r'\.sc-steps li:not\(:last-child\)::after\s*\{[^}]*content:\s*"→"', css)
+    assert re.search(r'\.sc-steps li:not\(:last-child\)::after\s*\{[^}]*content:\s*""[^}]*width:\s*54px', css)
 
 
 def test_a_scan_starting_outside_this_console_is_not_called_this_machines_check():

@@ -93,8 +93,10 @@ function openRun(st) {
 
 export function mountAdvanced(host) {
   let gone = false, busy = false, links = new WeakMap();
-  const note = document.createElement('div'), box = document.createElement('div');
-  host.replaceChildren(note, box);
+  const note = document.createElement('div'), box = document.createElement('div'), page = document.createElement('div');
+  note.className = 'adv-note'; box.className = 'adv-form'; page.className = 'page adv-page';   // B1: the carbon skin (scan/style.css)
+  page.append(note, box);
+  host.replaceChildren(page);
 
   const show = (...parts) => { note.replaceChildren(); box.replaceChildren(line(...parts)); };
   const cannot = () => show('This form cannot be shown here: ', ['/scans/new', 'open the classic form'], '.');

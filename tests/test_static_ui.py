@@ -1020,9 +1020,9 @@ def test_dashboard_card_links_to_the_live_dashboard():
     assert "scanMod.runCard(scanState)" in draw and "postForm" not in draw and "postAnswer" not in draw
     assert "scanState.run_id !== boot.run?.id" in draw                 # P2b: never over the run the page shows
     page = (SCAN_PAGE_DIR / "page.js").read_text()
-    run_card = page[page.index("export function runCard(st)"):]
+    run_card = page[page.index("export function runCard(st, page = false)"):]      # B1: page = true only on the Scan page itself
     run_card = run_card[:run_card.index("\n}\n")]
-    assert "st && st.here === true && st.site ? ownRunLine(st) : scanningCard(st)" in run_card
+    assert "st && st.here === true && st.site ? (page ? ownRunScreen(st) : ownRunLine(st)) : scanningCard(st)" in run_card
     own = page[page.index("function ownRunLine(st)"):]
     own = own[:own.index("\n}\n")]
     assert "Your scan is running" in own and '<a class="btn small" href="/ui?site=' in own and "/runs/" not in own
