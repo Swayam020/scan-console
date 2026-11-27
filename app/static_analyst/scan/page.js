@@ -191,7 +191,7 @@ function ownRunScreen(st) {
     </div></section>
     <section class="panel sc-stopnote"><div class="panel-b"><div class="sc-stopnote-h"><h2>Stop</h2><span class="mono sc-sm steel">top bar, every page, while this scan runs</span></div>
       <p>Stop scan asks first: <q>Stop this scan? The steps not finished will read 'not checked'.</q> <b>Yes, stop it</b> or <b>Keep scanning</b>. One click sends one stop, never resent.</p>
-      ${barHolds(st) ? '' : `<p class="sc-barelse">The top bar is showing another scan now, so its Stop is not this one's: <a href="${liveHref(st)}">open this scan</a> to bring its Stop scan button into the top bar.</p>`}
+      ${barHolds(st) ? '' : `<p class="sc-barelse">The top bar's Stop is not this scan's: <a href="${liveHref(st)}">open this scan</a> to bring its Stop scan button into the top bar.</p>`}
       <p class="steel sc-sm">No second scan starts while this one runs: the Scan button is replaced by the live line and Stop until it ends.</p></div></section>
   </div>
   <section class="panel sc-mapcard"><span class="sc-mapcap">The live map: devices light up as they are found</span><a class="btn sc-mapbtn" href="${liveHref(st)}">Open the live map</a></section></div>`;
@@ -251,7 +251,10 @@ function stopFailedScreen(st) {
   return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. Find it under Runs in the menu: its run page says how to stop it by hand.</p></div></section>`;
 }
 // "nothing scanned yet": no site on this console has a run folder (ctx.sites, /api/sites); never guessed from one site
-const firstRun = () => !list(C?.sites).some((s) => list(s && s.runs).length > 0);
+// review SHOULD-2: PAGE_CTX.sites is read once, at load; a scan seen running or ran in this load is a run too, so the first-run
+// screen never comes back after it (ranHere is set by draw() from the server's own state, before any screen is built)
+let ranHere = false;
+const firstRun = () => !ranHere && !list(C?.sites).some((s) => list(s && s.runs).length > 0);
 const FLOW = [
   ['Connect the scanner', 'This machine is on the network. The scanner finds the range itself: you never type one.'],
   ['Scan this network', "One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm."],
@@ -284,7 +287,7 @@ function refusedScreen(a) {
   return `<section class="panel sc-msg"><div class="panel-b"><h2>Nothing was scanned</h2>${list(a.refusals).length ? `<p class="steel">The engine's refusal, line by line, as it wrote it:</p><div class="sc-lines">${each(a.refusals, (line) => `<p class="mono sc-line">${esc(line)}</p>`)}</div>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function chooseScreen(a) {
-  return `<section class="panel sc-msg sc-choose"><div class="panel-h"><h2>Pick the network to scan</h2></div><div class="panel-b"><p class="steel">This machine is on ${esc(list(a.choices).length)} networks. Each button scans one and leaves out the ${list(a.choices).length === 2 ? 'other' : 'others'}.</p></div><div class="panel-b sc-choices">${each(a.choices, (ch) => callBtn((ch || {}).cidr, { action: 'choose', cidr: (ch || {}).cidr }, 'sc-choice', list((ch || {}).remove).length ? ['leaves out', list(ch.remove).join(', ')].join(' ') : ''))}</div></section>`;
+  return `<section class="panel sc-msg sc-choose"><div class="panel-h"><h2>Pick the network to scan</h2></div><div class="panel-b"><p class="steel">This machine is on ${esc(list(a.choices).length)} ${list(a.choices).length === 1 ? 'network' : 'networks'}.${list(a.choices).length > 1 ? ` Each button scans one and leaves out the ${list(a.choices).length === 2 ? 'other' : 'others'}.` : ''}</p></div><div class="panel-b sc-choices">${each(a.choices, (ch) => callBtn((ch || {}).cidr, { action: 'choose', cidr: (ch || {}).cidr }, 'sc-choice', list((ch || {}).remove).length ? ['leaves out', list(ch.remove).join(', ')].join(' ') : ''))}</div></section>`;
 }
 function ranScreen(st) {
   const a = st.answer;
@@ -360,6 +363,7 @@ function pageHTML() {
 // T03 N8: the Advanced form's module is loaded only here, so a broken one can never take the Scan page or the top-bar Scan
 // button down (frame.js imports this file). A failed load says so and links back to the Scan page; it never sends anything.
 function advancedPage(host) {
+  style();                                                              // the Advanced skin is in scan/style.css (review NIT-3)
   let gone = false, handle = null;
   import('/static/ui/analyst/scan/advanced.js')
     .then((m) => { if (!gone) handle = m.mountAdvanced(host); })
@@ -385,6 +389,7 @@ export function mount(host, ctx) {
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
   let timer = null, seq = 0, gone = false;
   function draw(st) {
+    if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
     clickRefused = false;
     const next = [];

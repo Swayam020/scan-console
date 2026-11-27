@@ -28,7 +28,7 @@ def test_first_run_only_when_no_site_has_a_run():
     """01-scan's "First run · nothing scanned yet" is shown only when no site on this console has a run folder (the
     frame's /api/sites list, ctx.sites); otherwise the plain start panel. Both start the same way: one call button."""
     page = _code(PAGE.read_text())
-    assert "const firstRun = () => !list(C?.sites).some((s) => list(s && s.runs).length > 0);" in page
+    assert "const firstRun = () => !ranHere && !list(C?.sites).some((s) => list(s && s.runs).length > 0);" in page
     start = _fn(page, "startScreen")
     assert "return firstRun() ? firstRunScreen() : `<section class=\"panel sc-msg sc-start\">" in start
     button = "callBtn('Scan this network', { action: 'start' }, 'primary')"
@@ -68,6 +68,7 @@ NEW_WORDS = (
     "top bar, every page, while this scan runs", "One click sends one stop, never resent.",
     "No second scan starts while this one runs: the Scan button is replaced by the live line and Stop until it ends.",
     "The live map: devices light up as they are found", "Open the live map",
+    "The top bar's Stop is not this scan's: ", " to bring its Stop scan button into the top bar.",
 )
 
 
@@ -136,6 +137,29 @@ def test_the_stop_note_never_points_at_a_stop_the_bar_does_not_hold():
     page = PAGE.read_text()
     assert "const barHolds = (st) => !!C && C.site === st.site && C.runId === st.run_id;" in page
     screen = _fn(page, "ownRunScreen")
-    assert ("${barHolds(st) ? '' : `<p class=\"sc-barelse\">The top bar is showing another scan now, so its Stop is not this one's: "
+    assert ("${barHolds(st) ? '' : `<p class=\"sc-barelse\">The top bar's Stop is not this scan's: "
             "<a href=\"${liveHref(st)}\">open this scan</a> to bring its Stop scan button into the top bar.</p>`}") in screen
     assert screen.count('href="${liveHref(st)}"') == 3
+
+
+def test_the_first_run_screen_never_comes_back_after_a_run_in_the_same_load():
+    """Review SHOULD-2 (86572ec4): PAGE_CTX.sites is fixed at load, so a scan that ran or is running in this load turns the
+    first-run screen off for the rest of it; draw() marks it from the server's state before any screen is built."""
+    page = PAGE.read_text()
+    assert page.count("let ranHere = false;") == 1 and page.count("ranHere = true") == 1
+    m = page.index("export function mount(host, ctx)")
+    draw = page[page.index("  function draw(st) {", m):]
+    first = draw.split("\n")[1].strip()
+    assert first == "if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;"
+    assert draw.index("ranHere = true") < draw.index("screenHTML(st, refused)")
+
+
+def test_one_network_reads_in_the_singular():
+    choose = _fn(PAGE.read_text(), "chooseScreen")
+    assert "${list(a.choices).length === 1 ? 'network' : 'networks'}" in choose
+    assert "${list(a.choices).length > 1 ? ` Each button scans one and leaves out the " in choose
+
+
+def test_the_advanced_page_loads_its_skin_itself():
+    adv = _fn(PAGE.read_text(), "advancedPage")
+    assert adv.split("\n")[1].strip().startswith("style();")
