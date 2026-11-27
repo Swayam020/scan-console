@@ -56,8 +56,9 @@ def test_a_400_or_no_answer_keeps_the_last_good_snapshot():
 
 def test_the_poll_stops_once_the_run_has_ended():
     frame = _code(FRAME.read_text())
-    assert ("const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : "
-            "LIVE.includes(boot.run.state));") in frame
+    # SAFETY NEXT 162: the LAN frame follows on for LAN_SETTLE_MS after the end; the loopback frame stops as before (LAN false)
+    assert ("const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live || "
+            "(LAN && Date.now() < lanSettleUntil) : LIVE.includes(boot.run.state));") in frame
     after = _between(frame, "function afterLoad(first) {", "\n}\n")
     assert "if (!feed.state.phase.live) probeReport();" in after
 

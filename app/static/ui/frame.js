@@ -13,7 +13,7 @@ import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
-import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping, END_STOPPING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
+import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -209,8 +209,11 @@ const STOP_FAILED = 'The scan did not confirm it stopped';                    //
 // use; loopback only). SAFETY T07d c (bundle review SHOULD-1): whatever the shown run's state: a stop can fail after run.json reads
 // done or partial (B1 r3 MUST-1), so no state test; a stop out anywhere holds the shown run, as heldRun after r5 (fails closed).
 const slotHeld = () => !LAN;
+// SAFETY NEXT 162 (pen 22:01): the client's LAN view has no Stop and no slot; its feed says whether the loopback console marked the
+// shown run's stop as not confirmed (feedview.stop_unconfirmed). A missing or unread flag is false: today's output. No by-hand note.
+const lanUnconfirmed = () => LAN && feed.meta.stop_unconfirmed === true;
 const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)
-  || (slotHeld() && slotFailed({ lan: LAN }));
+  || (slotHeld() && slotFailed({ lan: LAN })) || lanUnconfirmed();
 // SAFETY T07 (rehearsal Q6): the Stop says it is stopping (its own two stopping lines); Live's card says so too, never "Live"
 // T07b: the Stop's "Scan stopped" line counts too while the feed still reads live (it can lead the feed by a tick): never "Live" after it
 const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]${feed.state.phase.live ? ', .ui-stop [data-stop-line="stopped"]' : ''}`)].some((l) => !l.hidden)
@@ -231,8 +234,12 @@ function updateStatus() {
   $('#status').classList.remove('failed');
   // SAFETY T07d b (pen 21:1x): while a stop is out and has not answered, the bar says "Stopping…" (uistop's stopping line and the
   // pages' END_STOPPING, word for word), never the feed's "Scan stopped" nor a live step: a stop that has not answered is not confirmed
-  if (stopping()) {
-    $('#status-text').innerHTML = `${statusDot('stopped')}${END_STOPPING}`; $('#status-text').title = END_STOPPING; $('#status-text').setAttribute('aria-label', END_STOPPING);
+  // SAFETY NEXT 162 (pen 22:35, ui-2's r7 check): before the first slot read answers (loopback; slotRead is true on LAN) the slot's
+  // false is unread, not "no failed stop": the bar says "Checking…" (r6's CHECKING), never stopped, ended or complete; a read that
+  // never answers or always errs keeps it so (fails closed). The Scan button holds itself until its own first good read (page.js).
+  const held = stopping() ? END_STOPPING : slotRead({ lan: LAN }) ? '' : CHECKING;
+  if (held) {
+    $('#status-text').innerHTML = `${statusDot(held === CHECKING ? 'idle' : 'stopped')}${held}`; $('#status-text').title = held; $('#status-text').setAttribute('aria-label', held);
     $('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;
   }
   const word = !s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s);
@@ -297,7 +304,8 @@ function openDevice(id) {
   const v = feed.device(id); if (!v) return;
   selected = id; viz?.highlight?.(id);
   const st = deviceStatus(v, feed.state), mk = deviceMark(v);
-  const held = said(PAGE_CTX);                         // SAFETY T07d: while a Stop is out, its words, no "ended" words and no scan hint
+  const held = heldWords(PAGE_CTX);                    // SAFETY T07d: while a Stop is out, its words, no "ended" words and no scan hint;
+                                                       // NEXT 162 (bundle read): before the first slot read too (r7's words(): CHECKING's why)
   const rows = [...v.vulns].sort((a, b) => b.cvss - a.cvss);
   const fnd = v.findings;
   openDrawer(`
@@ -584,7 +592,7 @@ async function render() {
     try {
       const mod = await import(`./dash/${VERSION}/main.js`);
       if (route !== 'dashboard' || !host.isConnected) return;
-      viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping });   // SAFETY T07: Live's step card reads the Stop's own lines too
+      viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }) });   // SAFETY T07: Live's step card reads the Stop's own lines too
       if (selected) viz?.highlight?.(selected);
     } catch (err) {
       console.warn('dashboard not ready', err);
@@ -626,7 +634,7 @@ function wireTop() {
   sel.addEventListener('change', () => { const u = new URL(location.href); u.searchParams.set('site', sel.value); u.searchParams.delete('run'); location.href = u.toString(); });
   const scan = $('#scan-btn');                           // loopback only (the LAN shell has none): one click checks the network, then the confirm screen
   if (scan && scanMod) scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState });
-  else if (scan) scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> Reload to try again.'));
+  else if (scan) { scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> Reload to try again.')); }   // NEXT 162: the template ships it off; this one only says why
 }
 
 // test hooks (BRIEF §11)
@@ -648,8 +656,17 @@ const POLL_MS = 2000, MIN_REPAINT_MS = 250;           // at most 4 repaints a se
 let cursor = typeof boot.snapshot?.cursor === 'string' ? boot.snapshot.cursor : '';
 let lastLoad = 0;
 const sinceQuery = () => (cursor ? `?since=${encodeURIComponent(cursor)}` : '');
-const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : LIVE.includes(boot.run.state));
+// SAFETY NEXT 162: on LAN the stop's flag lands up to ~12 s after the run reads ended (the stop sequence's tail: proc.wait 10 s +
+// TOOLS_GONE_WAIT), so the LAN frame follows the feed for LAN_SETTLE_MS after it first sees the run ended (one small cached request
+// every 2 s; a since= answer is "unchanged")
+const LAN_SETTLE_MS = 30000;
+let lanSettleUntil = 0, lanWasLive = false, lanFlag = false;
+const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live || (LAN && Date.now() < lanSettleUntil) : LIVE.includes(boot.run.state));
 function afterLoad(first) {
+  if (LAN) {                                           // SAFETY NEXT 162: settle after the end; a flag change redraws every page once
+    const live = feed.state.phase.live; if (lanWasLive && !live) lanSettleUntil = Date.now() + LAN_SETTLE_MS; lanWasLive = live;
+    if (lanUnconfirmed() !== lanFlag) { lanFlag = lanUnconfirmed(); render(); return; }
+  }
   stopBox?.update();
   if (!feed.state.phase.live) slotWatch?.again();     // SAFETY T07d: the run reads ended: read the slot now, its stop's answer may be in
   if (first) { render(); return; }                     // the first good snapshot of a run whose first ask failed: draw the pages
@@ -693,8 +710,9 @@ function stopSignal() {
   updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();
   const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
 }
-// SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot, whose
-// then() fires only for the reader that saw the change, so the frame also looks at the signal itself every SLOT_TICK_MS (no request).
+// SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot; since
+// r6 every mounted reader's then() is told on a change and on the first answer. The frame also looks at the signal itself every
+// SLOT_TICK_MS (no request), so the bar and the Stop do not depend on a page's reader being mounted (NEXT 162: comment brought up to r6).
 // The reader reads every 2 s for as long as it is mounted (r4), so it needs no settle window of its own (T07d c, NIT-4).
 // A change asks this tab's Stop to read the state route now, so a failed stop's note (how to stop it by hand) shows here too; and
 // while the slot says a stop is out the tick asks it each time (T07d c SHOULD-1: a run that reads done or partial is not followed by
@@ -702,7 +720,7 @@ function stopSignal() {
 const SLOT_TICK_MS = 2000;
 let slotWatch = null, stopKey = '';
 function stopMoved() {
-  const was = stopKey; stopKey = `${stopFailed()}|${stopping()}`;
+  const was = stopKey; stopKey = `${stopFailed()}|${stopping()}|${slotRead({ lan: LAN })}`;   // NEXT 162: the first answer redraws the bar
   return stopKey !== was;
 }
 function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }
@@ -718,5 +736,8 @@ const firstRender = render(); paintSurface(route);
 await firstRender;
 probeReport();
 mountStop(); mountSlot();
+if (LAN && boot.snapshot) {                            // SAFETY NEXT 162: a load of an ended run (a reload in the gap) settles too
+  lanWasLive = feed.state.phase.live; lanFlag = lanUnconfirmed(); if (!lanWasLive) lanSettleUntil = Date.now() + LAN_SETTLE_MS;
+}
 if (following()) setTimeout(poll, POLL_MS);
 window.__draft.ready = true;

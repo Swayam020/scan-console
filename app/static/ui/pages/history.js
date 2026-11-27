@@ -5,7 +5,7 @@
 // bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, heldEnd, heldNewest, CHECKING } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, heldEnd, heldNewest, heldSaid, words, CHECKING } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -49,9 +49,11 @@ export function mount(host, feed, ctx) {
   // held then too (heldNewest), its end word is heldEnd's "Checking…", no "finished" head or sub is said and no Scan link shows
   // (actionsOff); the first answer draws again. LAN: slotRead() is true there, so the LAN view is unchanged.
   const HELD = 'held';
+  const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
   const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));
   let runs = [], done = [], running = false, held = false, heldFailed = false;
   const picked = new Set();
+  const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
   const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;
   function compute() {
     heldFailed = stopFailed(); held = actionsOff(ctx);                              // a Stop out, or the slot not read yet (r5)
@@ -120,7 +122,7 @@ export function mount(host, feed, ctx) {
     if (LIVE.includes(r.state)) return '<span class="hi-live"><span class="live-dot"></span>Running</span>';
     if (r.state === HELD) return heldFailed ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
       : stopping() ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
-      : `<b class="hi-end">${esc(heldEnd(ctx))}</b>`;                // r5: "Checking…" until the first slot read
+      : `<b class="hi-end">${esc(heldEnd(ctx))}</b> <span class="hi-why">· ${esc(words(ctx)?.why ?? '')}</span>`;   // r5 + r7: Checking… · words(ctx)'s why
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
@@ -189,7 +191,7 @@ export function mount(host, feed, ctx) {
   function render() {
     if (gone) return;
     const kick = `History · ${esc(name)}${runs.length ? ` · ${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} since ${esc(dayOf(runs[runs.length - 1].started, 'long'))}` : ''}`;
-    const sub = !slotRead(ctx) ? 'Reading whether a scan is running now. The list below follows once that is read.'
+    const sub = checking() ? `${esc(cap(words(ctx).first))}. The list below follows once that is read.`
       : !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
       : held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running. It joins the chart and the compare once it has ended.'
       : held ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'

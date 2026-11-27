@@ -23,15 +23,17 @@ that cannot be parsed yet keeps the last good build, else reads "not yet" (never
 import ipaddress
 import json
 import math
+import os
 import re
 import sqlite3
+import stat
 import string
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from app.manager import STAGE_LOGS
+from app.manager import STAGE_LOGS, STOP_MARKER
 from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import inventory, oui
@@ -758,7 +760,18 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "events": events, "totals": totals, "coverage": coverage, "shape": "analyst",
             "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
-            "audit_note": None if (lan or audit) else NO_AUDIT_NOTE}
+            "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
+            # SAFETY NEXT 162: the LAN shape only (the loopback console reads its own manager's slot)
+            **({"stop_unconfirmed": stop_unconfirmed(run_dir)} if lan else {})}
+
+
+def stop_unconfirmed(run_dir: Path) -> bool:
+    """Whether the loopback console marked this run's stop as not confirmed (manager.STOP_MARKER): a plain file there,
+    looked at with lstat (a link is no marker), never opened or read. Anything unreadable is False: today's output."""
+    try:
+        return stat.S_ISREG(os.lstat(run_dir / STOP_MARKER).st_mode)
+    except OSError:
+        return False
 
 
 # -- the LAN shape (I6, N2, B4, B5) -----------------------------------------------------------------
@@ -767,7 +780,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
 # do not name is not copied, so it is not sent; nothing is ever deleted from a deny list. Each list
 # is global-constraints.md "LAN feed shape", verbatim.
 LAN_TOP = ("id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-           "duration", "events", "totals", "coverage", "shape", "progress")
+           "duration", "events", "totals", "coverage", "shape", "progress", "stop_unconfirmed")
 # LAN live (LAN-LIVE-26N): the running step's estimate in plain words only. `step_name` passes only as
 # one of STAGE_CATALOG's own `plain` sentences (a value allow-list: never a stage key, tool or count),
 # `step_pct` only as a whole number 0-95 (the estimate's cap), `step_over` only as a bool
@@ -823,6 +836,8 @@ PLAIN_REASON = {
     "recorded": "From an imported scan file, not a scan this console ran.",
     "fragile": "Not probed, on purpose: this device is marked fragile.",
 }
+# SAFETY NEXT 162: on LAN, while the loopback console marks the run's stop as not confirmed, a step's "was stopped" reads this instead
+UNCONFIRMED_REASON = "This step was still running when the stop was asked, and the scan did not confirm it stopped."
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
 _FILE_REASONS = ("missing", "unreadable")
 
@@ -949,6 +964,7 @@ _LAN_PARTS = {"site": _obj(LAN_SITE), "engagement": _obj(LAN_ENGAGEMENT),
                            report=_obj(LAN_REPORT, html=BOOL, pdf=BOOL)),          # stamps: strings or None
               "knowledge_base": _obj(LAN_KNOWLEDGE_BASE),
               "progress": _obj(LAN_PROGRESS, step_name=STEP_WORD, step_pct=STEP_PCT, step_over=BOOL),
+              "stop_unconfirmed": BOOL,                    # NEXT 162: True or False, nothing else
               # every total is a count: an int or None, never a string, float or bool (XSS audit F2)
               "totals": _obj(LAN_TOTALS, **{**dict.fromkeys(LAN_TOTALS, INT), "by_severity": _obj(
                   LAN_BY_SEVERITY, **dict.fromkeys(LAN_BY_SEVERITY, INT))})}
@@ -1039,9 +1055,10 @@ def _not_checked_reason(run_state, state) -> str:
     return PLAIN_REASON["not checked"]
 
 
-def _lan_coverage(coverage, run_state) -> dict:
+def _lan_coverage(coverage, run_state, unconfirmed: bool = False) -> dict:
     """Per area `{word, reason}`: the analyst's word, the reason a plain sentence chosen by the
-    analyst-only `state`; a word this console does not use, or a missing area, reads not checked."""
+    analyst-only `state`; a word this console does not use, or a missing area, reads not checked.
+    SAFETY NEXT 162: `unconfirmed` (the stop-not-confirmed marker) swaps "was stopped" for UNCONFIRMED_REASON."""
     coverage = coverage if isinstance(coverage, dict) else {}
     out = {}
     for area in LAN_COVERAGE_AREAS:
@@ -1056,6 +1073,8 @@ def _lan_coverage(coverage, run_state) -> dict:
             reason = _not_checked_reason(run_state, state)
         else:
             word, reason = NOT_CHECKED, PLAIN_REASON["not checked"]
+        if unconfirmed and reason == PLAIN_REASON["stopped"]:
+            reason = UNCONFIRMED_REASON
         out[area] = {"word": client_text(word), "reason": reason}
     return out
 
@@ -1079,7 +1098,7 @@ def lan_view(snap: dict) -> dict:
     out["events"] = [_copy(e, _LAN_EVENT_SHAPES[e["type"]]) for e in events
                      if isinstance(e, dict) and isinstance(e.get("type"), str) and e["type"] in LAN_EVENTS]
     run = snap.get("run") if isinstance(snap.get("run"), dict) else {}
-    out["coverage"] = _lan_coverage(snap.get("coverage"), run.get("state"))
+    out["coverage"] = _lan_coverage(snap.get("coverage"), run.get("state"), snap.get("stop_unconfirmed") is True)
     out["external"] = None                          # P1: no external view
     out["shape"] = "lan"
     return {k: out[k] for k in LAN_TOP if k in out}

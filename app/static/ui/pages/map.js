@@ -6,6 +6,7 @@
 // so none is drawn and the device card says so; a gold line joins "The internet" only to a device found on an approved public
 // address; "New since last scan" needs this run's comparison and says when there is none. Repaints: the scene's (at most 4 a second).
 import { createScene } from '../dash/atlas/scene.js';
+import { whyNot } from './unconfirmed.js';
 
 const LIST = [                                               // the legend: the worst-problem rows, then the device states; a row shows when it has devices
   { k: 'critical', label: 'Critical' }, { k: 'high', label: 'High' }, { k: 'medium', label: 'Medium' }, { k: 'low', label: 'Low' },
@@ -138,7 +139,7 @@ export function mount(host, feed, ctx) {
     let probs;
     if (r.status === 'fragile') probs = '<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.</p>';
     else if (r.status === 'checking') probs = '<p class="steel">Still being checked. Its known vulnerabilities appear as soon as they are matched.</p>';
-    else if (r.status === 'not-checked') probs = `<p class="steel">Not checked: ${esc(M.uncheckedWhy(s))}.</p>`;
+    else if (r.status === 'not-checked') probs = `<p class="steel">Not checked: ${esc(whyNot(ctx, M, s))}.</p>`;   // NEXT 162: a Stop out or the slot unread: never "ended"
     else {
       const rows = problems(v), c = {}; for (const x of rows) c[x.level] = (c[x.level] || 0) + 1;
       const split = ['critical', 'high', 'medium', 'low', 'unknown'].filter((l) => c[l]).map((l) => `${fmt(c[l])} ${l === 'unknown' ? 'with no score' : l}`).join(', ');
