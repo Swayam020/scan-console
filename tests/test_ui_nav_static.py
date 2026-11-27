@@ -144,7 +144,8 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
     assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
     assert ".top .status.failed #status-text { color: var(--bad); }" in css
-    assert ".top:has(.status.failed) .brand b { display: none; }" in css and ".top:has(.status.failed) .site-pick" not in css   # the site stays named (T07 NIT)
+    assert ".top:has(.status.failed) .brand b { display: none; }" in css   # the site stays named (T07 NIT): no failed-band rule hides it
+    assert not re.search(r"\.top:has\(\.status\.failed\) \.site-pick \{[^}]*display: none", css)   # drawer review S2: it may narrow, never hide
     assert "@media (min-width: 861px) { .top .status.failed { flex-basis: 170px; min-width: 140px; } }" in css   # room for the site at 1440; full row at <=860
 
 
@@ -278,3 +279,14 @@ def test_drawer_restyle_and_rehearsal_q5_platform_stays_whole():
                  ".drawer-b h3 { font: 650 .75rem/1.4 var(--text); color: var(--faint);",
                  ".drawer-b .t { border: 1px solid var(--rule); border-radius: var(--r);"):
         assert rule in css
+
+
+def test_drawer_review_s2_the_failed_band_keeps_its_site_at_every_width():
+    """Drawer review S2 (pen 18:06): below 1200 px the site picker hides only outside the red failed band; in it the site stays,
+    narrow and ellipsised, so the alarm always names its network. N2: long drawer cells wrap; N3: no dead repeat in the 1280 rule."""
+    css = (UI / "css/app.css").read_text()
+    assert ("@media (max-width: 1200px) { .top:not(:has(.status.failed)) .site-pick { display: none; } "
+            ".top:has(.status.failed) .site-pick { flex: 0 0 90px; max-width: 90px; } }") in css
+    assert "{ .top .site-pick { display: none; } }" not in css
+    assert ".drawer-b .t td { padding-block: 9px; overflow-wrap: anywhere; }" in css
+    assert "@media (max-width: 1280px) { .top { gap: 10px; padding: 0 16px; } .top .status:not(.live) .status-row > span { display: none; } }" in css
