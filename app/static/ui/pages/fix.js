@@ -83,7 +83,8 @@ export const view = {
   // the kicker (page · site, range), the plan's own count as the headline (one highlighted phrase), one sub line
   head(d, k) {
     const { esc } = k.ui, n = d.items.length;
-    const first = n ? `${numWord(n)} ${n === 1 ? 'fix' : 'fixes'} in the plan.` : !d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.';   // review d4d5693c SHOULD-2
+    const first = n ? `${numWord(n)} ${n === 1 ? 'fix' : 'fixes'} ${endWord(d.s.run && d.s.run.state) ? 'from what the scan found' : 'in the plan'}.` :   // 3B: a run that ended short says where the fixes came from
+      !d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.';   // review d4d5693c SHOULD-2
     const kev = d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
     const end = endWord(d.s.run && d.s.run.state);
     return `<p class="fx-kicker">Fix first · ${esc(k.where)}${end ? ` · <b class="fx-end">${esc(end)}</b>` : ''}</p>

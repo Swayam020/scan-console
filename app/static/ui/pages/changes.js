@@ -59,7 +59,7 @@ export function mount(host, feed, ctx) {
       const first = !earlier.length;
       html = `<div class="ch-grid"><div class="ch-main">${first
         ? head('', 'This is the first scan of this network', `There is no earlier scan to compare with, so nothing is listed as new or gone. ${esc(nDev ? `This scan found ${ui.fmt(nDev)} ${nDev === 1 ? 'device' : 'devices'}; the next scan will be compared with it.` : '')}`)
-        : head('', 'No earlier finished scan to compare with', 'Earlier scans of this network exist, but none finished in full on the same range with the same profile, so nothing is listed as new or gone. The next finished scan is compared with this one.')}
+        : head('', 'No earlier finished scan to compare with', 'Earlier scans of this network exist, but none could be used as the baseline, so nothing is listed as new or gone. The next finished scan is compared with this one.')}
         ${first ? notSetUp('Schedule the next scan', 'Repeats the scan on a schedule so every change is caught.', 'Next: Monitoring (Phase 1).') : ''}</div>
         <aside class="ch-side"><h2>Before and after</h2>${first ? pair('No earlier scan', '', 'This scan', nowDay, nDev, `This scan: ${ui.fmt(nDev)}`) : pair('Earlier', `${plural(earlier.length, 'scan', 'scans')}, not used`, 'This scan', nowDay, nDev, `This scan: ${ui.fmt(nDev)}`)}${alertPanel}</aside></div>`;
     } else {

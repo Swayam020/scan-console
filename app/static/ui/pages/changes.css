@@ -54,7 +54,7 @@
 .pg-changes .ch-bar .trk i { display: block; height: 100%; }
 .pg-changes .ch-bar .val { font: 500 1rem/1 var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
 .pg-changes .ch-bar .val small { font: 400 .75rem var(--text); color: var(--faint); }
-.pg-changes .kept { background: var(--rule); }
+.pg-changes .kept { background: color-mix(in srgb, var(--d3-paper-mut) 45%, var(--d3-paper)); }   /* review 7f091c79 S3: visible against the track */
 .pg-changes .new { background: var(--d3-live-aa); }
 .pg-changes .gone { background: repeating-linear-gradient(135deg, var(--steel) 0 2px, transparent 2px 4px); box-shadow: inset 0 0 0 1px var(--steel); }
 .pg-changes .ch-key { display: flex; gap: 14px; flex-wrap: wrap; font-size: .8125rem; color: var(--steel); }

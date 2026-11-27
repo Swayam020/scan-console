@@ -72,7 +72,7 @@ export function mount(host, feed, ctx) {
     const needle = q.trim().toLowerCase();
     const shown = all.filter((r) => !needle || `${r.product || ''} ${r.version || ''} ${[...r.what].join(' ')} ${[...r.ports].join(' ')} port:${[...r.ports].join(' port:')}`.toLowerCase().includes(needle));
     const fig = (n, word, cls = '') => `<span class="sv-fig ${cls}"><b>${n == null ? '—' : fmt(n)}</b> ${word}</span>`;
-    const head = `<div class="sv-head"><h1>Services</h1>${fig(t.ports, 'open ports')}${fig(portsRan ? named.length : null, live ? 'products so far' : 'products and versions')}${fig(portsRan ? withPorts : null, `${model.pl(withPorts, 'device', 'devices')} with open ports${live ? ' so far' : ''}`)}${frag ? fig(frag, 'left alone, not probed', 'frag') : ''}</div>`;
+    const head = `<div class="sv-head"><h1>Services</h1>${fig(t.ports, 'open ports')}${fig(portsRan ? named.length : null, `${model.pl(named.length, 'product', 'products')} (${fmt(named.filter((r) => r.version).length)} with a version)${live ? ' so far' : ''}`)}${fig(portsRan ? withPorts : null, `${model.pl(withPorts, 'device', 'devices')} with open ports${live ? ' so far' : ''}`)}${frag ? fig(frag, 'left alone, not probed', 'frag') : ''}</div>`;
     const runLine = live ? `<p class="sv-run"><span class="live-dot"></span><b>Running now: ${esc(s.phase.text || '')}.</b> Rows fill in as each device answers; known vulnerabilities are matched in their own step.</p>` : '';
     const problems = (r) => {
       const n = r.hits.length + (r.finds || 0);

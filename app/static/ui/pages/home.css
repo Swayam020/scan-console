@@ -102,3 +102,16 @@
   .pg-home .hm-card-h { grid-template-columns: minmax(0, 1fr) auto; } .pg-home .hm-bar { grid-column: 1 / -1; grid-row: 2; }
 }
 @media print { .pg-home .hm-top { grid-template-columns: 1fr 240px; gap: 20px; } .pg-home .hm-score { min-height: 0; } .pg-home .hm-q { font-size: 4rem; } }
+
+/* 3B: a stopped run's head panel, "This scan" (08-stop-overview-stopped) */
+.pg-home .hm-run { border-style: none; background: var(--ear); display: flex; flex-direction: column; gap: 10px; }
+.pg-home .hm-run h2 { font: 400 2rem/1.05 var(--head); margin: 0; }
+.pg-home .hm-run p { margin: 0; }
+.pg-home .hm-steps { list-style: none; margin: 4px 0 0; padding: 0; }
+.pg-home .hm-steps li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: .9375rem; }
+.pg-home .hm-steps li > span:last-child { color: var(--steel); font-size: .875rem; text-align: right; }
+.pg-home .hm-steps .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); }
+.pg-home .hm-steps .st-done .dot { background: var(--ok); }
+.pg-home .hm-steps .st-stopped .dot, .pg-home .hm-steps .st-failed .dot { background: var(--high); border-radius: 2px; }
+.pg-home .hm-steps .st-stopped > span:last-child, .pg-home .hm-steps .st-failed > span:last-child { color: var(--high); }
+.pg-home .hm-run .hm-go { margin-top: auto; color: var(--ink); text-decoration: underline; }
