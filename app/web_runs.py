@@ -353,6 +353,11 @@ def run_page(request: Request, site: str, run_id: str):
     return _run_page(request, site, run_id)
 
 
+# NEXT 165: the server's own refusal behind the UI's held buttons, from the same fact (`_stop_failed`)
+STOP_FAILED_REPORT = "The scan did not confirm it stopped; the report waits until its tools are gone."
+STOP_FAILED_CSV = "The scan did not confirm it stopped; the CVE list waits until its tools are gone."
+
+
 def _stop_failed(c, site: str, run_id: str) -> dict | None:
     """`{note}` when a stop of this run did not confirm it stopped, else None (P2 final I-1, pen 26 Nov):
     this console's live run whose stop said not_stopped (`own`, the same gate as /status), or a failed
@@ -492,6 +497,10 @@ def make_report(request: Request, site: str, run_id: str, token: str = Form(defa
     c = console(request)
     check_token(c, token)
     run_dir = _run_dir(c, site, run_id)
+    # NEXT 165: a run whose stop did not confirm it stopped gets no report, before any lock or write (the UI holds the
+    # button on the same fact; this is the server's own refusal). Its own line, not "still running": the stop failed.
+    if _stop_failed(c, site, run_id) is not None:
+        raise HTTPException(status_code=409, detail=STOP_FAILED_REPORT)
     if c.manager is not None and c.manager.active() == (site, run_id):
         raise HTTPException(status_code=409, detail=f"run {site}/{run_id} is still running")
     status = _status(c, site, run_id)
@@ -556,6 +565,8 @@ def run_cves_csv(request: Request, site: str, run_id: str):
     no rows (a lookup that decided nothing, when nothing was looked up)."""
     c = console(request)
     run_dir = _run_dir(c, site, run_id)
+    if _stop_failed(c, site, run_id) is not None:   # NEXT 165: as make_report, before the rows are built
+        raise HTTPException(status_code=409, detail=STOP_FAILED_CSV)
     text, error = cli.cves_csv(run_dir)
     if text is None:
         raise HTTPException(status_code=404, detail=error)
