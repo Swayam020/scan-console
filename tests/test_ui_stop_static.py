@@ -42,8 +42,8 @@ def test_stop_button_only_from_own_stoppable_not_stopping():
     assert "const own = st && st.here === true && st.site === site && st.run_id === runId ? st : null;" in from_own
     assert from_own.count("show('button')") == 1
     assert "if (own.stoppable === true && own.stopping !== true) { show('button'); return; }" in from_own
-    order = ["if (!own) { show(null); return; }", "if (own.stop_failed === true) { show('failed'); return; }",
-             "if (own.stopping === true) {", "if (own.stoppable === true", "show(live() ? 'not-yet' : null);"]
+    order = ["if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }", "if (own.stop_failed === true) { show('failed'); return; }",
+             "if (own.stopping === true) {", "if (own.stoppable === true", "show(live() ? 'not-yet' : null);"]   # T07d: no button without own
     assert [from_own.index(o) for o in order] == sorted(from_own.index(o) for o in order)
 
 
@@ -108,14 +108,14 @@ def test_the_failed_stop_note_comes_from_the_state_route_and_survives_a_reload()
     assert from_own.index("note.hidden") < from_own.index("if (answered || confirming) return;")
     poll = _between(code, "async function poll() {", "\n  }\n")
     assert poll.count("getJSON('/api/scan/state')") == 1
-    assert "const ms = live() || pending ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;" in poll
+    assert "const ms = live() || pending || out ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;" in poll   # T07d: and while a stop is out
     assert "const LIVE_POLL_MS = 2000, NOTE_POLL_MS = 10000;" in code
     assert code.rstrip().endswith("}") and "\n  poll();\n" in code             # asked once at mount: a reload shows the note
 
 
 def test_another_consoles_run_shows_the_manual_line():
     code = _code(UISTOP.read_text())
-    assert "const outside = own === null && !pending && !answered && live() && !text;" in code
+    assert "const outside = own === null && !pending && !answered && live() && !text && !slotStopping && !slotFailed;" in code   # T07d
     assert "other.hidden = !outside;" in code and "manual.hidden = !(outside && manualOpen);" in code     # opens on a click only
     assert "other.addEventListener('click', () => { manualOpen = !manualOpen; fromOwn(last); });" in code
     assert "const pidfile = `runs/${site}/${runId}/engine.pid`;" in code

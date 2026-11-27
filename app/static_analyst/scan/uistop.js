@@ -74,14 +74,20 @@ export function mount(before, { site, runId, token, live }) {
     const text = st && typeof st.stop_note === 'string' && st.stop_note ? st.stop_note : '';
     note.querySelector('[data-stop-note-text]').textContent = text;
     note.hidden = !text;
-    // the manual line is for a live run this console is not running; never under this page's own stop
-    const outside = own === null && !pending && !answered && live() && !text;
+    // SAFETY T07d (pen 20:4x): a stop still out that is not this run's own answer: the idle reply after the engine exits says
+    // stopping while the stop still answers (T08b r3), or stop_failed (with its note, shown above); here is false and site and
+    // run_id are null there. Fails closed: its line shows (failed over stopping; the note stands in for the failed line) and the
+    // poll goes on (poll's `out`).
+    const slotFailed = !own && Boolean(st) && st.stop_failed === true && !text;
+    const slotStopping = !own && Boolean(st) && st.stopping === true;
+    // the manual line is for a live run this console is not running; never under this page's own stop, nor beside a stop still out
+    const outside = own === null && !pending && !answered && live() && !text && !slotStopping && !slotFailed;
     other.hidden = !outside;
     manual.hidden = !(outside && manualOpen);
     other.setAttribute('aria-expanded', String(outside && manualOpen));
     if (answered || confirming) return;
     if (pending) { show(own && own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
-    if (!own) { show(null); return; }
+    if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }
     if (own.stop_failed === true) { show('failed'); return; }
     if (own.stopping === true) { show(own.stop_phase === 'finishing_report' ? 'finishing' : 'stopping'); return; }
     if (own.stoppable === true && own.stopping !== true) { show('button'); return; }
@@ -118,13 +124,17 @@ export function mount(before, { site, runId, token, live }) {
     }
   }
 
+  // SAFETY T07d (NEXT 158): the timer is 0 while no poll is scheduled, so update() can start the poll again once it has ended.
+  // While the state route says a stop is out (its `stopping`, of this run or, in the idle gap after the engine exits, of the slot's
+  // stop still answering: T08b r3), it is asked every 2 s, so its stop_failed and note are read when they land. One timer only.
   async function poll() {
-    clearTimeout(timer);
+    clearTimeout(timer); timer = 0;
     if (gone) return;
     try { fromOwn(await getJSON('/api/scan/state')); } catch { /* keep what shows; the next ask tries again */ }
     if (gone) return;
-    const ms = live() || pending ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;
-    if (ms) timer = setTimeout(poll, ms);
+    const out = Boolean(last && (last.stopping === true || last.stop_failed === true));
+    const ms = live() || pending || out ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;
+    if (ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
   }
 
   open.addEventListener('click', () => { confirming = true; show(null); confirm.hidden = false; yes.disabled = false; keep.disabled = false; yes.focus(); });

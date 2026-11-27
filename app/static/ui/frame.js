@@ -13,6 +13,7 @@ import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
+import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -203,10 +204,17 @@ const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></s
 const STOP_FAILED = 'The scan did not confirm it stopped';                    // uistop.js's failed line, word for word
 // T06b-3 (review MUST-1): a real failed stop settles into the state route as idle (no site, no run_id, stop_failed, a stop_note) once the
 // engine exits and a tool lives on; uistop then hides its failed line but still shows its note. Either one showing is a failed stop (fails closed).
-const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden);
+// SAFETY T07d (T07c review SHOULD-1): a stop from another tab, or a reload in the ~2 s idle gap before stop_failed lands, leaves this
+// tab's Stop with no line and no poll. So the manager's slot counts too (ui-2's pages/unconfirmed.js readSlot, the one signal the pages
+// use; loopback only), for a shown run a Stop out may be about: live, stopped or interrupted (heldRun's states; fails closed, as the pages).
+const HELD = ['stopped', 'interrupted'];
+const slotHeld = () => !LAN && (feed.state.phase.live || HELD.includes(feed.state.run.state));
+const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]')].some((l) => !l.hidden)
+  || (slotHeld() && slotFailed({ lan: LAN }));
 // SAFETY T07 (rehearsal Q6): the Stop says it is stopping (its own two stopping lines); Live's card says so too, never "Live"
 // T07b: the Stop's "Scan stopped" line counts too while the feed still reads live (it can lead the feed by a tick): never "Live" after it
-const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]${feed.state.phase.live ? ', .ui-stop [data-stop-line="stopped"]' : ''}`)].some((l) => !l.hidden);
+const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]${feed.state.phase.live ? ', .ui-stop [data-stop-line="stopped"]' : ''}`)].some((l) => !l.hidden)
+  || (slotHeld() && slotStopping({ lan: LAN }));
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
@@ -283,6 +291,7 @@ function openDevice(id) {
   const v = feed.device(id); if (!v) return;
   selected = id; viz?.highlight?.(id);
   const st = deviceStatus(v, feed.state), mk = deviceMark(v);
+  const held = said(PAGE_CTX);                         // SAFETY T07d: while a Stop is out, its words, no "ended" words and no scan hint
   const rows = [...v.vulns].sort((a, b) => b.cvss - a.cvss);
   const fnd = v.findings;
   openDrawer(`
@@ -294,7 +303,7 @@ function openDevice(id) {
     <div class="drawer-b">
       ${st === 'fragile' ? '<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.</p>' : ''}
       ${st === 'checking' ? '<p class="steel"><span class="live-dot"></span>Still being checked. Its known vulnerabilities appear here as soon as they are matched.</p>' : ''}
-      ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(model.uncheckedWhy(feed.state))}.${LAN ? '' : ' The next full scan will check it.'}</p>` : ''}
+      ${st === 'not-checked' ? `<p class="steel">Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>` : ''}
       <dl class="kv">
         <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
@@ -337,6 +346,7 @@ function openCve(id) {
 const head = (title, sub, right = '') => `<div class="page-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${right}</div>`;
 const totalsBlock = () => `<div class="totals" id="totals">${totalsHTML(feed.state)}</div>`;
 const soonBanner = (icon, title, text) => `<div class="soon-banner"><span class="soon-ic">${svgIcon(icon)}</span><div><b>${title}</b><p>${text}</p></div></div>`;
+let covDrawn = '';                                    // T07d (T07c NIT-2): the caveat list last built, so a redraw only follows a change
 function coverageHTML() {
   // SAFETY T07c (ui-2's T08b read SHOULD-1): while the Stop says it did not confirm, the run's "stopped" note takes the bar's words;
   // while it says stopping, the note is left out (the feed's run word can lead the tools' own end)
@@ -347,7 +357,7 @@ function coverageHTML() {
     return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };
   const fragile = feed.devices().filter((v) => v.fragile).length;
   const checked = Object.entries(s.coverage || {}).filter(([, c]) => c?.word === 'checked').map(([a]) => AREA_WORDS[a] || a);
-  return `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', '))}.</span>` : ''}
+  return covDrawn = `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', '))}.</span>` : ''}
     <span><b>Not checked:</b> inside the devices (patches, antivirus)${fragile ? `, ${fragile} fragile device${fragile > 1 ? 's' : ''} left alone on purpose` : ''}, cloud services.</span>
     ${notes.map((n) => n.kind === 'stopped' && unconfirmed ? `<span class="unconfirmed"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>` : n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(bare(n)))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
@@ -563,7 +573,7 @@ async function render() {
   $('#main').scrollTop = 0;
   if (route === 'dashboard') {
     drawScanCard(); seedFeed(); fixRail();
-    ledger = mountLedger($('#ledger'), feed);
+    ledger = mountLedger($('#ledger'), feed, PAGE_CTX);
     const host = $('#viz');
     try {
       const mod = await import(`./dash/${VERSION}/main.js`);
@@ -635,6 +645,7 @@ const sinceQuery = () => (cursor ? `?since=${encodeURIComponent(cursor)}` : '');
 const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live : LIVE.includes(boot.run.state));
 function afterLoad(first) {
   stopBox?.update();
+  if (!feed.state.phase.live) watchSlot();            // SAFETY T07d: the run reads ended: its stop's answer may still come
   if (first) { render(); return; }                     // the first good snapshot of a run whose first ask failed: draw the pages
   renderNav(); updateStatus(); drawScanCard();
   if (route === 'dashboard') { seedFeed(); fixRail(); } else if (tableDraw) tableDraw();
@@ -666,15 +677,42 @@ async function mountStop() {
     const mod = await import('/static/ui/analyst/scan/uistop.js');
     stopBox = mod.mount($('#scan-btn'), { site: boot.site.site, runId: boot.run.id, token: TOKEN, live: () => feed.state.phase.live });
     // T06b (Q2): the bar follows the Stop's own lines (uistop.js unchanged; this only watches which line shows)
-    const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); const cov = document.querySelector('[data-testid="coverage"]'); if (cov) cov.outerHTML = coverageHTML(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
     updateStatus();
   } catch (err) { console.warn('the Stop could not be loaded', err); }
+}
+// What follows the Stop's signal (this tab's Stop lines or the slot): the bar, Live's card, the empty feed line, the caveat list.
+// T07d (T07c NIT-2): the caveat list is rebuilt only when its words change (a rebuild every poll took keyboard focus off its link).
+function stopSignal() {
+  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();
+  const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
+}
+// SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot, whose
+// then() fires only for the reader that saw the change, so the frame also looks at the signal itself every SLOT_TICK_MS (no request).
+// The slot is read for SLOT_SETTLE_MS after the page loads on a held run, after the feed reads ended, and after a stopping reading
+// drops to nothing (the idle gap: the engine gone, the stop's answer, stop_failed, still to come; manager.py _run_stop_sequence).
+// A change also asks this tab's Stop to read the state route now, so a failed stop's note (how to stop it by hand) shows here too.
+const SLOT_SETTLE_MS = 30000, SLOT_TICK_MS = 2000;
+let slotWatch = null, slotUntil = 0, stopKey = '';
+function stopMoved() {
+  const was = stopKey; stopKey = `${stopFailed()}|${stopping()}`;
+  if (was.includes('true') && stopKey === 'false|false') watchSlot();
+  return stopKey !== was;
+}
+function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }
+function watchSlot() { if (!slotWatch) return; slotUntil = Math.max(slotUntil, Date.now() + SLOT_SETTLE_MS); slotWatch.again(); }
+function mountSlot() {
+  if (LAN || !boot.site || !boot.run) return;
+  slotWatch = readSlot({ lan: LAN }, slotMoved); stopMoved();     // the reading at mount is the baseline
+  const tick = () => { if (Date.now() < slotUntil) slotWatch.again(); slotMoved(); setTimeout(tick, SLOT_TICK_MS); };
+  setTimeout(tick, SLOT_TICK_MS);
+  if (slotHeld()) watchSlot();
 }
 
 feed.start();
 const firstRender = render(); paintSurface(route);
 await firstRender;
 probeReport();
-mountStop();
+mountStop(); mountSlot();
 if (following()) setTimeout(poll, POLL_MS);
 window.__draft.ready = true;

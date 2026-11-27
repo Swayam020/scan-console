@@ -417,7 +417,7 @@ def test_n2_one_helper_words_why_the_check_did_not_run():
     assert "['done', 'partial', 'imported'].includes(state.run?.state)" in model and "the check for known vulnerabilities could not finish" in model
     for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/atlas/main.js"):
         t = (UI / name).read_text()   # T08b: a page may reach it through pages/unconfirmed.js whyNot, which calls it unless the stop was not confirmed
-        assert "uncheckedWhy" in t or "whyNot(ctx, model, s)" in t, name
+        assert "uncheckedWhy" in t or "whyNot(ctx, model, s)" in t or (name == "ledger.js" and "whyNot(ctx, model, feed.state)" in t), name   # T07d: the ledger too
 
 
 # The only places the three phrases may appear: the helper's own body, and these exemptions (file, a substring of the exact line, why).
@@ -631,8 +631,8 @@ def test_5c_the_helper_names_the_check():
 
 
 def test_5c_the_prefix_does_not_repeat_the_area():
-    assert "`<p class=\"steel\">Not checked: ${esc(model.uncheckedWhy(feed.state))}." in (UI / "frame.js").read_text()
-    assert "Not checked: ${esc(model.uncheckedWhy(feed.state))}</span>`" in (UI / "ledger.js").read_text()
+    assert "`<p class=\"steel\">Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}." in (UI / "frame.js").read_text()   # T07d: a Stop out says its words
+    assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in (UI / "ledger.js").read_text()
     assert "lan = feed.devices()" not in (UI / "pages" / "fix.js").read_text()
 
 

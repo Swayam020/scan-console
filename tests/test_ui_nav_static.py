@@ -138,11 +138,12 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
     assert '<span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>' in stop   # the one source, word for word
     assert ("const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]')]"
-            ".some((l) => !l.hidden);") in frame                          # T06b-3: the note counts too (see the test below)
+            ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN }));") in frame   # T06b-3: the note counts too; T07d: the slot too
     u = frame[frame.index("function updateStatus() {"):]
     assert u.index("if (stopFailed()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
-    assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) cov.outerHTML = coverageHTML(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
+    assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
+    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
     assert ".top .status.failed #status-text { color: var(--bad); }" in css
     assert ".top:has(.status.failed) .brand b { display: none; }" in css   # the site stays named (T07 NIT): no failed-band rule hides it
     assert not re.search(r"\.top:has\(\.status\.failed\) \.site-pick \{[^}]*display: none", css)   # drawer review S2: it may narrow, never hide
@@ -178,11 +179,12 @@ def test_t06b3_a_failed_stop_settled_to_idle_keeps_the_bar_red():
     # uistop, unchanged: in that idle state own is null, so the failed line hides, while the note follows stop_note alone
     assert "const own = st && st.here === true && st.site === site && st.run_id === runId ? st : null;" in stop
     assert "const text = st && typeof st.stop_note === 'string' && st.stop_note ? st.stop_note : '';" in stop
-    assert "note.hidden = !text;" in stop and "if (!own) { show(null); return; }" in stop
+    assert "note.hidden = !text;" in stop and "if (!own) { show(slotFailed ? 'failed' : slotStopping ? 'stopping' : null); return; }" in stop   # T07d
+    assert "const slotFailed = !own && Boolean(st) && st.stop_failed === true && !text;" in stop   # with its note, the note stands in
     assert '<div class="ui-stop-pop bad" data-stop-note role="status" hidden>' in stop
     assert "<b>The scan did not confirm it stopped.</b>" in stop                 # the note says the bar's words
     # the frame: the note alone makes the bar red, and the observer already sees the note's hidden flag (it is inside .ui-stop)
-    assert ".ui-stop [data-stop-note]')].some((l) => !l.hidden);" in frame
+    assert ".ui-stop [data-stop-note]')].some((l) => !l.hidden)\n  ||" in frame
     assert "observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] })" in frame
 
 
@@ -204,7 +206,8 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     frame, live = FRAME.read_text(), (UI / "dash/atlas/main.js").read_text()
     css = (UI / "dash/atlas/style.css").read_text()
     assert "viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping });" in frame
-    assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) cov.outerHTML = coverageHTML(); })" in frame
+    assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
+    assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
     assert "const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
     assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : isLive ?" in live
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : M.clientPhase(s)));" in live
@@ -227,7 +230,7 @@ def test_safety_t07_rehearsal_q6_stopping_and_one_source_for_the_vulnerability_s
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
     assert 'data-stop-line="stopping" hidden>Stopping…</span>' in stop and 'data-stop-line="finishing" hidden>Stopping… finishing the report' in stop
     assert ("const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line=\"stopping\"], .ui-stop [data-stop-line=\"finishing\"]"
-            "${feed.state.phase.live ? ', .ui-stop [data-stop-line=\"stopped\"]' : ''}`)].some((l) => !l.hidden);") in frame   # T07b: the stopped line leads the feed
+            "${feed.state.phase.live ? ', .ui-stop [data-stop-line=\"stopped\"]' : ''}`)].some((l) => !l.hidden)\n  || (slotHeld() && slotStopping({ lan: LAN }));") in frame   # T07b: the stopped line leads the feed; T07d: the slot
     assert "halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
     assert "s.phase.live && !halting ? ' · looking' : ''" in live
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in live
@@ -302,7 +305,7 @@ def test_safety_t07c_the_caveat_list_never_says_stopped_while_the_stop_is_unconf
     assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));" in cov
     assert ("n.kind === 'stopped' && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
     assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
-    assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) cov.outerHTML = coverageHTML();" in frame
+    assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }" in frame   # T07d NIT-2
     assert ".coverage .unconfirmed b { color: var(--bad); }" in css
 
 
@@ -315,3 +318,106 @@ def test_safety_t07c_b_no_raw_stage_reason_in_the_caveat_list_while_the_stop_is_
     assert "return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };" in cov
     assert "${esc(clientText(bare(n)))}" in cov and "esc(clientText(n.text))}</span>`).join('')" not in cov
     assert "notes() {" in (UI / "feed.js").read_text()                          # feed.js (LAN-shared) is unchanged: the frame strips it
+
+
+def _fn(src: str, head: str) -> str:
+    return src[src.index(head):src.index("\n}\n", src.index(head))]
+
+
+def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reload_in_the_gap_still_fails_closed():
+    """T07c review SHOULD-1 (pen 20:29): a stop from another tab, or a reload in the ~2 s idle gap before stop_failed lands, left this
+    tab's Stop with no line and no poll, so the bar and the caveat list read "stopped before it finished" until a reload. The frame's
+    stopFailed / stopping now also hold the manager's slot (ui-2's pages/unconfirmed.js readSlot; never on LAN) for a run a Stop out may
+    be about; the slot is read on through the gap, and a change asks this tab's Stop to read its note too."""
+    frame = FRAME.read_text()
+    code = _code(frame)
+    unc = (UI / "pages/unconfirmed.js").read_text()
+    # the one signal, by ui-2's names (5b8e8681): read, unconfirmed, stopping; readSlot never reads on LAN
+    assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping } from './pages/unconfirmed.js';" in frame
+    assert "export function readSlot(ctx, then) {" in unc and "if (!ctx || ctx.lan) return stop;" in unc
+    assert "export const unconfirmed = (ctx) =>" in unc and "export const stopping = (ctx) =>" in unc
+    assert "stop.again = () => { until = Date.now() + SETTLE_MS; if (!timer) read(); };" in unc
+    # ORed into the frame's own tests, for a live, stopped or interrupted shown run only, and never on LAN
+    assert "const HELD = ['stopped', 'interrupted'];" in frame
+    assert "const slotHeld = () => !LAN && (feed.state.phase.live || HELD.includes(feed.state.run.state));" in frame
+    assert ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN }));" in frame
+    assert ".some((l) => !l.hidden)\n  || (slotHeld() && slotStopping({ lan: LAN }));" in frame
+    assert code.count("slotFailed(") == 1 and code.count("slotStopping(") == 1
+    # mounted on loopback with a shown run, after the Stop; read at mount; a tick looks at the signal itself (the reading is shared)
+    mount = _fn(frame, "function mountSlot() {")
+    assert mount.split("\n")[1] == "  if (LAN || !boot.site || !boot.run) return;"
+    assert "slotWatch = readSlot({ lan: LAN }, slotMoved); stopMoved();" in mount
+    assert "const tick = () => { if (Date.now() < slotUntil) slotWatch.again(); slotMoved(); setTimeout(tick, SLOT_TICK_MS); };\n  setTimeout(tick, SLOT_TICK_MS);" in mount
+    assert "if (slotHeld()) watchSlot();" in mount
+    assert "mountStop(); mountSlot();" in frame and code.count("mountSlot()") == 2   # its one call and its definition
+    # read on through the gap: after the feed reads ended (before the first-render return), and when a stop's reading drops to nothing
+    after = _fn(frame, "function afterLoad(first) {")
+    assert after.index("if (!feed.state.phase.live) watchSlot();") < after.index("if (first) { render(); return; }")
+    moved = _fn(frame, "function stopMoved() {")
+    assert "const was = stopKey; stopKey = `${stopFailed()}|${stopping()}`;" in moved
+    assert "if (was.includes('true') && stopKey === 'false|false') watchSlot();" in moved
+    assert "function watchSlot() { if (!slotWatch) return; slotUntil = Math.max(slotUntil, Date.now() + SLOT_SETTLE_MS); slotWatch.again(); }" in frame
+    # a change redraws what follows the Stop and asks this tab's Stop to read the state route now (its by-hand note)
+    assert "function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }" in frame
+    stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
+    assert "update() { if (!timer && !gone) poll(); }," in stop
+    # the window outlasts the stop sequence's tail after the engine exits (its proc.wait 10 s + TOOLS_GONE_WAIT) by two reads
+    settle, tick = map(int, re.search(r"const SLOT_SETTLE_MS = (\d+), SLOT_TICK_MS = (\d+);", frame).groups())
+    mgr = (REPO / "app/manager.py").read_text()
+    gone = float(re.search(r"^TOOLS_GONE_WAIT = ([\d.]+)", mgr, re.M).group(1))
+    assert "proc.wait(timeout=10)" in mgr
+    assert settle / 1000 >= 10 + gone + 2 * tick / 1000 and tick <= 2000, (settle, tick, gone)
+
+
+def test_t07d_nit2_the_caveat_list_is_rebuilt_only_when_its_words_change():
+    """T07c review NIT-2: the observer rebuilt [data-testid=coverage] with outerHTML on every Stop poll (2 s live, 10 s with a note),
+    taking keyboard focus off its link. It is rebuilt only when coverageHTML() differs from the list last built."""
+    frame = FRAME.read_text()
+    code = _code(frame)
+    assert "let covDrawn = '';" in frame and "  return covDrawn = `<div class=\"coverage\" data-testid=\"coverage\">" in frame
+    assert code.count("cov.outerHTML = ") == 1 and code.count("covDrawn = ") == 2   # its declaration and the one build
+    sig = _fn(frame, "function stopSignal() {")
+    assert "if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }" in sig
+    assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
+
+
+def test_safety_t07d_uistop_polls_on_while_the_state_route_says_a_stop_is_out_and_update_restarts_it():
+    """Pen 20:36 (T08b r2 read; NEXT 158): uistop's timer was never reset to 0, so update() was a no-op after the first scheduled poll,
+    and it stopped asking once the feed read ended although the state route still said stopping (finishing the report, or, after T08b
+    r3, the idle gap while the stop's answer is still coming). It now asks every 2 s while the last answer says stopping; one timer."""
+    stop = _code((REPO / "app/static_analyst/scan/uistop.js").read_text())
+    poll = stop[stop.index("async function poll() {"):stop.index("\n  }\n", stop.index("async function poll() {"))]
+    assert poll.split("\n")[1] == "    clearTimeout(timer); timer = 0;"
+    assert "const out = Boolean(last && (last.stopping === true || last.stop_failed === true));" in poll
+    assert "const ms = live() || pending || out ? LIVE_POLL_MS : !note.hidden ? NOTE_POLL_MS : 0;" in poll
+    assert "if (ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }" in poll
+    assert poll.index("fromOwn(await getJSON('/api/scan/state'))") < poll.index("const out = ")   # read from this answer
+    assert "last = st;" in stop[stop.index("const fromOwn = (st) => {"):]
+    assert stop.count("timer = setTimeout(") == 1 and "update() { if (!timer && !gone) poll(); }," in stop
+    # the idle reply (here false, site and run_id null) still shows a stop that is out: its line, and no other-console line beside it
+    own = stop[stop.index("const fromOwn = (st) => {"):stop.index("\n  };", stop.index("const fromOwn = (st) => {"))]
+    assert "const slotStopping = !own && Boolean(st) && st.stopping === true;" in own
+    assert "const outside = own === null && !pending && !answered && live() && !text && !slotStopping && !slotFailed;" in own
+    assert own.index("const slotFailed") < own.index("const outside") < own.index("if (answered || confirming) return;") < own.index("if (!own) { show(slotFailed ?")
+    assert own.index("if (pending) {") < own.index("if (!own) {")          # this tab's own POST keeps its own stopping lines first
+
+
+def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_is_out():
+    """T08b r2 read SHOULD-1 (pen 20:36): the device drawer (Devices / Vulns rows, ctx.openDevice) and the dashboard ledger called
+    model.uncheckedWhy unwrapped: "this scan ended before the check ... ran. The next full scan will check it." under a Stop out. Both
+    take ui-2's words (pages/unconfirmed.js said / whyNot), and the drawer drops its scan hint then; the ledger repaints on a change."""
+    frame, ledger = FRAME.read_text(), (UI / "ledger.js").read_text()
+    dev = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
+    assert "const held = said(PAGE_CTX);" in dev
+    assert "Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>" in dev
+    assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
+    assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping } from './pages/unconfirmed.js';" in frame
+    assert "import { whyNot } from './pages/unconfirmed.js';" in ledger
+    assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)
+    assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in ledger
+    assert "stopChanged() { rebuild(); } };" in ledger
+    assert "ledger = mountLedger($('#ledger'), feed, PAGE_CTX);" in frame
+    assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
+    assert "function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }" in frame
+    unc = (UI / "pages/unconfirmed.js").read_text()
+    assert "export const said = (ctx) =>" in unc and "export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);" in unc

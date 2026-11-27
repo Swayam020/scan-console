@@ -3,12 +3,13 @@
 // Data: feed only. One row per device; its CVEs only; chips worst first; unconfirmed chips dashed (UI-COLOUR-1).
 import * as model from './model.js';
 import { svgIcon } from './icons.js';
+import { whyNot } from './pages/unconfirmed.js';   // SAFETY T07d: no "ended" words while a Stop is out (the pages' one signal)
 const summary = (t) => `${model.figure(t.devices)} ${model.pl(t.devices, 'device', 'devices')} found · ${model.figure(t.devicesWithCve)} with known vulnerabilities · ${model.figure(t.matches)} ${model.pl(t.matches, 'match', 'matches')}`;
 const { esc, levelOf, honesty, deviceStatus, deviceMark, classOf, nameOf, roleLabel, levelCounts, LEVELS, LEVEL_LABEL, matchingDone } = model;
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)' };
 const CHIPS = 8;
 
-export function mountLedger(host, feed) {
+export function mountLedger(host, feed, ctx = null) {   // ctx: the frame's PAGE_CTX (its stopFailed / stopping, lan)
   host.innerHTML = `
     <div class="panel-h ledger-h"><div><h2>Devices and their known vulnerabilities</h2><p class="muted small" id="lg-sum"></p></div>
       <div class="row"><div class="seg" role="group" aria-label="Order"><button data-o="new">Newest first</button><button data-o="most">Most CVEs</button></div>
@@ -31,7 +32,7 @@ export function mountLedger(host, feed) {
     const c = levelCounts(v.vulns);
     const body = st === 'fragile' ? '<span class="muted">Left alone on purpose: never probed</span>'
       : st === 'checking' ? '<span class="muted"><span class="live-dot"></span>Being checked…</span>'
-      : st === 'not-checked' ? `<span class="muted">Not checked: ${esc(model.uncheckedWhy(feed.state))}</span>`
+      : st === 'not-checked' ? `<span class="muted">Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`
       : n ? `<div class="cvechips">${chips}${more}</div>` : '<span class="muted">No known vulnerability matched (we cannot see inside the device)</span>';
     return `<button class="lmain" data-dev="${esc(v.id)}"><span class="devico">${svgIcon(classOf(v))}</span><span class="lname"><b>${esc(nameOf(v))}</b><span class="mono small steel">${esc(v.ip)}</span><span class="small muted">${esc(roleLabel(v))}</span></span></button>
       <div class="lcount ${st === 'done' && n ? mk.level : ''}">${st === 'done' || n ? `<b>${n}</b><span>CVE${n === 1 ? '' : 's'}</span>` : '<b>–</b><span>CVEs</span>'}
@@ -82,5 +83,6 @@ export function mountLedger(host, feed) {
     dirty.clear(); if (re) arrange(); else { const t = model.totals(feed.state); sum.textContent = summary(t); }
   }, 500);
   rebuild();
-  return { destroy() { clearInterval(timer); offs.forEach((f) => f()); } };
+  // SAFETY T07d: the frame calls stopChanged() when the Stop's signal changes (a not-checked row's words follow it)
+  return { destroy() { clearInterval(timer); offs.forEach((f) => f()); }, stopChanged() { rebuild(); } };
 }
