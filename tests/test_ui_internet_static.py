@@ -10,8 +10,9 @@ PAGE = UI / "pages" / "internet.js"
 
 def test_internet_facing_is_a_tab():
     frame = (UI / "frame.js").read_text()
-    nav = frame[frame.index("const NAV = ["):frame.index("];", frame.index("const NAV = ["))]
-    assert nav.index("{ id: 'fix'") < nav.index("{ id: 'internet', label: 'Internet-facing', icon: 'globe' }") < nav.index("{ group: 'Act' }")
+    nav = frame[frame.index("const NAV = ["):frame.index("let route = ")]
+    scan = nav[nav.index("{ group: 'scan'"):nav.index("{ group: 'results'")]                    # T06: Scan > Internet-facing & domains, after Network map
+    assert scan.index("tab('map', 'Network map')") < scan.index("tab('internet', 'Internet-facing & domains')")
     assert "const PAGE_MODS = ['home', 'history', 'internet'," in frame
 
 

@@ -584,6 +584,7 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 .page-live #scan-card [data-testid="own-run"] { background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: var(--d3-r); box-shadow: none; }
 .page-live #scan-card [data-testid="own-run"] .panel-b { display: flex; flex-direction: row; align-items: center; gap: 14px; padding: 10px 14px 10px 18px; }
 .page-live #scan-card [data-testid="own-run"] .btn { align-self: center; margin: 0; }
+.page-live #scan-card [data-testid="own-run"] h2 { margin: 0; font-size: 1.0625rem; white-space: nowrap; }
 /* the side reserve only while the step card and "Happening now" sit beside the scene (above 1100 px, dash/atlas/style.css stacks
    them below it from there): narrower, the line takes the scene's width and wraps, never cut (88a701b5 review MUST-A) */
 @media (max-width: 1100px) {
@@ -591,7 +592,6 @@ body[data-surface="night"] .drawer { background: #0E1013; }
   .page-live #scan-card [data-testid="own-run"] .panel-b { flex-wrap: wrap; }
   .page-live #scan-card [data-testid="own-run"] h2 { white-space: normal; }
 }
-.page-live #scan-card [data-testid="own-run"] h2 { margin: 0; font-size: 1.0625rem; white-space: nowrap; }
 .page-live .dash { display: block; position: relative; }
 .page-live .stage-panel { height: max(620px, calc(100vh - var(--top))); min-height: 0; border: 0; border-radius: 0; background: var(--d3-night); box-shadow: none; }
 .page-live .rail { position: absolute; z-index: 4; top: 24px; right: 24px; width: min(380px, 30%); display: block; }
@@ -647,3 +647,70 @@ body[data-surface="night"] .drawer { background: #0E1013; }
   a { color: inherit; }
   @page { margin: 14mm 12mm; }
 }
+
+/* ---- T06 SAFETY (27 Nov): the suite nav band (b3 nav-1..4; _tokens-b3.css "suite nav"; design 3's ink band .n3) ----
+   One 60 px band on every tab: the brand, Overview + 7 group menus, then the site, the run's status and the Scan button (or the
+   live run's Stop beside it; on LAN the read-only badge). The sidebar is gone; its rules above no longer match anything. */
+:root { --top: 60px; }
+.app { grid-template-columns: 1fr; grid-template-rows: var(--top) minmax(0, 1fr); }
+.top { grid-column: 1; gap: 14px; padding: 0 24px 0 28px; }
+.main { grid-column: 1; }
+.top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; }
+.top .brand b { white-space: nowrap; }
+.nav { display: flex; align-items: center; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: none; }   /* never over the site: it scrolls first */
+.nav .nv-ov, .nav .nv-g { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--d3-band-tab); font: 500 .875rem/1 var(--d3-text); white-space: nowrap; flex: none; }
+.nav .nv-ov:hover, .nav .nv-g:hover, .nav .nv-g[aria-expanded="true"] { background: #20252A; color: var(--d3-band-ink); }
+.nav .nv-ov[aria-current="page"], .nav .nv-g.on { background: var(--d3-lime); color: var(--d3-lime-ink); font-weight: 650; }
+.nav .nv-g .cur { font-weight: 400; margin-left: 8px; padding-left: 8px; border-left: 1px solid rgb(14 16 18 / .3); }
+.nav .nv-caret { width: 9px; height: 9px; margin-left: 7px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.nav .nv-ov:focus-visible, .nav .nv-g:focus-visible { outline: 2px solid var(--d3-live); outline-offset: -2px; }
+.top .status { flex: 0 1 210px; min-width: 150px; max-width: 220px; }
+.top .site-pick { flex: 0 1 128px; min-width: 0; max-width: 128px; }
+.top .site-pick select { width: 100%; text-overflow: ellipsis; }
+/* one group menu (fixed, under its label): the group name, the Live tabs, a hairline, the planned tabs; each row = name (+ count), tag */
+.nv-menu { position: fixed; z-index: 40; width: 340px; max-width: calc(100vw - 16px); max-height: calc(100vh - var(--top) - 20px); overflow-y: auto;
+  background: #131619; border: 1px solid #2A3036; border-radius: 14px; box-shadow: 0 30px 70px rgb(0 0 0 / .42), 0 4px 12px rgb(0 0 0 / .25); padding: 6px 5px 8px; color: #EEF0F2; color-scheme: dark; }
+.nv-menu[hidden] { display: none; }
+.nv-menu h5 { margin: 0; font: 500 .65625rem var(--d3-mono); letter-spacing: .08em; text-transform: uppercase; color: #8E97A1; padding: 8px 9px 6px; }
+.nv-menu hr { border: 0; border-top: 1px solid #262B31; margin: 5px 9px; }
+.nv-mi { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 9px; font: 500 .875rem/1.25rem var(--d3-text); color: #E6E9EC; }
+.nv-mi:hover, .nv-mi:focus-visible { background: #20252A; color: #F2F3F4; outline: none; }
+.nv-mi:focus-visible { box-shadow: inset 0 0 0 2px var(--d3-live); }
+.nv-mi.p { color: #B3BBC3; }
+.nv-mi em { font: normal .75rem var(--d3-mono); color: #8E97A1; }
+.nv-mi .r { margin-left: auto; display: inline-flex; gap: 5px; flex: none; }
+.nv-mi[aria-current="page"] { background: var(--d3-lime); color: var(--d3-lime-ink); font-weight: 650; }
+.nv-mi[aria-current="page"] em { color: var(--d3-lime-ink); opacity: .7; }
+.nv-mi[aria-current="page"] .nv-s { border-color: rgb(14 16 18 / .45); color: var(--d3-lime-ink); }
+/* the status tags: Live solid green line; Planned dashed and muted (never a colour that reads as a result); Team = loopback only */
+.nv-s { display: inline-flex; align-items: center; font: 600 .65625rem var(--d3-text); letter-spacing: .01em; padding: 0 7px; border-radius: 999px; white-space: nowrap; line-height: 17px; flex: none; }
+.nv-s.live { border: 1px solid rgb(59 217 150 / .5); color: #3BD996; }
+.nv-s.plan { border: 1px dashed #5C656F; color: #A3ACB5; }
+.nv-s.team { border: 1px solid #3A4149; color: #AAB2BB; }
+body[data-surface="paper"] .page .nv-s.live { border-color: color-mix(in srgb, var(--clean) 55%, transparent); color: var(--clean); }
+body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); color: var(--steel); }
+/* the LAN view's read-only badge (nav-4) */
+.top .cv { flex: none; display: inline-flex; flex-direction: column; align-items: center; line-height: 1.15; padding: 5px 14px; border: 1px solid var(--d3-band-line); border-radius: 999px;
+  font: 650 .8125rem var(--d3-text); color: var(--d3-band-ink); }
+.top .cv i { font-style: normal; font-weight: 400; font-size: .6875rem; color: var(--d3-band-mut); }
+.ui-stop-pop { top: 68px; }
+/* a live run: Stop sits beside the Scan button (nav-2), so the site steps aside (the step card names it) and the status is two clipped
+   lines, the step's name over "step k of n · this step about N % (estimate)"; the full sentence stays its tooltip */
+.top:has(.status.live) .site-pick { display: none; }
+.top .status.live { flex: 0 1 230px; min-width: 170px; max-width: 250px; gap: 4px; grid-template-columns: minmax(0, 1fr); }
+.top .status.live .status-row { flex-direction: column; gap: 1px; }
+.top .status.live .status-row > b, .top .status.live .status-row > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+.top .ui-stop { flex: none; }
+@media (max-width: 1500px) { .nav .nv-g .cur { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 10px; } }
+@media (max-width: 1280px) { .top { gap: 10px; padding: 0 16px; } .top .status:not(.live) .status-row > span { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 9px; } .top .brand b { display: none; } }
+@media (max-width: 1200px) { .top .site-pick { display: none; } }
+@media (max-width: 860px) {
+  .app { grid-template-rows: auto minmax(0, 1fr); }
+  .top { flex-wrap: wrap; padding: 8px 12px; row-gap: 6px; position: sticky; top: 0; z-index: 20; }
+  .top .brand b { display: block; }
+  .nav { display: flex; order: 4; flex-basis: 100%; overflow-x: auto; }
+  .top .status { order: 5; flex-basis: 100%; max-width: none; }
+  .top .site-pick { display: flex; }
+}
+@media print { .nav, .nv-menu { display: none !important; } .top .cv { border: 0; color: #121417; } }

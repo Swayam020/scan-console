@@ -73,7 +73,9 @@ def test_the_analyst_bundle_is_not_under_static():
 def test_the_frame_imports_analyst_only_on_loopback():
     frame = (UI / "frame.js").read_text()
     assert "analyst/pipeline/main.js" in frame and "route === 'analyst' && !LAN" in frame
-    assert "...(LAN ? [] : [{ id: 'analyst'" in frame
+    plat = frame[frame.index("...(LAN ? [] : [{ group: 'platform'"):]
+    assert "tab('analyst', 'Analyst portal', { team: true })" in plat[:plat.index("]),")]        # T06: the portal sits in the LAN-gated Platform group
+    assert frame.count("tab('analyst'") == 1
     assert "feed.play" not in frame and "feed.seek" not in frame and "feed.restart" not in frame
 
 
@@ -282,7 +284,7 @@ def test_pin_c1_report_word_follows_the_probe_and_head_routes_exist():
 
 def test_pin_i1_lan_never_routes_to_analyst():
     frame = (UI / "frame.js").read_text()
-    assert "(LAN && route === 'analyst')" in frame and "?.label || 'Dashboard'" in frame
+    assert "(LAN && route === 'analyst')" in frame and "|| {}).label || 'Overview');" in frame       # T06: tabLabel never throws on a route without a tab
     assert frame.count("NAV.find((n) => n.id === route).label") == 0
 
 
@@ -370,7 +372,9 @@ def test_pin_r10_per_device_ports_need_the_ports_area_checked():
 
 def test_pin_r11_the_live_tag_shows_only_on_a_live_run():
     frame = (UI / "frame.js").read_text()
-    assert "feed.state.phase?.live ? '<span class=\"tag live\">Live</span>'" in frame
+    # T06: the nav's "Live" is a status tag (the tab works today); the live run shows only in the band: the pulsing dot while live, then Stop
+    assert "${s.phase.live ? '<span class=\"live-dot\"></span>' : statusDot(s.run.state)}" in frame
+    assert '<span class="nv-s live">Live</span>' in frame and 'class="tag live"' not in frame
     assert 'aria-label="Map of your network"' in frame and "Live view of your networks" not in frame
 
 

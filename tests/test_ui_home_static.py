@@ -17,10 +17,10 @@ def _code(text):
 def test_the_console_opens_on_home_and_the_logo_goes_there():
     frame = _code(FRAME.read_text())
     assert "route = (location.hash.replace(/^#\\/?/, '') || 'home').split('/')[0];" in frame
-    nav = frame[frame.index("const NAV = ["):frame.index("];", frame.index("const NAV = ["))]
-    assert nav.index("{ id: 'home', label: 'Home', icon: 'home' }") < nav.index("{ id: 'dashboard'")
+    # T06: Overview (the home link, no menu) leads the band, before the 7 group menus
+    assert "$('#nav').innerHTML = `<a class=\"nv-ov\" href=\"#/home\"${cur === 'home' ? ' aria-current=\"page\"' : ''}>Overview</a>${NAV.map(" in frame
     assert "const PAGE_MODS = ['home'," in frame
-    assert '<a class="brand" href="#/home" aria-label="Scan Console: Home">' in (REPO / "app/templates/ui.html").read_text()
+    assert '<a class="brand" href="#/home" aria-label="Scan Console: Overview">' in (REPO / "app/templates/ui.html").read_text()
     page = (REPO / "app/static_analyst/scan/page.js").read_text()
     assert "'#/dashboard');" in page                                   # the jump after a confirm is still the run's signal flow
 

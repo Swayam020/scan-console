@@ -62,7 +62,10 @@ def test_reports_makes_no_compliance_claim():
 def test_patching_and_monitoring_say_not_set_up_never_a_bare_soon():
     """Swayam via the pen (26 Nov): no bare "Soon"; a designed, honest view of what is not set up yet."""
     frame = (REPO / "app/static/ui/frame.js").read_text()
-    assert "'<span class=\"tag\" title=\"Not set up yet: planned for a later release\">Later</span>'" in frame
+    # T06 SAFETY (pen 15:54): the nav's planned tag is "Planned" or "Planned · Phase n" (b3 nav-1), drawn by pages/planned.js
+    planned = (REPO / "app/static/ui/pages/planned.js").read_text()
+    assert "const tagText = (phase) => `Planned${phase == null ? '' : ` · Phase${String(phase).includes('-') ? 's' : ''} ${phase}`}`;" in planned
+    assert "(t.planned ? plannedTag(t.phase) :" in frame and "Soon" not in planned
     assert "<span class=\"tag\">Soon</span>" not in frame
     assert "'Not set up yet: planned for a later release'" in (REPO / "app/static/ui/pages/patching.js").read_text()
     assert "'Not set up yet: planned (the Continuous tier)'" in (REPO / "app/static/ui/pages/monitoring.js").read_text()

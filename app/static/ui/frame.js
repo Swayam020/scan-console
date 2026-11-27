@@ -12,6 +12,7 @@ import * as model from './model.js';
 import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
+import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -25,7 +26,8 @@ const VERSION = 'atlas';
 // T06 (27 Nov): the page's surface by route only (card.md; Q5, no LAN branch): client pages paper, analyst pages carbon, Live
 // and the map night. css/app.css maps the tokens per surface. Painted from the hash at once, then after each render call
 // (render() may send an unknown route to the dashboard), so render() itself is untouched.
-const SURFACE = { home: 'paper', fix: 'paper', reports: 'paper', history: 'paper', dashboard: 'night', map: 'night' };
+const SURFACE = { home: 'paper', fix: 'paper', reports: 'paper', history: 'paper', changes: 'paper', dashboard: 'night', map: 'night', internet: 'night',
+  devices: 'carbon', vulns: 'carbon', services: 'carbon', settings: 'carbon', scope: 'carbon', analyst: 'carbon', planned: 'carbon', scan: 'carbon' };   // T06 SAFETY: each from its frame (round 5 card.md, b3 card.md)
 const paintSurface = (r) => { document.body.dataset.surface = SURFACE[r] || 'carbon'; };
 paintSurface((location.hash.replace(/^#\/?/, '') || 'home').split('/')[0]);
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a finished run can be shown in
@@ -92,35 +94,92 @@ function totalsHTML(s) {
 }
 
 // ---------- frame ----------
+// T06 SAFETY (27 Nov): the suite nav (b3 nav-1..4, card.md "Suite nav", the pen's 11:27 tab list, Swayam's pick 11:33/11:41).
+// The band holds Overview (the home link, no menu) and 7 group menus; every tab is in its menu with its status: Live (works
+// today), Planned or Planned · Phase n (opens the ONE shared planned page, #/planned/<key>, pages/planned.js), Team (the
+// Analyst portal: loopback only). Inside a menu the Live tabs come first, then a hairline, then the planned ones. Nothing sits
+// behind "More". The LAN view (nav-4) leaves out Scan this network and the whole Platform group (Settings, Scope & fragile
+// devices, the Analyst portal and its planned tabs); it never has Stop (mountStop is loopback only). Counts only through
+// model.totals and only once that area was checked: a figure not checked is no count, never 0.
+const tab = (id, label, o = {}) => ({ id, label, href: `#/${id}`, ...o });
+const planned = (key) => ({ id: `planned/${key}`, label: PLANNED[key].name, href: `#/planned/${key}`, phase: PLANNED[key].phase, planned: true });
 const NAV = [
-  { group: 'Overview' },
-  { id: 'home', label: 'Home', icon: 'home' },                // P2b (UI-PICKS-26N): the page the console opens on
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', tag: 'live' },   // the tag shows only while the shown run is live (renderNav; P2b)
-  { id: 'devices', label: 'Devices', icon: 'devices' },
-  { id: 'vulns', label: 'Vulnerabilities', icon: 'vulns' },
-  { id: 'fix', label: 'Fix first', icon: 'fix' },
-  { id: 'internet', label: 'Internet-facing', icon: 'globe' },  // P2b (UI-TABS-26N): the outside view, honest until X1
-  { group: 'Act' },
-  { id: 'patching', label: 'Patching', icon: 'patch', tag: 'soon' },
-  { id: 'monitoring', label: 'Monitoring', icon: 'monitor', tag: 'soon' },
-  { id: 'changes', label: 'Changes', icon: 'changes' },
-  { id: 'history', label: 'History', icon: 'clock' },          // P2b (UI-TABS-26N): every scan, a chart and a compare
-  { id: 'reports', label: 'Reports', icon: 'reports' },
-  { group: 'Setup' },
-  { id: 'services', label: 'Services', icon: 'services' },
-  { id: 'settings', label: 'Settings', icon: 'settings' },
-  ...(LAN ? [] : [{ id: 'analyst', label: 'Analyst portal', icon: 'analyst', tag: 'team' }]),
+  { group: 'scan', label: 'Scan', tabs: [...(LAN ? [] : [tab('scan', 'Scan this network')]), tab('dashboard', 'Live'), tab('map', 'Network map'), tab('internet', 'Internet-facing & domains'),
+    planned('logged-in'), planned('active-directory'), planned('cloud'), planned('web-apps')] },
+  { group: 'results', label: 'Results', tabs: [tab('vulns', 'Findings', { count: 'matches' }), tab('devices', 'Devices', { count: 'devices' }), tab('services', 'Services'), tab('changes', 'Changes'), tab('history', 'History'), planned('ai-mcp')] },
+  { group: 'fix', label: 'Fix', tabs: [tab('fix', 'Fix first'), planned('patching'), planned('hardening')] },
+  { group: 'prove', label: 'Prove', tabs: [planned('proof'), planned('attack-validation'), planned('detection-gap')] },
+  { group: 'monitor', label: 'Monitor', tabs: [planned('monitoring'), planned('siem'), planned('alerts')] },
+  { group: 'report', label: 'Report', tabs: [tab('reports', 'Reports'), planned('compliance')] },
+  ...(LAN ? [] : [{ group: 'platform', label: 'Platform', tabs: [tab('settings', 'Settings'), tab('scope', 'Scope & fragile devices'), tab('analyst', 'Analyst portal', { team: true }),
+    planned('engagements'), planned('integrations'), planned('sensors'), planned('users')] }]),
 ];
 let route = 'dashboard', viz = null, selected = null, ledger = null;
 
-// Seam (T04, 27 Nov): the frame's markup lives in small view functions: navItemHTML (one nav entry), statusDot, totalsHTML,
+// Seam (T04, 27 Nov): the frame's markup lives in small view functions: navTabHTML / renderNav (the band and one menu), statusDot, totalsHTML,
 // PAGES.* (inline pages), the dashboard rail (feedPush, fixRail, seedFeed), noScansHTML, runList and the two drawers. Data and
 // logic stay in feed.js, model.js, the net helpers and uistop.js. These hold LAN branches and change only in a SAFETY commit
 // (UI-EFFORT-1): NAV, render(), openDevice (the device drawer) and PAGES.vulns (its LAN-gated "Exports every match" button).
-const navItemHTML = (n) => n.group ? `<div class="nav-group">${n.group}</div>` :
-    `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag" title="Not set up yet: planned for a later release">Later</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`;
+const hereId = () => (route === 'planned' ? `planned/${location.hash.replace(/^#\/?/, '').split('/')[1] || ''}` : route);
+const allTabs = () => NAV.flatMap((g) => g.tabs);
+const tabLabel = (r) => (r === 'home' ? 'Overview' : (allTabs().find((t) => t.id === (r === route ? hereId() : r)) || {}).label || 'Overview');
+const tagOf = (t) => (t.planned ? plannedTag(t.phase) : `${t.team ? '<span class="nv-s team">Team</span>' : ''}<span class="nv-s live">Live</span>`);
+const countOf = (t) => {
+  if (!t.count || !boot.snapshot) return null;
+  const tt = totals(feed.state);
+  return t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null ? tt.matches : null;
+};
+// the planned page lists the other tabs of its menu, with their tags, from this nav
+const navGroup = (k) => { const g = NAV.find((x) => x.group === k); return g ? { label: g.label, tabs: g.tabs.map((t) => ({ label: t.label, href: t.href, tag: tagOf(t) })) } : null; };
+const CARET = '<svg class="nv-caret" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.2 5 6.8l3.5-3.6"/></svg>';
+const navTabHTML = (t, cur) => { const n = countOf(t);
+  return `<a class="nv-mi${t.planned ? ' p' : ''}" href="${t.href}"${t.id === cur ? ' aria-current="page"' : ''}><span class="nv-l">${esc(t.label)}</span>${n != null ? `<em>${fmt(n)}</em>` : ''}<span class="r">${tagOf(t)}</span></a>`; };
+const menuHTML = (g, cur) => { const live = g.tabs.filter((t) => !t.planned), plan = g.tabs.filter((t) => t.planned);
+  return `<h5>${g.label}</h5>${live.map((t) => navTabHTML(t, cur)).join('')}${live.length && plan.length ? '<hr>' : ''}${plan.map((t) => navTabHTML(t, cur)).join('')}`; };
+let openGroup = null, closeTimer = 0;
 function renderNav() {
-  $('#nav').innerHTML = NAV.map(navItemHTML).join('');
+  const cur = hereId();
+  $('#nav').innerHTML = `<a class="nv-ov" href="#/home"${cur === 'home' ? ' aria-current="page"' : ''}>Overview</a>${NAV.map((g) => { const on = g.tabs.find((t) => t.id === cur);
+    return `<button type="button" class="nv-g${on ? ' on' : ''}" data-group="${g.group}" aria-expanded="${openGroup === g.group}" aria-controls="nv-menu">${g.label}${on ? `<span class="cur">${esc(on.label)}</span>` : ''}${CARET}</button>`; }).join('')}`;
+  if (openGroup) openMenu(openGroup);
+}
+// one menu at a time, hung 6 px under its label (fixed, so the band's overflow never clips it); it closes on a pick, Escape,
+// a click outside, leaving it with the pointer, a resize and every route change
+function openMenu(k, focusFirst = false) {
+  const g = NAV.find((x) => x.group === k), btn = $(`.nv-g[data-group="${k}"]`), menu = $('#nv-menu'); if (!g || !btn || !menu) return;
+  clearTimeout(closeTimer); openGroup = k;
+  menu.innerHTML = menuHTML(g, hereId()); menu.hidden = false;
+  const r = btn.getBoundingClientRect();
+  menu.style.top = `${Math.round(r.bottom + 6)}px`;
+  menu.style.left = `${Math.round(Math.max(8, Math.min(r.left - 8, innerWidth - menu.offsetWidth - 8)))}px`;
+  document.querySelectorAll('.nv-g').forEach((b) => b.setAttribute('aria-expanded', String(b === btn)));
+  if (focusFirst) menu.querySelector('a')?.focus();
+}
+function closeMenu(refocus = false) {
+  clearTimeout(closeTimer); if (!openGroup) return;
+  const btn = $(`.nv-g[data-group="${openGroup}"]`); openGroup = null;
+  const menu = $('#nv-menu'); if (menu) { menu.hidden = true; menu.innerHTML = ''; }
+  document.querySelectorAll('.nv-g').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  if (refocus) btn?.focus();
+}
+function wireNav() {
+  const nav = $('#nav'), menu = $('#nv-menu');
+  nav.addEventListener('click', (e) => { const b = e.target.closest('.nv-g'); if (!b) return; if (openGroup === b.dataset.group) closeMenu(); else openMenu(b.dataset.group); });
+  nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g'); if (b && e.key === 'ArrowDown') { e.preventDefault(); openMenu(b.dataset.group, true); } });
+  nav.addEventListener('pointerover', (e) => { const b = e.target.closest('.nv-g'); if (b && e.pointerType === 'mouse' && openGroup !== b.dataset.group) openMenu(b.dataset.group); });
+  const later = (e) => { if (e.pointerType !== 'mouse' || !openGroup) return; const to = e.relatedTarget; if (to && (menu.contains(to) || to.closest?.('.nv-g'))) return; closeTimer = setTimeout(() => closeMenu(), 250); };
+  nav.addEventListener('pointerout', later); menu.addEventListener('pointerout', later);
+  menu.addEventListener('pointerover', () => clearTimeout(closeTimer));
+  menu.addEventListener('click', (e) => { if (e.target.closest('a')) closeMenu(); });
+  menu.addEventListener('keydown', (e) => {
+    const items = [...menu.querySelectorAll('a')], i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus(); }
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && openGroup) closeMenu(true); });
+  document.addEventListener('click', (e) => { if (openGroup && !menu.contains(e.target) && !e.target.closest('.nv-g')) closeMenu(); });
+  menu.addEventListener('focusout', (e) => { if (openGroup && e.relatedTarget && !menu.contains(e.relatedTarget) && !e.relatedTarget.closest('.nv-g')) closeMenu(); });
+  window.addEventListener('resize', () => closeMenu());
+  window.addEventListener('hashchange', () => closeMenu());
 }
 // the top-bar dot: the pulsing live dot only while a run is live; otherwise a still dot coloured by the outcome
 const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
@@ -261,7 +320,8 @@ const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
   history: () => '<div class="page"></div>',                 // drawn by pages/history.js
   internet: () => '<div class="page"></div>',                // drawn by its page module (the Internet-facing page)
-  map: () => '<div class="page"></div>',                     // drawn by pages/map.js (T10, the Network map; its menu entry comes with the T06 nav)
+  map: () => '<div class="page"></div>',                     // drawn by pages/map.js (T10, the Network map; Scan > Network map)
+  planned: () => '<div class="page"></div>',                 // drawn by pages/planned.js (T06: the ONE shared planned page, #/planned/<key>)
   // Live (T07, design 3): the scene fills the page under the bar, "Happening now" sits on it as a card; the figures, the device
   // list, Fix first and the coverage note follow below it
   dashboard: () => `<div class="page page-live"><div id="scan-card"></div>
@@ -432,7 +492,7 @@ let scanState = null;
 const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && scanState.run_id !== boot.run?.id ? scanMod.runCard(scanState) : ''; };
 const showScanState = (st) => { scanState = st; drawScanCard(); };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [],
+const PAGE_CTX = { model, openDevice, openCve, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup,
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------
@@ -440,7 +500,9 @@ let renderSeq = 0;
 async function render() {
   viz?.destroy?.(); viz = null; tableDraw = null; ledger?.destroy(); ledger = null;
   route = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];          // P2b: the console opens on Home
-  if ((!PAGES[route] && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan')) route = 'dashboard';   // the LAN console has no analyst and no scan page
+  if (route === 'scope' && !PAGES.scope) route = 'settings';                     // T06: "Scope & fragile devices" shows Settings (its scope and never-probe lists) until ui-2's page lands
+  if ((!PAGES[route] && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan') || (LAN && route === 'settings')
+      || (LAN && route === 'planned' && PLANNED[location.hash.replace(/^#\/?/, '').split('/')[1]]?.group === 'platform')) route = 'dashboard';   // the LAN console has no analyst, no scan page and no Platform group (nav-4, Q5)
   renderNav();
   if (route === 'scan') {                     // before the no-scan page: a fresh machine has no finished scan yet
     const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host); $('#main').scrollTop = 0;
@@ -448,9 +510,15 @@ async function render() {
     else host.innerHTML = '<div class="page"><div class="page-head"><div><h1>Scan this network</h1><p>This page could not be loaded. Reload to try again.</p></div></div></div>';
     updateStatus(); document.title = 'Scan this network · Scan Console'; return;
   }
+  if (route === 'planned') {                  // T06: the shared planned page shows no scan data, so it opens before the no-scan page too
+    const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host); $('#main').scrollTop = 0;
+    try { const mod = await import('./pages/planned.js'); if (route === 'planned' && host.isConnected) viz = mod.mount(host, feed, PAGE_CTX); }
+    catch (err) { console.warn('planned page failed', err); host.innerHTML = '<div class="page"><div class="page-head"><div><h1>Planned</h1><p>This page could not be loaded. Reload to try again.</p></div></div></div>'; }
+    updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return;
+  }
   // P2b item 6 (option C): before this site's first scan every page shows its designed empty view; runs that cannot be
   // shown (unreadable, or none finished) keep the run list
-  if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); updateStatus(); document.title = `${NAV.find((n) => n.id === route)?.label || 'Dashboard'} · Scan Console`; return; }
+  if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return; }
   if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
   $('#main').innerHTML = PAGES[route]();
   $('#main').scrollTop = 0;
@@ -487,13 +555,13 @@ async function render() {
       if (mod.mount && $('#main').isConnected) {
         const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host);
         viz = mod.mount(host, feed, PAGE_CTX);
-        updateStatus(); document.title = `${NAV.find((n) => n.id === route)?.label || 'Dashboard'} · Scan Console`; return;
+        updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return;
       }
     } catch (err) { console.warn('page module failed, inline page kept', route, err); }
   }
   if (route === 'devices' || route === 'vulns') tableDraw = wireTable(route);
   updateStatus();
-  document.title = `${NAV.find((n) => n.id === route)?.label || 'Dashboard'} · Scan Console`;
+  document.title = `${tabLabel(route)} · Scan Console`;
 }
 
 function wireTop() {
@@ -515,7 +583,7 @@ window.__draft = {
   show(view) { const to = { overview: 'dashboard', findings: 'fix', services: 'services', list: 'devices' }[view]; if (to) location.hash = `#/${to}`; },
 };
 window.addEventListener('hashchange', () => { closeDrawer(); render(); paintSurface(route); });
-wireTop();
+wireTop(); wireNav();
 // ---------- P2b: the live poll ----------
 // While the shown run is live (loopback), its feed is asked for every 2 s with the last cursor: `unchanged` leaves the page as
 // it is, a full snapshot replaces the state (feed.load) and the pages redraw what changed. A 400 drops the cursor (the next ask

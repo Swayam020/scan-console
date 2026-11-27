@@ -14,8 +14,9 @@ def _code(text):
 
 def test_history_is_a_tab():
     frame = _code((UI / "frame.js").read_text())
-    nav = frame[frame.index("const NAV = ["):frame.index("];", frame.index("const NAV = ["))]
-    assert nav.index("{ id: 'changes'") < nav.index("{ id: 'history', label: 'History', icon: 'clock' }") < nav.index("{ id: 'reports'")
+    nav = frame[frame.index("const NAV = ["):frame.index("let route = ")]
+    results = nav[nav.index("{ group: 'results'"):nav.index("{ group: 'fix'")]                 # T06: Results > History, after Changes
+    assert results.index("tab('changes', 'Changes')") < results.index("tab('history', 'History')")
     assert "const PAGE_MODS = ['home', 'history'," in frame
     assert "  history: ['History', 'clock', 'No scans yet'," in (UI / "empty.js").read_text()
 

@@ -14,14 +14,15 @@
 <link rel="stylesheet" href="/static/ui/tokens.css">
 <link rel="stylesheet" href="/static/ui/css/app.css">
 </head>
-<body>
+<body data-surface="carbon">
+{# T06 SAFETY (27 Nov): the suite nav band (b3 nav-1..4): the brand, Overview + 7 group menus (frame.js fills #nav), then the site,
+   the run's status, and on loopback the Scan button (its Stop mounts beside it, loopback only), on LAN the read-only badge
+   (nav-4: no Scan, no Stop, no Platform group). data-surface defaults to carbon until frame.js paints the route's surface. #}
 <div class="app">
-  <aside class="side" aria-label="Main menu">
-    <a class="brand" href="#/home" aria-label="Scan Console: Home"><span class="brand-mark" aria-hidden="true"></span><div><b>Scan Console</b><small>Network security</small></div></a>
-    <nav class="nav" id="nav"></nav>
-    <div class="side-foot">Agentless: we look at devices from the network. We cannot see inside them yet.</div>
-  </aside>
   <header class="top">
+    <a class="brand" href="#/home" aria-label="Scan Console: Overview"><span class="brand-mark" aria-hidden="true"></span><b>Scan Console</b></a>
+    <nav class="nav" id="nav" aria-label="Main menu"></nav>
+    <span class="top-gap"></span>
     <div class="site-pick"><small id="site-name">Site</small>
       <label class="sr-only" for="site">Site</label>
       <select id="site"></select>
@@ -30,9 +31,9 @@
       <div class="status-row"><b id="status-text"><span class="stat-dot idle"></span>Starting</b><span id="status-pct">0%</span></div>
       <div class="bar"><i id="status-bar"></i></div>
     </div>
-    <span class="top-gap"></span>
-    {% if not readonly %}<button class="btn primary" id="scan-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Scan this network</button>{% endif %}
+    {% if not readonly %}<button class="btn primary" id="scan-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Scan this network</button>{% else %}<span class="cv">Client view<i>read only</i></span>{% endif %}
   </header>
+  <div class="nv-menu" id="nv-menu" hidden></div>
   <main class="main" id="main" tabindex="-1"></main>
 </div>
 <aside class="drawer" id="drawer" aria-labelledby="drawer-title" hidden></aside>
