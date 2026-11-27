@@ -36,7 +36,13 @@ const LIVE = ['running', 'starting'];               // P2b: a live run is shown 
 let scanMod = null;
 if (!LAN) { try { scanMod = await import('/static/ui/analyst/scan/page.js'); } catch (err) { console.warn('scan page not ready', err); } }
 
-// ---------- which run: /api/sites, then the feed ----------
+// ---------- which run: the scan slot (loopback), /api/sites, then the feed ----------
+// T06b-2 (pen ruling on b36176c5): on loopback, the manager's own slot names the run that is running, or whose stop did not confirm
+// (a failed stop's run lists as stopped in /api/sites while its tools live on). The read is the analyst bundle's (LAN never mounts it
+// and never calls this), at most BOOT_SLOT_MS; a failed, odd or slow read is null: the old choice stands (fail open to it, never to no Stop).
+const BOOT_SLOT_MS = 3000;
+const slotScan = () => Promise.race([import('/static/ui/analyst/scan/slotstate.js').then((m) => m.slotScan()),
+  new Promise((done) => setTimeout(done, BOOT_SLOT_MS, null))]).catch(() => null);
 const boot = { sites: [], site: null, run: null, snapshot: null, problem: '' };
 try {
   const body = await getJSON('/api/sites');
@@ -44,10 +50,16 @@ try {
   // P2b: the shown run is ?run=, else the site's live run (LAN too since LAN-LIVE-26N passed its review), else its newest finished one
   const showable = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state) || LIVE.includes(r.state));
   const want = Q.get('site');
-  boot.site = boot.sites.find((s) => s.site === want) || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;
+  // T06b-2: the slot's run wins over the /api/sites choice unless ?run= names a run, or ?site= names another site (the picker's choice)
+  const slot = LAN || Q.get('run') ? null : await slotScan();
+  const slotSite = slot && (!want || want === slot.site) ? boot.sites.find((s) => s.site === slot.site) || null : null;
+  const slotRun = (slotSite && (slotSite.runs || []).find((r) => r.id === slot.runId)) || null;   // only a listed run: else the old choice
+  // T06b (ui-3 Q1): no ?site= picks the site with a LIVE run first, so a fresh load while a scan runs shows that run and its Stop
+  boot.site = (slotRun && slotSite) || boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))
+    || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;
   if (boot.site) {
     const runs = showable(boot.site);                                     // newest first: a live run, or the newest finished one, not latest_run
-    boot.run = (boot.site.runs || []).find((r) => r.id === Q.get('run')) || runs[0] || null;       // ?run= may name any listed run, an unreadable one too
+    boot.run = slotRun || (boot.site.runs || []).find((r) => r.id === Q.get('run')) || runs[0] || null;   // ?run= may name any listed run, an unreadable one too
     if (boot.run) {
       try { boot.snapshot = await getJSON(`/api/runs/${encodeURIComponent(boot.site.site)}/${encodeURIComponent(boot.run.id)}/feed`); }
       catch { boot.problem = 'This scan could not be loaded.'; }
@@ -103,6 +115,9 @@ function totalsHTML(s) {
 // model.totals and only once that area was checked: a figure not checked is no count, never 0.
 const tab = (id, label, o = {}) => ({ id, label, href: `#/${id}`, ...o });
 const planned = (key) => ({ id: `planned/${key}`, label: PLANNED[key].name, href: `#/planned/${key}`, phase: PLANNED[key].phase, planned: true });
+// the Platform group, built on both views: the LAN view leaves it out of the nav and closes every one of its routes (T06b, review SHOULD-1)
+const PLATFORM = { group: 'platform', label: 'Platform', tabs: [tab('settings', 'Settings'), tab('scope', 'Scope & fragile devices'), tab('analyst', 'Analyst portal', { team: true }),
+  planned('engagements'), planned('integrations'), planned('sensors'), planned('users')] };
 const NAV = [
   { group: 'scan', label: 'Scan', tabs: [...(LAN ? [] : [tab('scan', 'Scan this network')]), tab('dashboard', 'Live'), tab('map', 'Network map'), tab('internet', 'Internet-facing & domains'),
     planned('logged-in'), planned('active-directory'), planned('cloud'), planned('web-apps')] },
@@ -111,8 +126,7 @@ const NAV = [
   { group: 'prove', label: 'Prove', tabs: [planned('proof'), planned('attack-validation'), planned('detection-gap')] },
   { group: 'monitor', label: 'Monitor', tabs: [planned('monitoring'), planned('siem'), planned('alerts')] },
   { group: 'report', label: 'Report', tabs: [tab('reports', 'Reports'), planned('compliance')] },
-  ...(LAN ? [] : [{ group: 'platform', label: 'Platform', tabs: [tab('settings', 'Settings'), tab('scope', 'Scope & fragile devices'), tab('analyst', 'Analyst portal', { team: true }),
-    planned('engagements'), planned('integrations'), planned('sensors'), planned('users')] }]),
+  ...(LAN ? [] : [PLATFORM]),
 ];
 let route = 'dashboard', viz = null, selected = null, ledger = null;
 
@@ -125,7 +139,7 @@ const allTabs = () => NAV.flatMap((g) => g.tabs);
 const tabLabel = (r) => (r === 'home' ? 'Overview' : (allTabs().find((t) => t.id === (r === route ? hereId() : r)) || {}).label || 'Overview');
 const tagOf = (t) => (t.planned ? plannedTag(t.phase) : `${t.team ? '<span class="nv-s team">Team</span>' : ''}<span class="nv-s live">Live</span>`);
 const countOf = (t) => {
-  if (!t.count || !boot.snapshot) return null;
+  if (!t.count || !boot.snapshot || feed.state.phase.live) return null;          // T06b (NIT-1): a live run's devices are still being found: no count yet
   const tt = totals(feed.state);
   return t.count === 'devices' ? tt.devices : model.matchingRan(feed.state) && tt.matches != null ? tt.matches : null;
 };
@@ -166,7 +180,9 @@ function wireNav() {
   const nav = $('#nav'), menu = $('#nv-menu');
   nav.addEventListener('click', (e) => { const b = e.target.closest('.nv-g'); if (!b) return; if (openGroup === b.dataset.group) closeMenu(); else openMenu(b.dataset.group); });
   nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g'); if (b && e.key === 'ArrowDown') { e.preventDefault(); openMenu(b.dataset.group, true); } });
-  nav.addEventListener('pointerover', (e) => { const b = e.target.closest('.nv-g'); if (b && e.pointerType === 'mouse' && openGroup !== b.dataset.group) openMenu(b.dataset.group); });
+  const stopPop = () => Boolean(document.querySelector('.ui-stop-pop:not([hidden])'));   // T06b (NIT-2): a menu never opens over the Stop confirm or note
+  nav.addEventListener('pointerover', (e) => { const b = e.target.closest('.nv-g'); if (b && e.pointerType === 'mouse' && openGroup !== b.dataset.group && !stopPop()) openMenu(b.dataset.group); });
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]')) closeMenu(); }, true);
   const later = (e) => { if (e.pointerType !== 'mouse' || !openGroup) return; const to = e.relatedTarget; if (to && (menu.contains(to) || to.closest?.('.nv-g'))) return; closeTimer = setTimeout(() => closeMenu(), 250); };
   nav.addEventListener('pointerout', later); menu.addEventListener('pointerout', later);
   menu.addEventListener('pointerover', () => clearTimeout(closeTimer));
@@ -184,12 +200,22 @@ function wireNav() {
 // the top-bar dot: the pulsing live dot only while a run is live; otherwise a still dot coloured by the outcome
 const DOT = { done: 'ok', partial: 'warn', stopped: 'warn', interrupted: 'warn', failed: 'bad', unreadable: 'bad', imported: 'signal' };
 const statusDot = (state) => `<span class="stat-dot ${DOT[state] || 'idle'}"></span>`;
+const STOP_FAILED = 'The scan did not confirm it stopped';                    // uistop.js's failed line, word for word
+const stopFailed = () => { const l = document.querySelector('.ui-stop [data-stop-line="failed"]'); return Boolean(l && !l.hidden); };
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
   $('#status').classList.toggle('live', s.phase.live);     // P2b: room for "step k of n · this step about N % (estimate)" on one line
   if (!boot.snapshot) { $('#status-text').innerHTML = `${statusDot(boot.problem ? 'unreadable' : 'idle')}${boot.problem ? 'Could not load' : noRun() ? 'No scan yet' : 'No finished scan to show'}`; $('#status-pct').textContent = ''; $('#status-bar').style.width = '0%'; return; }
   // the top bar says "Scan complete, partly" for a partial run (the long sentence would wrap and squeeze the report word); the full sentence is the tooltip
+  // T06b (ui-3 Q2, 3B 08-stop-*-failed): while the Stop says the scan did not confirm it stopped, the bar says so too, in red:
+  // never "Scan stopped" (the feed can read stopped while the slot's tool group still runs: stop_failed); uistop.js's line is the one source
+  if (stopFailed()) {
+    $('#status').classList.add('failed');
+    $('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`; $('#status-text').title = STOP_FAILED; $('#status-text').setAttribute('aria-label', STOP_FAILED);
+    $('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;
+  }
+  $('#status').classList.remove('failed');
   const word = !s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s);
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
   $('#status-text').title = clientPhase(s); $('#status-text').setAttribute('aria-label', clientPhase(s));
@@ -315,13 +341,14 @@ function coverageHTML() {
     ${notes.map((n) => n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(n.text))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
 // build-out (24 Nov): each page can live in js/pages/<id>.js (mount(host, feed, ctx) -> { destroy }); stubs keep the inline page
-const PAGE_MODS = ['home', 'history', 'internet', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
+const PAGE_MODS = ['home', 'history', 'internet', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
   history: () => '<div class="page"></div>',                 // drawn by pages/history.js
   internet: () => '<div class="page"></div>',                // drawn by its page module (the Internet-facing page)
   map: () => '<div class="page"></div>',                     // drawn by pages/map.js (T10, the Network map; Scan > Network map)
   planned: () => '<div class="page"></div>',                 // drawn by pages/planned.js (T06: the ONE shared planned page, #/planned/<key>)
+  scope: () => '<div class="page"></div>',                   // drawn by ui-2's pages/scope.js; until it is on this branch, Settings (its scope and never-probe lists) shows
   // Live (T07, design 3): the scene fills the page under the bar, "Happening now" sits on it as a card; the figures, the device
   // list, Fix first and the coverage note follow below it
   dashboard: () => `<div class="page page-live"><div id="scan-card"></div>
@@ -500,9 +527,10 @@ let renderSeq = 0;
 async function render() {
   viz?.destroy?.(); viz = null; tableDraw = null; ledger?.destroy(); ledger = null;
   route = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];          // P2b: the console opens on Home
-  if (route === 'scope' && !PAGES.scope) route = 'settings';                     // T06: "Scope & fragile devices" shows Settings (its scope and never-probe lists) until ui-2's page lands
-  if ((!PAGES[route] && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan') || (LAN && route === 'settings')
-      || (LAN && route === 'planned' && PLANNED[location.hash.replace(/^#\/?/, '').split('/')[1]]?.group === 'platform')) route = 'dashboard';   // the LAN console has no analyst, no scan page and no Platform group (nav-4, Q5)
+  // the LAN console has no scan page and no Platform group (nav-4): every Platform tab's route, its planned pages too, lands on the
+  // dashboard (fails closed: the list is the group itself, T06b review SHOULD-1); a route with no page of its own does too (Object.hasOwn: NIT-3)
+  if ((!Object.hasOwn(PAGES, route) && route !== 'scan') || (LAN && route === 'analyst') || (LAN && route === 'scan')
+      || (LAN && PLATFORM.tabs.some((t) => t.id === hereId()))) route = 'dashboard';
   renderNav();
   if (route === 'scan') {                     // before the no-scan page: a fresh machine has no finished scan yet
     const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host); $('#main').scrollTop = 0;
@@ -550,7 +578,7 @@ async function render() {
   if (PAGE_MODS.includes(route)) {
     const myRoute = route, myRender = ++renderSeq;
     try {
-      const mod = await import(`./pages/${route}.js`);
+      const mod = await import(`./pages/${route}.js`).catch((err) => (route === 'scope' ? import('./pages/settings.js') : Promise.reject(err)));   // T06b: Settings until scope.js lands
       if (myRender !== renderSeq || route !== myRoute) return;            // the user moved on while it loaded (review 24 Nov)
       if (mod.mount && $('#main').isConnected) {
         const host = document.createElement('div'); host.className = 'page-mod'; $('#main').replaceChildren(host);
@@ -626,6 +654,9 @@ async function mountStop() {
   try {
     const mod = await import('/static/ui/analyst/scan/uistop.js');
     stopBox = mod.mount($('#scan-btn'), { site: boot.site.site, runId: boot.run.id, token: TOKEN, live: () => feed.state.phase.live });
+    // T06b (Q2): the bar follows the Stop's own lines (uistop.js unchanged; this only watches which line shows)
+    const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => updateStatus()).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    updateStatus();
   } catch (err) { console.warn('the Stop could not be loaded', err); }
 }
 
