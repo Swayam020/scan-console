@@ -147,7 +147,7 @@ export function mountAdvanced(host) {
     if (r === 'slow' || r === false) { show('The console did not answer: the scan may have started. ', [liveOf(site), 'Open Live'], ' to check; this page does not send it again.'); return; }
     const run = r.redirected ? runOf(urlOf(r.url)) : null;
     if (run) { openRun(run); return; }
-    if (!r.redirected && r.status >= 400 && shownOk(r)) { busy = false; return; }
+    if (!r.redirected && r.status >= 400 && r.status < 500 && shownOk(r)) { busy = false; return; }   // N5: a 4xx refusal only; a 5xx is not a start
     show('The answer was not a start; ', [liveOf(site), 'open Live'], ' to check.');
   }
 

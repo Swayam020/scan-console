@@ -4,7 +4,6 @@
 // (screen.lines verbatim, all through esc()), every click is one POST through send(), and nothing is ever resent.
 import { getJSON, postForm } from '/static/ui/net.js';
 import { esc } from '/static/ui/model.js';
-import { mountAdvanced } from '/static/ui/analyst/scan/advanced.js';
 
 const STEPS = ['Check network', 'Confirm', 'Scanning'];
 const KIND = { created: 'created', modified: 'modified' };
@@ -298,9 +297,29 @@ function pageHTML() {
     <p class="sc-adv"><a href="#/scan/advanced">Advanced: choose range, profile and stages</a></p></div>`;
 }
 
+// ---------- #/scan/advanced (T03) ----------
+// T03 N8: the Advanced form's module is loaded only here, so a broken one can never take the Scan page or the top-bar Scan
+// button down (frame.js imports this file). A failed load says so and links back to the Scan page; it never sends anything.
+function advancedPage(host) {
+  let gone = false, handle = null;
+  import('/static/ui/analyst/scan/advanced.js')
+    .then((m) => { if (!gone) handle = m.mountAdvanced(host); })
+    .catch((err) => {
+      console.warn('advanced form not ready', err);
+      if (gone) return;
+      const wrap = document.createElement('div'), p = document.createElement('p'), a = document.createElement('a');
+      p.textContent = 'The Advanced form could not be loaded. Reload to try again, or ';
+      a.href = '#/scan'; a.textContent = 'go back to Scan this network';
+      p.append(a, '.');
+      wrap.className = 'page'; wrap.append(p);
+      host.replaceChildren(wrap);
+    });
+  return { destroy() { gone = true; handle?.destroy(); } };
+}
+
 // ---------- the page: #/scan ----------
 export function mount(host, ctx) {
-  if (location.hash === '#/scan/advanced') return mountAdvanced(host);     // T03: the Advanced form, its own page under #/scan
+  if (location.hash === '#/scan/advanced') return advancedPage(host);     // T03: the Advanced form, its own page under #/scan
   C = ctx;
   style();
   host.innerHTML = pageHTML();

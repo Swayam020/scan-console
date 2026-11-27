@@ -119,9 +119,16 @@ URL_OK = (r"'/api/sites'",
           r"'/ui/scan'", r"'/api/scan/state'",             # P3: only in app/static_analyst/scan/ (loopback only; see the test below)
           # T03: the Advanced form (app/static_analyst/scan/advanced.js): the classic page with only a site and a profile, and its POST
           r"`/scans/new\?site=\$\{encodeURIComponent\(q\.site\)\}&profile=\$\{encodeURIComponent\(q\.profile\)\}`", r"'/scans'")
+# T03 S1 (safety review fa05582c): the two page templates each belong to one helper, and the two page helpers take only them
+# (pen Q4: the 30 s wait is for GET /scans/new only; '/scans' is the start's POST only). URL_OK alone accepts any listed
+# template for any helper.
+SCANS_NEW = URL_OK[-2]
+URL_ONLY_FOR = {SCANS_NEW: "getPage", r"'/scans'": "postPage"}
+HELPER_ONLY = {"getPage": (SCANS_NEW,), "postPage": (r"'/scans'",)}
 IMPORT_OK = (r"'\./[A-Za-z0-9_./-]+\.js'", r"'\.\./[A-Za-z0-9_./-]+\.js'", r"`\./pages/\$\{route\}\.js`", r"`\./dash/\$\{VERSION\}/main\.js`",
              r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'",
-             r"'/static/ui/analyst/scan/uistop\.js'")                # P2b: the new console's Stop (loopback bundle)
+             r"'/static/ui/analyst/scan/uistop\.js'",                # P2b: the new console's Stop (loopback bundle)
+             r"'/static/ui/analyst/scan/advanced\.js'")              # T03 N8: page.js loads the Advanced form only for its route
 SCAN_PAGE_DIR = APP_DIR / "static_analyst" / "scan"      # P3 Task 4: the scan page, loopback only, scanned like the UI
 
 
@@ -165,9 +172,23 @@ def _helper_misuse(text):
                 problems.append(f"{name} used other than as a direct call")
     for name in HELPERS:
         for arg in _call_args(rest, name):
-            if not any(re.fullmatch(p, arg) for p in URL_OK):
+            ok = [p for p in URL_OK if re.fullmatch(p, arg)]
+            if not ok or any(URL_ONLY_FOR.get(p, name) != name for p in ok) or (name in HELPER_ONLY and not set(ok) & set(HELPER_ONLY[name])):
                 problems.append(f"{name}({arg})")
     return problems
+
+
+def test_the_audit_holds_each_page_template_to_its_own_helper():
+    """T03 S1: the misuses the safety review names are caught, and the two real calls pass."""
+    q = "`/scans/new?site=${encodeURIComponent(q.site)}&profile=${encodeURIComponent(q.profile)}`"
+    assert assert_ok(f"const r = await getPage({q});") and assert_ok("const r = await postPage('/scans', body);")
+    for bad in ("getPage('/api/sites')", "getPage('/ui/scan')", "postPage('/api/scan/state', b)", "postForm('/scans', b)",
+                f"getJSON({q})", f"postPage({q}, b)", "getPage('/scans')"):
+        assert _helper_misuse(bad), bad
+
+
+def assert_ok(text):
+    return not _helper_misuse(text)
 
 
 def test_every_request_goes_through_net_js_with_an_allow_listed_url():

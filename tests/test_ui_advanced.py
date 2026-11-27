@@ -715,6 +715,7 @@ def test_adv_load_sends_only_a_site_and_a_profile_and_drops_a_late_answer():
     load = _block(_adv(), "async function load(q)")
     assert "if (busy || gone) return;" in load and "if (q.site !== '' && !NAME.test(q.site)) { cannot(); return; }" in load
     assert load.count("getPage(") == 1 and "if (gone) return;" in load
+    assert _adv().count("getPage(") == 1                                   # S1: the file's one GET, the form load
     # while the form reloads its buttons are disabled: a click then is never quietly dropped
     assert load.index("busy = true;") < load.index("for (const b of box.querySelectorAll('button')) b.disabled = true;") < load.index("getPage(")
     assert "if (!r || r.redirected || r.status !== 200 || !shownOk(r)) cannot();" in load
@@ -744,7 +745,10 @@ def test_adv_a_start_counts_only_as_a_followed_303_to_a_run_path():
     start = _block(_adv(), "async function start(form)")
     assert "const run = r.redirected ? runOf(urlOf(r.url)) : null;" in start
     assert "if (run) { openRun(run); return; }" in start
-    assert "if (!r.redirected && r.status >= 400 && shownOk(r)) { busy = false; return; }" in start   # a refusal: its own form again
+    # N5: only a 4xx that carries the server's form shows it again; a 5xx (START_FAILED) or anything else is "not a start",
+    # its buttons stay disabled (busy stays true), so a failed start never leaves Start enabled
+    assert "if (!r.redirected && r.status >= 400 && r.status < 500 && shownOk(r)) { busy = false; return; }" in start
+    assert "r.status >= 400 && shownOk" not in start and start.count("busy = false") == 1
     assert start.rstrip("}").rstrip().endswith("show('The answer was not a start; ', [liveOf(site), 'open Live'], ' to check.');")
     assert start.index("runOf(") < start.index("shownOk(") < start.index("The answer was not a start")
 
@@ -791,6 +795,10 @@ def test_net_js_adds_only_the_two_page_helpers():
                  "export const postForm = (url, body) => withTimeout(120000, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal }); if (r.ok) return true;",
                  "export const postAnswer = (url, body, ms) => withTimeout(ms, async (signal) => { try { const r = await fetch(url, { method: 'POST', body, signal }); return { status: r.status, json: await r.json().catch(() => null) }; }"):
         assert kept in net, kept
+    # S2: both new fetches carry the timer's signal, so the 30 s and 120 s waits abort them
+    get_line = net[net.index("export const getPage"):].split("\n")[0]
+    assert "fetch(url, { headers: { Accept: 'text/html' }, signal })" in get_line
+    assert "fetch(url, { method: 'POST', body, headers: { Accept: 'text/html' }, signal })" in net[net.index("export const postPage"):].split("\n")[0]
     post_page = net[net.index("export const postPage"):].split("\n")[0]
     # default credentials and redirect handling: the same-origin request the Origin and token checks expect (pen rule 5)
     assert "method: 'POST', body," in post_page and "credentials:" not in post_page and "redirect:" not in post_page
@@ -821,10 +829,25 @@ def test_the_scan_pages_advanced_link_opens_the_new_page():
     page = PAGE.read_text()
     assert '<a href="#/scan/advanced">Advanced: choose range, profile and stages</a>' in page
     assert "/scans/new" not in page
-    assert "import { mountAdvanced } from '/static/ui/analyst/scan/advanced.js';" in page
     mount = page[page.index("export function mount(host, ctx) {"):]
-    assert mount.split("\n")[1].strip().startswith("if (location.hash === '#/scan/advanced') return mountAdvanced(host);")
+    assert mount.split("\n")[1].strip().startswith("if (location.hash === '#/scan/advanced') return advancedPage(host);")
     assert "export function mountAdvanced(host) {" in _adv()
+
+
+def test_n8_page_js_loads_the_advanced_form_only_for_its_route():
+    """T03 N8: advanced.js is a dynamic import, reached only from #/scan/advanced, and a failure to load it is caught there,
+    so a broken advanced.js never takes the Scan page or the top-bar Scan button down (frame.js imports page.js)."""
+    page = PAGE.read_text()
+    assert not re.search(r"^import .*advanced", page, re.M)                    # no static import
+    assert page.count("advanced.js") == 1 and page.count("import('/static/ui/analyst/scan/advanced.js')") == 1
+    adv = _block(page, "function advancedPage(host)")
+    assert "import('/static/ui/analyst/scan/advanced.js')" in adv
+    assert ".then((m) => { if (!gone) handle = m.mountAdvanced(host); })" in adv and ".catch(" in adv
+    assert "return { destroy() { gone = true; handle?.destroy(); } };" in adv
+    assert "/scans/new" not in adv and "innerHTML" not in adv                 # the failure line is built with textContent
+    mount = _block(page, "export function mount(host, ctx)")
+    assert mount.count("advancedPage(") == 1 and "mountAdvanced" not in mount
+    assert page.count("advancedPage(") == 2                                    # its definition and the one call
 
 
 def test_frame_js_reaches_the_page_only_through_the_scan_route():

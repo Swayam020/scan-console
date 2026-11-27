@@ -396,8 +396,8 @@ def test_the_style_uses_tokens_only():
 def test_the_page_imports_only_the_shared_ui_modules():
     page = _page()
     imports = re.findall(r"^import .* from '([^']+)';$", page, re.M)
-    # T03: and its own Advanced form, beside it in the loopback bundle (/static/ui/analyst/ is app/static_analyst/)
-    assert sorted(imports) == ["/static/ui/analyst/scan/advanced.js", "/static/ui/model.js", "/static/ui/net.js"]
+    # T03 N8: its own Advanced form is a dynamic import, only for #/scan/advanced (test_ui_advanced.py), never a static one
+    assert sorted(imports) == ["/static/ui/model.js", "/static/ui/net.js"]
     for ref in imports:
         path = ref.replace("/static/ui/analyst/", "/static_analyst/", 1)
         assert (REPO / "app" / path.lstrip("/")).is_file(), ref
