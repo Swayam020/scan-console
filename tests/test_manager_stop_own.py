@@ -981,3 +981,67 @@ def _still_refused(o, kind):
                 o.m.start_quickstart("start")
         assert str(refused.value) == manager_module.TOOLS_UNCHECKED
         assert o.m.last_stop_failed is not None                     # the record kept
+
+
+# -- SAFETY NEXT 162: the failed stop, marked on disk for the client's LAN console (its own process) ----------------------------
+
+def _marker(run_dir: Path) -> Path:
+    return run_dir / manager_module.STOP_MARKER
+
+
+@KINDS
+def test_next162_a_failed_stop_marks_its_run_folder_until_the_record_drops(kind, qs, runs_root, sent, monkeypatch):
+    """The marker is there exactly while the run is kept as last_stop_failed: an empty plain file, 0600, written in the stop's
+    finally; removed by the read that drops the record (the tools gone). A restart keeps it (option i): fail closed, and true."""
+    o = Own(qs, kind, stop_grace=1)
+    run = o.start({"FAKE_LEAVE_TOOL": "1"})
+    left = tool_pgids(run.run_dir)
+    monkeypatch.setattr(o.m, "_kill_tool_groups", lambda run_dir, **kw: "")      # the group survives
+    assert not _marker(run.run_dir).exists()
+    assert o.m.stop_own(run.run_id) == "not_stopped"
+    o.finished()
+    st = os.lstat(_marker(run.run_dir))
+    assert o.m.last_stop_failed is not None and (st.st_mode & 0o777) == 0o600 and st.st_size == 0
+    assert os.path.isfile(_marker(run.run_dir)) and not os.path.islink(_marker(run.run_dir))
+    assert ScanManager(runs_root, clock=CLOCK).last_stop_failed is None and _marker(run.run_dir).is_file()   # a restart keeps the file
+    for pgid in left:                                                # the operator stops it by hand
+        REAL_KILLPG(pgid, signal.SIGKILL)
+    assert wait_until(lambda: not any(alive(p) for p in left), WAIT)
+    assert _marker(run.run_dir).is_file()                            # no timer: only the read that drops the record
+    assert o.m.failed_stop(run.site, run.run_id) is None and o.m.last_stop_failed is None
+    assert not _marker(run.run_dir).exists()
+    again = o.start()
+    assert o.m.stop_own(again.run_id) == "stopped" and not _marker(again.run_dir).exists()   # a confirmed stop writes none
+
+
+def test_next162_the_marker_never_follows_a_link_and_an_oserror_is_logged_not_raised(tmp_path, caplog):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    target = tmp_path / "elsewhere"
+    target.write_text("keep")
+    _marker(run_dir).symlink_to(target)
+    manager_module._mark_stop_unconfirmed(run_dir)                   # O_NOFOLLOW: ELOOP, logged
+    assert target.read_text() == "keep" and _marker(run_dir).is_symlink()
+    assert "stop-not-confirmed marker was not written (OSError)" in caplog.text
+    manager_module._unmark_stop_unconfirmed(run_dir)                 # the link goes, never its target
+    assert not _marker(run_dir).is_symlink() and target.read_text() == "keep"
+    manager_module._unmark_stop_unconfirmed(run_dir)                 # missing: fine, nothing logged
+    assert "was not removed" not in caplog.text
+    gone = tmp_path / "no-such-folder"
+    manager_module._mark_stop_unconfirmed(gone)                      # ENOENT: logged, never raised
+    assert not gone.exists()
+    _marker(run_dir).mkdir()
+    manager_module._unmark_stop_unconfirmed(run_dir)                 # a folder in its place: unlink refuses, logged
+    assert "stop-not-confirmed marker was not removed" in caplog.text and _marker(run_dir).is_dir()
+
+
+def test_next162_the_marker_is_written_under_the_lock_beside_the_record_and_dropped_with_it():
+    src = Path(manager_module.__file__).read_text()
+    seq = src[src.index("    def _run_stop_sequence("):src.index("    def _set_stop_phase(")]
+    assert seq.index("with self._lock:") < seq.index("if status is None:") < seq.index("self.last_stop_failed = {") \
+        < seq.index("_mark_stop_unconfirmed(run_dir)") < seq.index("return status")
+    assert src.count("_mark_stop_unconfirmed(run_dir)") == 1 and src.count("_unmark_stop_unconfirmed(run_dir)") == 1
+    left = src[src.index("    def _tool_left_locked("):src.index("    def _run_stop_sequence(")]
+    assert "            self.last_stop_failed = None\n            _unmark_stop_unconfirmed(run_dir)" in left
+    assert src.count("self.last_stop_failed = None") == 1
+    assert "os.open(run_dir / STOP_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)" in src

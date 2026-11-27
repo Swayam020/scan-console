@@ -50,6 +50,29 @@ from scanengine.run import RUN_ID_RE, RunState, now_iso, private_mkdir, run_id_o
 from scanengine.site import NAME_RE
 
 LOG = logging.getLogger("scan-console.manager")
+
+# SAFETY NEXT 162 (pen 22:01): the client's LAN console is its own process with its own manager, so it never sees this
+# console's failed-stop record. While a run is kept as `last_stop_failed`, an empty file of this name sits in its run folder:
+# written (never through a link) when the stop fails, removed when the record drops. The LAN feed reads only whether it
+# is there (feedview.stop_unconfirmed). After a restart of this console the record is gone but the file stays: the LAN
+# view keeps saying the stop was not confirmed, which is true (fail closed).
+STOP_MARKER = "stop-not-confirmed"
+
+
+def _mark_stop_unconfirmed(run_dir: Path) -> None:
+    """Create the run's STOP_MARKER, empty, 0600, never following a link; an OSError is logged, never raised."""
+    try:
+        os.close(os.open(run_dir / STOP_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+    except OSError as exc:
+        LOG.warning("run %s: the stop-not-confirmed marker was not written (%s)", run_dir.name, type(exc).__name__)
+
+
+def _unmark_stop_unconfirmed(run_dir: Path) -> None:
+    """Remove the run's STOP_MARKER (a link itself, never its target); missing is fine; an OSError is logged, never raised."""
+    try:
+        (run_dir / STOP_MARKER).unlink(missing_ok=True)
+    except OSError as exc:
+        LOG.warning("run %s: the stop-not-confirmed marker was not removed (%s)", run_dir.name, type(exc).__name__)
 REPO_ROOT = Path(__file__).resolve().parents[1]        # the engine is launched from the repo root
 # the logs a running stage writes, as run-folder globs: a stage that calls several tools, or one
 # tool per target, is tailed at whichever of its logs was written last
@@ -996,6 +1019,7 @@ class ScanManager:
             return {**left, "note": TOOLS_UNCHECKED}
         if not alive:
             self.last_stop_failed = None
+            _unmark_stop_unconfirmed(run_dir)              # NEXT 162: the LAN view's flag drops with the record
             return None
         return {**left, "note": TOOL_LEFT_RUNNING}
 
@@ -1130,6 +1154,8 @@ class ScanManager:
                     # cannot be checked (N-3)
                     self.last_stop_failed = {**(record or self._stop_record(slot)),
                                              "launched": _tools_launched(run_dir)}
+                    # NEXT 162: under the same lock, so a phase read can never drop the record before the file is there
+                    _mark_stop_unconfirmed(run_dir)
         return status
 
     def _set_stop_phase(self, slot: dict, phase: str) -> None:

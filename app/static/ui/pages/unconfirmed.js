@@ -10,6 +10,8 @@ export const UNCONF = 'The scan did not confirm it stopped';                  //
 export const END_UNCONF = 'Did not confirm it stopped';                      // the run's status word beside a date
 export const WHY_UNCONF = 'the scan did not confirm it stopped, so known vulnerabilities are not checked';
 export const NOTE_UNCONF = 'Its tools may still be running: stop it by hand, as the note at the top says. What it found so far is shown; what it did not reach is not checked, never none.';
+// SAFETY NEXT 162 (pen 22:03): the client's LAN view has no note at the top and no way to stop a scan: no by-hand half there
+export const NOTE_UNCONF_LAN = 'Its tools may still be running. What it found so far is shown; anything it did not reach reads not checked.';
 export const STOPPING = 'The scan is stopping';                              // uistop's "Stopping…" while the POST is out
 export const END_STOPPING = 'Stopping…';
 export const WHY_STOPPING = 'the scan is stopping, so known vulnerabilities are not checked';
@@ -96,7 +98,8 @@ export const unconfirmed = (ctx) => Boolean((typeof ctx?.stopFailed === 'functio
 /** true while a Stop's answer is still coming (and not already failed) */
 export const stopping = (ctx) => !unconfirmed(ctx) && Boolean((typeof ctx?.stopping === 'function' && ctx.stopping()) || shown(HALTING) || (ctx && !ctx.lan && slot.stopping));
 /** the word set while a Stop is out anywhere (failed first), else null */
-export const said = (ctx) => (unconfirmed(ctx) ? U : stopping(ctx) ? S : null);
+const UL = { ...U, note: NOTE_UNCONF_LAN };                                   // NEXT 162: LAN's set, only its note differs
+export const said = (ctx) => (unconfirmed(ctx) ? (ctx?.lan ? UL : U) : stopping(ctx) ? S : null);
 export const heldSaid = said;   // the name History / Reports (ui-3) first read; the same function
 /** a run a Stop out may be about: every site's NEWEST run, whatever its state (fail closed). r5 (ui-3 B1 r3 read MUST-1): a stop
  *  fails when its tools are not gone, and manager.py _stop_sequence says so before it reads the run's state, so the failed run may

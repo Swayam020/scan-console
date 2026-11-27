@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 import live_fixture
 import ui_fixture
 from app import feedview, web_ui
+from app import manager as manager_module
 from app.feedview import BEING, CHECKED, NOT_CHECKED, WAITING, FileMemo, snapshot
 from app.main import create_app
 from app.manager import ScanManager
@@ -571,7 +572,7 @@ def test_the_live_feed_on_the_fake_engine_ends_equal_to_the_finished_snapshot(tm
 
 
 # -- LAN live (LAN-LIVE-26N): the same rules, through the LAN allow-list only ----------------------------
-LAN_LIVE_TOP_EXTRA = {"progress", "cursor"}
+LAN_LIVE_TOP_EXTRA = {"progress", "cursor", "stop_unconfirmed"}   # SAFETY NEXT 162: the one stop flag, a bool
 LAN_PROGRESS_KEYS = {"step_name", "step_pct", "step_over"}
 
 
@@ -580,6 +581,7 @@ def lan_walk(body: dict) -> None:
     `cursor` is the hash, and everything else is the finished-run allow-list."""
     from test_feedview_lan import LAN_TOP as LITERAL_TOP, _walk_keys
     assert set(body) <= LITERAL_TOP | LAN_LIVE_TOP_EXTRA, set(body) - LITERAL_TOP
+    assert body.get("stop_unconfirmed") in (True, False)                      # NEXT 162: always there on LAN, a bool only
     if "progress" in body:
         assert set(body["progress"]) == LAN_PROGRESS_KEYS
         assert body["progress"]["step_name"] in feedview.STEP_WORDS | {None}
@@ -693,3 +695,22 @@ def test_no_planted_string_reaches_a_live_lan_body(tmp_path, make_app, live_rout
         for word in ("zz-planted", ui_fixture.SCANNER_IP, "naabu", "estimate_s", "versions.json", str(tmp_path)):
             assert word not in text, word
     lan_walk(first.json())
+
+
+# -- SAFETY NEXT 162: the LAN feed's one stop flag ---------------------------------------------------------------------------
+
+def test_next162_the_lan_feed_says_whether_the_stop_was_confirmed_and_the_loopback_feed_is_unchanged(tmp_path, make_app):
+    """The loopback console marks a failed stop in the run folder (manager.STOP_MARKER); the LAN feed carries only whether that
+    file is there, as `stop_unconfirmed`, a bool (no content, no path); the loopback feed has no such key. The LAN body's cursor
+    changes with it, so a since= poll sees the flag land."""
+    run_dir = plant_live(tmp_path, 5, state="stopped", stages=_stages(5))
+    lan, local = make_app(lan=True), make_app()
+    before = feed(lan).json()
+    assert before["stop_unconfirmed"] is False and "stop_unconfirmed" not in feed(local).json()
+    (run_dir / manager_module.STOP_MARKER).write_bytes(b"")
+    after = feed(lan, f"?since={before['cursor']}").json()
+    assert after["stop_unconfirmed"] is True and after["cursor"] != before["cursor"] and after.get("unchanged") is not True
+    lan_walk(after)
+    assert "stop_unconfirmed" not in feed(local).json()                       # loopback: its own slot, never this key
+    (run_dir / manager_module.STOP_MARKER).unlink()
+    assert feed(lan).json()["stop_unconfirmed"] is False

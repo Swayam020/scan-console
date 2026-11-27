@@ -5,6 +5,7 @@
 // detected networks (model.networksOf); the share is the feed's own estimate (state.progress), labelled as one. The feed gives
 // pages no step share, rate or time left, so none is drawn. It repaints at most once per 250 ms, and only when the feed changes.
 import { createScene } from './scene.js';
+import { CHECKING } from '../../pages/unconfirmed.js';
 const STEP_SHORT = { discover: 'Find devices', ports: 'Open ports', versions: 'Services', smb: 'File sharing', web: 'Web pages', tls: 'Encryption',
   ssh: 'Remote sign-in', wazuh: 'Monitoring', vulns: 'Known CVEs', analyse: 'Findings', analyst: 'Notes', report: 'Report' };   // no score is shown: 'Findings' (rehearsal Q6)
 const BIG = { 'at-big': 104, 'at-big md': 76, 'at-big sm': 54 };
@@ -62,6 +63,8 @@ export function mount(el, feed, ctx) {
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07: no "looking" line while the Stop says it is stopping or not confirmed
     if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : 'None found'}</p>`);
   }
+  // NEXT 162: true while the frame's slot has not answered its first read (fails closed only where the frame passes slotRead)
+  const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();
   function stepCard() {
     const s = feed.state, isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', rs = s.run.state;
     const t = M.totals(s), n = t.devices;
@@ -70,9 +73,12 @@ export function mount(el, feed, ctx) {
     // SAFETY T07 (pen ruling 2 on T06b): while the Stop says the scan did not confirm it stopped, the card says so too, never "Scan stopped"
     // (the feed can read stopped while the tools run on); the one source is the Stop's own line (frame.js's stopFailed, loopback only)
     const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());   // halting: rehearsal Q6, the Stop's stopping lines
-    hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting); hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);
-    set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : isLive ? (s.phase.total ? `Live, step ${s.phase.step} of ${s.phase.total}` : 'Live') : ended ? endWord : 'Waiting to start'));
-    set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : M.clientPhase(s)));
+    // SAFETY NEXT 162 (pen 23:1x, ui-3's Phase F): before the first slot read answers, an unread slot is not "no failed stop": the
+    // card says "Checking…" (r6's CHECKING, as the bar), never Finished, Stopped or "Scan complete"; the frame passes slotRead (LAN: true)
+    const checking = !unconfirmed && !halting && checkingSlot();
+    hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking); hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);
+    set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ? (s.phase.total ? `Live, step ${s.phase.step} of ${s.phase.total}` : 'Live') : ended ? endWord : 'Waiting to start'));
+    set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
     gateText.hidden = !isLive && !ended;
     if (isLive) fitBig(s.progressKnown === false ? 'Scanning' : `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`);
     else if (ended) fitBig(`${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}`, true);
@@ -106,11 +112,13 @@ export function mount(el, feed, ctx) {
     hud.stub.hidden = !showStub;
     // SAFETY T07 (T07 review SHOULD-4): the run-again half is loopback only: the client view cannot start a scan
     // SAFETY T07b (T07 MUST-1): while the stop is not confirmed, no "ended" clause and no run-again half under the red alarm
-    if (showStub) set(hud.stub, M.matchingRan(s) ? '<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() ? '<b>Not checked for known vulnerabilities.</b>'
+    // NEXT 162 (bundle read): nor while a Stop is out or before the first slot read (the run's own state may be a failed stop's)
+    if (showStub) set(hud.stub, M.matchingRan(s) ? '<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'
       : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);
   }
   function stepStrip() {
     const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle', unconfirmed = Boolean(ctx.stopFailed?.());   // T07b MUST-1
+    const checking = !unconfirmed && checkingSlot();                                     // NEXT 162: a stopped step before the first read
     hud.steps.hidden = !s.stages.length;                     // no stage list (the client view): the step card's sentence says the step
     if (!s.stages.length) return;
     const dur = (a, b) => { const d = Math.max(0, Math.round(b - a)); return `${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}`; };
@@ -120,7 +128,7 @@ export function mount(el, feed, ctx) {
       const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);
       const word = noResult ? 'no result' : st.state === 'done' ? (st.started_t != null && st.finished_t != null ? `done in ${dur(st.started_t, st.finished_t)}` : 'done')
         : st.state === 'running' ? (s.step ? s.step.replace(/^this step (is )?/, '') : 'working now') : st.state === 'failed' ? 'could not finish' : st.state === 'skipped' ? 'skipped'
-          : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
+          : st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') : st.state === 'partial' ? 'partly done' : ended ? 'not run' : 'waiting';
       const k = noResult ? 'wait' : ['done', 'running', 'failed', 'partial'].includes(st.state) ? st.state : 'wait';
       return `<li class="at-st ${k}" title="${esc(`${full}: ${word}`)}"><b>${esc(short)}</b><i></i><span>${esc(word)}</span></li>`;
     }).join('');

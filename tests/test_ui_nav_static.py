@@ -46,7 +46,7 @@ def test_the_lan_view_has_no_scan_no_stop_and_no_platform_group():
     assert "(!Object.hasOwn(PAGES, route) && route !== 'scan')" in r                    # NIT-3: #/toString is no page
     assert "if (LAN || !boot.site || !boot.run || !$('#scan-btn')) return;" in frame          # Stop: loopback only, unchanged
     shell = SHELL.read_text()
-    assert '{% if not readonly %}<button class="btn primary" id="scan-btn">' in shell
+    assert '{% if not readonly %}<button class="btn primary" id="scan-btn" disabled>' in shell   # NEXT 162: off until page.js reads
     assert '{% else %}<span class="cv">Client view<i>read only</i></span>{% endif %}' in shell
 
 
@@ -138,7 +138,7 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
     assert '<span class="ui-stop-line bad" data-stop-line="failed" hidden>The scan did not confirm it stopped</span>' in stop   # the one source, word for word
     assert ("const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]')]"
-            ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN }));") in frame   # T06b-3: the note counts too; T07d: the slot too
+            ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN })) || lanUnconfirmed();") in frame   # T06b-3: the note counts too; T07d: the slot too
     u = frame[frame.index("function updateStatus() {"):]
     assert u.index("if (stopFailed()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
@@ -205,13 +205,14 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     one source as the bar), and the frame tells Live when that line changes, since a failed stop changes no feed field."""
     frame, live = FRAME.read_text(), (UI / "dash/atlas/main.js").read_text()
     css = (UI / "dash/atlas/style.css").read_text()
-    assert "viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping });" in frame
+    assert ("viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }) });"
+            in frame)   # NEXT 162: + slotRead
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
     assert "function stopSignal() {\n  updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();" in frame   # T07d: the observer's work, one function
     assert "const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
-    assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : isLive ?" in live
-    assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : M.clientPhase(s)));" in live
-    assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting);" in live      # no live pulse beside a failed stop or while stopping
+    assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ?" in live   # + NEXT 162
+    assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live
+    assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in live      # no live pulse beside a failed stop or while stopping
     assert "hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);" in live   # T07 NIT-1
     assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); }," in live
     assert ".at-pill.bad { color: var(--bad); } .at-pill.bad i { background: var(--bad); }" in css
@@ -248,10 +249,10 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     mapjs, model = (UI / "pages/map.js").read_text(), (UI / "model.js").read_text()
     css = (UI / "dash/atlas/style.css").read_text()
     # MUST-1: the stub and the strip follow the same source as the pill (frame.js stopFailed through ctx)
-    assert ("if (showStub) set(hud.stub, M.matchingRan(s) ? '<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() ? '<b>Not checked for known vulnerabilities.</b>'\n"
+    assert ("if (showStub) set(hud.stub, M.matchingRan(s) ? '<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? '<b>Not checked for known vulnerabilities.</b>'\n"
             "      : `<b>Not checked for known vulnerabilities.</b> ${esc(M.capFirst(M.uncheckedWhy(s)))}.${M.ON_LAN ? '' : ' Run a full scan to see them.'}`);") in live
     assert "const s = feed.state, ended = !s.phase.live && s.run.state !== 'idle', unconfirmed = Boolean(ctx.stopFailed?.());" in live
-    assert ": st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : 'stopped') :" in live
+    assert ": st.state === 'stopped' ? (unconfirmed ? 'stop not confirmed' : checking ? 'checking…' : 'stopped') :" in live   # + NEXT 162
     # SHOULD-2
     assert "const noResult = st.name === 'vulns' && ['done', 'partial'].includes(st.state) && Boolean(s.coverage?.vulns) && M.matchingDone(s) && !M.matchingRan(s);" in live
     # SHOULD-1: the rail, re-seeded when the Stop's line changes and no device is in
@@ -333,7 +334,8 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     code = _code(frame)
     unc = (UI / "pages/unconfirmed.js").read_text()
     # the one signal, by ui-2's names (5b8e8681): read, unconfirmed, stopping; readSlot never reads on LAN
-    assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping, END_STOPPING } from './pages/unconfirmed.js';" in frame
+    assert ("import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
+            "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "export function readSlot(ctx, then) {" in unc and "if (!ctx || ctx.lan) return stop;" in unc
     assert "export const unconfirmed = (ctx) =>" in unc and "export const stopping = (ctx) =>" in unc
     # r4 (review f8c867ab SHOULD-1): the reader reads every SLOT_MS for as long as it is mounted; again() reads at once
@@ -342,7 +344,7 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     assert "stop.again = () => { if (me.gone) return; clearTimeout(timer); timer = 0; read(); };" in unc
     # ORed into the frame's own tests, whatever the shown run's state (T07d c), and never on LAN
     assert "const slotHeld = () => !LAN;" in frame
-    assert ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN }));" in frame
+    assert ".some((l) => !l.hidden)\n  || (slotHeld() && slotFailed({ lan: LAN })) || lanUnconfirmed();" in frame
     assert ".some((l) => !l.hidden)\n  || (slotHeld() && slotStopping({ lan: LAN }));" in frame
     assert code.count("slotFailed(") == 2 and code.count("slotStopping(") == 2   # the two tests and the tick (T07d c)
     # mounted on loopback with a shown run, after the Stop; read at mount; a tick looks at the signal itself (the reading is shared)
@@ -356,7 +358,7 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     after = _fn(frame, "function afterLoad(first) {")
     assert after.index("if (!feed.state.phase.live) slotWatch?.again();") < after.index("if (first) { render(); return; }")
     moved = _fn(frame, "function stopMoved() {")
-    assert "const was = stopKey; stopKey = `${stopFailed()}|${stopping()}`;" in moved
+    assert "const was = stopKey; stopKey = `${stopFailed()}|${stopping()}|${slotRead({ lan: LAN })}`;" in moved   # NEXT 162
     # a change redraws what follows the Stop and asks this tab's Stop to read the state route now (its by-hand note)
     assert "function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }" in frame
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
@@ -406,10 +408,11 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     take ui-2's words (pages/unconfirmed.js said / whyNot), and the drawer drops its scan hint then; the ledger repaints on a change."""
     frame, ledger = FRAME.read_text(), (UI / "ledger.js").read_text()
     dev = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
-    assert "const held = said(PAGE_CTX);" in dev
+    assert "const held = heldWords(PAGE_CTX);" in dev          # NEXT 162: r7's words(): said(), else CHECKING before the first slot read
     assert "Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>" in dev
     assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
-    assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping, END_STOPPING } from './pages/unconfirmed.js';" in frame
+    assert ("import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, "
+            "CHECKING } from './pages/unconfirmed.js';") in frame
     assert "import { whyNot } from './pages/unconfirmed.js';" in ledger
     assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)
     assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in ledger
@@ -427,10 +430,11 @@ def test_safety_t07d_b_the_bar_says_stopping_while_a_stop_has_not_answered():
     The failed test comes first (red wins), the feed's words only after both."""
     frame = FRAME.read_text()
     u = frame[frame.index("function updateStatus() {"):frame.index("\n}\n", frame.index("function updateStatus() {"))]
-    assert u.index("if (stopFailed()) {") < u.index("if (stopping()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")
-    blk = u[u.index("if (stopping()) {"):u.index("const word = ")]
-    assert "$('#status-text').innerHTML = `${statusDot('stopped')}${END_STOPPING}`;" in blk
-    assert "$('#status-text').title = END_STOPPING; $('#status-text').setAttribute('aria-label', END_STOPPING);" in blk
+    held = "const held = stopping() ? END_STOPPING : slotRead({ lan: LAN }) ? '' : CHECKING;"   # NEXT 162: one branch, two holds
+    assert u.index("if (stopFailed()) {") < u.index(held) < u.index("if (held) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")
+    blk = u[u.index("if (held) {"):u.index("const word = ")]
+    assert "$('#status-text').innerHTML = `${statusDot(held === CHECKING ? 'idle' : 'stopped')}${held}`;" in blk
+    assert "$('#status-text').title = held; $('#status-text').setAttribute('aria-label', held);" in blk
     assert "$('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;" in blk
     unc = (UI / "pages/unconfirmed.js").read_text()
     stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
@@ -472,3 +476,139 @@ def test_safety_t07d_d_an_update_while_a_read_is_out_reads_once_more_when_it_lan
     reread = poll.index("    if (again && !inflight) { again = false; poll(); return; }\n")
     assert lands < poll.index("    if (gone) return;", lands) < reread < poll.index("const out = ")   # after the read, before the schedule
     assert stop.count("again = true;") == 1 and stop.count("again = false;") == 2   # its declaration and the re-read
+
+
+def test_safety_next162_the_lan_view_reads_the_feeds_stop_flag_and_follows_the_feed_through_the_gap():
+    """NEXT 162 (pen 22:01): the client's LAN view read a failed stop as "Scan stopped" (no Stop, no slot there). Its feed now
+    carries stop_unconfirmed (feedview, from the loopback console's marker); feed.js keeps it in meta, false when missing; the frame's
+    stopFailed ORs it on LAN only, so the bar and every page that honours stopFailed/said say the stop was not confirmed. No by-hand
+    note (LAN mounts no uistop). The LAN frame follows the feed for LAN_SETTLE_MS after it first sees the run ended (on the change
+    or at load), so a flag landing in the stop's tail is read; a flag change redraws the pages once. Loopback polling is unchanged."""
+    frame = FRAME.read_text()
+    code = _code(frame)
+    feedjs = (UI / "feed.js").read_text()
+    assert "    stop_unconfirmed: lan && snap.stop_unconfirmed === true," in feedjs
+    assert "    meta.stop_unconfirmed = lan && snap.stop_unconfirmed === true;" in feedjs
+    assert "const lanUnconfirmed = () => LAN && feed.meta.stop_unconfirmed === true;" in frame
+    assert code.count("lanUnconfirmed()") == 4            # stopFailed, afterLoad (twice), boot
+    # loopback: `LAN &&` keeps following() exactly as before; LAN: the settle window
+    assert ("const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live || "
+            "(LAN && Date.now() < lanSettleUntil) : LIVE.includes(boot.run.state));") in frame
+    assert code.count("lanSettleUntil = Date.now() + LAN_SETTLE_MS") == 2
+    after = _fn(frame, "function afterLoad(first) {")
+    lan = after[after.index("  if (LAN) {"):after.index("  stopBox?.update();")]
+    assert "const live = feed.state.phase.live; if (lanWasLive && !live) lanSettleUntil = Date.now() + LAN_SETTLE_MS; lanWasLive = live;" in lan
+    assert "if (lanUnconfirmed() !== lanFlag) { lanFlag = lanUnconfirmed(); render(); return; }" in lan
+    boot = frame[frame.index("mountStop(); mountSlot();\n"):]
+    assert boot.index("if (LAN && boot.snapshot) {") < boot.index("if (following()) setTimeout(poll, POLL_MS);")
+    assert ("lanWasLive = feed.state.phase.live; lanFlag = lanUnconfirmed(); if (!lanWasLive) lanSettleUntil = Date.now() + LAN_SETTLE_MS;"
+            in boot)
+    # the window outlasts the stop sequence's tail after the engine exits (proc.wait 10 s + TOOLS_GONE_WAIT) by two polls
+    settle = int(re.search(r"const LAN_SETTLE_MS = (\d+);", frame).group(1))
+    poll_ms = int(re.search(r"const POLL_MS = (\d+),", frame).group(1))
+    mgr = (REPO / "app/manager.py").read_text()
+    gone = float(re.search(r"^TOOLS_GONE_WAIT = ([\d.]+)", mgr, re.M).group(1))
+    assert "proc.wait(timeout=10)" in mgr and settle / 1000 >= 10 + gone + 2 * poll_ms / 1000, (settle, gone, poll_ms)
+    # no by-hand note on LAN: the note lives in uistop (the analyst bundle LAN never mounts); the bar's red line is STOP_FAILED
+    assert "kill -INT" not in frame and "engine.pid" not in frame
+
+
+def test_safety_next162_b_the_bar_says_checking_until_the_first_slot_read_answers():
+    """Pen 22:35 (ui-2's r7 browser check, t08b-r7/r7-never-analyst.png): on a stopped run, before the first slot read, the bar said
+    "Scan stopped": slotFailed read the unread slot as false. Off LAN, until slotRead() the bar says r6's CHECKING ("Checking…"),
+    never stopped, ended or complete; red (stopFailed) still wins, then "Stopping…", then the hold, then the feed's words. A read that
+    never answers or always errs keeps answered false (r6: set only on a good answer), so the bar stays held. LAN: slotRead is
+    true there, so the bar is unchanged. The first answer moves stopKey, so slotMoved redraws the bar at once. Still four band
+    writes (the r11 pin's count): the hold shares the stopping write, with statusDot, never the live-dot."""
+    frame = FRAME.read_text()
+    u = _fn(frame, "function updateStatus() {")
+    assert "const held = stopping() ? END_STOPPING : slotRead({ lan: LAN }) ? '' : CHECKING;" in u
+    assert frame.count("$('#status-text').innerHTML") == 4 == u.count("$('#status-text').innerHTML")   # all in updateStatus (r11)
+    assert u.index("if (stopFailed()) {") < u.index("const held = ") < u.index("<span class=\"live-dot\"></span>")
+    unc = (UI / "pages/unconfirmed.js").read_text()
+    assert "export const CHECKING = 'Checking…';" in unc
+    assert "export const slotRead = (ctx) => Boolean(ctx && (ctx.lan || answered));" in unc
+    rd = unc[unc.index("function read() {"):unc.index("\n}\n", unc.index("function read() {"))]
+    assert rd.index("if (!next) { after(); return; }") < rd.index("const first = !answered; answered = true;")   # an unread answer: still unread
+    assert "}, () => { busy = false; after(); });" in rd and rd.count("answered = true") == 1                    # an error: still unread
+    assert "stopKey = `${stopFailed()}|${stopping()}|${slotRead({ lan: LAN })}`;" in frame
+
+
+def test_safety_next162_c_the_scan_button_ships_off_and_only_its_first_good_read_frees_it():
+    """Pen 22:5x: for ~0.8 s while the modules load, the template's Scan button read enabled (no handler yet, inert). It ships
+    disabled; page.js's wireButton holds it (disabled = true) and paint() frees it only from a good read of the state route. If the
+    scan page fails to load, the frame frees it only to say so (its toast), never to start a scan."""
+    shell = (REPO / "app/templates/ui.html").read_text()
+    assert shell.count('id="scan-btn"') == 1 and '<button class="btn primary" id="scan-btn" disabled>' in shell
+    page = (REPO / "app/static_analyst/scan/page.js").read_text()
+    wire = page[page.index("export function wireButton(btn, ctx) {"):page.index("\n}\n", page.index("export function wireButton(btn, ctx) {"))]
+    assert "  btn.disabled = true;" in wire
+    assert "  topBtn.disabled = !ready || pending || running || failed || stopping;" in page
+    frame = FRAME.read_text()
+    assert ("  else if (scan) { scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> "
+            "Reload to try again.')); }") in frame
+    assert frame.count("scan.disabled = false") == 1 and "scan-btn').disabled = false" not in frame
+
+
+def test_safety_next162_d_lives_card_and_strip_say_checking_until_the_first_slot_read():
+    """Pen 23:1x (ui-3's Phase F, b1/r5/fbffedad-baseline): before the first slot read, Live's HUD showed "Finished" and "Scan
+    complete" (it read only stopFailed/stopping). Off LAN the frame passes slotRead; until it is true the pill and the title say
+    CHECKING ("Checking…"), the pill is not 'on', and a stopped step reads "checking…", never Finished/Stopped/complete. Red and
+    Stopping still win. LAN: slotRead is true there. The frame's stopKey moves on the first answer, so stopChanged() redraws it."""
+    live = (UI / "dash/atlas/main.js").read_text()
+    assert "import { CHECKING } from '../../pages/unconfirmed.js';" in live
+    assert "  const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();" in live
+    card = live[live.index("  function stepCard() {"):live.index("  function stepStrip() {")]
+    assert "const checking = !unconfirmed && !halting && checkingSlot();" in card
+    assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in card
+    assert ("set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : checking ? CHECKING : isLive ? "
+            in card)
+    assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in card
+    strip = live[live.index("  function stepStrip() {"):]
+    assert "    const checking = !unconfirmed && checkingSlot();" in strip
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); }," in live
+    assert "slotRead: () => slotRead({ lan: LAN }) });" in FRAME.read_text()
+
+
+def test_safety_next162_e_the_lan_note_never_says_stopped_ended_or_by_hand():
+    """Pen 22:03: on LAN, a failed stop's note (Home's lede, said(ctx).note) said "stop it by hand, as the note at the top says"; the
+    client's view has no note at the top and no Stop. On ctx.lan said() gives UL: U with only its note changed. The note never says
+    stopped, ended, finished or by hand; the loopback note is unchanged."""
+    unc = (UI / "pages/unconfirmed.js").read_text()
+    lan_note = "Its tools may still be running. What it found so far is shown; anything it did not reach reads not checked."
+    assert f"export const NOTE_UNCONF_LAN = '{lan_note}';" in unc
+    assert not re.search(r"stopped|ended|finish|by hand|kill|engine\.pid|note at the top", lan_note, re.I)
+    assert "export const NOTE_UNCONF = 'Its tools may still be running: stop it by hand, as the note at the top says." in unc
+    assert "const UL = { ...U, note: NOTE_UNCONF_LAN };" in unc
+    assert "export const said = (ctx) => (unconfirmed(ctx) ? (ctx?.lan ? UL : U) : stopping(ctx) ? S : null);" in unc
+    assert unc.count("NOTE_UNCONF_LAN") == 2
+    for key in ("head", "end", "why", "step", "first", "how", "change"):      # the rest of U carries no by-hand words either
+        m = re.search(r"const U = \{(.*?)\};", unc, re.S)
+        assert m and "by hand" not in m.group(1).replace("note: NOTE_UNCONF", ""), key
+    home = (UI / "pages/home.js").read_text()
+    assert "${W().note}" in home                       # Home's lede reads the note through said(): LAN gets UL's
+
+
+def test_safety_next162_f_the_drawer_the_map_card_and_lives_stub_hold_before_the_first_read():
+    """Bundle read (pen 23:4x): three more sites said "this scan ended before the check ... ran" from model.uncheckedWhy with no
+    first-read hold: the device drawer (said() only, so before the slot's first read it also added "The next full scan will check
+    it."), the Network map's device card (unwrapped M.uncheckedWhy, so also under a slot-only failed Stop), and Live's
+    vulnerability stub (atlas: held only on ctx.stopFailed). Drawer: r7's words() (CHECKING's why, and no scan hint). Map card:
+    whyNot(ctx, M, s) on PAGE_CTX (lan: LAN, so the LAN view is never held). Atlas: also on stopping and checkingSlot()."""
+    frame = FRAME.read_text()
+    dev = frame[frame.index("function openDevice(id) {"):frame.index("\n}\n", frame.index("function openDevice(id) {"))]
+    assert "const held = heldWords(PAGE_CTX);" in dev and "said(" not in _code(dev)
+    assert "${LAN || held ? '' : ' The next full scan will check it.'}" in dev          # held is truthy before the read: no hint
+    unc = (UI / "pages/unconfirmed.js").read_text()
+    assert "export const words = (ctx) => said(ctx) ?? (slotRead(ctx) ? null : C);" in unc
+    assert "const C = { end: CHECKING, why: CHECKING_WHY," in unc
+    mp = (UI / "pages/map.js").read_text()
+    assert "import { whyNot } from './unconfirmed.js';" in mp
+    assert "probs = `<p class=\"steel\">Not checked: ${esc(whyNot(ctx, M, s))}.</p>`;" in mp
+    assert "uncheckedWhy" not in _code(mp)
+    assert "viz = mod.mount(host, feed, PAGE_CTX);" in frame and "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN," in frame
+    at = (UI / "dash/atlas/main.js").read_text()
+    assert ("'<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? "
+            "'<b>Not checked for known vulnerabilities.</b>'") in at
+    assert _code(at).count("M.uncheckedWhy(") == 1                                  # only the stub's own last branch
+    assert "const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();" in at

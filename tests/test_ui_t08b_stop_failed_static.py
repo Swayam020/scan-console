@@ -23,7 +23,7 @@ def test_t08b_words_are_the_stops_own_and_say_no_end():
     assert "export const UNCONF = 'The scan did not confirm it stopped';" in u
     assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
     words = re.findall(r"'([^']*)'", re.sub(r"//[^\n]*", "", u[u.index("export const UNCONF"):u.index("const FAILED")]))
-    assert len(words) == 16      # 8 constants + 4 literal words in each set
+    assert len(words) == 17      # 9 constants (NEXT 162: + NOTE_UNCONF_LAN, checked below like the rest) + 4 literal words in each set
     for w in words:   # "did not confirm it stopped" is the bar's own phrase; nothing else may say an end word
         assert not BANNED.search(w.replace("confirm it stopped", "")), w
     for w in ("head", "end", "why", "note", "step", "first", "how", "change"):     # both word sets carry every word
@@ -44,7 +44,7 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
             " || (ctx && !ctx.lan && slot.failed));") in u
     assert ("export const stopping = (ctx) => !unconfirmed(ctx) && Boolean((typeof ctx?.stopping === 'function' && ctx.stopping())"
             " || shown(HALTING) || (ctx && !ctx.lan && slot.stopping));") in u
-    assert "export const said = (ctx) => (unconfirmed(ctx) ? U : stopping(ctx) ? S : null);" in u
+    assert "export const said = (ctx) => (unconfirmed(ctx) ? (ctx?.lan ? UL : U) : stopping(ctx) ? S : null);" in u
     assert "export const heldSaid = said;" in u
     # MUST-1: no "this run" narrowing. r5 (ui-3 B1 r3 read MUST-1): a stop fails when its tools are not gone, before the manager reads
     # the run's state, so the failed run may read done or partial: every site's NEWEST run is held, whatever its state
