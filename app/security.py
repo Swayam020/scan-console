@@ -43,6 +43,41 @@ TOKEN_ERROR = "missing or wrong form token"
 READ_ONLY = "this console is read-only"
 AUTH_REQUIRED = "password required"
 AUTH_REALM = 'Basic realm="scan-console"'
+
+# 33-client-login-refused (batch 3, pen Q4): a browser's own navigation to the LAN view gets the refusal as a page around the same
+# words; scripts, fetches and tests (Accept without text/html) keep the one plain line. Constant: no site, address, result or
+# request value is in it, and it loads nothing (the stylesheets sit behind the password), so its own policy allows inline style only.
+_REFUSAL_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · Scan Console</title><style>
+body{{margin:0;background:#f6f4ee;color:#16181d;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}}
+main{{max-width:620px;padding:40px}} .brand{{font:600 26px/1 Georgia,serif;display:flex;gap:10px;align-items:center;margin-bottom:120px}}
+.brand i{{width:14px;height:14px;background:#d9f54a;display:inline-block}} .eyebrow{{color:#5b616e;font-size:14px}}
+h1{{font:700 clamp(40px,8vw,72px)/1.05 Georgia,serif;margin:8px 0 18px;letter-spacing:-.02em}}
+h1 span{{background:linear-gradient(transparent 62%,#d9f54a 62%)}} p{{margin:0 0 14px;color:#3b404b;font-size:18px}}
+.small{{font-size:14px;color:#5b616e;max-width:430px}} .row{{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:26px}}
+a.btn{{background:#d9f54a;color:#16181d;font-weight:650;text-decoration:none;padding:13px 20px;border-radius:999px}}
+a.btn:focus-visible{{outline:2px solid #16181d;outline-offset:3px}} code{{font:14px ui-monospace,Menlo,monospace;color:#5b616e}}
+</style></head><body><main><div class="brand"><i></i>Scan Console</div>
+<div class="eyebrow">Client view · read only</div><h1><span>{title}</span></h1><p>{lead}</p><p class="small">{small}</p>
+<div class="row"><a class="btn" href="/ui">{action}</a><code>{status} · {word}</code></div></main></body></html>"""
+_REFUSAL_PAGES = {
+    401: _REFUSAL_PAGE.format(
+        title="Password required.", word=AUTH_REQUIRED, status=401, action="Reload and try again",
+        lead="This is your security team's read-only view of the network scan. Ask them for the password, then reload this page "
+             "and enter it when your browser asks.",
+        small="Nothing about the network is shown until the password is accepted. Any user name works; only the password is checked.",
+    ).encode("utf-8"),
+    403: _REFUSAL_PAGE.format(
+        title="Read only.", word=READ_ONLY, status=403, action="Back to the client view",
+        lead="This is your security team's read-only view of the network scan. It shows the results; it cannot start, stop or "
+             "change anything here.",
+        small="Your security team starts and stops scans from its own console.",
+    ).encode("utf-8"),
+}
+_REFUSAL_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; "
+                                               "frame-ancestors 'none'"}
+
 NOT_FOUND = "not found"
 LAN_METHODS = ("GET", "HEAD")
 # The client view's whole surface on the LAN instance (UI-MOVE-2 a, UI-MOVE-3, N8, B2): anchored,
@@ -168,7 +203,7 @@ class BasicPassword:
     async def __call__(self, scope: dict, receive, send) -> None:
         if scope["type"] == "http" and not _basic_ok(Headers(scope=scope), self.password):
             await _refuse(scope, receive, send, 401, AUTH_REQUIRED,
-                          headers={"WWW-Authenticate": AUTH_REALM})
+                          headers={"WWW-Authenticate": AUTH_REALM}, page=True)
             return
         await self.app(scope, receive, send)
 
@@ -197,7 +232,7 @@ class ReadOnlyLan:
                 await WebSocketClose(code=status.WS_1008_POLICY_VIOLATION)(scope, receive, send)
             return
         if scope["method"] not in LAN_METHODS:
-            await _refuse(scope, receive, send, 403, READ_ONLY)
+            await _refuse(scope, receive, send, 403, READ_ONLY, page=True)
             return
         path = scope["path"]
         if path == "/":
@@ -233,8 +268,13 @@ def _basic_ok(headers: Headers, password: str | None) -> bool:
 
 
 async def _refuse(scope: dict, receive, send, status_code: int, message: str,
-                  headers: dict | None = None) -> None:
-    """One line of plain text, no template: a refused request should cost nothing."""
+                  headers: dict | None = None, page: bool = False) -> None:
+    """One line of plain text, no template: a refused request should cost nothing. With `page` (the LAN view's 401 and its
+    read-only 403 only), a browser's own navigation (Accept names text/html) gets the same words as a constant page instead."""
+    if page and status_code in _REFUSAL_PAGES and "text/html" in Headers(scope=scope).get("accept", ""):
+        await Response(_REFUSAL_PAGES[status_code], status_code=status_code, media_type="text/html; charset=utf-8",
+                       headers={**(headers or {}), **_REFUSAL_HEADERS})(scope, receive, send)   # the page's own headers win (33 review NIT-1)
+        return
     await PlainTextResponse(message, status_code=status_code, headers=headers)(scope, receive, send)
 
 

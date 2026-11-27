@@ -48,7 +48,7 @@ def test_31_not_checked_is_never_zero_or_nothing_found_and_unsure_levels_say_so(
     assert "if (st === 'fragile') probs = '<span class=\"in-mute\">left alone on purpose: not probed</span>';" in code
     assert "${p.unsure ? ` · ${fmt(p.unsure)} not confirmed` : ''}" in code                     # T07 review SHOULD-2 / MUST-2: said as such
     assert "M.LEVELS.includes(mk.level) && !mk.sure ? ' <span class=\"conf\">not confirmed</span>'" in code
-    assert "Problems: not checked, because ${esc(M.uncheckedWhy(s))}." in code
+    assert "Problems: not checked, because ${esc(whyNot(ctx, M, s))}." in code   # T08b: whyNot = uncheckedWhy unless the stop was not confirmed
     # every feed string is escaped
     for s in ("esc(M.nameOf(v))", "esc(v.ip)", "esc(M.roleLabel(v))", "esc(v.id)", "esc(fmtTime(feed.meta.run.started))"):
         assert s in code, s

@@ -176,7 +176,8 @@ def _phase_and_held(manager) -> tuple[dict, dict | None]:
 def state(request: Request):
     """`{phase, site, run_id, here, answer, answer_id, log_tail, run}` (spec §5.2), plus this
     console's own slot's stop fields `kind, stoppable, stopping, stop_failed, stop_phase` (P2 §7.2;
-    for anything else None/False/False/False/None), and `stop_note`: the sentence while a failed
+    for anything else None/False/False/False/None, except `stopping` True and the stop's `kind` on an
+    idle or answered phase while this console's stop is still answering, T08b r3), and `stop_note`: the sentence while a failed
     stop's tool lives on or cannot be checked (O-1), else null."""
     if request.url.query:
         raise HTTPException(status_code=400, detail=NO_QUERY, headers=NO_STORE)

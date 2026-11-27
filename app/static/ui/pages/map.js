@@ -84,7 +84,8 @@ export function mount(host, feed, ctx) {
   function words2() {
     const s = feed.state, all = [...sc.recs().values()], isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', noDevs = ended && M.totals(s).devices == null;
     el.empty.hidden = all.length > 0;
-    if (!all.length) set(el.empty, `<p>${isLive ? 'Looking for devices. Each one shows here as it answers.' : noDevs ? 'Not checked in this scan' : 'None found'}</p>`);
+    const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07b (T07 NIT-5): no "looking" while the Stop says stopping or not confirmed
+    if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : 'None found'}</p>`);
     const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
     drawChips(all, noDevs); drawLegend(all, noDevs); drawDevice();
     if (flat) set(el.flat, sc.twinSVG(true));
@@ -192,5 +193,6 @@ export function mount(host, feed, ctx) {
       links.forEach((l) => l?.remove()); host.innerHTML = '';
     },
     highlight(id) { pick(id); },
+    stopChanged() { words2(); },                             // frame.js: the Stop's line changed (T07b)
   };
 }

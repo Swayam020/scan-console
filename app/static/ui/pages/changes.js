@@ -1,3 +1,4 @@
+import { said, readSlot } from './unconfirmed.js';
 // pages/changes.js: Changes. What changed since the previous scan: new devices, devices that are gone, and ports that opened or
 // closed. Data: feed.state.diff ({ previous, new[], gone[], changes[{id, opened[], closed[]}] }), the live devices, and the site's
 // run list the console already holds (ctx.sites, as History reads it). Never invents a past scan.
@@ -52,8 +53,8 @@ export function mount(host, feed, ctx) {
         <p class="steel">${esc([s.phase.text, s.step].filter(Boolean).join(' · '))}${siteRuns().length ? ' The last comparison is in History: <a href="#/history">open History</a>.' : ''}</p></div>
         <aside class="ch-side"><h2>Before and after</h2><p class="steel">Nothing fills in early: the comparison arrives with the analyse step.</p>${alertPanel}</aside></div>`;
     } else if (!d) {
-      html = `<div class="ch-grid"><div class="ch-main">${head('', 'The comparison was not made', `${['stopped', 'interrupted'].includes(s.run.state) ? 'This scan stopped before it could be compared with an earlier one.' : 'No comparison with an earlier scan is available for this scan.'} Nothing is listed as new or gone.`)}</div>
-        <aside class="ch-side"><h2>Before and after</h2>${pair('No comparison', '', 'This scan', nowDay, nDev, `This scan: ${ui.fmt(nDev)}`)}${END[s.run.state] ? `<p class="quiet">${nowDay} · <b class="ch-end">${esc(END[s.run.state])}</b></p>` : ''}${alertPanel}</aside></div>`;
+      html = `<div class="ch-grid"><div class="ch-main">${head('', 'The comparison was not made', `${said(ctx) ? said(ctx).change : ['stopped', 'interrupted'].includes(s.run.state) ? 'This scan stopped before it could be compared with an earlier one.' : 'No comparison with an earlier scan is available for this scan.'} Nothing is listed as new or gone.`)}</div>
+        <aside class="ch-side"><h2>Before and after</h2>${pair('No comparison', '', 'This scan', nowDay, nDev, `This scan: ${ui.fmt(nDev)}`)}${said(ctx) ? `<p class="quiet">${nowDay} · <b class="ch-end">${esc(said(ctx).end.charAt(0).toLowerCase() + said(ctx).end.slice(1))}</b></p>` : END[s.run.state] ? `<p class="quiet">${nowDay} · <b class="ch-end">${esc(END[s.run.state])}</b></p>` : ''}${alertPanel}</aside></div>`;
     } else if (d.previous == null) {
       const earlier = siteRuns().filter((r) => r.id < (ctx.runId || ''));     // run ids are start stamps: smaller is earlier
       const first = !earlier.length;
@@ -111,5 +112,6 @@ export function mount(host, feed, ctx) {
   const offs = ['device', 'update', 'vuln', 'diff', 'done', 'reset'].map((ev) => feed.on(ev, () => { dirty = true; }));
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
   render(); dirty = false;
-  return { destroy() { clearInterval(timer); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-changes'); } };
+  const unslot = readSlot(ctx, () => { last = ''; render(); });   // T08b r2 MUST-1: a stop out on a run this view does not show
+  return { destroy() { unslot(); clearInterval(timer); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-changes'); }, stopChanged() { last = ''; render(); unslot.again(); } };   // SAFETY T08b
 }

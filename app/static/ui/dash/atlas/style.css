@@ -29,8 +29,8 @@
 .at-pill i { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
 .at-pill.on { color: var(--d3-live); }
 .at-pill.on i { background: var(--d3-live); box-shadow: 0 0 12px var(--d3-live); animation: at-ping 1.6s ease-out infinite; }
-.at-pill.bad { color: var(--bad); } .at-pill.bad i { background: var(--bad); }
-.at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }   /* SAFETY T07: stopping (rehearsal Q6) */   /* SAFETY T07: a stop the scan did not confirm (3B 08-stop-live-failed band) */
+.at-pill.bad { color: var(--bad); } .at-pill.bad i { background: var(--bad); }   /* SAFETY T07: a stop the scan did not confirm (3B 08-stop-live-failed band) */
+.at-pill.warn { color: var(--warn); } .at-pill.warn i { background: var(--warn); }   /* SAFETY T07: stopping (rehearsal Q6) */
 @keyframes at-ping { 0% { box-shadow: 0 0 0 0 rgb(111 243 224 / .55); } 100% { box-shadow: 0 0 0 9px rgb(111 243 224 / 0); } }
 .at-ttl { font-size: 32px; line-height: 1.05; margin-top: 8px !important; color: var(--ink); }
 .at-big, .at-big.md, .at-big.sm { font-family: var(--d3-disp); font-weight: 400; line-height: .95; color: var(--d3-live); margin-top: 16px; white-space: nowrap; letter-spacing: -.02em; font-variant-numeric: lining-nums; }

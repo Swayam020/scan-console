@@ -841,7 +841,8 @@ def test_no_start_is_accepted_while_a_stop_still_runs(kind, entry, qs, runs_root
     """F-1 (P2-T1-FIX2-26N), through either entry (M-1 a: the classic route's `stop` too): the watcher
     frees the slot when the engine exits; a start from a second caller before the stop has answered
     is refused with STOP_FINISHING (N-1, the phase still reads idle), and accepted once it has said
-    "stopped"."""
+    "stopped". T08b r3 (pen ruling 27 Nov): in that gap the idle phase says stopping True and the stop's
+    kind (the stop's answer is still coming), never "no stop out"; cleared once the stop has answered."""
     o = Own(qs, kind, stop_grace=5)
     run = o.start()
     release = threading.Event()
@@ -856,8 +857,10 @@ def test_no_start_is_accepted_while_a_stop_still_runs(kind, entry, qs, runs_root
     else:
         t, out = in_thread(o.m.stop_own, run.run_id)
     assert wait_until(lambda: o.m._active is None, WAIT), "the watcher never freed the slot"
-    phase = o.m.quickstart_phase()                                   # no new state (N-1)
-    assert phase["phase"] in ("idle", "answered") and phase["stopping"] is False
+    phase = o.m.quickstart_phase()                                   # no new state (N-1) …
+    assert phase["phase"] in ("idle", "answered")
+    # … but its stop fields say the stop is still out (T08b r3): stopping, its kind, nothing failed yet
+    assert (phase["stopping"], phase["kind"], phase["stop_failed"]) == (True, kind, False)
     with pytest.raises(manager_module.StopFinishing) as refused:
         if kind == "classic":
             o.m.start(request())
@@ -869,8 +872,43 @@ def test_no_start_is_accepted_while_a_stop_still_runs(kind, entry, qs, runs_root
     t.join(60)
     assert out == [True if entry == "stop" else "stopped"]
     assert o.m._stop_running is None and o.m.last_stop_failed is None
+    assert o.m.quickstart_phase()["stopping"] is False                # the stop answered: no stop out
     again = o.start()                                                # accepted now
     assert o.m.stop_own(again.run_id) == "stopped"
+
+
+@KINDS
+def test_a_failing_stop_reads_stopping_after_the_engine_exits_until_stop_failed(kind, qs, runs_root, sent,
+                                                                                monkeypatch):
+    """T08b r3 MUST-1 (pen ruling 27 Nov): the engine exits, its watcher frees the slot, and the stop's last
+    check (_tools_gone, up to TOOLS_GONE_WAIT) is still out: the state reads idle/answered with stopping True,
+    never the "no stop out" a page would read as a finished stop. When that check finds a tool left, the
+    finally sets last_stop_failed and the same read says stop_failed: there is no read in between that says
+    neither."""
+    o = Own(qs, kind, stop_grace=5)
+    run = o.start()
+    release = threading.Event()
+
+    def held_gone(run_dir):
+        release.wait(30)                    # the stop's last check, held open by the test …
+        return False                        # … and it finds a tool still alive: the stop fails
+    monkeypatch.setattr(o.m, "_tools_gone", held_gone)
+    monkeypatch.setattr(o.m, "_tool_left_locked",
+                        lambda: None if o.m.last_stop_failed is None else {**o.m.last_stop_failed,
+                                                                             "note": manager_module.TOOL_LEFT_RUNNING})
+    t, out = in_thread(o.m.stop_own, run.run_id)
+    assert wait_until(lambda: o.m._active is None, WAIT), "the watcher never freed the slot"
+    gap = o.m.quickstart_phase()
+    assert gap["phase"] in ("idle", "answered")
+    assert (gap["stopping"], gap["kind"], gap["stop_failed"]) == (True, kind, False)
+    assert set(gap) == {"phase", "site", "run_id", "here", *manager_module.NO_STOP_FIELDS}   # the same keys, no new one
+    release.set()
+    t.join(60)
+    assert out == ["not_stopped"] and o.m._stop_running is None
+    after = o.m.quickstart_phase()
+    assert after["phase"] in ("idle", "answered")
+    assert (after["stop_failed"], after["kind"], after["stopping"]) == (True, kind, False)
+    assert after["stop_note"] == manager_module.TOOL_LEFT_RUNNING
 
 
 def _break_tools(tools):
