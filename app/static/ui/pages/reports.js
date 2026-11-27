@@ -15,6 +15,9 @@ const CUT_HEAD = { stopped: 'stopped part way', interrupted: 'was interrupted', 
 const HELD = 'held';                                            // the run on screen while its stop is not confirmed
 const CUT_CHIP = { stopped: 'Stopped part way', interrupted: 'Interrupted', failed: 'Failed' };
 const LIST_RUNS = 5;
+// SAFETY NEXT 178 (pen 28 Nov 02:4x, as history.js): on LAN a listed finished run whose own feed this page has not read says
+// "Not read", never run.json's end word (every listed run is read today: toRead() covers the list; this holds if that changes)
+const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
 const dayOf = (iso) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) : ''; };
 
 export function mount(host, feed, ctx) {
@@ -193,7 +196,8 @@ export function mount(host, feed, ctx) {
       const cur = r.id === ctx.runId, state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state;
       const s = cur ? { t: model.totals(feed.state), ran: matchingRan(feed.state), report: have } : got(r.id);
       const why = CUT.includes(state) ? '<span class="rp-why"> · not all checked</span>' : state === 'partial' ? '<span class="rp-why"> · partly</span>' : '';
-      const word = state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${esc(heldWord(r.id))}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
+      const word = ctx.lan && !cur && NOT_READ.includes(state) && !s ? '<b class="rp-end">Not read</b>'   // SAFETY NEXT 178
+        : state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${esc(heldWord(r.id))}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
       const rb = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(r.id)}`;
       const rep = !s || s.report.html === null ? '' : s.report.html ? `<a href="${rb}/report" target="_blank" rel="noopener">Report</a>` : '<span class="rp-quiet">No report yet</span>';   // null: not looked at yet, so nothing is said
       const pdf = s && s.report.pdf ? `<a href="${rb}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
