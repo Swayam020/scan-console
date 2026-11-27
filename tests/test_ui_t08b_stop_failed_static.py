@@ -50,24 +50,28 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     assert "export const heldRun = (ctx, state) => Boolean(said(ctx)) && (state === 'stopped' || state === 'interrupted');" in u
     assert "isThisRun" not in u and "runId" not in u
     assert "export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);" in u
-    # the slot read (conditions 1-3): loopback only, after the LAN return; 2 s reads for 4 s after mount and while held; an unread
-    # answer keeps the last value and reads again; stop() for destroy, stop.again() for stopChanged
+    # the slot read (conditions 1-3): loopback only, after the LAN return; r4 (review f8c867ab SHOULD-1): a 2 s read for as long as
+    # the page is mounted, whatever the slot says (no settle window, no condition on the timer); an unread answer keeps the last
+    # value and reads again; stop() for destroy, stop.again() reads at once for stopChanged
     rs = u[u.index("export function readSlot(ctx, then) {"):u.index("export const unconfirmed")]
-    assert "const SLOT_MS = 2000, SETTLE_MS = 4000, HOLD_MS = 15000;" in u
+    assert "const SLOT_MS = 2000, HOLD_MS = 15000;" in u and "SETTLE_MS" not in u and "until" not in rs
     assert rs.index("if (!ctx || ctx.lan) return stop;") < rs.index("import('/static/ui/analyst/scan/stopslot.js')")
-    assert "const later = (bad) => { if (!gone && !timer && (bad || slot.failed || slot.stopping || Date.now() < until)) timer = setTimeout(read, SLOT_MS); };" in rs
+    assert "  const later = () => { if (!gone && !timer) timer = setTimeout(read, SLOT_MS); };" in rs
+    code = re.sub(r"//[^\n]*", "", rs)
+    assert code.count("later()") == 3 and code.count("later(") == 3             # the hold, a read, a read error: no argument, no condition
     assert "if (next && (next.failed !== slot.failed || next.stopping !== slot.stopping)) { slot = next; if (then) then(); }" in rs
-    assert "later(!next);" in rs and "}, () => { busy = false; later(true); });" in rs
+    assert "      later();\n    }, () => { busy = false; later(); });" in rs
     # r3 MUST-1 (review 5b8e8681): a stopping slot that reads clear without failed holds its stopping words and keeps reading every
     # 2 s for at least 15 s from the first clear read (the gap before stop_failed lands); failed or stopping again ends the hold;
     # the hold comes before the slot is replaced, and its clock is module-level (a page mounted during the hold keeps it)
-    assert "let clearAt = 0;" in u and "const SLOT_MS = 2000, SETTLE_MS = 4000, HOLD_MS = 15000;" in u
+    assert "let clearAt = 0;" in u and "const SLOT_MS = 2000, HOLD_MS = 15000;" in u
     assert u.index("let clearAt = 0;") < u.index("export function readSlot(ctx, then) {")
     hold = ("      if (next && slot.stopping && !next.failed && !next.stopping) {\n        clearAt = clearAt || Date.now();\n"
-            "        if (Date.now() - clearAt < HOLD_MS) { later(false); return; }")
+            "        if (Date.now() - clearAt < HOLD_MS) { later(); return; }")
     assert hold in rs
     assert rs.index(hold) < rs.index("      if (next) clearAt = 0;\n") < rs.index("if (next && (next.failed !== slot.failed")
-    assert "stop.again = () => { until = Date.now() + SETTLE_MS; if (!timer) read(); };" in rs
+    assert "  stop.again = () => { clearTimeout(timer); timer = 0; read(); };" in rs
+    assert rs.index("if (!ctx || ctx.lan) return stop;") < rs.index("  stop.again();\n  return stop;\n}\n")   # the first read at mount, after the LAN return
     assert "const stop = () => { gone = true; clearTimeout(timer); timer = 0; };" in rs
     assert "/api/scan" not in u                                       # the LAN-reachable file names no scan route (P3 pinned 9)
     ss = (UI.parent.parent / "static_analyst" / "scan" / "stopslot.js").read_text()
