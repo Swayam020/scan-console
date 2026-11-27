@@ -142,8 +142,11 @@ export function mount(before, { site, runId, token, live }) {
     if (ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
   }
 
-  open.addEventListener('click', () => { confirming = true; show(null); confirm.hidden = false; yes.disabled = false; keep.disabled = false; yes.focus(); });
+  open.addEventListener('click', () => { confirming = true; show(null); confirm.hidden = false; yes.disabled = false; keep.disabled = false; keep.focus(); });   // K1: never on Yes: a stop takes a deliberate move
   keep.addEventListener('click', () => { confirming = false; confirm.hidden = true; fromOwn(last); });
+  keep.addEventListener('click', () => { if (!open.hidden) open.focus(); });   // K3: closing the confirm gives focus back to "Stop scan"
+  // K2: Escape in the confirm is Keep scanning (its own handler: the frame's Escape closes the drawer and the menu only)
+  confirm.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !confirm.hidden) { e.preventDefault(); e.stopPropagation(); keep.click(); } });
   yes.addEventListener('click', () => { stopNow(); });
   other.addEventListener('click', () => { manualOpen = !manualOpen; fromOwn(last); });
   poll();
