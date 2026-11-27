@@ -22,7 +22,8 @@ def _ui_files(*suffixes):
 
 def test_the_ui_files_exist():
     for name in ("frame.js", "model.js", "icons.js", "ledger.js", "feed.js", "catalog.js", "tokens.css", "css/app.css",
-                 "dash/flow-2d/main.js", "dash/flow-2d/style.css", "pages/plan.js", "fonts/OFL-sora.txt"):
+                 "dash/flow-2d/main.js", "dash/flow-2d/style.css", "dash/atlas/main.js", "dash/atlas/style.css", "pages/plan.js",
+                 "fonts/OFL-sora.txt"):
         assert (UI / name).is_file(), name
     assert len(list((UI / "pages").glob("*.js"))) >= 10
 
@@ -274,7 +275,7 @@ def test_pin_i3_ports_need_the_ports_area_checked():
 
 
 def test_pin_i4_the_scene_end_word_follows_the_run_state():
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "interrupted: 'Interrupted'" in flow and "failed: 'Failed'" in flow and "imported: 'Imported'" in flow
     assert "'interrupted', 'failed', 'imported'" in (UI / "model.js").read_text()
     assert "198.51.100.11" not in flow
@@ -296,8 +297,8 @@ def test_pin_m2_the_fetch_times_out_and_the_shell_has_a_watchdog():
 
 # -- fix round 2 ---------------------------------------------------------------------------------------------
 def test_pin_r2_the_end_word_is_sized_for_its_slot():
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
-    assert "measure(word, c) <= room" in flow and "w: W - pad * 2 - 76" in flow and "w: W - pad * 2 - 54" not in flow
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the big word takes the largest size that fits its slot
+    assert "measure(word, c) <= room" in flow and "const room = gateText.clientWidth" in flow
 
 
 def test_pin_r4_area_words_keep_their_capitals():
@@ -331,7 +332,7 @@ def test_pin_r8_the_watchdog_never_overwrites_a_rendered_page():
 
 
 def test_pin_r9_an_unchecked_area_is_not_headed_none_matched():
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()
     assert "Not checked for known vulnerabilities" in flow and "M.matchingRan(s) ?" in flow
 
 
@@ -376,7 +377,7 @@ def test_n2_one_helper_words_why_the_check_did_not_run():
     model = (UI / "model.js").read_text()
     assert "this scan did not check for known vulnerabilities" in model and "this scan ended before the check for known vulnerabilities ran" in model
     assert "['done', 'partial', 'imported'].includes(state.run?.state)" in model and "the check for known vulnerabilities could not finish" in model
-    for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/flow-2d/main.js"):
+    for name in ("pages/devices.js", "pages/vulns.js", "pages/fix.js", "ledger.js", "frame.js", "dash/atlas/main.js"):
         assert "uncheckedWhy" in (UI / name).read_text(), name
 
 
@@ -716,7 +717,7 @@ def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
 
 
 def test_5e_i2_no_device_list_reads_not_checked():
-    assert "noDevs ? 'Not checked in this scan' : 'None found'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "noDevs ? 'Not checked in this scan' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
     frame = (UI / "frame.js").read_text()
     assert "totals(s).devices == null ? 'Devices: not checked in this scan.'" in frame
     reports = (UI / "pages" / "reports.js").read_text()
@@ -768,7 +769,7 @@ def test_5e_m4_a_ruled_out_row_is_a_tier_and_counts_nowhere():
 
 def test_5e_m5_live_wording_is_gated_on_phase_live():
     assert "feed.state.phase.live ? 'Devices appear here the moment they answer.'" in (UI / "ledger.js").read_text()
-    assert "live ? '<tspan class=\"f2-cap-dim\"> · looking</tspan>'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "live ? ' · looking' : ''" in (UI / "dash" / "atlas" / "main.js").read_text()
     settings = (UI / "pages" / "settings.js").read_text()
     assert "found${st.phase.live ? ' so far' : ''}" in settings and "st.phase.live ? 'No networks found yet." in settings
 
@@ -832,11 +833,11 @@ def test_5e_plurals_use_the_one_helper():
 
 # -- Task 5e review round (5e-2) ----------------------------------------------------------------------------------
 def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "const noDevs = ended && M.totals(s).devices == null;" in flow
-    assert "${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}" in flow                        # the phone banks
-    assert "if (noDevs) lab += `<text class=\"f2-tray-n\" x=\"${x}\" y=\"${cy + 4}\">Not checked in this scan</text>`;" in flow   # the folded levels line
-    assert "x + full <= room" in flow and "None at the other levels" in flow              # the folded line fits or shortens
+    assert "${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}" in flow                        # the big device count after the run
+    assert "const levels = noDevs ? 'Not checked in this scan.'" in flow                              # the levels line
+    assert "None at the other levels" in flow                    # an HTML line wraps, so the SVG fit check (x + full <= room) has no Atlas form
     assert "filter((n) => n.id !== 'external' && n.id !== 'other').length" in flow                  # item 13
 
 
@@ -913,7 +914,7 @@ def test_5e3_the_small_fixes():
     assert "${noDev ? 'not checked' : ST.map(" in devices and "(noDev ? '' : chip('all', 'All'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'" in devices
     assert "v.possible.length ? 'No confirmed or likely vulnerability' : 'None found'}" in frame            # the minibar of the stub list
-    assert "'None at the other levels'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
+    assert "'None at the other levels'" in (UI / "dash" / "atlas" / "main.js").read_text()
 
 
 def test_next94_ma_a_made_report_shows_even_when_the_re_read_fails():
@@ -1018,11 +1019,12 @@ def test_t06a_print_never_hides_the_run_state_words():
     so print keeps it as a plain header and hides only its controls."""
     block = _css_block((UI / "css" / "app.css").read_text(), "@media print {")
     for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", block):
-        if "display: none" not in body:
+        if "display: none" not in body and "visibility: hidden" not in body:
             continue
         for one in (x.strip() for x in sel.split(",")):
             last = one.split()[-1]
             assert last not in (".top", "header", ".status", "#status", ".ui-stop"), one
+            assert not (".top" in one and last.lstrip(">") in ("*", "")), one      # no blanket hide of the bar's children
             assert "status-row" not in one and "status-text" not in one and not last.startswith(".ui-stop-line"), one
     assert ".top { display: flex !important;" in block
     html = (APP_DIR / "templates" / "ui.html").read_text()

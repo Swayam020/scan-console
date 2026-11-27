@@ -355,11 +355,11 @@ export function mount(el, feed, ctx) {
   const fmt = (n) => Number(n).toLocaleString('en-IN');
   const sevMark = (l, x, y) => {
     if (l === 'unknown') return `<circle cx="${x}" cy="${y}" r="4.2" fill="url(#${uid}-h-unknown)" stroke="${C.unknown}" stroke-width="1.2"/>`;
-    if (l === 'unchecked') return `<circle cx="${x}" cy="${y}" r="4" fill="${C.none}" fill-opacity=".22" stroke="${C.none}" stroke-dasharray="2 1.5"/>`;     // the frame's level shapes: diamond, triangle, square, circle
+    if (l === 'unchecked') return `<circle cx="${x}" cy="${y}" r="4" fill="${C.none}" fill-opacity=".22" stroke="${C.none}" stroke-dasharray="2 1.5"/>`;     // design 3's level shapes: octagon, triangle, diamond, circle
     const c = C[l] || C.none;
-    if (l === 'critical') return `<rect x="${x - 3.6}" y="${y - 3.6}" width="7.2" height="7.2" fill="${c}" transform="rotate(45 ${x} ${y})"/>`;
+    if (l === 'critical') return `<path d="M${x - 2.4},${y - 4.8}h4.8l2.4,2.4v4.8l-2.4,2.4h-4.8l-2.4,-2.4v-4.8z" fill="${c}"/>`;   // design 3: octagon, 25 % cut
     if (l === 'high') return `<path d="M${x},${y - 4.6}L${x + 4.8},${y + 3.8}H${x - 4.8}Z" fill="${c}"/>`;
-    if (l === 'medium') return `<rect x="${x - 4}" y="${y - 4}" width="8" height="8" rx="1.5" fill="${c}"/>`;
+    if (l === 'medium') return `<path d="M${x},${y - 5}L${x + 5},${y}L${x},${y + 5}L${x - 5},${y}Z" fill="${c}"/>`;   // design 3: diamond
     if (l === 'low') return `<circle cx="${x}" cy="${y}" r="4.2" fill="${c}"/>`;
     if (l === 'fragile') return `<rect x="${x - 4.5}" y="${y - 4.5}" width="9" height="9" rx="2" fill="url(#${uid}-h-fragile)" stroke="${c}" stroke-dasharray="2 1.5"/>`;
     return `<circle cx="${x}" cy="${y}" r="3.8" fill="none" stroke="${C.none}" stroke-width="1.5"/>`;

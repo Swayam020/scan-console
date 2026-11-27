@@ -118,7 +118,7 @@ def test_lan_live_says_the_step_in_words_and_never_a_made_up_share():
     assert ("if ((rs === 'running' || rs === 'starting') && lan) return { text: (typeof snap.progress?.step_name === 'string' && "
             "snap.progress.step_name) || 'Scanning', step: 0, total: 0, live: true };") in feed
     assert "state.progressKnown = !(state.phase.live && !state.phase.total);" in feed
-    flow = (UI / "dash" / "flow-2d" / "main.js").read_text()
-    assert flow.count("s.progressKnown === false ? 'Scanning'") == 2 and "gateText && s.progressKnown !== false" in flow
+    flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene draws the share once (the big word)
+    assert flow.count("s.progressKnown === false ? 'Scanning'") == 1 and "gateText && s.progressKnown !== false" in flow
     frame = _code(FRAME.read_text())
     assert ": s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)" in frame

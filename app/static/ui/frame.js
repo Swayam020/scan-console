@@ -1,6 +1,6 @@
 // frame.js: the console's frame (P1): the sidebar, the top bar, the pages and the dashboard mount.
 // Data: the finished run's feed only (GET /api/runs/{site}/{run_id}/feed, through feed.js). The
-// dashboard lives in dash/flow-2d/main.js and exports
+// dashboard (Live) lives in dash/<VERSION>/main.js (dash/atlas: the night landscape, design 3) and exports
 //   mount(el, feed, ctx) -> { destroy(), highlight(id|null), screenPosition(id) -> [x, y] | null }
 // ctx = { openDevice(id), tip (a positioned tooltip element), model (model.js) }.
 // The shape is the instance's (<meta name="scan-shape">): on the LAN console there is no Analyst
@@ -21,7 +21,7 @@ const Q = new URLSearchParams(location.search);
 const meta = (n) => document.querySelector(`meta[name="${n}"]`)?.content || '';
 const LAN = meta('scan-shape') === 'lan';          // the instance's shape, never the URL's
 const TOKEN = LAN ? '' : meta('scan-token');       // the form token: loopback only
-const VERSION = 'flow-2d';
+const VERSION = 'atlas';
 // T06 (27 Nov): the page's surface by route only (card.md; Q5, no LAN branch): client pages paper, analyst pages carbon, Live
 // and the map night. css/app.css maps the tokens per surface. Painted from the hash at once, then after each render call
 // (render() may send an unknown route to the dashboard), so render() itself is untouched.
@@ -261,13 +261,16 @@ const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
   history: () => '<div class="page"></div>',                 // drawn by pages/history.js
   internet: () => '<div class="page"></div>',                // drawn by its page module (the Internet-facing page)
-  dashboard: () => `<div class="page"><div id="scan-card"></div>${totalsBlock()}
+  // Live (T07, design 3): the scene fills the page under the bar, "Happening now" sits on it as a card; the figures, the device
+  // list, Fix first and the coverage note follow below it
+  dashboard: () => `<div class="page page-live"><div id="scan-card"></div>
     <div class="dash">
       <section class="panel stage-panel" aria-label="Map of your network"><div class="viz" id="viz"></div></section>
       <div class="rail">
         <section class="panel"><div class="panel-h"><h2>Happening now</h2><span class="muted" style="font-size:var(--fs-xs)">newest first</span></div><div class="panel-b"><ul class="feed" id="feedlist" aria-live="polite"></ul></div></section>
-        <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>
-      </div></div><section class="panel ledger" id="ledger" data-testid="device-ledger" aria-label="Devices and their known vulnerabilities"></section>${coverageHTML()}</div>`,
+      </div></div>
+    <div class="live-more">${totalsBlock()}<section class="panel ledger" id="ledger" data-testid="device-ledger" aria-label="Devices and their known vulnerabilities"></section>
+      <section class="panel" data-testid="fix-first"><div class="panel-h"><h2>Fix first</h2><a href="#/fix" style="font-size:var(--fs-sm)">The whole plan</a></div><div class="panel-b"><ol class="fix" id="fixlist"></ol></div></section>${coverageHTML()}</div></div>`,
   devices: () => { const ds = feed.devices(); const counts = Object.fromEntries(CLASSES.map((c) => [c.id, ds.filter((v) => classOf(v) === c.id).length]));
     return `<div class="page">${totalsBlock()}${head('Devices', totals(feed.state).devices == null && !feed.state.phase.live ? 'Devices: not checked in this scan.' : `${fmt(totals(feed.state).devices)} ${model.pl(totals(feed.state).devices, 'device', 'devices')} found. Select one to see every known vulnerability on it.`, '<span class="refresh" id="refresh"><span class="live-dot"></span>New results <button class="btn small" id="refresh-btn">Show them</button></span>')}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a name, an address or a CVE id" aria-label="Search devices">
@@ -377,7 +380,7 @@ let buf = { devices: [], vulns: new Map() };
 function feedPush(html, cls = '') {
   const ul = $('#feedlist'); if (!ul) return;
   const li = document.createElement('li'); const c = feed.state.clock, m = Math.floor(c / 60), s = Math.floor(c % 60);
-  li.innerHTML = `<span class="ico ${cls}">${cls === 'crit' ? '◆' : cls === 'found' ? '+' : '•'}</span><span>${html}</span><time>${m}:${String(s).padStart(2, '0')}</time>`;
+  li.innerHTML = `<span class="ico ${cls}">${cls === 'crit' ? '<i class="oct" aria-hidden="true"></i>' : cls === 'found' ? '+' : '•'}</span><span>${html}</span><time>${m}:${String(s).padStart(2, '0')}</time>`;
   ul.prepend(li); while (ul.children.length > 7) ul.lastChild.remove();
 }
 function fixRail() {                                  // the same ranked plan as the Fix first page (js/pages/plan.js; Swayam 24 Nov: "Confirmed first")
@@ -461,7 +464,7 @@ async function render() {
       if (selected) viz?.highlight?.(selected);
     } catch (err) {
       console.warn('dashboard not ready', err);
-      host.innerHTML = '<div class="viz-empty"><h2>Signal flow</h2><p>The picture could not be drawn. The numbers and the list below still show this scan.</p></div>';
+      host.innerHTML = '<div class="viz-empty"><h2>Map of your network</h2><p>The picture could not be drawn. The numbers and the list below still show this scan.</p></div>';
     }
   }
   if (route === 'analyst' && !LAN) {

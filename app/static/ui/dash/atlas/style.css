@@ -1,0 +1,73 @@
+/* dash/atlas/style.css: Live as a night landscape (design 3, Atlas; frame 2-live.png): the scene, its ink cards, the step strip and
+   the 2D twin. Colours are the design-3 tokens (../../tokens.css, --d3-*); the night surface sets the shared names (--ink, --rule). */
+.at { position: absolute; inset: 0; overflow: hidden; background: var(--d3-night); color: var(--ink); font-family: var(--d3-text); }
+.at-scene { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; outline: none; }
+.at-scene:focus-visible { box-shadow: inset 0 0 0 2px var(--d3-live); }
+.at-grain { position: absolute; inset: 0; pointer-events: none; opacity: .5; mix-blend-mode: overlay;
+  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+
+/* district labels: Gloock name, mono range, the count */
+.at-labs { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.at-lab { position: absolute; transform: translate(-50%, -100%); text-align: center; white-space: nowrap; font-size: 12px; color: #B6C1E0; text-shadow: 0 1px 8px #000, 0 0 2px #000; }
+.at-lab b { display: block; font-family: var(--d3-disp); font-weight: 400; font-size: 20px; line-height: 1.1; color: #EAF0FF; }
+.at-lab .mono { display: block; font-family: var(--d3-mono); font-size: 11.5px; }
+.at-lab .crit { color: var(--d3-crit); }
+.at-lab.inet b { color: var(--d3-inet); }
+.at-empty { position: absolute; left: 50%; top: 58%; transform: translate(-50%, -50%); z-index: 2; max-width: 34ch; text-align: center; color: #B6C1E0; font-family: var(--d3-disp); font-size: 1.4rem; }
+.at-empty p { margin: 0; }
+
+/* the ink cards */
+.at-hud { position: absolute; z-index: 3; background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: var(--d3-r); backdrop-filter: blur(6px); }
+.at-hud h2 { font-family: var(--d3-disp); font-weight: 400; margin: 0; }
+.at-step { left: 24px; top: 24px; width: min(400px, 32%); padding: 20px 22px; }
+.at-pill { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 13px; color: var(--ink2, var(--steel)); }
+.at-pill i { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
+.at-pill.on { color: var(--d3-live); }
+.at-pill.on i { background: var(--d3-live); box-shadow: 0 0 12px var(--d3-live); animation: at-ping 1.6s ease-out infinite; }
+@keyframes at-ping { 0% { box-shadow: 0 0 0 0 rgb(111 243 224 / .55); } 100% { box-shadow: 0 0 0 9px rgb(111 243 224 / 0); } }
+.at-ttl { font-size: 32px; line-height: 1.05; margin-top: 8px !important; color: var(--ink); }
+.at-big, .at-big.md, .at-big.sm { font-family: var(--d3-disp); font-weight: 400; line-height: .95; color: var(--d3-live); margin-top: 16px; white-space: nowrap; letter-spacing: -.02em; font-variant-numeric: lining-nums; }
+.at-big { font-size: 104px; }
+.at-big.md { font-size: 76px; }
+.at-big.sm { font-size: 54px; }
+.at-big.ended { color: var(--ink); }
+.at-big[hidden] { display: none; }
+.at-sub { margin: 10px 0 0; color: var(--steel); font-size: 14.5px; }
+.at-key { margin: 12px 0 0; color: var(--steel); font-size: 13.5px; line-height: 1.45; }
+.at-key b { color: var(--ink); font-weight: 650; }
+.at-key[hidden], .at-stub[hidden] { display: none; }
+.at-stub { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--rule); color: var(--steel); font-size: 13.5px; }
+.at-stub b { color: var(--ink); font-weight: 650; }
+
+/* the step strip: one cell per step of the run */
+.at-steps { left: 24px; right: calc(24px + 300px + 16px); bottom: 24px; padding: 14px 18px; }
+.at-steps ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 10px; }
+.at-st b { font-size: 12px; font-weight: 650; line-height: 1.2; min-height: 2.4em; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; hyphens: auto; }
+.at-st.wait b { color: var(--faint); }
+.at-st i { display: block; height: 5px; border-radius: 5px; margin: 8px 0 6px; background: var(--rule); }
+.at-st.done i { background: var(--d3-none); }
+.at-st.partial i { background: repeating-linear-gradient(135deg, var(--d3-none) 0 4px, transparent 4px 7px); }
+.at-st.running i { background: repeating-linear-gradient(135deg, var(--d3-live) 0 6px, rgb(111 243 224 / .35) 6px 10px); }   /* in progress: no share is claimed */
+.at-st.failed i { background: color-mix(in srgb, var(--d3-high) 55%, transparent); }
+.at-st span { display: block; font-size: 12px; color: var(--faint); line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.at-st.running span { color: var(--steel); }
+
+/* the 2D twin */
+.at-twin { right: 24px; bottom: 24px; width: 300px; padding: 14px 16px; }
+.at-twin-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.at-twin-h h2 { font-size: 18px; }
+.at-twin-h span { font-size: 12px; color: var(--faint); }
+.at-twin-b svg { display: block; width: 100%; height: auto; margin-top: 8px; }
+.at-twin-none { margin: 10px 0 0; color: var(--faint); font-size: 13px; }
+.at-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) { .at-pill.on i { animation: none; } }
+/* narrow: the scene keeps its picture, the cards sit under it */
+@media (max-width: 1100px) {
+  .at { position: relative; inset: auto; display: grid; gap: 12px; padding: 0 12px 12px; background: transparent; }
+  .at-scene, .at-grain, .at-labs { position: absolute; inset: 0 0 auto 0; height: 440px; }
+  .at-step { position: relative; left: auto; top: auto; width: auto; margin-top: 452px; }
+  .at-steps, .at-twin { position: relative; left: auto; right: auto; bottom: auto; width: auto; }
+  .at-steps ol { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+  .at-empty { top: 220px; }
+}

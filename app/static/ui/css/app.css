@@ -555,8 +555,11 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 .switch[aria-checked="true"] { background: var(--signal-tint); border-color: var(--signal); }
 
 /* severity: shape + word, colour third. The frames' shapes: critical octagon, high triangle, medium diamond, low circle */
-.sev.critical::before { transform: none; border-radius: 0; clip-path: polygon(29% 0, 71% 0, 100% 29%, 100% 71%, 71% 100%, 29% 100%, 0 71%, 0 29%); }
+.sev::before { width: 10px; height: 10px; }
+.sev.critical::before { transform: none; border-radius: 0; clip-path: polygon(25% 0, 75% 0, 100% 25%, 100% 75%, 75% 100%, 25% 100%, 0 75%, 0 25%); }
 .sev.medium::before { transform: rotate(45deg) scale(.82); border-radius: 1px; }
+.sev.none::before { border-radius: 2.5px; }   /* nothing found: a hollow rounded square (design 3), never low's circle */
+.feed .ico .oct { display: block; width: 10px; height: 10px; background: currentColor; clip-path: polygon(25% 0, 75% 0, 100% 25%, 100% 75%, 75% 100%, 25% 100%, 0 75%, 0 25%); }
 .kevtag { color: var(--critical); background: transparent; border-color: color-mix(in srgb, var(--critical) 45%, transparent); font-weight: 600; }
 .kevdot { box-shadow: 0 0 0 2px color-mix(in srgb, var(--critical) 30%, transparent); }
 .cvechip.sure.critical { background: color-mix(in srgb, var(--critical) 15%, transparent); }
@@ -569,7 +572,36 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 /* on paper, lime is a highlighter stroke behind one key phrase per page, never a text colour */
 .hl { background: linear-gradient(transparent 58%, var(--d3-lime) 58%, var(--d3-lime) 92%, transparent 92%); padding: 0 .06em; }
 
-/* ---- print: the page itself on paper; the menu, the bar and the overlays go as a whole ---- */
+/* ================= T07 (27 Nov): Live, the Atlas page (design 3, frame 2-live.png; scene in ../dash/atlas) =================
+   The scene fills the page under the bar; "Happening now" (frame.js #feedlist) sits on it as an ink card, newest first with the
+   run clock on the left; the figures, the device list, Fix first and the coverage note follow below. */
+.page-live { padding: 0 0 var(--s7); max-width: none; }
+.page-live > #scan-card:not(:empty) { margin: var(--s4) var(--s5) 0; }
+.page-live .dash { display: block; position: relative; }
+.page-live .stage-panel { height: max(620px, calc(100vh - var(--top))); min-height: 0; border: 0; border-radius: 0; background: var(--d3-night); box-shadow: none; }
+.page-live .rail { position: absolute; z-index: 4; top: 24px; right: 24px; width: min(380px, 30%); display: block; }
+.page-live .rail .panel { background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: var(--d3-r); backdrop-filter: blur(6px); box-shadow: none; }
+.page-live .rail .panel-h h2 { font-family: var(--d3-disp); font-size: 1.5rem; font-weight: 400; }
+.page-live .feed { max-height: 248px; overflow-y: auto; scrollbar-width: thin; }
+.page-live .feed::after { content: none; }
+.page-live .feed li { grid-template-columns: 62px minmax(0, 1fr); gap: 8px; padding: 9px 0; font-size: .8125rem; color: var(--steel); }
+.page-live .feed li .ico { display: none; }
+.page-live .feed li time { order: -1; font-family: var(--d3-mono); font-size: .71875rem; padding-top: 2px; }
+.page-live .feed li:has(.ico.crit) > span:not(.ico) { border-left: 3px solid var(--high); padding-left: 9px; color: var(--ink); font-weight: 600; }
+.page-live .live-more { padding: var(--s5) var(--s5) 0; max-width: 1680px; margin: 0 auto; display: grid; gap: var(--s4);
+  grid-template-columns: minmax(0, 1fr) 380px; grid-template-areas: "tot tot" "led fix" "cov cov"; align-items: start; }
+.page-live .live-more > .totals { grid-area: tot; }
+.page-live .live-more > .ledger { grid-area: led; }
+.page-live .live-more > [data-testid="fix-first"] { grid-area: fix; }
+.page-live .live-more > .coverage { grid-area: cov; }
+@media (max-width: 1100px) {
+  .page-live .stage-panel { height: auto; overflow: visible; }
+  .page-live .stage-panel .viz { position: relative; inset: auto; }
+  .page-live .rail { position: static; width: auto; margin: 12px 12px 0; }
+  .page-live .live-more { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tot" "led" "fix" "cov"; padding: var(--s4) var(--s3) 0; }
+}
+
+/* ---- print: the page itself on paper; the menu and the overlays go as a whole, the bar stays as a plain header (its words say how the run ended) ---- */
 @media print {
   body, body[data-surface] {
     --bg: #FFFFFF; --panel: #FFFFFF; --ear: #F4F5F7; --solid: #FFFFFF; --glass: #FFFFFF; --rule: #D5D9E0; --line: #E2E5EB; --rule-strong: #C3C8D2;
@@ -594,6 +626,8 @@ body[data-surface="night"] .drawer { background: #0E1013; }
   .t th { position: static; }
   .table-wrap, .ledger-list, .feed { max-height: none; overflow: visible; }
   .stage-panel { height: auto; min-height: 0; }
+  .page-live .stage-panel { height: 560px; break-inside: avoid; }
+  .page-live .rail { position: static; width: auto; margin-top: 8pt; }
   .sevbar i, .minibar i, .hl, .sev::before { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   a { color: inherit; }
   @page { margin: 14mm 12mm; }
