@@ -19,6 +19,22 @@ let shownId = null;                      // the answer id of the shown screen (P
 let page = null;                         // the mounted page: { refresh }
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
 let lastPhase = null, lastStopping = false, lastFailed = false;
+// SAFETY B1-scan r2 (review r1 MUST-1): on a real failed stop the engine exits, the slot frees and the state route reads idle with
+// no stop fields for up to TOOLS_GONE_WAIT (2 s, manager.py) before stop_failed is set. So the button and this page also follow
+// the Stop's own lines (the frame's test: ctx.stopFailed / ctx.stopping since T07b, else the same DOM test as frame.js), re-read
+// on every change of those lines, and once a stop is seen they keep reading every 2 s, held, until the reads have shown no stop
+// for SETTLE_MS (longer than that gap). The button is held until the first good read (SHOULD-1).
+const SETTLE_MS = 4000;
+let ready = false, stopSeen = false, cleanSince = 0, btnSeq = 0, stopObs = null, obsTimer = null, wiredAt = 0;
+// a load (or reload) inside that gap has seen no stop yet: it keeps reading every 2 s for SETTLE_MS too, so a stop_failed set then is seen
+const justLoaded = () => Date.now() - wiredAt < SETTLE_MS;
+const shows = (sel) => [...document.querySelectorAll(sel)].some((l) => !l.hidden);
+const domFailed = () => (typeof C?.stopFailed === 'function' ? C.stopFailed() : shows('.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]'));
+const domStopping = () => (typeof C?.stopping === 'function' ? C.stopping() : shows('.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]'));
+const stopHeld = () => lastStopping || stopSeen || domStopping();
+// any line of the Stop that follows a stop click (not its button, not "not yet"): a stop happened, so hold through the gap
+const STOP_SEEN = '.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"], .ui-stop [data-stop-line="stopped"], .ui-stop [data-stop-line="done"], '
+  + '.ui-stop [data-stop-line="stale"], .ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]';
 
 const list = (x) => (Array.isArray(x) ? x : []);
 const each = (xs, fn) => list(xs).map(fn).join('');
@@ -112,28 +128,50 @@ async function onTopClick() {
 }
 
 // ---------- the top-bar button and the dashboard card hook ----------
+// a good read of the state route: what it says, and the Stop's own lines, together (a stop seen by either one holds the button)
 function publish(st) {
   lastPhase = st?.phase || null;
-  const running = lastPhase === 'running';
-  lastStopping = running && st?.stopping === true; lastFailed = st?.stop_failed === true;
-  if (topBtn) {
-    // rehearsal 27 Nov Q4: the button follows the same phase as the bar. A stop under way says so (and is read every 2 s, so the
-    // button follows its end); a failed stop never enables it: every start is refused then (manager.py), so it says why instead
-    topBtn.disabled = pending || running || lastFailed;
-    if (topLabel) topLabel.nodeValue = lastFailed ? 'Stop not confirmed' : lastStopping ? 'Stopping…' : running ? 'Scan running' : topWord;
-  }
+  lastFailed = st?.stop_failed === true || domFailed();
+  lastStopping = !lastFailed && ((lastPhase === 'running' && st?.stopping === true) || domStopping());
+  if (lastFailed || lastStopping) { stopSeen = true; cleanSince = 0; }
+  else if (stopSeen) { cleanSince = cleanSince || Date.now(); if (Date.now() - cleanSince >= SETTLE_MS) stopSeen = false; }
+  ready = true;
+  paint();
   if (onState) { try { onState(st); } catch (err) { console.warn('scan card', err); } }
 }
+// rehearsal 27 Nov Q4: the button follows the same phase as the bar; a stop under way or not confirmed never enables it (every
+// start is refused then, manager.py), so it says why instead; held until the first good read
+function paint() {
+  observeStop();
+  if (!topBtn) return;
+  const running = lastPhase === 'running', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
+  topBtn.disabled = !ready || pending || running || failed || stopping;
+  if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? 'Stopping…' : running ? 'Scan running' : topWord;
+}
+// one observer on the Stop's lines: a change paints at once, then reads the state route (the page's loop when it is shown)
+function observeStop() {
+  const box = document.querySelector('.ui-stop');
+  if (!box || stopObs) return;
+  stopObs = new MutationObserver(() => { if (shows(STOP_SEEN)) { stopSeen = true; cleanSince = 0; } paint(); clearTimeout(obsTimer); obsTimer = setTimeout(() => (page ? page.refresh() : readButton()), 300); });
+  stopObs.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+}
+const goodRead = (st) => st !== null && typeof st === 'object' && typeof st.phase === 'string';      // NIT-1: a 2xx with no phase is no read
 async function readButton() {
   clearTimeout(btnTimer); btnTimer = null;
-  try { publish(await getJSON('/api/scan/state')); } catch { /* the button keeps its last state */ }
-  if ((lastPhase === 'starting' || lastPhase === 'running' || lastFailed) && !page) btnTimer = setTimeout(readButton, lastStopping ? 2000 : 10000);
+  const my = ++btnSeq;                  // NIT-4: an older read that answers late is dropped
+  let ok = false;
+  try { const st = await getJSON('/api/scan/state'); if (my !== btnSeq) return; if (goodRead(st)) { publish(st); ok = true; } } catch { /* kept as it was: read again below */ }
+  if (my !== btnSeq || page) return;    // the page, when shown, reads for both
+  const ms = !ok ? 5000 : lastFailed || stopHeld() || justLoaded() ? 2000 : lastPhase === 'starting' || lastPhase === 'running' ? 10000 : 0;
+  if (ms) btnTimer = setTimeout(readButton, ms);
 }
 export function wireButton(btn, ctx) {
   C = ctx; topBtn = btn; onState = typeof ctx?.onState === 'function' ? ctx.onState : null;
   style();
   topLabel = [...btn.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()) || null;
   topWord = topLabel ? topLabel.nodeValue : '';
+  wiredAt = Date.now();
+  btn.disabled = true;                  // SHOULD-1: held until the first good read (the template starts it enabled)
   btn.addEventListener('click', onTopClick);
   readButton();
 }
@@ -221,6 +259,7 @@ function jumpOnce(st) {
 // ---------- the screens ----------
 function stepOf(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
+  if (st?.stop_failed === true || domFailed() || (ph !== 'running' && stopHeld())) return { cur: 0, stop: false };     // NIT-3
   if (ph === 'running') return { cur: 3, stop: false };
   if (ph === 'starting') return { cur: 1, stop: false };
   if (refused) return { cur: 2, stop: false };
@@ -237,9 +276,11 @@ function stepsHTML(st, refused) {
 }
 function screenHTML(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
-  // a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2); the
-  // slot can still read "running" then (rehearsal 27 Nov, --stop-fails): never "Your scan is running", or any other screen, over it
-  if (st && st.stop_failed === true) return stopFailedScreen(st);                                // first, in every phase (pen 17:2x)
+  if (st?.stop_failed === true || domFailed()) return stopFailedScreen(st || {});
+  // ^ a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2); the slot
+  // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
+  // A stop still under way (or inside that gap) shows its own card, never a start
+  if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen();
   return ph === 'running' ? runCard(st, true) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
@@ -249,6 +290,10 @@ function screenHTML(st, refused) {
 function startingScreen(st) {
   const here = Boolean(st && st.here === true);
   return `<section class="panel sc-msg sc-starting"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</h2>${here && st.kind === 'quickstart' ? "<p class=\"steel\">Reads this machine's own address, network and gateway. Nothing is scanned yet.</p>" : ''}<p class="sc-dots" aria-hidden="true"><i></i><i></i><i></i></p></div></section>`;
+}
+// a stop under way, or just over and not yet confirmed either way: no call button
+function stoppingScreen() {
+  return '<section class="panel sc-msg sc-starting" data-testid="stopping"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Stopping…</h2><p>The scan is stopping. A new scan can start once the stop is confirmed.</p></div></section>';
 }
 // the server's own sentence (stop_note), and where to find the run; no call button while it holds
 function stopFailedScreen(st) {
@@ -419,17 +464,18 @@ export function mount(host, ctx) {
     clearTimeout(timer); timer = null;
     const my = ++seq;
     let st;
-    try { st = await getJSON('/api/scan/state'); } catch { if (!gone && my === seq) timer = setTimeout(refresh, 10000); return; }
+    try { st = await getJSON('/api/scan/state'); if (!goodRead(st)) throw new Error('no phase'); } catch { if (!gone && my === seq) timer = setTimeout(refresh, stopHeld() || lastFailed ? 2000 : 10000); return; }
     if (gone || my !== seq) return;
     publish(st);
     if (jumpOnce(st)) return;           // its live dashboard is loading: nothing more to draw here
     draw(st);
-    const ms = st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? (st.stopping === true ? 2000 : 10000) : 0;
+    const ms = st?.phase === 'starting' ? 1000 : lastFailed || stopHeld() || justLoaded() ? 2000 : st?.phase === 'running' ? 10000 : 0;
     if (ms) timer = setTimeout(refresh, ms);
   }
   const me = { refresh };
   page = me;
   host.addEventListener('click', onClick);
+  observeStop();
   refresh();
   return { destroy() { gone = true; clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
 }

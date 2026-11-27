@@ -165,13 +165,174 @@ def test_the_advanced_page_loads_its_skin_itself():
     assert adv.split("\n")[1].strip().startswith("style();")
 
 
+def _page_js():
+    return (REPO / "app" / "static_analyst" / "scan" / "page.js").read_text()
+
+
+def _body(page, head, end):
+    return page[page.index(head):page.index(end, page.index(head))]
+
+
 def test_the_top_button_follows_the_stop_and_never_enables_over_a_failed_one():
-    # rehearsal 27 Nov Q4 (pen: folded into R8): "Stopping…" while the state route says stopping, read every 2 s; a failed stop
-    # keeps it disabled with its own words; the state route's own field names
-    page = (REPO / "app" / "static_analyst" / "scan" / "page.js").read_text()
-    pub = page[page.index("function publish(st) {"):page.index("async function readButton()")]
-    assert "lastStopping = running && st?.stopping === true; lastFailed = st?.stop_failed === true;" in pub
-    assert pub.index("lastFailed = st?.stop_failed === true") < pub.index("topBtn.disabled = pending || running || lastFailed;")
-    assert "'Stop not confirmed'" in pub and "'Stopping…'" in pub
+    # rehearsal 27 Nov Q4 + B1 r2 (review MUST-1, SHOULD-2): the button follows the state route AND the Stop's own lines (the frame's
+    # test); exactly one place sets lastFailed and one computes the button's disabled, so no later line can undo them
+    page = _page_js()
+    pub = _body(page, "function publish(st) {", "\n}\n")
+    paint = _body(page, "function paint() {", "\n}\n")
+    assert pub.count("lastFailed =") == 1 and "lastFailed = st?.stop_failed === true || domFailed();" in pub
+    assert "lastStopping = !lastFailed && ((lastPhase === 'running' && st?.stopping === true) || domStopping());" in pub
+    assert pub.index("lastFailed =") < pub.index("lastStopping =") < pub.index("ready = true;") < pub.index("paint();")
+    assert paint.count("topBtn.disabled =") == 1 and "topBtn.disabled = !ready || pending || running || failed || stopping;" in paint
+    assert "failed = lastFailed || domFailed(), stopping = !failed && stopHeld();" in paint
+    # elsewhere in the file the button is only ever disabled (a call on its way, or before the first read), never enabled
+    rest = page.replace(paint, "")
+    assert rest.count("topBtn.disabled =") == 1 and "if (topBtn) topBtn.disabled = true;" in rest
+    assert rest.count("lastFailed =") == 2 and "let lastPhase = null, lastStopping = false, lastFailed = false;" in rest   # + publish
+    assert "btn.disabled = true;" in _body(page, "export function wireButton(btn, ctx) {", "\n}\n")    # SHOULD-1
+    assert "'Stop not confirmed'" in paint and "'Stopping…'" in paint
     mgr = (REPO / "app" / "manager.py").read_text()
     assert '"stopping"' in mgr and '"stop_failed"' in mgr
+
+
+FAILED_SEL = """'.ui-stop [data-stop-line="failed"], .ui-stop [data-stop-note]'"""
+STOPPING_SEL = """'.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]'"""
+
+
+def test_the_scan_follows_the_stops_own_lines_the_frames_test():
+    page = _page_js()
+    assert f"const domFailed = () => (typeof C?.stopFailed === 'function' ? C.stopFailed() : shows({FAILED_SEL}));" in page
+    assert f"const domStopping = () => (typeof C?.stopping === 'function' ? C.stopping() : shows({STOPPING_SEL}));" in page
+    frame = (REPO / "app" / "static" / "ui" / "frame.js").read_text()
+    assert FAILED_SEL.strip("'") in frame and '.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]' in frame
+    obs = _body(page, "function observeStop() {", "\n}\n")
+    assert "stopObs.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in obs
+    assert "if (shows(STOP_SEEN)) { stopSeen = true; cleanSince = 0; } paint(); clearTimeout(obsTimer); obsTimer = setTimeout(() => (page ? page.refresh() : readButton()), 300);" in obs
+    # a stop seen only by the Stop's lines (a fast stop: no read ever says stopping) holds too; its button and "not yet" lines do not
+    seen = page[page.index("const STOP_SEEN = "):page.index(";", page.index("const STOP_SEEN = "))]
+    assert re.findall(r'data-stop-line="([a-z-]+)"', seen) == ["stopping", "finishing", "stopped", "done", "stale", "failed"]
+    assert ".ui-stop [data-stop-note]" in seen and '"button"' not in seen and '"not-yet"' not in seen
+    stop_js = (REPO / "app" / "static_analyst" / "scan" / "uistop.js").read_text()
+    for k in ("stopping", "finishing", "stopped", "done", "stale", "failed"):
+        assert f'data-stop-line="{k}"' in stop_js, k
+    assert "observeStop();" in _body(page, "function paint() {", "\n}\n") and "  observeStop();\n  refresh();" in page
+    stop = _body(page, "function stoppingScreen() {", "\n}\n")
+    assert "callBtn" not in stop and "data-call" not in stop and "<button" not in stop
+
+
+def test_a_stop_is_held_past_the_gap_the_engine_leaves():
+    # review r1 MUST-1: after the engine exits the state route reads idle with no stop fields for up to TOOLS_GONE_WAIT; the hold
+    # outlasts it with a read to spare (reads every 2 s), and a read with no phase is no read (NIT-1)
+    page = _page_js()
+    wait = float(re.search(r"^TOOLS_GONE_WAIT = ([0-9.]+)", (REPO / "app" / "manager.py").read_text(), re.M).group(1))
+    settle = int(re.search(r"^const SETTLE_MS = (\d+);", page, re.M).group(1))
+    assert settle >= wait * 1000 + 2000
+    pub = _body(page, "function publish(st) {", "\n}\n")
+    assert "if (lastFailed || lastStopping) { stopSeen = true; cleanSince = 0; }" in pub
+    assert "else if (stopSeen) { cleanSince = cleanSince || Date.now(); if (Date.now() - cleanSince >= SETTLE_MS) stopSeen = false; }" in pub
+    assert "const stopHeld = () => lastStopping || stopSeen || domStopping();" in page
+    assert "const goodRead = (st) => st !== null && typeof st === 'object' && typeof st.phase === 'string';" in page
+
+
+class _Button:
+    """A line-for-line transliteration of page.js publish() + paint() + readButton()'s next-read choice (the lines are pinned
+    above and in test_scan_page_static), driven through the sequences the review's probe used."""
+    SETTLE_MS = 4000
+
+    def __init__(self):
+        self.ready = self.stop_seen = False
+        self.clean_since = 0
+        self.phase, self.failed, self.stopping = None, False, False
+        self.dom_failed = self.dom_stopping = False
+
+    def publish(self, st, now):
+        self.phase = st.get("phase")
+        self.failed = st.get("stop_failed") is True or self.dom_failed
+        self.stopping = not self.failed and ((self.phase == "running" and st.get("stopping") is True) or self.dom_stopping)
+        if self.failed or self.stopping:
+            self.stop_seen, self.clean_since = True, 0
+        elif self.stop_seen:
+            self.clean_since = self.clean_since or now
+            if now - self.clean_since >= self.SETTLE_MS:
+                self.stop_seen = False
+        self.ready = True
+
+    def stop_line_shown(self):               # observeStop(): a Stop line after a click shows
+        self.stop_seen, self.clean_since = True, 0
+
+    def held(self):
+        return self.stopping or self.stop_seen or self.dom_stopping
+
+    def button(self):
+        failed = self.failed or self.dom_failed
+        stopping = not failed and self.held()
+        disabled = not self.ready or self.phase == "running" or failed or stopping
+        word = "Stop not confirmed" if failed else "Stopping…" if stopping else "Scan running" if self.phase == "running" else "Scan this network"
+        return disabled, word
+
+    def next_ms(self, ok=True):
+        return 5000 if not ok else 2000 if self.failed or self.held() else 10000 if self.phase in ("starting", "running") else 0
+
+
+IDLE = {"phase": "idle", "stopping": False, "stop_failed": False}
+
+
+def test_idle_then_idle_with_stop_failed_never_enables_the_button():
+    # the real failed stop (review r1 probe p1_window): running+stopping, then idle with no stop fields (the gap), then idle +
+    # stop_failed; the button is never enabled and never stops reading, with gaps of 2.05 and 2.5 s and any read phase
+    assert "SETTLE_MS = 4000;" in _page_js()
+    for gap in (2050, 2500):
+        for offset in range(0, 2000, 100):
+            b = _Button()
+            assert b.button() == (True, "Scan this network")                        # held before the first read (SHOULD-1)
+            b.publish({"phase": "running", "stopping": True, "stop_failed": False}, now=1)
+            exit_at = 1 + offset                                                       # the engine exits between two reads
+            t = 2001
+            while t < exit_at + gap + 6000:
+                st = IDLE if t >= exit_at and t < exit_at + gap else {**IDLE, "stop_failed": True} if t >= exit_at + gap else {"phase": "running", "stopping": True}
+                b.publish(st, now=t)
+                disabled, word = b.button()
+                assert disabled, (gap, offset, t, word)
+                assert b.next_ms() == 2000, (gap, offset, t)
+                t += b.next_ms()
+            assert b.button() == (True, "Stop not confirmed")
+
+
+def test_a_failed_stop_seen_only_by_the_stops_lines_holds_the_button():
+    b = _Button()
+    b.dom_failed = True
+    b.publish(IDLE, now=1)
+    assert b.button() == (True, "Stop not confirmed") and b.next_ms() == 2000
+
+
+def test_a_confirmed_stop_frees_the_button_after_the_hold():
+    b = _Button()
+    b.publish({"phase": "running", "stopping": True}, now=1)
+    t, seen = 2001, []
+    while t < 20000:
+        b.publish(IDLE, now=t)
+        seen.append(b.button())
+        if not b.next_ms():
+            break
+        t += b.next_ms()
+    assert seen[-1] == (False, "Scan this network") and all(d for d, _ in seen[:-1]) and t - 2001 >= _Button.SETTLE_MS
+
+
+def test_a_load_inside_the_gap_keeps_reading_for_the_hold():
+    page = _page_js()
+    assert "const justLoaded = () => Date.now() - wiredAt < SETTLE_MS;" in page
+    assert "  wiredAt = Date.now();\n  btn.disabled = true;" in page
+    assert page.count("lastFailed || stopHeld() || justLoaded() ? 2000") == 2          # the button's reads and the page's
+
+
+def test_a_fast_stop_seen_only_by_the_stops_lines_holds_through_the_gap():
+    # the render that found it (G01): the stop was over before any read said stopping; the Stop's own line held the button
+    for gap in (2050, 2500):
+        b = _Button()
+        b.publish({"phase": "running", "stopping": False}, now=1)
+        b.stop_line_shown()                                                            # "Stopping…", then "Scan stopped"
+        t = 2001
+        while t < 2001 + gap + 6000:
+            b.publish(IDLE if t < 2001 + gap else {**IDLE, "stop_failed": True}, now=t)
+            assert b.button()[0] and b.next_ms() == 2000, (gap, t)
+            t += 2000
+        assert b.button() == (True, "Stop not confirmed")
