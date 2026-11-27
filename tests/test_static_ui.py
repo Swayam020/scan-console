@@ -997,3 +997,56 @@ def test_dashboard_card_links_to_the_live_dashboard():
     users = [f.name for f in list(UI.rglob("*.js")) + list(SCAN_PAGE_DIR.rglob("*.js"))
              if "postAnswer(" in f.read_text() and f.name != "net.js"]
     assert sorted(users) == ["runstop.js", "uistop.js"], users        # the run page's Stop and the new console's (P2b), both loopback bundle
+
+
+# -- T06A review (27 Nov): print keeps the run-state words; every font carries its licence; the CSS fetches nothing outside ----------
+def _css_block(css, head):
+    start = css.index(head)
+    depth = 0
+    for i in range(start, len(css)):
+        if css[i] == "{":
+            depth += 1
+        elif css[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return css[start:i + 1]
+    raise AssertionError(f"{head} is not closed")
+
+
+def test_t06a_print_never_hides_the_run_state_words():
+    """MUST-1: the top bar is the only place some pages say how the run ended (stopped, partly finished, the failed-stop line),
+    so print keeps it as a plain header and hides only its controls."""
+    block = _css_block((UI / "css" / "app.css").read_text(), "@media print {")
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", block):
+        if "display: none" not in body:
+            continue
+        for one in (x.strip() for x in sel.split(",")):
+            last = one.split()[-1]
+            assert last not in (".top", "header", ".status", "#status", ".ui-stop"), one
+            assert "status-row" not in one and "status-text" not in one and not last.startswith(".ui-stop-line"), one
+    assert ".top { display: flex !important;" in block
+    html = (APP_DIR / "templates" / "ui.html").read_text()
+    top = html[html.index('<header class="top">'):html.index("</header>")]
+    assert 'id="status-text"' in top
+
+
+def test_t06a_every_font_has_its_licence_and_the_css_fetches_nothing_outside():
+    """SHOULD-4: a woff2 never ships without its OFL file, every @font-face url exists, and no stylesheet imports or loads a URL."""
+    fonts = UI / "fonts"
+    woffs = sorted(fonts.glob("*.woff2"))
+    assert woffs
+    for f in woffs:
+        family = f.stem.split("-")[0].lower()
+        assert (fonts / f"OFL-{family}.txt").is_file(), f.name
+    tokens = (UI / "tokens.css").read_text()
+    faces = re.findall(r"@font-face\s*\{[^}]*\}", tokens)
+    assert len(faces) >= 7
+    for face in faces:
+        urls = re.findall(r"url\(\s*['\"]?([^'\")]+)", face)
+        assert urls, face
+        for u in urls:
+            assert (UI / u).is_file(), u
+    for f in _ui_files(".css"):
+        text = f.read_text()
+        assert "@import" not in text, f
+        assert not re.search(r"url\(\s*['\"]?(?:https?:)?//", text), f

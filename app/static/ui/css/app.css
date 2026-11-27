@@ -439,10 +439,12 @@ body[data-surface="paper"] {
   --shell: var(--d3-paper-panel2); --bg: var(--d3-paper); --panel: var(--d3-paper); --ear: var(--d3-paper-panel2); --hover: var(--d3-paper-rule2);
   --rule: var(--d3-paper-rule); --rule-strong: #C3C8D2; --line: var(--d3-paper-rule2); --solid: var(--d3-paper); --glass: var(--d3-paper-panel2);
   --ink: var(--d3-paper-ink); --steel: var(--d3-paper-ink2); --faint: var(--d3-paper-mut);
-  --signal: var(--d3-live-aa); --signal-hover: #075E56; --signal-ink: #FFFFFF; --signal-tint: #E2F1EF;
-  --ok: var(--d3-none-aa); --warn: var(--d3-med-aa); --bad: var(--d3-crit-aa); --idle: var(--d3-paper-mut);
+  --signal: #0A7268; --signal-hover: #075E56; --signal-ink: #FFFFFF; --signal-tint: #E2F1EF;
+  --ok: #176B43; --warn: #7A5A00; --bad: var(--d3-crit-aa); --idle: var(--d3-paper-mut);
   --ok-bg: #E6F3EC; --warn-bg: #F6F0DE; --bad-bg: #FAE6E9; --busy-bg: #E2F1EF; --idle-bg: var(--d3-paper-panel2);
-  --critical: var(--d3-crit-aa); --high: var(--d3-high-aa); --medium: var(--d3-med-aa); --low: var(--d3-low-aa); --info: var(--d3-paper-mut); --clean: var(--d3-none-aa);
+  --critical: var(--d3-crit-aa); --high: #A84400; --medium: #856300; --low: var(--d3-low-aa); --info: var(--d3-paper-mut); --clean: var(--d3-none-aa);
+  /* signal, ok, warn, high and medium sit one step darker than the -aa tokens: text on the paper tints (warn-bg, ok-bg, busy-bg,
+     ear, hover) keeps 4.5:1 or more (WCAG AA; the lowest pair is medium on hover, 4.86) */
   --shadow: 0 1px 2px rgb(18 20 23 / .06); --shadow-lg: 0 18px 50px rgb(18 20 23 / .16);
 }
 body[data-surface="carbon"], body[data-surface="night"] {
@@ -571,11 +573,19 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 @media print {
   body, body[data-surface] {
     --bg: #FFFFFF; --panel: #FFFFFF; --ear: #F4F5F7; --solid: #FFFFFF; --glass: #FFFFFF; --rule: #D5D9E0; --line: #E2E5EB; --rule-strong: #C3C8D2;
-    --ink: #121417; --steel: #474D5A; --faint: #5C6270; --signal: #0B7D72;
-    --critical: #C8243C; --high: #BF4E00; --medium: #946E00; --low: #2F61B5; --ok: #1D8452; --warn: #946E00; --bad: #C8243C;
+    --ink: #121417; --steel: #474D5A; --faint: #5C6270; --signal: #0A7268;
+    --critical: #C8243C; --high: #A84400; --medium: #856300; --low: #2F61B5; --ok: #176B43; --warn: #7A5A00; --bad: #C8243C;
     background: #FFFFFF; color: #121417; overflow: visible; font-size: 10.5pt;
   }
-  .side, .top, .drawer, .scrim, .toast, .tip, .ui-stop-pop, .refresh { display: none !important; }
+  .side, .drawer, .scrim, .toast, .tip, .ui-stop-pop, .refresh { display: none !important; }
+  /* the top bar prints as a plain header in ink: it holds the site and the only words saying how the run ended (a stopped or partly
+     finished run, the failed-stop line), so it stays; only its controls and the progress bar go. Its dark tokens are reset here. */
+  .top { display: flex !important; height: auto; padding: 0 0 6pt; background: none !important; border-bottom: 1px solid #D5D9E0; color-scheme: light;
+         --ink: #121417; --steel: #474D5A; --faint: #5C6270; --ok: #176B43; --warn: #7A5A00; --bad: #C8243C; --idle: #5C6270; --critical: #C8243C; color: #121417; }
+  .top .status-row b, .top .status-row span, .site-pick small, .site-pick select { color: #121417 !important; }
+  .top .ui-stop-line { color: #474D5A; }
+  .top .ui-stop-line.bad { color: #C8243C; }
+  .top .btn, .top .bar, .top .top-gap, .ui-stop-btn { display: none !important; }
   .app { display: block; height: auto; }
   .main { overflow: visible; }
   .page { padding: 0; max-width: none; }
