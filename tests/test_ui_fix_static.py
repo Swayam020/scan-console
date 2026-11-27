@@ -48,10 +48,10 @@ def test_the_lan_line_and_the_list_mount_stay_as_they_were():
     fix = FIX.read_text()
     line = ("        <div class=\"panel-b\"><ol class=\"fx-list\">${shownItems.map((it) => itemHTML(it, items.indexOf(it))).join('') || "
             "`<li class=\"fx-empty\">${items.length ? 'Nothing in this view.' : (s.phase.live ? 'Nothing yet. Fixes appear here as the scan "
-            "checks the devices.' : !ranRan ? `Nothing could be ranked: ${model.capFirst(model.uncheckedWhy(s))}. That is not the same as "
-            "nothing found.${model.ON_LAN ? '' : ' Run the scan again to get a plan.'}` : 'Nothing to fix was found. That is not a promise "
+            "checks the devices.' : !ranRan ? `Nothing could be ranked: ${model.capFirst(whyNot(ctx, model, s))}. That is not the same as "
+            "nothing found.${model.ON_LAN || sw ? '' : ' Run the scan again to get a plan.'}` : 'Nothing to fix was found. That is not a promise "
             "the network is safe: the scan cannot see inside devices.')}</li>`}</ol></div></section>\n")
-    assert line in fix                                                 # byte for byte: it moves only in a SAFETY commit
+    assert line in fix                                                 # byte for byte: it moves only in a SAFETY commit (last: T08b stop_failed)
 
 
 def test_n1_the_kicker_says_how_a_scan_that_did_not_end_done_ended():

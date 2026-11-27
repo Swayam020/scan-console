@@ -27,9 +27,9 @@ def test_n1_a_latest_finished_scan_that_did_not_end_done_says_how_it_ended():
     assert end_line in home                                          # the same words as History, word for word
     assert "const endWord = (st) => (st === 'done' ? '' : (END[st] || 'Could not be read'));" in home
     card = _slice(home, "function card(s) {", "function liveStrip() {")
-    assert "endWord(run.state)" in card                              # the network's card footer
+    assert "endOf(run.state, latest.state)" in card and "const endOf = (st, ...more) => (held(st, ...more) ? W().end : endWord(st));" in home   # the card footer (T08b r2: endOf)
     scans = _slice(home, "function scans() {", "function render() {")
-    assert "endWord(sr.state)" in scans                              # "Last finished" in the Scans list
+    assert "endOf(sr.state, lastRun.state)" in scans                              # "Last finished" in the Scans list
     kicker = _slice(home, "function kicker() {", "function headline() {")
     assert "endWord(run.state)" in kicker                            # the head line over the headline
 
@@ -78,7 +78,7 @@ def test_nothing_is_dated_or_tracked_that_the_console_does_not_know():
 
 def test_the_lan_lines_stay_as_they_were():
     home = _code(HOME.read_text())
-    assert "${ctx.lan ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home
+    assert "${ctx.lan || W() ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home   # T08b r2: nor while a Stop is out
     assert "${ctx.lan ? '' : '<section class=\"panel hm-card hm-more\"><b>Another network</b>" in home
 
 

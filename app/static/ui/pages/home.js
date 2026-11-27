@@ -9,6 +9,7 @@
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
+import { said, heldRun, readSlot, whyNot } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -32,6 +33,11 @@ const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', fa
 
 export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime } = ctx.ui;
+  // SAFETY T08b (r2): while a Stop is out (not confirmed, or its answer still coming), no run reads stopped / ended / finished and
+  // nothing offers a scan; fail closed: every site's latest stopped or interrupted run reads the Stop's words (pages/unconfirmed.js)
+  const W = () => said(ctx);   // r2: one signal (frame, DOM or slot), the run shown or not
+  const held = (...states) => states.some((st) => heldRun(ctx, st));
+  const endOf = (st, ...more) => (held(st, ...more) ? W().end : endWord(st));
   const pl = ctx.model.pl;
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./home.css', import.meta.url).href; document.head.appendChild(link);
@@ -85,11 +91,11 @@ export function mount(host, feed, ctx) {
     const byName = new Map((s.stages || []).map((x) => [x.name, x]));
     const rows = byName.size ? STEPS.map(([label, names]) => { const st = (names ? names.map((n) => byName.get(n)).filter(Boolean) : [...byName.values()].filter((x) => !NAMED.includes(x.name))).map((x) => x.state);
       const w = !st.length ? '' : st.includes('stopped') ? 'stopped' : st.includes('failed') ? 'failed' : st.includes('running') ? 'running' : st.every((x) => x === 'done' || x === 'skipped') ? (st.every((x) => x === 'skipped') ? 'skipped' : 'done') : st.includes('partial') ? 'partial' : 'queued';
-      return w ? `<li class="st-${w}"><span class="dot"></span><b>${label}</b><span>${STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
+      return w ? `<li class="st-${w}"><span class="dot"></span><b>${label}</b><span>${w === 'stopped' && W() ? W().step : STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
       : Object.entries(s.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent').map(([a, c]) => { const ok = ['checked', 'partly checked'].includes(c?.word);
         return `<li class="st-${ok ? 'done' : 'stopped'}"><span class="dot"></span><b>${esc(AREA_WORDS[a])}</b><span>${esc(c?.word || 'not checked in this scan')}</span></li>`; }).join('');
-    return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
-      <ul class="hm-steps">${rows}</ul>${byName.size ? `<p class="quiet small">A step marked stopped was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
+    return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(W() ? W().end : endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
+      <ul class="hm-steps">${rows}</ul>${byName.size && W() ? `<p class="quiet small">${W().step === 'stopping' ? 'The Stop is waiting for its answer: a step marked stopping' : 'The Stop did not confirm: a step marked not confirmed'} may still be running, and what it would have found is not checked, never none.</p>` : byName.size ? `<p class="quiet small">A step marked stopped was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
   }
   function scoreSlot() {
     if (stopNote()) return thisScan();
@@ -106,6 +112,7 @@ export function mount(host, feed, ctx) {
     const scope = said ? '' : allow.join(' · ');
     // review SHOULD (53df22e7): a scope the console could not read is said so, never left looking like no range at all
     const where = `${esc(name)}${feed.meta.scope_known === false ? ', range not read' : scope ? `, ${esc(scope)}` : ''}.`;
+    if (W() && run.started) return `<p class="hm-kicker">${where} Started ${esc(fmtTime(run.started))}. <b class="hm-end">${esc(W().end)}</b></p>`;   // before live: fail closed
     if (feed.state.phase.live) return `<p class="hm-kicker">${where} Scanning now, started ${esc(fmtTime(run.started))}.</p>`;
     if (run.state === 'idle' || !run.started) return `<p class="hm-kicker">${where}</p>`;
     const t = run.finished ? took(run.started, run.finished) : '';
@@ -116,6 +123,7 @@ export function mount(host, feed, ctx) {
   function headline() {
     const live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state);
     if (feed.state.run.state === 'idle') return '<h1 class="hm-h">No scan to show yet.</h1>';
+    if (W()) return `<h1 class="hm-h">${esc(W().head.slice(0, 9))}${hl(`${W().head.slice(9)}.`)}</h1>`;   // "The scan " + the Stop's words
     if (!planMod) return '<h1 class="hm-h">Reading the plan…</h1>';
     const sn = stopNote();
     if (sn) { const first = (String(sn.text).match(/^[^.]*\./) || [String(sn.text)])[0], m = /^(\S+ \S+ \S+ )(.*)$/.exec(first);
@@ -135,11 +143,12 @@ export function mount(host, feed, ctx) {
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live ? ' so far' : ''}.`;
     const vul = !ran ? ` Known vulnerabilities: ${nc}.`
       : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${t.notConfirmed ? ` ${fmt(t.notConfirmed)} more not confirmed, listed apart.` : ''}`;
+    if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
     const sn = stopNote();
     if (sn) { const rest = String(sn.text).replace(/^[^.]*\.\s*/, '');   // "The results are partial."
       const found = t.devices == null ? `Devices: ${nc}` : `It found ${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')}${t.ports == null ? '' : ` and ${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`}`;
-      return `<p class="hm-lede">${esc(`${rest ? `${rest} ` : ''}${found}${ran ? `.${vul}` : `; ${ctx.model.uncheckedWhy(feed.state)}.`}`)}</p>`; }
+      return `<p class="hm-lede">${esc(`${rest ? `${rest} ` : ''}${found}${ran ? `.${vul}` : `; ${whyNot(ctx, ctx.model, feed.state)}.`}`)}</p>`; }
     const short = !live && SHORT.includes(feed.state.run.state) ? ` ${SHORT_WORD[feed.state.run.state]}, so not everything was checked.` : '';
     return `<p class="hm-lede">${esc(devs + vul + short + none)}</p>`;
   }
@@ -172,7 +181,7 @@ export function mount(host, feed, ctx) {
         <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>confirmed or likely${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}Latest finished scan ${esc(fmtTime(run.started))}${endWord(run.state) ? ` · <b class="hm-end">${esc(endWord(run.state))}</b>` : ''}${ok && t.notConfirmed ? ` · ${fmt(t.notConfirmed)} not confirmed, listed apart` : ''}</span>
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(latest.state, run.state) ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(run.state, latest.state) ? ` · <b class="hm-end">${esc(endOf(run.state, latest.state))}</b>` : ''}${ok && t.notConfirmed ? ` · ${fmt(t.notConfirmed)} not confirmed, listed apart` : ''}</span>
         <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div></section>`;
   }
   function liveStrip() {
@@ -194,7 +203,8 @@ export function mount(host, feed, ctx) {
   function scans() {
     const s = (ctx.sites || []).find((x) => x.site === ctx.site), runs = s ? finished(s) : [], lastRun = runs[0], snap = lastRun ? snapOf(s.site, lastRun.id) : null, live = s ? liveRun(s) : null;
     const sr = snap ? snap.state.run || {} : {}, t = snap && sr.finished ? took(sr.started, sr.finished) : '';
-    return `<dl class="hm-dl"><dt>Last finished</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t ? ` · took ${esc(t)}` : ''}${endWord(sr.state) ? ` · <b class="hm-end">${esc(endWord(sr.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
+    const mine = Boolean(lastRun && held(lastRun.state, sr.state));   // T08b r2: any latest stopped / interrupted run while a Stop is out
+    return `<dl class="hm-dl"><dt>${mine ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(sr.state, lastRun.state) ? ` · <b class="hm-end">${esc(endOf(sr.state, lastRun.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
       <dt>Running now</dt><dd>${live ? `Started ${esc(fmtTime(live.started))}` : 'Nothing'}</dd>
       <dt>Next</dt><dd class="steel">Not scheduled: scheduled scans are not set up yet</dd></dl>`;
   }
@@ -202,13 +212,13 @@ export function mount(host, feed, ctx) {
     if (gone) return;
     const site = (ctx.sites || []).find((x) => x.site === ctx.site), many = (ctx.sites || []).length > 1;
     const html = `<div class="page pg-home">
-      <div class="page-head"><div><h1>Home</h1><p>Every network this console scans, from its latest finished scan.</p></div>${ctx.lan ? '' : '<button class="btn primary es-go" type="button" data-scan-now>Scan this network</button>'}</div>
+      <div class="page-head"><div><h1>Home</h1><p>Every network this console scans, from its latest ${W() ? '' : 'finished '}scan.</p></div>${ctx.lan || W() ? '' : '<button class="btn primary es-go" type="button" data-scan-now>Scan this network</button>'}</div>
       <div class="hm-top"><div class="hm-head">${kicker()}${headline()}${lede()}</div>${scoreSlot()}</div>
       ${liveStrip()}
       <div class="hm-cols">
         <section class="hm-col hm-fix"><h2>Fix first</h2><p class="quiet hm-from">${esc(site?.display_name || ctx.site)} · ${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${attention()}<a class="btn small" href="#/fix">The whole plan</a></section>
         <section class="hm-col hm-numbers"><h2>The numbers</h2><p class="quiet hm-from">${feed.state.phase.live ? 'the running scan, so far' : 'the scan shown on the dashboard'}</p>${numbers()}</section>
-        <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">each from its latest finished scan</p><div class="hm-cards">${(ctx.sites || []).map(card).join('')}
+        <section class="hm-col hm-net"><h2>${many ? 'The networks' : 'The network'}</h2><p class="quiet hm-from">each from its latest ${W() ? '' : 'finished '}scan</p><div class="hm-cards">${(ctx.sites || []).map(card).join('')}
         ${ctx.lan ? '' : '<section class="panel hm-card hm-more"><b>Another network</b><p class="quiet">Plug this machine into another network and scan it: it gets its own card here.</p></section>'}</div>
           <div class="hm-scans"><h3>Scans</h3>${scans()}</div></section></div></div>`;
     if (html !== last) { last = html; host.innerHTML = html; }
@@ -218,5 +228,6 @@ export function mount(host, feed, ctx) {
   import('./plan.js').then((m) => { planMod = m; render(); }).catch((e) => console.warn('plan.js', e));
   const offs = ['reset', 'tick', 'done', 'finding', 'vuln'].map((ev) => feed.on(ev, render));
   render();
-  return { destroy() { gone = true; offs.forEach((o) => o()); link.remove(); } };
+  const unslot = readSlot(ctx, () => { last = ''; render(); });   // T08b r2 MUST-1: a stop out on a run this view does not show
+  return { destroy() { unslot(); gone = true; offs.forEach((o) => o()); link.remove(); }, stopChanged() { last = ''; render(); unslot.again(); } };   // T08b: the frame calls it when the Stop's line changes
 }

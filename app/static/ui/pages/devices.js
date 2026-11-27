@@ -1,3 +1,4 @@
+import { readSlot, whyNot } from './unconfirmed.js';
 // Devices page (build-out, 24 Nov; T09 27 Nov: the Telemetry frame): a side panel (by type, by worst level, checked or not)
 // beside the searchable table.
 // Everything comes from feed.state / feed.devices() / ctx.model. Nothing is invented. Contract: BUILDOUT-BRIEF.md.
@@ -145,7 +146,9 @@ export const view = {
 };
 
 export function mount(host, feed, ctx) {
-  const { model, ui } = ctx;
+  const { ui } = ctx;
+  // SAFETY T08b: this page's model reads model.uncheckedWhy through whyNot, so a Stop out never says the scan ended (pages/unconfirmed.js)
+  const model = { ...ctx.model, uncheckedWhy: (st) => whyNot(ctx, ctx.model, st) };
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./devices.css', import.meta.url).href;
   document.head.appendChild(link);
@@ -212,6 +215,7 @@ export function mount(host, feed, ctx) {
   let lastTick = 0;
   offs.push(feed.on('tick', () => { const t = performance.now(); if (t - lastTick > 1000 && feed.state.phase.live) { lastTick = t; schedule(); } }));
   drawAll();
+  const unslot = readSlot(ctx, drawAll);   // T08b r2 MUST-1: a stop out on a run this view does not show
 
-  return { destroy() { clearTimeout(timer); offs.forEach((o) => o()); link.remove(); } };
+  return { destroy() { unslot(); clearTimeout(timer); offs.forEach((o) => o()); link.remove(); }, stopChanged() { drawAll(); unslot.again(); } };   // T08b
 }

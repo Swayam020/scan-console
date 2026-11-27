@@ -1,4 +1,5 @@
 import { buildPlan } from './plan.js';
+import { said, readSlot, whyNot } from './unconfirmed.js';
 // rework/js/pages/fix.js: Fix first. A ranked action plan from the findings and the CVE matches (feed only, no invented metric).
 // Ranking: known-exploited first, then level, then confirmed before not confirmed, then the devices a fix reaches.
 // Seam (T04, 27 Nov): planData() ranks and counts (through plan.js); view.head, view.why and view.item draw the head, the
@@ -30,16 +31,17 @@ export function mount(host, feed, ctx) {
   function render() {
     const d = planData(feed, model, filter);
     const { s, items, info, ranRan, fragile, shownItems, cnt } = d;
-    const k = { model, ui, where: where() };
+    const sw = said(ctx);   // SAFETY T08b (r2): while a Stop is out (not confirmed, or stopping), no stopped / ended words and no run-again
+    const k = { model, ui, where: where(), sw };
     const notes = [];
-    if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(model.uncheckedWhy(s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
+    if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(whyNot(ctx, model, s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
     if (fragile) notes.push(`${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`);
     const html = `<div class="fx-grid"><div class="fx-main">${view.head(d, k)}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
       <section class="fx-plan" aria-label="The plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">
         <button data-f="all" aria-pressed="${filter === 'all'}">All ${items.length}</button><button data-f="kev" aria-pressed="${filter === 'kev'}">Known exploited ${cnt('kev')}</button>
         <button data-f="finding" aria-pressed="${filter === 'finding'}">Findings ${cnt('finding')}</button><button data-f="vuln" aria-pressed="${filter === 'vuln'}">Vulnerabilities ${cnt('vuln')}</button></div></div>
-        <div class="panel-b"><ol class="fx-list">${shownItems.map((it) => itemHTML(it, items.indexOf(it))).join('') || `<li class="fx-empty">${items.length ? 'Nothing in this view.' : (s.phase.live ? 'Nothing yet. Fixes appear here as the scan checks the devices.' : !ranRan ? `Nothing could be ranked: ${model.capFirst(model.uncheckedWhy(s))}. That is not the same as nothing found.${model.ON_LAN ? '' : ' Run the scan again to get a plan.'}` : 'Nothing to fix was found. That is not a promise the network is safe: the scan cannot see inside devices.')}</li>`}</ol></div></section>
+        <div class="panel-b"><ol class="fx-list">${shownItems.map((it) => itemHTML(it, items.indexOf(it))).join('') || `<li class="fx-empty">${items.length ? 'Nothing in this view.' : (s.phase.live ? 'Nothing yet. Fixes appear here as the scan checks the devices.' : !ranRan ? `Nothing could be ranked: ${model.capFirst(whyNot(ctx, model, s))}. That is not the same as nothing found.${model.ON_LAN || sw ? '' : ' Run the scan again to get a plan.'}` : 'Nothing to fix was found. That is not a promise the network is safe: the scan cannot see inside devices.')}</li>`}</ol></div></section>
       ${info.length ? `<section class="fx-info"><div class="panel-h"><h2>Good to know</h2><span class="muted small">Not problems on their own</span></div><div class="panel-b"><ul>${info.map((it) => `<li>${sevMark('info', 'Info')}<div><b>${esc(it.title)}</b><p>${esc(it.text)} <span class="muted">${plural(it.devs.size, 'device', 'devices')}</span></p></div></li>`).join('')}</ul></div></section>` : ''}</div>
       ${view.why(d, k)}</div>`;
     if (html === last) return; last = html;
@@ -54,7 +56,8 @@ export function mount(host, feed, ctx) {
   offs.push(feed.on('reset', () => { dirty = true; }));
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
   render(); dirty = false;
-  return { destroy() { clearInterval(timer); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-fix'); } };
+  const unslot = readSlot(ctx, () => { last = ''; render(); });   // T08b r2 MUST-1: a stop out on a run this view does not show
+  return { destroy() { unslot(); clearInterval(timer); offs.forEach((o) => o && o()); link.remove(); host.classList.remove('pg-fix'); }, stopChanged() { last = ''; render(); unslot.again(); } };   // T08b
 }
 
 // ----- data: the plan and its counts, no markup
@@ -83,10 +86,10 @@ export const view = {
   // the kicker (page · site, range), the plan's own count as the headline (one highlighted phrase), one sub line
   head(d, k) {
     const { esc } = k.ui, n = d.items.length;
-    const first = n ? `${numWord(n)} ${n === 1 ? 'fix' : 'fixes'} ${endWord(d.s.run && d.s.run.state) ? 'from what the scan found' : 'in the plan'}.` :   // 3B: a run that ended short says where the fixes came from
+    const end = k.sw ? k.sw.end : endWord(d.s.run && d.s.run.state);   // T08b: a Stop is out, never "Stopped"
+    const first = n ? `${numWord(n)} ${n === 1 ? 'fix' : 'fixes'} ${end ? 'from what the scan found' : 'in the plan'}.` :   // 3B: a run that ended short says where the fixes came from
       !d.ranRan && !d.s.phase.live ? 'No fixes could be ranked.' : 'No fixes in the plan.';   // review d4d5693c SHOULD-2
     const kev = d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
-    const end = endWord(d.s.run && d.s.run.state);
     return `<p class="fx-kicker">Fix first · ${esc(k.where)}${end ? ` · <b class="fx-end">${esc(end)}</b>` : ''}</p>
       <h1 class="fx-h">${n ? `<span class="hl">${esc(first)}</span>` : esc(first)}</h1>
       <p class="fx-sub">One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.${esc(kev)}</p>`;
