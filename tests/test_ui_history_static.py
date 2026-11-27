@@ -79,7 +79,7 @@ def test_b1_states_words_from_the_frames():
                   "Known vulnerabilities are not compared when one of the two scans did not check for them",
                   "Hatched: not every step of the scan finished. A dash: it did not check for known vulnerabilities."):
         assert words in h, words
-    assert "const none = ctx.lan ? '<p class=\"steel hi-none\">No scan of this network yet.</p>'" in h   # no Scan link on LAN
+    assert "const none = ctx.lan || actionsOff(ctx) ? '<p class=\"steel hi-none\">No scan of this network yet.</p>'" in h   # no Scan link on LAN (nor before the first read, r5)
 
 
 def test_b1_history_css_is_paper_tokens_only():
@@ -110,7 +110,7 @@ def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
     assert comp.index("runs = ") < comp.index("if (held) runs = runs.map(") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, heldEnd, heldNewest, CHECKING } from './unconfirmed.js';"
 STOP_FAILED = "const stopFailed = () => unconfirmed(ctx);"
 STOPPING = "const stopping = () => isStopping(ctx);"
 UNCONF = UI / "pages" / "unconfirmed.js"
@@ -137,12 +137,12 @@ def test_b1_a_failed_stop_never_reads_as_stopped():
     h = _code(HIST.read_text())
     assert STOP_FAILED in h and STOPPING in h
     comp = h[h.index("function compute() {"):h.index("compute();\n")]
-    assert comp.index("heldFailed = stopFailed(); held = heldFailed || stopping();") < comp.index("runs = ") < comp.index("if (held) runs = runs.map(")
+    assert comp.index("heldFailed = stopFailed(); held = actionsOff(ctx);") < comp.index("runs = ") < comp.index("if (held) runs = runs.map(")
     # r4 MUST-1 (round 3): the NEWEST run whatever its state (a failed stop's run can read done or partial), never by state
     assert "const HELD = 'held';" in h and "HELD_FROM" not in h
     assert "const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));" in h
     assert "const listed = runs.some((r) => r.id === ctx.runId);" in comp
-    assert "if (held) runs = runs.map((r, i) => ((i === 0 && listed) || (r.id === ctx.runId && ownStop()) ? { ...r, state: HELD } : r));" in comp
+    assert "if (held) runs = runs.map((r, i) => (heldNewest(ctx, i === 0 && listed) || (r.id === ctx.runId && ownStop()) ? { ...r, state: HELD } : r));" in comp
     assert "newest first" in (REPO / "app" / "web_ui.py").read_text()               # the list's order: the latest is the first
     for const in ("const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];", "const LIVE = ['running', 'starting'];"):
         assert const in h
@@ -151,7 +151,7 @@ def test_b1_a_failed_stop_never_reads_as_stopped():
     assert "'<b class=\"hi-end\">Stopping…</b> <span class=\"hi-why\">· not confirmed yet</span>'" in ended
     assert "held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running." in h
     assert "held ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'" in h
-    assert "`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : 'stopping'}`" in h
+    assert "`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : stopping() ? 'stopping' : 'being checked'}`" in h
 
 
 def _held(runs, run_id, fed_state, held, own=False):
@@ -190,7 +190,45 @@ def test_b1_a_failed_stop_whose_run_reads_done_or_partial_is_held():
 def test_b1_history_reads_the_stop_again_when_its_lines_change():
     # r3 NIT-3: a Stop poll that changes neither test draws nothing
     h = _code(HIST.read_text())
-    assert "const holdSig = () => `${stopFailed()}|${stopping()}`;" in h
+    assert "const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;" in h   # r5: the first slot answer draws again
     assert "let sig = holdSig();" in h
     assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute();" in h
     assert "obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in h and "obs?.disconnect();" in h
+
+
+R5_HELPERS = ("export const slotRead = (ctx) => Boolean(ctx && (ctx.lan || answered));",
+              "export const actionsOff = (ctx) => Boolean(said(ctx)) || !slotRead(ctx);",
+              "export const heldEnd = (ctx) => said(ctx)?.end ?? (slotRead(ctx) ? null : CHECKING);",
+              "export const heldNewest = (ctx, newest) => newest === true && actionsOff(ctx);",
+              "export const CHECKING = 'Checking…';")
+
+
+def test_b1_r5_history_holds_the_newest_run_until_the_first_slot_read():
+    # B1 r5 (r6 MUST-1's class, REHEARSAL 3 tool smoke 27 Nov): with the state route held, History said "Finished" for the newest
+    # run before anything had said a Stop is not out. Before the first slot read the newest run is held (heldNewest), its word is
+    # heldEnd's "Checking…", no head, sub, tally or compare says finished / stopped / ended, and no Scan link shows (actionsOff);
+    # the first answer draws again (holdSig). LAN: slotRead() is true there, so nothing changes on the LAN view.
+    h = _code(HIST.read_text())
+    u = UNCONF.read_text()
+    for line in R5_HELPERS:
+        assert line in u
+    assert IMPORT in h
+    comp = h[h.index("function compute() {"):h.index("compute();\n")]
+    assert "heldFailed = stopFailed(); held = actionsOff(ctx);" in comp
+    assert "heldNewest(ctx, i === 0 && listed) || (r.id === ctx.runId && ownStop())" in comp
+    head = h[h.index("function headline() {"):h.index("function chart()")]
+    assert head.index("if (!slotRead(ctx)) return esc(CHECKING);") < head.index("if (!done.length)")
+    ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
+    assert ended.index("heldFailed ? '<b class=\"hi-end\">Stop not confirmed</b>") < ended.index("stopping() ? '<b class=\"hi-end\">Stopping…</b>") \
+        < ended.index(": `<b class=\"hi-end\">${esc(heldEnd(ctx))}</b>`;") < ended.index("const word = esc(END[r.state] || r.state);")
+    assert "${heldFailed ? 'stop not confirmed' : stopping() ? 'stopping' : 'being checked'}" in h
+    cmp = h[h.index("function compare() {"):h.index("const ids = done.filter")]
+    assert "if (!slotRead(ctx)) return `<p class=\"steel\">${esc(CHECKING)}</p>`;" in cmp
+    render = h[h.index("function render() {"):h.index("const onChange")]
+    sub = render[render.index("const sub = "):render.index("const none = ")]
+    first = "!slotRead(ctx) ? 'Reading whether a scan is running now. The list below follows once that is read.'"
+    assert sub.index(first) < sub.index("!done.length ?") and not re.search(r"(?i)finish|stopp?ed|ended", first)
+    assert "const none = ctx.lan || actionsOff(ctx) ?" in render
+    # the model: before the first read (held = actionsOff = true) the newest is held whatever its state, the older ones are not
+    runs = [{"id": "c", "state": "done"}, {"id": "b", "state": "stopped"}]
+    assert _held(runs, "c", "done", True) == ["held", "stopped"] and _held(runs, "b", "stopped", True) == ["held", "stopped"]

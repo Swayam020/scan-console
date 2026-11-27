@@ -5,7 +5,7 @@
 // bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, heldEnd, heldNewest, CHECKING } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -45,17 +45,20 @@ export function mount(host, feed, ctx) {
   // Stop is out, this site's NEWEST run is held whatever its state, whichever run is on screen (?run=, ?site=); a shown run missing
   // from the boot list is newer than the list, so it is the newest. r2's rule stays: when the frame's own Stop signal says so, the
   // shown run is held too. Older runs keep their state.
+  // B1 r5 (r6 MUST-1's class, pen 27 Nov): before the first slot read answers nothing says a Stop is not out, so the newest run is
+  // held then too (heldNewest), its end word is heldEnd's "Checking…", no "finished" head or sub is said and no Scan link shows
+  // (actionsOff); the first answer draws again. LAN: slotRead() is true there, so the LAN view is unchanged.
   const HELD = 'held';
   const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));
   let runs = [], done = [], running = false, held = false, heldFailed = false;
   const picked = new Set();
-  const holdSig = () => `${stopFailed()}|${stopping()}`;
+  const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;
   function compute() {
-    heldFailed = stopFailed(); held = heldFailed || stopping();
+    heldFailed = stopFailed(); held = actionsOff(ctx);                              // a Stop out, or the slot not read yet (r5)
     const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;
     runs = (site ? site.runs || [] : []).map((r) => (r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r));
     const listed = runs.some((r) => r.id === ctx.runId);                           // runs are newest first
-    if (held) runs = runs.map((r, i) => ((i === 0 && listed) || (r.id === ctx.runId && ownStop()) ? { ...r, state: HELD } : r));
+    if (held) runs = runs.map((r, i) => (heldNewest(ctx, i === 0 && listed) || (r.id === ctx.runId && ownStop()) ? { ...r, state: HELD } : r));
     done = runs.filter((r) => FINISHED.includes(r.state));
     running = runs.some((r) => LIVE.includes(r.state));
     for (const id of [...picked]) if (!done.some((r) => r.id === id)) picked.delete(id);
@@ -84,6 +87,7 @@ export function mount(host, feed, ctx) {
 
   // the head says the finding as a sentence: the newest checked scan's matches against the oldest checked one shown
   function headline() {
+    if (!slotRead(ctx)) return esc(CHECKING);                     // r5: no "no finished scan" before the first read
     if (!done.length) return 'No finished scan of this network yet.';
     const ck = done.filter((r) => checked(got(r.id)));
     if (!ck.length) return loading() ? 'Reading the scans…' : 'Known vulnerabilities were not checked in these scans.';
@@ -115,7 +119,8 @@ export function mount(host, feed, ctx) {
   function ended(r, s) {
     if (LIVE.includes(r.state)) return '<span class="hi-live"><span class="live-dot"></span>Running</span>';
     if (r.state === HELD) return heldFailed ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
-      : '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>';
+      : stopping() ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
+      : `<b class="hi-end">${esc(heldEnd(ctx))}</b>`;                // r5: "Checking…" until the first slot read
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
@@ -145,13 +150,14 @@ export function mount(host, feed, ctx) {
       return n ? `${fmt(n)} ${k === 'running' ? 'running' : END[k].toLowerCase()}` : '';
     }).filter(Boolean);
     const nHeld = runs.filter((r) => r.state === HELD).length;
-    if (nHeld) parts.push(`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : 'stopping'}`);
+    if (nHeld) parts.push(`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : stopping() ? 'stopping' : 'being checked'}`);
     return `${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} · ${parts.join(', ')}`;
   }
 
   // the two ticked scans, older first: devices that came and went (by address), and the confirmed or likely matches that are new,
   // no longer found or still open (by device and CVE), only when both scans checked for known vulnerabilities (pen-notes 10:44)
   function compare() {
+    if (!slotRead(ctx)) return `<p class="steel">${esc(CHECKING)}</p>`;   // r5: the compare waits for the first read
     const ids = done.filter((r) => picked.has(r.id)).map((r) => r.id).reverse();
     const first = done.length < 2 ? '<p class="quiet">A compare needs two finished scans of this network; the first one becomes the start of this page.</p>' : '';
     if (ids.length !== 2) return `<p class="steel">Tick two finished scans in the list to compare them.</p>${first}`;
@@ -183,12 +189,13 @@ export function mount(host, feed, ctx) {
   function render() {
     if (gone) return;
     const kick = `History · ${esc(name)}${runs.length ? ` · ${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} since ${esc(dayOf(runs[runs.length - 1].started, 'long'))}` : ''}`;
-    const sub = !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
+    const sub = !slotRead(ctx) ? 'Reading whether a scan is running now. The list below follows once that is read.'
+      : !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
       : held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running. It joins the chart and the compare once it has ended.'
       : held ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'
       : running ? 'A scan is running now. It joins the chart and the compare when it finishes.'
         : `Every scan of ${esc(name)}. Tick two to compare them; each one opens as it was, read only.`;
-    const none = ctx.lan ? '<p class="steel hi-none">No scan of this network yet.</p>'
+    const none = ctx.lan || actionsOff(ctx) ? '<p class="steel hi-none">No scan of this network yet.</p>'
       : '<p class="steel hi-none">No scan of this network yet. <a href="#/scan">Scan this network</a> starts the first one.</p>';
     const html = `<div class="page pg-history"><div class="hi-main">
       <div class="hi-head"><p class="hi-kick">${kick}</p><h1>${headline()}</h1><p class="hi-sub">${sub}</p></div>

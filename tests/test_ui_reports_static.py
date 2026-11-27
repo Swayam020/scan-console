@@ -69,7 +69,7 @@ def test_states_words_from_the_frames():
                   "The report of what was found before the stop.", "Checked so far", "Not checked yet",
                   "What this report checked, and what it did not", "Scans of this site"):
         assert words in rp, words
-    assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished'," in rp   # B1: a held run says "Stop", never Ended/Finished
+    assert "kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished'," in rp   # B1: a held run says "Stop" ("State" before the first read, r5), never Ended/Finished
     assert "live && lan.kev == null ? '<span class=\"muted\">Not checked yet</span>'" in rp
     assert "grade" not in rp.lower() and "score" not in rp.lower().replace("no score", "")
 
@@ -108,7 +108,7 @@ def test_a_report_not_looked_at_yet_is_not_called_missing():
     assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot } from './unconfirmed.js';"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, heldEnd, heldNewest } from './unconfirmed.js';"
 
 
 def test_b1_reports_reads_the_one_copy_of_the_stop_test():
@@ -135,7 +135,7 @@ def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
     # r4 MUST-1 (round 3): the NEWEST run whatever its state (a failed stop's run can read done or partial), never by state
     assert "HELD_FROM" not in p
     assert "const ownStop = () => Boolean((typeof ctx.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx.stopping === 'function' && ctx.stopping()));" in p
-    assert "if (!failed && !stopping()) return null;" in held
+    assert "if (!heldNewest(ctx, true)) return null;" in held                       # r5: a Stop out, or the slot not read yet
     assert "const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;" in held
     assert "return { ids: new Set([newest, ownStop() ? ctx.runId : null].filter(Boolean)), failed };" in held
     assert "const hn = heldNow();\n    heldIds = hn ? hn.ids : new Set(); heldFailed = Boolean(hn && hn.failed);" in p
@@ -144,17 +144,18 @@ def test_b1_a_failed_stop_is_never_read_as_stopped_ended_or_finished():
     assert head.index("if (state === HELD && !heldFailed)") < head.index("if (state === HELD)") < head.index("if (live)")
     assert "The stop of this scan is <span class=\"hl\">not confirmed</span>: it may still be running." in head
     assert "This scan is <span class=\"hl\">stopping</span>." in head
-    assert "const result = sf ? `<span class=\"rp-state warn\">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</span>` : live ?" in p
-    assert "kv(sf ? 'Stop' : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class=\"muted\">${heldFailed ? 'Not confirmed: it may still be running' : 'Under way: not confirmed yet'}</span>`" in p
+    assert "const heldWord = () => (heldFailed ? 'Stop not confirmed' : heldEnd(ctx) ?? 'Stopping…');" in p   # r5: Checking… before the first read
+    assert "const result = sf ? `<span class=\"rp-state warn\">${esc(heldWord())}</span>` : live ?" in p
+    assert "kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class=\"muted\">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>`" in p
     assert "!(sf && n.kind === 'stopped')" in p
     assert "live || state === HELD || !s.run.finished ? gb(130)" in p
     assert "state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state" in p
-    assert "state === HELD ? `<b class=\"rp-end\">${heldFailed ? 'Stop not confirmed' : 'Stopping…'}</b>`" in p
+    assert "state === HELD ? `<b class=\"rp-end\">${esc(heldWord())}</b>`" in p
 
 
-def _held_ids(runs, run_id, failed, stopping, own=False):
-    """heldNow(), line for line"""
-    if not failed and not stopping:
+def _held_ids(runs, run_id, failed, stopping, own=False, read=True):
+    """heldNow(), line for line (read: the first slot read has answered; heldNewest(ctx, true) = a Stop out or not read yet)"""
+    if not failed and not stopping and read:
         return set()
     newest = runs[0]["id"] if any(r["id"] == run_id for r in runs) else run_id
     return {x for x in (newest, run_id if own else None) if x}
@@ -193,3 +194,33 @@ def test_b1_no_report_is_made_while_a_stop_is_not_confirmed():
     assert p.index("const slot = readSlot(ctx,") < p.index("const offs = ['reset']") < p.index("const onProbed = ")
     assert "const sig = stopFailed() + '|' + stopping();\n    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
     assert "obs?.disconnect();" in p
+
+
+def test_b1_r5_reports_holds_the_newest_run_until_the_first_slot_read():
+    # B1 r5 (r6 MUST-1's class, REHEARSAL 3 tool smoke 27 Nov): with the state route held, Reports said "Finished" and offered Make
+    # report and CSV for the newest run before anything had said a Stop is not out. Before the first slot read it is held
+    # (heldNewest: the held actions, no Make report, no CSV), its word is heldEnd's "Checking…", its head and note say no end word,
+    # a click drawn before the hold prints nothing, and the first answer draws again. LAN: slotRead() is true there (unchanged).
+    p = _code(RP.read_text())
+    u = (UI / "pages" / "unconfirmed.js").read_text()
+    assert "export const heldNewest = (ctx, newest) => newest === true && actionsOff(ctx);" in u
+    assert "export const actionsOff = (ctx) => Boolean(said(ctx)) || !slotRead(ctx);" in u
+    assert "export const slotRead = (ctx) => Boolean(ctx && (ctx.lan || answered));" in u
+    assert IMPORT in p
+    assert "const checking = () => !heldFailed && !stopping() && !slotRead(ctx);" in p
+    held = _fn(p, "function heldNow() {", "const plural")
+    assert "if (!heldNewest(ctx, true)) return null;" in held
+    head = _fn(p, "function headline(", "const actions")
+    assert head.index("if (state === HELD && checking())") < head.index("if (state === HELD && !heldFailed)")
+    chk = head[head.index("if (state === HELD && checking())"):head.index("if (state === HELD && !heldFailed)")]
+    assert "<span class=\"hl\">Checking…</span> the state of this scan." in chk and not re.search(r"(?i)finish|stopp?ed|ended", chk)
+    acts = _fn(p, "const actions = (live, ran, state) => {", "const gb =")
+    first = acts[:acts.index("if (live)")]
+    assert "Make report" not in first.replace("Make report waits", "") and "cves.csv" not in first
+    assert "${checking() ? 'Make report waits until this scan’s state is read.' :" in first
+    mk = _fn(p, "async function makeReport() {", "const onClick")
+    assert mk.index("if (heldNow()?.ids.has(ctx.runId)) { last = ''; dirty = true; return; }") < mk.index("making = true;") < mk.index("postForm(")
+    # the model: not read yet holds the newest, like a Stop out; once read with no Stop, nothing is held
+    runs = [{"id": "c", "state": "done"}, {"id": "b", "state": "stopped"}]
+    assert _held_ids(runs, "c", False, False, read=False) == {"c"} and _held_ids(runs, "b", False, False, read=False) == {"c"}
+    assert _held_ids(runs, "c", False, False, read=True) == set()
