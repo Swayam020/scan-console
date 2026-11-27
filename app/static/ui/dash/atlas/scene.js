@@ -16,6 +16,7 @@
 //   opt.tags()        ids whose name is written beside the light (the map)
 //   opt.twin          the element the 2D twin is drawn in
 //   opt.after()       the page's own words, after each repaint
+//   opt.low           with opt.floor: the rows sit down on the floor (Internet-facing: the landscape under its two cards, as frame 31)
 export const W0 = 1440, H0 = 900;                            // the scene's own units (the frames' canvas)
 const CX = 800, HOR0 = 330, CAM = 300, FOC = 760, CH0 = 250, SKY = [930, 150];
 const elev = (x, z) => 26 * Math.sin(x / 210) * Math.cos(z / 260) + 14 * Math.sin((x + z) / 330);
@@ -87,7 +88,7 @@ export function createScene(root, feed, ctx, opt) {
     dists = layout(opt.districts());
     if (opt.floor) {   // the map: the nearest row's middle stays 40 px above the card at the scene's foot; names cut off at the top come down if there is room
       const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj(d.cx, d.cz + d.rz)[1])) * sc - 80;
-      const dy = room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;
+      const dy = opt.low ? Math.max(room, 8 - top) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;   // opt.low (Internet-facing): sit on the floor, under the cards
       if (dy) { oy += dy; dists = layout(opt.districts()); }
     }
     const next = new Map();
