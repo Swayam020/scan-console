@@ -36,7 +36,7 @@ def test_overview_fix_first_says_only_findings_were_ranked():
 
 def test_fix_first_a_run_that_ended_short_says_where_the_fixes_came_from():
     fix = _code((PAGES / "fix.js").read_text())
-    assert "const end = k.unc ? END_UNCONF : endWord(d.s.run && d.s.run.state);" in fix and "${end ? 'from what the scan found' : 'in the plan'}" in fix   # T08b
+    assert "const end = k.sw ? k.sw.end : endWord(d.s.run && d.s.run.state);" in fix and "${end ? 'from what the scan found' : 'in the plan'}" in fix   # T08b
 
 
 def test_vulns_an_unchecked_run_lists_its_findings_then_says_vulnerabilities_were_not_checked():
@@ -45,7 +45,7 @@ def test_vulns_an_unchecked_run_lists_its_findings_then_says_vulnerabilities_wer
     rows = vn[vn.index("  findingRows({"):vn.index("  coverage({")]
     assert "Not checked in this scan." in rows and "An empty list here means not checked, not safe." in rows
     assert '<td class="num hide-sm">—</td><td class="num hide-sm mono">—</td>' in rows   # a finding has no match count and no CVSS
-    assert "` + view.coverage({ feed, model, ui, unc });" in vn                             # Checked / Not checked in this scan
+    assert "` + view.coverage({ feed, model, ui, sw });" in vn                             # Checked / Not checked in this scan
 
 
 def test_the_csv_line_and_the_lan_buttons_stay_byte_identical():
@@ -53,7 +53,7 @@ def test_the_csv_line_and_the_lan_buttons_stay_byte_identical():
     assert ("      ${ctx.lan ? '' : `<a class=\"btn small\" href=\"/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(ctx.runId)}"
             "/cves.csv\">Download CSV</a>`}</div>\n") in vn
     home = (PAGES / "home.js").read_text()
-    assert "${ctx.lan ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home
+    assert "${ctx.lan || W() ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home   # T08b r2: nor while a Stop is out
 
 
 def test_the_new_page_css_holds_tokens_only():

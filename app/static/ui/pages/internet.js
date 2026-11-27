@@ -6,7 +6,7 @@
 // page says so in two places. "Not checked" is never 0 and never "nothing found"; a level from a version match only says "not confirmed".
 // This page has no scan control: the band keeps Scan this network and Stop; with no scan at all the frame's no-scan page shows instead.
 import { createScene } from '../dash/atlas/scene.js';
-import { END_UNCONF, unconfirmed, whyNot } from './unconfirmed.js';
+import { said, readSlot, whyNot } from './unconfirmed.js';
 
 const SHOW = ['names found', 'the addresses they point to', 'in scope or not', 'services that answer', 'problems found'];
 const END = { done: 'Finished', stopped: 'Stopped', partial: 'Finished, partly', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Not read' };
@@ -69,9 +69,11 @@ export function mount(host, feed, ctx) {
         <span class="in-what">${esc(M.roleLabel(v))} · ${st === 'fragile' ? '' : `${ports} · `}${probs}</span><span class="in-kev">${kev}</span></button></li>`;
   }
   function runLine(s) {
+    const sw = said(ctx);
+    if (sw) return `<span class="in-when">${feed.meta?.run?.started ? `${esc(fmtTime(feed.meta.run.started))} · ` : ''}<b class="in-end warn">${esc(sw.end)}</b></span>`;   // SAFETY T08b: before live, fail closed
     if (s.phase.live) return `<span class="at-pill on"><i></i>${esc(s.phase.total ? `Running, step ${s.phase.step} of ${s.phase.total}` : 'Running')}</span>`;
     if (s.run.state === 'idle') return '<span class="at-pill"><i></i>Waiting to start</span>';
-    const word = unconfirmed(ctx) ? END_UNCONF : END[s.run.state] || 'Ended', when = feed.meta?.run?.started ? `${esc(fmtTime(feed.meta.run.started))} · ` : '';
+    const word = END[s.run.state] || 'Ended', when = feed.meta?.run?.started ? `${esc(fmtTime(feed.meta.run.started))} · ` : '';
     return `<span class="in-when">${when}<b class="in-end ${s.run.state === 'done' ? 'ok' : 'warn'}">${esc(word)}</b></span>`;
   }
   function seen() {
@@ -84,7 +86,7 @@ export function mount(host, feed, ctx) {
       set(el.seen, `<div class="in-run">${runLine(s)}</div>${live
         ? '<h2 class="in-ttl">None found yet in this scan.</h2><p>Devices on the public addresses you approved show here as the scan finds them; a gold line is drawn as each one is found.</p>'
         : ranAll ? '<h2 class="in-ttl">No device on approved public addresses</h2><p>This scan found no device on approved public addresses.</p>'
-        : `<h2 class="in-ttl">Not checked in this scan</h2><p class="in-mute">Not checked: ${cut ? 'this scan was cut short, so it cannot say whether any device answers on the public addresses you approved' : 'this scan cannot say whether any device answers on the public addresses you approved'}.</p>`}`);
+        : `<h2 class="in-ttl">Not checked in this scan</h2><p class="in-mute">Not checked: ${said(ctx) ? `${esc(said(ctx).first)}, so it cannot say whether any device answers on the public addresses you approved` : cut ? 'this scan was cut short, so it cannot say whether any device answers on the public addresses you approved' : 'this scan cannot say whether any device answers on the public addresses you approved'}.</p>`}`);
       more();
       return;
     }
@@ -121,10 +123,11 @@ export function mount(host, feed, ctx) {
   }
   function keyTop() { const a = box($('.in-key')), c = box($('.at-scene')); return a.width && a.top < c.bottom ? a.top - c.top : c.height; }
   sc.render();
+  const unslot = readSlot(ctx, () => sc.render());   // T08b r2 MUST-1: a stop out on a run this view does not show
 
   return {
-    destroy() { sc.destroy(); window.removeEventListener('resize', more); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
+    destroy() { unslot(); sc.destroy(); window.removeEventListener('resize', more); links.forEach((l) => l?.remove()); host.innerHTML = ''; },
     highlight(id) { sc.select(id); },
-    stopChanged() { sc.render(); },   // SAFETY T08b: the run line follows the Stop's own lines
+    stopChanged() { sc.render(); unslot.again(); },   // SAFETY T08b: the run line follows the Stop's own lines
   };
 }

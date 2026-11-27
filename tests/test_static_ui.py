@@ -133,6 +133,7 @@ IMPORT_OK = (r"'\./[A-Za-z0-9_./-]+\.js'", r"'\.\./[A-Za-z0-9_./-]+\.js'", r"`\.
              r"'/static/ui/analyst/pipeline/main\.js'", r"'/static/ui/analyst/toolwords\.js'", r"'/static/ui/analyst/scan/page\.js'",
              r"'/static/ui/analyst/scan/uistop\.js'",                # P2b: the new console's Stop (loopback bundle)
              r"'/static/ui/analyst/scan/slotstate\.js'",             # T06b-2: the scan slot at boot (loopback bundle; frame.js, never on LAN)
+             r"'/static/ui/analyst/scan/stopslot\.js'",              # T08b r2: a stop out anywhere (loopback bundle; pages/unconfirmed.js, never on LAN)
              r"'/static/ui/analyst/scan/advanced\.js'")              # T03 N8: page.js loads the Advanced form only for its route
 SCAN_PAGE_DIR = APP_DIR / "static_analyst" / "scan"      # P3 Task 4: the scan page, loopback only, scanned like the UI
 
@@ -269,9 +270,14 @@ def test_net_js_gives_every_request_a_timeout():
 def test_csv_and_analyst_urls_are_loopback_only():
     assert "${ctx.lan ? '' : `<a class=\"btn small\" href=\"/runs/" in (UI / "pages" / "vulns.js").read_text()
     for f in UI.rglob("*.js"):
-        if f.name != "frame.js" and f.name != "model.js":
+        if f.name != "frame.js" and f.name != "model.js" and f != UI / "pages" / "unconfirmed.js":
             assert "/static/ui/analyst/" not in f.read_text(), f
     assert "!LAN" in (UI / "frame.js").read_text()
+    # T08b r2 (MUST-1): pages/unconfirmed.js names one analyst module, the loopback slot read, only behind its LAN return
+    u = (UI / "pages" / "unconfirmed.js").read_text()
+    assert u.count("/static/ui/analyst/") == 1 and u.count("import('/static/ui/analyst/scan/stopslot.js')") == 1
+    rs = u[u.index("export function readSlot(ctx, then) {"):]
+    assert rs.index("  if (!ctx || ctx.lan) return stop;\n") < rs.index("import('/static/ui/analyst/scan/stopslot.js')")
 
 
 # -- pins for the fix round (C1, I1-I5, M4) ----------------------------------------------------------------------
@@ -442,7 +448,7 @@ def test_i_a_no_client_visible_file_says_the_scan_stopped_or_ended_before():
 
 
 def test_i_a_the_run_again_halves_are_loopback_only():
-    assert "model.ON_LAN || unc ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()   # T08b: nor under a failed stop
+    assert "model.ON_LAN || sw ? '' : ' Run the scan again to get a plan.'" in (UI / "pages" / "fix.js").read_text()   # T08b: nor while a Stop is out
     assert "M.ON_LAN ? '' : ' Run a full scan to see them.'" in (UI / "dash" / "flow-2d" / "main.js").read_text()
     assert "${M.ON_LAN ? '' : ' Run a full scan to see them.'}" in (UI / "dash" / "atlas" / "main.js").read_text()   # SAFETY T07: back on Live
 

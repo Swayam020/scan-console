@@ -1,95 +1,137 @@
-"""SAFETY T08b stop_failed (pen, 27 Nov): while the frame's Stop did not confirm (ctx.stopFailed()), no page of ui-2's says the
-run stopped, ended or finished, and none offers to run it again. Home, Fix first, Findings, Devices, Changes, Services, Scope,
-Internet and Analyst; each re-renders when the Stop's lines change (the frame calls viz.stopChanged()). Evidence: the T13
-failed-stop render (/data/agentic/p2b-renders-20261127/t13/failed-stop/*.txt). Static pins, one test per page."""
+"""SAFETY T08b stop_failed (pen, 27 Nov; r2 after review 52d1990f REJECT): while a Stop is out (the frame's Stop did not confirm,
+ctx.stopFailed(), or its answer is still coming, ctx.stopping()), no page of ui-2's says a run stopped, ended or finished (nor
+"cut short" / "part way"), and none offers to scan again. Fail closed (MUST-1): every site's latest stopped or interrupted run reads
+the Stop's words, not only the run shown. Home, Fix first, Findings, Devices, Changes, Services, Scope, Internet and Analyst; each
+re-renders when the Stop's lines change (the frame calls viz.stopChanged()). Evidence: the T13 failed-stop renders
+(/data/agentic/p2b-renders-20261127/t13/failed-stop*/*.txt). Static pins, one test per page."""
 import re
 from pathlib import Path
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
 AN = Path(__file__).resolve().parent.parent / "app" / "static_analyst" / "pipeline" / "main.js"
 P = UI / "pages"
-BANNED = re.compile(r"\b(stopped|ended|finished|again)\b", re.I)
-SEL = "'.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]'"
+BANNED = re.compile(r"\b(stopped|ended|finished|again|cut short|part way)\b", re.I)
 
 
 def page(name):
     return (P / f"{name}.js").read_text()
 
 
-def strings(src):
-    """the module's single-quoted string constants"""
-    return re.findall(r"export const [A-Z_]+ = '([^']*)'", src)
-
-
-def test_t08b_words_are_the_bars_own_and_say_no_end():
+def test_t08b_words_are_the_stops_own_and_say_no_end():
     u = page("unconfirmed")
     frame = (UI / "frame.js").read_text()
     assert "export const UNCONF = 'The scan did not confirm it stopped';" in u
     assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
-    words = strings(u)
-    assert len(words) == 4
-    for w in words:   # "did not confirm it stopped" is the bar's own phrase; nothing else may say stopped / ended / finished / again
+    words = re.findall(r"'([^']*)'", re.sub(r"//[^\n]*", "", u[u.index("export const UNCONF"):u.index("const FAILED")]))
+    assert len(words) == 16      # 8 constants + 4 literal words in each set
+    for w in words:   # "did not confirm it stopped" is the bar's own phrase; nothing else may say an end word
         assert not BANNED.search(w.replace("confirm it stopped", "")), w
-    assert "export const unconfirmed = (ctx) => Boolean(ctx && typeof ctx.stopFailed === 'function' && ctx.stopFailed());" in u
-    assert "export const whyNot = (ctx, model, state) => (unconfirmed(ctx) ? WHY_UNCONF : model.uncheckedWhy(state));" in u
-    assert "export const isThisRun = (ctx, site, runId) => site === ctx.site && runId === ctx.runId;" in u
-    # the frame hands every page its stopFailed and calls stopChanged when the Stop's lines change
+    for w in ("head", "end", "why", "note", "step", "first", "how", "change"):     # both word sets carry every word
+        assert len(re.findall(rf"\b{w}: ", u[u.index("const U = {"):u.index("const FAILED")])) == 2, w
+    assert u.count("head: ") == 2 and "head: STOPPING" in u and "STOPPING = 'The scan is stopping'" in u   # both start "The scan "
+
+
+def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
+    u = page("unconfirmed")
+    frame = (UI / "frame.js").read_text()
+    # SHOULD-4: the frame's DOM test, word for word, inside unconfirmed() (one copy; a view mounted without ctx.stopFailed uses it)
+    failed = "'.ui-stop [data-stop-line=\"failed\"], .ui-stop [data-stop-note]'"
+    assert f"const FAILED = {failed};" in u and failed in frame
+    assert "const HALTING = '.ui-stop [data-stop-line=\"stopping\"], .ui-stop [data-stop-line=\"finishing\"]';" in u
+    assert '.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]' in frame
+    # SHOULD-2: the stopping window counts too (the feed reads stopped ~2 s before the Stop's answer); condition 4 (pen): one signal: the frame's test, its DOM, or the manager's slot (never on LAN)
+    assert ("export const unconfirmed = (ctx) => Boolean((typeof ctx?.stopFailed === 'function' && ctx.stopFailed()) || shown(FAILED)"
+            " || (ctx && !ctx.lan && slot.failed));") in u
+    assert ("export const stopping = (ctx) => !unconfirmed(ctx) && Boolean((typeof ctx?.stopping === 'function' && ctx.stopping())"
+            " || shown(HALTING) || (ctx && !ctx.lan && slot.stopping));") in u
+    assert "export const said = (ctx) => (unconfirmed(ctx) ? U : stopping(ctx) ? S : null);" in u
+    assert "export const heldSaid = said;" in u
+    # MUST-1: no "this run" narrowing: every site's latest stopped / interrupted run while a Stop is out anywhere
+    assert "export const heldRun = (ctx, state) => Boolean(said(ctx)) && (state === 'stopped' || state === 'interrupted');" in u
+    assert "isThisRun" not in u and "runId" not in u
+    assert "export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);" in u
+    # the slot read (conditions 1-3): loopback only, after the LAN return; 2 s reads for 4 s after mount and while held; an unread
+    # answer keeps the last value and reads again; stop() for destroy, stop.again() for stopChanged
+    rs = u[u.index("export function readSlot(ctx, then) {"):u.index("export const unconfirmed")]
+    assert "const SLOT_MS = 2000, SETTLE_MS = 4000;" in u
+    assert rs.index("if (!ctx || ctx.lan) return stop;") < rs.index("import('/static/ui/analyst/scan/stopslot.js')")
+    assert "const later = (bad) => { if (!gone && !timer && (bad || slot.failed || slot.stopping || Date.now() < until)) timer = setTimeout(read, SLOT_MS); };" in rs
+    assert "if (next && (next.failed !== slot.failed || next.stopping !== slot.stopping)) { slot = next; if (then) then(); }" in rs
+    assert "later(!next);" in rs and "}, () => { busy = false; later(true); });" in rs
+    assert "stop.again = () => { until = Date.now() + SETTLE_MS; if (!timer) read(); };" in rs
+    assert "const stop = () => { gone = true; clearTimeout(timer); timer = 0; };" in rs
+    assert "/api/scan" not in u                                       # the LAN-reachable file names no scan route (P3 pinned 9)
+    ss = (UI.parent.parent / "static_analyst" / "scan" / "stopslot.js").read_text()
+    assert "const st = await getJSON('/api/scan/state');" in ss
+    assert "if (!st || typeof st !== 'object' || typeof st.phase !== 'string' || !st.phase) return null;" in ss   # unread: no change
+    assert "return { failed: st.stop_failed === true, stopping: st.stopping === true };" in ss
+    # the frame hands every page its tests and calls stopChanged when the Stop's lines change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "viz?.stopChanged?.();" in frame
 
 
 def test_t08b_home():
     h = page("home")
-    assert "import { UNCONF, END_UNCONF, NOTE_UNCONF, unconfirmed, isThisRun, whyNot } from './unconfirmed.js';" in h
-    assert "const unc = () => unconfirmed(ctx);" in h
-    assert "const endOf = (site, id, st) => (unc() && isThisRun(ctx, site, id) ? END_UNCONF : endWord(st));" in h
-    # kicker, headline and lede: the bar's words, before any stopped / ended line
+    assert "import { said, heldRun, readSlot, whyNot } from './unconfirmed.js';" in h
+    assert "isThisRun" not in h and "unc()" not in h
+    assert "const W = () => said(ctx);" in h
+    assert "const held = (...states) => states.some((st) => heldRun(ctx, st));" in h
+    assert "const endOf = (st, ...more) => (held(st, ...more) ? W().end : endWord(st));" in h
+    # kicker (before the live line: fail closed), headline and lede: the Stop's words, before any stopped / ended line
     k = h.index("function kicker()")
-    assert h.index("if (unc()) return `<p class=\"hm-kicker\">${where} Started", k) < h.index("Scanned ${esc(fmtTime(run.started))}", k)
+    assert h.index("if (W() && run.started) return `<p class=\"hm-kicker\">", k) < h.index("if (feed.state.phase.live)", k) < h.index("Scanned ${esc(", k)
     hd = h.index("function headline()")
-    assert h.index("if (unc()) return `<h1 class=\"hm-h\">", hd) < h.index("const sn = stopNote();", hd)
+    assert h.index("if (W()) return `<h1 class=\"hm-h\">${esc(W().head.slice(0, 9))}", hd) < h.index("const sn = stopNote();", hd)
     ld = h.index("function lede()")
-    assert h.index("if (unc()) return `<p class=\"hm-lede\">", ld) < h.index("const sn = stopNote();", ld)
+    assert h.index("if (W()) return `<p class=\"hm-lede\">", ld) < h.index("const sn = stopNote();", ld)
     assert "ctx.model.uncheckedWhy" not in h and "whyNot(ctx, ctx.model, feed.state)" in h
     # This scan: the status word, the steps and the note under them
-    assert "<b class=\"hm-end\">${esc(unc() ? END_UNCONF : endWord(run.state))}</b>" in h
-    assert "<span>${w === 'stopped' && unc() ? 'not confirmed' : STEP_WORD[w]}" in h
-    assert "${byName.size && unc() ? '<p class=\"quiet small\">The Stop did not confirm:" in h
-    # the network card and the Scans list: this run only (another network's latest finished scan stays as it is)
-    assert "${unc() && isThisRun(ctx, s.site, latest.id) ? 'Latest scan' : 'Latest finished scan'}" in h
-    assert "endOf(s.site, latest.id, run.state)" in h and "endOf(s.site, lastRun.id, sr.state)" in h
-    assert "const mine = Boolean(lastRun && unc() && isThisRun(ctx, s.site, lastRun.id));" in h
+    assert "<b class=\"hm-end\">${esc(W() ? W().end : endWord(run.state))}</b>" in h
+    assert "<span>${w === 'stopped' && W() ? W().step : STEP_WORD[w]}" in h
+    assert "${byName.size && W() ? `<p class=\"quiet small\">" in h
+    # MUST-1: every network card and the Scans list, by the listed state of the site's latest run (fail closed)
+    assert "${held(latest.state, run.state) ? 'Latest scan' : 'Latest finished scan'}" in h
+    assert "endOf(run.state, latest.state)" in h and "endOf(sr.state, lastRun.state)" in h
+    assert "const mine = Boolean(lastRun && held(lastRun.state, sr.state));" in h
     assert "<dt>${mine ? 'Last scan' : 'Last finished'}</dt>" in h
-    assert "from its latest ${unc() ? '' : 'finished '}scan.</p>" in h
-    assert "each from its latest ${unc() ? '' : 'finished '}scan</p>" in h
-    assert "stopChanged() { last = ''; render(); }" in h
+    assert "${t && !mine ? ` · took ${esc(t)}` : ''}" in h                              # NIT-1: no "took" for a held run
+    assert "from its latest ${W() ? '' : 'finished '}scan.</p>" in h
+    assert "each from its latest ${W() ? '' : 'finished '}scan</p>" in h
+    # MUST-4: no "Scan this network" while a Stop is out
+    assert "${ctx.lan || W() ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in h
+    assert h.count("data-scan-now") == 1
+    assert "const unslot = readSlot(ctx, () => { last = ''; render(); });" in h and "destroy() { unslot(); " in h
+    assert "stopChanged() { last = ''; render(); unslot.again(); }" in h
 
 
 def test_t08b_fix_first():
     f = page("fix")
-    assert "import { END_UNCONF, unconfirmed, whyNot } from './unconfirmed.js';" in f
-    assert "const k = { model, ui, where: where(), unc };" in f
+    assert "import { said, readSlot, whyNot } from './unconfirmed.js';" in f
+    assert "const sw = said(ctx);" in f and "const k = { model, ui, where: where(), sw };" in f
     assert "model.uncheckedWhy" not in f and f.count("whyNot(ctx, model, s)") == 2
-    assert "${model.ON_LAN || unc ? '' : ' Run the scan again to get a plan.'}" in f    # no run-again under a failed stop
-    assert "const end = k.unc ? END_UNCONF : endWord(d.s.run && d.s.run.state);" in f
-    assert "stopChanged() { last = ''; render(); }" in f
+    assert "${model.ON_LAN || sw ? '' : ' Run the scan again to get a plan.'}" in f    # no run-again while a Stop is out
+    assert "const end = k.sw ? k.sw.end : endWord(d.s.run && d.s.run.state);" in f
+    assert "data-scan-now" not in f
+    assert "const unslot = readSlot(ctx, () => { last = ''; render(); });" in f and "destroy() { unslot(); " in f
+    assert "stopChanged() { last = ''; render(); unslot.again(); }" in f
 
 
 def _wraps_model(src):
-    assert "import { " in src and "whyNot" in src and "from './unconfirmed.js';" in src
+    assert "whyNot" in src and "from './unconfirmed.js';" in src
     assert "const model = { ...ctx.model, uncheckedWhy: (st) => whyNot(ctx, ctx.model, st) };" in src
     m = src.index("export function mount(")
     assert "const { model, ui } = ctx;" not in src[m:m + 300]
-    assert "stopChanged() { drawAll(); }" in src
+    assert "const unslot = readSlot(ctx, drawAll);" in src and "destroy() { unslot(); " in src and "stopChanged() { drawAll(); unslot.again(); }" in src
 
 
 def test_t08b_findings():
     v = page("vulns")
     _wraps_model(v)
-    assert "const k = { feed, model, ui, f, unc: () => unconfirmed(ctx) };" in v
-    assert "const end = unc?.() ? END_UNCONF : { stopped: 'Stopped'," in v
-    assert "const how = unc?.() ? ', whose stop was not confirmed' : { stopped: ', which was stopped part way'," in v
-    assert "view.coverage({ feed, model, ui, unc })" in v and "summary(sd, { feed, model, ui, f, unc })" in v
+    assert "import { said, readSlot, whyNot } from './unconfirmed.js';" in v
+    assert "const k = { feed, model, ui, f, sw: () => said(ctx) };" in v
+    assert "const end = sw?.() ? sw().end : { stopped: 'Stopped'," in v
+    assert "const how = sw?.() ? `, ${sw().how}` : { stopped: ', which was stopped part way'," in v
+    assert "view.coverage({ feed, model, ui, sw })" in v and "summary(sd, { feed, model, ui, f, sw })" in v
 
 
 def test_t08b_devices():
@@ -100,20 +142,20 @@ def test_t08b_devices():
 
 def test_t08b_changes():
     c = page("changes")
-    assert "import { unconfirmed } from './unconfirmed.js';" in c
-    assert c.index("${unconfirmed(ctx) ? 'The scan did not confirm it stopped, so it was not compared") < c.index("'This scan stopped before it could be compared")
-    assert "${unconfirmed(ctx) ? `<p class=\"quiet\">${nowDay} · <b class=\"ch-end\">did not confirm it stopped</b></p>` : END[s.run.state]" in c
-    assert "stopChanged() { last = ''; render(); }" in c
+    assert "import { said, readSlot } from './unconfirmed.js';" in c
+    assert c.index("${said(ctx) ? said(ctx).change : ['stopped',") < c.index("'This scan stopped before it could be compared")
+    assert "${said(ctx) ? `<p class=\"quiet\">${nowDay} · <b class=\"ch-end\">${esc(said(ctx).end.charAt(0).toLowerCase() + said(ctx).end.slice(1))}</b></p>` : END[s.run.state]" in c
+    assert "stopChanged() { last = ''; render(); unslot.again(); }" in c
 
 
 def test_t08b_services():
     s = page("services")
-    assert "import { END_UNCONF, unconfirmed } from './unconfirmed.js';" in s
-    assert "const unc = unconfirmed(ctx), first = unc ? 'the scan did not confirm it stopped' : 'the scan stopped first';" in s
+    assert "import { said, readSlot } from './unconfirmed.js';" in s
+    assert "const sw = said(ctx), first = sw ? sw.first : 'the scan stopped first';" in s
     assert s.count("the scan stopped first") == 1      # only in `first`: every line says it through `first`
-    assert s.count("${first}") == 4      # the name cell, the stop line, notYet, Out of support
-    assert "<b class=\"sv-end\">${esc(unc ? END_UNCONF : model.capFirst(rs))}</b>" in s
-    assert "stopChanged() { render(); }" in s
+    assert s.count("${first}") == 4                     # the name cell, the stop line, notYet, Out of support
+    assert "<b class=\"sv-end\">${esc(sw ? sw.end : model.capFirst(rs))}</b>" in s
+    assert "const unslot = readSlot(ctx, render);" in s and "destroy() { unslot(); " in s and "stopChanged() { render(); unslot.again(); }" in s
 
 
 def test_t08b_scope_says_no_end_word():
@@ -122,26 +164,38 @@ def test_t08b_scope_says_no_end_word():
 
 def test_t08b_internet():
     i = page("internet")
-    assert "import { END_UNCONF, unconfirmed, whyNot } from './unconfirmed.js';" in i
-    assert "const word = unconfirmed(ctx) ? END_UNCONF : END[s.run.state] || 'Ended'," in i
+    assert "import { said, readSlot, whyNot } from './unconfirmed.js';" in i
+    rl = i[i.index("function runLine(s) {"):i.index("function seen()")]
+    assert "const sw = said(ctx);" in rl
+    assert rl.index("if (sw) return") < rl.index("if (s.phase.live)")                     # fail closed: before the live line
+    assert "<b class=\"in-end warn\">${esc(sw.end)}</b>" in rl
+    # MUST-2: the no-device branch says the Stop's words, never "cut short"
+    assert i.index("Not checked: ${said(ctx) ? `${esc(said(ctx).first)}, so it cannot say") < i.index("'this scan was cut short,")
     assert "M.uncheckedWhy" not in i and "because ${esc(whyNot(ctx, M, s))}." in i
-    assert "stopChanged() { sc.render(); }," in i
+    assert "const unslot = readSlot(ctx, () => sc.render());" in i and "destroy() { unslot(); " in i and "stopChanged() { sc.render(); unslot.again(); }," in i
 
 
 def test_t08b_analyst():
     a = AN.read_text()
-    assert "import { UNCONF, END_UNCONF, unconfirmed } from '/static/ui/pages/unconfirmed.js';" in a
-    # the frame mounts this view without ctx.stopFailed: the frame's own DOM test, word for word
-    assert f"const unc = () => unconfirmed(ctx) || [...document.querySelectorAll({SEL})].some((l) => !l.hidden);" in a
-    assert SEL in (UI / "frame.js").read_text()
-    assert "const runWord = (st) => (unc() && st !== 'running' && st !== 'idle' ? END_UNCONF : RUN_WORD[st] || st);" in a
-    assert "const stWord = (st) => (unc() && st === 'stopped' ? 'Not confirmed' : WORD[st] || st);" in a
+    assert "import { said, readSlot } from '/static/ui/pages/unconfirmed.js';" in a
+    assert "querySelectorAll('.ui-stop" not in a                                 # SHOULD-4: one copy of the DOM test, in unconfirmed()
+    assert "const W = () => said(ctx), unc = () => Boolean(W());" in a
+    assert "const runWord = (st) => (unc() && st !== 'running' && st !== 'idle' ? W().end : RUN_WORD[st] || st);" in a
+    assert "const stWord = (st) => (unc() && st === 'stopped' ? W().step.charAt(0).toUpperCase() + W().step.slice(1) : WORD[st] || st);" in a
     # every run or stage word goes through them
     assert len(re.findall(r"RUN_WORD\[", a)) == 1 and len(re.findall(r"(?<!RUN_)WORD\[", a)) == 1
-    assert a.count("unc() ? END_UNCONF : 'Run ended'") == 2
+    assert a.count("unc() ? W().end : 'Run ended'") == 2
     assert "${unc() ? 'last seen at' : 'ended at'} ${clockD(s.finished_t)}" in a
     assert "stopped: unc() ? 'What the engine wrote' : 'Why it stopped' }" in a
-    assert "(unc() ? `${UNCONF}.` : 'The run has ended.')" in a
-    assert "unc() ? `${UNCONF}: its tools may still be running." in a
+    assert "(unc() ? `${W().head}.` : 'The run has ended.')" in a
+    assert "unc() ? `${W().head}. ${W().note}` :" in a
     assert "${V.run.finished && !unc() ? ` · ${fmtClockTime(V.run.finished)}` : ''}" in a
-    assert "stopChanged() { dirty.flow = dirty.head = dirty.detail = dirty.log = dirty.full = dirty.note = true; kick(true); }," in a
+    # MUST-3: the Run detail says no finished time
+    assert "V.run.finished && !unc() ? ` · finished ${esc(fmtTime(V.run.finished))}` : ''" in a
+    # SHOULD-3: no UI "stopped" fallback; the engine's text labelled
+    assert "const eng = (r) => (unc() && r ? `What the engine wrote: ${r}` : r);" in a
+    assert "${esc(unc() ? eng(by.reason) || W().step : by.reason || 'stopped')}" in a
+    assert "(s.state === 'stopped' ? eng(s.reason) : s.reason)" in a and "${problem ? `, ${problem}` : ''}" in a
+    assert "unc() ? 'No stage failed or was skipped so far' : 'No stage failed, stopped or skipped so far'" in a
+    assert "const restop = () => { dirty.flow = dirty.head = dirty.detail = dirty.log = dirty.full = dirty.note = true; kick(true); };" in a
+    assert "const unslot = readSlot(ctx, restop);" in a and "destroy() {\n      unslot();" in a and "stopChanged() { restop(); unslot.again(); }," in a

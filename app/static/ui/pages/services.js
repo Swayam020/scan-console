@@ -1,4 +1,4 @@
-import { END_UNCONF, unconfirmed } from './unconfirmed.js';
+import { said, readSlot } from './unconfirmed.js';
 // Services page: what runs on the network (design round 5, 06-services, -running, -empty, -states; carbon; pen 27 Nov: option A;
 // T11b 27 Nov). Rows of product + version grouped here from the feed's device ports (no feed change); each row's open problems are
 // the confirmed and likely matches the feed ties to that device and port (pen Q4/Q10: grouped by device + port; a match whose port
@@ -66,7 +66,7 @@ export function mount(host, feed, ctx) {
     const portsRan = model.portsChecked(s), matched = model.matchingRan(s);
     const svcWord = s.coverage?.services?.word;
     const stoppedFirst = !live && ['stopped', 'interrupted', 'failed'].includes(rs) && !['checked', 'partly checked'].includes(svcWord);
-    const unc = unconfirmed(ctx), first = unc ? 'the scan did not confirm it stopped' : 'the scan stopped first';   // SAFETY T08b: never "stopped" under a failed stop
+    const sw = said(ctx), first = sw ? sw.first : 'the scan stopped first';   // SAFETY T08b: never "stopped" while a Stop is out
     const frag = feed.devices().filter((v) => v.fragile).length;
     const all = portsRan ? rowsOf() : [];
     const named = all.filter((r) => r.product);
@@ -96,7 +96,7 @@ export function mount(host, feed, ctx) {
         ${shown.map((r) => `<tr class="${r.none || r.loose ? 'sv-quiet' : ''}"><td>${nameCell(r)}</td><td class="hide-sm steel">${whatCell(r)}</td><td class="mono">${portCell(r)}</td><td class="num">${fmt(r.devices.size)}</td><td>${problems(r)}</td><td class="hide-sm"><div class="sv-flags">${flags(r)}</div></td></tr>`).join('')
           || `<tr><td colspan="6" class="steel">${all.length ? 'No service matches the search.' : live ? 'No device has answered on an open port yet.' : 'No open ports were found on the devices checked.'}</td></tr>`}</tbody></table>`;
     const fragLine = frag ? `<div class="sv-frag"><b>${fmt(frag)} ${model.pl(frag, 'device', 'devices')} left alone, on purpose</b><span>Their services are not checked: a fragile device gets no version, web or TLS probe.</span><a href="#/devices">Show them in Devices</a></div>` : '';
-    const stopNote = stoppedFirst ? `<p class="sv-stop"><b class="sv-end">${esc(unc ? END_UNCONF : model.capFirst(rs))}</b> · The services were not identified: ${first}. Its open ports are known; what answers on them is not, and nothing reads "none".</p>` : '';
+    const stopNote = stoppedFirst ? `<p class="sv-stop"><b class="sv-end">${esc(sw ? sw.end : model.capFirst(rs))}</b> · The services were not identified: ${first}. Its open ports are known; what answers on them is not, and nothing reads "none".</p>` : '';
 
     // the side column: three cards from the checks' findings
     const word = (area) => { const w = s.coverage?.[area]?.word; return stoppedFirst ? 'stopped' : ['checked', 'partly checked'].includes(w) ? w : live ? 'later' : 'no'; };
@@ -129,5 +129,6 @@ export function mount(host, feed, ctx) {
   const tick = () => { if (timer) return; timer = setTimeout(() => { timer = 0; const s = sig(); if (s !== last) { last = s; render(); } }, 250); };
   const offs = ['reset', 'device', 'vuln', 'update'].map((ev) => feed.on(ev, ev === 'reset' ? () => { last = sig(); render(); } : tick));
   last = sig(); render();
-  return { destroy() { offs.forEach((o) => o()); clearTimeout(timer); host.removeEventListener('input', onInput); link.remove(); }, stopChanged() { render(); } };   // SAFETY T08b
+  const unslot = readSlot(ctx, render);   // T08b r2 MUST-1: a stop out on a run this view does not show
+  return { destroy() { unslot(); offs.forEach((o) => o()); clearTimeout(timer); host.removeEventListener('input', onInput); link.remove(); }, stopChanged() { render(); unslot.again(); } };   // SAFETY T08b
 }
