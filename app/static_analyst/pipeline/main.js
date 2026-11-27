@@ -6,7 +6,7 @@
 // Select a stage (default: the running one) and the detail below shows its control block, guard audit lines, log,
 // failure reason, counts, files, limits and tools.
 // Data: only `feed` (+ ctx.model helpers). The scanner reports no live request rates yet, so the rate panels say so
-// (the rate helpers below are off). Every control is "Soon": nothing here acts on a run.
+// (the rate helpers below are off). Every control is "Later": nothing here acts on a run.
 // Served at /static/ui/analyst/pipeline/main.js on the loopback console only; the LAN console never mounts it.
 const CEILINGS = {};
 const canDerive = () => false;
@@ -42,8 +42,9 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const raw = (v) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v));
 const minN = (...xs) => { const v = xs.filter((x) => x != null); return v.length ? Math.min(...v) : null; };
 const setH = (el, h) => { if (el._h === h) return false; el.innerHTML = h; el._h = h; return true; };   // skip the write when the HTML is unchanged (keeps focus)
-const SOON = '<span class="ap-soon" title="Soon: the scanner cannot do this yet (needs ANALYST-CTL-1). ">Soon</span>';
-const SOON_FULL = '<span class="ap-soon full">Soon: needs ANALYST-CTL-1</span>';
+// b3 card 32: "Later" + "not on a live scan yet", no bare Soon and no plan id (the controls wait on the scanner work, ANALYST-CTL-1)
+const SOON = '<span class="ap-soon" title="Later: the scanner cannot do this on a live scan yet.">Later</span>';
+const SOON_FULL = '<span class="ap-soon full">Later</span><span class="ap-dim">not on a live scan yet</span>';
 const fmtRate = (r) => (r >= 100 ? num(Math.round(r)) : r >= 10 ? num(Math.round(r)) : (Math.round(r * 10) / 10).toString());
 
 export function mount(host, feed, ctx) {
@@ -330,7 +331,7 @@ export function mount(host, feed, ctx) {
     const n = S.stages.length, pad = 12, gap = 12;
     const avail = W - pad * 2;
     let nodeW = Math.min(232, Math.floor((2 * avail - gap * (n - 1)) / (n + 1)));
-    const vertical = nodeW < 128 || n < 2;
+    const vertical = nodeW < 120 || n < 2;
     root.dataset.w = W >= 1060 ? 'wide' : W >= 760 ? 'mid' : 'narrow';
     const NH = (ratesOn ? 126 : 106) + (nodeW < 168 ? 15 : 0);   // short nodes: the tool text may wrap to 2 lines
     const g = { W, vertical, pad, nodes: [], short: nodeW < 168 };
