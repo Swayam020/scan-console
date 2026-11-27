@@ -9,7 +9,7 @@
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
-import { said, heldNewest, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
+import { said, words, heldNewest, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
 import { siteWhere } from './where.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
@@ -40,7 +40,8 @@ export function mount(host, feed, ctx) {
   const newest = (s, r) => Boolean(s && r) && (s.runs || [])[0]?.id === r.id;   // /api/sites: runs newest first (web_ui.py)
   const held = (s, r) => heldNewest(ctx, newest(s, r));   // r6 (NEXT 164): also before the first slot read answers
   const endOf = (s, r, st) => (held(s, r) ? heldEnd(ctx) : endWord(st));
-  const H = () => Boolean(heldEnd(ctx));   // r6: the shown run's end word is held (a Stop out, or the slot not read yet)
+  const H = () => Boolean(heldEnd(ctx));
+  const checking = () => !W() && Boolean(words(ctx));   // r7 MUST-1: the slot not read yet (no Stop known): no stopped / ended sentence   // r6: the shown run's end word is held (a Stop out, or the slot not read yet)
   const pl = ctx.model.pl;
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./home.css', import.meta.url).href; document.head.appendChild(link);
@@ -94,11 +95,11 @@ export function mount(host, feed, ctx) {
     const byName = new Map((s.stages || []).map((x) => [x.name, x]));
     const rows = byName.size ? STEPS.map(([label, names]) => { const st = (names ? names.map((n) => byName.get(n)).filter(Boolean) : [...byName.values()].filter((x) => !NAMED.includes(x.name))).map((x) => x.state);
       const w = !st.length ? '' : st.includes('stopped') ? 'stopped' : st.includes('failed') ? 'failed' : st.includes('running') ? 'running' : st.every((x) => x === 'done' || x === 'skipped') ? (st.every((x) => x === 'skipped') ? 'skipped' : 'done') : st.includes('partial') ? 'partial' : 'queued';
-      return w ? `<li class="st-${w}"><span class="dot"></span><b>${label}</b><span>${w === 'stopped' && W() ? W().step : STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
+      return w ? `<li class="st-${w}"><span class="dot"></span><b>${label}</b><span>${w === 'stopped' && words(ctx) ? words(ctx).step : STEP_WORD[w]}${w === 'done' && count[label] ? ` · ${esc(count[label])}` : ''}</span></li>` : ''; }).join('')
       : Object.entries(s.coverage || {}).filter(([a]) => AREA_WORDS[a] && a !== 'agent').map(([a, c]) => { const ok = ['checked', 'partly checked'].includes(c?.word);
         return `<li class="st-${ok ? 'done' : 'stopped'}"><span class="dot"></span><b>${esc(AREA_WORDS[a])}</b><span>${esc(c?.word || 'not checked in this scan')}</span></li>`; }).join('');
     return `<aside class="hm-score hm-run" aria-label="This scan"><h2>This scan</h2><p class="quiet"><b class="hm-end">${esc(heldEnd(ctx) ?? endWord(run.state))}</b> · ${esc(fmtTime(run.started))}</p>
-      <ul class="hm-steps">${rows}</ul>${byName.size && W() ? `<p class="quiet small">${W().step === 'stopping' ? 'The Stop is waiting for its answer: a step marked stopping' : 'The Stop did not confirm: a step marked not confirmed'} may still be running, and what it would have found is not checked, never none.</p>` : byName.size ? `<p class="quiet small">A step marked stopped was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
+      <ul class="hm-steps">${rows}</ul>${byName.size && W() ? `<p class="quiet small">${W().step === 'stopping' ? 'The Stop is waiting for its answer: a step marked stopping' : 'The Stop did not confirm: a step marked not confirmed'} may still be running, and what it would have found is not checked, never none.</p>` : byName.size && !words(ctx) ? `<p class="quiet small">A step marked stopped was cut short ${run.state === 'interrupted' ? 'when the scan was interrupted' : 'by the Stop'}: what it would have found is not checked, never none.</p>` : ''}<a class="hm-go" href="#/history">Open it in History</a></aside>`;
   }
   function scoreSlot() {
     if (stopNote()) return thisScan();
@@ -122,7 +123,7 @@ export function mount(host, feed, ctx) {
     if (feed.state.run.state === 'idle') return '<h1 class="hm-h">No scan to show yet.</h1>';
     if (W()) return `<h1 class="hm-h">${esc(W().head.slice(0, 9))}${hl(`${W().head.slice(9)}.`)}</h1>`;   // "The scan " + the Stop's words
     if (!planMod) return '<h1 class="hm-h">Reading the plan…</h1>';
-    const sn = stopNote();
+    const sn = checking() ? null : stopNote();
     if (sn) { const first = (String(sn.text).match(/^[^.]*\./) || [String(sn.text)])[0], m = /^(\S+ \S+ \S+ )(.*)$/.exec(first);
       return `<h1 class="hm-h">${m ? `${esc(m[1])}${hl(m[2])}` : esc(first)}</h1>`; }
     if (!ran && !feed.state.findings.length) return `<h1 class="hm-h">${live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</h1>`;
@@ -142,11 +143,11 @@ export function mount(host, feed, ctx) {
       : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${t.notConfirmed ? ` ${fmt(t.notConfirmed)} more not confirmed, listed apart.` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
-    const sn = stopNote();
+    const sn = checking() ? null : stopNote();
     if (sn) { const rest = String(sn.text).replace(/^[^.]*\.\s*/, '');   // "The results are partial."
       const found = t.devices == null ? `Devices: ${nc}` : `It found ${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')}${t.ports == null ? '' : ` and ${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`}`;
       return `<p class="hm-lede">${esc(`${rest ? `${rest} ` : ''}${found}${ran ? `.${vul}` : `; ${whyNot(ctx, ctx.model, feed.state)}.`}`)}</p>`; }
-    const short = !live && SHORT.includes(feed.state.run.state) ? ` ${SHORT_WORD[feed.state.run.state]}, so not everything was checked.` : '';
+    const short = !live && !checking() && SHORT.includes(feed.state.run.state) ? ` ${SHORT_WORD[feed.state.run.state]}, so not everything was checked.` : '';
     return `<p class="hm-lede">${esc(devs + vul + short + none)}</p>`;
   }
 

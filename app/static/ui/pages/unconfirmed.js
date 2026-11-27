@@ -1,4 +1,4 @@
-// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold; r4: read while mounted; r5: the newest run whatever its state; r6: one shared read, held until the first read): the words a page says while a Stop is out.
+// pages/unconfirmed.js (SAFETY T08b stop_failed, 27 Nov; r2 after review 52d1990f; r3 after 5b8e8681: the stopping hold; r4: read while mounted; r5: the newest run whatever its state; r6: one shared read, held until the first read; r7: the why / step / how words too): the words a page says while a Stop is out.
 // A failed stop's run reads "stopped" in the feed and in /api/sites while its tools may still be running; while the Stop's POST is
 // out the feed already reads stopped about 2 s before the answer (manager.py _mark_stopped_quiet, _tools_gone). While either holds,
 // no page says a run stopped, ended or finished, nor offers to scan again: it says the Stop's own words and "not checked".
@@ -47,7 +47,7 @@ let clearAt = 0;      // when a stopping slot first read clear (0: no hold)
 let answered = false; // a read has answered (this page load)
 const SLOT_MS = 2000, HOLD_MS = 15000;
 const readers = new Set();
-let timer = 0, busy = false;
+let timer = 0, busy = false, pending = false;   // pending: an again() came while a read was out (r7 NIT-2)
 /** watch the slot for one page mount: every SLOT_MS while mounted (one shared read); then() re-renders on a change. Returns stop()
  *  (call on destroy); stop.again() reads now (call on stopChanged). LAN: never reads. */
 export function readSlot(ctx, then) {
@@ -61,29 +61,36 @@ export function readSlot(ctx, then) {
   return stop;
 }
 const later = () => { if (readers.size && !timer) timer = setTimeout(read, SLOT_MS); };   // r4: always, while a reader is mounted
-const tell = () => { for (const r of [...readers]) if (!r.gone && r.then) r.then(); };   // B2: only readers still mounted
+// r7 NIT-2 (as uistop's T07d d): an again() that came while a read was out is read once, now, when that read lands; else in 2 s
+const after = () => { if (pending) { pending = false; read(); } else later(); };
+// B2: only readers still mounted. r7 SHOULD-1: one reader's then() that throws is logged and the others are still told
+const tell = () => { for (const r of [...readers]) if (!r.gone && r.then) { try { r.then(); } catch (e) { console.warn('readSlot then()', e); } } };
 function read() {
-  timer = 0; if (busy || !readers.size) return;
+  timer = 0; if (!readers.size) return;
+  if (busy) { pending = true; return; }   // r7 NIT-2: kept, never dropped
   busy = true;
   import('/static/ui/analyst/scan/stopslot.js').then((m) => m.stopSlot()).then((next) => {
-    busy = false; if (!readers.size) return;   // B2: every reader gone: no then(), no next read
-    if (!next) { later(); return; }   // unread: the last value stands
+    busy = false; if (!readers.size) { pending = false; return; }   // B2: every reader gone: no then(), no next read
+    if (!next) { after(); return; }   // unread: the last value stands
     const first = !answered; answered = true;
     if (slot.stopping && !next.failed && !next.stopping) {
       clearAt = clearAt || Date.now();
-      if (Date.now() - clearAt < HOLD_MS) { later(); return; }   // hold: the stopping words stand, read again in 2 s
+      if (Date.now() - clearAt < HOLD_MS) { after(); return; }   // hold: the stopping words stand, read again in 2 s
     }
     clearAt = 0;
     const moved = next.failed !== slot.failed || next.stopping !== slot.stopping;
     if (moved) slot = next;
+    after();                          // r7 SHOULD-1: the next read is set before any then() runs
     if (moved || first) tell();
-    later();
-  }, () => { busy = false; later(); });
+  }, () => { busy = false; after(); });
 }
 
 /** NEXT 164: true once a slot read has answered (loopback); always on LAN (no Stop there, no read). Fails closed: false before that. */
 export const slotRead = (ctx) => Boolean(ctx && (ctx.lan || answered));
 export const CHECKING = 'Checking…';   // the end word before the first slot read answers
+// r7 MUST-1 (review 077bab24; the pen's words): before the first slot read no why, step or how word says ended or stopped either
+export const CHECKING_WHY = "the console is still checking this scan's state";
+const C = { end: CHECKING, why: CHECKING_WHY, step: CHECKING, first: CHECKING_WHY, how: '' };
 /** true while a Stop did not confirm: the frame's test, its DOM, or the slot (never on LAN: no Stop, no slot read). Fails closed. */
 export const unconfirmed = (ctx) => Boolean((typeof ctx?.stopFailed === 'function' && ctx.stopFailed()) || shown(FAILED) || (ctx && !ctx.lan && slot.failed));
 /** true while a Stop's answer is still coming (and not already failed) */
@@ -101,5 +108,8 @@ export const actionsOff = (ctx) => Boolean(said(ctx)) || !slotRead(ctx);
 export const heldEnd = (ctx) => said(ctx)?.end ?? (slotRead(ctx) ? null : CHECKING);
 /** heldRun before the first slot read too: the newest run's end word is held (heldEnd) until the slot has answered */
 export const heldNewest = (ctx, newest) => newest === true && actionsOff(ctx);
-/** model.uncheckedWhy, unless a Stop is out */
-export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);
+/** r7 MUST-1: the words for a run's why / step / how: the Stop's while one is out, the checking set before the first slot read
+ *  (LAN: never, slotRead is true there), else null (the run's own words) */
+export const words = (ctx) => said(ctx) ?? (slotRead(ctx) ? null : C);
+/** model.uncheckedWhy, unless a Stop is out or the slot is not read yet */
+export const whyNot = (ctx, model, state) => words(ctx)?.why ?? model.uncheckedWhy(state);

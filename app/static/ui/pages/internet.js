@@ -6,7 +6,7 @@
 // page says so in two places. "Not checked" is never 0 and never "nothing found"; a level from a version match only says "not confirmed".
 // This page has no scan control: the band keeps Scan this network and Stop; with no scan at all the frame's no-scan page shows instead.
 import { createScene } from '../dash/atlas/scene.js';
-import { said, heldEnd, readSlot, whyNot } from './unconfirmed.js';
+import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
 const SHOW = ['names found', 'the addresses they point to', 'in scope or not', 'services that answer', 'problems found'];
 const END = { done: 'Finished', stopped: 'Stopped', partial: 'Finished, partly', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Not read' };
@@ -86,7 +86,7 @@ export function mount(host, feed, ctx) {
       set(el.seen, `<div class="in-run">${runLine(s)}</div>${live
         ? '<h2 class="in-ttl">None found yet in this scan.</h2><p>Devices on the public addresses you approved show here as the scan finds them; a gold line is drawn as each one is found.</p>'
         : ranAll ? '<h2 class="in-ttl">No device on approved public addresses</h2><p>This scan found no device on approved public addresses.</p>'
-        : `<h2 class="in-ttl">Not checked in this scan</h2><p class="in-mute">Not checked: ${said(ctx) ? `${esc(said(ctx).first)}, so it cannot say whether any device answers on the public addresses you approved` : cut ? 'this scan was cut short, so it cannot say whether any device answers on the public addresses you approved' : 'this scan cannot say whether any device answers on the public addresses you approved'}.</p>`}`);
+        : `<h2 class="in-ttl">Not checked in this scan</h2><p class="in-mute">Not checked: ${words(ctx) ? `${esc(words(ctx).first)}, so it cannot say whether any device answers on the public addresses you approved` : cut ? 'this scan was cut short, so it cannot say whether any device answers on the public addresses you approved' : 'this scan cannot say whether any device answers on the public addresses you approved'}.</p>`}`);
       more();
       return;
     }

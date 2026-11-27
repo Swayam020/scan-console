@@ -96,7 +96,7 @@ def test_should1_a_run_that_ended_short_never_reads_as_a_clean_result():
     assert "const SHORT_WORD = { stopped: 'Stopped early', partial: 'Partly finished', interrupted: 'Interrupted', failed: 'Failed' };" in home
     assert "const SHORT = Object.keys(SHORT_WORD);" in home
     lede = home[home.index("function lede() {"):home.index("function numbers() {")]
-    assert "!live && SHORT.includes(feed.state.run.state) ? ` ${SHORT_WORD[feed.state.run.state]}, so not everything was checked.` : ''" in lede
+    assert "!live && !checking() && SHORT.includes(feed.state.run.state) ? ` ${SHORT_WORD[feed.state.run.state]}, so not everything was checked.` : ''" in lede
     assert "esc(devs + vul + short + none)" in lede
     head = home[home.index("function headline() {"):home.index("function lede() {")]
     assert "SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'" in head
