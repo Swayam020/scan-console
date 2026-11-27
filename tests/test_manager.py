@@ -260,13 +260,20 @@ def fake_proc(monkeypatch):
     return build
 
 
-def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root):
-    h = harness()
+@pytest.mark.parametrize("env", [{}, {"FAKE_FIRST_SAVE_AFTER": "1"}], ids=["engine", "slow-first-save"])
+def test_start_launches_the_engine_and_the_run_folder_appears(harness, runs_root, env):
+    # NEXT 166: the engine makes the folder, writes engine.pid, then saves run.json, so the folder alone does not mean
+    # either file reads yet (under a loaded suite status() was None). Each is waited for; "slow-first-save" holds that
+    # gap open for 1 s, so a wait on the folder alone fails every time, not one suite in many.
+    h = harness(env=env)
     assert h.manager.start(request()) == (SITE, RUN_ID)
     run_dir = runs_root / SITE / RUN_ID
+    pid_file = run_dir / "engine.pid"
     assert wait_until(run_dir.is_dir), "the fake engine never got as far as the run folder"
-    assert int((run_dir / "engine.pid").read_text()) == h.procs[0].pid
+    assert wait_until(lambda: pid_file.is_file() and pid_file.read_text().endswith("\n")), "no whole engine.pid line"
+    assert int(pid_file.read_text()) == h.procs[0].pid
     assert h.manager.active() == (SITE, RUN_ID)             # ours, and only ours
+    assert wait_until(lambda: h.manager.status(SITE, RUN_ID) is not None), "the fake engine never saved run.json"
     status = h.manager.status(SITE, RUN_ID)
     assert status["state"] == "running"                     # the child lives, so this is the truth
     assert status["current_stage"] == "discover"            # the stage the engine put in "running"

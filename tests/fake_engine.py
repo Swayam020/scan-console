@@ -30,6 +30,8 @@ Env switches (set by the test's launcher):
                             gaps between them)
   FAKE_DONE_ON_SIGINT=1     on SIGINT kill the tool, finish: every stage and the run `done`, exit 0
                             (a scan that finished while it was being stopped)
+  FAKE_FIRST_SAVE_AFTER=SEC sleep SEC between engine.pid and the first run.json save: the gap in which the
+                            folder exists and status() has no run.json to read, widened (NEXT 166)
   FAKE_ESTIMATE_S=SEC       the first stage's counts carry `estimate_s` SEC, as the pipeline records
                             it at the stage's start (the step estimate's input, P2 §7.4)
   FAKE_STAGE_FILES=DIR      with FAKE_GATE=FILE: run the stages in --stages order, each `running` until
@@ -128,6 +130,9 @@ def main(argv) -> int:
         return 2
     run_dir.mkdir(parents=True)
     (run_dir / "engine.pid").write_text(f"{os.getpid()}\n")
+    first_save_after = os.environ.get("FAKE_FIRST_SAVE_AFTER")
+    if first_save_after is not None:                # NEXT 166: the folder is there, run.json not yet
+        time.sleep(float(first_save_after))
     stages = {name: StageState() for name in args.stages.split(",")}
     first = stages[args.stages.split(",")[0]]       # the first stage is the one under way
     state = RunState(id=args.run_id, range=args.range, profile=args.profile, started=now_iso(),
