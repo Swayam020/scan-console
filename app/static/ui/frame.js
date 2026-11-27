@@ -256,11 +256,12 @@ function coverageHTML() {
     ${notes.map((n) => n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(n.text))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
 // build-out (24 Nov): each page can live in js/pages/<id>.js (mount(host, feed, ctx) -> { destroy }); stubs keep the inline page
-const PAGE_MODS = ['home', 'history', 'internet', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
+const PAGE_MODS = ['home', 'history', 'internet', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings'];
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
   history: () => '<div class="page"></div>',                 // drawn by pages/history.js
   internet: () => '<div class="page"></div>',                // drawn by its page module (the Internet-facing page)
+  map: () => '<div class="page"></div>',                     // drawn by pages/map.js (T10, the Network map; its menu entry comes with the T06 nav)
   // Live (T07, design 3): the scene fills the page under the bar, "Happening now" sits on it as a card; the figures, the device
   // list, Fix first and the coverage note follow below it
   dashboard: () => `<div class="page page-live"><div id="scan-card"></div>

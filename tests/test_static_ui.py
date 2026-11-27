@@ -22,7 +22,8 @@ def _ui_files(*suffixes):
 
 def test_the_ui_files_exist():
     for name in ("frame.js", "model.js", "icons.js", "ledger.js", "feed.js", "catalog.js", "tokens.css", "css/app.css",
-                 "dash/flow-2d/main.js", "dash/flow-2d/style.css", "dash/atlas/main.js", "dash/atlas/style.css", "pages/plan.js",
+                 "dash/flow-2d/main.js", "dash/flow-2d/style.css", "dash/atlas/main.js", "dash/atlas/style.css", "dash/atlas/scene.js",
+                 "pages/map.js", "pages/map.css", "pages/plan.js",
                  "fonts/OFL-sora.txt"):
         assert (UI / name).is_file(), name
     assert len(list((UI / "pages").glob("*.js"))) >= 10

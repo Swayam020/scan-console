@@ -138,6 +138,21 @@ export function networksOf(meta, state) {
   }
   return [...out.filter((o) => o.devices.length), ...(other.devices.length ? [other] : []), ...(ext.devices.length ? [ext] : [])];
 }
+/** The Network map's districts (T10): each detected network (networksOf) split by device class (classOf, in CLASSES order), so one
+ *  /24 still reads as Servers, Endpoints, Network devices …; the other-addresses and internet-facing buckets stay whole. A scope
+ *  with many networks keeps them whole once the split would pass MAX_DISTRICTS (the map stays readable). Each district carries
+ *  `name` (a class label, or the bucket's label), `cidr` ('' for a bucket) and its devices; nothing is named that was not detected. */
+export const MAX_DISTRICTS = 9;
+export function districtsOf(meta, state) {
+  const nets = networksOf(meta, state), known = new Set(CLASSES.map((c) => c.id));
+  const split = (n) => {
+    const groups = CLASSES.map((c) => ({ c, devices: n.devices.filter((v) => (known.has(classOf(v)) ? classOf(v) : 'unknown') === c.id) })).filter((g) => g.devices.length);
+    return groups.map(({ c, devices }) => ({ id: `${n.id}|${c.id}`, cidr: n.cidr, name: c.label, label: `${c.label}, ${n.label}`, cls: c.id, net: n.id, devices }));
+  };
+  const whole = (n) => ({ id: n.id, cidr: n.cidr, name: n.cidr ? 'Network' : n.label, label: n.label, cls: null, net: n.id, devices: n.devices });
+  const parts = nets.map((n) => (n.cidr ? split(n) : [whole(n)]));
+  return parts.flat().length <= MAX_DISTRICTS ? parts.flat() : nets.map(whole);
+}
 function cidrTest(cidr) {
   const [base, bits] = cidr.split('/'); const n = Number(bits || 32);
   const toInt = (ip) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0);

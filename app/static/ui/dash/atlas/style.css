@@ -1,5 +1,5 @@
-/* dash/atlas/style.css: Live as a night landscape (design 3, Atlas; frame 2-live.png): the scene, its ink cards, the step strip and
-   the 2D twin. Colours are the design-3 tokens (../../tokens.css, --d3-*); the night surface sets the shared names (--ink, --rule). */
+/* dash/atlas/style.css: the Atlas night landscape (design 3; frames 2-live.png and 3-network-map.png): the scene, its ink cards,
+   Live's step strip and the 2D twin; the map's own cards are in pages/map.css. Colours are the design-3 tokens (../../tokens.css, --d3-*); the night surface sets the shared names (--ink, --rule). */
 .at { position: absolute; inset: 0; overflow: hidden; background: var(--d3-night); color: var(--ink); font-family: var(--d3-text); }
 .at-scene { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; outline: none; }
 .at-scene:focus-visible { box-shadow: inset 0 0 0 2px var(--d3-live); }
@@ -13,6 +13,11 @@
 .at-lab .mono { display: block; font-family: var(--d3-mono); font-size: 11.5px; }
 .at-lab .crit { color: var(--d3-crit); }
 .at-lab.inet b { color: var(--d3-inet); }
+/* the map's name tags: the worst devices and the one shown (mono, ink chip; gold for the one shown) */
+.at-tag { position: absolute; z-index: 1; transform: translate(-50%, 0); font-family: var(--d3-mono); font-size: 11.5px; line-height: 1.5; padding: 0 8px; border-radius: 6px; white-space: nowrap;
+  background: rgb(14 16 19 / .88); border: 1px solid var(--rule); color: var(--ink); }
+.at-tag.on { background: var(--d3-inet); border-color: var(--d3-inet); color: #1A1305; font-weight: 500; }
+.at-tag.dim { opacity: .3; }
 .at-empty { position: absolute; left: 50%; top: 58%; transform: translate(-50%, -50%); z-index: 2; max-width: 34ch; text-align: center; color: #B6C1E0; font-family: var(--d3-disp); font-size: 1.4rem; }
 .at-empty p { margin: 0; }
 

@@ -1,0 +1,186 @@
+// pages/map.js: the Network map (T10; design 3, Atlas, frame 3-network-map.png). The night landscape (../dash/atlas/scene.js) with
+// the devices in districts: each detected network split by device class (model.districtsOf). On it: find and filter (search, three
+// filters), the devices by worst problem (what the marks mean, a 2D view, a plain description of the view), the device picked (or,
+// until one is picked, the device with the worst problem) and the 2D twin.
+// Data: only `feed` and `ctx.model`. Nothing is invented: the feed carries no route or hop from the internet to an inside device,
+// so none is drawn and the device card says so; a gold line joins "The internet" only to a device found on an approved public
+// address; "New since last scan" needs this run's comparison and says when there is none. Repaints: the scene's (at most 4 a second).
+import { createScene } from '../dash/atlas/scene.js';
+
+const LIST = [                                               // the legend: the worst-problem rows, then the device states; a row shows when it has devices
+  { k: 'critical', label: 'Critical' }, { k: 'high', label: 'High' }, { k: 'medium', label: 'Medium' }, { k: 'low', label: 'Low' },
+  { k: 'unknown', label: 'A match with no score' }, { k: 'none', label: 'Nothing found' }, { k: 'fragile', label: 'Left alone' },
+  { k: 'checking', label: 'Still being checked' }, { k: 'not-checked', label: 'Not checked' },
+];
+const TAGS = 3;                                              // name tags on the scene: the worst devices (model.labelRank) and the one picked
+
+export function mount(host, feed, ctx) {
+  const M = ctx.model, { esc, fmt, sevMark, kevTag, svgIcon } = ctx.ui;
+  const links = ['../dash/atlas/style.css', './map.css'].map((href, i) => {
+    const id = i ? 'map-css' : 'atlas-css', had = document.getElementById(id);
+    if (had) return null;
+    const l = document.createElement('link'); l.id = id; l.rel = 'stylesheet'; l.href = new URL(href, import.meta.url).href; document.head.appendChild(l); return l;
+  });
+
+  host.innerHTML = `<div class="page-map"><div class="at mp">
+    <section class="at-hud mp-find" aria-label="Find and filter">
+      <label class="mp-search">${svgIcon('search')}<input type="search" placeholder="Search a device, address or service" aria-label="Search a device, address or service" autocomplete="off"></label>
+      <span class="mp-count" role="status" aria-live="polite"></span>
+      <div class="mp-chips" role="group" aria-label="Show only"></div>
+    </section>
+    <canvas class="at-scene" tabindex="0" role="application" aria-roledescription="network map"
+      aria-label="Your network as a map of light: each light is a device in its group, coloured by its worst problem; a taller light is a worse problem. Arrow keys move between devices, Enter shows the device below. Press T for the 2D view."></canvas>
+    <div class="at-grain" aria-hidden="true"></div>
+    <div class="at-labs" aria-hidden="true"></div>
+    <div class="mp-flat" hidden></div>
+    <div class="at-empty" hidden></div>
+    <section class="at-hud mp-dev" aria-label="The device shown"></section>
+    <section class="at-hud mp-legend" aria-labelledby="mp-legend-h"><h2 id="mp-legend-h">Devices by worst problem</h2><ul></ul><p class="mp-note"></p>
+      <div class="mp-btns"><button class="btn small" data-act="flat" aria-pressed="false">2D view (T)</button><button class="btn small" data-act="describe" aria-expanded="false" aria-controls="mp-desc">Describe this view</button></div>
+      <p class="mp-desc" id="mp-desc" hidden></p></section>
+    <section class="at-hud at-twin" aria-label="2D twin"><div class="at-twin-h"><h2>2D twin</h2><span>same devices, top-down</span></div><div class="at-twin-b"></div></section>
+    <div class="at-live" role="status" aria-live="polite" aria-atomic="true"></div>
+  </div></div>`;
+  const root = host.querySelector('.mp'), $ = (q) => root.querySelector(q);
+  const el = { q: $('.mp-search input'), count: $('.mp-count'), chips: $('.mp-chips'), dev: $('.mp-dev'), list: $('.mp-legend ul'), note: $('.mp-note'),
+    flatBtn: $('[data-act="flat"]'), descBtn: $('[data-act="describe"]'), desc: $('.mp-desc'), flat: $('.mp-flat'), empty: $('.at-empty') };
+  const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
+
+  // ---------- what is shown: the search, one filter at a time, the device picked ----------
+  let q = '', chip = null, picked = null, flat = false;
+  const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
+  const diff = () => feed.state.diff;
+  const compared = () => Boolean(diff() && diff().previous != null);
+  const isNew = (id) => compared() && (diff().new || []).includes(id);
+  const CHIPS = [
+    { id: 'inet', label: 'From the internet', test: (r) => r.inet, glyph: 'inet' },
+    { id: 'fragile', label: 'Fragile, left alone', test: (r) => r.status === 'fragile', glyph: 'frag' },
+    { id: 'new', label: 'New since last scan', test: (r) => isNew(r.id), glyph: 'new' },
+  ];
+  const matches = (r) => (!q || words(r.v).includes(q)) && (!chip || CHIPS.find((c) => c.id === chip).test(r));
+  const dimmed = (r) => Boolean(q || chip) && !matches(r);
+
+  const sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
+    districts: () => M.districtsOf(feed.meta, feed.state), tall: true, minR: 130, shift: -170, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
+    dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
+  });
+  function pick(id) { picked = id; sc.select(id); drawDevice(); }
+  const ranked = () => [...sc.recs().values()].filter((r) => r.lit && r.level !== 'none').sort((a, b) => M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
+  function tagIds() { const ids = ranked().slice(0, TAGS).map((r) => r.id); const cur = shownId(); if (cur && !ids.includes(cur)) ids.push(cur); return ids; }
+  // the card's default: the worst level first (confirmed before not confirmed, known exploited first), then the shared label order
+  const worse = (a, b) => (M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]) || (b.sure - a.sure) || (b.kev - a.kev) || (M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
+  function shownId() { const recs = sc.recs(); if (picked && recs.has(picked)) return picked; return ranked().sort(worse)[0]?.id || null; }
+
+  // ---------- the page's words, after each repaint ----------
+  function words2() {
+    const s = feed.state, all = [...sc.recs().values()], isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', noDevs = ended && M.totals(s).devices == null;
+    el.empty.hidden = all.length > 0;
+    if (!all.length) set(el.empty, `<p>${isLive ? 'Looking for devices. Each one shows here as it answers.' : noDevs ? 'Not checked in this scan' : 'None found'}</p>`);
+    const cur = shownId(); if (sc.selected() !== cur) sc.select(cur);   // the device in the card is ringed on the map and in the twin
+    drawChips(all, noDevs); drawLegend(all, noDevs); drawDevice();
+    if (flat) set(el.flat, sc.twinSVG(true));
+    if (!el.desc.hidden) set(el.desc, describe(all));
+    const n = all.filter(matches).length;
+    set(el.count, q || chip ? `${fmt(n)} ${M.pl(n, 'device matches', 'devices match')}` : '');
+  }
+  function drawChips(all, noDevs) {                        // a run that never listed devices: every count is "—", never 0
+    const live = feed.state.phase.live, d = diff();
+    set(el.chips, CHIPS.map((c) => {
+      let n = noDevs ? null : all.filter(c.test).length, off = false, why = noDevs ? 'Devices: not checked in this scan.' : '';
+      if (!n) off = true;
+      if (c.id === 'new' && !compared()) { off = true; n = null; why = live && !d ? 'The comparison with the last scan appears when this scan finishes.' : d && d.previous == null ? 'This is the first scan of this network: nothing to compare with.' : 'No comparison with an earlier scan for this scan.'; }
+      return `<button class="mp-chip" data-chip="${c.id}" aria-pressed="${chip === c.id}" ${off ? 'disabled' : ''}${why ? ` title="${esc(why)}"` : ''}><i class="g ${c.glyph}" aria-hidden="true"></i>${esc(c.label)} <span class="c">${n == null ? '—' : fmt(n)}</span>${why ? `<span class="mp-sr">: ${esc(why)}</span>` : ''}</button>`;
+    }).join(''));
+  }
+  function bucket(r) { return r.status === 'fragile' ? 'fragile' : !r.lit ? r.status : r.level; }
+  function drawLegend(all, noDevs) {
+    const by = {}; for (const r of all) by[bucket(r)] = (by[bucket(r)] || 0) + 1;
+    set(el.list, LIST.filter((x) => by[x.k]).map((x) => `<li><span class="mp-k ${x.k}">${esc(x.label)}</span><b class="mono">${fmt(by[x.k])}</b></li>`).join('')
+      || `<li class="none">${feed.state.phase.live ? 'No devices yet.' : noDevs ? 'Devices: not checked in this scan.' : 'No devices found.'}</li>`);
+    const note = ['Taller light = worse problem.'];
+    if (all.some((r) => r.inet)) note.push('Gold line = a device on a public address you approved.');
+    if (all.some((r) => r.lit && !r.sure)) note.push('A hollow centre: not confirmed.');
+    if (all.some((r) => r.recent && r.status !== 'fragile')) note.push('Aqua rings: news in the last minute.');
+    set(el.note, esc(note.join(' ')));
+  }
+
+  // ---------- the device card: the one picked, else the worst problem on the map ----------
+  function problems(v) {
+    const rows = [...v.findings.filter((f) => f.severity !== 'info').map((f) => ({ level: M.levelClass(f.severity), text: M.clientText(f.title), sure: true })),
+      ...v.vulns.map((r) => ({ level: M.levelOf(r.cvss), text: (() => { const t = M.cveInfo(r.cve).title; return t !== r.cve ? `${r.cve}: ${M.clientText(t)}` : r.cve; })(), kev: r.kev, sure: M.honesty(r).confirmed }))];
+    return rows.sort((a, b) => (M.LEVEL_RANK[b.level] ?? -2) - (M.LEVEL_RANK[a.level] ?? -2));
+  }
+  function drawDevice() {
+    const id = shownId(), r = id && sc.recs().get(id);
+    if (!r) { set(el.dev, `<p class="mp-none">${sc.recs().size ? 'Pick a light to see that device here: its address, its problems and how it was found.' : 'The device you pick on the map shows here.'}</p>`); return; }
+    const s = feed.state, v = r.v;
+    const where = r.d.n.cidr || r.d.n.label;
+    const sys = [v.os, v.vendor].filter(Boolean).join(' · ');
+    const ports = M.portsChecked(s) ? `${fmt(v.open_ports)} open ${M.pl(v.open_ports, 'port', 'ports')}` : 'open ports not checked';
+    const tags = [r.status === 'fragile' ? '<span class="mp-k fragile">Left alone on purpose</span>' : !r.lit ? `<span class="mp-k ${r.status}">${r.status === 'checking' ? 'Still being checked' : 'Not checked'}</span>`
+      : r.level === 'none' ? '<span class="mp-k none">Nothing found</span>' : `${sevMark(r.level)}${r.sure ? '' : ' <span class="conf">not confirmed</span>'}`];
+    if (r.kev) tags.push(kevTag());
+    if (r.inet) tags.push('<span class="mp-inet">From the internet</span>');
+    const reach = r.inet
+      ? `<p>Found on a public address you approved${M.portsChecked(s) && v.ports?.length ? `, with ${v.ports.slice(0, 4).map((p) => `port <span class="mono">${M.portText(p.port)}</span>`).join(', ')} open` : ''}.</p>`
+      : '<p>Not known from this scan: it lists devices on the public addresses you approved, never which inside device answers behind them.</p>';
+    let probs;
+    if (r.status === 'fragile') probs = '<p class="steel">Found, but not probed on purpose: this kind of device can fail when it is scanned. It is listed so that nothing is hidden.</p>';
+    else if (r.status === 'checking') probs = '<p class="steel">Still being checked. Its known vulnerabilities appear as soon as they are matched.</p>';
+    else if (r.status === 'not-checked') probs = `<p class="steel">Not checked: ${esc(M.uncheckedWhy(s))}.</p>`;
+    else {
+      const rows = problems(v), c = {}; for (const x of rows) c[x.level] = (c[x.level] || 0) + 1;
+      const split = ['critical', 'high', 'medium', 'low', 'unknown'].filter((l) => c[l]).map((l) => `${fmt(c[l])} ${l === 'unknown' ? 'with no score' : l}`).join(', ');
+      probs = rows.length
+        ? `<h3>Its problems: ${fmt(rows.length)}${split ? ` (${split})` : ''}</h3><ul class="mp-probs">${rows.slice(0, 3).map((x) => `<li title="${esc(x.text)}">${sevMark(x.level, '')}<span><span class="mp-sr">${esc(M.LEVEL_LABEL[x.level] || 'No score')}: </span>${esc(x.text)}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}</span></li>`).join('')}</ul>${rows.length > 3 ? `<p class="muted">and ${fmt(rows.length - 3)} more on its device page</p>` : ''}`
+        : `<p class="steel">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}.</p>`;
+    }
+    set(el.dev, `<div class="mp-who"><span class="mp-cap">${picked === id ? 'Selected device' : 'The worst problem on the map'}</span>
+        <h2 title="${esc(r.name)}">${esc(r.name)}</h2><div class="mono steel">${esc(v.ip)} · ${esc(where)} · ${esc(M.roleLabel(v))}</div>
+        <p>${sys ? `${esc(sys)} · ` : ''}${ports}</p><div class="mp-tags">${tags.join('')}</div></div>
+      <div class="mp-reach"><span class="mp-cap">From the internet</span>${reach}</div>
+      <div class="mp-probs-col">${probs}<div class="mp-btns"><button class="btn small primary" data-open="${esc(id)}">Device page</button></div></div>`);
+  }
+
+  // ---------- describe this view: the map in plain words ----------
+  function describe(all) {
+    if (!all.length) return 'The map has no devices yet.';
+    const groups = sc.dists().map((d) => {
+      const crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
+      return `${d.n.name || 'Network'}${d.n.cidr ? ` on ${d.n.cidr}` : ''}: ${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, ${fmt(crit)} critical` : ''}.`;
+    });
+    const frag = all.filter((r) => r.status === 'fragile').length, inet = all.filter((r) => r.inet).length, worst = shownId() && sc.recs().get(shownId());
+    const parts = [`The map shows ${fmt(all.length)} ${M.pl(all.length, 'device', 'devices')} in ${fmt(groups.length)} ${M.pl(groups.length, 'group', 'groups')}.`, ...groups];
+    if (worst) parts.push(`The worst problem is on ${worst.name}: ${sc.levelText(worst).toLowerCase()}.`);
+    if (inet) parts.push(`${fmt(inet)} ${M.pl(inet, 'device is', 'devices are')} on public addresses you approved.`);
+    if (frag) parts.push(`${fmt(frag)} fragile ${M.pl(frag, 'device was', 'devices were')} left alone on purpose.`);
+    if (q || chip) parts.push(`Shown brightly: the ${fmt(all.filter(matches).length)} that match the search or filter.`);
+    return esc(parts.join(' '));
+  }
+
+  // ---------- controls ----------
+  const onInput = () => { q = el.q.value.trim().toLowerCase(); sc.repaintMarks(); words2(); };
+  const onSearchKey = (e) => { if (e.key === 'Enter') { const r = [...sc.recs().values()].find(matches); if (r) pick(r.id); } };
+  const toggleFlat = () => { flat = !flat; root.classList.toggle('flat', flat); el.flat.hidden = !flat; el.flatBtn.setAttribute('aria-pressed', String(flat)); if (flat) set(el.flat, sc.twinSVG(true)); };
+  const onClick = (e) => {
+    const c = e.target.closest('[data-chip]'); if (c && !c.disabled) { chip = chip === c.dataset.chip ? null : c.dataset.chip; sc.repaintMarks(); words2(); return; }
+    const o = e.target.closest('[data-open]'); if (o) { ctx.openDevice(o.dataset.open); return; }
+    if (e.target.closest('[data-act="flat"]')) { toggleFlat(); return; }
+    if (e.target.closest('[data-act="describe"]')) { el.desc.hidden = !el.desc.hidden; el.descBtn.setAttribute('aria-expanded', String(!el.desc.hidden)); if (!el.desc.hidden) set(el.desc, describe([...sc.recs().values()])); return; }
+    const g = e.target.closest('.mp-flat [data-id]'); if (g) pick(g.dataset.id);
+  };
+  const onKey = (e) => {                                     // T: the 2D view, unless the user is typing
+    if ((e.key === 't' || e.key === 'T') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('input, textarea, select, [contenteditable]')) { e.preventDefault(); toggleFlat(); }
+  };
+  el.q.addEventListener('input', onInput); el.q.addEventListener('keydown', onSearchKey); root.addEventListener('click', onClick); document.addEventListener('keydown', onKey);
+  const offDiff = feed.on('diff', () => sc.schedule());
+  sc.render();
+
+  return {
+    destroy() {
+      sc.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
+      links.forEach((l) => l?.remove()); host.innerHTML = '';
+    },
+    highlight(id) { pick(id); },
+  };
+}
