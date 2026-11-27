@@ -13,7 +13,7 @@ import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
-import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
+import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping, END_STOPPING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -229,6 +229,12 @@ function updateStatus() {
     $('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;
   }
   $('#status').classList.remove('failed');
+  // SAFETY T07d b (pen 21:1x): while a stop is out and has not answered, the bar says "Stopping…" (uistop's stopping line and the
+  // pages' END_STOPPING, word for word), never the feed's "Scan stopped" nor a live step: a stop that has not answered is not confirmed
+  if (stopping()) {
+    $('#status-text').innerHTML = `${statusDot('stopped')}${END_STOPPING}`; $('#status-text').title = END_STOPPING; $('#status-text').setAttribute('aria-label', END_STOPPING);
+    $('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;
+  }
   const word = !s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s);
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
   $('#status-text').title = clientPhase(s); $('#status-text').setAttribute('aria-label', clientPhase(s));

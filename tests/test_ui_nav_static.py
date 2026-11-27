@@ -333,7 +333,7 @@ def test_safety_t07d_the_frame_reads_the_managers_slot_so_another_tab_or_a_reloa
     code = _code(frame)
     unc = (UI / "pages/unconfirmed.js").read_text()
     # the one signal, by ui-2's names (5b8e8681): read, unconfirmed, stopping; readSlot never reads on LAN
-    assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping } from './pages/unconfirmed.js';" in frame
+    assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping, END_STOPPING } from './pages/unconfirmed.js';" in frame
     assert "export function readSlot(ctx, then) {" in unc and "if (!ctx || ctx.lan) return stop;" in unc
     assert "export const unconfirmed = (ctx) =>" in unc and "export const stopping = (ctx) =>" in unc
     assert "stop.again = () => { until = Date.now() + SETTLE_MS; if (!timer) read(); };" in unc
@@ -411,7 +411,7 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     assert "const held = said(PAGE_CTX);" in dev
     assert "Not checked: ${esc(held ? held.why : model.uncheckedWhy(feed.state))}.${LAN || held ? '' : ' The next full scan will check it.'}</p>" in dev
     assert "model.uncheckedWhy(" not in _code(dev).replace("held ? held.why : model.uncheckedWhy(feed.state)", "")
-    assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping } from './pages/unconfirmed.js';" in frame
+    assert "import { readSlot, said, unconfirmed as slotFailed, stopping as slotStopping, END_STOPPING } from './pages/unconfirmed.js';" in frame
     assert "import { whyNot } from './pages/unconfirmed.js';" in ledger
     assert "export function mountLedger(host, feed, ctx = null) {" in ledger and "uncheckedWhy" not in _code(ledger)
     assert "Not checked: ${esc(whyNot(ctx, model, feed.state))}</span>`" in ledger
@@ -421,3 +421,20 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     assert "function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }" in frame
     unc = (UI / "pages/unconfirmed.js").read_text()
     assert "export const said = (ctx) =>" in unc and "export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);" in unc
+
+
+def test_safety_t07d_b_the_bar_says_stopping_while_a_stop_has_not_answered():
+    """Pen 21:1x: while stopping() (this tab's Stop lines or the slot) the bar reads "Stopping…", the words of uistop's stopping line
+    and the pages' END_STOPPING, never the feed's "Scan stopped" or a live step: a stop that has not answered is not confirmed.
+    The failed test comes first (red wins), the feed's words only after both."""
+    frame = FRAME.read_text()
+    u = frame[frame.index("function updateStatus() {"):frame.index("\n}\n", frame.index("function updateStatus() {"))]
+    assert u.index("if (stopFailed()) {") < u.index("if (stopping()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")
+    blk = u[u.index("if (stopping()) {"):u.index("const word = ")]
+    assert "$('#status-text').innerHTML = `${statusDot('stopped')}${END_STOPPING}`;" in blk
+    assert "$('#status-text').title = END_STOPPING; $('#status-text').setAttribute('aria-label', END_STOPPING);" in blk
+    assert "$('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;" in blk
+    unc = (UI / "pages/unconfirmed.js").read_text()
+    stop = (REPO / "app/static_analyst/scan/uistop.js").read_text()
+    assert "export const END_STOPPING = 'Stopping…';" in unc
+    assert 'data-stop-line="stopping" hidden>Stopping…</span>' in stop               # one word, three places
