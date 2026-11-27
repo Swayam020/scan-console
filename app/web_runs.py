@@ -358,15 +358,20 @@ REPORT, CSV, ANALYSIS = "the report", "the CVE list", "the analysis"
 
 
 def _held(c, site: str, run_id: str, what: str) -> str | None:
-    """The 409 line when `what` (REPORT, CSV, ANALYSIS) of this run must wait, else None (NEXT 165, 165 b): a stop of this run
+    """The 409 line when `what` (REPORT, CSV, ANALYSIS) of this run must wait, else None (NEXT 165, 165 b, 165 c): a stop of this run
     that did not confirm it stopped (`_stop_failed`, the run page's and the UI's fact), or this console's stop of this run still
-    out (`manager.stop_out`: from the Stop click to its verdict, the finishing gap included). Never on a read-only console: the
-    LAN instance has no stop state; it and a restart (a failed stop's record lives in memory only, so a restart is the way out,
-    P2 I-8) are closed by ui-1's NEXT 162 marker in a later 165 c."""
+    out (`manager.stop_out`: from the Stop click to its verdict, the finishing gap included), or (165 c, on BOTH consoles) the
+    run folder's stop-not-confirmed marker (manager.STOP_MARKER, ui-1's NEXT 162), read as the LAN feed reads it
+    (`feedview.stop_unconfirmed`: lstat + S_ISREG, never opened or followed). The in-memory facts are the loopback console's
+    only; the marker is what the LAN instance can see, and what outlives a restart of the loopback console (its record lives
+    in memory, P2 I-8): written with the record, removed when the record drops, so after a restart it stays (fail closed)."""
     if _stop_failed(c, site, run_id) is not None:
         return f"The scan did not confirm it stopped; {what} waits until its tools are gone."
     if not c.readonly and c.manager is not None and c.manager.stop_out(site, run_id):
         return f"The stop is still being confirmed; {what} waits until it is."
+    from app.feedview import stop_unconfirmed      # here, not at the top: feedview imports this module
+    if stop_unconfirmed(_run_dir(c, site, run_id)):
+        return f"The scan did not confirm it stopped; {what} waits until its tools are gone."
     return None
 
 
