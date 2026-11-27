@@ -110,7 +110,7 @@ def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
     assert comp.index("runs = ") < comp.index("if (held) runs = runs.map(") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, heldEnd, heldNewest, CHECKING } from './unconfirmed.js';"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, heldEnd, heldNewest, heldSaid, words, CHECKING } from './unconfirmed.js';"
 STOP_FAILED = "const stopFailed = () => unconfirmed(ctx);"
 STOPPING = "const stopping = () => isStopping(ctx);"
 UNCONF = UI / "pages" / "unconfirmed.js"
@@ -220,13 +220,19 @@ def test_b1_r5_history_holds_the_newest_run_until_the_first_slot_read():
     assert head.index("if (!slotRead(ctx)) return esc(CHECKING);") < head.index("if (!done.length)")
     ended = h[h.index("function ended(r, s) {"):h.index("function table()")]
     assert ended.index("heldFailed ? '<b class=\"hi-end\">Stop not confirmed</b>") < ended.index("stopping() ? '<b class=\"hi-end\">Stopping…</b>") \
-        < ended.index(": `<b class=\"hi-end\">${esc(heldEnd(ctx))}</b>`;") < ended.index("const word = esc(END[r.state] || r.state);")
+        < ended.index(": `<b class=\"hi-end\">${esc(heldEnd(ctx))}</b> <span class=\"hi-why\">· ${esc(words(ctx)?.why ?? '')}</span>`;") < ended.index("const word = esc(END[r.state] || r.state);")
     assert "${heldFailed ? 'stop not confirmed' : stopping() ? 'stopping' : 'being checked'}" in h
     cmp = h[h.index("function compare() {"):h.index("const ids = done.filter")]
     assert "if (!slotRead(ctx)) return `<p class=\"steel\">${esc(CHECKING)}</p>`;" in cmp
     render = h[h.index("function render() {"):h.index("const onChange")]
     sub = render[render.index("const sub = "):render.index("const none = ")]
-    first = "!slotRead(ctx) ? 'Reading whether a scan is running now. The list below follows once that is read.'"
+    first = "checking() ? `${esc(cap(words(ctx).first))}. The list below follows once that is read.`"
+    # r7 (pen 27 Nov): the why / how words before the first read are r7's words(ctx) checking set, which says no end word
+    assert "const checking = () => !heldSaid(ctx) && Boolean(words(ctx));" in h
+    assert "export const words = (ctx) => said(ctx) ?? (slotRead(ctx) ? null : C);" in u
+    cw = re.search(r'export const CHECKING_WHY = "([^"]+)";', u).group(1)
+    assert "const C = { end: CHECKING, why: CHECKING_WHY, step: CHECKING, first: CHECKING_WHY, how: '' };" in u
+    assert not re.search(r"(?i)finish|stopp?ed|ended|complete", cw)
     assert sub.index(first) < sub.index("!done.length ?") and not re.search(r"(?i)finish|stopp?ed|ended", first)
     assert "const none = ctx.lan || actionsOff(ctx) ?" in render
     # the model: before the first read (held = actionsOff = true) the newest is held whatever its state, the older ones are not

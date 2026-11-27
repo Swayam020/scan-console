@@ -192,7 +192,7 @@ export function wireButton(btn, ctx) {
   topLabel = [...btn.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()) || null;
   topWord = topLabel ? topLabel.nodeValue : '';
   wiredAt = Date.now();
-  btn.disabled = true;                  // SHOULD-1: held until the first good read (the template starts it enabled)
+  btn.disabled = true;                  // SHOULD-1: held until the first good read (the template may start it disabled; this sets it from the first read)
   btn.addEventListener('click', onTopClick);
   readButton();
 }

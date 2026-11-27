@@ -6,7 +6,7 @@
 import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, slotRead, heldEnd, heldNewest } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, heldEnd, heldNewest, heldSaid, words } from './unconfirmed.js';
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
@@ -51,7 +51,7 @@ export function mount(host, feed, ctx) {
   // again. LAN: slotRead() is true there, so the LAN view is unchanged.
   let heldIds = new Set(), heldFailed = false;
   const heldWord = () => (heldFailed ? 'Stop not confirmed' : heldEnd(ctx) ?? 'Stopping…');   // Stopping… / Checking…
-  const checking = () => !heldFailed && !stopping() && !slotRead(ctx);
+  const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
   function heldNow() {
     const failed = stopFailed();
     if (!heldNewest(ctx, true)) return null;
@@ -118,7 +118,7 @@ export function mount(host, feed, ctx) {
   function headline(state, live, ran, run) {
     const day = esc(dayOf(run.started)) || 'this';
     if (state === HELD && checking()) return ['<span class="hl">Checking…</span> the state of this scan.',
-      'Make report waits until that is read. What was found so far is below; the steps not reached read “not checked”, never zero.'];
+      `Make report waits: ${esc(words(ctx).first)}. What was found so far is below; the steps not reached read “not checked”, never zero.`];
     if (state === HELD && !heldFailed) return ['This scan is <span class="hl">stopping</span>.',
       'Its report can be made once the stop is confirmed. What was found so far is below; the steps not reached read “not checked”, never zero.'];
     if (state === HELD) return ['The stop of this scan is <span class="hl">not confirmed</span>: it may still be running.',
@@ -145,7 +145,7 @@ export function mount(host, feed, ctx) {
 
   // Report and PDF are real links. LAN: links only (a run with no report says so). Loopback: "Make report" posts the token.
   const actions = (live, ran, state) => {
-    if (state === HELD) return `${have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>` : ''}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${checking() ? 'Make report waits until this scan’s state is read.' : 'Make report waits until the stop is confirmed: the scan may still be running.'}</span>`;
+    if (state === HELD) return `${have.html ? `<a class="btn rp-btn solid" href="${base}/report" target="_blank" rel="noopener">Report</a>` : ''}<a class="btn rp-btn" href="#/history">Compare in History</a><span class="rp-note">${checking() ? `Make report waits: ${esc(words(ctx).why)}.` : 'Make report waits until the stop is confirmed: the scan may still be running.'}</span>`;
     if (live) return '<span class="btn rp-btn" aria-disabled="true">Report</span><span class="rp-note">The report is written as the scan runs and is ready when it finishes.</span>';
     const mk = ctx.lan || have.html === null ? '' : `<button class="btn rp-btn solid" data-make-report${making ? ' disabled' : ''}>Make report</button>`;
     const pdf = have.pdf ? `<a class="btn rp-btn" href="${base}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
@@ -204,7 +204,7 @@ export function mount(host, feed, ctx) {
     const result = sf ? `<span class="rp-state warn">${esc(heldWord())}</span>` : live ? '<span class="rp-state live"><span class="live-dot"></span>Running</span>' : state === 'idle' ? '<span class="rp-state">Waiting to start</span>'
       : state === 'done' ? '<span class="rp-state ok">Finished</span>'
         : `<span class="rp-state warn">${esc(CUT_CHIP[state] || END[state] || state)}${CUT.includes(state) && stages.length ? ` · ${esc(`${k} of ${stages.length}`)} steps finished` : ''}</span>`;
-    const notes = s.notes.filter((n) => n.kind !== 'import' && !(sf && n.kind === 'stopped')), imports = s.notes.filter((n) => n.kind === 'import');
+    const notes = s.notes.filter((n) => n.kind !== 'import' && !(sf && (n.kind === 'stopped' || n.kind === 'failed'))), imports = s.notes.filter((n) => n.kind === 'import');
     const cov = Object.entries(s.coverage || {}), said = (w) => cov.filter(([, c]) => c?.word === w).map(([a]) => (AREA_WORDS[a] || a));
     const checkedList = said('checked'), partlyList = said('partly checked'), notList = cov.filter(([a, c]) => c?.word === 'not checked in this scan' && a !== 'agent').map(([a]) => (AREA_WORDS[a] || a));
     const nowList = said('being checked').map((a) => `${a} (running now)`), laterList = said('waiting');
@@ -249,7 +249,7 @@ export function mount(host, feed, ctx) {
   }
 
   let obsSig = stopFailed() + '|' + stopping();
-  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the first answer too (r5)   // the manager's slot changed
+  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the manager's slot changed, and its first answer (r5)
   // r4 SHOULD-1: a run that ends (reset) or a report probe while this page is open reads the slot again, so another tab's stop
   // that fails in the finishing gap is read before Make report shows (the slot's idle 'stopping' keeps it reading)
   const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));
