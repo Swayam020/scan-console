@@ -184,7 +184,7 @@ def test_b1_a_failed_stop_whose_run_reads_done_or_partial_is_held():
     assert _held(boot, "c", "done", True) == ["held", "stopped"]
     assert _held(boot, "c", "partial", True) == ["held", "stopped"]
     assert _held([{"id": "c", "state": "done"}, {"id": "b", "state": "stopped"}], "b", "stopped", True) == ["held", "stopped"]
-    assert _held([{"id": "b", "state": "done"}], "c", "done", True) == ["done"]      # the shown run is newer than the list: it is held
+    assert _held([{"id": "b", "state": "done"}], "c", "done", True) == ["done"]      # the shown run is newer than the list: it is the held one, so nothing listed is held
 
 
 def test_b1_history_reads_the_stop_again_when_its_lines_change():
