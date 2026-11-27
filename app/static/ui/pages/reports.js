@@ -6,7 +6,7 @@
 import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
@@ -63,7 +63,7 @@ export function mount(host, feed, ctx) {
   const toRead = () => runs.filter((x) => x.id !== ctx.runId && !LIVE.includes(x.state)).slice(0, LIST_RUNS);
   function heldNow() {
     const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;
-    const reads = ctx.lan ? new Set(toRead().map((r) => r.id)) : null;
+    const reads = perRun(ctx) ? new Set(toRead().map((r) => r.id)) : null;   // NEXT 187: loopback too, while a stop is not confirmed
     const ids = new Map();
     for (const r of [...runs.filter((x) => x.id !== ctx.runId), { id: ctx.runId, state: feed.state.run.state }]) {
       const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
@@ -196,7 +196,7 @@ export function mount(host, feed, ctx) {
       const cur = r.id === ctx.runId, state = heldIds.has(r.id) ? HELD : cur ? feed.state.run.state : r.state;
       const s = cur ? { t: model.totals(feed.state), ran: matchingRan(feed.state), report: have } : got(r.id);
       const why = CUT.includes(state) ? '<span class="rp-why"> · not all checked</span>' : state === 'partial' ? '<span class="rp-why"> · partly</span>' : '';
-      const word = ctx.lan && !cur && NOT_READ.includes(state) && !s ? '<b class="rp-end">Not read</b>'   // SAFETY NEXT 178
+      const word = perRun(ctx) && !cur && NOT_READ.includes(state) && !s ? '<b class="rp-end">Not read</b>'   // SAFETY NEXT 178 (NEXT 187: loopback too)
         : state === 'done' ? 'Finished' : state === HELD ? `<b class="rp-end">${esc(heldWord(r.id))}</b>` : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
       const rb = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(r.id)}`;
       const rep = !s || s.report.html === null ? '' : s.report.html ? `<a href="${rb}/report" target="_blank" rel="noopener">Report</a>` : '<span class="rp-quiet">No report yet</span>';   // null: not looked at yet, so nothing is said

@@ -143,6 +143,6 @@ def test_safety_next178_reports_lists_no_unread_end_word_on_lan():
     """Reports reads every listed run today (toRead() covers its list); the same word holds if that ever changes."""
     src = (UI / "pages" / "reports.js").read_text()
     assert "const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];" in src
-    assert "const word = ctx.lan && !cur && NOT_READ.includes(state) && !s ? '<b class=\"rp-end\">Not read</b>'" in src
+    assert "const word = perRun(ctx) && !cur && NOT_READ.includes(state) && !s ? '<b class=\"rp-end\">Not read</b>'" in src
     i = src.index("function list()")
-    assert src.index("const s = cur ?", i) < src.index("const word = ctx.lan && !cur", i)   # s (the read) is known before the word
+    assert src.index("const s = cur ?", i) < src.index("const word = perRun(ctx) && !cur", i)   # s (the read) is known before the word

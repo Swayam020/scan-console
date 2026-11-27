@@ -5,7 +5,7 @@
 // bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -69,7 +69,7 @@ export function mount(host, feed, ctx) {
     runs = (site ? site.runs || [] : []).map((r) => (r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r));
     const listed = runs.some((r) => r.id === ctx.runId);                           // runs are newest first
     // NEXT 162 c SHOULD-1: on LAN the chart's finished runs are read (toLoad), so each is 'checking' until its own flag is known
-    const reads = ctx.lan ? new Set(runs.filter((r) => FINISHED.includes(r.state)).slice(0, CHART_RUNS).map((r) => r.id)) : null;
+    const reads = perRun(ctx) ? new Set(runs.filter((r) => FINISHED.includes(r.state)).slice(0, CHART_RUNS).map((r) => r.id)) : null;   // NEXT 187: loopback too
     runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
       return hold ? { ...r, state: HELD, hold, was: r.state } : r; });
     heldFailed = stopFailed() || runs.some((r) => r.hold === 'failed');
@@ -82,13 +82,13 @@ export function mount(host, feed, ctx) {
   const name = site?.display_name || ctx.site || 'this network';
   // the two newest finished scans, ticked to start (batch 1 answer 6); NEXT 162 b: on LAN once no run waits on its feed's flag
   let ticked = false;
-  const tick = () => { if (ticked || (ctx.lan && runs.some((r) => r.hold === 'checking'))) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };
+  const tick = () => { if (ticked || (perRun(ctx) && runs.some((r) => r.hold === 'checking'))) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };
   tick();
   // the feeds read: the chart's runs, and on LAN every held finished run too (its own flag says whether it stays held)
-  const toLoad = () => [...done.slice(0, CHART_RUNS), ...(ctx.lan ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])];
+  const toLoad = () => [...done.slice(0, CHART_RUNS), ...(perRun(ctx) ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])];
   let gone = false, last = '';
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
-  const unread = (r) => Boolean(ctx.lan) && NOT_READ.includes(r.state) && !got(r.id);   // SAFETY NEXT 178: never its run.json word
+  const unread = (r) => perRun(ctx) && NOT_READ.includes(r.state) && !got(r.id);   // SAFETY NEXT 178: never its run.json word (NEXT 187: loopback too)
   const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
   // "checked in full": the vulnerability check ran over every device it was meant to (not "partly checked")
   const full = (r) => checked(r) && r.state.coverage?.vulns?.word === 'checked';
@@ -100,10 +100,11 @@ export function mount(host, feed, ctx) {
     snaps.set(run.id, null);
     try {
       const f = createFeed({ snapshot: await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`) });
-      snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
+      snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its stop flag (NEXT 187: loopback too)
     } catch { snaps.set(run.id, 'failed'); }
     if (gone) return;
-    if (ctx.lan) { compute(); tick(); for (const r of toLoad()) load(r); }   // NEXT 162 b: a read flag holds or frees that run
+    // NEXT 162 b: a read flag holds or frees that run; SAFETY NEXT 187: on loopback a run whose feed carries its marker is held too
+    if (perRun(ctx) || snaps.get(run.id)?.mark === true) { compute(); tick(); for (const r of toLoad()) load(r); }
     render();
   }
 

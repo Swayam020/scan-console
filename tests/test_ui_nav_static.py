@@ -487,8 +487,8 @@ def test_safety_next162_the_lan_view_reads_the_feeds_stop_flag_and_follows_the_f
     frame = FRAME.read_text()
     code = _code(frame)
     feedjs = (UI / "feed.js").read_text()
-    assert "    stop_unconfirmed: lan && snap.stop_unconfirmed === true," in feedjs
-    assert "    meta.stop_unconfirmed = lan && snap.stop_unconfirmed === true;" in feedjs
+    assert "    stop_unconfirmed: snap.stop_unconfirmed === true," in feedjs
+    assert "    meta.stop_unconfirmed = snap.stop_unconfirmed === true;" in feedjs
     assert "const lanUnconfirmed = () => LAN && feed.meta.stop_unconfirmed === true;" in frame
     assert code.count("lanUnconfirmed()") == 4            # stopFailed, afterLoad (twice), boot
     # loopback: `LAN &&` keeps following() exactly as before; LAN: the settle window

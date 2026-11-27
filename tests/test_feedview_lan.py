@@ -21,7 +21,8 @@ from scanengine.report_vulns import SEVERITY_BANDS, vuln_totals
 from ui_fixture import MUST_GO
 
 LAN_TOP = {"id", "label", "sample", "site", "engagement", "scope", "run", "knowledge_base", "external",
-           "duration", "events", "totals", "coverage", "shape"}
+           "duration", "events", "totals", "coverage", "shape",
+           "stop_unconfirmed"}   # SAFETY NEXT 162 (a bool); NEXT 187: every snapshot carries it, loopback too
 LAN_TOTALS = {"devices_found", "devices_matched", "matches", "cves", "kev", "not_confirmed", "by_severity",
               "possible", "possible_kev", "ruled_out", "findings"}
 LAN_BANDS = {"critical", "high", "medium", "low", "unknown"}
@@ -851,16 +852,17 @@ def test_next162_the_flag_is_a_plain_file_seen_by_lstat_only(tmp_path):
     assert "os.lstat(run_dir / STOP_MARKER)" in body and "open(" not in body and "read" not in body.split('"""')[2]
 
 
-def test_next162_only_the_lan_snapshot_carries_it_and_the_lan_copy_is_a_bool(tmp_path):
+def test_next162_187_both_snapshots_carry_it_and_the_lan_copy_is_a_bool(tmp_path):
     from app.manager import STOP_MARKER
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
-    assert "stop_unconfirmed" not in _snap_of(run_dir)                        # loopback shape: unchanged
+    assert _snap_of(run_dir)["stop_unconfirmed"] is False                     # NEXT 187: the loopback shape carries it too
     assert _snap_of(run_dir, lan=True)["stop_unconfirmed"] is False
     (run_dir / STOP_MARKER).write_bytes(b"")
+    assert _snap_of(run_dir)["stop_unconfirmed"] is True                      # a restarted loopback console's pages read it
     snap = _snap_of(run_dir, lan=True)
     assert snap["stop_unconfirmed"] is True and lan_view(snap)["stop_unconfirmed"] is True
     assert lan_view({**snap, "stop_unconfirmed": "yes"})["stop_unconfirmed"] is False     # anything but True is False
-    assert set(lan_view(snap)) == LAN_TOP | {"stop_unconfirmed"}
+    assert set(lan_view(snap)) == LAN_TOP
 
 
 def test_next162_while_the_stop_is_not_confirmed_no_lan_reason_says_stopped(tmp_path):

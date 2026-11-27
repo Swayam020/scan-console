@@ -1066,7 +1066,10 @@ def test_next162_the_marker_is_written_under_the_lock_beside_the_record_and_drop
     seq = src[src.index("    def _run_stop_sequence("):src.index("    def _set_stop_phase(")]
     assert seq.index("with self._lock:") < seq.index("if status is None:") < seq.index("self.last_stop_failed = {") \
         < seq.index("_mark_stop_unconfirmed(run_dir)") < seq.index("return status")
-    assert src.count("_mark_stop_unconfirmed(run_dir)") == 1 and src.count("_unmark_stop_unconfirmed(run_dir)") == 1
+    assert src.count("_mark_stop_unconfirmed(run_dir)") == 1 and src.count("_unmark_stop_unconfirmed(run_dir)") == 2
+    # SAFETY NEXT 187: the one other removal, of a marker no record speaks for, only once its engine and tools are confirmed gone
+    marked = src[src.index("    def _marked_note_locked("):src.index("    def _marked_left_locked(")]
+    assert ("        if engine is True and tools is None:\n            _unmark_stop_unconfirmed(run_dir)") in marked
     left = src[src.index("    def _tool_left_locked("):src.index("    def _run_stop_sequence(")]
     assert "            self.last_stop_failed = None\n            _unmark_stop_unconfirmed(run_dir)" in left
     assert src.count("self.last_stop_failed = None") == 1

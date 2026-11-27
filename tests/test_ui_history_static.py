@@ -110,11 +110,11 @@ def test_b1_the_run_on_screen_takes_its_state_from_its_own_feed():
     assert comp.index("runs = ") < comp.index("runs = runs.map((r, i) => { const hold = holdOf(") < comp.index("done = runs.filter((r) => FINISHED.includes(r.state));")   # NEXT 162 b
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING } from './unconfirmed.js';"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';"
 HOLD_CALL = "runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });"   # NEXT 162 b MUST-1: each run's hold, through the one helper (162 c L99: + read)
 # holdOf's loopback branch: heldNewest's newest run, or the shown run under the frame's own Stop (ownStop's test), as before 162 b
 HOLD_LOOP = ("  const own = shown && Boolean((typeof ctx?.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx?.stopping === 'function' && ctx.stopping()));\n"
-             "  if (!heldNewest(ctx, newest) && !own) return null;\n"
+             "  if (!heldNewest(ctx, newest) && !own) return read === true && mark === undefined && unconfirmed(ctx) ? 'checking' : null;\n"
              "  return unconfirmed(ctx) ? 'failed' : stopping(ctx) ? 'stopping' : 'checking';")
 STOP_FAILED = "const stopFailed = () => unconfirmed(ctx);"
 STOPPING = "const stopping = () => isStopping(ctx);"

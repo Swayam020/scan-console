@@ -699,18 +699,21 @@ def test_no_planted_string_reaches_a_live_lan_body(tmp_path, make_app, live_rout
 
 # -- SAFETY NEXT 162: the LAN feed's one stop flag ---------------------------------------------------------------------------
 
-def test_next162_the_lan_feed_says_whether_the_stop_was_confirmed_and_the_loopback_feed_is_unchanged(tmp_path, make_app):
+def test_next162_187_both_feeds_say_whether_the_stop_was_confirmed(tmp_path, make_app):
     """The loopback console marks a failed stop in the run folder (manager.STOP_MARKER); the LAN feed carries only whether that
-    file is there, as `stop_unconfirmed`, a bool (no content, no path); the loopback feed has no such key. The LAN body's cursor
-    changes with it, so a since= poll sees the flag land."""
+    file is there, as `stop_unconfirmed`, a bool (no content, no path). SAFETY NEXT 187: the loopback feed carries it too (after a
+    restart that marker is all that is left of the stop, so its pages hold that run by it). Each body's cursor changes with it, so
+    a since= poll sees the flag land."""
     run_dir = plant_live(tmp_path, 5, state="stopped", stages=_stages(5))
     lan, local = make_app(lan=True), make_app()
-    before = feed(lan).json()
-    assert before["stop_unconfirmed"] is False and "stop_unconfirmed" not in feed(local).json()
+    before, lbefore = feed(lan).json(), feed(local).json()
+    assert before["stop_unconfirmed"] is False and lbefore["stop_unconfirmed"] is False
     (run_dir / manager_module.STOP_MARKER).write_bytes(b"")
     after = feed(lan, f"?since={before['cursor']}").json()
     assert after["stop_unconfirmed"] is True and after["cursor"] != before["cursor"] and after.get("unchanged") is not True
     lan_walk(after)
-    assert "stop_unconfirmed" not in feed(local).json()                       # loopback: its own slot, never this key
+    lafter = feed(local, f"?since={lbefore['cursor']}").json()
+    assert lafter["stop_unconfirmed"] is True and lafter.get("unchanged") is not True     # loopback: the flag lands on a poll too
     (run_dir / manager_module.STOP_MARKER).unlink()
+    assert feed(local).json()["stop_unconfirmed"] is False
     assert feed(lan).json()["stop_unconfirmed"] is False

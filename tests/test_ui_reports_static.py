@@ -109,9 +109,9 @@ def test_a_report_not_looked_at_yet_is_not_called_missing():
     assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words } from './unconfirmed.js';"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';"
 HOLD_CALL = "const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });"   # NEXT 162 c L99: + read; NEXT 162 b MUST-1: each run's hold, through the one helper (its loopback branch: heldNewest + own)
-HOLD_LOOP = "  if (!heldNewest(ctx, newest) && !own) return null;"
+HOLD_LOOP = "  if (!heldNewest(ctx, newest) && !own) return read === true && mark === undefined && unconfirmed(ctx) ? 'checking' : null;"
 
 
 def test_b1_reports_reads_the_one_copy_of_the_stop_test():

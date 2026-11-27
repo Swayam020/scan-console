@@ -761,8 +761,9 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
-            # SAFETY NEXT 162: the LAN shape only (the loopback console reads its own manager's slot)
-            **({"stop_unconfirmed": stop_unconfirmed(run_dir)} if lan else {})}
+            # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
+            # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
+            "stop_unconfirmed": stop_unconfirmed(run_dir)}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:

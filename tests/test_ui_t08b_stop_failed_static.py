@@ -127,7 +127,7 @@ def test_t08b_home():
     assert "const held = (s, r) => Boolean(kindOf(s, r));" in h
     assert "const endOf = (s, r, st) => { const k = kindOf(s, r); return k ? holdWords(ctx, k).end : endWord(st); };" in h
     assert "const H = () => Boolean(heldEnd(ctx));" in h
-    assert "  if (!heldNewest(ctx, newest) && !own) return null;" in page("unconfirmed") and h.count("holdOf(") == 1 and "heldRun" not in h and "folders.sort(reverse=True)" in (UI.parent.parent / "web_ui.py").read_text()
+    assert "  if (!heldNewest(ctx, newest) && !own) return read === true && mark === undefined && unconfirmed(ctx) ? 'checking' : null;" in page("unconfirmed") and h.count("holdOf(") == 1 and "heldRun" not in h and "folders.sort(reverse=True)" in (UI.parent.parent / "web_ui.py").read_text()
     # kicker (before the live line: fail closed), headline and lede: the Stop's words, before any stopped / ended line
     k = h.index("function kicker()")
     assert "if (H() && run.started) return `<p class=\"hm-kicker\">${where} Started ${esc(fmtTime(run.started))}. <b class=\"hm-end\">${esc(heldEnd(ctx))}</b></p>`;" in h

@@ -90,7 +90,7 @@ export function createFeed({ snapshot }) {
     label: snap.label || '', sample: false, shape: lan ? 'lan' : 'analyst',
     site: snap.site || { id: '', display_name: '' }, engagement: snap.engagement || {}, scope: snap.scope || { allow: [], fragile: [] }, scope_known: snap.scope != null,   // T06b: a null scope is unknown, never an empty one (feedview.py)
     run: snap.run || {}, knowledge_base: snap.knowledge_base || null,
-    stop_unconfirmed: lan && snap.stop_unconfirmed === true,     // SAFETY NEXT 162: the LAN feed's one stop flag (false when missing)
+    stop_unconfirmed: snap.stop_unconfirmed === true,            // SAFETY NEXT 162: the feed's one stop flag (false when missing); NEXT 187: loopback too
     siem: WORD_RAN.slice(0, 2).includes(agentWord) ? 'connected' : 'none',      // the SIEM is an optional add-on: unchecked agents mean none
     services: SERVICES, stages: stageCatalog, severities: SEVERITIES, duration,
   };
@@ -257,7 +257,7 @@ export function createFeed({ snapshot }) {
     if (!next || typeof next !== 'object' || !Array.isArray(next.events)) return false;
     const before = state, sameRun = (next.run?.id ?? null) === (snap.run?.id ?? null) && (next.site?.id ?? null) === (snap.site?.id ?? null);
     snap = next; events = next.events; duration = spanOf(snap, events);
-    meta.stop_unconfirmed = lan && snap.stop_unconfirmed === true;                 // SAFETY NEXT 162
+    meta.stop_unconfirmed = snap.stop_unconfirmed === true;                        // SAFETY NEXT 162; NEXT 187: loopback too
     meta.run = snap.run || {}; meta.duration = duration; meta.engagement = snap.engagement || {}; meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;   // T06b: the empty lists stay for older readers; scope_known says whether they are real
     if (!sameRun) topProgress = 0;
     rebuild();
