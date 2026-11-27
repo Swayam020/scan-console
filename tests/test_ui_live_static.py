@@ -41,8 +41,10 @@ def test_the_poll_every_2_s_with_the_cursor():
     assert "if (body && typeof body.cursor === 'string') cursor = body.cursor;" in poll
     assert "if (body && body.unchanged !== true) {" in poll                 # `unchanged`: the page stays as it is
     assert "if (feed.load(body)) {" in poll
-    assert poll.count("setTimeout(poll, POLL_MS)") == 1 and "setInterval" not in frame   # one ask at a time, never overlapping
-    assert frame.count("if (following()) setTimeout(poll, POLL_MS);") == 2          # the boot's first ask and the loop's next
+    # NEXT 162 b SHOULD-1 (L99 re-anchor): the loop's next ask is POLL_MS, or LAN_SLOW_MS in the LAN slow follow; still one timer
+    assert poll.count("setTimeout(poll, ") == 1 and "setInterval" not in frame   # one ask at a time, never overlapping
+    assert f"if (following()) setTimeout(poll, boot.snapshot && !lanFast() ? LAN_SLOW_MS : POLL_MS);" in poll and frame.count("if (following()) setTimeout(poll, POLL_MS);") == 1   # the loop's next and the boot's first ask
+    assert "const lanFast = () => feed.state.phase.live || (LAN && Date.now() < lanSettleUntil);" in frame   # loopback: live, so POLL_MS
 
 
 def test_a_400_or_no_answer_keeps_the_last_good_snapshot():
@@ -51,14 +53,17 @@ def test_a_400_or_no_answer_keeps_the_last_good_snapshot():
     catch = _between(poll, "} catch (err) {", "\n  }")
     assert "if (err && err.message === '400') cursor = '';" in catch       # the next ask gets a whole snapshot
     assert "feed.load" not in catch and "innerHTML" not in catch and "render(" not in catch
-    assert poll.index("} catch (err) {") < poll.index("if (following()) setTimeout(poll, POLL_MS);")   # it tries again
+    assert poll.index("} catch (err) {") < poll.index("if (following()) setTimeout(poll, boot.snapshot && !lanFast() ? LAN_SLOW_MS : POLL_MS);")   # it tries again
 
 
 def test_the_poll_stops_once_the_run_has_ended():
     frame = _code(FRAME.read_text())
     # SAFETY NEXT 162: the LAN frame follows on for LAN_SETTLE_MS after the end; the loopback frame stops as before (LAN false)
-    assert ("const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live || "
-            "(LAN && Date.now() < lanSettleUntil) : LIVE.includes(boot.run.state));") in frame
+    # NEXT 162 b SHOULD-1: and then slowly while its run reads stopped / interrupted (lanSlow: LAN only); loopback: lanFast = live
+    assert ("const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? lanFast() || lanSlow() "
+            ": LIVE.includes(boot.run.state));") in frame
+    assert "const lanFast = () => feed.state.phase.live || (LAN && Date.now() < lanSettleUntil);" in frame
+    assert "const lanSlow = () => LAN && Date.now() < lanSlowUntil" in frame
     after = _between(frame, "function afterLoad(first) {", "\n}\n")
     assert "if (!feed.state.phase.live) probeReport();" in after
 

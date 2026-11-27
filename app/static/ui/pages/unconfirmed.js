@@ -114,5 +114,20 @@ export const heldNewest = (ctx, newest) => newest === true && actionsOff(ctx);
 /** r7 MUST-1: the words for a run's why / step / how: the Stop's while one is out, the checking set before the first slot read
  *  (LAN: never, slotRead is true there), else null (the run's own words) */
 export const words = (ctx) => said(ctx) ?? (slotRead(ctx) ? null : C);
+/** SAFETY NEXT 162 b MUST-1 (pen 00:4x): the hold a run is under: 'failed', 'stopping', 'checking', or null (its own state).
+ *  `newest`: the run is its site's newest (/api/sites lists runs newest first); `shown`: it is the run on screen; `mark`: on LAN,
+ *  the stop flag of the feed the page read for this run (feed.meta.stop_unconfirmed: the marker in that run's own folder), true or
+ *  false once read, undefined while not read yet (or unreadable). LAN: per run (no Stop, no slot read there). A run whose own feed
+ *  carries the flag, or the shown run while the frame's feed does (unconfirmed(ctx)), is 'failed'; a site's newest run whose feed
+ *  is not read yet is 'checking' (fail closed: no end word before its flag is known); any other run keeps its state, so an
+ *  unrelated site is never held. Loopback: unchanged (heldNewest's newest run, plus the shown run under the frame's own Stop). */
+export const holdOf = (ctx, { newest = false, shown = false, mark } = {}) => {
+  if (ctx?.lan) return mark === true || (shown && unconfirmed(ctx)) ? 'failed' : newest === true && mark === undefined ? 'checking' : null;
+  const own = shown && Boolean((typeof ctx?.stopFailed === 'function' && ctx.stopFailed()) || (typeof ctx?.stopping === 'function' && ctx.stopping()));
+  if (!heldNewest(ctx, newest) && !own) return null;
+  return unconfirmed(ctx) ? 'failed' : stopping(ctx) ? 'stopping' : 'checking';
+};
+/** the word set of a hold (holdOf): the failed stop's (LAN: UL, its note has no by-hand half), the stopping set, the checking set */
+export const holdWords = (ctx, kind) => (kind === 'failed' ? (ctx?.lan ? UL : U) : kind === 'stopping' ? S : kind === 'checking' ? C : null);
 /** model.uncheckedWhy, unless a Stop is out or the slot is not read yet */
 export const whyNot = (ctx, model, state) => words(ctx)?.why ?? model.uncheckedWhy(state);

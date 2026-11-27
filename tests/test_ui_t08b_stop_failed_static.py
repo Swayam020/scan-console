@@ -49,8 +49,11 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     # MUST-1: no "this run" narrowing. r5 (ui-3 B1 r3 read MUST-1): a stop fails when its tools are not gone, before the manager reads
     # the run's state, so the failed run may read done or partial: every site's NEWEST run is held, whatever its state
     assert "export const heldRun = (ctx, newest) => Boolean(said(ctx)) && newest === true;" in u
-    hr = u[u.index("export const heldRun"):u.index("export const whyNot")]
+    hr = u[u.index("export const heldRun"):u.index("export const actionsOff")]   # NEXT 162 b re-anchor: holdOf sits after whyNot's old end
     assert not re.search(r"'(done|partial|stopped|interrupted|failed)'", hr) and "state" not in hr.split("=>", 1)[1]   # no state test
+    # NEXT 162 b: nor does holdOf test a run's state (its 'failed' is the hold's kind; on LAN a run's own flag, never its state)
+    ho = u[u.index("export const holdOf"):u.index("export const holdWords")]
+    assert not re.search(r"'(done|partial|stopped|interrupted)'", ho) and ".state" not in ho and "state)" not in ho
     assert "isThisRun" not in u and "runId" not in u
     assert "export const whyNot = (ctx, model, state) => words(ctx)?.why ?? model.uncheckedWhy(state);" in u   # r7 MUST-1
     # the slot read (conditions 1-3): loopback only, after the LAN return; r4 (review f8c867ab SHOULD-1): a 2 s read for as long as
@@ -111,16 +114,19 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
 
 def test_t08b_home():
     h = page("home")
-    assert "import { said, words, heldNewest, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';" in h
+    assert "import { said, words, holdOf, holdWords, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';" in h   # NEXT 162 b
     assert "isThisRun" not in h and "unc()" not in h
     assert "const W = () => said(ctx);" in h
     # r5: held = the site's newest run (/api/sites lists runs newest first, web_ui.py folders.sort(reverse=True)), never a state
     assert "const newest = (s, r) => Boolean(s && r) && (s.runs || [])[0]?.id === r.id;" in h
     # r6 (NEXT 164): held also before the first slot read answers; the held end word is the Stop's, else Checking…
-    assert "const held = (s, r) => heldNewest(ctx, newest(s, r));" in h
-    assert "const endOf = (s, r, st) => (held(s, r) ? heldEnd(ctx) : endWord(st));" in h
+    # NEXT 162 b (L99 re-anchor): held / endOf through holdOf (loopback: heldNewest's newest run, shown false), the end word holdWords'
+    assert ("const kindOf = (s, r) => holdOf(ctx, { newest: newest(s, r), shown: Boolean(ctx.lan && s && r) && s.site === ctx.site && r.id === ctx.runId,"
+            " mark: markOf(s, r) });") in h
+    assert "const held = (s, r) => Boolean(kindOf(s, r));" in h
+    assert "const endOf = (s, r, st) => { const k = kindOf(s, r); return k ? holdWords(ctx, k).end : endWord(st); };" in h
     assert "const H = () => Boolean(heldEnd(ctx));" in h
-    assert h.count("heldNewest(") == 1 and "heldRun" not in h and "folders.sort(reverse=True)" in (UI.parent.parent / "web_ui.py").read_text()
+    assert "  if (!heldNewest(ctx, newest) && !own) return null;" in page("unconfirmed") and h.count("holdOf(") == 1 and "heldRun" not in h and "folders.sort(reverse=True)" in (UI.parent.parent / "web_ui.py").read_text()
     # kicker (before the live line: fail closed), headline and lede: the Stop's words, before any stopped / ended line
     k = h.index("function kicker()")
     assert "if (H() && run.started) return `<p class=\"hm-kicker\">${where} Started ${esc(fmtTime(run.started))}. <b class=\"hm-end\">${esc(heldEnd(ctx))}</b></p>`;" in h
@@ -144,8 +150,10 @@ def test_t08b_home():
     assert not re.search(r"held\([^)]*state", h) and not re.search(r"endOf\([^)]*state[^)]*,", h)   # nothing holds by a state
     assert "<dt>${mine ? 'Last scan' : 'Last finished'}</dt>" in h
     assert "${t && !mine ? ` · took ${esc(t)}` : ''}" in h                              # NIT-1: no "took" for a held run
-    assert "from its latest ${H() ? '' : 'finished '}scan.</p>" in h
-    assert "each from its latest ${H() ? '' : 'finished '}scan</p>" in h
+    # NEXT 162 b (re-anchor, stronger): also no "finished" in the heads while any card's run is held (anyHeld: per run on LAN)
+    assert "from its latest ${H() || anyHeld() ? '' : 'finished '}scan.</p>" in h
+    assert "each from its latest ${H() || anyHeld() ? '' : 'finished '}scan</p>" in h
+    assert "const anyHeld = () => (ctx.sites || []).some((s) => held(s, finished(s)[0]));" in h
     # MUST-4: no "Scan this network" while a Stop is out; r6: nor before the first slot read answers (actionsOff)
     assert "${ctx.lan || actionsOff(ctx) ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in h
     assert h.count("data-scan-now") == 1
@@ -277,7 +285,7 @@ def test_t08b_r6_actions_and_end_words_wait_for_the_first_slot_read():
     assert rd.index("    if (!next) { after(); return; }") < rd.index("answered = true") < rd.index("    if (moved || first) tell();")
     assert u.count("answered = true") == 1 and "answered = false;" in u
     # every page that offers an action or shows its run's end word reads them (Devices has neither: whyNot only)
-    for name, needs in (("home", ("actionsOff(ctx)", "heldEnd(ctx)", "heldNewest(")), ("fix", ("actionsOff(ctx)", "heldEnd(ctx)")),
+    for name, needs in (("home", ("actionsOff(ctx)", "heldEnd(ctx)", "holdOf(")), ("fix", ("actionsOff(ctx)", "heldEnd(ctx)")),
                         ("changes", ("heldEnd(ctx)",)), ("services", ("heldEnd(ctx)",)), ("internet", ("heldEnd(ctx)",)),
                         ("vulns", ("heldEnd(ctx)",))):
         src = page(name)

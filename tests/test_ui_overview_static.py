@@ -27,7 +27,7 @@ def test_n1_a_latest_finished_scan_that_did_not_end_done_says_how_it_ended():
     assert end_line in home                                          # the same words as History, word for word
     assert "const endWord = (st) => (st === 'done' ? '' : (END[st] || 'Could not be read'));" in home
     card = _slice(home, "function card(s) {", "function liveStrip() {")
-    assert "endOf(s, latest, run.state)" in card and "const endOf = (s, r, st) => (held(s, r) ? heldEnd(ctx) : endWord(st));" in home   # the card footer (T08b r2/r5: endOf)
+    assert "endOf(s, latest, run.state)" in card and "const endOf = (s, r, st) => { const k = kindOf(s, r); return k ? holdWords(ctx, k).end : endWord(st); };" in home   # the card footer (T08b r2/r5: endOf; NEXT 162 b: holdOf)
     scans = _slice(home, "function scans() {", "function render() {")
     assert "endOf(s, lastRun, sr.state)" in scans                              # "Last finished" in the Scans list
     kicker = _slice(home, "function kicker() {", "function headline() {")

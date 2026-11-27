@@ -492,17 +492,19 @@ def test_safety_next162_the_lan_view_reads_the_feeds_stop_flag_and_follows_the_f
     assert "const lanUnconfirmed = () => LAN && feed.meta.stop_unconfirmed === true;" in frame
     assert code.count("lanUnconfirmed()") == 4            # stopFailed, afterLoad (twice), boot
     # loopback: `LAN &&` keeps following() exactly as before; LAN: the settle window
-    assert ("const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? feed.state.phase.live || "
-            "(LAN && Date.now() < lanSettleUntil) : LIVE.includes(boot.run.state));") in frame
-    assert code.count("lanSettleUntil = Date.now() + LAN_SETTLE_MS") == 2
+    # NEXT 162 b (L99 re-anchor): the settle is set in lanEnded (with the slow follow's window), called on the change and at load
+    assert ("const following = () => Boolean(boot.site && boot.run) && (boot.snapshot ? lanFast() || lanSlow() "
+            ": LIVE.includes(boot.run.state));") in frame
+    assert "const lanFast = () => feed.state.phase.live || (LAN && Date.now() < lanSettleUntil);" in frame
+    assert code.count("lanSettleUntil = Date.now() + LAN_SETTLE_MS") == 1 and code.count("lanEnded()") == 2
+    assert "const lanEnded = () => { lanSettleUntil = Date.now() + LAN_SETTLE_MS; lanSlowUntil = Date.now() + LAN_SLOW_FOR_MS; };" in frame
     after = _fn(frame, "function afterLoad(first) {")
     lan = after[after.index("  if (LAN) {"):after.index("  stopBox?.update();")]
-    assert "const live = feed.state.phase.live; if (lanWasLive && !live) lanSettleUntil = Date.now() + LAN_SETTLE_MS; lanWasLive = live;" in lan
-    assert "if (lanUnconfirmed() !== lanFlag) { lanFlag = lanUnconfirmed(); render(); return; }" in lan
+    assert "const live = feed.state.phase.live; if (lanWasLive && !live) lanEnded(); lanWasLive = live;" in lan
+    assert "if (lanUnconfirmed() !== lanFlag) { lanFlag = lanUnconfirmed(); render(); if (!feed.state.phase.live) probeReport(); return; }" in lan
     boot = frame[frame.index("mountStop(); mountSlot();\n"):]
     assert boot.index("if (LAN && boot.snapshot) {") < boot.index("if (following()) setTimeout(poll, POLL_MS);")
-    assert ("lanWasLive = feed.state.phase.live; lanFlag = lanUnconfirmed(); if (!lanWasLive) lanSettleUntil = Date.now() + LAN_SETTLE_MS;"
-            in boot)
+    assert "lanWasLive = feed.state.phase.live; lanFlag = lanUnconfirmed(); if (!lanWasLive) lanEnded();" in boot
     # the window outlasts the stop sequence's tail after the engine exits (proc.wait 10 s + TOOLS_GONE_WAIT) by two polls
     settle = int(re.search(r"const LAN_SETTLE_MS = (\d+);", frame).group(1))
     poll_ms = int(re.search(r"const POLL_MS = (\d+),", frame).group(1))

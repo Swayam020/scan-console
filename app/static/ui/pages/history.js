@@ -5,7 +5,7 @@
 // bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, heldEnd, heldNewest, heldSaid, words, CHECKING } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -55,20 +55,30 @@ export function mount(host, feed, ctx) {
   const picked = new Set();
   const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
   const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;
+  const snaps = new Map();                                        // run id -> { state, t, mark } | 'failed' | null while it loads
+  // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf (r.hold: 'failed' | 'stopping' | 'checking'); on LAN per run, from
+  // the stop flag of the feed this page read for it (undefined until read); loopback as before (newest + the shown run's own Stop)
+  const markOf = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v.mark === true : undefined; };
   function compute() {
-    heldFailed = stopFailed(); held = actionsOff(ctx);                              // a Stop out, or the slot not read yet (r5)
     const fed = feed.state?.run, fedEnded = fed && fed.state && !feed.state.phase?.live;
     runs = (site ? site.runs || [] : []).map((r) => (r.id === ctx.runId && fedEnded && r.state !== fed.state ? { ...r, state: fed.state, finished: fed.finished || r.finished } : r));
     const listed = runs.some((r) => r.id === ctx.runId);                           // runs are newest first
-    if (held) runs = runs.map((r, i) => (heldNewest(ctx, i === 0 && listed) || (r.id === ctx.runId && ownStop()) ? { ...r, state: HELD } : r));
+    runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id) });
+      return hold ? { ...r, state: HELD, hold, was: r.state } : r; });
+    heldFailed = stopFailed() || runs.some((r) => r.hold === 'failed');
+    held = actionsOff(ctx) || runs.some((r) => r.state === HELD);                  // a Stop out, the slot not read yet (r5), or a held run
     done = runs.filter((r) => FINISHED.includes(r.state));
     running = runs.some((r) => LIVE.includes(r.state));
     for (const id of [...picked]) if (!done.some((r) => r.id === id)) picked.delete(id);
   }
   compute();
   const name = site?.display_name || ctx.site || 'this network';
-  for (const r of done.slice(0, 2)) picked.add(r.id);              // the two newest finished scans, ticked to start (batch 1 answer 6)
-  const snaps = new Map();                                        // run id -> { state, t } | 'failed' | null while it loads
+  // the two newest finished scans, ticked to start (batch 1 answer 6); NEXT 162 b: on LAN once no run waits on its feed's flag
+  let ticked = false;
+  const tick = () => { if (ticked || (ctx.lan && runs.some((r) => r.hold === 'checking'))) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };
+  tick();
+  // the feeds read: the chart's runs, and on LAN every held finished run too (its own flag says whether it stays held)
+  const toLoad = () => [...done.slice(0, CHART_RUNS), ...(ctx.lan ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])];
   let gone = false, last = '';
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
   const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
@@ -82,9 +92,11 @@ export function mount(host, feed, ctx) {
     snaps.set(run.id, null);
     try {
       const f = createFeed({ snapshot: await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`) });
-      snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state) });
+      snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
     } catch { snaps.set(run.id, 'failed'); }
-    if (!gone) render();
+    if (gone) return;
+    if (ctx.lan) { compute(); tick(); for (const r of toLoad()) load(r); }   // NEXT 162 b: a read flag holds or frees that run
+    render();
   }
 
   // the head says the finding as a sentence: the newest checked scan's matches against the oldest checked one shown
@@ -120,9 +132,9 @@ export function mount(host, feed, ctx) {
   // how a run ended, word for word; anything but Finished is drawn in the high colour, its reason after a dot when the feed has one
   function ended(r, s) {
     if (LIVE.includes(r.state)) return '<span class="hi-live"><span class="live-dot"></span>Running</span>';
-    if (r.state === HELD) return heldFailed ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
-      : stopping() ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
-      : `<b class="hi-end">${esc(heldEnd(ctx))}</b> <span class="hi-why">· ${esc(words(ctx)?.why ?? '')}</span>`;   // r5 + r7: Checking… · words(ctx)'s why
+    if (r.state === HELD) return r.hold === 'failed' ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
+      : r.hold === 'stopping' ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
+      : `<b class="hi-end">${esc(holdWords(ctx, 'checking').end)}</b> <span class="hi-why">· ${esc(holdWords(ctx, 'checking').why)}</span>`;   // r5 + r7: Checking… · the checking set's why
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
@@ -151,8 +163,10 @@ export function mount(host, feed, ctx) {
       const n = k === 'running' ? runs.filter((r) => LIVE.includes(r.state)).length : runs.filter((r) => r.state === k).length;
       return n ? `${fmt(n)} ${k === 'running' ? 'running' : END[k].toLowerCase()}` : '';
     }).filter(Boolean);
-    const nHeld = runs.filter((r) => r.state === HELD).length;
-    if (nHeld) parts.push(`${fmt(nHeld)} ${heldFailed ? 'stop not confirmed' : stopping() ? 'stopping' : 'being checked'}`);
+    for (const [k, w] of [['failed', 'stop not confirmed'], ['stopping', 'stopping'], ['checking', 'being checked']]) {   // NEXT 162 b: per hold
+      const nHeld = runs.filter((r) => r.state === HELD && r.hold === k).length;
+      if (nHeld) parts.push(`${fmt(nHeld)} ${w}`);
+    }
     return `${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} · ${parts.join(', ')}`;
   }
 
@@ -194,7 +208,7 @@ export function mount(host, feed, ctx) {
     const sub = checking() ? `${esc(cap(words(ctx).first))}. The list below follows once that is read.`
       : !done.length ? 'Every scan of this network is listed here, with a chart across them and a compare of any two.'
       : held && heldFailed ? 'The stop of a scan is not confirmed: it may still be running. It joins the chart and the compare once it has ended.'
-      : held ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'
+      : held && !ctx.lan ? 'A scan is stopping. It joins the chart and the compare once the stop is confirmed.'   // NEXT 162 b: LAN has no stopping; its other hold (checking) lasts one read
       : running ? 'A scan is running now. It joins the chart and the compare when it finishes.'
         : `Every scan of ${esc(name)}. Tick two to compare them; each one opens as it was, read only.`;
     const none = ctx.lan || actionsOff(ctx) ? '<p class="steel hi-none">No scan of this network yet.</p>'
@@ -217,11 +231,11 @@ export function mount(host, feed, ctx) {
   // the Stop's lines change after this page is drawn (a stop fails, or is confirmed): read the run list again, then draw
   const box = document.querySelector('.ui-stop');
   let sig = holdSig();
-  const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute(); for (const r of done.slice(0, CHART_RUNS)) load(r); render(); };
+  const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute(); tick(); for (const r of toLoad()) load(r); render(); };
   const slot = readSlot(ctx, redo);                               // the manager's slot changed: the same re-read
   const obs = box ? new MutationObserver(() => { if (gone || holdSig() === sig) return; slot.again(); redo(); }) : null;
   obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
-  for (const r of done.slice(0, CHART_RUNS)) load(r);
+  for (const r of toLoad()) load(r);
   render();
   return { destroy() { gone = true; slot(); obs?.disconnect(); host.removeEventListener('change', onChange); link.remove(); } };
 }

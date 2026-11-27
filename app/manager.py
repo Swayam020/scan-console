@@ -33,6 +33,7 @@ import logging
 import os
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -59,12 +60,29 @@ LOG = logging.getLogger("scan-console.manager")
 STOP_MARKER = "stop-not-confirmed"
 
 
+# NEXT 162 b SHOULD-2: the flags the marker is opened with. O_NONBLOCK: this runs under self._lock, so a FIFO of that name can
+# never block it (a write-only open of a FIFO with no reader fails with ENXIO, which is logged)
+STOP_MARKER_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
 def _mark_stop_unconfirmed(run_dir: Path) -> None:
-    """Create the run's STOP_MARKER, empty, 0600, never following a link; an OSError is logged, never raised."""
+    """Create the run's STOP_MARKER, empty, 0600; an OSError is logged, never raised.
+
+    O_NOFOLLOW guards only the last part of the path (the marker's own name is never followed when it is a link); run_dir
+    itself is trusted (the console's own run folder). O_NONBLOCK and the fstat check (a regular file, else it is logged and
+    left alone) keep anything but a plain file from holding up the manager lock."""
     try:
-        os.close(os.open(run_dir / STOP_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        fd = os.open(run_dir / STOP_MARKER, STOP_MARKER_FLAGS, 0o600)
     except OSError as exc:
         LOG.warning("run %s: the stop-not-confirmed marker was not written (%s)", run_dir.name, type(exc).__name__)
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            LOG.warning("run %s: the stop-not-confirmed marker is not a regular file", run_dir.name)
+    except OSError as exc:
+        LOG.warning("run %s: the stop-not-confirmed marker was not checked (%s)", run_dir.name, type(exc).__name__)
+    finally:
+        os.close(fd)
 
 
 def _unmark_stop_unconfirmed(run_dir: Path) -> None:
