@@ -326,7 +326,7 @@ function stopFailedScreen(st) {
 // item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the run page's and the Stop's own words
 // (run.html, uistop.js), with a direct link to that run's page when the state names the run; else the words alone
 // item 6 b (review NIT): the path and the link only for a site name and a run id the server itself makes (scanengine/site.py
-// NAME_RE, scanengine/run.py RUN_ID_RE + RUN_ID_MAX; advanced.js holds the same two): never ".", "..", a slash or a non-string
+// NAME_RE, scanengine/run.py RUN_ID_RE + RUN_ID_MAX; the Advanced form holds the same two): never ".", "..", a slash or a non-string
 // (strings, not regex literals: the page's escaping walker reads `/` as division)
 const SITE_NAME = new RegExp('^[a-z0-9][a-z0-9-]{0,40}$'), RUN_NAME = new RegExp('^\\d{8}_\\d{6}(-\\d+)?$'), RUN_MAX = 128;
 function byHand(st) {
