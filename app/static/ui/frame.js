@@ -338,12 +338,15 @@ const head = (title, sub, right = '') => `<div class="page-head"><div><h1>${titl
 const totalsBlock = () => `<div class="totals" id="totals">${totalsHTML(feed.state)}</div>`;
 const soonBanner = (icon, title, text) => `<div class="soon-banner"><span class="soon-ic">${svgIcon(icon)}</span><div><b>${title}</b><p>${text}</p></div></div>`;
 function coverageHTML() {
-  const s = feed.state, notes = s.notes;
+  // SAFETY T07c (ui-2's T08b read SHOULD-1): while the Stop says it did not confirm, the run's "stopped" note takes the bar's words;
+  // while it says stopping, the note is left out (the feed's run word can lead the tools' own end)
+  const unconfirmed = stopFailed(), halting = !unconfirmed && stopping();
+  const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));
   const fragile = feed.devices().filter((v) => v.fragile).length;
   const checked = Object.entries(s.coverage || {}).filter(([, c]) => c?.word === 'checked').map(([a]) => AREA_WORDS[a] || a);
   return `<div class="coverage" data-testid="coverage">${checked.length ? `<span><b>Checked:</b> ${esc(checked.join(', '))}.</span>` : ''}
     <span><b>Not checked:</b> inside the devices (patches, antivirus)${fragile ? `, ${fragile} fragile device${fragile > 1 ? 's' : ''} left alone on purpose` : ''}, cloud services.</span>
-    ${notes.map((n) => n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(n.text))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
+    ${notes.map((n) => n.kind === 'stopped' && unconfirmed ? `<span class="unconfirmed"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>` : n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(n.text))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
 // build-out (24 Nov): each page can live in js/pages/<id>.js (mount(host, feed, ctx) -> { destroy }); stubs keep the inline page
 const PAGE_MODS = ['home', 'history', 'internet', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
@@ -660,7 +663,7 @@ async function mountStop() {
     const mod = await import('/static/ui/analyst/scan/uistop.js');
     stopBox = mod.mount($('#scan-btn'), { site: boot.site.site, runId: boot.run.id, token: TOKEN, live: () => feed.state.phase.live });
     // T06b (Q2): the bar follows the Stop's own lines (uistop.js unchanged; this only watches which line shows)
-    const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    const box = document.querySelector('.ui-stop'); if (box) new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); const cov = document.querySelector('[data-testid="coverage"]'); if (cov) cov.outerHTML = coverageHTML(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
     updateStatus();
   } catch (err) { console.warn('the Stop could not be loaded', err); }
 }

@@ -142,7 +142,7 @@ def test_t06b_q2_the_bar_never_says_stopped_while_the_stop_is_not_confirmed():
     u = frame[frame.index("function updateStatus() {"):]
     assert u.index("if (stopFailed()) {") < u.index("const word = !s.phase.live && s.run.state === 'partial'")      # before any feed word ("Scan stopped")
     assert "$('#status-text').innerHTML = `${statusDot('failed')}${STOP_FAILED}`;" in u
-    assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
+    assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) cov.outerHTML = coverageHTML(); }).observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in frame   # SAFETY T07: Live's card too
     assert ".top .status.failed #status-text { color: var(--bad); }" in css
     assert ".top:has(.status.failed) .brand b { display: none; }" in css   # the site stays named (T07 NIT): no failed-band rule hides it
     assert not re.search(r"\.top:has\(\.status\.failed\) \.site-pick \{[^}]*display: none", css)   # drawer review S2: it may narrow, never hide
@@ -204,7 +204,7 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     frame, live = FRAME.read_text(), (UI / "dash/atlas/main.js").read_text()
     css = (UI / "dash/atlas/style.css").read_text()
     assert "viz = mod.mount(host, feed, { openDevice, tip: $('#tip'), model, stopFailed, stopping });" in frame
-    assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); })" in frame
+    assert "new MutationObserver(() => { updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed(); const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) cov.outerHTML = coverageHTML(); })" in frame
     assert "const unconfirmed = Boolean(ctx.stopFailed?.()), halting = !unconfirmed && Boolean(ctx.stopping?.());" in live
     assert "set(hud.pillText, esc(unconfirmed ? 'Stop not confirmed' : halting ? 'Stopping' : isLive ?" in live
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : M.clientPhase(s)));" in live
@@ -290,3 +290,17 @@ def test_drawer_review_s2_the_failed_band_keeps_its_site_at_every_width():
     assert "{ .top .site-pick { display: none; } }" not in css
     assert ".drawer-b .t td { padding-block: 9px; overflow-wrap: anywhere; }" in css
     assert "@media (max-width: 1280px) { .top { gap: 10px; padding: 0 16px; } .top .status:not(.live) .status-row > span { display: none; } }" in css
+
+
+def test_safety_t07c_the_caveat_list_never_says_stopped_while_the_stop_is_unconfirmed_or_stopping():
+    """ui-2's T08b read SHOULD-1 (pen 18:39): the Dashboard's caveat list (frame.js coverageHTML, feed.js notes) said "Not checked: The
+    scan was stopped before it finished." under a failed stop. While the Stop says it did not confirm, that note takes the bar's words;
+    while it says stopping, the note is left out; the Stop observer redraws the list. Same one source (uistop's lines via frame.js)."""
+    frame, css = FRAME.read_text(), (UI / "css/app.css").read_text()
+    cov = frame[frame.index("function coverageHTML() {"):frame.index("// build-out (24 Nov)")]
+    assert "const unconfirmed = stopFailed(), halting = !unconfirmed && stopping();" in cov
+    assert "const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));" in cov
+    assert ("n.kind === 'stopped' && unconfirmed ? `<span class=\"unconfirmed\"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>`") in cov
+    assert "const STOP_FAILED = 'The scan did not confirm it stopped';" in frame
+    assert "const cov = document.querySelector('[data-testid=\"coverage\"]'); if (cov) cov.outerHTML = coverageHTML();" in frame
+    assert ".coverage .unconfirmed b { color: var(--bad); }" in css

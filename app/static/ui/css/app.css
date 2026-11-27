@@ -728,6 +728,7 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 .drawer-b .kv { padding: var(--s3) var(--s4); border: 1px solid var(--rule); border-radius: var(--r); background: var(--glass); }
 .drawer-b .t { border: 1px solid var(--rule); border-radius: var(--r); border-collapse: separate; border-spacing: 0; overflow: hidden; }
 .drawer-b .t td { padding-block: 9px; overflow-wrap: anywhere; }
+.coverage .unconfirmed b { color: var(--bad); }   /* SAFETY T07c: the caveat list under a stop the scan did not confirm (the bar's red) */
 .drawer-b .t td.mono { font-variant-numeric: tabular-nums; color: var(--ink); }
 .drawer-b .t tr:last-child td { border-bottom: 0; }
 .drawer-b .cve-list > li { padding-block: var(--s3); border-bottom: 1px solid var(--rule); }
