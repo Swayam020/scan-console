@@ -137,3 +137,11 @@ def test_home_kicker_says_a_range_once_when_the_site_name_already_holds_it():
     assert "const said = allow.length > 0 && allow.every((c) => words.includes(String(c)));" in body
     assert "const scope = said ? '' : allow.join(' · ');" in body
     assert 'f"Network {network.cidr}"' in (REPO / "scanengine" / "cli.py").read_text()      # the name this guards against
+
+
+def test_home_kicker_says_range_not_read_when_the_scope_is_unknown():
+    # review SHOULD on 53df22e7 (pre-existing): feed.meta.scope_known === false (feed.js: snap.scope null) is not "no range"
+    home = re.sub(r"(^|\s)//[^\n]*", r"\1", (REPO / "app" / "static" / "ui" / "pages" / "home.js").read_text())
+    assert "${feed.meta.scope_known === false ? ', range not read' : scope ? `, ${esc(scope)}` : ''}." in home
+    feed = (REPO / "app" / "static" / "ui" / "feed.js").read_text()
+    assert "scope_known" in feed
