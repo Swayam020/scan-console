@@ -377,11 +377,26 @@ def test_pin_r10_per_device_ports_need_the_ports_area_checked():
         assert "model.portsChecked(feed.state) ? v.open_ports : '—'" in (UI / name).read_text(), name
 
 
-def test_pin_r11_the_live_tag_shows_only_on_a_live_run():
+def test_pin_r11_the_bands_live_sign_shows_only_on_a_live_run():
+    """P2 R11 [H], re-anchored at T12 (pen ruling 27 Nov): since T06 every working tab carries a fixed "Live" tag (the tab works
+    today: no title or aria text says so, none added), so the live-run sign is the band's pulsing dot. It is drawn only on
+    feed.state.phase.live; the failed and stopping lines never draw it. The tab tag names no scan. ("Live" on idle tabs: G3.)"""
     frame = (UI / "frame.js").read_text()
-    # T06: the nav's "Live" is a status tag (the tab works today); the live run shows only in the band: the pulsing dot while live, then Stop
-    assert "${s.phase.live ? '<span class=\"live-dot\"></span>' : statusDot(s.run.state)}" in frame
-    assert '<span class="nv-s live">Live</span>' in frame and 'class="tag live"' not in frame
+    upd = frame[frame.index("function updateStatus() {"):]
+    upd = upd[:upd.index("\n}\n")]
+    assert "  const s = feed.state," in upd
+    assert upd.count("live-dot") == 1
+    assert "${s.phase.live ? '<span class=\"live-dot\"></span>' : statusDot(s.run.state)}" in upd
+    # r11 b (fix-reader SHOULD): the band's other dot, statusDot, never returns the live sign for any state: one fixed span of the
+    # still stat-dot class, its colour from DOT, whose values are colour keys only (the pulse is .live-dot's alone)
+    assert "const statusDot = (state) => `<span class=\"stat-dot ${DOT[state] || 'idle'}\"></span>`;" in frame
+    dots = next(l for l in frame.splitlines() if l.startswith("const DOT = {"))
+    assert set(re.findall(r":\s*'([^']*)'", dots)) <= {"ok", "warn", "bad", "signal"} and "live" not in dots
+    assert frame.count("const statusDot") == 1 and frame.count("const DOT =") == 1
+    assert frame.count("$('#status-text').innerHTML") == upd.count("$('#status-text').innerHTML") == 4   # the band is written only here
+    tag = next(l for l in frame.splitlines() if l.startswith("const tagOf = "))
+    assert '<span class="nv-s live">Live</span>' in tag and not re.search(r"(?i)scan|running|in progress|looking", tag)
+    assert 'class="tag live"' not in frame
     assert 'aria-label="Map of your network"' in frame and "Live view of your networks" not in frame
 
 
