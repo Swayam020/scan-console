@@ -14,6 +14,11 @@ const CUT = ['stopped', 'interrupted'];
 const LEVELS = ['critical', 'high', 'medium', 'low'];
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const CHART_RUNS = 12;
+// SAFETY NEXT 178 (pen 28 Nov 02:4x; the 162 c rule, as frame.js's no-snapshot run list in 99b2fdcd): on LAN a finished row whose
+// own feed this page has not read (past the chart's reads, still loading, or its read failed) says NOT_READ_WORD in place of its
+// end word: the list's state is run.json's, and only the row's own feed carries its stop flag. Its figures stay dashes.
+const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
+const NOT_READ_WORD = 'Not read';
 const BAR_H = 150;
 
 // a day as the frames write it ("29 Sep" under a bar, "29 September" in a sentence); a time that does not read is a dash
@@ -83,6 +88,7 @@ export function mount(host, feed, ctx) {
   const toLoad = () => [...done.slice(0, CHART_RUNS), ...(ctx.lan ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])];
   let gone = false, last = '';
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
+  const unread = (r) => Boolean(ctx.lan) && NOT_READ.includes(r.state) && !got(r.id);   // SAFETY NEXT 178: never its run.json word
   const checked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
   // "checked in full": the vulnerability check ran over every device it was meant to (not "partly checked")
   const full = (r) => checked(r) && r.state.coverage?.vulns?.word === 'checked';
@@ -142,6 +148,7 @@ export function mount(host, feed, ctx) {
     if (r.state === HELD) return r.hold === 'failed' ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
       : r.hold === 'stopping' ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
       : checkingEnd();                                  // r5 + r7: Checking… · the checking set's why
+    if (unread(r)) return `<b class="hi-end">${esc(NOT_READ_WORD)}</b>`;   // SAFETY NEXT 178
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
@@ -167,13 +174,15 @@ export function mount(host, feed, ctx) {
   function tally() {
     if (!runs.length) return 'none yet';
     const parts = [...Object.keys(END), 'running'].map((k) => {
-      const n = k === 'running' ? runs.filter((r) => LIVE.includes(r.state)).length : runs.filter((r) => r.state === k).length;
+      const n = k === 'running' ? runs.filter((r) => LIVE.includes(r.state)).length : runs.filter((r) => r.state === k && !unread(r)).length;   // SAFETY NEXT 178
       return n ? `${fmt(n)} ${k === 'running' ? 'running' : END[k].toLowerCase()}` : '';
     }).filter(Boolean);
     for (const [k, w] of [['failed', 'stop not confirmed'], ['stopping', 'stopping'], ['checking', 'being checked']]) {   // NEXT 162 b: per hold
       const nHeld = runs.filter((r) => r.state === HELD && r.hold === k).length;
       if (nHeld) parts.push(`${fmt(nHeld)} ${w}`);
     }
+    const nUnread = runs.filter(unread).length;                       // SAFETY NEXT 178: counted apart, never as their end words
+    if (nUnread) parts.push(`${fmt(nUnread)} ${NOT_READ_WORD.toLowerCase()}`);
     return `${fmt(runs.length)} ${ctx.model.pl(runs.length, 'scan', 'scans')} · ${parts.join(', ')}`;
   }
 
