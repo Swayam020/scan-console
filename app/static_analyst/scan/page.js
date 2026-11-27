@@ -18,7 +18,7 @@ let building = [];                       // the calls of the screen being built;
 let shownId = null;                      // the answer id of the shown screen (P3-ANSWER-BIND-25N)
 let page = null;                         // the mounted page: { refresh }
 let clickRefused = false;                // the last call was refused (a 409, or no 2xx): shown once, never resent
-let lastPhase = null;
+let lastPhase = null, lastStopping = false, lastFailed = false;
 
 const list = (x) => (Array.isArray(x) ? x : []);
 const each = (xs, fn) => list(xs).map(fn).join('');
@@ -115,16 +115,19 @@ async function onTopClick() {
 function publish(st) {
   lastPhase = st?.phase || null;
   const running = lastPhase === 'running';
+  lastStopping = running && st?.stopping === true; lastFailed = st?.stop_failed === true;
   if (topBtn) {
-    topBtn.disabled = pending || running;
-    if (topLabel) topLabel.nodeValue = running ? 'Scan running' : topWord;
+    // rehearsal 27 Nov Q4: the button follows the same phase as the bar. A stop under way says so (and is read every 2 s, so the
+    // button follows its end); a failed stop never enables it: every start is refused then (manager.py), so it says why instead
+    topBtn.disabled = pending || running || lastFailed;
+    if (topLabel) topLabel.nodeValue = lastFailed ? 'Stop not confirmed' : lastStopping ? 'Stopping…' : running ? 'Scan running' : topWord;
   }
   if (onState) { try { onState(st); } catch (err) { console.warn('scan card', err); } }
 }
 async function readButton() {
   clearTimeout(btnTimer); btnTimer = null;
   try { publish(await getJSON('/api/scan/state')); } catch { /* the button keeps its last state */ }
-  if ((lastPhase === 'starting' || lastPhase === 'running') && !page) btnTimer = setTimeout(readButton, 10000);
+  if ((lastPhase === 'starting' || lastPhase === 'running' || lastFailed) && !page) btnTimer = setTimeout(readButton, lastStopping ? 2000 : 10000);
 }
 export function wireButton(btn, ctx) {
   C = ctx; topBtn = btn; onState = typeof ctx?.onState === 'function' ? ctx.onState : null;
@@ -234,8 +237,9 @@ function stepsHTML(st, refused) {
 }
 function screenHTML(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
-  // a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2)
-  if ((ph === 'idle' || ph === 'answered') && st.stop_failed === true) return stopFailedScreen(st);
+  // a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2); the
+  // slot can still read "running" then (rehearsal 27 Nov, --stop-fails): never "Your scan is running", or any other screen, over it
+  if (st && st.stop_failed === true) return stopFailedScreen(st);                                // first, in every phase (pen 17:2x)
   return ph === 'running' ? runCard(st, true) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen() : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
@@ -420,7 +424,7 @@ export function mount(host, ctx) {
     publish(st);
     if (jumpOnce(st)) return;           // its live dashboard is loading: nothing more to draw here
     draw(st);
-    const ms = st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? 10000 : 0;
+    const ms = st?.phase === 'starting' ? 1000 : st?.phase === 'running' ? (st.stopping === true ? 2000 : 10000) : 0;
     if (ms) timer = setTimeout(refresh, ms);
   }
   const me = { refresh };

@@ -163,3 +163,15 @@ def test_one_network_reads_in_the_singular():
 def test_the_advanced_page_loads_its_skin_itself():
     adv = _fn(PAGE.read_text(), "advancedPage")
     assert adv.split("\n")[1].strip().startswith("style();")
+
+
+def test_the_top_button_follows_the_stop_and_never_enables_over_a_failed_one():
+    # rehearsal 27 Nov Q4 (pen: folded into R8): "Stopping…" while the state route says stopping, read every 2 s; a failed stop
+    # keeps it disabled with its own words; the state route's own field names
+    page = (REPO / "app" / "static_analyst" / "scan" / "page.js").read_text()
+    pub = page[page.index("function publish(st) {"):page.index("async function readButton()")]
+    assert "lastStopping = running && st?.stopping === true; lastFailed = st?.stop_failed === true;" in pub
+    assert pub.index("lastFailed = st?.stop_failed === true") < pub.index("topBtn.disabled = pending || running || lastFailed;")
+    assert "'Stop not confirmed'" in pub and "'Stopping…'" in pub
+    mgr = (REPO / "app" / "manager.py").read_text()
+    assert '"stopping"' in mgr and '"stop_failed"' in mgr
