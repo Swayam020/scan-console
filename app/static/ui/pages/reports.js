@@ -95,6 +95,14 @@ export function mount(host, feed, ctx) {
     if (!ran && CUT.includes(state)) return [`This scan ${CUT_HEAD[state]}: <span class="hl">known vulnerabilities were not checked</span>.`,
       `Its report covers what was found${state === 'stopped' ? ' before the stop' : ''}. The steps not finished read “not checked”, never zero.`];
     if (!ran) return [`The ${day} scan <span class="hl">did not check known vulnerabilities</span>.`, 'Its report lists every device it found; the steps not run read “not checked”, never zero.'];
+    // a run that ended part way, or partly finished, says so in the head too, before what its report holds (review B1-hr SHOULD 2)
+    const cut = CUT.includes(state) ? `This scan ${CUT_HEAD[state]}; ` : state === 'partial' ? 'This scan partly finished; ' : '';
+    const sub = 'Its report covers what was found; the steps not finished read “not checked”, never zero.';
+    if (cut && have.html === false) return [`${cut}it has <span class="hl">no report yet</span>.`, ctx.lan
+      ? 'Once it is made on the console that ran the scan, it opens here and downloads as a PDF.'
+      : 'Make report writes it from this scan’s folder; it then opens here and downloads as a PDF.'];
+    if (cut && have.html) return [`${cut}its report is <span class="hl">ready to open</span> and download.`, sub];
+    if (cut) return [`${cut}this is its report.`, sub];
     if (have.html === false) return [`The ${day} scan has <span class="hl">no report yet</span>.`, ctx.lan
       ? 'Once it is made on the console that ran the scan, it opens here and downloads as a PDF.'
       : 'Make report writes it from this scan’s folder; it then opens here and downloads as a PDF.'];
@@ -143,7 +151,7 @@ export function mount(host, feed, ctx) {
       const why = CUT.includes(state) ? '<span class="rp-why"> · not all checked</span>' : state === 'partial' ? '<span class="rp-why"> · partly</span>' : '';
       const word = state === 'done' ? 'Finished' : `<b class="rp-end">${esc(END[state] || state)}</b>${why}`;
       const rb = `/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(r.id)}`;
-      const rep = !s ? '' : s.report.html ? `<a href="${rb}/report" target="_blank" rel="noopener">Report</a>` : '<span class="rp-quiet">No report yet</span>';
+      const rep = !s || s.report.html === null ? '' : s.report.html ? `<a href="${rb}/report" target="_blank" rel="noopener">Report</a>` : '<span class="rp-quiet">No report yet</span>';   // null: not looked at yet, so nothing is said
       const pdf = s && s.report.pdf ? `<a href="${rb}/report.pdf" target="_blank" rel="noopener">PDF</a>` : '';
       return `<tr${cur ? ' class="cur"' : ''}><td><a class="rp-day" href="${runHref(r.id)}"${cur ? ' aria-current="true"' : ''}>${esc(fmtTime(r.started))}</a></td><td>${word}</td>
         <td class="num">${s ? num(s.t.devices) : '—'}</td><td class="num">${s && s.ran ? num(s.t.matches) : '—'}</td><td class="rp-l">${rep}</td><td class="rp-l">${pdf}</td></tr>`;

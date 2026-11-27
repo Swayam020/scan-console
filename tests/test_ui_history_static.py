@@ -41,7 +41,7 @@ def test_compare_is_honest():
     assert "noLonger = goneRows.filter((k) => seenFull(devOf(k))).length" in cmp   # a device not seen again in full is said apart
     assert "const full = (r) => checked(r) && r.state.coverage?.vulns?.word === 'checked';" in h
     assert not re.search(r"\bfixed\b", cmp, re.I)                               # never "fixed": a scan cannot see a fix
-    assert "big(noLonger, 'no longer found', true)" in cmp and "not counted" in cmp and "none in these two scans" in cmp
+    assert "big(noLonger, `no longer found${pc}`, both)" in cmp and "not counted" in cmp and "none in these two scans" in cmp
     assert "a.state.headline" in cmp and "b.state.headline" in cmp                 # confirmed and likely only (the one split)
 
 
@@ -85,3 +85,17 @@ def test_b1_states_words_from_the_frames():
 def test_b1_history_css_is_paper_tokens_only():
     css = (UI / "pages" / "history.css").read_text()
     assert ".pg-history" in css and not re.search(r"#[0-9a-fA-F]{3,8}\b", css)       # surface token names only
+
+
+def test_b1_a_partly_checked_scan_is_never_read_as_an_improvement():
+    # pen MUST 16:52: either end only partly checked -> no "fewer"/"more", no highlight, each partial end said "(partly checked)"
+    h = _code(HIST.read_text())
+    head = h[h.index("function headline() {"):h.index("function chart() {")]
+    guard = "if (pc(now) || pc(then)) return `${open}${pc(now)}, against ${fmt(m)} on ${on}${pc(then)}.`;"
+    assert "const pc = (r) => (full(got(r.id)) ? '' : ' (partly checked)');" in head and guard in head
+    assert head.index(guard) < head.index("fewer</span>") and "hl" not in guard and "fewer" not in guard
+    cmp = h[h.index("function compare() {"):h.index("function render() {")]
+    assert "const both = full(a) && full(b), pc = both ? '' : ' (partly checked)';" in cmp
+    assert "big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}${pc}`)" in cmp and "big(open, `still open${pc}`)" in cmp
+    assert cmp.count("big(") == 5                                                     # 2 device + 3 match tiles; only noLonger may light
+    assert "${hl && n > 0 ? `<span class=\"hl\">" in cmp                            # never a highlighted 0

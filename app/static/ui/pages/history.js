@@ -62,7 +62,10 @@ export function mount(host, feed, ctx) {
     const at = now === done[0] ? '' : ` at the ${esc(dayOf(now.started, 'long'))} scan`;
     const open = `${fmt(n)} ${ctx.model.pl(n, 'match', 'matches')} open${at}`;
     if (ck.length < 2) return `${open}.`;
-    const then = ck[ck.length - 1], d = got(then.id).t.matches - n, on = esc(dayOf(then.started, 'long'));
+    const then = ck[ck.length - 1], m = got(then.id).t.matches, d = m - n, on = esc(dayOf(then.started, 'long'));
+    // a partly checked end only saw less: never "fewer" / "more", never highlighted; both counts are said, each end marked (pen MUST, 16:52)
+    const pc = (r) => (full(got(r.id)) ? '' : ' (partly checked)');
+    if (pc(now) || pc(then)) return `${open}${pc(now)}, against ${fmt(m)} on ${on}${pc(then)}.`;
     return d > 0 ? `${open}, <span class="hl">${fmt(d)} fewer</span> than on ${on}.` : d < 0 ? `${open}, <span class="hl">${fmt(-d)} more</span> than on ${on}.`
       : `${open}, the same as on ${on}.`;
   }
@@ -121,7 +124,7 @@ export function mount(host, feed, ctx) {
     if (ids.length !== 2) return `<p class="steel">Tick two finished scans in the list to compare them.</p>${first}`;
     const [a, b] = ids.map(got), [ra, rb] = ids.map((id) => done.find((r) => r.id === id));
     if (!a || !b) return '<p class="quiet">Reading the two scans…</p>';
-    const big = (n, words, hl) => `<div class="hi-big"><b>${hl ? `<span class="hl">${fmt(n)}</span>` : fmt(n)}</b><span>${esc(words)}</span></div>`;
+    const big = (n, words, hl) => `<div class="hi-big"><b>${hl && n > 0 ? `<span class="hl">${fmt(n)}</span>` : fmt(n)}</b><span>${esc(words)}</span></div>`;   // never a highlighted 0
     const devA = new Set(a.state.devices.keys()), devB = new Set(b.state.devices.keys());
     const came = [...devB].filter((d) => !devA.has(d)), went = [...devA].filter((d) => !devB.has(d));
     const head = `<p class="steel">${esc(fmtTime(ra.started))} compared with the later ${esc(fmtTime(rb.started))}.</p>`;
@@ -138,7 +141,9 @@ export function mount(host, feed, ctx) {
     const goneRows = [...va].filter((k) => !vb.has(k));
     const fresh = [...vb].filter((k) => !va.has(k)).length, noLonger = goneRows.filter((k) => seenFull(devOf(k))).length;
     const apart = goneRows.length - noLonger, open = [...vb].filter((k) => va.has(k)).length;
-    return `${head}<div class="hi-cmp">${devs}${big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}`)}${big(noLonger, 'no longer found', true)}${big(open, 'still open')}</div>
+    // either scan only partly checked: the match counts are said with "(partly checked)" and nothing is highlighted (pen MUST, 16:52)
+    const both = full(a) && full(b), pc = both ? '' : ' (partly checked)';
+    return `${head}<div class="hi-cmp">${devs}${big(fresh, `new ${ctx.model.pl(fresh, 'match', 'matches')}${pc}`)}${big(noLonger, `no longer found${pc}`, both)}${big(open, `still open${pc}`)}</div>
       <p class="quiet">A match is one known vulnerability on one device, confirmed or likely. “No longer found” counts only devices the later scan saw again and checked in full; a device left alone as fragile, or seen by a scan that was only partly checked, is said apart (${apart ? `${fmt(apart)} ${ctx.model.pl(apart, 'match', 'matches')} in these two scans, not counted` : 'none in these two scans'}).</p>${notCmp}`;
   }
 

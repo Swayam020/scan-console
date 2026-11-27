@@ -89,3 +89,18 @@ def test_features_not_set_up_say_so_never_soon():
     assert "Next: needs repeating scans (Monitoring) and a mail account." in rp and "Next: a pack for the framework you follow." in rp
     sched = _fn(rp, "const sched = `", "</section>`;")
     assert "<button" not in sched and "<input" not in sched and "${" not in sched     # no form, no control, no number
+
+
+def test_a_run_that_ended_part_way_says_so_in_its_head():
+    # review B1-hr SHOULD 2: stopped / interrupted / failed / partial runs that did check vulnerabilities name it in the h1
+    rp = _code(RP.read_text())
+    hd = _fn(rp, "function headline(state, live, ran, run) {", "\n  }\n")
+    assert "const cut = CUT.includes(state) ? `This scan ${CUT_HEAD[state]}; ` : state === 'partial' ? 'This scan partly finished; ' : '';" in hd
+    assert hd.index("const cut =") < hd.index("if (have.html === false) return [`The ${day}")
+    assert "if (cut && have.html) return [`${cut}its report is <span class=\"hl\">ready to open</span> and download.`, sub];" in hd
+    assert "if (cut) return [`${cut}this is its report.`, sub];" in hd
+
+
+def test_a_report_not_looked_at_yet_is_not_called_missing():
+    lst = _fn(_code(RP.read_text()), "function list() {", "\n  }\n")
+    assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
