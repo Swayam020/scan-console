@@ -50,3 +50,30 @@ button, input, select { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
+
+/* ---- design 3 (UI-DESIGN3-26N; T06, 27 Nov): Atlas + Broadsheet + Telemetry. Added beside the navy tokens above, which stay
+   as they are (the analyst bundle reads them); css/app.css maps them onto the three surfaces (body[data-surface]).
+   Values: design-round4/_core.js (SURF, DARK, LIGHT, design 3) and _tokens.css (.n3 band). Fonts: local OFL files only. ---- */
+@font-face { font-family: "Gloock"; font-weight: 400; font-display: swap; src: url(fonts/Gloock.woff2) format("woff2"); }
+@font-face { font-family: "Hanken Grotesk"; font-weight: 100 900; font-display: swap; src: url(fonts/HankenGrotesk.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(fonts/IBMPlexMono-Regular.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(fonts/IBMPlexMono-Medium.woff2) format("woff2"); }
+
+:root {
+  /* type: Gloock for headlines and figures that lead a page, Hanken Grotesk for text, IBM Plex Mono for numbers, addresses, evidence */
+  --d3-disp: "Gloock", Georgia, serif; --d3-text: "Hanken Grotesk", system-ui, sans-serif; --d3-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  /* the black band on every tab */
+  --d3-band: #0E1012; --d3-band-rule: #23272C; --d3-band-ink: #F2F3F4; --d3-band-tab: #AAB2BB; --d3-band-mut: #98A1AB; --d3-band-line: #2E343B; --d3-band-h: 60px;
+  /* lime: the active tab and primary buttons; on paper only a highlighter stroke behind one phrase, never a text colour */
+  --d3-lime: #D4FF1E; --d3-lime-ink: #0E1012;
+  /* one hue set, two steps: bright on carbon and night, the AA step on paper. Never colour alone: a shape and a word too */
+  --d3-crit: #FF4B3E; --d3-high: #FF8B22; --d3-med: #FFC63B; --d3-low: #7DB4FF; --d3-none: #3BD996; --d3-frag: #B49BFF; --d3-live: #6FF3E0; --d3-inet: #FFC56E;
+  --d3-crit-aa: #C8243C; --d3-high-aa: #BF4E00; --d3-med-aa: #946E00; --d3-low-aa: #2F61B5; --d3-none-aa: #1D8452; --d3-frag-aa: #6A4FCF; --d3-live-aa: #0B7D72; --d3-inet-aa: #8A5A00;
+  /* paper (client pages): white with hairlines */
+  --d3-paper: #FFFFFF; --d3-paper-panel2: #F4F5F7; --d3-paper-rule: #E2E5EB; --d3-paper-rule2: #EEF0F3; --d3-paper-ink: #121417; --d3-paper-ink2: #474D5A; --d3-paper-mut: #666C7A;
+  /* carbon (analyst pages): the 24 px grid and grain */
+  --d3-carbon: #0C0E10; --d3-carbon-panel: #131619; --d3-carbon-panel2: #191D21; --d3-carbon-rule: #272C32; --d3-carbon-rule2: #1D2126; --d3-carbon-ink: #EEF0F2; --d3-carbon-ink2: #B6BDC5; --d3-carbon-mut: #8E97A1;
+  /* night (Live, the map): the scene, with ink cards at 90 % */
+  --d3-night: #04060D; --d3-night-card: rgb(14 16 19 / .9);
+  --d3-r: 14px;
+}

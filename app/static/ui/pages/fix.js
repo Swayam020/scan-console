@@ -6,8 +6,8 @@ import { buildPlan } from './plan.js';
 // which moves only in a SAFETY commit (UI-EFFORT-1). A reskin swaps view and that template (and fix.css), never planData.
 export function mount(host, feed, ctx) {
   const { model, ui } = ctx;
-  const { esc, sevMark, kevTag, svgIcon, nameOf, totalsBlock } = ui;
-  const { levelOf, honesty, LEVEL_RANK, LEVEL_LABEL, fixFor, clientText, matchingRan, levelClass } = model;
+  const { esc, sevMark, kevTag, svgIcon, totalsBlock } = ui;
+  const { matchingRan, levelClass } = model;
 
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./fix.css', import.meta.url).href;

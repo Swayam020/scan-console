@@ -422,3 +422,169 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .status.live { max-width: 640px; flex-basis: 520px; }
 .status.live .status-row span { white-space: nowrap; }
 @media (max-width: 1180px) { .status.live { flex-basis: 360px; } .status.live .status-row span { white-space: normal; } }
+
+/* ================= T06 (27 Nov): the design-3 foundation (UI-DESIGN3-26N; tokens in ../tokens.css, --d3-*) =================
+   One product, three rooms: paper for the client pages, carbon for the analyst pages, night for Live and the map. frame.js sets
+   body[data-surface] by route; every rule above reads the navy token names, so each surface remaps those names and the rules
+   that held fixed navy colours are restated here with tokens. The black bar is the same on every surface. The rules above stay
+   as they are (pins); these come later in the file and win by order. */
+:root { --top: var(--d3-band-h); }
+body[data-surface] {
+  --head: var(--d3-disp); --text: var(--d3-text); --mono: var(--d3-mono); --r: var(--d3-r);
+  --log-bg: var(--d3-carbon); --log-ink: var(--d3-carbon-ink); --log-dim: var(--d3-carbon-mut); --log-border: var(--d3-carbon-rule);
+  font-weight: 400; font-synthesis: none;   /* Gloock has one weight: never a faked bold */
+}
+body[data-surface="paper"] {
+  color-scheme: light;
+  --shell: var(--d3-paper-panel2); --bg: var(--d3-paper); --panel: var(--d3-paper); --ear: var(--d3-paper-panel2); --hover: var(--d3-paper-rule2);
+  --rule: var(--d3-paper-rule); --rule-strong: #C3C8D2; --line: var(--d3-paper-rule2); --solid: var(--d3-paper); --glass: var(--d3-paper-panel2);
+  --ink: var(--d3-paper-ink); --steel: var(--d3-paper-ink2); --faint: var(--d3-paper-mut);
+  --signal: var(--d3-live-aa); --signal-hover: #075E56; --signal-ink: #FFFFFF; --signal-tint: #E2F1EF;
+  --ok: var(--d3-none-aa); --warn: var(--d3-med-aa); --bad: var(--d3-crit-aa); --idle: var(--d3-paper-mut);
+  --ok-bg: #E6F3EC; --warn-bg: #F6F0DE; --bad-bg: #FAE6E9; --busy-bg: #E2F1EF; --idle-bg: var(--d3-paper-panel2);
+  --critical: var(--d3-crit-aa); --high: var(--d3-high-aa); --medium: var(--d3-med-aa); --low: var(--d3-low-aa); --info: var(--d3-paper-mut); --clean: var(--d3-none-aa);
+  --shadow: 0 1px 2px rgb(18 20 23 / .06); --shadow-lg: 0 18px 50px rgb(18 20 23 / .16);
+}
+body[data-surface="carbon"], body[data-surface="night"] {
+  color-scheme: dark;
+  --shell: #090B0D; --bg: var(--d3-carbon); --panel: var(--d3-carbon-panel); --ear: var(--d3-carbon-panel2); --hover: var(--d3-carbon-rule2);
+  --rule: var(--d3-carbon-rule); --rule-strong: #363C43; --line: var(--d3-carbon-rule2); --solid: var(--d3-carbon-panel); --glass: var(--d3-carbon-panel);
+  --ink: var(--d3-carbon-ink); --steel: var(--d3-carbon-ink2); --faint: var(--d3-carbon-mut);
+  --signal: var(--d3-live); --signal-hover: #A6F8EC; --signal-ink: var(--d3-lime-ink); --signal-tint: rgb(111 243 224 / .12);
+  --ok: var(--d3-none); --warn: var(--d3-med); --bad: var(--d3-crit); --idle: var(--d3-carbon-mut);
+  --ok-bg: #12261E; --warn-bg: #2A2512; --bad-bg: #2C1513; --busy-bg: #11282A; --idle-bg: var(--d3-carbon-panel2);
+  --critical: var(--d3-crit); --high: var(--d3-high); --medium: var(--d3-med); --low: var(--d3-low); --info: var(--d3-carbon-mut); --clean: var(--d3-none);
+  --shadow: 0 1px 2px rgb(0 0 0 / .4); --shadow-lg: 0 18px 50px rgb(0 0 0 / .55);
+}
+body[data-surface="night"] { --bg: var(--d3-night); --panel: var(--d3-night-card); --glass: var(--d3-night-card); --solid: #0E1013; }
+/* backgrounds: paper is plain; carbon has the 24 px grid and grain; night is the dark scene the Live picture sits in */
+body[data-surface="paper"] { background: var(--bg); }
+body[data-surface="carbon"] { background:
+  url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .05 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"),
+  linear-gradient(rgb(236 241 244 / .032) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(90deg, rgb(236 241 244 / .032) 1px, transparent 1px) 0 0 / 24px 24px,
+  radial-gradient(900px 600px at 18% 0%, rgb(212 255 30 / .05), transparent 60%), var(--bg); }
+body[data-surface="night"] { background: radial-gradient(1400px 520px at 50% 108%, #0B1D3C 0%, transparent 70%), linear-gradient(180deg, #04060D 0%, #050A17 55%, #071226 100%); }
+
+/* type: Gloock heads, Hanken Grotesk text, IBM Plex Mono for numbers */
+body[data-surface] { font-size: .9375rem; }
+body[data-surface] h1, body[data-surface] h2 { font-weight: 400; letter-spacing: -.01em; }
+body[data-surface] h3, body[data-surface] h4 { font-family: var(--text); font-weight: 650; letter-spacing: 0; }
+body[data-surface] .page-head h1 { font-size: 2.5rem; line-height: 1.05; letter-spacing: -.02em; }
+body[data-surface] .tot .n, body[data-surface] .sevlegend b, body[data-surface] .lcount b { font-family: var(--mono); font-weight: 500; letter-spacing: -.02em; }
+body[data-surface] .tip b, body[data-surface] .soon-banner b { font-family: var(--text); font-weight: 650; }
+body[data-surface] .fix li::before { font-weight: 400; }
+
+/* ---- the black bar and the menu (every surface): ink #0E1012, its own dark tokens whatever the page's surface ---- */
+.side, .top {
+  --ink: var(--d3-band-ink); --steel: var(--d3-band-tab); --faint: var(--d3-band-mut); --rule: var(--d3-band-rule); --rule-strong: var(--d3-band-line);
+  --panel: #16191C; --ear: #1A1D21; --hover: #1A1D21; --shell: #0A0C0D; --signal: var(--d3-live); --signal-hover: #A6F8EC; --signal-tint: rgb(111 243 224 / .12);
+  --ok: var(--d3-none); --warn: var(--d3-med); --bad: var(--d3-crit); --idle: var(--d3-band-mut); --bad-bg: #2C1513; --critical: var(--d3-crit);
+  color: var(--ink); color-scheme: dark;
+}
+.side { background: var(--d3-band); border-right: 1px solid var(--d3-band-rule); }
+.top { background: var(--d3-band); border-bottom: 1px solid var(--d3-band-rule); padding: 0 var(--s6) 0 var(--s5); }
+.brand-mark { width: 14px; height: 14px; border-radius: 3px; background: var(--d3-lime); box-shadow: none; }
+.brand-mark::after { content: none; }
+.brand b { font: 400 1.4375rem/1 var(--d3-disp); letter-spacing: -.01em; }
+.brand small { color: var(--d3-band-mut); margin-top: 4px; display: block; }
+.nav-group { color: var(--d3-band-mut); }
+.nav a { color: var(--d3-band-tab); border-radius: 999px; font-family: var(--d3-text); font-size: .875rem; }
+.nav a:hover { background: #1A1D21; color: var(--d3-band-ink); }
+.nav a[aria-current="page"] { background: var(--d3-lime); color: var(--d3-lime-ink); font-weight: 650; }
+.nav a[aria-current="page"]::before { content: none; }
+.nav .tag { color: var(--d3-band-mut); border-color: var(--d3-band-line); }
+.nav .tag.live { color: var(--d3-live); border-color: rgb(111 243 224 / .45); }
+.nav a[aria-current="page"] .tag { color: var(--d3-lime-ink); border-color: rgb(14 16 18 / .35); }
+.side-foot { color: var(--d3-band-mut); border-top-color: var(--d3-band-rule); }
+.site-pick small { color: var(--d3-band-mut); font: 400 .71875rem/1.2 var(--d3-mono); }
+.site-pick select { font: 700 .84375rem/1.2 var(--d3-text); color: var(--d3-band-ink); }
+.site-pick select option { background: #16191C; color: var(--d3-band-ink); }
+.status-row { font-size: .8125rem; }
+.status-row b { font-weight: 600; color: var(--d3-band-ink); }
+.status-row span { font-family: var(--d3-mono); font-size: .71875rem; color: var(--d3-band-mut); }
+.top .bar { height: 3px; background: #23272C; }
+.bar i { background: var(--signal); box-shadow: none; }
+.status.done .bar i { background: var(--ok); }
+.live-dot { background: var(--signal); animation-name: ping-d3; }
+@keyframes ping-d3 { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent); } 80%, 100% { box-shadow: 0 0 0 8px transparent; } }
+
+/* buttons: pills; primary is lime with ink text on every surface; the Stop is red outline (the frames) */
+.btn { border-radius: 999px; border: 1.5px solid color-mix(in srgb, var(--ink) 55%, transparent); background: transparent; color: var(--ink); font-family: var(--text); font-weight: 650; }
+.btn:hover { background: var(--hover); border-color: var(--ink); }
+.btn.small { border-radius: 999px; }
+.btn.primary { background: var(--d3-lime); border-color: var(--d3-lime); color: var(--d3-lime-ink); box-shadow: none; }
+.btn.primary:hover { background: #E1FF5C; border-color: #E1FF5C; }
+.btn.soon { border-style: dashed; }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: #1A0A0D; }
+body[data-surface="paper"] .btn.danger { color: #FFFFFF; }
+.top .btn { min-height: 40px; padding: 0 1.125rem; font-size: .875rem; }
+.ui-stop-btn { border-color: var(--d3-crit); color: var(--d3-crit); }
+.ui-stop-btn:hover { background: rgb(255 75 62 / .12); border-color: var(--d3-crit); }
+.ui-stop-line { color: var(--d3-band-mut); }
+.mini, .mini-btn { background: var(--shell); border-color: var(--rule-strong); color: var(--ink); }
+
+/* panels, strips, tables: tokens instead of the navy values above */
+.panel { background: var(--panel); border-color: var(--rule); border-radius: var(--d3-r); }
+.totals { background: var(--panel); border-color: var(--rule); border-radius: var(--d3-r); }
+.tot { border-left-color: var(--line); }
+.step, .svc { background: var(--glass); border-color: var(--rule); }
+.svc.planned { background: transparent; }
+.feed::after { background: linear-gradient(transparent, var(--solid)); }
+.feed .ico.crit { background: color-mix(in srgb, var(--critical) 16%, transparent); }
+.feed .ico.found, .soon-ic { background: var(--signal-tint); }
+.soon-banner { background: var(--ear); border-color: var(--rule-strong); }
+.t th { background: var(--solid); color: var(--faint); border-bottom-color: var(--rule); }
+.t td { border-bottom-color: var(--line); }
+.t tbody tr.click:hover { background: var(--hover); }
+.search { background: var(--panel); border-color: var(--rule); border-radius: 999px; }
+.filter { border-color: var(--rule); color: var(--steel); }
+.filter[aria-pressed="true"] { background: transparent; border-color: var(--d3-lime); color: var(--ink); }
+body[data-surface="paper"] .filter[aria-pressed="true"] { border-color: var(--ink); }
+.chip { background: var(--ear); color: var(--steel); }
+.sample { border-color: color-mix(in srgb, var(--warn) 60%, transparent); }
+.sample.real { border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
+.drawer { background: var(--solid); border-left-color: var(--rule); }
+body[data-surface="night"] .drawer { background: #0E1013; }
+.close { border-color: var(--rule-strong); color: var(--ink); }
+.toast { background: var(--d3-band); color: var(--d3-band-ink); border-color: var(--d3-band-line); }
+.toast b { color: var(--d3-live); }
+.tip { background: rgb(14 16 18 / .96); color: var(--d3-band-ink); border-color: var(--d3-band-line); }
+.tip .mono, .tip .r { color: #B6BDC5; }
+.switch[aria-checked="true"] { background: var(--signal-tint); border-color: var(--signal); }
+
+/* severity: shape + word, colour third. The frames' shapes: critical octagon, high triangle, medium diamond, low circle */
+.sev.critical::before { transform: none; border-radius: 0; clip-path: polygon(29% 0, 71% 0, 100% 29%, 100% 71%, 71% 100%, 29% 100%, 0 71%, 0 29%); }
+.sev.medium::before { transform: rotate(45deg) scale(.82); border-radius: 1px; }
+.kevtag { color: var(--critical); background: transparent; border-color: color-mix(in srgb, var(--critical) 45%, transparent); font-weight: 600; }
+.kevdot { box-shadow: 0 0 0 2px color-mix(in srgb, var(--critical) 30%, transparent); }
+.cvechip.sure.critical { background: color-mix(in srgb, var(--critical) 15%, transparent); }
+.cvechip.sure.high { background: color-mix(in srgb, var(--high) 15%, transparent); }
+.cvechip.sure.medium { background: color-mix(in srgb, var(--medium) 14%, transparent); }
+.cvechip.sure.low { background: color-mix(in srgb, var(--low) 14%, transparent); }
+.cvechip.unsure.critical { color: var(--critical); } .cvechip.unsure.high { color: var(--high); }
+.cvechip.unsure.medium { color: var(--medium); } .cvechip.unsure.low { color: var(--low); }
+@keyframes lflash { 0% { background: var(--signal-tint); } 100% { background: transparent; } }
+/* on paper, lime is a highlighter stroke behind one key phrase per page, never a text colour */
+.hl { background: linear-gradient(transparent 58%, var(--d3-lime) 58%, var(--d3-lime) 92%, transparent 92%); padding: 0 .06em; }
+
+/* ---- print: the page itself on paper; the menu, the bar and the overlays go as a whole ---- */
+@media print {
+  body, body[data-surface] {
+    --bg: #FFFFFF; --panel: #FFFFFF; --ear: #F4F5F7; --solid: #FFFFFF; --glass: #FFFFFF; --rule: #D5D9E0; --line: #E2E5EB; --rule-strong: #C3C8D2;
+    --ink: #121417; --steel: #474D5A; --faint: #5C6270; --signal: #0B7D72;
+    --critical: #C8243C; --high: #BF4E00; --medium: #946E00; --low: #2F61B5; --ok: #1D8452; --warn: #946E00; --bad: #C8243C;
+    background: #FFFFFF; color: #121417; overflow: visible; font-size: 10.5pt;
+  }
+  .side, .top, .drawer, .scrim, .toast, .tip, .ui-stop-pop, .refresh { display: none !important; }
+  .app { display: block; height: auto; }
+  .main { overflow: visible; }
+  .page { padding: 0; max-width: none; }
+  .panel, .totals, .step, .svc, .soon-banner { box-shadow: none; break-inside: avoid; }
+  .t tr, .fix li, .cve-list li { break-inside: avoid; }
+  .t th { position: static; }
+  .table-wrap, .ledger-list, .feed { max-height: none; overflow: visible; }
+  .stage-panel { height: auto; min-height: 0; }
+  .sevbar i, .minibar i, .hl, .sev::before { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  a { color: inherit; }
+  @page { margin: 14mm 12mm; }
+}

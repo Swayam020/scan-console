@@ -22,6 +22,12 @@ const meta = (n) => document.querySelector(`meta[name="${n}"]`)?.content || '';
 const LAN = meta('scan-shape') === 'lan';          // the instance's shape, never the URL's
 const TOKEN = LAN ? '' : meta('scan-token');       // the form token: loopback only
 const VERSION = 'flow-2d';
+// T06 (27 Nov): the page's surface by route only (card.md; Q5, no LAN branch): client pages paper, analyst pages carbon, Live
+// and the map night. css/app.css maps the tokens per surface. Painted from the hash at once, then after each render call
+// (render() may send an unknown route to the dashboard), so render() itself is untouched.
+const SURFACE = { home: 'paper', fix: 'paper', reports: 'paper', history: 'paper', dashboard: 'night', map: 'night' };
+const paintSurface = (r) => { document.body.dataset.surface = SURFACE[r] || 'carbon'; };
+paintSurface((location.hash.replace(/^#\/?/, '') || 'home').split('/')[0]);
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];   // the states a finished run can be shown in
 const LIVE = ['running', 'starting'];               // P2b: a live run is shown too, and followed by the 2 s poll (loopback only today)
 // the scan page and the Scan button (P3): loopback only, from the analyst bundle; the LAN console never imports it
@@ -109,8 +115,8 @@ let route = 'dashboard', viz = null, selected = null, ledger = null;
 
 // Seam (T04, 27 Nov): the frame's markup lives in small view functions: navItemHTML (one nav entry), statusDot, totalsHTML,
 // PAGES.* (inline pages), the dashboard rail (feedPush, fixRail, seedFeed), noScansHTML, runList and the two drawers. Data and
-// logic stay in feed.js, model.js, the net helpers and uistop.js. openDevice, NAV and render() hold LAN branches: they change
-// only in a SAFETY commit (UI-EFFORT-1).
+// logic stay in feed.js, model.js, the net helpers and uistop.js. These hold LAN branches and change only in a SAFETY commit
+// (UI-EFFORT-1): NAV, render(), openDevice (the device drawer) and PAGES.vulns (its LAN-gated "Exports every match" button).
 const navItemHTML = (n) => n.group ? `<div class="nav-group">${n.group}</div>` :
     `<a href="#/${n.id}" ${route === n.id ? 'aria-current="page"' : ''}>${svgIcon(n.icon)}<span>${n.label}</span>${n.tag === 'live' ? (feed.state.phase?.live ? '<span class="tag live">Live</span>' : '') : n.tag === 'soon' ? '<span class="tag" title="Not set up yet: planned for a later release">Later</span>' : n.tag === 'team' ? '<span class="tag">Team</span>' : ''}</a>`;
 function renderNav() {
@@ -504,7 +510,7 @@ window.__draft = {
   screenPosition(id) { return viz?.screenPosition?.(id) || null; },
   show(view) { const to = { overview: 'dashboard', findings: 'fix', services: 'services', list: 'devices' }[view]; if (to) location.hash = `#/${to}`; },
 };
-window.addEventListener('hashchange', () => { closeDrawer(); render(); });
+window.addEventListener('hashchange', () => { closeDrawer(); render(); paintSurface(route); });
 wireTop();
 // ---------- P2b: the live poll ----------
 // While the shown run is live (loopback), its feed is asked for every 2 s with the last cursor: `unchanged` leaves the page as
@@ -552,7 +558,8 @@ async function mountStop() {
 }
 
 feed.start();
-await render();
+const firstRender = render(); paintSurface(route);
+await firstRender;
 probeReport();
 mountStop();
 if (following()) setTimeout(poll, POLL_MS);
