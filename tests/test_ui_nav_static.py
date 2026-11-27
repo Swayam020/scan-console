@@ -418,7 +418,7 @@ def test_safety_t07d_the_drawer_and_the_ledger_say_the_stops_words_while_a_stop_
     assert "new MutationObserver(() => { stopSignal(); if (stopMoved()) ledger?.stopChanged?.(); })" in frame
     assert "function slotMoved() { if (stopMoved()) { stopSignal(); ledger?.stopChanged?.(); stopBox?.update(); } }" in frame
     unc = (UI / "pages/unconfirmed.js").read_text()
-    assert "export const said = (ctx) =>" in unc and "export const whyNot = (ctx, model, state) => said(ctx)?.why ?? model.uncheckedWhy(state);" in unc
+    assert "export const said = (ctx) =>" in unc and "export const whyNot = (ctx, model, state) => words(ctx)?.why ?? model.uncheckedWhy(state);" in unc   # T08b r7: the checking why before the first slot read
 
 
 def test_safety_t07d_b_the_bar_says_stopping_while_a_stop_has_not_answered():

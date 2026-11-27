@@ -15,7 +15,7 @@ const presetByValues = () => null;
 const rateKeyFor = () => null;
 
 const AFTER = new Set(['vulns', 'analyse', 'analyst', 'report']);            // grouping only: "after the scan" steps
-import { said, heldEnd, readSlot } from '/static/ui/pages/unconfirmed.js';
+import { said, words, heldEnd, readSlot } from '/static/ui/pages/unconfirmed.js';
 const ENDED = ['done', 'failed', 'skipped', 'stopped'];
 const WORD = { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed', skipped: 'Skipped', stopped: 'Stopped' };
 const RUN_WORD = { idle: 'Waiting to start', running: 'Running', done: 'Done', partial: 'Finished, partly', stopped: 'Stopped' };
@@ -55,9 +55,11 @@ export function mount(host, feed, ctx) {
   const W = () => said(ctx), unc = () => Boolean(W());
   // r6 (NEXT 164): the run's end words are held until the first slot read answers too (Checking…; pages/unconfirmed.js heldEnd)
   const HE = () => heldEnd(ctx), held = () => Boolean(HE());
-  const eng = (r) => (unc() && r ? `What the engine wrote: ${r}` : r);   // SHOULD-3: the engine's own text, labelled, never a UI "stopped"
+  // r7 MUST-1: a stage's words (its stopped word, the engine's text, "ended at") follow words(): the Stop's, or the checking set
+  const WD = () => words(ctx);
+  const eng = (r) => (WD() && r ? `What the engine wrote: ${r}` : r);   // SHOULD-3: the engine's own text, labelled, never a UI "stopped"
   const runWord = (st) => (held() && st !== 'running' && st !== 'idle' ? HE() : RUN_WORD[st] || st);
-  const stWord = (st) => (unc() && st === 'stopped' ? W().step.charAt(0).toUpperCase() + W().step.slice(1) : WORD[st] || st);
+  const stWord = (st) => (WD() && st === 'stopped' ? WD().step.charAt(0).toUpperCase() + WD().step.slice(1) : WORD[st] || st);
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./style.css', import.meta.url).href; document.head.appendChild(link);
   const offs = [];
@@ -509,14 +511,14 @@ export function mount(host, feed, ctx) {
     const stopped = V.stages.filter((x) => x.state === 'stopped');
     if (stopped.length) {
       const by = stopped.find((x) => !/before this stage/.test(x.reason || '')) || stopped[0], rest = stopped.length - 1;
-      chips.push(`<button type="button" class="ap-chip" data-s="stopped" data-go="${esc(by.name)}" title="${esc(eng(by.reason) || '')}">${markHTML('stopped', 12)}<b>${esc(by.name)}</b> ${esc(unc() ? eng(by.reason) || W().step : by.reason || 'stopped')}${rest ? ` · ${rest} more` : ''}</button>`);
+      chips.push(`<button type="button" class="ap-chip" data-s="stopped" data-go="${esc(by.name)}" title="${esc(eng(by.reason) || '')}">${markHTML('stopped', 12)}<b>${esc(by.name)}</b> ${esc(WD() ? eng(by.reason) || WD().step : by.reason || 'stopped')}${rest ? ` · ${rest} more` : ''}</button>`);
     }
     for (const s of V.stages.filter((x) => x.state === 'skipped')) chips.push(`<button type="button" class="ap-chip" data-s="skipped" data-go="${esc(s.name)}" title="${esc(s.reason || '')}">${markHTML('skipped', 12)}<b>${esc(s.name)}</b> skipped</button>`);
     const guard = V.audit.filter((a) => !a.analyst), refused = guard.filter((a) => a.result !== 'ALLOWED');
     if (refused.length) chips.push(`<button type="button" class="ap-chip" data-s="failed" data-go="${esc(refused[refused.length - 1].stage)}">${markHTML('failed', 12)}${plural(refused.length, 'refused call')}</button>`);
     const gaps = meta.run.pre_run_gaps || [];
     if (gaps.length) chips.push(`<button type="button" class="ap-chip" data-s="gap" data-go="run">${plural(gaps.length, 'gap')} before the run</button>`);
-    E.probs.innerHTML = `${chips.join('') || `<span class="ap-calm">${st === 'idle' ? 'No problems yet' : unc() ? 'No stage failed or was skipped so far' : 'No stage failed, stopped or skipped so far'}</span>`}<span class="ap-guard">${V.noGuard ? 'Guard log not in this recording' : V.noGuardYet ? 'No guard line recorded yet' : `Guard: ${num(guard.length - refused.length)} allowed · ${num(refused.length)} refused`}${acts.records.length ? ` · ${plural(acts.records.length, 'analyst action')}` : ''}</span>`;
+    E.probs.innerHTML = `${chips.join('') || `<span class="ap-calm">${st === 'idle' ? 'No problems yet' : WD() ? 'No stage failed or was skipped so far' : 'No stage failed, stopped or skipped so far'}</span>`}<span class="ap-guard">${V.noGuard ? 'Guard log not in this recording' : V.noGuardYet ? 'No guard line recorded yet' : `Guard: ${num(guard.length - refused.length)} allowed · ${num(refused.length)} refused`}${acts.records.length ? ` · ${plural(acts.records.length, 'analyst action')}` : ''}</span>`;
     renderLoad();
     const r = meta.run;
     E.meta.innerHTML = [`Run <span class="mono">${esc(r.id)}</span>`, esc(meta.site?.display_name || meta.site?.id || r.site || ''), `range <span class="mono">${esc(r.range || '')}</span>`, `started ${esc(fmtTime(r.started))}`, `scanner <span class="mono">${esc(r.scanner_ip || '')}</span>`, r.privileged ? 'privileged' : 'not privileged'].filter(Boolean).map((x) => `<span>${x}</span>`).join('<i>·</i>');
@@ -576,9 +578,9 @@ export function mount(host, feed, ctx) {
     const s = stg(name); if (!s) return;
     const i = idxOf(name), d = ranFor(s);
     const follow = ui.pinned && runLive() && running().length && running()[0].name !== name;
-    const times = [s.started_t != null ? `started at ${clockD(s.started_t)}` : (s.state === 'queued' ? 'not started yet' : 'no start recorded'), s.finished_t != null ? `${unc() ? 'last seen at' : 'ended at'} ${clockD(s.finished_t)}` : '', d != null ? `${s.state === 'running' ? 'running for' : 'took'} <span class="ap-dur">${dur(d)}</span>` : ''].filter(Boolean).join(' · ');
+    const times = [s.started_t != null ? `started at ${clockD(s.started_t)}` : (s.state === 'queued' ? 'not started yet' : 'no start recorded'), s.finished_t != null ? `${WD() ? 'last seen at' : 'ended at'} ${clockD(s.finished_t)}` : '', d != null ? `${s.state === 'running' ? 'running for' : 'took'} <span class="ap-dur">${dur(d)}</span>` : ''].filter(Boolean).join(' · ');
     const why = s.reason && ['failed', 'skipped', 'stopped'].includes(s.state)
-      ? `<div class="ap-reason" data-s="${stKey(s.state)}"><b>${{ failed: 'Why it failed', skipped: 'Why it was skipped', stopped: unc() ? 'What the engine wrote' : 'Why it stopped' }[s.state]}</b><span class="mono">${esc(s.reason)}</span></div>` : '';
+      ? `<div class="ap-reason" data-s="${stKey(s.state)}"><b>${{ failed: 'Why it failed', skipped: 'Why it was skipped', stopped: WD() ? 'What the engine wrote' : 'Why it stopped' }[s.state]}</b><span class="mono">${esc(s.reason)}</span></div>` : '';
     E.head.innerHTML = `<div class="ap-d-title"><span class="ap-n-i mono">${pad2(i + 1)}</span><h2 class="mono">${esc(s.name)}</h2>${pill(s.state)}<span class="ap-d-grp">${AFTER.has(s.name) ? 'After the scan' : 'Scan stage'}</span>
         ${ui.pinned ? `<button type="button" class="ap-follow">${follow ? 'Follow the running stage' : 'Back to following the run'}</button>` : `<span class="ap-auto">${s.state === 'running' ? 'Following the running stage' : 'Selected by the run'}</span>`}</div>
       <p class="ap-d-plain"><b>${esc(s.plain)}</b> · <span class="mono">${esc(s.tool)}</span></p>

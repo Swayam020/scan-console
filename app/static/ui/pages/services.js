@@ -1,4 +1,4 @@
-import { said, heldEnd, readSlot } from './unconfirmed.js';
+import { heldEnd, words, readSlot } from './unconfirmed.js';
 // Services page: what runs on the network (design round 5, 06-services, -running, -empty, -states; carbon; pen 27 Nov: option A;
 // T11b 27 Nov). Rows of product + version grouped here from the feed's device ports (no feed change); each row's open problems are
 // the confirmed and likely matches the feed ties to that device and port (pen Q4/Q10: grouped by device + port; a match whose port
@@ -66,7 +66,7 @@ export function mount(host, feed, ctx) {
     const portsRan = model.portsChecked(s), matched = model.matchingRan(s);
     const svcWord = s.coverage?.services?.word;
     const stoppedFirst = !live && ['stopped', 'interrupted', 'failed'].includes(rs) && !['checked', 'partly checked'].includes(svcWord);
-    const sw = said(ctx), first = sw ? sw.first : 'the scan stopped first';   // SAFETY T08b: never "stopped" while a Stop is out
+    const sw = words(ctx), first = sw ? sw.first : 'the scan stopped first';   // SAFETY T08b: never "stopped" while a Stop is out (r7: nor before the first slot read)
     const frag = feed.devices().filter((v) => v.fragile).length;
     const all = portsRan ? rowsOf() : [];
     const named = all.filter((r) => r.product);

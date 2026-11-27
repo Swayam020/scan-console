@@ -9,7 +9,7 @@
 // button: the feed carries no first-seen date, and patching is not set up.
 
 import { AREA_WORDS } from '../catalog.js';
-import { said, heldEnd, readSlot, whyNot } from './unconfirmed.js';
+import { said, words, heldEnd, readSlot, whyNot } from './unconfirmed.js';
 
 export function mount(host, feed, ctx) {
   const { ui } = ctx;
@@ -20,7 +20,7 @@ export function mount(host, feed, ctx) {
   document.head.appendChild(link);
 
   const f = { lvl: 'all', kev: false, sure: '', prod: '', q: '' };
-  const k = { feed, model, ui, f, sw: () => said(ctx), he: () => heldEnd(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read
+  const k = { feed, model, ui, f, sw: () => said(ctx), he: () => heldEnd(ctx), wd: () => words(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read; r7: wd, the how too
 
   host.innerHTML = `<div class="page pg-vulns">
     <div class="page-head"><div><h1>Vulnerabilities</h1><p id="vn-sub">Every known vulnerability (CVE) we matched, on every device, with how sure we are.</p></div>
@@ -234,10 +234,10 @@ export const view = {
       || `<tr><td colspan="5" class="steel">${d.cves.length ? 'No vulnerability matches. Clear the filters or the search.' : !matchingRan(feed.state) && matchingDone(feed.state) ? `${model.capFirst(model.uncheckedWhy(feed.state))}: see the panel beside the list.` : 'No known vulnerabilities yet. They appear when the scan matches versions against the knowledge base.'}</td></tr>`;
   },
 
-  sub(list, d, { feed, model, ui, sw }) {
+  sub(list, d, { feed, model, ui, wd }) {
     const { fmt } = ui, { matchingRan, matchingDone } = model;
     const fs = feed.state.findings || [], nDev = new Set(fs.flatMap((x) => (x.devices || []).map((h) => h.id))).size;
-    const how = sw?.() ? `, ${sw().how}` : { stopped: ', which was stopped part way', interrupted: ', which was interrupted part way', failed: ', which could not finish', partial: ', which partly finished' }[feed.state.run?.state] || '';
+    const how = wd?.() ? (wd().how ? `, ${wd().how}` : '') : { stopped: ', which was stopped part way', interrupted: ', which was interrupted part way', failed: ', which could not finish', partial: ', which partly finished' }[feed.state.run?.state] || '';
     if (!d.rows.length && !matchingRan(feed.state) && matchingDone(feed.state) && fs.length) return `${fmt(fs.length)} ${model.pl(fs.length, 'finding', 'findings')} on ${fmt(nDev)} ${model.pl(nDev, 'device', 'devices')}, from this scan${how}`;   // 3B
     if (!d.rows.length) return !matchingRan(feed.state) && matchingDone(feed.state) ? 'Not checked in this scan.' : (d.possible.length ? `No known vulnerability matched with confidence. ${fmt(model.totals(feed.state).possible ?? d.possible.length)} possible: the distribution has most likely patched these.` : 'No known vulnerability matched yet. Every one we match will be listed here, with how sure we are.');
     const T = model.totals(feed.state); return `${fmt(T.matches)} ${model.pl(T.matches, 'match', 'matches')} (${fmt(T.unique)} different ${model.pl(T.unique, 'CVE', 'CVEs')})${list.length !== d.cves.length ? `, ${fmt(list.length)} ${model.pl(list.length, 'CVE', 'CVEs')} shown` : ''}. Every one is listed, with how sure we are.`;
