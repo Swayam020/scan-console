@@ -76,3 +76,24 @@ def test_an_unreadable_scope_is_not_available_never_zero_or_untouched():
     assert "const denyTag = !Array.isArray(deny) || !known ? '<span class=\"chip\">—</span>'" in s
     assert "const nets3 = `${netRows}${known && oth ? `" in s                            # no "in no listed network" against an unknown list
     assert "scope_known: snap.scope != null" in (UI / "feed.js").read_text()          # the flag this reads (T06b)
+
+
+def test_an_unread_approver_or_window_reads_not_read_never_not_set():
+    # review e613917c SHOULD 1 (ui-1's T14 dossier): an unreadable engagement read "Approved by: Not set". Unknown is never "Not
+    # set": an engagement whose file could not be read (feedview keeps its id, from/to stay null) and an approver the feed does not
+    # carry read "Not read"; only a carried empty value reads "Not set". The window follows the same engagement read.
+    s = _code(ST.read_text())
+    assert "const eng = m.engagement || {}, ap = eng.approver;" in s
+    assert "const engUnread = Boolean(eng.id) && !eng.from;" in s
+    assert "const approver = engUnread || !ap || typeof ap !== 'object' ? null : [ap.name, ap.role].filter(Boolean).join(', ');" in s
+    assert "const UNREAD = '<span class=\"muted\">Not read</span>', NOTSET = '<span class=\"muted\">Not set</span>';" in s
+    assert "${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}" in s
+    assert "const windowText = engUnread ? 'Not read' : fmtWindow();" in s
+    assert "${row('Window', engUnread ? UNREAD : esc(windowText))}" in s
+    assert "${tile(esc(windowText), 'approved scan window', 'txt wide')}" in s
+    assert "esc(approver) ||" not in s and s.count("fmtWindow()") == 1    # no other path to "Not set" for an unread value
+    assert len(re.findall(r"Not set(?! up)", s)) == 1                         # the one real empty value (the chip "Not set up" aside)
+    # the facts this reads: an unreadable engagement file keeps its id with a null window (feedview), a null engagement is {}
+    fv = (REPO / "app" / "feedview.py").read_text()
+    assert 'engagement = {"id": eid, "from": None, "to": None}' in fv and "except (EngagementError, OSError, ValueError):\n                pass" in fv
+    assert "engagement: snap.engagement || {}" in (UI / "feed.js").read_text()
