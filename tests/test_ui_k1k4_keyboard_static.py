@@ -33,7 +33,10 @@ def test_k1_the_stop_confirm_opens_on_keep_scanning_never_on_yes():
     opener = next(l for l in code.splitlines() if "open.addEventListener('click'" in l)
     assert "keep.focus();" in opener
     assert "yes.focus" not in code                                  # Yes is never focused by code: a stop is a deliberate move
-    assert re.findall(r"(\w+)\.focus\(", code) == ["keep", "open"]  # the only two focus moves: K1 and K3
+    # the only two focus moves, K1 and K3. Every "focus" in the code is counted (review SHOULD, K1-K4 b): a call of any form
+    # (.focus(), ?.focus(), ['focus']()) or an autofocus adds one
+    assert code.count("focus") == 2 and code.count("keep.focus();") == 1 and code.count("open.focus();") == 1
+    assert "autofocus" not in UISTOP.read_text()
 
 
 def test_k1_the_t07d_opener_and_keep_lines_stay_byte_for_byte():
@@ -72,14 +75,15 @@ def test_k4_the_authorise_screens_carry_a_focusable_heading():
 
 def test_k4_focus_goes_to_the_heading_and_never_to_a_call_button():
     code = _code(PAGE.read_text())
-    assert re.findall(r"([\w.\]\)]+)\.focus\(", code) == ["head"]   # the only focus move in the Scan page
+    # the only focus move in the Scan page; every "focus" is counted, whatever the call's form (review SHOULD, K1-K4 b)
+    assert code.count("focus") == 1 and code.count("head.focus();") == 1
     draw = code[code.index("  function draw(st) {"):code.index("\n  }\n", code.index("  function draw(st) {"))]
     i = draw.index("body.innerHTML = html;")
     assert draw.index("const wasIn = body.contains(document.activeElement);") < i
     assert draw.index("const head = body.querySelector('[data-sc-head]');") > i
     assert "if (head && (shownId !== headFor || wasIn)) { headFor = shownId; head.focus(); }" in draw
     btn = _fn(code, "callBtn")
-    assert "autofocus" not in code and "tabindex" not in btn        # a call button is reached only by a deliberate Tab
+    assert "autofocus" not in PAGE.read_text() and "tabindex" not in btn   # a call button is reached only by a deliberate Tab
 
 
 def test_k4_escape_is_cancel_and_no_key_fires_a_call():
