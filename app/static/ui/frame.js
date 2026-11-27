@@ -376,6 +376,17 @@ function coverageHTML() {
     ${notes.map((n) => n.kind === 'stopped' && unconfirmed ? `<span class="unconfirmed"><b>${STOP_FAILED}:</b> what it did not reach is not checked.</span>` : n.kind === 'import' ? `<span class="imp"><b>Recorded by an import:</b> ${esc(clientText(n.text))}</span>` : `<span><b>${n.kind === 'partial' ? 'Partial' : 'Not checked'}:</b> ${esc(clientText(bare(n)))}</span>`).join('')}<a href="#/services">What each service covers</a></div>`;
 }
 // build-out (24 Nov): each page can live in js/pages/<id>.js (mount(host, feed, ctx) -> { destroy }); stubs keep the inline page
+// SAFETY (ui-1 sweep B1, pen 03:0x): a page with its own module paints LOADING until the module resolves, never the inline page
+// first (the inline Reports row said the feed's "Scan stopped" while a stop was not confirmed, for the whole load). Only when the
+// module fails does the inline page show, and its words are held: heldWords (words(): the Stop's words, failed first, which read
+// the frame's stopFailed, or Checking… before the first slot read) comes before clientPhase.
+const LOADING = '<div class="page"><p class="steel">Loading…</p></div>';
+const inlineResult = () => { const held = heldWords(PAGE_CTX);
+  return held ? `<b class="warn">${esc(held.end)}</b>` : feed.state.phase.live ? '<span class="steel"><span class="live-dot"></span>Running</span>' : esc(clientPhase(feed.state)); };
+const inlineActs = () => (heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Opens the report as a web page.">Report</button> <button class="btn small ghost" data-soon="Downloads the report as a PDF.">PDF</button>');
+// a slot answer or a Stop change redraws the inline Reports row's held cells (drawn once, at render)
+const redrawInline = () => { for (const td of document.querySelectorAll('[data-inline-result]')) td.innerHTML = inlineResult();
+  for (const td of document.querySelectorAll('[data-inline-acts]')) td.innerHTML = inlineActs(); };
 const PAGE_MODS = ['home', 'history', 'internet', 'map', 'devices', 'vulns', 'fix', 'patching', 'monitoring', 'changes', 'reports', 'services', 'settings', 'scope'];
 const PAGES = {
   home: () => '<div class="page"></div>',                    // drawn by pages/home.js
@@ -401,7 +412,7 @@ const PAGES = {
         ${CLASSES.filter((c) => counts[c.id]).map((c) => `<button class="filter" data-f="${c.id}" aria-pressed="false">${c.label}<span class="c">${counts[c.id]}</span></button>`).join('')}
         <button class="filter" data-f="kev" aria-pressed="false">Known exploited</button></div>
       <section class="panel" data-testid="list-view"><div class="table-wrap"><table class="t"><thead><tr><th>Device</th><th>Address</th><th class="hide-sm">Type</th><th class="num hide-sm">Open ports</th><th>Known vulnerabilities</th><th>Worst</th></tr></thead><tbody id="rows"></tbody></table></div></section></div>`; },
-  vulns: () => `<div class="page">${totalsBlock()}${head('Vulnerabilities', 'Every known vulnerability (CVE) we matched, on every device, with how sure we are.', LAN ? '' : '<button class="btn small" data-soon="Exports every match as a CSV file (the console has this today).">Download CSV</button>')}
+  vulns: () => `<div class="page">${totalsBlock()}${head('Vulnerabilities', 'Every known vulnerability (CVE) we matched, on every device, with how sure we are.', LAN || heldWords(PAGE_CTX) ? '' : '<button class="btn small" data-soon="Exports every match as a CSV file (the console has this today).">Download CSV</button>')}
       <div class="toolbar"><input class="search" id="q" placeholder="Search a CVE id or a product" aria-label="Search vulnerabilities">
         <button class="filter" data-f="all" aria-pressed="true">All levels</button>${LEVELS.map((x) => `<button class="filter" data-f="${x}" aria-pressed="false">${LEVEL_LABEL[x]}</button>`).join('')}
         <button class="filter" data-f="kev" aria-pressed="false">Known exploited</button></div>
@@ -439,10 +450,10 @@ const PAGES = {
         ${(d.new || []).map((id) => { const v = feed.device(id); return `<li class="bad"><h3>New device: <button class="linkish" data-dev="${esc(id)}">${esc(v ? nameOf(v) : id)}</button></h3><p>${esc(v ? roleLabel(v) : '')} at <span class="mono">${esc(id)}</span>${v?.vulns.length ? ` · ${v.vulns.length} known vulnerabilities` : ''}</p></li>`; }).join('')}
         ${(d.changes || []).map((c) => `<li><h3>Ports changed on <button class="linkish" data-dev="${esc(c.id)}">${esc(nameOf(feed.device(c.id) || { ip: c.id }))}</button></h3><p>${(c.opened || []).map((p) => `opened <span class="mono">${portText(p.port)}</span> ${esc(p.product || '')}`).join(', ')}${(c.closed || []).map((p) => ` closed <span class="mono">${portText(p.port)}</span>`).join(',')}</p></li>`).join('')}
         ${(d.gone || []).map((id) => `<li><h3>No longer found: <span class="mono">${esc(id)}</span></h3><p>It may be switched off or removed.</p></li>`).join('')}</ol>`}</div></section></div>`; },
-  reports: () => { const m = feed.meta;
+  reports: () => { const m = feed.meta;   // SAFETY (sweep B1): shown only when pages/reports.js failed to load; its Result is held (inlineResult)
     return `<div class="page">${head('Reports', 'Every scan, its report, and a comparison between two scans.', '<button class="btn small soon" data-soon="Compares two scans side by side (the console has this today).">Compare two scans</button>')}
       <section class="panel"><div class="table-wrap"><table class="t"><thead><tr><th>Scan</th><th>Profile</th><th class="num">Devices</th><th>Result</th><th></th></tr></thead><tbody>
-      <tr><td class="name">${esc(fmtTime(m.run.started))}</td><td>${esc(m.run.profile || '')}</td><td class="num">${fmt(totals(feed.state).devices)}</td><td>${feed.state.phase.live ? '<span class="steel"><span class="live-dot"></span>Running</span>' : esc(clientPhase(feed.state))}</td><td style="text-align:right;white-space:nowrap"><button class="btn small" data-soon="Opens the report as a web page.">Report</button> <button class="btn small ghost" data-soon="Downloads the report as a PDF.">PDF</button></td></tr>
+      <tr><td class="name">${esc(fmtTime(m.run.started))}</td><td>${esc(m.run.profile || '')}</td><td class="num">${fmt(totals(feed.state).devices)}</td><td data-inline-result>${inlineResult()}</td><td style="text-align:right;white-space:nowrap" data-inline-acts>${inlineActs()}</td></tr>
       </tbody></table></div><div class="panel-b"><p class="muted" style="margin:12px 0 0;font-size:var(--fs-sm)">Earlier scans of this site are listed here as they happen.</p></div></section></div>`; },
   services: () => { const lab = { live: 'Live', preview: 'Preview', planned: 'Coming soon' };
     const cat = [...feed.meta.services, { group: 'Act on findings', name: 'Patching', status: 'planned', says: 'Applies fixes with your approval. Needs our device agent.' }, { group: 'Act on findings', name: 'Continuous monitoring', status: 'planned', says: 'Repeating scans and an alert when something changes.' }];
@@ -538,8 +549,17 @@ feed.on('reset', () => { updateStatus(); if (route === 'dashboard') { seedFeed()
 
 // The runs of the shown site, each a link that loads it (?run=): the run picker of the Reports page and of the no-scan page.
 const RUN_WORD = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', failed: 'Failed', interrupted: 'Interrupted', imported: 'Imported', unreadable: 'Could not be read' };
-const runList = () => { const runs = boot.site?.runs || [];
-  return runs.length ? `<ul class="run-pick" aria-label="Scans of this site">${runs.map((r) => `<li><a href="?site=${encodeURIComponent(boot.site.site)}&run=${encodeURIComponent(r.id)}#/reports"${r.id === boot.run?.id ? ' aria-current="true"' : ''}>${esc(fmtTime(r.started))}</a> <span class="muted">${esc(RUN_WORD[r.state] || 'Not finished')}</span> <span class="muted mono run-id">${esc(r.id)}</span></li>`).join('')}</ul>` : ''; };
+// SAFETY (ui-1 sweep B3, pen 03:0x): a run's end word only when nothing holds it. While a Stop is out or the slot is unread (heldWords;
+// loopback: fail closed for every row, as pages/unconfirmed.js r2), and always on LAN (the run list carries no stop_unconfirmed and this
+// page reads no row's feed: NEXT 162 c, an unread finished row is never its end word), a finished row reads "Not read".
+const ENDED_ROW = ['done', 'partial', 'stopped', 'interrupted'];
+const runWord = (r, held) => (held && ENDED_ROW.includes(r.state) ? 'Not read' : RUN_WORD[r.state] || 'Not finished');
+// the run list's own slot reader (loopback; mountSlot reads only with a boot run): its first answer and every change redraw the list
+let runPickWatch = null;
+const watchRunPick = () => { if (LAN || runPickWatch) return;
+  runPickWatch = readSlot({ lan: false }, () => { const rp = document.querySelector('.run-pick'); if (rp) rp.outerHTML = runList(); }); };
+const runList = () => { const runs = boot.site?.runs || [], held = LAN || Boolean(heldWords(PAGE_CTX));
+  return runs.length ? `<ul class="run-pick" aria-label="Scans of this site">${runs.map((r) => `<li><a href="?site=${encodeURIComponent(boot.site.site)}&run=${encodeURIComponent(r.id)}#/reports"${r.id === boot.run?.id ? ' aria-current="true"' : ''}>${esc(fmtTime(r.started))}</a> <span class="muted">${esc(runWord(r, held))}</span> <span class="muted mono run-id">${esc(r.id)}</span></li>`).join('')}</ul>` : ''; };
 const noRun = () => !(boot.site?.runs || []).length;       // no run folder at all, as against runs that cannot be shown
 const noScansHTML = () => {
   const unread = (boot.site?.runs || []).some((r) => r.state === 'unreadable');
@@ -582,8 +602,8 @@ async function render() {
   // P2b item 6 (option C): before this site's first scan every page shows its designed empty view; runs that cannot be
   // shown (unreadable, or none finished) keep the run list
   if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return; }
-  if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
-  $('#main').innerHTML = PAGES[route]();
+  if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); watchRunPick(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
+  $('#main').innerHTML = PAGE_MODS.includes(route) ? LOADING : PAGES[route]();   // SAFETY (sweep B1): no inline page before its module
   $('#main').scrollTop = 0;
   if (route === 'dashboard') {
     drawScanCard(); seedFeed(); fixRail();
@@ -620,7 +640,9 @@ async function render() {
         viz = mod.mount(host, feed, PAGE_CTX);
         updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return;
       }
-    } catch (err) { console.warn('page module failed, inline page kept', route, err); }
+    } catch (err) { console.warn('page module failed, inline page shown', route, err); }
+    if (myRender !== renderSeq || route !== myRoute) return;            // moved on: the newer render paints
+    $('#main').innerHTML = PAGES[route]();                              // SAFETY (sweep B1): the module failed: the inline page, held words
   }
   if (route === 'devices' || route === 'vulns') tableDraw = wireTable(route);
   updateStatus();
@@ -721,6 +743,7 @@ async function mountStop() {
 // T07d (T07c NIT-2): the caveat list is rebuilt only when its words change (a rebuild every poll took keyboard focus off its link).
 function stopSignal() {
   updateStatus(); viz?.stopChanged?.(); if (route === 'dashboard' && !feed.state.devices.size) seedFeed();
+  redrawInline();                                       // SAFETY (sweep B1): the inline Reports row's held cells follow the slot too
   const cov = document.querySelector('[data-testid="coverage"]'); if (cov) { const was = covDrawn; if (coverageHTML() !== was) cov.outerHTML = covDrawn; }
 }
 // SAFETY T07d: the slot, read by readSlot (pages/unconfirmed.js; never on LAN). Its reading is shared by every page's readSlot; since
