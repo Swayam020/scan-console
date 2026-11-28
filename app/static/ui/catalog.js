@@ -12,6 +12,14 @@ export function tierOf(row) {
   return 'likely';
 }
 
+/** A service's product as the page prints it (item 4 #5). The engine's product often holds the version already
+ *  ("OpenSSH for_Windows_9.5 protocol 2.0" with version "for_Windows_9.5"): the version is added only when it is missing. */
+export function productText(p) {
+  const prod = String(p?.product ?? '').trim(), ver = String(p?.version ?? '').trim();
+  if (!prod) return ver;
+  return !ver || prod.toLowerCase().includes(ver.toLowerCase()) ? prod : `${prod} ${ver}`;
+}
+
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
 export const STAGE_WORDS = {

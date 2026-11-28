@@ -18,7 +18,7 @@ export function buildPlan(feed, model) {
     }
     for (const r of s.headline) {                                      // CVE matches grouped by the fix that clears them
       const v = feed.device(r.device); if (!v) continue;
-      const p = v.ports.find((x) => x.port === r.port), prod = p ? [p.product, p.version].filter(Boolean).join(' ') || p.service : '';
+      const p = v.ports.find((x) => x.port === r.port), prod = p ? model.productText(p) || p.service : '';
       const text = fixFor(r, prod), key = `v:${fixTarget(r, prod)}`, l = levelOf(r.cvss);   // the fix line is one sentence; a fix groups by the product it applies to
       const it = byKey.get(key) || { key, kind: 'vuln', level: 'unknown', sure: false, kev: false, title: '', text, devs: new Map(), cves: new Set(), prods: new Set(), rows: [] };
       if (rankOf(l) > rankOf(it.level)) it.level = l;

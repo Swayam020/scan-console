@@ -17,7 +17,7 @@
 // state.totals is the snapshot's totals (P0's one count): the UI never counts vuln rows for a total.
 // state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is read in one place only, model.uncheckedWhy, which on LAN matches the failed sentence of feedview.PLAIN_REASON instead).
 
-import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf } from './catalog.js';
+import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf, productText } from './catalog.js';
 
 export { SEVERITIES };
 export const SEVERITY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
@@ -110,7 +110,7 @@ export function createFeed({ snapshot }) {
     v.role = rec.role || 'unknown'; v.role_label = ROLE_LABEL[v.role] || v.role;
     v.asset_class = classOf(rec, v.service);
     v.ports = rec.ports || []; v.open_ports = v.ports.length;
-    v.products = [...new Set(v.ports.map((p) => [p.product, p.version].filter(Boolean).join(' ')).filter(Boolean))];
+    v.products = [...new Set(v.ports.map(productText).filter(Boolean))];
     v.os = rec.smb?.os || rec.wazuh?.os || '';
     v.agent = agentState(rec); v.agent_label = AGENT_LABEL[v.agent] || v.agent;
     v.web = rec.web || []; v.http = rec.http || []; v.tls_issues = rec.tls_issues || []; v.ssh = rec.ssh || [];

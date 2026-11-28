@@ -2,7 +2,7 @@
 // Everything derives from the feed's state (feed.js); nothing here invents a figure, and no total is
 // counted from vulnerability rows: the figures come from state.totals (the snapshot's one count).
 import { ASSET_CLASSES, cveTitles } from './feed.js';
-import { tierOf } from './catalog.js';
+import { tierOf, productText } from './catalog.js';
 
 export const LEVELS = ['critical', 'high', 'medium', 'low'];
 export const LEVEL_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unknown: 'No score', info: 'Info', none: 'Nothing found', 'not-checked': 'Not checked' };
@@ -20,7 +20,7 @@ export const levelOf = (cvss) => (typeof cvss !== 'number' || !(cvss > 0)) ? 'un
 /** A CVE's title: the row's own `title`, else the CVE id alone. */
 export const cveInfo = (id) => ({ title: cveTitles.get(id) || id });
 
-export { tierOf };
+export { tierOf, productText };
 const TIER_TEXT = {
   confirmed: 'Confirmed by the installed package version',
   likely: 'Likely: matched from the version the service shows, not confirmed',

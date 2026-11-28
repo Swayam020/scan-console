@@ -96,7 +96,7 @@ export function collect(feed, model) {
   const { tierOf, honesty } = model;
   const productOf = (r) => {
     const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port);
-    return p ? [p.product, p.version].filter(Boolean).join(' ') || p.service || '' : '';
+    return p ? model.productText(p) || p.service || '' : '';
   };
   const prodName = (r) => { const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port); return p ? p.product || p.service || '' : ''; };
   // possible-tier rows (the distribution has most likely patched them) never count next to the headline: they are listed apart
