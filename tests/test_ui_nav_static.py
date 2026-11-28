@@ -656,3 +656,27 @@ def test_uip_item1_the_menu_is_forgiving():
     assert ("const keep = k === openGroup && menu.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null; "
             "openGroup = k;") in o
     assert "else if (keep) [...menu.querySelectorAll('a')].find((a) => a.getAttribute('href') === keep)?.focus({ preventScroll: true });" in o
+
+
+def test_uip_item4_ui1_picker_rail_stamps_and_device_drawer():
+    """UI polish (ui-3's sweep, findings.md #12 #17 #19 #20, 28 Nov)."""
+    frame, css = _code(FRAME.read_text()), (UI / "css/app.css").read_text()
+    # #12: the label names the kind, the picker the name (a network's without "Network "), the title the full name
+    w = frame[frame.index("function wireTop() {"):frame.index("const scan = $('#scan-btn');", frame.index("function wireTop() {"))]
+    assert "short = (x) => full(x).replace(/^Network (?=\\S+\\/\\d+$)/, '');" in w
+    assert "$('#site-name').textContent = boot.site && short(boot.site) !== full(boot.site) ? 'Network' : 'Site';" in w
+    assert 'title="${esc(full(x))}"' in w and "${esc(short(x))}</option>" in w and "display_name || x.site)}</option>" not in w
+    assert "@media (max-width: 1500px) { .top:not(:has(.status.failed)) .site-pick { flex-basis: 132px; max-width: 132px; } }" in css
+    # #17: the rail's stamp is time into the scan, said so
+    assert '<time title="${m} min ${s} s into the scan" aria-label="${m} min ${s} s into the scan">+${m}:' in frame
+    # #19: a device whose matching is not done shows its findings' worst level as partial, never "Not known yet" beside a finding
+    d = frame[frame.index("function openDevice(id) {"):frame.index("function openCve(id) {")]
+    assert ": worstNotDone(st, mk)}</dd>" in d and "'<span class=\"muted\">Not known yet</span>'}</dd>" not in d
+    assert "const worstNotDone = (st, mk) => (mk.level !== 'none' ? `${sevMark(mk.level)} <span class=\"muted\">${NOT_DONE_WORDS[st] || 'so far'}</span>`" in frame
+    assert "fragile: 'from its findings; never probed', checking: 'so far; still being checked'" in frame
+    assert "const NOT_DONE_NONE = { fragile: 'Not probed, on purpose', checking: 'Not known yet', 'not-checked': 'Not checked' };" in frame
+    # #20: the merged addresses show; the address line never repeats a title that is the address
+    assert "const also = [...new Set((v.record?.ips || []).filter((ip) => typeof ip === 'string' && ip && ip !== v.ip))];" in d
+    assert "const addr = [nameOf(v) !== v.ip ? v.ip : '', also.length ? `also ${also.join(', ')}` : ''].filter(Boolean).join(' · ');" in d
+    assert "${addr ? `<div class=\"mono steel\" style=\"font-size:var(--fs-sm)\">${esc(addr)}</div>` : ''}</div>" in d
+    assert "${esc(v.ip)}</div></div>" not in d
