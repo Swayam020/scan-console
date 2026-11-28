@@ -200,7 +200,7 @@ def test_b1_history_reads_the_stop_again_when_its_lines_change():
     h = _code(HIST.read_text())
     assert "const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;" in h   # r5: the first slot answer draws again
     assert "let sig = holdSig();" in h
-    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute();" in h
+    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); reread(); compute();" in h   # NEXT 201: reread first
     assert "obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in h and "obs?.disconnect();" in h
 
 
