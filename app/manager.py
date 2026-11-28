@@ -837,6 +837,22 @@ class ScanManager:
             threading.Thread(target=self._watch_quickstart, daemon=True, args=(slot,)).start()
             return run_id
 
+    def cancel_answer(self, answer: str | None) -> None:
+        """Cancel on a proposal (Scan #34, SAFETY): drop the held answer when it is the `ask` or
+        `choose` the page showed (`answer`, its run id, as every click on an answer names it), so the
+        Scan page reopens on the true state (no proposal held: the start screen), never on a Confirm
+        the operator turned down. Nothing is launched, stopped or signalled and no file changes: the
+        call's files stay until the next call prunes them, as after any answer. Anything else (no
+        answer held, another id, a held `ran`, refusal or answer with no object, a call or scan
+        under way) is a StaleAnswer and nothing changes."""
+        with self._lock:
+            held = self.last_answer
+            obj = held.get("object") if isinstance(held, dict) else None
+            if not (isinstance(answer, str) and isinstance(obj, dict) and answer == held.get("run_id")
+                    and obj.get("status") in ("ask", "choose") and self._active is None):
+                raise StaleAnswer()
+            self.last_answer = None
+
     def _bind_locked(self, action: str, *, ack, cidr, site) -> dict:
         """The flags this click may send, taken from the held answer and never from the form (I7):
         `start` sends none; `confirm` needs a held plain `ask` and its own screen token and repeats

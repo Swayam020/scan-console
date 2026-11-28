@@ -27,12 +27,12 @@ from scanengine.run import StageState
 from test_manager import SITE, STARTED, plant_run, wait_until
 from test_manager_quickstart import (ACME_ACK, BETA_ACK, HELD_ID, NET, OLD_ID, OTHER, STALE, THIRD,  # noqa: F401
                                      TOKEN, Plants, QsLauncher, Recorder, ask_obj, choose_obj, cover_obj,
-                                     held, plants, removes)
+                                     SYNTH_SITE, held, plants, removes)
 
 LOOPBACK = "http://127.0.0.1:8765"
 LAN_ADDR = "192.0.2.50"
 LAN_PW = "pw"
-ACTIONS = ("start", "confirm", "choose", "use_site", "new_site", "stop")
+ACTIONS = ("start", "confirm", "choose", "use_site", "new_site", "stop", "cancel")
 WAIT = 60.0
 NO_STORE = "no-store"
 
@@ -867,3 +867,62 @@ def test_item9_the_busy_line_is_the_classic_route_s_wording():
     assert web_scan_ui.A_SCAN_STARTING is web_scans.A_SCAN_STARTING and web_scan_ui.ANOTHER_CONSOLE is web_scans.ANOTHER_CONSOLE
     classic = inspect.getsource(web_scans.create_scan)
     assert "errors.append(A_SCAN_STARTING if exc.here is True else ANOTHER_CONSOLE)" in classic   # the same rule, both routes
+
+
+# --- Cancel on a proposal (Scan #34, SAFETY) --------------------------------------------------------
+
+def test_cancel_drops_the_held_ask_or_choose_it_names_and_launches_nothing(rec_rig):
+    """Cancel used to be a link only: the ask stayed held and Scan reopened on Confirm. It now drops the held proposal, by the
+    answer id the page showed, so the state reads idle (the start screen); nothing is launched or signalled."""
+    for obj in (ask_obj(TOKEN), choose_obj([]), ask_obj(cover=[{"site": "acme"}])):
+        hold(rec_rig, obj)
+        assert rec_rig.state()["phase"] == "answered"
+        r = rec_rig.post("cancel", answer=HELD_ID)
+        assert r.status_code == 200 and r.headers["cache-control"] == NO_STORE, r.text
+        assert strict(r) == {"cancelled": HELD_ID}
+        s = rec_rig.state()
+        assert s["phase"] == "idle" and s["answer"] is None and rec_rig.manager.last_answer is None
+    assert rec_rig.launcher.calls == []
+
+
+def test_cancel_of_anything_else_is_stale_and_changes_nothing(rec_rig):
+    ran = {"status": "ran", "rc": 0, "site": SYNTH_SITE, "run_id": "20261112_140500", "run_dir": "x", "report": None}
+    refused = {"status": "refused", "rc": 2, "site": None, "refusals": ["no"]}
+    cases = [(ask_obj(TOKEN), OLD_ID), (ask_obj(TOKEN), None), (ask_obj(TOKEN), ""), (ran, HELD_ID), (refused, HELD_ID),
+             (None, HELD_ID)]                                       # another id, none, a result, a refusal, no object
+    for obj, answer in cases:
+        hold(rec_rig, obj)
+        before = rec_rig.manager.last_answer
+        r = rec_rig.post("cancel", answer=answer)
+        assert r.status_code == 409 and strict(r) == {"error": "stale", "detail": STALE_SCREEN}, (obj, answer)
+        assert rec_rig.manager.last_answer is before
+    rec_rig.manager.last_answer = None                              # nothing held at all
+    r = rec_rig.post("cancel", answer=HELD_ID)
+    assert r.status_code == 409 and strict(r)["error"] == "stale"
+    assert rec_rig.launcher.calls == []
+
+
+def test_cancel_takes_only_the_answer_field_and_the_token(rec_rig):
+    hold(rec_rig, ask_obj(TOKEN))
+    for field in ("ack", "cidr", "site", "run"):
+        r = rec_rig.post("cancel", answer=HELD_ID, **{field: "x"})
+        assert r.status_code == 400 and strict(r)["error"] == "fields", field
+    for token in (None, "", "not-the-token"):
+        data = {"token": token, "action": "cancel", "answer": HELD_ID}
+        r = rec_rig.client.post("/ui/scan", data={k: v for k, v in data.items() if v is not None})
+        assert r.status_code == 403, token
+    assert rec_rig.manager.last_answer is not None and rec_rig.state()["phase"] == "answered"
+    assert rec_rig.launcher.calls == []
+
+
+def test_cancel_while_a_call_is_under_way_is_stale(rec_rig):
+    """A held ask with a call under way (a click raced the Cancel): the call's answer replaces it anyway, so Cancel touches nothing."""
+    hold(rec_rig, ask_obj(TOKEN))
+    m = rec_rig.manager
+    m._active = {"kind": "quickstart", "run_id": "20261112_141000"}
+    try:
+        r = rec_rig.post("cancel", answer=HELD_ID)
+    finally:
+        m._active = None
+    assert r.status_code == 409 and m.last_answer is not None
+
