@@ -73,6 +73,8 @@
 .pg-home .hm-bar i.medium { background: var(--medium); } .pg-home .hm-bar i.low { background: var(--low); }
 .pg-home .hm-bar.clean i { flex: 1; background: var(--clean); }
 .pg-home .hm-bar.nc { border: 1px dashed var(--rule-strong); border-radius: 2px; }
+.pg-home .hm-bar.nm { background: var(--rule); border-radius: 2px; }   /* review 1c5c2763 SHOULD-1: no match, a finding has a level */
+.pg-home .hm-nums > div > .hm-least { font-size: .875rem; line-height: 1.6; }   /* SHOULD-2: "At least Medium · matches not checked" */
 .pg-home .hm-nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s3); margin: 10px 0 6px; }
 .pg-home .hm-nums > div { display: grid; gap: 1px; align-content: start; min-width: 0; }
 .pg-home .hm-nums b { font: 700 1.125rem/1.2 var(--text); font-variant-numeric: tabular-nums; }

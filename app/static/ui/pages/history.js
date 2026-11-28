@@ -23,12 +23,6 @@ const BAR_H = 150;
 
 // a day as the frames write it ("29 Sep" under a bar, "29 September" in a sentence); a time that does not read is a dash
 const dayOf = (iso, month) => { const d = new Date(iso); return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month, timeZone: 'Asia/Kolkata' }) : '—'; };
-const tookOf = (a, b) => {
-  const ms = new Date(b) - new Date(a);
-  if (!(ms >= 0)) return null;
-  const m = Math.round(ms / 60000);
-  return m >= 1 ? `${m} min` : `${Math.round(ms / 1000)} s`;
-};
 
 export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime, sevMark } = ctx.ui;
@@ -175,7 +169,7 @@ export function mount(host, feed, ctx) {
     const row = (r) => {
       const s = got(r.id), live = LIVE.includes(r.state), fin = FINISHED.includes(r.state), ok = checked(s);
       const cell = (n) => (n == null ? dash : `<td class="num">${fmt(n)}</td>`);
-      const took = s && fin ? tookOf(r.started, s.state.run?.finished) : null;
+      const took = s && fin ? ctx.model.tookWords(r.started, s.state.run?.finished) : '';   // demo walk B13: one formatter, as Home and Reports
       return `<tr${live ? ' class="hi-running"' : ''}><td>${fin ? `<input type="checkbox" data-pick="${esc(r.id)}" aria-label="Compare the scan of ${esc(fmtTime(r.started))}" ${picked.has(r.id) ? 'checked' : ''}>` : ''}</td>
         <td>${esc(fmtTime(r.started))}</td><td>${ended(r, s)}</td>
         ${live || !s ? `${dash}${dash}${dash}${dash}` : `${cell(s.t.devices)}${ok ? cell(s.t.matches) : dash}${ok ? cell(s.t.kev) : dash}<td class="num took">${took ? esc(took) : '<span class="muted">—</span>'}</td>`}

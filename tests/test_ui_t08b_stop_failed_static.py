@@ -154,13 +154,13 @@ def test_t08b_home():
     # NEXT 162 b (re-anchor, stronger): also no "finished" in the heads while any card's run is held (anyHeld: per run on LAN)
     assert "from its latest ${H() || anyHeld() ? '' : 'finished '}scan.</p>" in h
     assert "each from its latest ${H() || anyHeld() ? '' : 'finished '}scan</p>" in h
-    assert "const anyHeld = () => (ctx.sites || []).some((s) => held(s, finished(s)[0]));" in h
+    assert "const anyHeld = () => sites.some((s) => held(s, finished(s)[0]));" in h   # demo walk A5: the list Home reads again
     # MUST-4: no "Scan this network" while a Stop is out; r6: nor before the first slot read answers (actionsOff)
     assert "${ctx.lan || actionsOff(ctx) ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in h
     # one button only; item 10 (50b05f76): the other mention is the mirror's selector, which copies #scan-btn's off state onto it
     assert h.count("data-scan-now") == 2 and h.count("data-scan-now>") == 1 and h.count("host.querySelectorAll('[data-scan-now]')") == 1
-    assert "const unslot = readSlot(ctx, () => { last = ''; render(); });" in h and "destroy() { unslot(); " in h
-    assert "stopChanged() { last = ''; render(); unslot.again(); }" in h
+    assert "const unslot = readSlot(ctx, () => { last = ''; render(); reread(); });" in h and "destroy() { unslot(); " in h
+    assert "stopChanged() { last = ''; render(); unslot.again(); reread(); }" in h   # demo walk A5: and the list, read again
 
 
 def test_t08b_fix_first():

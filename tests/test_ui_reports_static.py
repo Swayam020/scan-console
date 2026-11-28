@@ -79,7 +79,7 @@ def test_the_preview_writes_only_what_the_page_has():
     rp = _code(RP.read_text())
     pv = _fn(rp, "function preview(live, lan, state) {", "\n  }\n")
     # SAFETY item 4 #27: Authorisation = the feed's free-run sentence (Settings' rule), "Not read" otherwise, a bar only while live
-    assert "mv('Authorisation', auth, 'rp-sh-wrap')" in pv and "mv('Report generated', gb(110))" in pv
+    assert "mv('Authorisation', auth, 'rp-sh-wrap')" in pv and "mv('Run window', win, 'rp-sh-wrap')" in pv and "mv('Report generated', gb(110))" in pv
     assert "const free = !(feed.meta.engagement || {}).id && feed.meta.authorisation ? feed.meta.authorisation : null;" in pv
     assert "const auth = live ? gb(120) : free ? esc(free.sentence) : '<span class=\"muted\">Not read</span>';" in pv
     assert "${gb(96)} · site ${esc(ctx.site)}" in pv                                     # the report's own organisation name is not in the feed

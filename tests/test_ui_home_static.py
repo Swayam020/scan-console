@@ -27,7 +27,7 @@ def test_the_console_opens_on_home_and_the_logo_goes_there():
 
 def test_home_figures_are_the_feeds_own():
     home = _code(HOME.read_text())
-    assert home.count("getJSON(") == 1
+    assert home.count("getJSON(") == 2 and "getJSON('/api/sites')" in home   # SAFETY demo walk A5: the list, read again
     assert "getJSON(`/api/runs/${encodeURIComponent(site)}/${encodeURIComponent(run.id)}/feed`)" in home
     assert "const matchesChecked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;" in home
     assert "snaps.set(k, { state: f.state, t: ctx.model.totals(f.state)," in home         # the one count, through model.totals
@@ -35,10 +35,14 @@ def test_home_figures_are_the_feeds_own():
     for key in ("t.devices", "t.matches", "t.kev", "t.notConfirmed", "by[l]"):
         assert key in card, key
     assert "not checked in this scan" in card and "'<b class=\"hm-nc\">—</b>'" in card    # unchecked: a dash, never 0
-    worst = home[home.index("function worst(snap) {"):home.index("function spark(")]
+    worst = home[home.index("const markLevel = (snap) => {"):home.index("function spark(")]
     # pen (sweep 2 #30): the worst level is each device's model.deviceMark (findings and matches, as Live's card), not by_severity
-    assert "ctx.model.deviceMark(v).level" in worst and "const w = LEVELS.find((l) => lv.has(l));" in worst and "Not checked" in worst
-    assert "byLevel" not in worst
+    assert "ctx.model.deviceMark(v).level" in worst and "return LEVELS.find((l) => lv.has(l)) || null;" in worst and "Not checked" in worst
+    assert "byLevel" not in worst and "if (!(d instanceof Map)) return undefined;" in worst
+    assert "At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class=\"muted\">· matches not checked</span>" in worst   # SHOULD-2
+    # review 1c5c2763 SHOULD-1: the clean "None found" bar only when no device has a level; else a plain "No vulnerability matches"
+    assert ": markLevel(snap) === null ? '<span class=\"hm-bar clean\" title=\"None found\"><i></i></span>'" in card
+    assert "'<span class=\"hm-bar nm\" title=\"No vulnerability matches\"></span>'" in card
 
 
 def test_no_next_scan_is_invented_and_the_trend_uses_finished_scans_only():

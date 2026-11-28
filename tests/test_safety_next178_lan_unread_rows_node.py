@@ -44,7 +44,7 @@ const runs = c.ids.map((id) => ({ id, state: c.states[id], started: 'S' + id }))
 const host = { innerHTML: '', addEventListener() {}, removeEventListener() {} };
 const ctx = { lan: c.lan, site: 'lab', runId: c.ids[0], sites: [{ site: 'lab', display_name: 'Lab', runs }],
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '' },
-  model: { totals: () => ({ devices: 6, matches: 3, kev: 1, byLevel: { high: 3 } }), matchingRan: () => true, pl: (n, a, b) => (n === 1 ? a : b) } };
+  model: { tookWords: () => '', totals: () => ({ devices: 6, matches: 3, kev: 1, byLevel: { high: 3 } }), matchingRan: () => true, pl: (n, a, b) => (n === 1 ? a : b) } };
 const feed = { state: { run: { state: c.states[c.ids[0]] }, phase: { live: false } }, meta: {} };
 const look = () => {
   const h = host.innerHTML, rows = {};

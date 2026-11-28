@@ -18,6 +18,7 @@
 // state.coverage is the snapshot's per-area words: { word, reason } (the analyst-only `state` key is read in one place only, model.uncheckedWhy, which on LAN matches the failed sentence of feedview.PLAIN_REASON instead).
 
 import { SEVERITIES, STAGE_WORDS, SERVICES, AREA_WORDS as AREA_LABELS, tierOf, productText } from './catalog.js';
+const FILE_WHY = "This step's results could not be read.";   // feedview.PLAIN_REASON['missing'] and ['unreadable'], word for word
 
 export { SEVERITIES };
 export const SEVERITY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
@@ -166,7 +167,10 @@ export function createFeed({ snapshot }) {
       const label = AREA_LABELS[area] || area;
       if (word === 'recorded by an import') { out.push({ kind: 'import', area, text: `${label}: recorded by an import. ${c.reason || 'From an imported scan file, not a scan this console ran.'}` }); continue; }
       if (area === 'agent' && word === 'not checked in this scan') continue;     // the SIEM is optional: not connected is expected, not a gap
-      out.push({ kind: word === 'partly checked' ? 'partial' : 'not-checked', area, text: `${label}: ${word}.${c.reason ? ` ${c.reason}` : ''}` });
+      // demo walk B14: a file the console could not read is named in the analyst's reason (feedview _problem: "inventory.json is
+      // missing"); the notes reach the client's pages (Reports, the frame's note), so they say it as feedview.PLAIN_REASON does
+      const why = c.state === 'missing' || c.state === 'unreadable' ? FILE_WHY : c.reason;
+      out.push({ kind: word === 'partly checked' ? 'partial' : 'not-checked', area, text: `${label}: ${word}.${why ? ` ${why}` : ''}` });
     }
     return out;
   }

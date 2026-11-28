@@ -81,7 +81,7 @@ export function mount(host, feed, ctx) {
   const PROFILE = { standard: 'Standard', external: 'Internet-facing', quick: 'Quick', deep: 'Deep' };
   const profile = (p) => PROFILE[p] || (p ? p[0].toUpperCase() + p.slice(1) : '—');
   const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)', unknown: 'var(--info)' };
-  const dur = (a, b) => { const m = Math.round((new Date(b) - new Date(a)) / 60000); return Number.isFinite(m) && m > 0 ? (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`) : ''; };
+  const dur = ctx.model.tookWords;   // demo walk B13: one formatter, as Home and History (under a minute read nothing here)
 
   async function makeReport() {                          // loopback only: the form token goes in the POST body
     if (making) return;                                  // a second click must not start a second print
@@ -190,7 +190,7 @@ export function mount(host, feed, ctx) {
       <div class="rp-sheet${live ? ' dim' : ''}" aria-label="A preview of page 1 of this scan's report">
         <div class="rp-sh-t">Internal Network Scan</div><div class="rp-sh-org">${gb(96)} · site ${esc(ctx.site)}</div>
         <div class="rp-sh-meta">${mv('Run', esc(ctx.runId))}${mv('Range scanned', r.range ? esc(r.range) : gb(90))}${mv('Profile', r.profile ? esc(r.profile) : gb(60))}${mv('Authorisation', auth, 'rp-sh-wrap')}
-          ${mv('Scanner address', r.scanner_ip ? esc(r.scanner_ip) : gb(80))}${mv('Run window', win)}${mv('Site folder', esc(ctx.site))}${mv('Report generated', gb(110))}</div>
+          ${mv('Scanner address', r.scanner_ip ? esc(r.scanner_ip) : gb(80))}${mv('Run window', win, 'rp-sh-wrap')}${mv('Site folder', esc(ctx.site))}${mv('Report generated', gb(110))}</div>
         <div class="rp-sh-h">1 Executive summary</div>
         <div class="rp-sh-kpi">${tiles.map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join('')}</div>
         <div class="rp-sh-lines">${gb(250)}${[300, 330, 280, 310, 240].map((w) => `<p><i class="dot"></i>${gb(w)}</p>`).join('')}</div>
@@ -242,7 +242,7 @@ export function mount(host, feed, ctx) {
     const hero = `<section class="rp-card" aria-label="This scan's report">
       <div class="rp-card-h"><div><span class="rp-eyebrow">This scan · your networks</span><h2>${esc(fmtTime(run.started))}</h2></div>${result}</div>
       <div class="rp-card-b">
-        <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class="muted">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>` : ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${took}</span>` : '') : '<span class="muted">Not yet</span>')}
+        <dl class="rp-kv">${kv('Profile', esc(profile(run.profile)))}${kv('Started', esc(fmtTime(run.started)))}${kv(sf ? (checking() ? 'State' : 'Stop') : CUT.includes(state) ? 'Ended' : 'Finished', sf ? `<span class="muted">${heldFailed ? 'Not confirmed: it may still be running' : checking() ? 'Checking…' : 'Under way: not confirmed yet'}</span>` : ended && s.run.finished ? esc(fmtTime(s.run.finished)) + (took ? ` <span class="muted">· ${esc(took)}</span>` : '') : '<span class="muted">Not yet</span>')}
           ${kv('Devices', `${lan.n == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.n)) + soFar}${lan.fragile && !live ? ` <span class="muted">· ${fmtN(lan.fragile)} not probed, on purpose</span>` : ''}`)}${kv('Open ports', lan.ports == null ? (live ? '<span class="muted">Not checked yet</span>' : '— <span class="muted">not checked in this scan</span>') : esc(num(lan.ports)) + soFar)}${kv('Known exploited', live && lan.kev == null ? '<span class="muted">Not checked yet</span>' : live ? `${fmtN(lan.kev)} <span class="muted">so far</span>` : lan.kev ? `<b class="kev">${fmtN(lan.kev)}</b> <span class="muted">${lan.kev === 1 ? 'match' : 'matches'}</span>` : ran ? '0' : '<span class="muted">Not checked</span>')}</dl>
         <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran, live)}</div>
           <div><h3>Confirmed or not</h3>${confBar(lan, ran, live)}</div></div>
