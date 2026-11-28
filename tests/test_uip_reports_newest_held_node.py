@@ -12,7 +12,8 @@ import pytest
 from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_safety_next201_history_rereads_on_stop_node import SLOT_IMPORT, UI
 
-SENTENCE = "Scan authorised by a one-time acknowledgement for 192.0.2.0/24."
+SENTENCE = "Scan authorised by a one-time acknowledgement for 192.0.2.0/24 <free & internal>."   # review 4ab642e2 NIT 2: specials
+SHOWN = "Scan authorised by a one-time acknowledgement for 192.0.2.0/24 &lt;free &amp; internal&gt;."   # escaped, as the page writes it
 HARNESS = r"""
 const [, , root, caseJson] = process.argv;
 const c = JSON.parse(caseJson);
@@ -33,9 +34,9 @@ const runs = Array.from({ length: 3 }, (_, i) => ({ id: `r${i + 1}`, state: 'don
 const totals = () => ({ devices: 6, matches: 3, notConfirmed: 1, kev: 0, ports: 9, byLevel: { critical: 0, high: 1, medium: 2, low: 0, unknown: 0 } });
 const model = { totals, matchingRan: () => true, clientText: (s) => s, LEVELS: ['critical', 'high', 'medium', 'low'],
   LEVEL_LABEL: { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' }, pl: (n, a, b) => (n === 1 ? a : b), uncheckedWhy: () => '' };
-const ctx = { lan: false, site: 'lab', runId: c.runId, runs, sites: [{ site: 'lab', display_name: 'Lab', runs }], report: { html: true, pdf: false },
+const ctx = { lan: Boolean(c.lan), site: 'lab', runId: c.runId, runs, sites: [{ site: 'lab', display_name: 'Lab', runs }], report: { html: true, pdf: false },
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '' }, model, markReport() {} };
-const feed = { state: { run: { state: 'done', finished: 'F' }, phase: { live: false }, stages: [], notes: [], coverage: { vulns: { word: 'checked' } } },
+const feed = { state: { run: { state: 'done', finished: 'F' }, phase: { live: Boolean(c.live) }, stages: [], notes: [], coverage: { vulns: { word: 'checked' } } },
   meta: { run: { started: 'S0', profile: 'standard', range: '192.0.2.0/24' }, engagement: c.engagement || {}, authorisation: c.auth ?? null },
   devices: () => [], on: () => () => {} };
 const root2 = { innerHTML: '' };
@@ -88,7 +89,23 @@ def test_loopback_holds_the_lists_newest_before_the_first_slot_read_whatever_the
 @needs_node
 def test_27_the_preview_shows_the_free_runs_authorisation_from_the_feed(tmp_path):
     a = {"sentence": SENTENCE, "free_run_hours": 4, "cidr": "192.0.2.0/24", "acknowledged": "192.0.2.0/24"}
-    assert run_reports(tmp_path, runId="r1", auth=a)["after"]["auth"] == SENTENCE
+    assert run_reports(tmp_path, runId="r1", auth=a)["after"]["auth"] == SHOWN       # esc() on the sentence: a raw '<' would drop text
+
+
+@needs_node
+def test_27_a_live_scan_keeps_the_grey_bar(tmp_path):
+    """review 4ab642e2 NIT 3: while the scan runs the row is a grey bar, no words, even with a record."""
+    a = {"sentence": SENTENCE, "free_run_hours": 4, "cidr": "192.0.2.0/24", "acknowledged": "192.0.2.0/24"}
+    assert run_reports(tmp_path, runId="r1", auth=a, live=True)["after"]["auth"] == ""
+
+
+@needs_node
+@pytest.mark.parametrize("shown", ["r1", "rX"], ids=["listed", "not-listed"])
+def test_lan_is_unchanged_its_rows_read_their_words_and_the_preview_not_read(tmp_path, shown):
+    """review 4ab642e2 NIT 1: on LAN there is no slot read and the feed carries no authorisation (not in LAN_TOP): the list's
+    newest is not held by the loopback rule (its own read says it is clear), and the preview reads "Not read"."""
+    out = run_reports(tmp_path, runId=shown, lan=True)
+    assert out["after"]["r1"] == "Finished" and out["after"]["auth"] == "Not read"
 
 
 @needs_node
