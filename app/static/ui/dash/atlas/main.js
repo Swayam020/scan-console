@@ -39,12 +39,13 @@ export function mount(el, feed, ctx) {
     <div class="at-pov" role="group" aria-label="Point of view" hidden>
       <div class="at-chips"><button type="button" data-view="overview" aria-pressed="true">Overview</button><button type="button" data-view="low" aria-pressed="false">Low</button><button type="button" data-view="top" aria-pressed="false">Top-down</button><button type="button" data-view="reset">Reset</button></div>
       <div class="at-zoom"><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="out" aria-label="Zoom out">−</button></div>
-      <p class="at-hint" aria-hidden="true"><span class="mouse">drag to turn · scroll to zoom · shift-drag to move</span><span class="touch">drag to turn · pinch to zoom</span></p>
+      <p class="at-hint" aria-hidden="true"><span class="mouse">drag to turn · Ctrl + scroll to zoom · shift-drag to move</span><span class="touch">drag to turn · pinch to zoom</span></p>
     </div>
+    <p class="at-wheel" aria-hidden="true" hidden>Ctrl + scroll to zoom</p>
     <section class="at-hud at-twin" aria-label="2D twin"><div class="at-twin-h"><h2>2D twin</h2><span>same devices, top-down</span></div><div class="at-twin-b"></div></section>
     <div class="at-live" role="status" aria-live="polite" aria-atomic="true"></div>`;
   el.appendChild(root);
-  const empty = root.querySelector('.at-empty'), pov = root.querySelector('.at-pov');
+  const empty = root.querySelector('.at-empty'), pov = root.querySelector('.at-pov'), wheelTip = root.querySelector('.at-wheel');
   const hud = { pill: root.querySelector('.at-pill'), pillText: root.querySelector('.at-pill span'), ttl: root.querySelector('.at-ttl'), sub: root.querySelector('.at-sub'),
     key: root.querySelector('.at-key'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
   const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
@@ -146,8 +147,11 @@ export function mount(el, feed, ctx) {
   // same condition as the pill's live dot: never while a Stop is out, its stop is not confirmed, or the slot is not read yet
   const alive = () => feed.state.phase.live && !ctx.stopFailed?.() && !ctx.stopping?.() && !checkingSlot();
   const viewChanged = (name) => { for (const b of pov.querySelectorAll('[data-view]')) if (b.dataset.view !== 'reset') b.setAttribute('aria-pressed', String(b.dataset.view === name)); };
+  // pen ruling 28 Nov: a plain wheel scrolls the page; the first one over the scene says how to zoom (once, for 2 s)
+  let wheelSaid = false, wheelT = 0;
+  const wheelHint = () => { if (wheelSaid) return; wheelSaid = true; wheelTip.hidden = false; wheelT = setTimeout(() => { wheelTip.hidden = true; }, 2000); };
   const sc = createScene(root, feed, ctx, { districts: () => M.networksOf(feed.meta, feed.state), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
-    camera: true, alive, viewChanged, twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards });
+    camera: true, alive, viewChanged, wheelHint, twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards });
   const onPov = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.view) sc.view.go(b.dataset.view); else sc.view.zoom(b.dataset.zoom === 'in' ? 1 / 1.25 : 1.25); };
   pov.addEventListener('click', onPov);
   function cards() {                                         // the step card and "Happening now" (frame.js's rail) on the scene: rows keep beside them
@@ -162,7 +166,7 @@ export function mount(el, feed, ctx) {
   sc.render();
 
   return {
-    destroy() { off(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
+    destroy() { off(); clearTimeout(wheelT); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
     stopChanged() { emptyLine(); stepCard(); stepStrip(); },                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
     screenPosition: (id) => sc.screenPosition(id),

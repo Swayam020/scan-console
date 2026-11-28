@@ -20,7 +20,7 @@ def _body(text, start, end):
 
 def test_only_live_turns_the_view():
     live, page, inet = LIVE.read_text(), MAP.read_text(), INTERNET.read_text()
-    assert "camera: true, alive, viewChanged, twin: hud.twin," in live
+    assert "camera: true, alive, viewChanged, wheelHint, twin: hud.twin," in live
     for other in (page, inet):
         assert "camera:" not in other and "alive:" not in other   # the map and Internet-facing keep the frame's view, still
 
@@ -56,8 +56,14 @@ def test_the_camera_keeps_in_reach_and_a_drag_is_never_a_click():
     assert "cv.addEventListener('pointercancel', onUp);" in scene
     assert "const onClick = (e) => { if (skipClick) { skipClick = false; return; }" in scene
     assert "if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return true;" in scene
-    # the wheel zooms only the wide view: a narrow page scrolls past the scene (touch: pan-y there)
-    assert "if (!opt.camera || narrow?.matches || e.ctrlKey) return;" in scene
+    # pen ruling 28 Nov: the page never traps the wheel: a plain wheel scrolls the page and says how to zoom; Ctrl/Cmd + wheel zooms
+    wheel = _body(scene, "const onWheel = (e) => {", "if (opt.camera) {")
+    assert "if (!e.ctrlKey && !e.metaKey) { opt.wheelHint?.(); return; }\n    e.preventDefault();" in wheel
+    assert wheel.count("preventDefault") == 1
+    live = LIVE.read_text()
+    assert '<p class="at-wheel" aria-hidden="true" hidden>Ctrl + scroll to zoom</p>' in live
+    assert "const wheelHint = () => { if (wheelSaid) return; wheelSaid = true;" in live and "clearTimeout(wheelT);" in live
+    assert "drag to turn · Ctrl + scroll to zoom · shift-drag to move" in live and "· scroll to zoom" not in live
     css = CSS.read_text()
     assert ".at-scene.cam { touch-action: none; }" in css and ".at-scene.cam { touch-action: pan-y; }" in css
 
@@ -78,6 +84,10 @@ def test_the_alive_motion_never_runs_while_the_scan_is_held():
     assert ("const moving = () => Boolean(opt.alive?.()) && !rm?.matches && !document.hidden && Boolean(feed.state?.phase?.live)"
             " && dists.length > 0;") in scene
     assert "const rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');" in scene
+    # pen ruling 28 Nov: camera frames at most 30 a second, idle frames 24; the loop stops when nothing moves
+    assert "const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30," in scene
+    lk = _body(scene, "function look() {", "function setCam(c) {")
+    assert "if (now - camLast < CAM_MS) { camRaf = requestAnimationFrame(frame); return; }" in lk and "camLast = now; paint(); labels();" in lk
     assert "const ALIVE_MS = 1000 / 24," in scene and "if (now - aliveLast >= ALIVE_MS) { aliveLast = now; paint(); }" in scene
     # a held scan stops it at its next frame: each frame reads alive() (the Stop's own lines), so stopChanged needs no new call
     loop0 = _body(scene, "function alive(now) {", "const onVis")
@@ -103,7 +113,7 @@ def test_the_named_views_and_their_controls():
         assert word in live
     assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in live
     assert "pov.hidden = !sc.recs().size;" in live                        # no controls over an empty scene
-    assert "destroy() { off(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live
+    assert "destroy() { off(); clearTimeout(wheelT); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live
     d = _body(scene, "destroy() {", "hideTip();\n    },")
     for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",
               "removeEventListener('visibilitychange', onVis)", "removeEventListener('wheel', onWheel)", "removeEventListener('pointerdown', onDown)"):

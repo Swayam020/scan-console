@@ -20,6 +20,7 @@
 //   opt.camera        Live (UI polish item 3): the view can be turned (drag), zoomed (wheel, pinch, + and -) and moved (shift-drag);
 //                     its home is the frame's own view, drawn with the same projection, so nothing moves until the user asks
 //   opt.viewChanged(n) the named view the camera is at ('overview' | 'low' | 'top' | null), after each camera change
+//   opt.wheelHint()   a plain wheel over the scene: it scrolls the page (never trapped); Live says Ctrl or Cmd + the wheel zooms
 //   opt.alive()       Live: true while a stage is running and nothing holds the scan (no Stop out, the slot read); the district rings
 //                     breathe and a pulse crosses each district. Paint only (no data), at most 24 frames a second, never while the
 //                     tab is hidden, never with reduced motion. Data repaints stay at most 4 a second (MIN_PAINT_MS)
@@ -28,7 +29,7 @@ const CX = 800, HOR0 = 330, CAM = 300, FOC = 760, CH0 = 250, SKY = [930, 150];
 const elev = (x, z) => 26 * Math.sin(x / 210) * Math.cos(z / 260) + 14 * Math.sin((x + z) / 330);
 const RECENT_S = 60;                                         // "news in the last minute": found or changed within the last 60 s of the run clock
 const MIN_PAINT_MS = 250;                                    // at most 4 repaints a second
-const ALIVE_MS = 1000 / 24, NEAR = 40;                       // the idle motion's frame budget; nearer than NEAR the camera draws nothing
+const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30, NEAR = 40;   // frame budgets (pen ruling 28 Nov): idle 24 a second, a moving camera 30; nearer than NEAR the camera draws nothing
 const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
 const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.6 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -376,9 +377,14 @@ export function createScene(root, feed, ctx, opt) {
 
   // ---------- the camera's hands (opt.camera): drag turns, shift-drag moves, the wheel or a pinch zooms; a drag is never a click ----------
   let camRaf = 0, twRaf = 0, skipClick = false, drag = null, pinch0 = 0;
-  const pts = new Map(), narrow = window.matchMedia?.('(max-width: 1100px)');
+  const pts = new Map();
+  let camLast = 0;
   const viewName = () => Object.keys(VIEWS).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VIEWS[n][q]) < 1e-3)) || null;
-  function look() { if (!camRaf) camRaf = requestAnimationFrame(() => { camRaf = 0; paint(); labels(); }); }
+  function look() {                                          // a camera frame, at most 30 a second (CAM_MS); a change that comes sooner waits for the next one
+    if (camRaf) return;
+    const frame = (now) => { if (now - camLast < CAM_MS) { camRaf = requestAnimationFrame(frame); return; } camRaf = 0; camLast = now; paint(); labels(); };
+    camRaf = requestAnimationFrame(frame);
+  }
   function setCam(c) {
     Object.assign(cam, c);
     cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], ZOOM[1]);
@@ -432,8 +438,11 @@ export function createScene(root, feed, ctx, opt) {
     if (drag?.moved) skipClick = true;                        // the click that ends a drag picks nothing
     if (!pts.size) { drag = null; cv.style.cursor = 'grab'; } else pinch0 = pts.size > 1 ? spread() : 0;
   };
-  const onWheel = (e) => {                                   // the wheel zooms the wide view; a narrow page scrolls past the scene
-    if (!opt.camera || narrow?.matches || e.ctrlKey) return;
+  // pen ruling 28 Nov: the page never traps the wheel. A plain wheel scrolls the page (Live shows its hint once); Ctrl or Cmd +
+  // the wheel zooms (a trackpad pinch arrives as Ctrl + wheel)
+  const onWheel = (e) => {
+    if (!opt.camera) return;
+    if (!e.ctrlKey && !e.metaKey) { opt.wheelHint?.(); return; }
     e.preventDefault(); cancelAnimationFrame(twRaf); twRaf = 0;
     setCam({ k: cam.k * Math.exp(clamp(e.deltaY * (e.deltaMode === 1 ? 16 : 1), -200, 200) * .0012) });
   };

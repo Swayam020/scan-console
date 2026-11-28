@@ -82,6 +82,8 @@
 .at-pov button:focus-visible { outline: 2px solid var(--d3-live); outline-offset: 2px; }
 .at-hint { margin: 0; font: 500 11.5px var(--d3-mono); color: #8E97A1; background: rgb(4 6 13 / .6); padding: 3px 8px; border-radius: 6px; }
 .at-hint .touch { display: none; }
+.at-wheel { position: absolute; z-index: 4; left: calc(50% - 158px); bottom: 136px; transform: translateX(-50%); margin: 0; pointer-events: none; font: 500 13px var(--d3-mono); color: var(--ink); background: rgb(4 6 13 / .78); border: 1px solid var(--rule); padding: 6px 12px; border-radius: 8px; }
+.at-wheel[hidden] { display: none; }
 @media (pointer: coarse) { .at-hint .mouse { display: none; } .at-hint .touch { display: inline; } }
 @media (prefers-reduced-motion: reduce) { .at-pill.on i { animation: none; } }
 /* narrow: the scene keeps its picture, the cards sit under it */
@@ -95,6 +97,7 @@
   .at-scene.cam { touch-action: pan-y; }                    /* a narrow page still scrolls over the scene; a sideways drag turns it */
   .at-pov { top: 12px; right: 12px; bottom: auto; }
   .at-hint { display: none; }
+  .at-wheel { left: 50%; top: 396px; bottom: auto; }
 }
 /* the key's colour line (T07 review SHOULD-6): each level's light colour with its shape and word; no score is a warm grey, apart from low's blue */
 .at-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
