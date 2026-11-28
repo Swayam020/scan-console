@@ -626,7 +626,25 @@ let scanState = null;
 // not for the run this page already shows (P2b): the card is for a run the page is not showing (render, 26 Nov: after a
 // failed stop run.json reads stopped while the slot still holds the run, and the card linked the page to itself)
 const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && scanState.run_id !== boot.run?.id ? scanMod.runCard(scanState) : ''; };
-const showScanState = (st) => { scanState = st; drawScanCard(); };
+// SAFETY demo walk item 3 (28 Nov): a run over before any read saw it running (it finished, failed or was stopped at once)
+// was never opened: page.js's jumpOnce opens only a running run, so the page that started it kept the old run on every tab. The
+// frame follows a real run (its folder read: st.run) whose id first appears during this page's life: this console's own once the
+// state route says it ran, or another console's or a CLI's running on the shown site. Never on the first read (a page opened on an
+// older run, from History say, stays on it); this console's running run is jumpOnce's (the same once-per-run mark, so never twice).
+const runOf = (st) => (st && typeof st.run_id === 'string' && st.site && st.run
+  && ((st.here === true && st.phase === 'answered' && st.answer?.status === 'ran') || st.phase === 'running') ? st.run_id : null);
+let seenRun;                                                          // undefined until the first good read of the state route
+function followRun(st) {
+  const id = runOf(st);
+  if (seenRun === undefined || !id || id === seenRun) { if (seenRun === undefined || id) seenRun = id; return; }
+  seenRun = id;
+  if (st.phase === 'running' && st.here === true) return;            // jumpOnce opens it (its live dashboard)
+  if (st.phase === 'running' && st.site !== boot.site?.site) return;   // another site's run elsewhere: the Scan page's card says so
+  if (boot.site?.site === st.site && boot.run?.id === id) return;
+  try { const mark = `scan-run-opened:${id}`; if (sessionStorage.getItem(mark)) return; sessionStorage.setItem(mark, '1'); } catch { return; }
+  location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${location.hash}`);
+}
+const showScanState = (st) => { scanState = st; followRun(st); drawScanCard(); };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
 const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup,
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };

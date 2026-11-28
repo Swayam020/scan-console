@@ -103,7 +103,8 @@ REQUEST_API = re.compile(REQUEST_API.pattern + r"""|\bnew\s+Audio\b|\blocation\s
 # A UI file that really needs one of these gets its name here, with the reason. None does today.
 REQUEST_API_ALLOWED = {}
 # Exact statements a file may keep although the scan would flag them, with the reason.
-ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();"],      # the site picker reloads the page on the same origin with ?site=
+ALLOWED_SNIPPETS = {"frame.js": ["location.href = u.toString();",      # demo walk item 3: followRun opens a new run, same origin, same tab
+                                 "location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${location.hash}`);"],      # the site picker reloads the page on the same origin with ?site=
                     # P2-AFTER-START-26N, P2b: the Scan page opens this console's own run on the live dashboard once (same origin, a GET)
                     "page.js": ["location.assign('/ui?site=' + encodeURIComponent(st.site) + '&run=' + encodeURIComponent(st.run_id) + '#/dashboard');"],
                     # T03 (pen Q2): the Advanced form opens the run it started on the live dashboard, the same statement
