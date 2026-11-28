@@ -8,10 +8,14 @@ import { esc } from '/static/ui/model.js';
 const STEPS = ['Check network', 'Confirm', 'Scanning'];
 const KIND = { created: 'created', modified: 'modified' };
 // the clicks that answer the held engine answer, so they carry its id (P3-ANSWER-BIND-25N); `start` never does (B-1)
-const ANSWER_BOUND = ['confirm', 'choose', 'use_site', 'new_site'];
+const ANSWER_BOUND = ['confirm', 'choose', 'use_site', 'new_site', 'cancel'];   // cancel: #34, it drops the shown proposal
+// A1 (#32): the clicks that authorise a scan; one the server took starts the scan, so its start reads as that, never as step 1
+const AUTHORISING = ['confirm', 'use_site', 'new_site'];
+// ui-1 item 1: the top button's own word is this constant, never read from the template (which says "Checking…" until the first read)
+const TOP_WORD = 'Scan this network';
 const MAX_SQ = 1024;                     // squares drawn at most (a /14 in /24 blocks); the rest is counted
 let C = null;                            // the frame's page context (the form token)
-let topBtn = null, topLabel = null, topWord = '', onState = null, btnTimer = null;
+let topBtn = null, topLabel = null, onState = null, btnTimer = null;
 let pending = false;                     // a call is on its way: one click = one POST (QSPN-DRAFT-2)
 let calls = [];                          // what each call button of the shown screen posts (index = data-call)
 let building = [];                       // the calls of the screen being built; draw() makes them the shown ones
@@ -24,7 +28,11 @@ let refusedLine = '';                    // that refusal's own line from the ser
 // string detail, or no answer at all keeps the out-of-date screen as it was. One line, whitespace folded, capped, then esc()
 const STALE_LINE = 'This screen is out of date: ask again';
 const LINE_MAX = 200;
-let lastPhase = null, lastStopping = false, lastFailed = false;
+let lastPhase = null, lastStopping = false, lastFailed = false, lastSt = null;
+// A1 (#32): an authorising click the server took (2xx or slow). Until the run is seen live its start reads "Authorised. Starting
+// the scan…" at step 3; a start that ends before it is seen live says so at step 3 through the hold below, then shows the true
+// state. Cleared once the run is seen running, on any stop or failed stop, or once nothing is starting and no hold is on
+let launched = false;
 // SAFETY B1-scan r2 (review r1 MUST-1): on a real failed stop the engine exits, the slot frees and the state route reads idle with
 // no stop fields for up to TOOLS_GONE_WAIT (2 s, manager.py) before stop_failed is set. So the button and this page also follow
 // the Stop's own lines (the frame's test: ctx.stopFailed / ctx.stopping since T07b, else the same DOM test as frame.js), re-read
@@ -132,19 +140,30 @@ function refusalLine(r) {
 }
 // After a call: read the state once (a 409 running shows the Scanning card; a refused click shows its line or "out of date").
 // Anything but a 2xx or a slow answer is a refused click, a busy answer too.
-function afterCall(r) {
+function afterCall(r, action = '') {
   const ok = r === 'slow' || Boolean(r && typeof r === 'object' && r.status >= 200 && r.status < 300);
   clickRefused = !ok;
+  launched = ok && AUTHORISING.includes(action);
   refusedLine = ok ? '' : refusalLine(r);
   if (page) page.refresh(); else readButton();
 }
 async function onClick(e) {
+  const x = e.target.closest('[data-sc-cancel]');
+  if (x) { if (!x.disabled) cancel(); return; }
   const b = e.target.closest('[data-call]');
   if (!b || b.disabled) return;
   const fields = calls[Number(b.dataset.call)];
   if (!fields) return;
   const r = await send(fields);
-  if (r !== null) afterCall(r);
+  if (r !== null) afterCall(r, fields.action);
+}
+// #34 (SAFETY): Cancel drops the shown proposal on the server (action=cancel with its answer id: it launches nothing), then leaves
+// for Live as before, so Scan reopens on the true state. A refused or failed cancel changes nothing on the server, and Scan shows
+// that state (the proposal) when it is opened again. One click is one POST (send), never resent
+async function cancel() {
+  const r = await send({ action: 'cancel' });
+  if (r === null) return;
+  location.hash = '#/dashboard';
 }
 async function onTopClick() {
   const r = await send({ action: 'start' });
@@ -159,6 +178,7 @@ function publish(st) {
   const was = lastPhase;
   lastPhase = st?.phase || null;
   lastAsk = ['ask', 'choose'].includes(st?.answer?.status);
+  lastSt = st;
   lastFailed = st?.stop_failed === true || domFailed();
   // the state route's stopping holds in every phase (fail closed): the stop's finishing window can read idle with stopping (T08b r3)
   lastStopping = !lastFailed && (st?.stopping === true || domStopping());
@@ -167,7 +187,13 @@ function publish(st) {
   // nothing): any move from running or starting to idle or answered holds SETTLE_MS too, so the gap's stop_failed is still read
   // (a check that ends in a proposal, ask / choose, is no run: its confirm is a start, which the server refuses in the gap)
   else if (LIVE_PH.includes(was) && !LIVE_PH.includes(lastPhase) && !lastAsk) hold('check');
+  // A3 (ui-1, frame.js PAGE_CTX.stopConfirmed): a stop this console's manager answered 202 `stopped` (only once the engine is
+  // reaped, its tool groups are gone and run.json no longer reads running; a failure is set only on the other path, in the same
+  // locked step), and the shown run's feed has ended: no stop_failed can follow, so the hold ends now, not SETTLE_MS later.
+  // Exactly true only: a frame without the hook keeps the settle below
+  else if (stopSeen && C?.stopConfirmed?.() === true && st?.stopping !== true && st?.stop_failed !== true) { stopSeen = false; seenWhy = ''; cleanSince = 0; }
   else if (stopSeen) { cleanSince = cleanSince || Date.now(); if (Date.now() - cleanSince >= SETTLE_MS) { stopSeen = false; seenWhy = ''; } }
+  if (launched && (lastPhase === 'running' || lastFailed || seenWhy === 'stop' || (!LIVE_PH.includes(lastPhase) && !stopHeld()))) launched = false;
   ready = true;
   paint();
   if (onState) { try { onState(st); } catch (err) { console.warn('scan card', err); } }
@@ -177,9 +203,12 @@ function publish(st) {
 function paint() {
   observeStop();
   if (!topBtn) return;
-  const running = lastPhase === 'running', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
-  topBtn.disabled = !ready || pending || running || failed || stopping;
-  if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping ? holdWord() : running ? 'Scan running' : topWord;
+  const running = lastPhase === 'running', starting = lastPhase === 'starting', failed = lastFailed || domFailed(), stopping = !failed && stopHeld();
+  // A1 and ui-1 item 2 (B7): off while a call or a scan is starting (every start is refused then) and while a proposal is open
+  // (its own button authorises; this one would only check again), each with its own words; held until the first good read
+  topBtn.disabled = !ready || pending || running || starting || lastAsk || failed || stopping;
+  if (topLabel) topLabel.nodeValue = failed ? 'Stop not confirmed' : stopping || !ready ? holdWord() : running ? 'Scan running'
+    : starting ? (launched || lastSt?.here !== true || lastSt?.kind !== 'quickstart' ? 'Starting…' : 'Checking…') : lastAsk ? 'Waiting for your OK' : TOP_WORD;
 }
 // one observer on the Stop's lines: a change paints at once, then reads the state route (the page's loop when it is shown)
 function observeStop() {
@@ -208,10 +237,10 @@ export function wireButton(btn, ctx) {
   C = ctx; topBtn = btn; onState = typeof ctx?.onState === 'function' ? ctx.onState : null;
   style();
   topLabel = [...btn.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()) || null;
-  topWord = topLabel ? topLabel.nodeValue : '';
   wiredAt = Date.now();
   btn.disabled = true;                  // SHOULD-1: held until the first good read (the template may start it disabled; this sets it from the first read)
   btn.addEventListener('click', onTopClick);
+  paint();                              // ui-1 item 1: "Checking…", off, from the wiring on: no flash of the start word before the first read
   readButton();
 }
 
@@ -224,7 +253,7 @@ function progressWords(run) {
   if (run.step != null && run.steps != null) parts.push('step ' + run.step + ' of ' + run.steps);
   if (run.step_name != null) parts.push(String(run.step_name));
   if (run.step_over === true) parts.push('this step is taking longer than estimated');
-  else if (run.step_pct != null) parts.push('this step about ' + run.step_pct + ' % (estimate)');
+  else if (run.step_pct != null) parts.push(Number(run.step_pct) === 0 ? 'this step has just started' : 'this step about ' + run.step_pct + '% (estimate)');
   return parts.join(', ');
 }
 // a run started elsewhere (here false: another console's, a CLI run): what it is doing and how to stop it by hand;
@@ -296,23 +325,30 @@ function jumpOnce(st) {
 }
 
 // ---------- the screens ----------
+// A1 (#32): the hold after an authorised start that ended before it was seen live (a run-ended 'Checking…' hold, no stop in it)
+const launchHold = (st) => launched && st?.phase !== 'running' && st?.phase !== 'starting' && stopHeld() && holdWord() === 'Checking…';
+// A6 (#33): how a saved run ended, as the stepper's small word under "Scanning"
+const ENDED_WORD = { stopped: 'stopped', interrupted: 'interrupted', failed: 'failed' };
 function stepOf(st, refused) {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
-  if (st?.stop_failed === true || domFailed() || (ph !== 'running' && stopHeld())) return { cur: 0, stop: false };     // NIT-3
+  if (st?.stop_failed === true || domFailed()) return { cur: 0, stop: false };
+  if (launchHold(st)) return { cur: 3, stop: false };                    // A1: authorised, the scan's own step
+  if (ph !== 'running' && stopHeld()) return { cur: 0, stop: false };     // NIT-3
   if (ph === 'running') return { cur: 3, stop: false };
-  if (ph === 'starting') return { cur: 1, stop: false };
+  if (ph === 'starting') return { cur: launched ? 3 : 1, stop: false };   // A1: an authorised start is step 3, never step 1 again
   if (refused) return { cur: 2, stop: false };
   if (ph !== 'answered') return { cur: 0, stop: false };
   if (!a) return { cur: 1, stop: true };
   if (s === 'ask') return { cur: 2, stop: false };
   if (s === 'choose') return { cur: 1, stop: false };
-  if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : st.run ? { cur: 4, stop: false }
-    : { cur: 3, stop: true };                        // NEXT 172 (2): no saved state: Scanning stopped, never every step done
+  // A6 (#33): every step done only for a run that finished; a stopped, interrupted or failed one stops at Scanning, with its word
+  if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : st.run && st.run.state === 'done' ? { cur: 4, stop: false }
+    : { cur: 3, stop: true, word: st.run ? ENDED_WORD[st.run.state] || 'ended' : 'stopped' };   // NEXT 172 (2): no saved state: Scanning stopped
   return { cur: 1, stop: true };                      // refused: step 1 stopped
 }
 function stepsHTML(st, refused) {
   const p = stepOf(st, refused);
-  return `<ol class="sc-steps" aria-label="Steps">${each(STEPS, (w, i) => `<li data-s="${i + 1 < p.cur ? 'done' : i + 1 === p.cur ? (p.stop ? 'stopped' : 'now') : 'todo'}"${i + 1 === p.cur ? ' aria-current="step"' : ''}><span class="sc-n">${esc(i + 1)}</span>${esc(w)}${i + 1 === p.cur && p.stop ? '<small>stopped</small>' : ''}</li>`)}</ol>`;
+  return `<ol class="sc-steps" aria-label="Steps">${each(STEPS, (w, i) => `<li data-s="${i + 1 < p.cur ? 'done' : i + 1 === p.cur ? (p.stop ? 'stopped' : 'now') : 'todo'}"${i + 1 === p.cur ? ' aria-current="step"' : ''}><span class="sc-n">${esc(i + 1)}</span>${esc(w)}${i + 1 === p.cur && p.stop ? `<small>${esc(p.word || 'stopped')}</small>` : ''}</li>`)}</ol>`;
 }
 function screenHTML(st, refused, line = '') {
   const ph = st?.phase, a = st?.answer, s = a && a.status;
@@ -320,8 +356,8 @@ function screenHTML(st, refused, line = '') {
   // ^ a failed stop's tool lives on or cannot be checked (O-1): every start is refused, so no start button (P2 final I-2); the slot
   // can still read "running", or idle with no stop fields (r2: the gap after the engine exits): never any other screen over it.
   // A stop still under way (or inside that gap) shows its own card, never a start
-  if (ph !== 'running' && ph !== 'starting' && stopHeld()) return stoppingScreen(holdWord());
-  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? startingScreen(st) : refused ? staleScreen(line) : ph !== 'answered' ? startScreen()
+  if (ph !== 'running' && ph !== 'starting' && stopHeld()) return launchHold(st) ? launchingScreen(false) : stoppingScreen(holdWord());
+  return ph === 'running' ? runCard(st, true) : ph === 'starting' ? (launched ? launchingScreen(true) : startingScreen(st)) : refused ? staleScreen(line) : ph !== 'answered' ? startScreen()
     : !a ? noAnswerScreen(st) : s === 'ask' && a.cover != null ? coverScreen(a) : s === 'ask' ? askScreen(a) : s === 'choose' ? chooseScreen(a)
       : s === 'ran' ? ranScreen(st) : refusedScreen(a);
 }
@@ -331,6 +367,13 @@ function screenHTML(st, refused, line = '') {
 function startingScreen(st) {
   const here = Boolean(st && st.here === true);
   return `<section class="panel sc-msg sc-starting${here && st.kind === 'quickstart' ? ' sc-hz' : ''}"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</h2>${here && st.kind === 'quickstart' ? "<p class=\"steel\">Reads this machine's own address, network and gateway. Nothing is scanned yet.</p>" : ''}<p class="sc-dots" aria-hidden="true"><i></i><i></i><i></i></p></div></section>`;
+}
+// A1 (#32): a start the operator authorised, from the click until its run is seen live (on: Live opens then, jumpOnce), or, when
+// it ended before that, the run-ended hold after it (the true state shows once the hold is over). No call button in either
+function launchingScreen(on) {
+  return on
+    ? '<section class="panel sc-msg sc-starting" data-testid="launching"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Authorised. Starting the scan…</h2><p>Live opens as soon as the scan begins.</p></div></section>'
+    : '<section class="panel sc-msg sc-starting" data-testid="launch-ended"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>Authorised. Checking how the scan started…</h2><p>The scan is no longer starting. What happened shows here in a moment.</p></div></section>';
 }
 // a stop under way, or just over and not yet confirmed either way: no call button
 function stoppingScreen(word) {
@@ -396,6 +439,8 @@ function refusedScreen(a) {
 function chooseScreen(a) {
   return `<section class="panel sc-msg sc-choose"><div class="panel-h"><h2>Pick the network to scan</h2></div><div class="panel-b"><p class="steel">This machine is on ${esc(list(a.choices).length)} ${list(a.choices).length === 1 ? 'network' : 'networks'}.${list(a.choices).length > 1 ? ` Each button scans one and leaves out the ${list(a.choices).length === 2 ? 'other' : 'others'}.` : ''}</p></div><div class="panel-b sc-choices">${each(a.choices, (ch) => callBtn((ch || {}).cidr, { action: 'choose', cidr: (ch || {}).cidr }, 'sc-choice', list((ch || {}).remove).length ? ['leaves out', list(ch.remove).join(', ')].join(' ') : ''))}</div></section>`;
 }
+// A6 (#33): how the run ended, in feed.js's words (Home's "stopped before it finished"), never every step done or a report promised
+const ENDED_LINE = { stopped: 'The scan was stopped before it finished.', interrupted: 'The scan was interrupted before it finished.', failed: 'The scan could not finish.' };
 function ranScreen(st) {
   const a = st.answer;
   // NEXT 172 (2): the engine exited before it saved this run's first state (an answered slot runs no engine; st.run is null with
@@ -403,7 +448,12 @@ function ranScreen(st) {
   // SHOULD: a run.json made unreadable later is not a scan that "did not start"). The slot is free, so a new scan is offered,
   // the same call as the start screen's. "Open the report" opens Reports (rehearsal 3: with no route it opened Home)
   if (!st.run) return notStartedScreen();
-  return st.run && st.run.state === 'running' ? runCard(st, true) : `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(st.run ? st.run.site_name : a.site)}</h2><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}#/reports">Open the report</a></div></div></section>`;
+  if (st.run.state === 'running') return runCard(st, true);
+  // A6 (#33): a finished run opens its report and offers the next scan; any other end says how it ended, that what it found is
+  // partial (its live view shows it), and offers a new scan (the start screen's call): never "Open the report" over no report
+  return st.run.state === 'done'
+    ? `<section class="panel sc-msg" data-testid="ran-done"><div class="panel-b"><h2>${esc(st.run.site_name)}</h2><p>The scan finished.</p><div class="row sc-actions"><a class="btn primary" href="/ui?site=${esc(encodeURIComponent(a.site ?? ''))}#/reports">Open the report</a>${callBtn('Scan again', { action: 'start' })}</div></div></section>`
+    : `<section class="panel sc-msg" data-testid="ran-ended"><div class="panel-b"><h2>${esc(st.run.site_name)}</h2><p>${esc(ENDED_LINE[st.run.state] || 'The scan ended before it finished.')} What it found is partial.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}<a class="btn" href="${liveHref(st)}">See what it found</a></div></div></section>`;
 }
 function notStartedScreen() {
   return `<section class="panel sc-msg sc-bad" data-testid="not-started"><div class="panel-b"><h2>This scan could not be read</h2><p>The scan engine stopped before this scan's state could be read.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
@@ -411,12 +461,45 @@ function notStartedScreen() {
 function banners(a) {
   return `${list(a.asked_again).length ? `<div class="sc-banner" role="status">${each(a.asked_again, (line) => `<p>${esc(line)}</p>`)}</div>` : ''}${a.widened ? `<div class="sc-banner"><p>was <span class="mono">${esc(list(a.widened.was).join(', '))}</span> → now <span class="mono">${esc(a.widened.now)}</span></p></div>` : ''}`;
 }
+// D-24a (SAFETY wording, demo walk B9): the agreement's intensity line is engine keys and numbers (authorisation.py: "port_rate
+// 1000, … (the scale preset)"). It reads in plain words: each key's words from this fixed table, with the engine's own number,
+// in the table's order, then the engine's line itself, verbatim, under it for analysts. A key not in the table, a number that is
+// not a whole one above 0, a repeated key, a preset not named here or a line in any other shape gives '' (the row is the engine's
+// line alone, as before): nothing is dropped, guessed or reworded beyond the table
+const SPEED_KEYS = {
+  port_rate: ['Port checks', 'up to ', ' packets a second in all'],
+  port_device_rate: ['Port checks', 'up to ', ' a second per device'],
+  versions_parallel: ['Version checks', '', ' devices at once'],
+  web_rps: ['Web checks', 'up to ', ' requests a second in all'],
+  web_device_rps: ['Web checks', 'up to ', ' a second per device'],
+  web_devices_parallel: ['Web checks', '', ' devices at once'],
+  web_concurrency: ['Web checks', '', ' at a time on each device'],
+  tls_parallel: ['TLS checks', '', ' devices at once'] };
+const SPEED_PRESET = { scale: 'Default speed (the scale preset).', today: 'Turned-down speed (the today preset).' };
+function speedWords(v) {
+  const tail = ' preset)', cut = v.lastIndexOf(' (the ');
+  if (cut < 0 || !v.endsWith(tail) || !Object.hasOwn(SPEED_PRESET, v.slice(cut + 6, v.length - tail.length))) return '';
+  const got = {};
+  for (const part of v.slice(0, cut).split(', ')) {
+    const kv = part.split(' '), n = Number(kv[1]);
+    if (kv.length !== 2 || !Object.hasOwn(SPEED_KEYS, kv[0]) || Object.hasOwn(got, kv[0]) || String(n) !== kv[1] || !Number.isInteger(n) || n < 1) return '';
+    got[kv[0]] = kv[1];
+  }
+  const groups = [];
+  for (const [k, w] of Object.entries(SPEED_KEYS)) {
+    if (!Object.hasOwn(got, k)) continue;
+    const g = groups.find((x) => x[0] === w[0]) || groups[groups.push([w[0], []]) - 1];
+    g[1].push(w[1] + got[k] + w[2]);
+  }
+  return groups.length ? [SPEED_PRESET[v.slice(cut + 6, v.length - tail.length)], ...groups.map((g) => g[0] + ': ' + g[1].join(', ') + '.')].join(' ') : '';
+}
 // one row per screen line, verbatim: a line that is not indented is a heading, whole; an indented line is split at its
 // first ":" for layout, and one with no ":" is a full-width row with no key (never a heading)
 function lineRow(line) {
   const s = String(line ?? ''), t = s.trim(), ind = s.trimStart() !== s, cut = s.indexOf(':'), kv = ind && cut >= 0;
   const k = kv ? s.slice(0, cut).trim() : '', v = kv ? s.slice(cut + 1).trim() : t;
   return t.startsWith('token:') ? `<div class="sc-row sc-code"><span class="sc-k">check code</span><span class="sc-v"><span class="mono">${esc(t.slice(6).trim())}</span><small>It covers the network, the site, the gateway, the never-touched and fragile lists, the speed, the statement and the form version.</small></span></div>`
+    : k === 'intensity' && speedWords(v) ? `<div class="sc-row sc-sub sc-speed"><span class="sc-k">${esc(k)}</span><span class="sc-v">${esc(speedWords(v))}<details><summary>engine values</summary><span class="mono">${esc(v)}</span></details></span></div>`
     : `<div class="sc-row ${ind ? (kv ? 'sc-sub' : 'sc-sub sc-nokey') : 'sc-top'}">${kv ? `<span class="sc-k">${esc(k)}</span>` : ''}<span class="sc-v">${esc(v)}</span></div>${k === 'discover estimate' ? '<p class="sc-note">The full scan time depends on how many devices are found</p>' : ''}`;
 }
 function agreement(sc) {
@@ -446,14 +529,14 @@ function askScreen(a) {
 function confirmBar(sc) {
   const words = statementOf(sc);
   return `<section class="sc-agree">${words ? `<p class="sc-statement">${esc(words)}</p>` : ''}<div class="row sc-actions">
-    ${typeof sc.token === 'string' && sc.token && list(sc.lines).length > 0 ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<a class="btn ghost" href="#/dashboard" data-sc-cancel>Cancel</a></div></section>`;
+    ${typeof sc.token === 'string' && sc.token && list(sc.lines).length > 0 ? callBtn('I am authorised: scan this network', { action: 'confirm', ack: sc.token }, 'primary') : ''}<button type="button" class="btn ghost" data-sc-cancel>Cancel</button></div></section>`;
 }
 // the cover ask (QSPN-LIST-25N): the lines as always, then one card per covering site; no confirm of the page's own
 function coverScreen(a) {
   const sc = a.screen || {};
   return `${banners(a)}<section class="panel sc-list"><div class="panel-h"><h2 data-sc-head tabindex="-1">What you are agreeing to</h2></div><div class="panel-b">${agreement(sc)}</div></section>
     <div class="sc-covers">${each(a.cover, (item) => coverCard(item || {}))}</div>
-    <div class="row sc-actions">${a.cover_new != null ? callBtn('Make a new site for this network', { action: 'new_site' }) : ''}<a class="btn ghost" href="#/dashboard" data-sc-cancel>Cancel</a></div>`;
+    <div class="row sc-actions">${a.cover_new != null ? callBtn('Make a new site for this network', { action: 'new_site' }) : ''}<button type="button" class="btn ghost" data-sc-cancel>Cancel</button></div>`;
 }
 // every field from the cover item itself (QSPN-FIELDS-25N)
 function coverCard(item) {
