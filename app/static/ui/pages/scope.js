@@ -18,6 +18,10 @@ export function mount(host, feed, ctx) {
   const inAny = (ip, rs) => { const v = toInt(ip); return rs.some((r) => v >= r.lo && v <= r.hi); };
   const PROBES = [['Discovery', true], ['Port listing', true], ['Versions', false], ['SMB', false], ['Web', false], ['TLS', false], ['SSH', false]];   // report.py NOT_PROBED
   const MAX_GRIDS = 4;
+  // sweep 2 #25: config/rules.yml's fragile signature ids (a family, or its prefix) in plain words
+  const SIG_WORDS = [['printer', 'Looks like a printer'], ['camera', 'Looks like a camera or recorder'], ['ot-ics', 'Industrial control equipment'],
+    ['medical', 'Medical equipment'], ['hypervisor', 'Virtual machine host'], ['bmc', 'Server management card'], ['power', 'UPS or power unit'],
+    ['voip', 'Desk phone'], ['network-bgp', 'Router'], ['network', 'Network equipment'], ['embedded', 'Small embedded device']];
 
   function render() {
     const s = feed.state, live = s.phase.live;
@@ -76,11 +80,18 @@ export function mount(host, feed, ctx) {
     // there was not judged by this run: it is fragile by the site's list
     const whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;
     const whyOf = (v) => { const ip = [v.ip, ...(v.record?.ips || [])].find((i) => typeof whys[i] === 'string'); return ip ? whys[ip] : null; };
-    const whyCell = (v) => (whys ? `<td>${whyOf(v) ? esc(whyOf(v)) : '<span class="steel">On the site\'s fragile list</span>'}</td>` : '');
+    // sweep 2 #25 (28 Nov): the engine's reason ran nine lines at 390 wide; the cell says it in plain words from the signature it
+    // matched (config/rules.yml fragile ids; a site's own: "Judged fragile by the scanner"), the full reason one tap away
+    const sigs = sc.fragile_sig && typeof sc.fragile_sig === 'object' ? sc.fragile_sig : {};
+    const plainOf = (v) => { const ip = [v.ip, ...(v.record?.ips || [])].find((i) => typeof whys[i] === 'string'); const g = ip ? sigs[ip] : null;
+      return (typeof g === 'string' && SIG_WORDS.find(([pre]) => g === pre || g.startsWith(`${pre}-`))?.[1]) || 'Judged fragile by the scanner'; };
+    const whyCell = (v) => (whys ? `<td>${whyOf(v) ? `<details class="scp-why"><summary>${esc(plainOf(v))}</summary><span class="small steel">${esc(whyOf(v))}</span></details>` : '<span class="steel">On the site\'s fragile list</span>'}</td>` : '');
+    // sweep 2 #25: a device no rule could name but whose network card maker is known says the maker, not "Not identified yet"
+    const kindOf = (v) => ((!v.role || v.role === 'unknown') && v.vendor ? `Network card by ${v.vendor}` : roleLabel(v));
     const table = !known ? `<div class="scp-none">${NA}</div>` : !judged
       ? `<div class="scp-none">Not judged yet: the scanner judges a host after the ports stage. Until then every device gets discovery and port listing only.</div>`
       : !frag.length ? `<div class="scp-none">No fragile devices${live ? ' so far' : ' in this scan'}.</div>`
-        : `<table class="t scp-t"><thead><tr><th>Device</th><th>Kind</th>${whys ? '<th>Why fragile</th>' : ''}<th>Probes</th></tr></thead><tbody>${list.map((v) => `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><b>${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${esc(roleLabel(v))}</td>${whyCell(v)}<td><span class="scp-ports">Ports only</span></td></tr>`).join('')}</tbody></table>`;
+        : `<table class="t scp-t"><thead><tr><th>Device</th><th>Kind</th>${whys ? '<th>Why fragile</th>' : ''}<th>Probes</th></tr></thead><tbody>${list.map((v) => `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><b>${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${esc(kindOf(v))}</td>${whyCell(v)}<td><span class="scp-ports">Ports only</span></td></tr>`).join('')}</tbody></table>`;
     const right = `<section class="scp-card scp-frag"><div class="scp-card-h"><h2>Fragile devices</h2><span class="scp-chip frag">${!known ? 'not available' : judged ? `${fmt(frag.length)} found` : nc}</span></div>${table}
       <div class="scp-foot">${known && judged && frag.length > 7 ? `<button class="btn small" id="scp-all">${showAll ? 'Show fewer' : `Show all ${fmt(frag.length)}`}</button>` : ''}${known && judged && frag.length ? '<span class="steel">Select a device to open it.</span>' : ''}<span class="quiet scp-later">Adding a device to this list will come in Settings (planned)</span></div></section>
       <div class="scp-pair"><section class="scp-card"><div class="scp-card-h"><h2>What a fragile device gets</h2></div><div class="scp-probes">${PROBES.map(([p, ok]) => `<span class="scp-probe ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'} ${p}</span>`).join('')}</div>
@@ -94,8 +105,10 @@ export function mount(host, feed, ctx) {
       ${strip}<div class="scp-cols"><div><p class="scp-label">What this site may scan</p>${left}</div><div><p class="scp-label">Devices we never probe</p>${right}</div></div></div>`;
     if (html === last) return; last = html; host.innerHTML = html;
   }
-  const onClick = (e) => { if (e.target.closest('#scp-all')) { showAll = !showAll; render(); return; } const tr = e.target.closest('tr[data-dev]'); if (tr) ctx.openDevice(tr.dataset.dev); };
-  const onKey = (e) => { const tr = e.target.closest('tr[data-dev]'); if (tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); ctx.openDevice(tr.dataset.dev); } };
+  // #25: a tap on the reason opens it, not the drawer: the frame's document handler opens a [data-dev] row's drawer (and its
+  // preventDefault would keep the <details> shut), so the click stops here
+  const onClick = (e) => { if (e.target.closest('#scp-all')) { showAll = !showAll; render(); return; } if (e.target.closest('.scp-why')) { e.stopPropagation(); return; } const tr = e.target.closest('tr[data-dev]'); if (tr) ctx.openDevice(tr.dataset.dev); };
+  const onKey = (e) => { if (e.target.closest('.scp-why')) return; const tr = e.target.closest('tr[data-dev]'); if (tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); ctx.openDevice(tr.dataset.dev); } };
   host.addEventListener('click', onClick); host.addEventListener('keydown', onKey);
   let dirty = false;
   const offs = ['device', 'update', 'reset', 'done'].map((ev) => feed.on(ev, () => { dirty = true; }));
