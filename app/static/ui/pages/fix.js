@@ -34,7 +34,7 @@ export function mount(host, feed, ctx) {
     const notes = [];
     if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(whyNot(ctx, model, s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
     if (fragile) notes.push(!fragileInPlan ? `${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`
-      : `${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no vulnerability fixes are listed for ${fragile === 1 ? 'it' : 'them'}. ${fragileInPlan === fragile ? (fragile === 1 ? 'It is' : `All ${fragile} are`) : `${fragileInPlan} ${fragileInPlan === 1 ? 'is' : 'are'}`} in the plan only through what ${fragileInPlan === 1 ? 'its open ports show' : 'their open ports show'}.`);
+      : `${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no vulnerability fixes are listed for ${fragile === 1 ? 'it' : 'them'}. ${fragileInPlan === fragile ? (fragile === 1 ? 'It is' : fragile === 2 ? 'Both are' : `All ${fragile} are`) : `${fragileInPlan} ${fragileInPlan === 1 ? 'is' : 'are'}`} in the plan only through what ${fragileInPlan === 1 ? 'its open ports show' : 'their open ports show'}.`);
     const html = `<div class="fx-grid"><div class="fx-main">${view.head(d, k)}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
       <section class="fx-plan" aria-label="The plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">

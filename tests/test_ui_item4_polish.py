@@ -46,3 +46,11 @@ def test_history_first_ticks_wait_for_the_first_slot_read_on_every_view():
     assert hi.count("const tick = () => {") == 1
     assert "const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };" in hi
     assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute(); tick();" in hi
+
+
+def test_history_phone_table_wraps_how_it_ended():
+    """review SHOULD (8d1f2d39): a long 'How it ended' (stop not confirmed + reason) must wrap on a phone, never widen the table."""
+    css = (UI / "pages" / "history.css").read_text()
+    phone = css[css.index("@media (max-width: 560px)"):]
+    assert ".pg-history .hi-t td:nth-child(3)" in phone and "white-space: normal;" in phone
+    assert "td:nth-child(3) { display: none" not in phone and "td:nth-child(3), .pg-history .hi-t th:nth-child(7)" not in phone
