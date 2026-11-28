@@ -26,7 +26,7 @@ def _fn(text, name):
 
 def test_only_the_start_screen_and_this_consoles_own_check_get_the_landscape():
     page = _code(PAGE.read_text())
-    assert page.count("sc-hz") == 4                       # the 2 screens + the 2 reads of which one is shown
+    assert page.count("sc-hz") == 5                       # the 3 screens + the 2 reads of which one is shown
     start = _fn(page, "startScreen")
     assert '<section class="panel sc-msg sc-start sc-hz">' in start
     assert ("<p>One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.</p>"
@@ -34,8 +34,22 @@ def test_only_the_start_screen_and_this_consoles_own_check_get_the_landscape():
     starting = _fn(page, "startingScreen")
     assert "sc-starting${here && st.kind === 'quickstart' ? ' sc-hz' : ''}" in starting   # "A scan is starting (outside ...)": plain
     for plain in ("stoppingScreen", "stopFailedScreen", "notStartedScreen", "askScreen", "coverScreen", "chooseScreen", "staleScreen",
-                  "firstRunScreen", "scanningCard", "runCard"):
+                  "scanningCard", "runCard"):
         assert "sc-hz" not in _fn(page, plain), plain
+
+
+def test_the_first_run_screen_gets_the_landscape_with_its_words_and_one_button():
+    """Swayam "Ok" 28 Nov 09:2x (frame item2/frame-b-first-run.png): the same words, the 4 steps, the side panel; the one call
+    button and the Advanced link move out of step 2 to the middle, under the lede; the button is the page's own callBtn, gated
+    by the page as before (scanmirror.js is the empty views' [data-scan-now] button on the other tabs, not this one)."""
+    first = _fn(_code(PAGE.read_text()), "firstRunScreen")
+    assert '<div class="sc-first sc-hz"><div class="sc-first-main">' in first
+    lede = '<p class="sc-lede">Four steps. The scanner does the finding; you confirm what it may scan, then read what it found.</p>'
+    go = ("<div class=\"row sc-actions\">${callBtn('Scan this network', { action: 'start' }, 'primary')}"
+          '<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div>')
+    assert first.index(lede) < first.index(go) < first.index('<ol class="sc-flow">')
+    assert first.count("callBtn(") == 1 and "data-scan-now" not in first
+    assert "<p>${esc(f[1])}</p></div></li>`)}</ol>" in first                  # no step holds a button now
 
 
 def test_the_backdrop_follows_the_screen_and_goes_with_the_page():
