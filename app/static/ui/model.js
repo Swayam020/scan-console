@@ -190,6 +190,7 @@ export let clientText = (s) => String(s ?? '');
 if (!ON_LAN) { try { clientText = (await import('/static/ui/analyst/toolwords.js')).clientText; } catch { /* keep the identity */ } }
 /** What to do about one row: the one fixed line (the product is the group the fix applies to, see fixTarget). */
 export const FIX_LINE = 'Update the affected product to a version that fixes this CVE.';
+export const FIX_LINE_MANY = 'Update the affected product to a version that fixes these CVEs.';   // item 4 #23: a plan fix that clears more than one
 export const fixFor = (_row, _product) => FIX_LINE;
 /** What a fix applies to: the product, so one fix groups every CVE of that product. */
 export const fixTarget = (_row, product) => product || 'the affected software';
