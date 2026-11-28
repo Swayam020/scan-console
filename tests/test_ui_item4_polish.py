@@ -45,7 +45,11 @@ def test_history_first_ticks_wait_for_the_first_slot_read_on_every_view():
     hi = _code((UI / "pages" / "history.js").read_text())
     assert hi.count("const tick = () => {") == 1
     assert "const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };" in hi
-    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute(); tick();" in hi
+    # redo() ticks again once the hold signal moves (NEXT 201 put its reread() between: pin the order, not the exact line)
+    redo = hi[hi.index("const redo = () => {"):]
+    redo = redo[:redo.index("\n")]
+    assert "if (gone || holdSig() === sig) return; sig = holdSig();" in redo
+    assert redo.index("sig = holdSig();") < redo.index("compute();") < redo.index("tick();")
 
 
 def test_history_phone_table_wraps_how_it_ended():
