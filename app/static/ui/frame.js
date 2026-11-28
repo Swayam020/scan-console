@@ -626,23 +626,30 @@ let scanState = null;
 // not for the run this page already shows (P2b): the card is for a run the page is not showing (render, 26 Nov: after a
 // failed stop run.json reads stopped while the slot still holds the run, and the card linked the page to itself)
 const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && scanState.run_id !== boot.run?.id ? scanMod.runCard(scanState) : ''; };
-// SAFETY demo walk item 3 (28 Nov): a run over before any read saw it running (it finished, failed or was stopped at once)
-// was never opened: page.js's jumpOnce opens only a running run, so the page that started it kept the old run on every tab. The
-// frame follows a real run (its folder read: st.run) whose id first appears during this page's life: this console's own once the
-// state route says it ran, or another console's or a CLI's running on the shown site. Never on the first read (a page opened on an
-// older run, from History say, stays on it); this console's running run is jumpOnce's (the same once-per-run mark, so never twice).
-const runOf = (st) => (st && typeof st.run_id === 'string' && st.site && st.run
-  && ((st.here === true && st.phase === 'answered' && st.answer?.status === 'ran') || st.phase === 'running') ? st.run_id : null);
-let seenRun;                                                          // undefined until the first good read of the state route
+// SAFETY demo walk item 3 (28 Nov; review d4bb3bf9 MUST-1, SHOULD-2, NIT-2): a run over before any read saw it running (it
+// finished, failed or was stopped at once) was never opened: page.js's jumpOnce opens only a running run, so the page that started
+// it kept the old run on every tab. The frame follows a real run (its folder read: st.run), never on the first read (a page opened
+// on an older run stays on it), once per run (jumpOnce's sessionStorage mark), to the same top-level tab:
+// - this console's own run once the state route says it ran, only when the read before it was this console's own call in progress
+//   (starting, running, or its proposal: ask / choose): a held answer that comes back after an outside run is no new run;
+// - another console's or a CLI's run running on the shown site, its id not the read before's.
+// This console's own running run is jumpOnce's (on the Scan page, where every start lands: onTopClick goes to #/scan).
+const ownCall = (st) => Boolean(st && st.here === true && (st.phase === 'starting' || st.phase === 'running'
+  || (st.phase === 'answered' && ['ask', 'choose'].includes(st.answer?.status))));
+function followTarget(st, prev) {
+  if (!prev || !st || typeof st.run_id !== 'string' || !st.run_id || !st.site || !st.run) return null;
+  if (st.phase === 'answered') return st.here === true && st.answer?.status === 'ran' && ownCall(prev) ? st.run_id : null;
+  if (st.phase !== 'running' || st.here === true || st.run_id === prev.run_id) return null;
+  return st.site === boot.site?.site ? st.run_id : null;               // another site's run elsewhere: the Scan page's card says so
+}
+let prevRead = null;                                                  // the last good read of the state route (null: none yet)
 function followRun(st) {
-  const id = runOf(st);
-  if (seenRun === undefined || !id || id === seenRun) { if (seenRun === undefined || id) seenRun = id; return; }
-  seenRun = id;
-  if (st.phase === 'running' && st.here === true) return;            // jumpOnce opens it (its live dashboard)
-  if (st.phase === 'running' && st.site !== boot.site?.site) return;   // another site's run elsewhere: the Scan page's card says so
-  if (boot.site?.site === st.site && boot.run?.id === id) return;
+  const id = followTarget(st, prevRead);
+  prevRead = st;
+  if (!id || (boot.site?.site === st.site && boot.run?.id === id)) return;
   try { const mark = `scan-run-opened:${id}`; if (sessionStorage.getItem(mark)) return; sessionStorage.setItem(mark, '1'); } catch { return; }
-  location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${location.hash}`);
+  const tab = (/^#\/[a-z]+/.exec(location.hash) || [''])[0];         // a top-level tab only: never a route tied to the old run
+  location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${tab}`);
 }
 const showScanState = (st) => { scanState = st; followRun(st); drawScanCard(); };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------

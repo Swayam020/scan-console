@@ -552,9 +552,8 @@ def test_safety_next162_c_the_scan_button_ships_off_and_only_its_first_good_read
     assert ("    scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> "
             "Reload to try again.')); }") in frame
     assert frame.count("scan.disabled = false") == 1 and "scan-btn').disabled = false" not in frame
-    # demo walk item 1 (28 Nov): nothing reads ready before the first read: the template's words are "Checking…", and the frame's
-    # load-failure fallback renames it before it frees it (never "Checking…" on a clickable button)
-    assert '<path d="m20 20-3.5-3.5"/></svg>Checking…</button>{% else %}' in shell and "Scan this network</button>" not in shell
+    # demo walk item 1 (28 Nov): the frame's load-failure fallback renames the label before it frees it, so whatever the template's
+    # words ("Checking…" ships in ui-2's page.js commit, with the topWord constant), a clickable button never reads as the hold word
     assert ("  else if (scan) { const w = [...scan.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()); "
             "if (w) w.nodeValue = 'Scan page not loaded';\n    scan.disabled = false;") in frame
 
