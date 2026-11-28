@@ -249,3 +249,64 @@
 .adv-form .notice-warn { background: var(--warn-bg); border: 1px solid var(--warn); }
 .adv-form .notice-bad { background: var(--bad-bg); border: 1px solid var(--bad); }
 .adv-form .notice-errors { font-weight: 650; }
+
+/* UI polish item 2, A Horizon (Swayam's pick 28 Nov; frames ui-polish/item2/A-horizon-{1,2}): the start screen and "Checking
+   this machine's network" centre over the empty night landscape (horizon.js, a canvas behind the page, which fills the page's
+   own box, so nothing is fixed or sticky). Words, steps and buttons are the same; every other screen keeps the plain layout.
+   A veil keeps the words readable over the moving ground. Colours from tokens.css only. */
+.sc-page.hz-on { position: relative; isolation: isolate; max-width: none; min-height: calc(100vh - var(--d3-band-h)); align-items: center; justify-content: center; text-align: center; gap: 28px; padding-top: 40px; padding-bottom: 140px; }
+.sc-page.hz-on .sc-horizon { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -2; pointer-events: none; }
+.sc-page.hz-on::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(ellipse 560px 320px at 50% 46%, color-mix(in srgb, var(--d3-carbon) 72%, transparent), color-mix(in srgb, var(--d3-carbon) 30%, transparent) 60%, transparent); }
+.sc-page.hz-on .sc-head { flex-direction: column; gap: 26px; }
+.sc-page.hz-on .sc-steps-host { order: -1; }
+.sc-page.hz-on .sc-steps { justify-content: center; }
+.sc-page.hz-on .sc-head h1 { font-size: clamp(3rem, 6vw, 5.25rem); line-height: 1; letter-spacing: -.02em; text-shadow: 0 2px 30px color-mix(in srgb, var(--d3-carbon) 70%, transparent); }
+.sc-page.hz-on .sc-adv { display: none; }
+.sc-page.hz-on .sc-body { width: 100%; max-width: 760px; }
+.sc-page .sc-hz { background: none; border: 0; box-shadow: none; }
+.sc-page .sc-hz .panel-b { padding: 0; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.sc-page .sc-start.sc-hz p { font-size: 1.125rem; line-height: 1.5; max-width: 560px; color: var(--steel); text-shadow: 0 1px 12px var(--d3-carbon); }
+.sc-page .sc-hz .sc-actions { flex-direction: column; align-items: center; gap: 18px; margin-top: 14px; }
+.sc-page .sc-hz .btn.primary { font-size: 1.1875rem; font-weight: 650; padding: 20px 38px; border-radius: 999px;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--d3-lime) 10%, transparent), 0 10px 50px color-mix(in srgb, var(--d3-lime) 22%, transparent); }
+.sc-page .sc-start.sc-hz .btn.primary { display: inline-flex; align-items: center; gap: 12px; }
+.sc-page .sc-start.sc-hz .btn.primary::before { content: ""; width: 20px; height: 20px; flex: none; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='9' cy='9' r='6'/%3E%3Cpath d='M13.5 13.5 18 18'/%3E%3C/svg%3E") center / contain no-repeat; }
+.sc-page .sc-starting.sc-hz h2 { font: 400 clamp(1.75rem, 3vw, 2.5rem)/1.1 var(--d3-disp); justify-content: center; }
+.sc-page .sc-starting.sc-hz p.steel { color: var(--steel); }
+.sc-page .sc-starting.sc-hz .sc-dots { justify-content: center; }
+.sc-page .sc-starting.sc-hz .sc-dots i { background: var(--d3-live); }
+/* the first-run screen over A Horizon (Swayam "Ok" 28 Nov 09:2x, frame item2/frame-b-first-run.png): centred, the button under
+   the lede, the four steps in one row of cards, what the first scan fills in as a band under them; same words */
+.sc-page.hz-on:has(.sc-first) .sc-body { max-width: 1180px; }
+.sc-page .sc-first.sc-hz { display: flex; flex-direction: column; align-items: center; gap: 28px; }
+.sc-page .sc-first.sc-hz .sc-first-main { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.sc-page .sc-first.sc-hz .sc-kicker { color: var(--d3-live); letter-spacing: .08em; }
+.sc-page .sc-first.sc-hz .sc-hero { max-width: 860px; text-shadow: 0 2px 30px color-mix(in srgb, var(--d3-carbon) 70%, transparent); }
+.sc-page .sc-first.sc-hz .sc-lede { max-width: 620px; font-size: 1.125rem; line-height: 1.5; }
+.sc-page .sc-first.sc-hz .sc-actions { margin: 26px 0 4px; }
+.sc-page .sc-first.sc-hz .btn.primary { display: inline-flex; align-items: center; gap: 12px; min-height: 0; }
+.sc-page .sc-first.sc-hz .btn.primary::before { content: ""; width: 20px; height: 20px; flex: none; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='9' cy='9' r='6'/%3E%3Cpath d='M13.5 13.5 18 18'/%3E%3C/svg%3E") center / contain no-repeat; }
+.sc-page .sc-first.sc-hz .sc-flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; width: 100%; margin: 30px 0 0; text-align: left; }
+.sc-page .sc-first.sc-hz .sc-flow li { border: 1px solid var(--d3-carbon-rule); border-radius: 14px; padding: 14px 16px; background: color-mix(in srgb, var(--d3-carbon-panel) 76%, transparent); backdrop-filter: blur(6px); }
+.sc-page .sc-first.sc-hz .sc-flow li[data-s="now"] { border-color: color-mix(in srgb, var(--d3-lime) 55%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--d3-lime) 25%, transparent); }
+.sc-page .sc-first.sc-hz .sc-first-side { width: 100%; text-align: left; }
+.sc-page .sc-first.sc-hz .sc-fills { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1.3fr) minmax(0, 1.6fr); gap: 22px; align-items: center; padding: 16px 22px;
+  background: color-mix(in srgb, var(--d3-carbon-panel) 76%, transparent); backdrop-filter: blur(6px); }
+.sc-page .sc-first.sc-hz .sc-fills-h { padding: 0; }
+.sc-page .sc-first.sc-hz .sc-fills-h h2 { font-size: 1.3125rem; line-height: 1.15; }
+.sc-page .sc-first.sc-hz .sc-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.sc-page .sc-first.sc-hz .sc-tiles div { padding: 10px 10px 4px; }
+.sc-page .sc-first.sc-hz .sc-levels { border-top: 0; padding: 0; }
+.sc-page .sc-first.sc-hz .sc-score { margin: 0; padding: 12px 14px; }
+.sc-page .sc-first.sc-hz .sc-first-side > p { text-align: center; }
+@media (max-width: 1100px) {
+  .sc-page .sc-first.sc-hz .sc-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sc-page .sc-first.sc-hz .sc-fills { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .sc-page .sc-first.sc-hz .sc-flow { grid-template-columns: minmax(0, 1fr); }
+  .sc-page .sc-first.sc-hz .sc-tiles { grid-template-columns: 1fr 1fr; }
+}

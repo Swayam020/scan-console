@@ -327,9 +327,10 @@ function screenHTML(st, refused, line = '') {
 }
 // this console's own quickstart call, its own classic start, else another console's scan before its run folder (a
 // marker): never "this machine's" check (NEXT 119)
+// UI polish item 2 (A Horizon): this console's own check gets the landscape behind it (sc-hz); the other two words do not
 function startingScreen(st) {
   const here = Boolean(st && st.here === true);
-  return `<section class="panel sc-msg sc-starting"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</h2>${here && st.kind === 'quickstart' ? "<p class=\"steel\">Reads this machine's own address, network and gateway. Nothing is scanned yet.</p>" : ''}<p class="sc-dots" aria-hidden="true"><i></i><i></i><i></i></p></div></section>`;
+  return `<section class="panel sc-msg sc-starting${here && st.kind === 'quickstart' ? ' sc-hz' : ''}"><div class="panel-b"><h2 class="sc-wait"><span class="live-dot"></span>${here && st.kind === 'quickstart' ? "Checking this machine's network" : here ? 'A scan is starting' : 'A scan is starting outside this console'}</h2>${here && st.kind === 'quickstart' ? "<p class=\"steel\">Reads this machine's own address, network and gateway. Nothing is scanned yet.</p>" : ''}<p class="sc-dots" aria-hidden="true"><i></i><i></i><i></i></p></div></section>`;
 }
 // a stop under way, or just over and not yet confirmed either way: no call button
 function stoppingScreen(word) {
@@ -365,12 +366,15 @@ const FLOW = [
   ['Send the report', 'Each finished scan makes a report you can open here and download as a PDF.']];
 const FILLS = ['Devices found', 'Vulnerability matches', 'Known exploited', 'Open ports'];
 // before any scan (01-scan): what one click does, and what the first scan fills in; every figure a dash, never a zero
+// UI polish item 2 (Swayam "Ok" 09:2x, frame item2/frame-b-first-run.png): A Horizon behind it too (sc-hz); the same words,
+// the button and the Advanced link move out of step 2 to the middle, under the lede
 function firstRunScreen() {
-  return `<div class="sc-first"><div class="sc-first-main">
+  return `<div class="sc-first sc-hz"><div class="sc-first-main">
     <p class="sc-kicker">First run · nothing scanned yet</p>
     <h1 class="sc-hero">See every device on this network and what to fix first.</h1>
     <p class="sc-lede">Four steps. The scanner does the finding; you confirm what it may scan, then read what it found.</p>
-    <ol class="sc-flow">${each(FLOW, (f, i) => `<li data-s="${i === 0 ? 'done' : i === 1 ? 'now' : 'todo'}"><span class="sc-n">${esc(i + 1)}</span><div><h3>${esc(f[0])}${i === 0 ? ' <span class="sc-ok">Done</span>' : ''}</h3><p>${esc(f[1])}</p>${i === 1 ? `<div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div>` : ''}</div></li>`)}</ol>
+    <div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div>
+    <ol class="sc-flow">${each(FLOW, (f, i) => `<li data-s="${i === 0 ? 'done' : i === 1 ? 'now' : 'todo'}"><span class="sc-n">${esc(i + 1)}</span><div><h3>${esc(f[0])}${i === 0 ? ' <span class="sc-ok">Done</span>' : ''}</h3><p>${esc(f[1])}</p></div></li>`)}</ol>
   </div><aside class="sc-first-side"><section class="panel sc-fills"><div class="sc-fills-h"><h2>What the first scan fills in</h2><p class="steel sc-sm">Every figure waits for a finished scan; none is a zero.</p></div>
     <div class="sc-tiles">${each(FILLS, (w) => `<div><b class="mono">—</b><span>${esc(w)}</span><small>after the first scan</small></div>`)}</div>
     <div class="sc-levels"><span>Known vulnerabilities (CVE) by level</span><p aria-hidden="true"><i></i><i></i><i></i><i></i></p><small>After the first scan.</small></div>
@@ -378,7 +382,7 @@ function firstRunScreen() {
     <p class="sc-sm steel">Agentless: the scanner looks at devices from the network. It cannot see inside them yet; a logged-in scan is not set up (Settings).</p></aside></div>`;
 }
 function startScreen() {
-  return firstRun() ? firstRunScreen() : `<section class="panel sc-msg sc-start"><div class="panel-b"><p>One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}</div></div></section>`;
+  return firstRun() ? firstRunScreen() : `<section class="panel sc-msg sc-start sc-hz"><div class="panel-b"><p>One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div></div></section>`;
 }
 function staleScreen(line = '') {
   return `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(line || STALE_LINE)}</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
@@ -499,6 +503,24 @@ export function mount(host, ctx) {
   host.innerHTML = pageHTML();
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
   let timer = null, seq = 0, gone = false, headFor;   // headFor: the answer whose authorise screen last took the focus (K4)
+  // UI polish item 2, A Horizon (Swayam's pick 28 Nov): only the start screen and "Checking this machine's network" (.sc-hz)
+  // centre over the empty night landscape; every other screen (Confirm, authorise, running, stopping, errors) is drawn as
+  // before, with no backdrop. horizon.js is loaded on its own like the Advanced form, so a broken one can never take this page
+  // or its button down: it only decorates, reads no scan state and draws no device, number or address.
+  // (relative import: the same file as /static/ui/analyst/scan/horizon.js, under test_static_ui's IMPORT_OK rule)
+  const sc = host.querySelector('.sc-page');
+  let horizon = null, hzLoad = null;
+  function backdrop(el) {
+    sc.classList.toggle('hz-on', Boolean(el));
+    if (!el) { horizon?.destroy(); horizon = null; return; }
+    if (horizon) { horizon.set(el.classList.contains('sc-starting')); return; }
+    hzLoad ||= import('./horizon.js').then((m) => m.mountHorizon).catch((err) => { console.warn('scan backdrop not ready', err); return null; });
+    hzLoad.then((make) => {
+      const now = body.querySelector('.sc-hz');
+      if (gone || horizon || !make || !now) return;
+      horizon = make(sc); horizon.set(now.classList.contains('sc-starting'));
+    });
+  }
   function draw(st) {
     if (st && (st.phase === 'running' || st.run_id || st.answer?.status === 'ran')) ranHere = true;
     const refused = clickRefused && st?.phase !== 'running' && st?.phase !== 'starting';
@@ -515,6 +537,7 @@ export function mount(host, ctx) {
       // a builder threw: one plain line and no call button (the old ones go with the old markup), no resend, no timer
       console.warn('scan screen', err);
       body.innerHTML = '<p class="steel">This screen could not be shown: reload the page.</p>';
+      backdrop(null);
       return;
     }
     calls = next;                       // the markup is built: its calls, its answer id and the markup change together
@@ -522,6 +545,7 @@ export function mount(host, ctx) {
     const wasIn = body.contains(document.activeElement);
     body.innerHTML = html;
     steps.innerHTML = stepsHtml;
+    backdrop(body.querySelector('.sc-hz'));
     if (pending) disableCalls();
     // K4: an authorise screen takes the focus on its heading (tabindex -1), once per answer or when a redraw took it from inside
     // the page, never on "I am authorised": that button is reached by a deliberate Tab and fires only on its own Enter or click
@@ -550,5 +574,5 @@ export function mount(host, ctx) {
   host.addEventListener('keydown', onKey);
   observeStop();
   refresh();
-  return { destroy() { gone = true; host.removeEventListener('keydown', onKey); clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
+  return { destroy() { gone = true; horizon?.destroy(); horizon = null; host.removeEventListener('keydown', onKey); clearTimeout(timer); if (page === me) { page = null; readButton(); } } };
 }
