@@ -61,6 +61,7 @@
 .pg-reports .rp-sh-meta > div { min-width: 0; }
 .pg-reports .rp-sh-meta span { display: block; font-size: .53125rem; color: #7a7f87; }
 .pg-reports .rp-sh-meta b { display: block; font-size: .65625rem; font-weight: 600; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pg-reports .rp-sh-meta b.rp-sh-wrap { white-space: normal; overflow-wrap: anywhere; }   /* item 4 #27: the authorisation sentence is read whole, never cut */
 .pg-reports .rp-sh-h { font-family: var(--head); font-size: 1.0625rem; margin-top: 20px; }
 .pg-reports .rp-sh-kpi { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
 .pg-reports .rp-sh-kpi > div { border-top: 2px solid #121417; padding-top: 6px; }

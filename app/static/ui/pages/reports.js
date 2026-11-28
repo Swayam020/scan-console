@@ -62,11 +62,15 @@ export function mount(host, feed, ctx) {
   // until its own flag is known (not read yet, or its read failed)
   const toRead = () => runs.filter((x) => x.id !== ctx.runId && !LIVE.includes(x.state)).slice(0, LIST_RUNS);
   function heldNow() {
-    const newest = runs.some((r) => r.id === ctx.runId) ? runs[0].id : ctx.runId;
+    // SAFETY (pen, after ui-1's history.js N2 0a06b3a2): with a stale or foreign ctx.runId (a run missing from the site list) loopback
+    // held only the shown run and nothing held the list's newest, runs[0], before the first slot read. Loopback now holds runs[0]
+    // whatever the list holds, and the unlisted shown run too (likely newer than the list read); LAN as before (its per-run reads)
+    const listed = runs.some((r) => r.id === ctx.runId);
+    const newest = new Set(ctx.lan ? [listed ? runs[0].id : ctx.runId] : [runs[0]?.id, listed ? null : ctx.runId].filter(Boolean));
     const reads = perRun(ctx) ? new Set(toRead().map((r) => r.id)) : null;   // NEXT 187: loopback too, while a stop is not confirmed
     const ids = new Map();
     for (const r of [...runs.filter((x) => x.id !== ctx.runId), { id: ctx.runId, state: feed.state.run.state }]) {
-      const k = holdOf(ctx, { newest: r.id === newest && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
+      const k = holdOf(ctx, { newest: newest.has(r.id) && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
       if (k) ids.set(r.id, k);
     }
     return ids.size ? { ids, failed: stopFailed() || ids.get(ctx.runId) === 'failed' } : null;
@@ -173,14 +177,19 @@ export function mount(host, feed, ctx) {
   const gb = (w) => `<i class="rp-gb" style="width:${w}px"></i>`;
   function preview(live, lan, state) {
     const r = feed.meta.run || {}, s = feed.state;
-    const mv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
+    const mv = (k, v, cls) => `<div><span>${k}</span><b${cls ? ` class="${cls}"` : ''}>${v}</b></div>`;
     const win = live || state === HELD || !s.run.finished ? gb(130) : esc(`${fmtTime(r.started)} to ${fmtTime(s.run.finished)}`);
+    // SAFETY item 4 #27 (UI-EFFORT-1 authorisation words): the one sentence the report cover prints for a free run (D-24a), from the
+    // feed's free_authorisation block exactly as Settings reads it (no engagement id and that record); anything else (an engagement
+    // run, the LAN view, a missing or unreadable record) reads "Not read" (fail closed); a grey bar only while the scan runs
+    const free = !(feed.meta.engagement || {}).id && feed.meta.authorisation ? feed.meta.authorisation : null;
+    const auth = live ? gb(120) : free ? esc(free.sentence) : '<span class="muted">Not read</span>';
     const tiles = [[live || lan.n == null ? gb(40) : esc(num(lan.n)), `Devices found; ${gb(16)} of unknown role`], [gb(34), 'High and critical findings'], [gb(34), 'Findings, all severities']];
     const label = live ? 'Preview · when it finishes' : have.pdf ? 'Preview · page 1 of the PDF' : 'Preview · page 1 of the report';
     return `<div class="rp-prev-l">${label}</div>
       <div class="rp-sheet${live ? ' dim' : ''}" aria-label="A preview of page 1 of this scan's report">
         <div class="rp-sh-t">Internal Network Scan</div><div class="rp-sh-org">${gb(96)} · site ${esc(ctx.site)}</div>
-        <div class="rp-sh-meta">${mv('Run', esc(ctx.runId))}${mv('Range scanned', r.range ? esc(r.range) : gb(90))}${mv('Profile', r.profile ? esc(r.profile) : gb(60))}${mv('Authorisation', gb(120))}
+        <div class="rp-sh-meta">${mv('Run', esc(ctx.runId))}${mv('Range scanned', r.range ? esc(r.range) : gb(90))}${mv('Profile', r.profile ? esc(r.profile) : gb(60))}${mv('Authorisation', auth, 'rp-sh-wrap')}
           ${mv('Scanner address', r.scanner_ip ? esc(r.scanner_ip) : gb(80))}${mv('Run window', win)}${mv('Site folder', esc(ctx.site))}${mv('Report generated', gb(110))}</div>
         <div class="rp-sh-h">1 Executive summary</div>
         <div class="rp-sh-kpi">${tiles.map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join('')}</div>
