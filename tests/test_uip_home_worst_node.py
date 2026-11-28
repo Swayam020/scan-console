@@ -39,7 +39,9 @@ CASES = {
     "not_checked": {"checked": False, "devices": [{"findings": [{"severity": "high"}]}]},
     "not_checked_no_finding": {"checked": False, "devices": [{"findings": [{"severity": "info"}]}]},
     "no_devices_map": {"checked": True, "noMap": True, "devices": []},   # review NIT-1: fail closed, never "None found"
-    "unscored_match_only": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},   # NIT-2: as before
+    # KNOWN GAP (review 1c5c2763 NIT-2, d14f9ce3 NIT-3; pre-existing): an unscored match only reads "None found" beside its count;
+    # pinned so a change is seen, not because it is right (a "No score" word is a NEXT item)
+    "unscored_match_only": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},
     "no_devices": {"checked": True, "devices": []},
 }
 
@@ -73,7 +75,7 @@ const { tookWords } = await import(root + '/model.js');
 const at = (s) => new Date(Date.UTC(2026, 10, 28, 4, 0, 0) + s * 1000).toISOString();
 const out = {};
 for (const s of [0, 52, 59.4, 59.6, 90, 3599, 3600, 3900]) out[s] = tookWords(at(0), at(s));
-out.back = tookWords(at(10), at(0)); out.bad = tookWords('not a date', at(0));
+out.back = tookWords(at(10), at(0)); out.bad = tookWords('not a date', at(0)); out.none = tookWords(null, at(0)); out.none2 = tookWords(at(0), undefined);
 console.log(JSON.stringify(out));
 """
 
@@ -93,8 +95,8 @@ def test_one_duration_formatter_for_home_history_and_reports(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
     nb = " "
     assert json.loads(r.stdout.strip().splitlines()[-1]) == {
-        "0": f"0{nb}s", "52": f"52{nb}s", "59.4": f"59{nb}s", "59.6": f"1{nb}min", "90": f"2{nb}min", "3599": f"1{nb}h 0{nb}min",
-        "3600": f"1{nb}h 0{nb}min", "3900": f"1{nb}h 5{nb}min", "back": "", "bad": ""}
+        "0": f"0{nb}s", "52": f"52{nb}s", "59.4": f"59{nb}s", "59.6": f"1{nb}min", "90": f"2{nb}min", "3599": f"1{nb}h",
+        "3600": f"1{nb}h", "3900": f"1{nb}h 5{nb}min", "back": "", "bad": "", "none": "", "none2": ""}   # review d14f9ce3 NIT-4/5
     pages = {p: (UI / "pages" / p).read_text() for p in ("home.js", "history.js", "reports.js")}
     assert "const took = ctx.model.tookWords;" in pages["home.js"]
     assert "ctx.model.tookWords(r.started, s.state.run?.finished)" in pages["history.js"] and "tookOf" not in pages["history.js"]

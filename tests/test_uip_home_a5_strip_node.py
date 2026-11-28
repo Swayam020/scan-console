@@ -22,17 +22,19 @@ const timers = new Map(); let tid = 0;
 globalThis.setTimeout = (f) => { timers.set(++tid, f); return tid; };
 globalThis.clearTimeout = (id) => { timers.delete(id); };
 let now = 1e12; Date.now = () => now;
-let slotNow = { failed: false, stopping: false };
-globalThis.__slot = () => Promise.resolve(slotNow);
+let slotNow = { failed: Boolean(c.slotFailed), stopping: false };
+globalThis.__slot = () => (c.slotPending ? new Promise(() => {}) : Promise.resolve(slotNow));   // slotPending: the first read never answers
 const run = (id, state) => ({ id, state, started: `start-${id}` });
-let listNow = c.case === 'boot' ? [run('r2', 'stopped'), run('r1', 'done')] : [run('r2', 'running'), run('r1', 'done')], failNext = false, siteGets = 0;
+let listNow = c.listStopped ? [run('r2', 'stopped'), run('r1', 'done')] : [run('r2', 'running'), run('r1', 'done')], failNext = false, siteGets = 0;
+let markNow = false;                                             // the run's own stop flag (its folder's marker), as its feed says it
 globalThis.__get = (url) => {
   if (url === '/api/sites') { siteGets += 1; if (failNext) { failNext = false; return Promise.reject(new Error('read failed')); } return Promise.resolve({ sites: [{ site: 'lab', display_name: 'Lab', runs: listNow }] }); }
-  return Promise.resolve({ state: { run: { state: 'done' }, devices: new Map() } });
+  const id = decodeURIComponent(url.split('/')[4]);
+  return Promise.resolve({ state: { run: { state: listNow.find((r) => r.id === id)?.state || 'done', started: `start-${id}` }, devices: new Map() }, mark: id === 'r2' && markNow });
 };
 const { mount } = await import(root + '/pages/home.js');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
-const ctx = { lan: false, site: 'lab', runId: 'r2', sites: [{ site: 'lab', display_name: 'Lab', runs: [run('r2', 'running'), run('r1', 'done')] }],
+const ctx = { lan: Boolean(c.lan), site: 'lab', runId: 'r2', sites: [{ site: 'lab', display_name: 'Lab', runs: c.bootStopped ? [run('r2', 'stopped'), run('r1', 'done')] : [run('r2', 'running'), run('r1', 'done')] }],
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '', kevTag: () => '' },
   model: { tookWords: () => '', totals: () => ({ devices: 2, matches: 0, kev: 0, byLevel: {} }), matchingRan: () => true, deviceMark: () => ({ level: 'none' }), pl: (n, a, b) => (n === 1 ? a : b) } };
 const on = {};
@@ -43,6 +45,7 @@ const fire = async () => { const t = [...timers.values()]; timers.clear(); t.for
 const host = { innerHTML: '', querySelectorAll: () => [] };
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 const strip = () => { const m = host.innerHTML.match(/<section class="hm-live">[\s\S]*?<\/section>/); return m ? text(m[0]) : ''; };
+const cardEnd = () => { const m = host.innerHTML.match(/<div class="hm-card-f">([\s\S]*?)<\/div>/); return m ? text(m[1]) : null; };
 const runningNow = () => { const m = host.innerHTML.match(/<dt>Running now<\/dt><dd>([\s\S]*?)<\/dd>/); return m ? text(m[1]) : null; };
 const out = {};
 const snap = (k) => { out[k] = { strip: strip(), now: runningNow() }; };
@@ -64,6 +67,12 @@ if (c.case === 'failed') {
   listNow = [run('r2', 'stopped'), run('r1', 'done')];
   slotNow = { failed: true, stopping: false }; page.stopChanged(); await settle();
   await fire(); snap('failed');
+}
+if (c.case === 'lan') {
+  listNow = [run('r2', 'stopped'), run('r1', 'done')];           // the list says stopped before the marker lands
+  await fire(); snap('lanEnded'); out.lanEnded.card = cardEnd();
+  markNow = true; await fire(); snap('lanMarked'); out.lanMarked.card = cardEnd();   // the marker lands: the next poll reads it
+  now += 181000; await fire(); out.lanTimersAfter = timers.size;  // past the follow window: no more polls
 }
 if (c.case === 'readfails') {
   failNext = true; listNow = [run('r2', 'stopped'), run('r1', 'done')];
@@ -91,7 +100,7 @@ def _run(tmp_path, case, **kw):
     (root / "pages/stopslot.js").write_text("export const stopSlot = () => globalThis.__slot();\n")
     (root / "pages/plan.js").write_text("export const buildPlan = () => [];\n")
     (root / "net.js").write_text("export const getJSON = (url) => globalThis.__get(url);\n")
-    (root / "feed.js").write_text("export const createFeed = ({ snapshot }) => ({ state: snapshot.state, meta: {} });\n")
+    (root / "feed.js").write_text("export const createFeed = ({ snapshot }) => ({ state: snapshot.state, meta: { stop_unconfirmed: snapshot.mark } });\n")
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(HARNESS)
     r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps({"case": case, **kw})],
@@ -122,7 +131,7 @@ def test_safety_a5_a_stop_not_confirmed_keeps_the_strip_in_its_words(tmp_path):
 @needs_node
 def test_safety_a5_the_boot_list_is_read_again_at_mount(tmp_path):
     # the frame's boot list said running; the server says stopped, the Stop is settled (Overview opened after the stop)
-    out = _run(tmp_path, "boot")
+    out = _run(tmp_path, "boot", listStopped=True)
     assert out["siteGets"] >= 1                                  # at mount (and on the slot's first answer)
     assert out["mount"] == {"strip": "", "now": "Nothing"}       # was "Scanning Lab · Running now · Watch it live" until a reload
 
@@ -133,3 +142,28 @@ def test_safety_a5_a_failed_read_keeps_the_last_list(tmp_path):
     assert out["afterFail"]["now"] == "Started start-r2"         # a failed read: never "Nothing" running on a guess
     assert out["afterRead"] == {"strip": "", "now": "Nothing"}   # the next read lists it stopped (no Stop out): gone
     assert out["getsAfterGone"] == 0                              # no read after the page is gone
+
+
+@needs_node
+def test_safety_a5_review_should1_after_a_reload_a_failed_stop_never_reads_nothing_running(tmp_path):
+    # a reload after a failed stop: the boot list already says stopped (never seen live), the slot says not confirmed
+    out = _run(tmp_path, "boot", bootStopped=True, listStopped=True, slotFailed=True)
+    assert out["mount"] == {"strip": "", "now": "Did not confirm it stopped"}   # was "Nothing"
+
+
+@needs_node
+def test_safety_a5_review_should1_before_the_first_slot_read_never_reads_nothing_running(tmp_path):
+    out = _run(tmp_path, "boot", listStopped=True, slotPending=True)          # the list answers stopped, the slot never answers
+    assert out["mount"] == {"strip": "Scanning Lab Checking… Watch it live", "now": "Checking… · started start-r2"}
+
+
+@needs_node
+def test_safety_a5_review_should2_lan_reads_a_run_that_ended_again_until_its_marker_lands(tmp_path):
+    out = _run(tmp_path, "lan", lan=True)
+    assert out["mount"]["strip"].startswith("Scanning Lab")                # listed live
+    assert out["lanEnded"]["strip"] == "" and out["lanEnded"]["now"] == "Nothing" and "· Stopped " in out["lanEnded"]["card"]
+    # the marker landed after the list said stopped: the run's feed is read again on the next poll, and it holds
+    assert "· Did not confirm it stopped " in out["lanMarked"]["card"] and "· Stopped " not in out["lanMarked"]["card"], out["lanMarked"]
+    assert out["lanMarked"]["strip"] == "Scanning Lab Did not confirm it stopped Watch it live"
+    assert out["lanMarked"]["now"] == "Did not confirm it stopped · started start-r2"
+    assert out["lanTimersAfter"] == 0                                        # the follow ends after frame.js LAN_SLOW_FOR_MS

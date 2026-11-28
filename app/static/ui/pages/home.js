@@ -17,6 +17,7 @@ const LIVE = ['running', 'starting'];
 const LEVELS = ['critical', 'high', 'medium', 'low'];
 const LEVEL_WORD = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
 const LIST_MS = 5000;               // SAFETY demo walk A5: how often the site list is read again while a run is live or a Stop is out
+const LAN_FOLLOW_MS = 180000;        // review d14f9ce3 SHOULD-2: frame.js LAN_SLOW_FOR_MS, the LAN view's follow after a run ends
 const SPARK_RUNS = 6;                 // the trend reads at most this many finished scans per network
 // how a run ended, word for word as History says it (pages/history.js END)
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
@@ -73,17 +74,17 @@ export function mount(host, feed, ctx) {
   const runHref = (site, id) => `?site=${encodeURIComponent(site)}&run=${encodeURIComponent(id)}#/dashboard`;
   // the one count (P0): every figure through model.totals of a feed state, as every other page reads them
   const matchesChecked = (r) => Boolean(r) && ctx.model.matchingRan(r.state) && r.t.matches != null;
-  // how long a run took, from its own stamps ("1 min 40 s", no-break spaces); '' when a stamp is missing
+  // how long a run took, from its own stamps ("52 s", "2 min", "1 h"; no-break spaces); '' when a stamp is missing
   const took = ctx.model.tookWords;   // demo walk B13: one formatter, as History and Reports
 
-  async function load(site, run) {
+  async function load(site, run, again = false) {   // again (A5 review SHOULD-2): read once more, the last value stands meanwhile
     const k = keyOf(site, run.id);
-    if (snaps.has(k)) return;
-    snaps.set(k, null);
+    if (snaps.has(k) && !again) return;
+    if (!snaps.has(k)) snaps.set(k, null);
     try {
       const f = createFeed({ snapshot: await getJSON(`/api/runs/${encodeURIComponent(site)}/${encodeURIComponent(run.id)}/feed`) });
       snaps.set(k, { state: f.state, t: ctx.model.totals(f.state), scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: the run's own LAN stop flag
-    } catch { snaps.set(k, 'failed'); }
+    } catch { if (!again || !snaps.get(k)) snaps.set(k, 'failed'); }
     if (!gone) render();
   }
 
@@ -219,12 +220,16 @@ export function mount(host, feed, ctx) {
   }
   // SAFETY demo walk A5: the run a site's strip is about: its listed live run, or, while a Stop is out (stopping, or not confirmed),
   // its newest run if a list this page read said it was live (the re-read lists a stopped run as stopped while its tools may live
-  // on: it keeps its strip, in the Stop's words, until the Stop is settled); null: no strip. k: the hold it is under, if any
+  // on: it keeps its strip, in the Stop's words, until the Stop is settled; "Checking…" while its state is not known yet: before
+  // the first slot read, or on LAN before its own feed's flag is read); null: no strip
   const stripOf = (s) => {
     const r = liveRun(s), top = (s.runs || [])[0], run = r || (top && seenLive.has(keyOf(s.site, top.id)) ? top : null);
-    const k = run ? kindOf(s, run) : null, stop = k === 'stopping' || k === 'failed';
+    const k = run ? kindOf(s, run) : null, stop = k === 'stopping' || k === 'failed' || k === 'checking';   // review d14f9ce3 SHOULD-1: and before its state is known
     return run && (r || stop) ? { run, stop: stop ? holdWords(ctx, k).end : '' } : null;
   };
+  // review d14f9ce3 SHOULD-1 (SAFETY): no strip, but the site's newest run is held (a Stop out or not confirmed, after a reload too;
+  // before the first slot read; on LAN before its own flag is read): "Running now" says the hold's word, never "Nothing"
+  const nowHeld = (s) => { const k = s ? kindOf(s, (s.runs || [])[0]) : null; return k ? holdWords(ctx, k).end : ''; };
   function liveStrip() {
     return sites.map((s) => { const x = stripOf(s); if (!x) return ''; const r = x.run;
       const shown = !x.stop && ctx.site === s.site && ctx.runId === r.id && feed.state.phase.live;
@@ -246,7 +251,7 @@ export function mount(host, feed, ctx) {
     const sr = snap ? snap.state.run || {} : {}, t = snap && sr.finished ? took(sr.started, sr.finished) : '';
     const mine = held(s, lastRun);   // T08b r5: the site's newest run, whatever its state, while a Stop is out
     return `<dl class="hm-dl"><dt>${mine ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(s, lastRun, sr.state) ? ` · <b class="hm-end">${esc(endOf(s, lastRun, sr.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
-      <dt>Running now</dt><dd>${live ? `${live.stop ? `<b class="hm-end">${esc(live.stop)}</b> · started` : 'Started'} ${esc(fmtTime(live.run.started))}` : 'Nothing'}</dd>
+      <dt>Running now</dt><dd>${live ? `${live.stop ? `<b class="hm-end">${esc(live.stop)}</b> · started` : 'Started'} ${esc(fmtTime(live.run.started))}` : nowHeld(s) ? `<b class="hm-end">${esc(nowHeld(s))}</b>` : 'Nothing'}</dd>
       <dt>Next</dt><dd class="steel">Not scheduled: scheduled scans are not set up yet</dd></dl>`;
   }
   function render() {
@@ -270,7 +275,11 @@ export function mount(host, feed, ctx) {
   // the list is read again at mount while a listed run reads live, every LIST_MS while one does or a Stop is out, and at once on
   // the Stop's line (stopChanged), a slot change and the feed's done / reset. One read at a time; a call that comes while one is
   // out reads again when it lands. A read that fails or is not a list keeps the last list (never "Nothing" running on a guess).
+  // review d14f9ce3 SHOULD-2 (LAN): a run seen live that a list now says ended is read again on every list read for LAN_FOLLOW_MS
+  // (frame.js LAN_SLOW_FOR_MS): its stop flag (the marker) can land after the list says stopped; one read would fix its flag at false
   let listBusy = false, listAgain = false, listTimer = 0;
+  const endedAt = new Map();   // "site/run" -> when a list first said a run seen live had ended
+  const following = () => ctx.lan && [...endedAt.values()].some((t) => Date.now() - t < LAN_FOLLOW_MS);
   const seen = () => { for (const s of sites) for (const r of s.runs || []) if (LIVE.includes(r.state)) seenLive.add(keyOf(s.site, r.id)); };
   async function reread() {
     if (gone) return;
@@ -280,14 +289,18 @@ export function mount(host, feed, ctx) {
       const body = await getJSON('/api/sites'), list = Array.isArray(body) ? body : body?.sites;
       if (!gone && Array.isArray(list)) {
         sites = list; seen();
-        for (const s of sites) for (const r of finished(s).slice(0, SPARK_RUNS)) load(s.site, r);
+        for (const s of sites) for (const r of finished(s).slice(0, SPARK_RUNS)) {
+          const k = keyOf(s.site, r.id);
+          if (seenLive.has(k) && !endedAt.has(k)) endedAt.set(k, Date.now());
+          load(s.site, r, ctx.lan && endedAt.has(k) && Date.now() - endedAt.get(k) < LAN_FOLLOW_MS);
+        }
         last = ''; render();
       }
     } catch { /* the last list stands */ }
     listBusy = false;
     if (gone) return;
     if (listAgain) { listAgain = false; reread(); return; }
-    if (sites.some((s) => liveRun(s)) || said(ctx)) listTimer = setTimeout(reread, LIST_MS);
+    if (sites.some((s) => liveRun(s)) || said(ctx) || following()) listTimer = setTimeout(reread, LIST_MS);
   }
   seen();
   for (const s of sites) for (const r of finished(s).slice(0, SPARK_RUNS)) load(s.site, r);
