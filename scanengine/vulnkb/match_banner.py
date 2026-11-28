@@ -152,15 +152,24 @@ def application_cpe(svc: ObservedService) -> str | None:
     return None
 
 
+def _comparable(version: str | None) -> str | None:
+    # A version must start with a number (finding #2, 28 Nov): upstream_compare sorts a word
+    # before any number, so "for_Windows_9.5" (nmap's Win32-OpenSSH) read as older than every
+    # bound and matched every "OpenSSH before X" CVE back to 2003. A word-led version is no
+    # version here: no banner match (fail closed, as for a service with no version at all).
+    return version if version and version[0].isdigit() else None
+
+
 def service_version(svc: ObservedService, cpe: str) -> str | None:
     """svc.version if set, else the CPE's own version field (nmap puts the
-    version in the CPE, e.g. cpe:/a:acme:widget:1.2.3)."""
+    version in the CPE, e.g. cpe:/a:acme:widget:1.2.3). None unless it starts
+    with a number (a word-led version cannot be compared to NVD bounds)."""
     if svc.version:
-        return svc.version.split()[0]
+        return _comparable(svc.version.split()[0])
     parsed = parse_cpe(cpe)
     if parsed is None or not parsed.version or parsed.version == _NA:
         return None
-    return parsed.version + (parsed.update if parsed.update and parsed.update != _NA else "")
+    return _comparable(parsed.version + (parsed.update if parsed.update and parsed.update != _NA else ""))
 
 
 def match_banner_layer(services: list[ObservedService], store: VulnStore) -> list[BannerMatch]:
