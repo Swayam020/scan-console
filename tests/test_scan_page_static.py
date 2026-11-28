@@ -352,7 +352,7 @@ def test_call_buttons_go_through_one_send():
         body = _function_body(page, name)
         assert len(re.findall(r"(?<![\w.])send\(", body)) == 1, name
     assert "send({ action: 'cancel' })" in _function_body(page, "cancel") and "location.hash = '#/dashboard';" in _function_body(page, "cancel")
-    assert len(re.findall(r"(?<![\w.])cancel\(\)", page.replace("async function cancel()", ""))) == 1 and "if (x) { if (!x.disabled) cancel(); return; }" in _function_body(page, "onClick")
+    assert len(re.findall(r"(?<![\w.])cancel\(\)", page.replace("async function cancel()", ""))) == 1 and "if (x) { cancel(); return; }" in _function_body(page, "onClick")
     assert not re.search(r"(?<![\w.])send\b(?!\s*\()", page.replace("async function send(", "")), "send passed as a value"
     assert "host.addEventListener('click', onClick)" in page and "btn.addEventListener('click', onTopClick)" in page
     for name in BUILDERS + ("draw", "refresh", "publish", "readButton", "mount"):
@@ -549,7 +549,7 @@ def test_a_scan_starting_outside_this_console_is_not_called_this_machines_check(
     assert "st && st.here === true" in starting
     assert "Checking this machine&#39;s network" in starting or "Checking this machine's network" in starting
     assert "A scan is starting outside this console" in starting
-    assert "ph === 'starting' ? (launched ? launchingScreen(true) : startingScreen(st))" in _function_body(page, "screenHTML")
+    assert "ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st))" in _function_body(page, "screenHTML")
 
 
 def test_a_failed_stop_shows_its_sentence_and_no_start():

@@ -217,7 +217,7 @@ def test_the_scan_follows_the_stops_own_lines_the_frames_test():
     assert "stopObs.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });" in obs
     # r3 NIT-3: a Stop poll that changes none of the three tests reads nothing; one that does paints and reads 300 ms later
     assert "const sig = domFailed() + '|' + domStopping() + '|' + shows(STOP_SEEN);" in obs
-    assert obs.index("if (sig === obsSig) return;") < obs.index("obsSig = sig;") < obs.index("if (shows(STOP_SEEN)) hold('stop');") < obs.index("paint(); clearTimeout(obsTimer); obsTimer = setTimeout(() => (page ? page.refresh() : readButton()), 300);")
+    assert obs.index("if (sig === obsSig) return;") < obs.index("obsSig = sig;") < obs.index("if (shows(STOP_SEEN)) { hold('stop'); stopLine = true; }") < obs.index("paint(); clearTimeout(obsTimer); obsTimer = setTimeout(() => (page ? page.refresh() : readButton()), 300);")
     # a stop seen only by the Stop's lines (a fast stop: no read ever says stopping) holds too; its button and "not yet" lines do not
     seen = page[page.index("const STOP_SEEN = "):page.index(";", page.index("const STOP_SEEN = "))]
     assert re.findall(r'data-stop-line="([a-z-]+)"', seen) == ["stopping", "finishing", "stopped", "done", "stale", "failed"]
@@ -265,7 +265,7 @@ class _Button:
         self.phase, self.failed, self.stopping = None, False, False
         self.dom_failed = self.dom_stopping = False
         self.loaded_at, self.first_run, self.now, self.ask = loaded_at, first_run, 0, False
-        self.here, self.kind, self.launched, self.stop_confirmed = False, None, False, False
+        self.here, self.kind, self.launched, self.stop_confirmed, self.stop_line = False, None, False, False, False
 
     def hold(self, why):
         self.seen_why = "stop" if why == "stop" or (self.stop_seen and self.seen_why == "stop") else "check"
@@ -277,13 +277,15 @@ class _Button:
         self.phase = st.get("phase")
         self.ask = (st.get("answer") or {}).get("status") in ("ask", "choose")
         self.here, self.kind = st.get("here") is True, st.get("kind")
+        if self.phase in self.LIVE and st.get("stopping") is not True:
+            self.stop_line = False                                                   # A3 second guard
         self.failed = st.get("stop_failed") is True or self.dom_failed
         self.stopping = not self.failed and (st.get("stopping") is True or self.dom_stopping)
         if self.failed or self.stopping:
             self.hold("stop")
         elif was in self.LIVE and self.phase not in self.LIVE and not self.ask:
             self.hold("check")
-        elif self.stop_seen and self.stop_confirmed is True and st.get("stopping") is not True and st.get("stop_failed") is not True:
+        elif self.stop_seen and self.stop_line and self.stop_confirmed is True and st.get("stopping") is not True and st.get("stop_failed") is not True:
             self.stop_seen, self.seen_why, self.clean_since = False, "", 0          # A3: a 202 `stopped` and the feed ended
         elif self.stop_seen:
             self.clean_since = self.clean_since or now
@@ -296,6 +298,7 @@ class _Button:
 
     def stop_line_shown(self):               # observeStop(): a Stop line after a click shows
         self.hold("stop")
+        self.stop_line = True
 
     def just_loaded(self):
         return self.now - self.loaded_at < self.SETTLE_MS
@@ -505,7 +508,7 @@ def test_a_ran_answer_with_no_saved_run_says_the_scan_did_not_start():
     assert page.count("notStartedScreen()") == 2 and page.count("return notStartedScreen();") == 1   # its definition + ranScreen, its only caller
     step = _fn(page, "stepOf")
     # A6 (#33): every step done only for a finished run; a stopped, interrupted or failed one, or no run, stops at Scanning
-    assert ("if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : st.run && st.run.state === 'done' ? { cur: 4, stop: false }\n"
+    assert ("if (s === 'ran') return st.run && st.run.state === 'running' ? { cur: 3, stop: false } : st.run && RAN_TO_END.includes(st.run.state) ? { cur: 4, stop: false }\n"
             "    : { cur: 3, stop: true, word: st.run ? ENDED_WORD[st.run.state] || 'ended' : 'stopped' };") in step
     # the facts this reads: the state route's run is null without a folder or a readable run.json, and an answered phase
     # comes only when no engine runs
@@ -604,7 +607,45 @@ def test_open_the_report_opens_reports():
     assert body.count(link) == 1 and body.count("Open the report</a>") == 1
     guard, ran, card = (body.index("if (!st.run) return notStartedScreen();"), body.index("if (st.run.state === 'running') return runCard(st, true);"),
                         body.index(link))
-    # A6 (#33): the link only on a finished run, never over a stopped, interrupted or failed one (the top bar then says no report)
-    assert body.index("return st.run.state === 'done'") < card < body.index('data-testid="ran-ended"')
+    # A6 (#33): the link only on a run that went to the end (done, partial: review M1), never over a stopped or interrupted one
+    assert body.index("return RAN_TO_END.includes(st.run.state)") < card < body.index('data-testid="ran-ended"')
     assert "Open the report" not in body[body.index('data-testid="ran-ended"'):]
     assert guard < ran < card
+
+
+def test_a3_this_tabs_confirmed_stop_frees_the_button_at_the_next_read():
+    # A3 (ui-1's frame.js stopConfirmed: a 202 `stopped` and the feed ended): this tab's own stop ends the hold at the next clean read
+    b = _Button()
+    b.publish({"phase": "running", "here": True}, now=1)
+    b.stop_line_shown()                                                        # Yes, stop it: "Stopping…"
+    b.publish({"phase": "running", "stopping": True}, now=2001)
+    b.publish({**IDLE, "stopping": True}, now=4001)                            # the gap: the stop still answers
+    assert b.button() == (True, "Stopping…")
+    b.stop_confirmed = True                                                    # the 202 `stopped` line, the feed reads it ended
+    b.publish(IDLE, now=6001)
+    assert b.button() == (False, "Scan this network") and b.next_ms() == 0
+
+
+def test_a3_a_confirmation_left_from_an_earlier_run_never_ends_a_later_runs_hold():
+    # ui-2 / ui-1 (28 Nov): the frame does not follow a later run and the Stop's "stopped" line stays, so stopConfirmed stays true.
+    # Run 2 is then stopped from another tab inside one read gap (no read says stopping): the page's own guard (stopLine, spent by
+    # the read that saw run 2 live) keeps the full hold, and the gap's stop_failed is still read
+    for w in (300, 1000, 1900):
+        b = _Button()
+        b.publish({"phase": "running", "here": True}, now=1)
+        b.stop_line_shown()
+        b.publish({**IDLE, "stopping": True}, now=2001)                        # run 1's stop, its gap
+        b.stop_confirmed = True
+        b.publish(IDLE, now=4001)                                              # confirmed: freed at the next clean read
+        assert b.button() == (False, "Scan this network")
+        b.publish({"phase": "running"}, now=30001)                             # run 2, started elsewhere, read live
+        exit_at, t = 39901, 40001          # its stop (39901 - w to 39901) falls between two reads; the gap then spans two reads
+        assert 30001 < exit_at - w
+        seen = []
+        while t < exit_at + 2500 + 6000:
+            seen.append(t)
+            b.publish(IDLE if t < exit_at + 2500 else {**IDLE, "stop_failed": True}, now=t)
+            assert b.button()[0] and b.next_ms() == 2000, (w, t, b.button())
+            t += b.next_ms()
+        assert sum(1 for x in seen if x < exit_at + 2500) == 2                # two clean idle reads inside the gap
+        assert b.button() == (True, "Stop not confirmed")

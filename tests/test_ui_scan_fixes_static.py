@@ -55,11 +55,12 @@ def test_a1_the_launch_screens_keep_the_safety_order_and_carry_no_button():
             "holdWord() === 'Checking…';") in page                                  # never over a stop: that hold says Stopping…
     screen = _body(page, "function screenHTML(st, refused, line = '') {")
     assert screen.index("stopFailedScreen(") < screen.index("launchHold(st) ? launchingScreen(false) : stoppingScreen(holdWord())")
-    assert "ph === 'starting' ? (launched ? launchingScreen(true) : startingScreen(st))" in screen
+    assert "ph === 'starting' ? (launched && st?.here === true ? launchingScreen(true) : startingScreen(st))" in screen
     step = _body(page, "function stepOf(st, refused) {")
     assert step.index("domFailed()) return { cur: 0, stop: false };") < step.index("if (launchHold(st)) return { cur: 3, stop: false };") \
         < step.index("if (ph !== 'running' && stopHeld()) return { cur: 0, stop: false };")
-    assert "if (ph === 'starting') return { cur: launched ? 3 : 1, stop: false };" in step
+    # review N1: only this console's own start (here) is called authorised; another console's start keeps its own screen
+    assert "if (ph === 'starting') return { cur: launched && st?.here === true ? 3 : 1, stop: false };" in step
     launch = _body(page, "function launchingScreen(on) {")
     assert "${" not in launch and "callBtn" not in launch and "data-call" not in launch and "<button" not in launch and "href" not in launch
     assert 'data-testid="launching"' in launch and "Authorised. Starting the scan…" in launch and "Live opens as soon as the scan begins." in launch
@@ -81,13 +82,19 @@ def test_a1_b7_the_top_button_words_follow_the_launch_and_the_proposal():
 # -- A3 ----------------------------------------------------------------------------------------------------------------------
 def test_a3_a_confirmed_stop_ends_the_hold_only_on_an_exact_true():
     pub = _body(_page(), "function publish(st) {")
-    line = ("else if (stopSeen && C?.stopConfirmed?.() === true && st?.stopping !== true && st?.stop_failed !== true) "
+    line = ("else if (stopSeen && stopLine && C?.stopConfirmed?.() === true && st?.stopping !== true && st?.stop_failed !== true) "
             "{ stopSeen = false; seenWhy = ''; cleanSince = 0; }")
     assert pub.count("C?.stopConfirmed") == 1 and line in pub
     # after a stop or failure in this read (those hold) and the run-ended check; before the settle it skips
     assert pub.index("if (lastFailed || lastStopping) hold('stop');") < pub.index("hold('check');") < pub.index(line) \
         < pub.index("else if (stopSeen) { cleanSince")
     assert pub.index(line) < pub.index("ready = true;") < pub.index("paint();")
+    # the second guard: this tab's own Stop line, spent by any later read of a live run that carries no stop
+    page = _page()
+    assert "let stopLine = false;" in page and page.count("stopLine = ") == 3
+    assert "if (shows(STOP_SEEN)) { hold('stop'); stopLine = true; }" in _body(page, "function observeStop() {")
+    reset = "if (LIVE_PH.includes(lastPhase) && st?.stopping !== true) stopLine = false;"
+    assert reset in pub and pub.index("lastSt = st;") < pub.index(reset) < pub.index("lastFailed =") < pub.index(line)
 
 
 # -- A6 ----------------------------------------------------------------------------------------------------------------------
@@ -96,13 +103,21 @@ def test_a6_an_ended_run_says_how_and_never_offers_a_report():
     assert ("const ENDED_LINE = { stopped: 'The scan was stopped before it finished.', interrupted: 'The scan was interrupted before "
             "it finished.', failed: 'The scan could not finish.' };") in page
     assert "const ENDED_WORD = { stopped: 'stopped', interrupted: 'interrupted', failed: 'failed' };" in page
+    # review M1: the engine's run states (scanengine/run.py) are running, done, partial, stopped, interrupted; partial went to the
+    # end (the report stages ran) and is finished-but-flagged, as feed.js says
+    run_py = (REPO / "scanengine" / "run.py").read_text()
+    assert 'state: str = "running"   # running | done | partial | stopped | interrupted' in run_py
+    assert "const RAN_TO_END = ['done', 'partial'];" in page
+    assert ("const FINISHED_LINE = { done: 'The scan finished.', partial: 'The scan finished. One or more checks did not finish: the "
+            "report says which.' };") in page
     ran = _body(page, "function ranScreen(st) {")
     ended = ran[ran.index('data-testid="ran-ended"'):]
     assert "${esc(ENDED_LINE[st.run.state] || 'The scan ended before it finished.')} What it found is partial." in ended
     assert "callBtn('Scan this network', { action: 'start' }, 'primary')" in ended and '<a class="btn" href="${liveHref(st)}">See what it found</a>' in ended
     assert "report" not in ended.lower()
     done = ran[ran.index('data-testid="ran-done"'):ran.index('data-testid="ran-ended"')]
-    assert "The scan finished." in done and "Open the report</a>" in done and "callBtn('Scan again', { action: 'start' })" in done
+    assert "<p>${esc(FINISHED_LINE[st.run.state])}</p>" in done and "Open the report</a>" in done
+    assert "return RAN_TO_END.includes(st.run.state)" in ran and "RAN_TO_END.includes(st.run.state) ? { cur: 4, stop: false }" in _body(page, "function stepOf(st, refused) {") and "callBtn('Scan again', { action: 'start' })" in done
     steps = _body(page, "function stepsHTML(st, refused) {")
     assert "<small>${esc(p.word || 'stopped')}</small>" in steps
 
@@ -154,16 +169,15 @@ def test_d24a_speed_words_read_the_engine_line_and_fall_back_on_anything_else():
     r = subprocess.run([path, "-e", script, json.dumps([scale, today] + bad)], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert out[0] == ("Default speed (the scale preset). Port checks: up to 1000 packets a second in all, up to 20 a second per device. "
-                      "Version checks: 16 devices at once. Web checks: up to 800 requests a second in all, up to 50 a second per device, "
-                      "16 devices at once, 10 at a time on each device. TLS checks: 8 devices at once.")
-    assert out[1] == ("Turned-down speed (the today preset). Port checks: up to 300 packets a second in all, up to 300 a second per device. "
-                      "Version checks: 1 devices at once. Web checks: up to 50 requests a second in all, up to 50 a second per device, "
-                      "1 devices at once, 10 at a time on each device. TLS checks: 4 devices at once.")
+    # exact words, every number taken from the engine's own preset (review N2: no substring match); a "check" is one tool call
+    for words, p, lead in ((out[0], intensity.SCALE, "Default speed (the scale preset)."),
+                           (out[1], intensity.TODAY, "Turned-down speed (the today preset).")):
+        assert words == (f"{lead} Port checks: up to {p.port_rate} packets a second in all, up to {p.port_device_rate} a second per device. "
+                         f"Version checks: up to {p.versions_parallel} running at once. Web checks: up to {p.web_rps} requests a second in all, "
+                         f"up to {p.web_device_rps} a second per device, up to {p.web_devices_parallel} running at once, {p.web_concurrency} at "
+                         f"a time inside each check. TLS checks: up to {p.tls_parallel} running at once, one port each."), words
+    assert "Version checks: up to 1 running at once." in out[1]                     # today's lone call: never "1 devices"
     assert out[2:] == [""] * len(bad), list(zip(bad, out[2:]))
-    for words, p in ((out[0], intensity.SCALE), (out[1], intensity.TODAY)):         # every engine number is in the words
-        for k in intensity.KEYS:
-            assert str(getattr(p, k)) in words, k
 
 
 # -- B10, the fold, #37 ------------------------------------------------------------------------------------------------------
