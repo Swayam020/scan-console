@@ -82,11 +82,14 @@ export function mount(host, feed, ctx) {
   compute();
   const name = site?.display_name || ctx.site || 'this network';
   // the two newest finished scans, ticked to start (batch 1 answer 6); NEXT 162 b: on LAN once no run waits on its feed's flag
-  let ticked = false;
+  let byHand = false;
   // item 4 (28 Nov, real run): loopback waited for nothing, so a mount before the first slot read ticked the two OLDER scans (the
   // newest held 'checking') and never ticked again, while the head compared the newest. Every view now waits for no run to be
   // 'checking'; redo() ticks after the slot read. A run held 'failed' or 'stopping' stays out of the ticks (fail closed).
-  const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };
+  // NEXT S1 (opus medium read of e8ca4b6d): a first answer of a failed or stopping Stop held the newest, so the ticks went to the
+  // older pair and stayed there once it confirmed. The default ticks now follow the two newest finished scans until the user
+  // ticks by hand (byHand, set in onChange): a hand pick is never moved.
+  const tick = () => { if (byHand || runs.some((r) => r.hold === 'checking')) return; picked.clear(); for (const r of done.slice(0, 2)) picked.add(r.id); };
   tick();
   // the feeds read: the chart's runs, and on LAN every held finished run too (its own flag says whether it stays held)
   // NEXT 201 b (S2): a picked run past the chart's twelve is read again too (it was read when ticked)
@@ -249,6 +252,7 @@ export function mount(host, feed, ctx) {
   }
   const onChange = (e) => {
     const box = e.target.closest('[data-pick]'); if (!box) return;
+    byHand = true;                                                                     // NEXT S1: the default ticks stop here
     const run = done.find((r) => r.id === box.dataset.pick); if (run) load(run);      // a scan past the chart's twelve is read when ticked
     if (box.checked) { picked.add(box.dataset.pick); while (picked.size > 2) picked.delete([...picked].find((id) => id !== box.dataset.pick)); } else picked.delete(box.dataset.pick);
     render();

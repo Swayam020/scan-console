@@ -150,7 +150,7 @@ def test_safety_next162_b_each_page_keeps_every_read_runs_own_flag_and_holds_by_
     assert "const unread = (r) => perRun(ctx) && NOT_READ.includes(r.state) && !got(r.id);" in hi   # NEXT 178 rows, loopback too (187)
     assert "...(perRun(ctx) ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])" in hi
     # item 4 (28 Nov): every view waits for no 'checking' run before the first ticks (loopback ticked the older scans)
-    assert "const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return;" in hi
+    assert "const tick = () => { if (byHand || runs.some((r) => r.hold === 'checking')) return;" in hi   # NEXT S1: byHand
     # Reports: every listed run and the shown one; the shown run's flag is the frame's feed's, the others' their own feed's
     rp = pages["reports"]
     assert "const markOf = (id) => { if (id === ctx.runId) return feed.meta.stop_unconfirmed === true;" in rp

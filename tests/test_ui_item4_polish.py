@@ -44,7 +44,9 @@ def test_history_first_ticks_wait_for_the_first_slot_read_on_every_view():
     while its head compared the newest (real run, 28 Nov). redo() ticks again once the hold signal changes."""
     hi = _code((UI / "pages" / "history.js").read_text())
     assert hi.count("const tick = () => {") == 1
-    assert "const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };" in hi
+    # NEXT S1: the default ticks follow the two newest until the user ticks by hand (behaviour: test_uip_history_s1_node.py)
+    assert "const tick = () => { if (byHand || runs.some((r) => r.hold === 'checking')) return; picked.clear(); for (const r of done.slice(0, 2)) picked.add(r.id); };" in hi
+    assert "byHand = true;" in hi[hi.index("const onChange = (e) => {"):hi.index("host.addEventListener('change', onChange);")]
     # redo() ticks again once the hold signal moves (NEXT 201 put its reread() between: pin the order, not the exact line)
     redo = hi[hi.index("const redo = () => {"):]
     redo = redo[:redo.index("\n")]
