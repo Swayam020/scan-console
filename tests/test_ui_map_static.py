@@ -102,7 +102,7 @@ def test_t07_review_counts_say_when_a_level_is_not_confirmed():
     scene, live, page = _code(SCENE.read_text()), _code(LIVE.read_text()), _code(MAP.read_text())
     assert "return M.LEVELS.includes(mk.level) && !mk.sure;" in scene and "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}" in scene
     assert "all.filter((r) => by[r.level] != null && !r.sure).length" in live
-    assert "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}." in live
+    assert "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}${leftAlone ?" in live
     assert "if (r.lit && M.LEVELS.includes(r.level) && !r.sure)" in page and "not confirmed</span>" in page
 
 
@@ -113,6 +113,9 @@ def test_lives_worst_level_counts_every_device_fragile_ones_too():
     live = _code(LIVE.read_text())
     assert "const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;" in live
     assert "r.lit && by[" not in live
+    # a fragile light shows no level colour, so the counted ones left alone are said in words (review of 439f8362 SHOULD-1)
+    assert "const leftAlone = all.filter((r) => by[r.level] != null && r.status === 'fragile').length;" in live
+    assert "${leftAlone ? ` · ${fmt(leftAlone)} of them left alone, fragile` : ''}." in live
     scene = _code(SCENE.read_text())
     assert "const mk = M.deviceMark(v), status = M.deviceStatus(v, s);" in scene and "level: mk.level, sure: mk.sure," in scene
 

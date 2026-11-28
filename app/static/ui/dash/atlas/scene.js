@@ -36,7 +36,7 @@ const MIN_PAINT_MS = 250;                                    // at most 4 repain
 const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30, NEAR = 40;   // frame budgets (pen ruling 28 Nov): idle 24 a second, a moving camera 30; nearer than NEAR the camera draws nothing
 // Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
 // own view, so a pool's lights read apart; the map and Internet-facing keep the frame's view (no camera: prj0 exactly)
-const HOME_TILT = 0.27;
+const HOME_TILT = 0.27, FIT_MS = 8;                     // FIT_MS: the most one fit may take (review MUST-1: 16 networks took up to 1 s)
 const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
 const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -65,6 +65,33 @@ export function hoodsOf(devices, classes, classOf) {
   return { gs, R: Math.max(...gs.map((g) => Math.hypot(g.u, g.w) + g.r)) + 1.2 };
 }
 
+// Live's home fit (clearAtHome below): the largest size F[i] at which some placement scores no c (cards, boxes, the host's edge),
+// with the fewest l (names on another plain) at that size. Smaller is clear more often, so after the full size the sizes are
+// halved down (about 4 looked at, not all). score(at) -> [c, l] for at = [f, e, dx]. It stops at budget ms (now() is the clock)
+// and keeps the best seen so far, so a big site never holds the page; it always returns a placement.
+export function fitSearch(F, E, DX, score, budget = Infinity, now = () => performance.now()) {
+  const end = now() + budget;
+  let best = null, calls = 0, over = false;                 // best: [c, l, at], the least touching seen
+  function tryAt(f, all) {                                   // the best clear placement at size f (all: look at every one), or null
+    let pick = null;
+    for (const e of E) for (const dx of DX) {
+      if (best && now() > end) { over = true; return pick; }
+      const at = [f, e, dx], [c, l] = score(at); calls += 1;
+      if (!best || c < best[0] || (c === best[0] && l < best[1])) best = [c, l, at];
+      if (!c && (!pick || l < pick[0])) { pick = [l, at]; if (!l || !all) return pick; }
+    }
+    return pick;
+  }
+  let pick = tryAt(F[0], true);
+  if (!pick && !over) {
+    let lo = 1, hit = -1, found = tryAt(F[F.length - 1], false);
+    if (found) hit = F.length - 1;
+    while (!over && hit > 0 && lo < hit) { const m = (lo + hit) >> 1, p = tryAt(F[m], false); if (p) { hit = m; found = p; } else lo = m + 1; }
+    pick = hit > 0 && !over ? tryAt(F[hit], true) || found : found;
+  }
+  return { at: pick ? pick[1] : best[2], calls, over };
+}
+
 export function createScene(root, feed, ctx, opt) {
   const M = ctx.model, tip = ctx.tip, esc = M.esc;
   const css = getComputedStyle(document.documentElement), tok = (n, f) => css.getPropertyValue(n).trim() || f;
@@ -80,9 +107,10 @@ export function createScene(root, feed, ctx, opt) {
   const elev = opt.hoods ? () => 0 : hills;                  // A Neighbourhoods: a flat plain, as its frame (the map and Internet-facing keep their hills)
   const HOR = opt.view?.hor ?? HOR0, CH = opt.view?.ch ?? CH0, DEPTH = opt.view?.depth || [470, 980, 1450];
   const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };   // the frame's view
-  // the camera (opt.camera): V is its basis while it is off home (null at home: the frame's view, prj0, exactly). A point nearer
-  // than NEAR, or behind it, projects to NaN with s = 0 and is not drawn. The layout always uses prj0, so turning the view never
-  // moves a device in the landscape, only the eye
+  // the camera (opt.camera): V is its basis while it is off the frame's view (null there: prj0, exactly; atHome() means the frame's
+  // view, which is home for every page but Live, whose home is HOME_TILT). A point nearer than NEAR, or behind it, projects to NaN
+  // with s = 0 and is not drawn. The layout never follows the camera: it uses prj0, and Live's fit a fixed home eye (basis(home)),
+  // never cam, so turning the view never moves a device in the landscape, only the eye
   // Live's home is HOME_TILT (the Overview and Reset buttons go back to it); every other page's home is the frame's view
   const homeT = opt.camera && opt.hoods ? HOME_TILT : 0, VW = { ...VIEWS, overview: { ...VIEWS.overview, tilt: homeT } };
   const cam = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 };
@@ -167,7 +195,9 @@ export function createScene(root, feed, ctx, opt) {
   // steps (opt.clear), and a network's name never sits on another network's plain. The plains are tried at their full size first:
   // moved sideways and the rows further apart, then all a little smaller round the camera's pivot (as if seen from further
   // away, down to 40 %). The largest size with a placement clear of the cards, the boxes and the edge is kept, with the fewest
-  // names on another plain at that size (the frame's view also allowed those); if no size is clear, the placement that touches least. The answer is kept while the plains, the host and the boxes are the same (the search runs only when they change)
+  // names on another plain at that size (the frame's view also allowed those); if no size is clear, the placement that touches least
+  // (fitSearch, at most FIT_MS). The answer is kept while the plains (to 4 %), the host and the boxes are the same, so a pick
+  // found for plains up to 4 % different, or other pool sizes, can be reused and a pool's name may then sit a few px off
   let clearKey = '', clearPick = null;
   function clearAtHome(ds, grow, keep) {
     const boxes = [...keep.map((c) => ({ l: c.l - 8, r: c.r + 8, t: -1e9, b: c.b + 8 })), ...(opt.clear?.() || [])];
@@ -188,15 +218,17 @@ export function createScene(root, feed, ctx, opt) {
     function bad() {                                         // what the plains and their names touch, seen from Live's home
       const B = basis(home, pivOf(ds)), P = (x, z) => { const p = prjV(B, x, z); return p[2] > 0 ? host(p) : null; };
       const rings = ds.map((d) => { const ring = []; for (let a = 0; a < 32; a++) { const t = a / 32 * Math.PI * 2, p = P(d.cx + Math.cos(t) * d.rx * 1.06, d.cz + Math.sin(t) * d.rz * 1.06); if (p) ring.push(p); } return ring; });
+      const rb = rings.map((ring) => (ring.length ? { l: Math.min(...ring.map((p) => p[0])), r: Math.max(...ring.map((p) => p[0])), t: Math.min(...ring.map((p) => p[1])), b: Math.max(...ring.map((p) => p[1])) } : null));
+      const near = (j, c) => rb[j] && meets(rb[j], c) && touches(rings[j], c);   // the outline test only where the boxes meet
       let c = 0, l = 0;                                      // c: cards, boxes and the host's edge; l: names on another plain
       ds.forEach((d, i) => {
         const ring = rings[i];
         if (ring.length < 32) { c += 1; return; }
-        const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]), top = Math.min(...ys), m = (Math.min(...xs) + Math.max(...xs)) / 2;
-        if (out({ l: Math.min(...xs), r: Math.max(...xs), t: top, b: Math.max(...ys) })) c += 1;
-        c += boxes.filter((b) => touches(ring, b)).length;
+        const top = rb[i].t, m = (rb[i].l + rb[i].r) / 2;
+        if (out(rb[i])) c += 1;
+        c += boxes.filter((b) => near(i, b)).length;
         const name = { l: m - 110, r: m + 110, t: top - 100, b: top };   // the network's name, just over the rim
-        c += boxes.filter((b) => meets(name, b)).length + (out(name) ? 1 : 0); l += rings.filter((o, j) => j !== i && o.length && touches(o, name)).length;
+        c += boxes.filter((b) => meets(name, b)).length + (out(name) ? 1 : 0); l += rings.filter((o, j) => j !== i && near(j, name)).length;
         for (const h of d.h ? d.h.gs : []) {                 // each pool's name, just under the pool
           const [cx, cz, r] = hoodAt(d, h), q = [0, 1, 2, 3].map((k) => P(cx + Math.cos(k * Math.PI / 2) * r, cz + Math.sin(k * Math.PI / 2) * r * HZ)).filter(Boolean);
           if (!q.length) continue;
@@ -206,29 +238,11 @@ export function createScene(root, feed, ctx, opt) {
       });
       return [c, l];
     }
-    // the largest size at which some placement keeps off the cards, the boxes and the edge (smaller is clear more often, so
-    // the sizes are halved down: about 4 sizes looked at, not 13); at that size, the placement with the fewest names on plains
     const F = [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4], E = ds.length > 1 ? [1, 1.25, 1.5] : [1];
     const DX = [0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.32, 0.32];
-    let best = null;                                         // [c, l, at]: the least touching seen, for when no size is clear
-    function tryAt(f, all) {                                 // the best clear placement at size f (all: look at every one), or null
-      let pick = null;
-      for (const e of E) for (const dx of DX) {
-        const at = [f, e, dx]; put(at); const [c, l] = bad();
-        if (!best || c < best[0] || (c === best[0] && l < best[1])) best = [c, l, at];
-        if (!c && (!pick || l < pick[0])) { pick = [l, at]; if (!l || !all) return pick; }
-      }
-      return pick;
-    }
-    let pick = tryAt(F[0], true);
-    if (!pick) {
-      let lo = 1, hi = F.length - 1, hit = tryAt(F[hi], false) ? hi : -1;
-      while (hit > 0 && lo < hit) { const m = (lo + hit) >> 1; if (tryAt(F[m], false)) hit = m; else lo = m + 1; }
-      pick = hit > 0 ? tryAt(F[hit], true) : null;
-    }
-    clearKey = key; clearPick = pick ? pick[1] : best[2]; put(clearPick);
+    const { at } = fitSearch(F, E, DX, (at) => { put(at); return bad(); }, FIT_MS);
+    clearKey = key; clearPick = at; put(clearPick);
   }
-
 
 
   function sync() {

@@ -31,7 +31,7 @@ def test_lives_home_looks_down_a_little_and_every_other_page_keeps_the_frames_vi
     the only page with a camera) looks down HOME_TILT more. The Overview and Reset buttons go back to that home. The map and
     Internet-facing pass no camera: their home stays the frame's projection, prj0, exactly (rendered pixel-identical)."""
     scene = SCENE.read_text()
-    assert "const HOME_TILT = 0.27;" in scene
+    assert "const HOME_TILT = 0.27, FIT_MS = 8;" in scene
     assert "const homeT = opt.camera && opt.hoods ? HOME_TILT : 0, VW = { ...VIEWS, overview: { ...VIEWS.overview, tilt: homeT } };" in scene
     assert "const cam = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 };" in scene
     assert "if (homeT && ds.length) clearAtHome(ds, grow, keep);" in scene   # the plains are fitted as seen from that home
@@ -39,6 +39,10 @@ def test_lives_home_looks_down_a_little_and_every_other_page_keeps_the_frames_vi
     fit = _body(scene, "function clearAtHome(ds, grow, keep) {", "function sync() {")
     assert "const home = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 }" in fit and "basis(home, pivOf(ds))" in fit and "prjV(B," in fit
     assert "prj(" not in fit and "cam." not in fit and "V." not in fit and "V =" not in fit
+    # bounded: one fit takes at most FIT_MS (review MUST-1), and the outline tests run only where the boxes meet; the search
+    # itself is run for real in test_ui_live_fit_node.py
+    assert "const HOME_TILT = 0.27, FIT_MS = 8;" in scene and "fitSearch(F, E, DX, (at) => { put(at); return bad(); }, FIT_MS);" in fit
+    assert "const near = (j, c) => rb[j] && meets(rb[j], c) && touches(rings[j], c);" in fit
     live = LIVE.read_text()
     assert "keep: cards, clear });" in live                                 # it keeps off the point-of-view buttons, the twin and the steps
     clear = _body(live, "function clear() {", "const off = feed.on(")

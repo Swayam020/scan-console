@@ -96,13 +96,15 @@ export function mount(el, feed, ctx) {
     const nUnchecked = all.filter((r) => !r.lit && r.status === 'not-checked').length, nRecent = all.filter((r) => r.recent && r.status !== 'fragile').length;
     const nClean = all.filter((r) => r.lit && r.level === 'none').length, nNoScore = all.filter((r) => r.lit && r.level === 'unknown').length;
     const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks
-    // every device's worst level (model.deviceMark: its findings and its matches, as the lights, the drawer and the map's counts),
-    // fragile devices too: one left alone can still carry a finding (Live sweep 2 #30: 9 cameras with a Medium finding went uncounted)
+    // every device's worst level (model.deviceMark: its findings and its matches, as the device drawer says it), fragile devices
+    // too: one left alone can still carry a finding (Live sweep 2 #30: 9 cameras with a Medium finding went uncounted). A fragile
+    // light is a dashed ring with no level colour, so how many of the counted ones are left alone is said in words
     const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;
+    const leftAlone = all.filter((r) => by[r.level] != null && r.status === 'fragile').length;
     const shown = Object.keys(by).filter((l) => by[l]), yet = isLive;
     const unsure = all.filter((r) => by[r.level] != null && !r.sure).length;   // levels from a version match only, said as such (T07 review MUST-2)
     const levels = noDevs ? 'Not checked in this scan.' : shown.length
-      ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}`
+      ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}${leftAlone ? ` · ${fmt(leftAlone)} of them left alone, fragile` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}`
       : (yet ? 'No worst level known yet.' : 'No device has a known vulnerability or finding.');
     const parts = [`<b>Devices found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live && !halting ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
     if (nClean) parts.push(`Green: nothing found (${fmt(nClean)}).`);
