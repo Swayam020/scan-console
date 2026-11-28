@@ -50,7 +50,7 @@ const cmp = () => (host.innerHTML.includes('compared with the later') ? 'compare
 const tickRun = async (id) => { onChange({ target: { closest: () => ({ dataset: { pick: id }, checked: true }) } }); await settle(); };
 const word = (id) => { const row = host.innerHTML.split('<tr').find((t) => t.includes(`run=${id}#`)) || ''; return (row.split('<td>')[3] || '').split('</td>')[0].replace(/<[^>]+>/g, '').trim(); };
 const out = {};
-if (c.case === 'inflight') holdBack = 'r2';                // r2's first read is still on its way when the stop fails
+if (c.case === 'inflight' || c.case === 'gone') holdBack = 'r2';                // r2's first read is still on its way when the stop fails
 const page = mount(host, feed, ctx);
 await settle();                                            // the slot's first answer: clear; the reads land with no marker
 if (c.tick) await tickRun(c.tick);                         // the user ticks a run (past the chart's twelve)
@@ -155,5 +155,5 @@ def test_next201b_a_failed_first_read_is_read_again_when_the_stop_moves(tmp_path
 
 @needs_node
 def test_next201b_no_read_again_after_the_page_is_gone(tmp_path):
-    out = _run(tmp_path, "gone", holdId="r2")
-    assert out["getsAfterGone"] == 0                           # a read on its way at unmount is never sent again
+    out = _run(tmp_path, "gone")                               # r2's first read is held; the stop fails (gen moves); the page goes
+    assert out["getsAfterGone"] == 0                           # the stale read lands after unmount: never sent again
