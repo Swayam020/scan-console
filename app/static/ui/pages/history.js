@@ -82,7 +82,10 @@ export function mount(host, feed, ctx) {
   const name = site?.display_name || ctx.site || 'this network';
   // the two newest finished scans, ticked to start (batch 1 answer 6); NEXT 162 b: on LAN once no run waits on its feed's flag
   let ticked = false;
-  const tick = () => { if (ticked || (perRun(ctx) && runs.some((r) => r.hold === 'checking'))) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };
+  // item 4 (28 Nov, real run): loopback waited for nothing, so a mount before the first slot read ticked the two OLDER scans (the
+  // newest held 'checking') and never ticked again, while the head compared the newest. Every view now waits for no run to be
+  // 'checking'; redo() ticks after the slot read. A run held 'failed' or 'stopping' stays out of the ticks (fail closed).
+  const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };
   tick();
   // the feeds read: the chart's runs, and on LAN every held finished run too (its own flag says whether it stays held)
   const toLoad = () => [...done.slice(0, CHART_RUNS), ...(perRun(ctx) ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])];

@@ -37,3 +37,12 @@ def test_fix_first_fragile_note_names_fragile_devices_in_the_plan():
     assert "so no vulnerability fixes are listed for" in note and "in the plan only through what" in note
     assert "confirmed problems first" not in fix
     assert "known-exploited first, then by level, confirmed before not confirmed" in fix
+
+
+def test_history_first_ticks_wait_for_the_first_slot_read_on_every_view():
+    """History mounted before the first slot read ticked the two older scans (the newest held 'checking') and never again,
+    while its head compared the newest (real run, 28 Nov). redo() ticks again once the hold signal changes."""
+    hi = _code((UI / "pages" / "history.js").read_text())
+    assert hi.count("const tick = () => {") == 1
+    assert "const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };" in hi
+    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute(); tick();" in hi
