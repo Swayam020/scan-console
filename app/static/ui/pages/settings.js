@@ -77,7 +77,7 @@ export function mount(host, feed, ctx) {
           ${sec('Never touched', denyTag, never)}
           ${sec('Devices we never probe', `<span class="chip frag">${nFrag} found</span>`, probe, 'grow')}</div>
         <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
-          ${sec('Authorisation', '', free ? `${row('Authority', esc(free.sentence))}${row('Window', `None set: a free run stops after ${free.free_run_hours} hours`)}${row('Scans run only', `On ${esc(free.cidr)}, ${free.acknowledged == null ? '' : free.cidr === free.acknowledged ? 'the network acknowledged, ' : `inside the acknowledged ${esc(free.acknowledged)}, `}for ${free.free_run_hours} hours at most`)}`
+          ${sec('Authorisation', '', free ? `${row('Authority', esc(free.sentence))}${row('Window', `None set: a free run stops after ${free.free_run_hours} hours`)}${row('Scans run only', `On ${esc(free.cidr)}, ${free.cidr === free.acknowledged ? 'the network acknowledged' : `inside the acknowledged ${esc(free.acknowledged)}`}, for ${free.free_run_hours} hours at most`)}`
             : `${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}${row('Window', engUnread ? UNREAD : esc(windowText))}${row('Scans run only', 'Inside this window, on the networks listed here')}`)}
           ${sec('Scanning', '', `${ctx.lan ? '' : row('Simple scan', 'One click on safe defaults <span class="muted">· the button at the top of every page</span>')}
             ${row('Scan speed', `Automatic <span class="muted">· adapts to your network.${ctx.lan ? '' : ' Speed controls live only in the analyst portal.'}</span>${ctx.lan ? '' : ' <a class="linkish" href="#/analyst">Analyst portal</a>'}`)}

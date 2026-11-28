@@ -131,11 +131,15 @@ def test_16_a_free_run_carries_the_one_authorisation_sentence(tmp_path):
     _edit(run_dir / "run.json", lambda r: _free(r, scanned="192.0.2.128/25"))      # a narrower allow range inside the entry
     assert _snap(tmp_path, run_dir)["authorisation"]["cidr"] == "192.0.2.128/25"
     assert _snap(tmp_path, run_dir)["authorisation"]["acknowledged"] == "192.0.2.0/24"
-    _edit(run_dir / "run.json", lambda r: _free(r, scanned="198.51.100.0/24"))     # not inside the entry: no claim about it
+    for outside in ("198.51.100.0/24", "192.0.0.0/16"):    # outside or wider than the entry: run.json and record disagree
+        _edit(run_dir / "run.json", lambda r, o=outside: _free(r, scanned=o))
+        assert _snap(tmp_path, run_dir)["authorisation"] is None, outside        # "Not read", never the sentence beside it
+    _edit(run_dir / "run.json", lambda r: (_free(r, scanned="192.0.2.0/24"), r["authorisation"].update(cidr="192.0.2.5/24")))
+    a = _snap(tmp_path, run_dir)["authorisation"]                       # canonical forms: the same network reads as the same
+    assert a["cidr"] == a["acknowledged"] == "192.0.2.0/24"
+    _edit(run_dir / "run.json", lambda r: (_free(r, scanned="192.0.2.7/24"), r["authorisation"].update(cidr="192.0.2.0/24")))
     a = _snap(tmp_path, run_dir)["authorisation"]
-    assert a["cidr"] == "198.51.100.0/24" and a["acknowledged"] is None and a["sentence"] == acktext.sentence(ACK)
-    _edit(run_dir / "run.json", lambda r: _free(r, scanned="192.0.0.0/16"))        # wider than the entry: no claim either
-    assert _snap(tmp_path, run_dir)["authorisation"]["acknowledged"] is None
+    assert a["cidr"] == a["acknowledged"] == "192.0.2.0/24"
     for bad in (None, [], ["192.0.2.0/25", "192.0.2.128/25"], ["zz"], "192.0.2.0/24"):   # not exactly one range: unknown
         _edit(run_dir / "run.json", lambda r, bad=bad: r.update(ranges=bad))
         assert _snap(tmp_path, run_dir)["authorisation"] is None, bad
@@ -181,8 +185,6 @@ FREE = {"sentence": SENTENCE, "free_run_hours": 8, "cidr": "192.0.2.0/24", "ackn
 PAGE_CASES = {
     "free run": {"engagement": {}, "authorisation": FREE, "siem": "none"},
     "free run, narrower range": {"engagement": {}, "authorisation": {**FREE, "cidr": "192.0.2.128/25"}, "siem": "none"},
-    "free run, no entry claim": {"engagement": {}, "authorisation": {**FREE, "cidr": "198.51.100.0/24", "acknowledged": None},
-                                 "siem": "none"},
     "free run, markup": {"engagement": {}, "authorisation": {**FREE, "cidr": "<i>zz</i>", "acknowledged": "<b>zz</b>",
                                                              "sentence": "<u>zz</u>"}, "siem": "none"},
     "free record beside an engagement id": {"engagement": {"id": "eng-1", "from": None, "to": None}, "authorisation": FREE,
@@ -211,7 +213,6 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
                                "only": "On 192.0.2.0/24, the network acknowledged, for 8 hours at most",
                                "windowTile": None, "freeTile": "None set"}
     assert out["free run, narrower range"]["only"] == "On 192.0.2.128/25, inside the acknowledged 192.0.2.0/24, for 8 hours at most"
-    assert out["free run, no entry claim"]["only"] == "On 198.51.100.0/24, for 8 hours at most"
     m = out["free run, markup"]                                       # every carried value is escaped (the harness strips tags)
     assert m["authority"] == "&lt;u&gt;zz&lt;/u&gt;" and "&lt;i&gt;zz&lt;/i&gt;" in m["only"] and "&lt;b&gt;zz&lt;/b&gt;" in m["only"]
     for case in ("free record beside an engagement id", "free run, no record"):    # never the free words without its record
@@ -223,7 +224,7 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
 def test_16_the_feed_passes_only_the_exact_record():
     js = (UI / "feed.js").read_text()
     assert ("const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence\n"
-            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && (a.acknowledged === null || (typeof a.acknowledged === 'string' && a.acknowledged))\n"
+            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && typeof a.acknowledged === 'string' && a.acknowledged\n"
             "  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr, acknowledged: a.acknowledged } : null; };") in js
     assert "    authorisation: authOf(snap)," in js and "    meta.authorisation = authOf(snap);" in js
     st = (UI / "pages" / "settings.js").read_text()
