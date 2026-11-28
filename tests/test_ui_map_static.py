@@ -136,7 +136,7 @@ def test_t07_review_many_networks_stay_on_the_scene_and_off_the_cards():
     """SHOULD-5: rows that cannot hold every district draw every district smaller (to 40 %), and each row keeps to the side of
     the cards (Live: the step card and "Happening now"; the map: the find and key cards), so no light is drawn off the scene."""
     scene, live = _code(SCENE.read_text()), _code(LIVE.read_text())
-    lay = scene[scene.index("function layout(nets) {"):scene.index("const ipKey")]
+    lay = scene[scene.index("function layout(nets) {"):scene.index("function sync() {")]   # layout() ends where sync() starts (item 3 moved ipKey up)
     assert "while (!rows && g > 0.45) { g -= 0.1; rows = pack(g); }" in lay
     assert "let lo = 24, hi = W - 24;" in lay and "const f = Math.max(0.4, room / total);" in lay
     assert "keep: cards });" in live and "root.querySelector('.at-step')" in live and "querySelector('.rail')" in live

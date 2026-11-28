@@ -30,7 +30,7 @@ def test_the_home_view_is_the_frames_own_projection():
     assert "const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };" in scene
     assert "if (!opt.camera || atHome()) { V = null; return; }" in scene
     assert "if (!V) return prj0(x, z, y);" in scene                      # at home (and on the map) every point is drawn as before
-    lay = _body(scene, "function layout(nets) {", "const ipKey")
+    lay = _body(scene, "function layout(nets) {", "function sync() {")
     assert "prj0(0, DEPTH[r]" in lay and "prj(" not in lay.replace("prj0(", "")   # the layout never follows the camera
     assert "dists.map((d) => prj0(d.cx, d.cz)[1])" in scene and "dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])" in scene   # nor the map's floor fit
 
@@ -99,6 +99,7 @@ def test_the_alive_motion_never_runs_while_the_scan_is_held():
     assert "if (!still && d.h) beam(g, d, t);" in paint                   # the neighbourhoods' beam and ripple: only while alive too
     bm = _body(scene, "function beam(g, d, t) {", "function paint() {")
     assert "rippleAt" in bm and "rippleAt" not in paint                  # the ripple is drawn only inside beam(), so never while held
+    assert scene.count("beam(g, d, t);") == 1 and scene.count("beam(") == 2   # beam() has one caller, behind !still (final read NIT 3)
     # data repaints are unchanged: at most 4 a second; the idle frames paint only (no sync, no words)
     assert "const MIN_PAINT_MS = 250;" in scene
     loop = _body(scene, "function alive(now) {", "const onVis")
@@ -132,14 +133,24 @@ def test_live_is_neighbourhoods_and_the_map_keeps_its_districts():
     for other in (page, inet):
         assert "hoods" not in other
     assert "const elev = opt.hoods ? () => 0 : hills;" in scene           # only Live's ground is flat
-    assert "if (opt.hoods) { const h = hoods(n)," in scene and "const rx = Math.min(720, Math.max(opt.minR || 200, k * Math.sqrt(c) + 70));" in scene
-    h = _body(scene, "function hoods(n) {", "function sync() {")
+    assert "if (opt.hoods) { const h = hoodsOf(" in scene and "const rx = Math.min(720, Math.max(opt.minR || 200, k * Math.sqrt(c) + 70));" in scene
+    h = _body(scene, "export function hoodsOf(devices, classes, classOf) {", "export function createScene(")   # run for real in test_ui_live_hoods_node.py
     # every device is in exactly one pool (an unknown type goes to "not identified yet"); no device is invented or dropped
-    assert "const by = new Map(M.CLASSES.map((c) => [c.id, []]));" in h
-    assert "for (const v of n.devices) (by.get(M.classOf(v)) || by.get('unknown')).push(v);" in h
+    assert "const by = new Map(classes.map((c) => [c.id, []]));" in h
+    assert "for (const v of devices) (by.get(classOf(v)) || by.get('unknown')).push(v);" in h
+    assert "const h = hoodsOf(n.devices, M.CLASSES, M.classOf)," in scene
     assert "label: c.label, list: by.get(c.id).sort(byFound) })).filter((g) => g.list.length);" in h
     assert "const list = d.h ? d.h.gs.flatMap((g) => g.list) : d.n.devices.slice().sort(byFound);" in scene
     # a pool's name is the product's own type name, escaped, with its count
     assert '<div class="at-hood" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px">${esc(h.label)}<span class="mono">${fmt(h.list.length)}</span></div>' in scene
     # a ripple only when a step really finished (the feed's stages), never on the first read
     assert "if (opt.hoods && stepsDone != null && done > stepsDone) rippleAt = performance.now();" in scene
+
+
+def test_several_networks_never_overlap_and_pool_names_never_cover_names():
+    scene = SCENE.read_text()
+    lay = _body(scene, "function layout(nets) {", "function sync() {")
+    assert "const shift = Math.max(0, far + 60 - Math.min(...row.map((d) => d.cz - d.rz)));" in lay   # a row of plains starts behind the one in front
+    assert "far = Math.max(far, ...row.map((d) => d.cz + d.rz));" in lay
+    un = _body(scene, "function unclash() {", "function twinSVG(")
+    assert "e.hidden = took.some((p) =>" in un and "const took = placed.slice();" in un

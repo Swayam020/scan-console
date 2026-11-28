@@ -39,6 +39,24 @@ const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const LIFT = { critical: 150, high: 104, medium: 70, low: 44, unknown: 44, none: 22 };   // the map: the height of a light, worst tallest
 
+const ipKey = (ip) => String(ip).split('.').reduce((a, b) => a * 256 + (Number(b) || 0), 0);
+const byFound = (a, b) => (a.found_t - b.found_t) || (ipKey(a.ip) - ipKey(b.ip));
+// opt.hoods: one pool per device type (the product's own classes, in their order) on a ring round the network's middle. Every device
+// is in exactly one pool (a type not in the list goes to 'unknown'); sizes are in units of the light spacing (a pool of n lights is
+// about sqrt(n) across); u, w: the pool's middle; R: the ground's radius. Pure, so a node test runs it (final read SHOULD 2)
+export function hoodsOf(devices, classes, classOf) {
+  const by = new Map(classes.map((c) => [c.id, []]));
+  for (const v of devices) (by.get(classOf(v)) || by.get('unknown')).push(v);
+  const gs = classes.map((c) => ({ id: c.id, label: c.label, list: by.get(c.id).sort(byFound) })).filter((g) => g.list.length);
+  gs.forEach((g) => { g.r = Math.sqrt(g.list.length) + 0.9; });
+  if (gs.length < 2) { gs.forEach((g) => { g.u = 0; g.w = 0; }); return { gs, R: (gs[0]?.r || 1) + 1.2 }; }
+  const span = gs.map((g) => 2 * g.r + 1.6), circ = span.reduce((a, b) => a + b, 0), big = Math.max(...gs.map((g) => g.r));
+  const ring = Math.max(circ / (2 * Math.PI), big * 0.75 + 1.2);   // the biggest pool comes near the middle, never over it
+  let a = Math.PI / 2;                                       // the first type at the back, the rest round in the classes' order
+  gs.forEach((g, j) => { const da = span[j] / circ * Math.PI * 2; a += da / 2; g.u = Math.cos(a) * ring; g.w = Math.sin(a) * ring; a += da / 2; });
+  return { gs, R: ring + big + 1.2 };
+}
+
 export function createScene(root, feed, ctx, opt) {
   const M = ctx.model, tip = ctx.tip, esc = M.esc;
   const css = getComputedStyle(document.documentElement), tok = (n, f) => css.getPropertyValue(n).trim() || f;
@@ -82,7 +100,7 @@ export function createScene(root, feed, ctx, opt) {
   function layout(nets) {
     const ds = nets.map((n, i) => {
       const c = n.devices.length, k = Math.max(26, Math.min(60, 170 / Math.sqrt(c)));
-      if (opt.hoods) { const h = hoods(n), kh = Math.max(34, k), rx = Math.min(900, Math.max(opt.minR || 200, kh * h.R)); return { n, i, c, k: kh, rx, rz: rx * HZ, h }; }   // a round plain: deep enough to tell the pools apart
+      if (opt.hoods) { const h = hoodsOf(n.devices, M.CLASSES, M.classOf), kh = Math.max(34, k), rx = Math.min(900, Math.max(opt.minR || 200, kh * h.R)); return { n, i, c, k: kh, rx, rz: rx * HZ, h }; }   // a round plain: deep enough to tell the pools apart
       const rx = Math.min(720, Math.max(opt.minR || 200, k * Math.sqrt(c) + 70));
       return { n, i, c, k, rx, rz: rx * 0.5 };
     });
@@ -105,6 +123,7 @@ export function createScene(root, feed, ctx, opt) {
     // each row stays inside the host (24 px in) and out of the cards: opt.keep() lists card boxes on the host ({ l, r, b });
     // a row whose lights could reach above a card's foot keeps to the side of it; a row that is still too wide is drawn smaller
     const keep = opt.keep?.() || [], X = (h, sz) => ((h - ox) / sc - CX) / sz;
+    let far = -Infinity;                                       // opt.hoods: the far edge of the rows so far (a plain is deep)
     rows.forEach((row, r) => {
       if (!row.length) return;
       const sz = FOC / (DEPTH[r] + CAM), deep = Math.max(...row.map((d) => d.rz)), top = oy + (prj0(0, DEPTH[r] + deep * 1.3)[1] - 40) * sc;
@@ -116,26 +135,15 @@ export function createScene(root, feed, ctx, opt) {
       const want = opt.shift ? -40 + opt.shift - total / 2 : -40 - total / 2;
       let x = Math.min(Math.max(want, a), a + Math.max(0, room - total));
       for (const d of row) { d.cx = x + 1.08 * d.rx; d.cz = DEPTH[r] + d.rz * (r ? 0.3 : 0.5); x += 2.16 * d.rx; }
+      if (opt.hoods) {                                       // several networks: a row of plains never reaches into the row in front (final read SHOULD 1)
+        const shift = Math.max(0, far + 60 - Math.min(...row.map((d) => d.cz - d.rz)));
+        if (shift) row.forEach((d) => { d.cz += shift; });
+        far = Math.max(far, ...row.map((d) => d.cz + d.rz));
+      }
     });
     return ds;
   }
 
-  const ipKey = (ip) => String(ip).split('.').reduce((a, b) => a * 256 + (Number(b) || 0), 0);
-  const byFound = (a, b) => (a.found_t - b.found_t) || (ipKey(a.ip) - ipKey(b.ip));
-  // opt.hoods: one pool per device type (the product's own classes, in their order) on a ring round the network's middle; sizes are
-  // in units of the light spacing (a pool of n lights is about sqrt(n) across); u, w: the pool's middle; R: the ground's radius
-  function hoods(n) {
-    const by = new Map(M.CLASSES.map((c) => [c.id, []]));
-    for (const v of n.devices) (by.get(M.classOf(v)) || by.get('unknown')).push(v);
-    const gs = M.CLASSES.map((c) => ({ id: c.id, label: c.label, list: by.get(c.id).sort(byFound) })).filter((g) => g.list.length);
-    gs.forEach((g) => { g.r = Math.sqrt(g.list.length) + 0.9; });
-    if (gs.length < 2) { gs.forEach((g) => { g.u = 0; g.w = 0; }); return { gs, R: (gs[0]?.r || 1) + 1.2 }; }
-    const span = gs.map((g) => 2 * g.r + 1.6), circ = span.reduce((a, b) => a + b, 0), big = Math.max(...gs.map((g) => g.r));
-    const ring = Math.max(circ / (2 * Math.PI), big * 0.75 + 1.2);   // the biggest pool comes near the middle, never over it
-    let a = Math.PI / 2;                                       // the first type at the back, the rest round in the classes' order
-    gs.forEach((g, j) => { const da = span[j] / circ * Math.PI * 2; a += da / 2; g.u = Math.cos(a) * ring; g.w = Math.sin(a) * ring; a += da / 2; });
-    return { gs, R: ring + big + 1.2 };
-  }
   function sync() {
     const s = feed.state;
     dists = layout(opt.districts());
@@ -372,6 +380,13 @@ export function createScene(root, feed, ctx, opt) {
     if (opt.floor && placed.length) {                       // a name pushed off the top: paint once more, so the fit can bring the scene down
       const t = Math.min(...placed.map((p) => p.y)), was = labTop; labTop = t - oy;
       if (t < 4 && (was == null || Math.abs(was - labTop) > 2)) schedule();
+    }
+    // opt.hoods: a pool's name never covers a network's name or a nearer pool's name: the nearer is kept, the other left out (final read NIT 1)
+    const took = placed.slice();
+    for (const e of [...labs.querySelectorAll('.at-hood')].sort((a, b) => parseFloat(b.style.top) - parseFloat(a.style.top))) {
+      const w = e.offsetWidth, h = e.offsetHeight, x = parseFloat(e.style.left) - w / 2, y = parseFloat(e.style.top);
+      e.hidden = took.some((p) => x < p.x + p.w + 4 && p.x < x + w + 4 && y < p.y + p.h + 2 && p.y < y + h + 2);
+      if (!e.hidden) took.push({ x, y, w, h });
     }
     // a name tag sits under its light; if that covers a name or an earlier tag it goes over the light, then to its right, then to
     // its left; if every spot clashes it stays under the light (on top)
