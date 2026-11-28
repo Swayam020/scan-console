@@ -68,6 +68,21 @@
 .at-twin-none { margin: 10px 0 0; color: var(--faint); font-size: 13px; }
 .at-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* the point of view (UI polish item 3): named views, zoom, the hint; over the twin, right */
+.at-scene.cam { touch-action: none; }
+.at-pov { position: absolute; z-index: 4; right: 24px; bottom: 244px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.at-pov[hidden] { display: none; }
+.at-chips { display: flex; gap: 4px; padding: 4px; background: var(--d3-night-card); border: 1px solid var(--rule); border-radius: 999px; backdrop-filter: blur(6px); }
+.at-pov button { font: 600 12.5px var(--d3-text); color: var(--steel); background: transparent; border: 0; cursor: pointer; }
+.at-chips button { padding: 6px 12px; border-radius: 999px; }
+.at-chips button[aria-pressed="true"] { background: #EEF0F2; color: #0E1012; }
+.at-chips button:hover { color: var(--ink); } .at-chips button[aria-pressed="true"]:hover { color: #0E1012; }
+.at-zoom { display: flex; gap: 4px; }
+.at-zoom button { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--d3-night-card); border: 1px solid var(--rule); color: var(--ink); font-size: 16px; }
+.at-pov button:focus-visible { outline: 2px solid var(--d3-live); outline-offset: 2px; }
+.at-hint { margin: 0; font: 500 11.5px var(--d3-mono); color: #8E97A1; background: rgb(4 6 13 / .6); padding: 3px 8px; border-radius: 6px; }
+.at-hint .touch { display: none; }
+@media (pointer: coarse) { .at-hint .mouse { display: none; } .at-hint .touch { display: inline; } }
 @media (prefers-reduced-motion: reduce) { .at-pill.on i { animation: none; } }
 /* narrow: the scene keeps its picture, the cards sit under it */
 @media (max-width: 1100px) {
@@ -77,6 +92,9 @@
   .at-steps, .at-twin { position: relative; left: auto; right: auto; bottom: auto; width: auto; }
   .at-steps ol { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
   .at-empty { top: 220px; }
+  .at-scene.cam { touch-action: pan-y; }                    /* a narrow page still scrolls over the scene; a sideways drag turns it */
+  .at-pov { top: 12px; right: 12px; bottom: auto; }
+  .at-hint { display: none; }
 }
 /* the key's colour line (T07 review SHOULD-6): each level's light colour with its shape and word; no score is a warm grey, apart from low's blue */
 .at-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }

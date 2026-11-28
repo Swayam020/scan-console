@@ -17,11 +17,21 @@
 //   opt.twin          the element the 2D twin is drawn in
 //   opt.after()       the page's own words, after each repaint
 //   opt.low           with opt.floor: the rows sit down on the floor (Internet-facing: the landscape under its two cards, as frame 31)
+//   opt.camera        Live (UI polish item 3): the view can be turned (drag), zoomed (wheel, pinch, + and -) and moved (shift-drag);
+//                     its home is the frame's own view, drawn with the same projection, so nothing moves until the user asks
+//   opt.viewChanged(n) the named view the camera is at ('overview' | 'low' | 'top' | null), after each camera change
+//   opt.alive()       Live: true while a stage is running and nothing holds the scan (no Stop out, the slot read); the district rings
+//                     breathe and a pulse crosses each district. Paint only (no data), at most 24 frames a second, never while the
+//                     tab is hidden, never with reduced motion. Data repaints stay at most 4 a second (MIN_PAINT_MS)
 export const W0 = 1440, H0 = 900;                            // the scene's own units (the frames' canvas)
 const CX = 800, HOR0 = 330, CAM = 300, FOC = 760, CH0 = 250, SKY = [930, 150];
 const elev = (x, z) => 26 * Math.sin(x / 210) * Math.cos(z / 260) + 14 * Math.sin((x + z) / 330);
 const RECENT_S = 60;                                         // "news in the last minute": found or changed within the last 60 s of the run clock
 const MIN_PAINT_MS = 250;                                    // at most 4 repaints a second
+const ALIVE_MS = 1000 / 24, NEAR = 40;                       // the idle motion's frame budget; nearer than NEAR the camera draws nothing
+const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
+const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.6 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const LIFT = { critical: 150, high: 104, medium: 70, low: 44, unknown: 44, none: 22 };   // the map: the height of a light, worst tallest
 
 export function createScene(root, feed, ctx, opt) {
@@ -37,7 +47,28 @@ export function createScene(root, feed, ctx, opt) {
   const sky = [SKY[0] + (opt.shift || 0) * 0.9, SKY[1]];   // "The internet", moved with the districts
   // the camera: Live keeps the frame's; the map (opt.view) looks down more steeply, so its rows of districts sit apart on screen
   const HOR = opt.view?.hor ?? HOR0, CH = opt.view?.ch ?? CH0, DEPTH = opt.view?.depth || [470, 980, 1450];
-  const prj = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };
+  const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };   // the frame's view
+  // the camera (opt.camera): V is its basis while it is off home (null at home: the frame's view, prj0, exactly). A point nearer
+  // than NEAR, or behind it, projects to NaN with s = 0 and is not drawn. The layout always uses prj0, so turning the view never
+  // moves a device in the landscape, only the eye
+  const cam = { yaw: 0, tilt: 0, k: 1, px: 0, pz: 0 };
+  let V = null, piv = [0, 600];
+  const atHome = () => cam.yaw === 0 && cam.tilt === 0 && cam.k === 1 && cam.px === 0 && cam.pz === 0;
+  function aim() {
+    if (!opt.camera || atHome()) { V = null; return; }
+    const ca = Math.cos(cam.tilt), sa = Math.sin(cam.tilt), cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    const rot = ([x, y, z]) => { const y1 = y * ca - z * sa, z1 = y * sa + z * ca; return [x * cy + z1 * sy, y1, -x * sy + z1 * cy]; };   // tilt, then turn
+    const O = rot([-piv[0], CH, -CAM - piv[1]]);              // the frame's eye, seen from the pivot (the districts' middle), turned
+    V = { e: [piv[0] + cam.px + cam.k * O[0], cam.k * O[1], piv[1] + cam.pz + cam.k * O[2]], r: rot([1, 0, 0]), u: rot([0, 1, 0]), f: rot([0, 0, 1]),
+      hz: Math.max(-1600, HOR - FOC * Math.tan(cam.tilt)) };   // hz: where the horizon now sits
+  }
+  const prj = (x, z, y = 0) => {
+    if (!V) return prj0(x, z, y);
+    const dx = x - V.e[0], dy = elev(x, z) + y - V.e[1], dz = z - V.e[2], zc = dx * V.f[0] + dy * V.f[1] + dz * V.f[2];
+    if (zc < NEAR) return [NaN, NaN, 0];
+    const s = FOC / zc;
+    return [CX + (dx * V.r[0] + dy * V.r[1] + dz * V.r[2]) * s, HOR - (dx * V.u[0] + dy * V.u[1] + dz * V.u[2]) * s, s];
+  };
 
   // ---------- the model: districts and one record per device ----------
   let recs = new Map(), dists = [], order = [], labTop = null;   // labTop: the highest name's top at the last paint, from the scene's top (the map's fit)
@@ -69,7 +100,7 @@ export function createScene(root, feed, ctx, opt) {
     const keep = opt.keep?.() || [], X = (h, sz) => ((h - ox) / sc - CX) / sz;
     rows.forEach((row, r) => {
       if (!row.length) return;
-      const sz = FOC / (DEPTH[r] + CAM), deep = Math.max(...row.map((d) => d.rz)), top = oy + (prj(0, DEPTH[r] + deep * 1.3)[1] - 40) * sc;
+      const sz = FOC / (DEPTH[r] + CAM), deep = Math.max(...row.map((d) => d.rz)), top = oy + (prj0(0, DEPTH[r] + deep * 1.3)[1] - 40) * sc;
       let lo = 24, hi = W - 24;
       for (const c of keep) if (top < c.b) { if (c.l + c.r < W) lo = Math.max(lo, c.r + 16); else hi = Math.min(hi, c.l - 16); }
       const a = X(lo, sz), room = X(hi, sz) - a;
@@ -87,7 +118,7 @@ export function createScene(root, feed, ctx, opt) {
     const s = feed.state;
     dists = layout(opt.districts());
     if (opt.floor) {   // the map: the nearest row's middle stays 40 px above the card at the scene's foot; names cut off at the top come down if there is room
-      const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj(d.cx, d.cz + d.rz)[1])) * sc - 80;
+      const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])) * sc - 80;
       const dy = opt.low ? room : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;   // opt.low (Internet-facing): sit on the floor, under the cards; never below it (T31 review S1)
       if (dy) { oy += dy; dists = layout(opt.districts()); }
     }
@@ -103,6 +134,8 @@ export function createScene(root, feed, ctx, opt) {
       });
     }
     recs = next;
+    if (dists.length) piv = [(Math.min(...dists.map((d) => d.cx - d.rx)) + Math.max(...dists.map((d) => d.cx + d.rx))) / 2, dists.reduce((a, d) => a + d.cz, 0) / dists.length];
+    aim();
     order = dists.flatMap((d) => [...recs.values()].filter((r) => r.d === d).map((r) => r.id));
     if (foc && !recs.has(foc)) foc = null;
   }
@@ -119,47 +152,68 @@ export function createScene(root, feed, ctx, opt) {
   // ---------- paint: the still scene (sky, ground, pools of light) is cached; the lights are drawn on each repaint ----------
   let bgCan = null, bgKey = '';
   function paintGround(g) {
+    const sh = V ? V.hz - HOR : 0, spin = V ? -cam.yaw * 640 : 0;   // the camera: the sky follows the horizon, the stars the turn
+    if (sh) { g.fillStyle = '#060A18'; g.fillRect(-W0, -H0, W0 * 3, H0 * 3); g.save(); g.translate(0, sh); }
     const bg = g.createLinearGradient(0, 0, 0, H0); bg.addColorStop(0, '#03050B'); bg.addColorStop((HOR + 12) / H0, '#071028'); bg.addColorStop((HOR + 138) / H0, '#0B1736'); bg.addColorStop(1, '#060A18');
     g.fillStyle = bg; g.fillRect(-W0, -H0, W0 * 3, H0 * 2.4);
     const sky = g.createRadialGradient(CX, HOR + 40, 40, CX, HOR + 40, 900); sky.addColorStop(0, 'rgba(60,110,190,.32)'); sky.addColorStop(.45, 'rgba(30,50,110,.12)'); sky.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = sky; g.fillRect(-W0, -H0, W0 * 3, H0 * 2.4);
-    for (let i = 0; i < 140; i++) { const x = (i * 197.3) % W0, y = (i * 83.7) % (HOR - 20); g.fillStyle = `rgba(220,230,255,${0.12 + (i % 7) * 0.05})`; const p = i % 11 === 0 ? 2 : 1; g.fillRect(x, y, p, p); }
+    for (let i = 0; i < 140; i++) { const x = (((i * 197.3 + spin) % W0) + W0) % W0, y = (i * 83.7) % (HOR - 20); g.fillStyle = `rgba(220,230,255,${0.12 + (i % 7) * 0.05})`; const p = i % 11 === 0 ? 2 : 1; g.fillRect(x, y, p, p); }
     const au = g.createLinearGradient(0, HOR - 120, 0, HOR + 10); au.addColorStop(0, rgba(COL.live, 0)); au.addColorStop(.7, rgba(COL.live, .08)); au.addColorStop(1, 'rgba(169,155,255,.10)');
     g.fillStyle = au; g.fillRect(-W0, HOR - 120, W0 * 3, 130);
+    if (sh) g.restore();
     for (const d of dists) {
-      const [sx, sy, s] = prj(d.cx, d.cz), rg = g.createRadialGradient(sx, sy, 0, sx, sy, d.rx * s * 1.25);
+      const [sx, sy, s] = prj(d.cx, d.cz);
+      if (!(s > 0)) continue;
+      if (V) {                                               // turned: the pool is the district's own outline on the ground, as projected
+        const R0 = Math.max(...[[d.rx, 0], [-d.rx, 0], [0, d.rz], [0, -d.rz]].map(([a, b]) => { const p = prj(d.cx + a * 1.25, d.cz + b * 1.25); return Number.isFinite(p[0]) ? Math.hypot(p[0] - sx, p[1] - sy) : 0; }));
+        const rg = g.createRadialGradient(sx, sy, 0, sx, sy, Math.max(1, R0)); rg.addColorStop(0, rgba(COL.live, .16)); rg.addColorStop(1, rgba(COL.live, 0));
+        g.fillStyle = rg; ellipse(g, d, 0, 1.25); g.fill(); continue;
+      }
+      const rg = g.createRadialGradient(sx, sy, 0, sx, sy, d.rx * s * 1.25);
       rg.addColorStop(0, rgba(COL.live, .16)); rg.addColorStop(1, rgba(COL.live, 0));
       g.save(); g.translate(sx, sy); g.scale(1, (d.rz / d.rx) * .62); g.translate(-sx, -sy); g.fillStyle = rg; g.beginPath(); g.arc(sx, sy, d.rx * s * 1.25, 0, 7); g.fill(); g.restore();
     }
     for (let z = 1900; z >= -40; z -= 34) for (let x = -1500; x <= 1500; x += 34) {
-      const [sx, sy, s] = prj(x, z); if (sx < -10 - ox / sc || sx > W0 + 10 - ox / sc || sy > H0 + 5) continue;
+      const [sx, sy, s] = prj(x, z); if (!(s > 0) || sx < -10 - ox / sc || sx > W0 + 10 - ox / sc || sy > H0 + 5) continue;
       let lit = 0; for (const d of dists) { const q = ((x - d.cx) / d.rx) ** 2 + ((z - d.cz) / d.rz) ** 2; if (q < 1.25) lit = Math.max(lit, 1 - q / 1.25); }
-      const fog = Math.max(0, 1 - z / 2000), a = (0.17 + lit * 0.75) * fog, r = Math.max(.8, 2.1 * s);
+      const fog = Math.max(0, 1 - z / 2000) * (V ? clamp((1500 - Math.abs(x)) / 400, 0, 1) * clamp((z + 40) / 200, 0, 1) : 1), a = (0.17 + lit * 0.75) * fog, r = Math.max(.8, 2.1 * s);
       g.fillStyle = lit ? rgba(COL.live, a) : `rgba(140,165,230,${a * .9})`; g.fillRect(sx - r / 2, sy - r / 2, r, r);
     }
   }
   function ground() {
-    const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${oy | 0}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}`).join(';')}`;
+    const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${oy | 0}:${V ? `${cam.yaw},${cam.tilt},${cam.k},${cam.px},${cam.pz}` : 'home'}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}`).join(';')}`;
     if (bgKey === key && bgCan) return bgCan;
     bgCan = bgCan || document.createElement('canvas'); bgCan.width = cv.width; bgCan.height = cv.height;
     const g = bgCan.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy); paintGround(g); bgKey = key;
     return bgCan;
   }
-  function ellipse(g, d, grow = 0) {
-    g.beginPath();
-    for (let t = 0; t <= 120; t++) { const a = t / 120 * Math.PI * 2, [sx, sy] = prj(d.cx + Math.cos(a) * (d.rx + grow), d.cz + Math.sin(a) * (d.rz + grow * .5)); if (t) g.lineTo(sx, sy); else g.moveTo(sx, sy); }
+  function ellipse(g, d, grow = 0, p = 1) {                  // p: a share of the district's size (the pulse; a turned view's pool)
+    g.beginPath(); let on = false;
+    for (let t = 0; t <= 120; t++) {
+      const a = t / 120 * Math.PI * 2, [sx, sy] = prj(d.cx + Math.cos(a) * (d.rx * p + grow), d.cz + Math.sin(a) * (d.rz * p + grow * .5));
+      if (!Number.isFinite(sx)) { on = false; continue; }    // a turned view: the part behind the eye is left out
+      if (on) g.lineTo(sx, sy); else g.moveTo(sx, sy); on = true;
+    }
   }
   function paint() {
-    const s = feed.state, isLive = s.phase.live, g = cv.getContext('2d');
+    const s = feed.state, isLive = s.phase.live, g = cv.getContext('2d'), still = !moving(), t = performance.now() / 1000;
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); g.drawImage(ground(), 0, 0);
     g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy);
     for (const d of dists) {                               // the edge of each district: a glowing ring while the scan runs, a faint line after
-      if (isLive) { g.save(); for (let w = 0; w < 3; w++) { ellipse(g, d, w * 10); g.strokeStyle = rgba(COL.live, [.55, .22, .1][w]); g.lineWidth = [2.2, 6, 14][w]; g.shadowColor = COL.live; g.shadowBlur = 24; g.stroke(); } g.restore(); }
+      if (isLive) {
+        // opt.alive: the ring breathes and a pulse crosses the district while a stage runs; still otherwise (the frame's look)
+        const b = still ? 1 : .78 + .22 * Math.sin(t * 1.85 + d.i);
+        g.save(); for (let w = 0; w < 3; w++) { ellipse(g, d, w * 10); g.strokeStyle = rgba(COL.live, [.55, .22, .1][w] * b); g.lineWidth = [2.2, 6, 14][w]; g.shadowColor = COL.live; g.shadowBlur = 24; g.stroke(); } g.restore();
+        if (!still) { const p = (t / 4.2 + d.i * .37) % 1; g.save(); ellipse(g, d, 0, .08 + .92 * p); g.strokeStyle = rgba(COL.live, .42 * (1 - p)); g.lineWidth = 1.6; g.stroke(); g.restore(); }
+      }
       else { ellipse(g, d); g.strokeStyle = rgba(COL.live, .22); g.lineWidth = 1.2; g.stroke(); }
     }
-    const list = [...recs.values()].sort((a, b) => b.z - a.z);
+    const dep = V ? (r) => (r.x - V.e[0]) * V.f[0] - V.e[1] * V.f[1] + (r.z - V.e[2]) * V.f[2] : (r) => r.z;   // far first, as the eye sees them
+    const list = [...recs.values()].sort((a, b) => dep(b) - dep(a));
     for (const r of list) {
       const [sx, gy, s] = prj(r.x, r.z), sy = gy - r.lift * s;
+      if (!(s > 0)) continue;                                // behind a turned eye
       g.save(); if (dim(r)) g.globalAlpha = .16;
       if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, 3.6 * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); }
       else if (!r.lit) {
@@ -193,7 +247,8 @@ export function createScene(root, feed, ctx, opt) {
     }
     const inet = list.filter((r) => r.inet);
     inet.forEach((r, i) => {                               // a path from the internet: only for a device the feed lists as internet-facing
-      const [sx, gy, s] = prj(r.x, r.z), sy = gy - r.lift * s, mx = (sky[0] + sx) / 2 + (i - (inet.length - 1) / 2) * 60, my = Math.min(sky[1], sy) - 40;
+      const [sx, gy, s] = prj(r.x, r.z), sy = gy - r.lift * s; if (!(s > 0)) return;
+      const mx = (sky[0] + sx) / 2 + (i - (inet.length - 1) / 2) * 60, my = Math.min(sky[1], sy) - 40;
       g.save(); g.globalAlpha = dim(r) ? .16 : !selected || selected === r.id ? 1 : .4; g.strokeStyle = rgba(COL.inet, .95); g.lineWidth = selected === r.id ? 3.2 : 2; g.shadowColor = COL.inet; g.shadowBlur = 16;
       g.beginPath(); g.moveTo(sky[0], sky[1]); g.quadraticCurveTo(mx, my, sx, sy); g.stroke(); g.restore();
     });
@@ -205,7 +260,10 @@ export function createScene(root, feed, ctx, opt) {
   function labels() {
     let html = dists.map((d) => {
       // Live: over the district's middle; the map: just behind its back edge, so a near row's names stay under the row behind it
-      const [x, y] = opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
+      if (V && !(prj(d.cx, d.cz)[2] > 0)) return '';         // a turned view: a district behind the eye has no name on screen
+      const rim = () => { const ys = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(d.cx + Math.cos(k * Math.PI / 4) * d.rx, d.cz + Math.sin(k * Math.PI / 4) * d.rz)[1]).filter(Number.isFinite);
+        return toHost(prj(d.cx, d.cz)[0], Math.min(...ys) - 6); };   // a turned view: just over the district's top edge on screen, clear of its lights
+      const [x, y] = V ? rim() : opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
       const unsure = d.n.devices.filter((v) => { const mk = M.deviceMark(v); return M.LEVELS.includes(mk.level) && !mk.sure; }).length;   // a level from a version match only: said as such (T07 review MUST-2)
       const name = d.n.name || (d.n.cidr ? 'Network' : d.n.label);
       return `<div class="at-lab" data-z="${d.cz | 0}" style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${esc(name)}</b>${d.n.cidr ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
@@ -294,13 +352,95 @@ export function createScene(root, feed, ctx, opt) {
   // raf: the frame of a full render; marksRaf: a paint-only frame (hover, keys, a pick). A render cancels a waiting paint-only frame,
   // and schedule() never waits on one, so a feed update that lands beside a hover is never lost (T07 review SHOULD-1)
   let lastPaint = 0, pending = 0, raf = 0, marksRaf = 0;
-  function render() { pending = 0; raf = 0; cancelAnimationFrame(marksRaf); marksRaf = 0; lastPaint = performance.now(); measureHost(); sync(); paint(); labels(); twin(); opt.after?.(); }
+  function render() { pending = 0; raf = 0; cancelAnimationFrame(marksRaf); marksRaf = 0; lastPaint = performance.now(); measureHost(); sync(); paint(); labels(); twin(); opt.after?.(); wake(); }
   function schedule() {
     if (pending || raf) return;
     const wait = Math.max(0, MIN_PAINT_MS - (performance.now() - lastPaint));
     pending = setTimeout(() => { pending = 0; raf = requestAnimationFrame(render); }, wait);
   }
   const repaintMarks = () => { if (!raf && !pending && !marksRaf) marksRaf = requestAnimationFrame(() => { marksRaf = 0; paint(); if (opt.tags) labels(); }); };
+
+  // ---------- Live's idle motion (opt.alive): paint only, at most 24 frames a second; it stops itself when the stage ends ----------
+  const rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const moving = () => Boolean(opt.alive?.()) && !rm?.matches && !document.hidden && Boolean(feed.state?.phase?.live) && dists.length > 0;   // nothing drawn: nothing moves
+  let aliveRaf = 0, aliveLast = 0;
+  function wake() { if (!aliveRaf && moving()) aliveRaf = requestAnimationFrame(alive); }
+  function alive(now) {
+    aliveRaf = 0;
+    if (!moving()) { if (!raf && !pending) paint(); return; }   // the last frame is the still one
+    if (now - aliveLast >= ALIVE_MS) { aliveLast = now; paint(); }
+    aliveRaf = requestAnimationFrame(alive);
+  }
+  const onVis = () => { if (!document.hidden) wake(); };
+  document.addEventListener('visibilitychange', onVis);
+
+  // ---------- the camera's hands (opt.camera): drag turns, shift-drag moves, the wheel or a pinch zooms; a drag is never a click ----------
+  let camRaf = 0, twRaf = 0, skipClick = false, drag = null, pinch0 = 0;
+  const pts = new Map(), narrow = window.matchMedia?.('(max-width: 1100px)');
+  const viewName = () => Object.keys(VIEWS).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VIEWS[n][q]) < 1e-3)) || null;
+  function look() { if (!camRaf) camRaf = requestAnimationFrame(() => { camRaf = 0; paint(); labels(); }); }
+  function setCam(c) {
+    Object.assign(cam, c);
+    cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], ZOOM[1]);
+    const far = Math.hypot(cam.px, cam.pz); if (far > PAN) { cam.px *= PAN / far; cam.pz *= PAN / far; }
+    for (const q of ['yaw', 'tilt', 'px', 'pz']) if (Math.abs(cam[q]) < 1e-6) cam[q] = 0;
+    if (Math.abs(cam.k - 1) < 1e-6) cam.k = 1;
+    aim(); look(); opt.viewChanged?.(viewName());
+  }
+  function goTo(to) {                                        // a named view: eased over 450 ms (at once with reduced motion)
+    cancelAnimationFrame(twRaf); twRaf = 0;
+    const yaw0 = Math.atan2(Math.sin(cam.yaw), Math.cos(cam.yaw)), from = { ...cam, yaw: yaw0 }, t0 = performance.now(), ms = rm?.matches ? 0 : 450;
+    const step = (now) => {
+      const p = ms ? clamp((now - t0) / ms, 0, 1) : 1, e = p < .5 ? 2 * p * p : 1 - (2 - 2 * p) ** 2 / 2, c = {};
+      for (const q of Object.keys(to)) c[q] = from[q] + (to[q] - from[q]) * e;
+      setCam(p < 1 ? c : to); twRaf = p < 1 ? requestAnimationFrame(step) : 0;
+    };
+    step(t0);
+  }
+  const view = {
+    go(name) { if (!opt.camera) return; goTo(name === 'reset' ? { ...VIEWS.overview, px: 0, pz: 0 } : VIEWS[name] || VIEWS.overview); },
+    zoom(f) { if (opt.camera) { cancelAnimationFrame(twRaf); setCam({ k: cam.k * f }); } },
+    turn(da) { if (opt.camera) { cancelAnimationFrame(twRaf); setCam({ yaw: cam.yaw + da }); } },
+    name: viewName,
+  };
+  function pan(dx, dy) {                                     // the ground follows the hand: right with a drag right, nearer with a drag down
+    const m = 1.3 * cam.k, cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    setCam({ px: cam.px - cy * dx * m + sy * dy * m, pz: cam.pz + sy * dx * m + cy * dy * m });
+  }
+  const spread = () => { const [a, b] = [...pts.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]) || 1; };
+  const onDown = (e) => {
+    skipClick = false;
+    if (!opt.camera || e.button > 0) return;
+    pts.set(e.pointerId, [e.clientX, e.clientY]); cv.setPointerCapture?.(e.pointerId);
+    if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, moved: false }; else { pinch0 = spread(); if (drag) drag.moved = true; }
+  };
+  function onDrag(e) {                                       // true: the pointer is the camera's (no hover, no tooltip)
+    const prev = pts.get(e.pointerId); if (!prev || !drag) return false;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    cancelAnimationFrame(twRaf); twRaf = 0;
+    if (pts.size > 1) { const d = spread(); setCam({ k: cam.k * pinch0 / d }); pinch0 = d; return true; }
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return true;   // still a click
+    if (!drag.moved) { drag.moved = true; hideTip(); if (hovered) { hovered = null; repaintMarks(); } }
+    cv.style.cursor = 'grabbing';
+    const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
+    if (e.shiftKey) pan(dx, dy); else setCam({ yaw: cam.yaw + dx * .006, tilt: cam.tilt + dy * .005 });
+    return true;
+  }
+  const onUp = (e) => {
+    if (!pts.delete(e.pointerId)) return;
+    if (drag?.moved) skipClick = true;                        // the click that ends a drag picks nothing
+    if (!pts.size) { drag = null; cv.style.cursor = 'grab'; } else pinch0 = pts.size > 1 ? spread() : 0;
+  };
+  const onWheel = (e) => {                                   // the wheel zooms the wide view; a narrow page scrolls past the scene
+    if (!opt.camera || narrow?.matches || e.ctrlKey) return;
+    e.preventDefault(); cancelAnimationFrame(twRaf); twRaf = 0;
+    setCam({ k: cam.k * Math.exp(clamp(e.deltaY * (e.deltaMode === 1 ? 16 : 1), -200, 200) * .0012) });
+  };
+  if (opt.camera) {
+    cv.classList.add('cam'); cv.style.cursor = 'grab';
+    cv.addEventListener('pointerdown', onDown); cv.addEventListener('pointerup', onUp); cv.addEventListener('pointercancel', onUp);
+    cv.addEventListener('wheel', onWheel, { passive: false });
+  }
 
   // ---------- pointer: the nearest light within reach is picked; a tooltip on hover ----------
   function hostPos(r) { const [x, gy, s] = prj(r.x, r.z); return toHost(x, gy - r.lift * s); }
@@ -327,14 +467,15 @@ export function createScene(root, feed, ctx, opt) {
   function hideTip() { if (tip?.classList.contains('on')) tip.classList.remove('on'); }
   let hoverT = 0;
   const onMove = (e) => {
+    if (opt.camera && onDrag(e)) return;
     const id = nearest(e.clientX, e.clientY);
-    cv.style.cursor = id ? 'pointer' : 'default';
+    cv.style.cursor = id ? 'pointer' : opt.camera ? 'grab' : 'default';
     clearTimeout(hoverT);
     if (id) { const cx = e.clientX, cy = e.clientY; hoverT = setTimeout(() => { if (id !== hovered) { hovered = id; repaintMarks(); } showTip(id, cx, cy); }, 90); }
     else { if (hovered) { hovered = null; repaintMarks(); } hideTip(); }
   };
   const onLeave = () => { clearTimeout(hoverT); if (hovered) { hovered = null; repaintMarks(); } hideTip(); };
-  const onClick = (e) => { const id = nearest(e.clientX, e.clientY); if (id) { clearTimeout(hoverT); hideTip(); opt.pick(id); } };
+  const onClick = (e) => { if (skipClick) { skipClick = false; return; } const id = nearest(e.clientX, e.clientY); if (id) { clearTimeout(hoverT); hideTip(); opt.pick(id); } };
   cv.addEventListener('pointermove', onMove); cv.addEventListener('pointerleave', onLeave); cv.addEventListener('click', onClick);
 
   // ---------- keyboard: Tab reaches the scene; Left/Right move inside a district, Up/Down to the next district; Enter picks ----------
@@ -351,8 +492,11 @@ export function createScene(root, feed, ctx, opt) {
     const di = dists.indexOf(r.d) + (key === 'ArrowDown' ? 1 : -1); if (di < 0 || di >= dists.length) return foc;
     const nx = order.filter((x) => recs.get(x).d === dists[di]); return nx[Math.min(i, nx.length - 1)] || foc;
   }
+  // the camera's keys (opt.camera): + and - zoom, [ and ] turn, 0 goes home; the device keys stay as they were
+  const CAM_KEYS = { '+': () => view.zoom(1 / 1.25), '=': () => view.zoom(1 / 1.25), '-': () => view.zoom(1.25), '[': () => view.turn(-.2), ']': () => view.turn(.2), 0: () => view.go('reset') };
   const onKey = (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (opt.camera && CAM_KEYS[e.key]) { e.preventDefault(); hideTip(); CAM_KEYS[e.key](); return; }
     if (e.key.startsWith('Arrow')) { e.preventDefault(); hideTip(); foc = move(e.key); kbOn = Boolean(foc); repaintMarks(); say(foc); }
     else if ((e.key === 'Enter' || e.key === ' ') && foc) { e.preventDefault(); hideTip(); opt.pick(foc); }
     else if (e.key === 'Escape') { foc = null; kbOn = false; repaintMarks(); live.textContent = ''; }
@@ -369,16 +513,19 @@ export function createScene(root, feed, ctx, opt) {
   document.fonts?.ready?.then(() => { if (root.isConnected) schedule(); });
 
   return {
-    render, schedule, repaintMarks, twinSVG, levelText, hostPos, COL,
+    render, schedule, repaintMarks, twinSVG, levelText, hostPos, COL, view, wake,
     recs: () => recs, dists: () => dists, selected: () => selected,
     select(id) { selected = id || null; repaintMarks(); twin(); },
     screenPosition(id) {
       const r = recs.get(id); if (!r) return null;
       const rc = cv.getBoundingClientRect(), [x, y] = hostPos(r), px = rc.left + x, py = rc.top + y;
+      if (!Number.isFinite(px)) return null;                   // behind a turned eye
       return px < rc.left || px > rc.right || py < rc.top || py > rc.bottom ? null : [px, py];
     },
     destroy() {
       offs.forEach((f) => f()); ro.disconnect(); clearTimeout(pending); cancelAnimationFrame(raf); cancelAnimationFrame(marksRaf); clearTimeout(hoverT);
+      cancelAnimationFrame(aliveRaf); cancelAnimationFrame(camRaf); cancelAnimationFrame(twRaf); document.removeEventListener('visibilitychange', onVis);
+      cv.removeEventListener('pointerdown', onDown); cv.removeEventListener('pointerup', onUp); cv.removeEventListener('pointercancel', onUp); cv.removeEventListener('wheel', onWheel);
       cv.removeEventListener('pointermove', onMove); cv.removeEventListener('pointerleave', onLeave); cv.removeEventListener('click', onClick);
       cv.removeEventListener('keydown', onKey); cv.removeEventListener('focus', onFocus); cv.removeEventListener('blur', onBlur); cv.removeEventListener('pointerdown', onPtr, true);
       hideTip();

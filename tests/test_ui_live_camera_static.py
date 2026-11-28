@@ -1,0 +1,107 @@
+"""UI polish item 3, the part every direction shares (pen UI-POLISH-28N, 28 Nov): Live's landscape can be turned (drag), zoomed
+(wheel, pinch, + and -) and moved (shift-drag), with named views (Overview, Low, Top-down, Reset); it is alive while a stage runs.
+The layout is untouched: the camera only moves the eye. The scene is shared with the Network map and Internet-facing, which pass
+no camera and keep the frame's own projection (rendered pixel-identical to 289b98db on the kit). Static pins only; the renders
+are the builder's, on the fakes."""
+import re
+from pathlib import Path
+
+UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
+SCENE = UI / "dash" / "atlas" / "scene.js"
+LIVE = UI / "dash" / "atlas" / "main.js"
+CSS = UI / "dash" / "atlas" / "style.css"
+MAP = UI / "pages" / "map.js"
+INTERNET = UI / "pages" / "internet.js"
+
+
+def _body(text, start, end):
+    return text[text.index(start):text.index(end, text.index(start))]
+
+
+def test_only_live_turns_the_view():
+    live, page, inet = LIVE.read_text(), MAP.read_text(), INTERNET.read_text()
+    assert "camera: true, alive, viewChanged, twin: hud.twin," in live
+    for other in (page, inet):
+        assert "camera:" not in other and "alive:" not in other   # the map and Internet-facing keep the frame's view, still
+
+
+def test_the_home_view_is_the_frames_own_projection():
+    scene = SCENE.read_text()
+    assert "const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };" in scene
+    assert "if (!opt.camera || atHome()) { V = null; return; }" in scene
+    assert "if (!V) return prj0(x, z, y);" in scene                      # at home (and on the map) every point is drawn as before
+    lay = _body(scene, "function layout(nets) {", "const ipKey")
+    assert "prj0(0, DEPTH[r]" in lay and "prj(" not in lay.replace("prj0(", "")   # the layout never follows the camera
+    assert "dists.map((d) => prj0(d.cx, d.cz)[1])" in scene and "dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])" in scene   # nor the map's floor fit
+
+
+def test_nothing_behind_the_eye_is_drawn():
+    scene = SCENE.read_text()
+    assert "if (zc < NEAR) return [NaN, NaN, 0];" in scene
+    paint = _body(scene, "function paint() {", "// ---------- the words on the scene")
+    assert paint.count("if (!(s > 0)) continue;") == 1 and "if (!(s > 0)) return;" in paint   # the lights, the internet's paths
+    ground = _body(scene, "function paintGround(g) {", "function ground() {")
+    assert ground.count("!(s > 0)") == 2                                  # the pools and the ground's dots
+    assert "if (!Number.isFinite(px)) return null;" in scene             # screenPosition: no card for a light behind the eye
+    assert "if (V && !(prj(d.cx, d.cz)[2] > 0)) return '';" in scene     # no name for a district behind the eye
+
+
+def test_the_camera_keeps_in_reach_and_a_drag_is_never_a_click():
+    scene = SCENE.read_text()
+    assert "const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;" in scene
+    assert "cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], ZOOM[1]);" in scene
+    assert "if (drag?.moved) skipClick = true;" in scene
+    assert "const onClick = (e) => { if (skipClick) { skipClick = false; return; }" in scene
+    assert "if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return true;" in scene
+    # the wheel zooms only the wide view: a narrow page scrolls past the scene (touch: pan-y there)
+    assert "if (!opt.camera || narrow?.matches || e.ctrlKey) return;" in scene
+    css = CSS.read_text()
+    assert ".at-scene.cam { touch-action: none; }" in css and ".at-scene.cam { touch-action: pan-y; }" in css
+
+
+def test_the_device_keys_stay_and_the_camera_keys_are_apart():
+    scene = SCENE.read_text()
+    keys = _body(scene, "const CAM_KEYS = {", "const onFocus")
+    assert "if (opt.camera && CAM_KEYS[e.key]) { e.preventDefault(); hideTip(); CAM_KEYS[e.key](); return; }" in keys
+    assert "if (e.key.startsWith('Arrow'))" in keys and "(e.key === 'Enter' || e.key === ' ') && foc" in keys and "e.key === 'Escape'" in keys
+    cam_keys = re.search(r"const CAM_KEYS = \{(.*?)\};", scene).group(1)
+    assert not re.search(r"'(Arrow\w*|Enter| |Escape)'", cam_keys)        # no camera key takes a device key
+
+
+def test_the_alive_motion_never_runs_while_the_scan_is_held():
+    live, scene = LIVE.read_text(), SCENE.read_text()
+    # the same condition as the pill's live dot: no Stop out, its stop confirmed, the slot read
+    assert "const alive = () => feed.state.phase.live && !ctx.stopFailed?.() && !ctx.stopping?.() && !checkingSlot();" in live
+    assert ("const moving = () => Boolean(opt.alive?.()) && !rm?.matches && !document.hidden && Boolean(feed.state?.phase?.live)"
+            " && dists.length > 0;") in scene
+    assert "const rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');" in scene
+    assert "const ALIVE_MS = 1000 / 24," in scene and "if (now - aliveLast >= ALIVE_MS) { aliveLast = now; paint(); }" in scene
+    # a held scan stops it at its next frame: each frame reads alive() (the Stop's own lines), so stopChanged needs no new call
+    loop0 = _body(scene, "function alive(now) {", "const onVis")
+    assert "if (!moving()) { if (!raf && !pending) paint(); return; }" in loop0
+    assert "opt.after?.(); wake(); }" in scene                            # it starts again with the next render (the feed's ticks)
+    paint = _body(scene, "function paint() {", "// ---------- the words on the scene")
+    assert "still = !moving()" in paint and "const b = still ? 1 :" in paint and "if (!still) {" in paint   # still = the frame's look
+    # data repaints are unchanged: at most 4 a second; the idle frames paint only (no sync, no words)
+    assert "const MIN_PAINT_MS = 250;" in scene
+    loop = _body(scene, "function alive(now) {", "const onVis")
+    assert "sync()" not in loop and "render()" not in loop and "labels()" not in loop
+
+
+def test_the_named_views_and_their_controls():
+    live, scene = LIVE.read_text(), SCENE.read_text()
+    assert ("const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.6 }, "
+            "top: { yaw: 0, tilt: 1.32, k: 1.05 } };") in scene
+    assert "goTo(name === 'reset' ? { ...VIEWS.overview, px: 0, pz: 0 } : VIEWS[name] || VIEWS.overview)" in scene
+    assert "ms = rm?.matches ? 0 : 450" in scene                          # reduced motion: a named view is reached at once
+    for word in ('data-view="overview" aria-pressed="true">Overview<', 'data-view="low" aria-pressed="false">Low<',
+                 'data-view="top" aria-pressed="false">Top-down<', 'data-view="reset">Reset<',
+                 'data-zoom="in" aria-label="Zoom in">+<', 'data-zoom="out" aria-label="Zoom out">−<'):
+        assert word in live
+    assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in live
+    assert "pov.hidden = !sc.recs().size;" in live                        # no controls over an empty scene
+    assert "destroy() { off(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live
+    d = _body(scene, "destroy() {", "hideTip();\n    },")
+    for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",
+              "removeEventListener('visibilitychange', onVis)", "removeEventListener('wheel', onWheel)", "removeEventListener('pointerdown', onDown)"):
+        assert f in d
