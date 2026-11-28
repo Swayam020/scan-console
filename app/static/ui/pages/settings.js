@@ -28,6 +28,11 @@ export function mount(host, feed, ctx) {
     const approver = engUnread ? null : apText;
     const UNREAD = '<span class="muted">Not read</span>', NOTSET = '<span class="muted">Not set</span>';
     const windowText = engUnread ? 'Not read' : fmtWindow();
+    // SAFETY UI polish #16 (28 Nov; UI-EFFORT-1 authorisation words): a free run (D-24a, no engagement) is authorised by a one-time
+    // acknowledgement, not by an approver with a window. The feed carries the one sentence the report cover and the run page print
+    // (scanengine.acktext) and the hours after which the guard stops a free run (FREE_RUN_MAX). Only with no engagement id and that
+    // record; without it (the LAN view, a missing or unreadable record) every row reads "Not read" as before (fail closed)
+    const free = !eng.id && m.authorisation ? m.authorisation : null;
     const allow = m.scope.allow || [], deny = m.scope.deny;           // deny: the site's never-touched list (the LAN feed does not carry it)
     const known = m.scope_known === true;                               // T06b: an unreadable scope is unknown, never "0 networks" (review B1-settings MUST 1)
     const NA = 'Not available: the scope file could not be read.';
@@ -36,7 +41,7 @@ export function mount(host, feed, ctx) {
     const tile = (n, l, cls = '') => `<div class="st-tile ${cls}"><b>${n}</b><span>${l}</span></div>`;
     const strip = `<div class="st-strip">${known ? tile(fmt(allow.length), allow.length === 1 ? 'network found by the scanner' : 'networks found by the scanner') : tile('—', 'networks: not available')}
       ${tile(fmt(ctx.model.totals(st).devices), (nDev == null ? (st.phase.live ? 'devices: not checked yet' : 'devices: not checked in this scan') : `${ctx.model.pl(ctx.model.totals(st).devices, 'device', 'devices')} found${st.phase.live ? ' so far' : ''}`))}${tile(nFrag, 'never probed, on purpose', 'frag')}
-      ${tile(siemWord, 'SIEM, optional add-on', 'txt')}${tile(esc(windowText), 'approved scan window', 'txt wide')}</div>`;
+      ${tile(siemWord, 'SIEM, optional add-on', 'txt')}${free ? tile('None set', `scan window · a free run stops after ${free.free_run_hours} h`, 'txt wide') : tile(esc(windowText), 'approved scan window', 'txt wide')}</div>`;
     const maxN = Math.max(1, ...nets.map((n) => n.devices.length));
     const inC = (ip, c) => { const [b, bits] = c.split('/'), sz = 2 ** (32 - Number(bits)), q = (x) => x.split('.').reduce((a, y) => a * 256 + Number(y), 0); return /^\d+\.\d+\.\d+\.\d+$/.test(ip) && Math.floor(q(ip) / sz) === Math.floor(q(b) / sz); };
     const extDevs = devs.filter((v) => v.service === 'external');
@@ -71,7 +76,8 @@ export function mount(host, feed, ctx) {
           ${sec('Never touched', denyTag, never)}
           ${sec('Devices we never probe', `<span class="chip frag">${nFrag} found</span>`, probe, 'grow')}</div>
         <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
-          ${sec('Authorisation', '', `${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}${row('Window', engUnread ? UNREAD : esc(windowText))}${row('Scans run only', 'Inside this window, on the networks listed here')}`)}
+          ${sec('Authorisation', '', free ? `${row('Authority', esc(free.sentence))}${row('Window', `None set: a free run stops after ${free.free_run_hours} hours`)}${row('Scans run only', `On the acknowledged network listed here, for ${free.free_run_hours} hours at most`)}`
+            : `${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}${row('Window', engUnread ? UNREAD : esc(windowText))}${row('Scans run only', 'Inside this window, on the networks listed here')}`)}
           ${sec('Scanning', '', `${ctx.lan ? '' : row('Simple scan', 'One click on safe defaults <span class="muted">· the button at the top of every page</span>')}
             ${row('Scan speed', `Automatic <span class="muted">· adapts to your network.${ctx.lan ? '' : ' Speed controls live only in the analyst portal.'}</span>${ctx.lan ? '' : ' <a class="linkish" href="#/analyst">Analyst portal</a>'}`)}
             ${row('Fragile devices', 'Left alone, on purpose')}`)}

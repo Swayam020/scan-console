@@ -70,10 +70,17 @@ export function mount(host, feed, ctx) {
       ${denyWins}` : ''}</section>`;
 
     const list = showAll ? frag : frag.slice(0, 7);
+    // UI polish #8 (28 Nov): why the scanner judged it fragile, in the engine's own words (run.json auto_fragile[ip].why, via the
+    // feed's scope.fragile_why). Only the analyst feed carries the map: without it (the LAN view, an older console) the column is
+    // not drawn, so a device the scanner judged is never said to be on the site's list. With it, a fragile device with no reason
+    // there was not judged by this run: it is fragile by the site's list
+    const whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;
+    const whyOf = (v) => { const ip = [v.ip, ...(v.record?.ips || [])].find((i) => typeof whys[i] === 'string'); return ip ? whys[ip] : null; };
+    const whyCell = (v) => (whys ? `<td>${whyOf(v) ? esc(whyOf(v)) : '<span class="steel">On the site\'s fragile list</span>'}</td>` : '');
     const table = !known ? `<div class="scp-none">${NA}</div>` : !judged
       ? `<div class="scp-none">Not judged yet: the scanner judges a host after the ports stage. Until then every device gets discovery and port listing only.</div>`
       : !frag.length ? `<div class="scp-none">No fragile devices${live ? ' so far' : ' in this scan'}.</div>`
-        : `<table class="t scp-t"><thead><tr><th>Device</th><th>Kind</th><th>Probes</th></tr></thead><tbody>${list.map((v) => `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><b>${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${esc(roleLabel(v))}</td><td><span class="scp-ports">Ports only</span></td></tr>`).join('')}</tbody></table>`;
+        : `<table class="t scp-t"><thead><tr><th>Device</th><th>Kind</th>${whys ? '<th>Why fragile</th>' : ''}<th>Probes</th></tr></thead><tbody>${list.map((v) => `<tr class="click" data-dev="${esc(v.id)}" tabindex="0"><td><b>${esc(nameOf(v))}</b>${nameOf(v) !== v.ip ? ` <span class="mono steel">${esc(v.ip)}</span>` : ''}</td><td>${esc(roleLabel(v))}</td>${whyCell(v)}<td><span class="scp-ports">Ports only</span></td></tr>`).join('')}</tbody></table>`;
     const right = `<section class="scp-card scp-frag"><div class="scp-card-h"><h2>Fragile devices</h2><span class="scp-chip frag">${!known ? 'not available' : judged ? `${fmt(frag.length)} found` : nc}</span></div>${table}
       <div class="scp-foot">${known && judged && frag.length > 7 ? `<button class="btn small" id="scp-all">${showAll ? 'Show fewer' : `Show all ${fmt(frag.length)}`}</button>` : ''}${known && judged && frag.length ? '<span class="steel">Select a device to open it.</span>' : ''}<span class="quiet scp-later">Adding a device to this list will come in Settings (planned)</span></div></section>
       <div class="scp-pair"><section class="scp-card"><div class="scp-card-h"><h2>What a fragile device gets</h2></div><div class="scp-probes">${PROBES.map(([p, ok]) => `<span class="scp-probe ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'} ${p}</span>`).join('')}</div>

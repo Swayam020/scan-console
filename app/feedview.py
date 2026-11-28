@@ -36,7 +36,8 @@ from pathlib import Path
 from app.manager import STAGE_LOGS, STOP_MARKER
 from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
-from scanengine import inventory, oui
+from scanengine import acktext, inventory, oui
+from scanengine.authority import FREE_RUN_MAX
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
@@ -474,13 +475,18 @@ def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, 
     auto-fragile hosts of this run among them) as CIDR strings."""
     status = status or {}
     eid = status.get("engagement") if isinstance(status.get("engagement"), str) else None
-    auto = status.get("auto_fragile")
-    auto = sorted(ip for ip in auto if isinstance(ip, str)) if isinstance(auto, dict) else []
+    record = status.get("auto_fragile")
+    auto = sorted(ip for ip in record if isinstance(ip, str)) if isinstance(record, dict) else []
+    # UI polish #8 (28 Nov): the engine's own reason each auto-fragile host was judged so (a string only); the
+    # analyst view's Scope page shows it. Not in LAN_SCOPE: the client view gets nothing new
+    why = {ip: r["why"] for ip, r in record.items() if isinstance(ip, str) and isinstance(r, dict)
+           and isinstance(r.get("why"), str) and r["why"]} if isinstance(record, dict) else {}
     try:
         loaded = load_site(site, sites_root)
         scope = loaded.scope()
         scope_out = {"allow": [str(n) for n in scope.allow], "deny": [str(n) for n in scope.deny],
-                     "fragile": [str(n) for n in scope.fragile] + [f"{ip}/32" for ip in auto]}
+                     "fragile": [str(n) for n in scope.fragile] + [f"{ip}/32" for ip in auto],
+                     "fragile_why": why}
         site_out = {"id": site, "display_name": loaded.display_name or site,
                     "timezone": loaded.timezone}
     except (SiteError, OSError, ValueError):
@@ -694,8 +700,13 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         ports = [p for p in d.get("ports") or [] if isinstance(p, dict)]
         probed = not fragile                        # a fragile host got no version, web or TLS probe
         wanted = (
+            # UI polish #21 (28 Nov): a fragile host gets no services patch (no version probe), so its port list
+            # carries the port's name as the port listing gave it (nmap's name for the port, no probe); never a
+            # product or version. A probed host's names come with its versions stage, as before
             ("ports", "ports", bool(ports),
-             {"ports": [{"port": p.get("port"), "proto": p.get("proto")} for p in ports]}),
+             {"ports": [{"port": p.get("port"), "proto": p.get("proto"),
+                         **({"service": p["service"]} if fragile and isinstance(p.get("service"), str)
+                            and p["service"] else {})} for p in ports]}),
             ("services", "versions", probed and bool(ports),
              {"ports": [{k: p.get(k) for k in ("port", "proto", "service", "product", "version")}
                         for p in ports], "names": d.get("names")}),
@@ -763,7 +774,20 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
             # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
             # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
-            "stop_unconfirmed": stop_unconfirmed(run_dir)}
+            "stop_unconfirmed": stop_unconfirmed(run_dir),
+            "authorisation": free_authorisation(status, engagement)}
+
+
+def free_authorisation(status: dict | None, engagement: dict | None) -> dict | None:
+    """SAFETY (UI polish #16, 28 Nov; UI-EFFORT-1 authorisation words): what authorised a free run (D-24a), for the
+    Settings page: the one sentence the report cover and the run page print (scanengine.acktext, so the three cannot
+    word it differently) and the hours after which the guard stops a free run (authority.FREE_RUN_MAX, ONECLICK-1).
+    None for an engagement run (its approver is the engagement), and for a run whose record is missing or not a record:
+    the page then reads "Not read" as before (fail closed). Not in LAN_TOP: the user and host stay off the client view."""
+    if engagement is not None or not isinstance(status, dict) or status.get("engagement"):
+        return None
+    words = acktext.sentence(status.get("authorisation"))
+    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600)} if words else None
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:

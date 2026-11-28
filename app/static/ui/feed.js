@@ -55,6 +55,11 @@ export const cveTitles = new Map();
 export const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const WORD_RAN = ['checked', 'partly checked', 'recorded by an import'];
 
+// SAFETY UI polish #16 (28 Nov): a free run's authorisation as the feed sends it, only in its exact shape (a string sentence and a
+// whole number of hours); anything else is null, which Settings reads as "Not read" (fail closed)
+const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence
+  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 ? { sentence: a.sentence, free_run_hours: a.free_run_hours } : null; };
+
 function classOf(rec, service) {
   if (service === 'external') return 'internet';
   const role = rec.role || 'unknown';
@@ -90,6 +95,7 @@ export function createFeed({ snapshot }) {
     label: snap.label || '', sample: false, shape: lan ? 'lan' : 'analyst',
     site: snap.site || { id: '', display_name: '' }, engagement: snap.engagement || {}, scope: snap.scope || { allow: [], fragile: [] }, scope_known: snap.scope != null,   // T06b: a null scope is unknown, never an empty one (feedview.py)
     run: snap.run || {}, knowledge_base: snap.knowledge_base || null,
+    authorisation: authOf(snap),                                  // SAFETY UI polish #16: a free run's D-24a record (feedview.free_authorisation), else null
     stop_unconfirmed: snap.stop_unconfirmed === true,            // SAFETY NEXT 162: the feed's one stop flag (false when missing); NEXT 187: loopback too
     siem: WORD_RAN.slice(0, 2).includes(agentWord) ? 'connected' : 'none',      // the SIEM is an optional add-on: unchecked agents mean none
     services: SERVICES, stages: stageCatalog, severities: SEVERITIES, duration,
@@ -258,6 +264,7 @@ export function createFeed({ snapshot }) {
     const before = state, sameRun = (next.run?.id ?? null) === (snap.run?.id ?? null) && (next.site?.id ?? null) === (snap.site?.id ?? null);
     snap = next; events = next.events; duration = spanOf(snap, events);
     meta.stop_unconfirmed = snap.stop_unconfirmed === true;                        // SAFETY NEXT 162; NEXT 187: loopback too
+    meta.authorisation = authOf(snap);                                              // SAFETY UI polish #16
     meta.run = snap.run || {}; meta.duration = duration; meta.engagement = snap.engagement || {}; meta.scope = snap.scope || { allow: [], fragile: [] }; meta.scope_known = snap.scope != null;   // T06b: the empty lists stay for older readers; scope_known says whether they are real
     if (!sameRun) topProgress = 0;
     rebuild();

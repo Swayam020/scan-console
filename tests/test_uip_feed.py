@@ -1,0 +1,175 @@
+"""UI polish item 4, the console-side findings (ui-3's sweep, findings.md #21 #8 #16, 28 Nov): what the feed
+carries for them, the analyst view only where a field is new. Planted runs (tests/ui_fixture.py), RFC 5737
+addresses and synthetic words only."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import ui_fixture
+from app.feedview import lan_view
+from scanengine import acktext
+from test_feedview import _snap
+
+UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
+FRAG = ui_fixture.FRAGILE_ID
+
+
+def _edit(path: Path, fn) -> None:
+    data = json.loads(path.read_text())
+    fn(data)
+    path.write_text(json.dumps(data))
+
+
+def _ports_patch(snap, did):
+    return [e["patch"]["ports"] for e in snap["events"]
+            if e["type"] == "update" and e["id"] == did and e["what"] == "ports"]
+
+
+def _fragile_ports(inv):
+    for d in inv:
+        if d["id"] == FRAG:
+            d["ports"] = [{"port": 554, "proto": "tcp", "service": "rtsp", "product": "zz-never-probed",
+                           "version": "9.9", "cpes": []},
+                          {"port": 8000, "proto": "tcp", "service": "", "product": "", "version": "", "cpes": []}]
+
+
+# --- #21: a fragile device's port names --------------------------------------------------------------
+
+def test_21_a_fragile_device_ports_carry_the_port_name_only(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    _edit(run_dir / "inventory.json", _fragile_ports)
+    snap = _snap(tmp_path, run_dir)
+    assert _ports_patch(snap, FRAG) == [[{"port": 554, "proto": "tcp", "service": "rtsp"},
+                                         {"port": 8000, "proto": "tcp"}]]
+    # never a product or version for a fragile host (it got no version probe), and still no services patch
+    assert not [e for e in snap["events"] if e["type"] == "update" and e["id"] == FRAG and e["what"] == "services"]
+    lan = lan_view(_snap(tmp_path, run_dir, lan=True))
+    assert _ports_patch(lan, FRAG) == [[{"port": 554, "proto": "tcp", "service": "rtsp"},
+                                        {"port": 8000, "proto": "tcp"}]]
+
+
+def test_21_a_probed_device_ports_patch_is_unchanged(tmp_path):
+    snap = _snap(tmp_path, ui_fixture.plant(tmp_path, "full")[0])
+    probed = [p for e in snap["events"] if e["type"] == "update" and e["what"] == "ports" and e["id"] != FRAG
+              for p in e["patch"]["ports"]]
+    assert probed and all(set(p) == {"port", "proto"} for p in probed)   # its names come with the versions stage
+
+
+# --- #8: why the scanner judged a device fragile -------------------------------------------------------
+
+def test_8_the_scope_carries_each_auto_fragile_why(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    _edit(run_dir / "run.json", lambda r: r.update(auto_fragile={
+        "192.0.2.250": {"signature": "zz-sig", "why": "TCP 554 open"},
+        "192.0.2.251": {"signature": "zz-sig"},                       # no why: not carried
+        "192.0.2.252": {"signature": "zz-sig", "why": 5},             # not a string: not carried
+        "192.0.2.253": "zz-not-a-record"}))
+    scope = _snap(tmp_path, run_dir)["scope"]
+    assert scope["fragile_why"] == {"192.0.2.250": "TCP 554 open"}
+    assert "192.0.2.250/32" in scope["fragile"] and "192.0.2.253/32" in scope["fragile"]   # the list is as before
+    lan = lan_view(_snap(tmp_path, run_dir, lan=True))
+    assert "fragile_why" not in lan["scope"]                           # the client view gets nothing new
+
+
+def test_8_no_record_no_why(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    _edit(run_dir / "run.json", lambda r: r.pop("auto_fragile", None))
+    assert _snap(tmp_path, run_dir)["scope"]["fragile_why"] == {}
+
+
+# --- #16: a free run's D-24a authorisation --------------------------------------------------------------
+
+ACK = {"id": "ack-0123456789ab", "checksum": "zz", "cidr": "192.0.2.0/24", "gateway_mac": None,
+       "no_gateway_reason": "zz-no-gateway", "by_user": "zz-user", "on_host": "zz-host",
+       "at": "2026-11-20T09:00:00+05:30"}
+
+
+def _free(r):
+    r.pop("engagement", None)
+    r["authorisation"] = ACK
+
+
+def test_16_a_free_run_carries_the_one_authorisation_sentence(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    _edit(run_dir / "run.json", _free)
+    snap = _snap(tmp_path, run_dir)
+    assert snap["engagement"] is None
+    assert snap["authorisation"] == {"sentence": acktext.sentence(ACK), "free_run_hours": 8}
+    assert "zz-user" in snap["authorisation"]["sentence"]           # the report cover's own words, not new ones
+    assert "authorisation" not in lan_view(_snap(tmp_path, run_dir, lan=True))   # user and host stay off the LAN
+
+
+def test_16_an_engagement_run_or_no_record_carries_none(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    assert _snap(tmp_path, run_dir)["authorisation"] is None        # an engagement run: its approver is the engagement
+    _edit(run_dir / "run.json", lambda r: r.update(authorisation=ACK))
+    assert _snap(tmp_path, run_dir)["engagement"] is not None
+    assert _snap(tmp_path, run_dir)["authorisation"] is None        # ... even beside an acknowledgement record
+    _edit(run_dir / "run.json", lambda r: r.pop("authorisation"))
+    _edit(run_dir / "run.json", lambda r: (r.pop("engagement", None), r.pop("authorisation", None)))
+    assert _snap(tmp_path, run_dir)["authorisation"] is None        # a free run whose record is missing: unknown
+    _edit(run_dir / "run.json", lambda r: r.update(authorisation="zz-not-a-record"))
+    assert _snap(tmp_path, run_dir)["authorisation"] is None
+
+
+def test_8_the_scope_page_shows_the_why_only_when_the_feed_carries_it():
+    js = (UI / "pages" / "scope.js").read_text()
+    assert "const whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;" in js
+    assert "<th>Kind</th>${whys ? '<th>Why fragile</th>' : ''}<th>Probes</th>" in js
+    assert "(whys ? `<td>${whyOf(v) ? esc(whyOf(v)) : '<span class=\"steel\">On the site\\'s fragile list</span>'}</td>` : '')" in js
+    assert "[v.ip, ...(v.record?.ips || [])].find((i) => typeof whys[i] === 'string')" in js
+    assert "<td>${esc(roleLabel(v))}</td>${whyCell(v)}<td>" in js
+
+
+# --- #16 on the page: settings.js run in node on fake feeds (the harness of tests/test_ui_settings_static.py) ---
+
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+import pytest  # noqa: E402
+import test_ui_settings_static as sts  # noqa: E402
+
+SENTENCE = acktext.sentence(ACK)
+FREE = {"sentence": SENTENCE, "free_run_hours": 8}
+PAGE_CASES = {
+    "free run": {"engagement": {}, "authorisation": FREE, "siem": "none"},
+    "free record beside an engagement id": {"engagement": {"id": "eng-1", "from": None, "to": None}, "authorisation": FREE,
+                                            "siem": "none"},
+    "free run, no record": {"engagement": {}, "authorisation": None, "siem": "none"},
+}
+OUT = """  out[name] = { authority: row('Authority'), approved: row('Approved by'), window: row('Window'), only: row('Scans run only'),
+                windowTile: tile('approved scan window'), freeTile: tile('scan window · a free run stops after 8 h') };"""
+
+
+@sts.needs_node
+def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
+    if sts.NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
+    start = sts.HARNESS.index("  out[name] = {")
+    harness_src = sts.HARNESS[:start] + OUT + sts.HARNESS[sts.HARNESS.index("\n}\nconsole.log", start):]
+    page, harness = tmp_path / "settings.mjs", tmp_path / "harness.mjs"
+    shutil.copyfile(sts.ST, page)
+    harness.write_text(harness_src)
+    path, env = sts.NODE
+    r = subprocess.run([path, str(harness), page.as_uri(), json.dumps(PAGE_CASES)], env=env, capture_output=True, text=True,
+                       timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: a free run stops after 8 hours",
+                               "only": "On the acknowledged network listed here, for 8 hours at most",
+                               "windowTile": None, "freeTile": "None set"}
+    for case in ("free record beside an engagement id", "free run, no record"):    # never the free words without its record
+        o = out[case]
+        assert o["authority"] is None and o["freeTile"] is None, (case, o)
+        assert o["approved"] == "Not read" and o["window"] == "Not read" and o["windowTile"] == "Not read", (case, o)
+
+
+def test_16_the_feed_passes_only_the_exact_record():
+    js = (UI / "feed.js").read_text()
+    assert ("const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence\n"
+            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 ? { sentence: a.sentence, free_run_hours: a.free_run_hours } : null; };") in js
+    assert "    authorisation: authOf(snap)," in js and "    meta.authorisation = authOf(snap);" in js
+    st = (UI / "pages" / "settings.js").read_text()
+    assert "const free = !eng.id && m.authorisation ? m.authorisation : null;" in st
+    assert "row('Authority', esc(free.sentence))" in st

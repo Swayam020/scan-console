@@ -96,7 +96,8 @@ def test_an_unread_approver_or_window_reads_not_read_never_not_set():
     assert "${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}" in s
     assert "const windowText = engUnread ? 'Not read' : fmtWindow();" in s
     assert "${row('Window', engUnread ? UNREAD : esc(windowText))}" in s
-    assert "${tile(esc(windowText), 'approved scan window', 'txt wide')}" in s
+    # SAFETY UI polish #16: the engagement path's tile is as before; a free run's own tile is pinned in tests/test_uip_feed.py
+    assert ": tile(esc(windowText), 'approved scan window', 'txt wide')}" in s
     assert "esc(approver) ||" not in s and s.count("fmtWindow()") == 1    # no other path to "Not set" for an unread value
     assert len(re.findall(r"Not set(?! up)", s)) == 1                         # the one real empty value (the chip "Not set up" aside)
     # the facts this reads: an unreadable engagement file keeps its id with a null window (feedview), a null engagement is {}
