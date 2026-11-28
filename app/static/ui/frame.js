@@ -716,7 +716,10 @@ function wireTop() {
   sel.addEventListener('change', () => { const u = new URL(location.href); u.searchParams.set('site', sel.value); u.searchParams.delete('run'); location.href = u.toString(); });
   const scan = $('#scan-btn');                           // loopback only (the LAN shell has none): one click checks the network, then the confirm screen
   if (scan && scanMod) scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState });
-  else if (scan) { scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> Reload to try again.')); }   // NEXT 162: the template ships it off; this one only says why
+  // demo walk item 1 (28 Nov): the template ships "Checking…" (nothing reads ready before the first read); freed only to say why, so it
+  // says so in its own words too, never "Checking…" on a button that can be clicked
+  else if (scan) { const w = [...scan.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()); if (w) w.nodeValue = 'Scan page not loaded';
+    scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> Reload to try again.')); }   // NEXT 162: the template ships it off; this one only says why
 }
 
 // test hooks (BRIEF §11)
