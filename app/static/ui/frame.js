@@ -324,8 +324,11 @@ $('#drawer').addEventListener('click', (e) => { if (e.target.closest('.close')) 
 // yet", not checked "Not checked" (the reason is the line above).
 const NOT_DONE_WORDS = { fragile: 'from its findings; never probed', checking: 'so far; still being checked', 'not-checked': 'from its findings; its software was not checked' };
 const NOT_DONE_NONE = { fragile: 'Not probed, on purpose', checking: 'Not known yet', 'not-checked': 'Not checked' };
-const worstNotDone = (st, mk) => (mk.level !== 'none' ? `${sevMark(mk.level)} <span class="muted">${NOT_DONE_WORDS[st] || 'so far'}</span>`
-  : `<span class="muted">${NOT_DONE_NONE[st] || 'Not known yet'}</span>`);
+// The level is the findings' own (review 7e71b023 SHOULD): a fragile device can carry CVE rows (deviceStatus puts fragile
+// first) that this drawer does not list, so a CVE never sets a level said to come "from its findings".
+const worstNotDone = (st, v) => { const mk = deviceMark({ ...v, vulns: [] });
+  return mk.level !== 'none' ? `${sevMark(mk.level)} <span class="muted">${NOT_DONE_WORDS[st] || 'so far'}</span>`
+    : `<span class="muted">${NOT_DONE_NONE[st] || 'Not known yet'}</span>`; };
 function openDevice(id) {
   const v = feed.device(id); if (!v) return;
   selected = id; viz?.highlight?.(id);
@@ -351,7 +354,7 @@ function openDevice(id) {
       <dl class="kv">
         <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
-        <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${mk.sure ? '' : ' <span class="conf">not confirmed</span>'}`) : worstNotDone(st, mk)}</dd>
+        <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${mk.sure ? '' : ' <span class="conf">not confirmed</span>'}`) : worstNotDone(st, v)}</dd>
         <dt>Monitoring agent</dt><dd class="muted">${esc(v.agent === 'not-checked' ? 'Not checked (SIEM is optional)' : v.agent_label)}</dd>
       </dl>
       <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
@@ -690,7 +693,7 @@ function wireTop() {
   // UI polish #12 (28 Nov): the label said the site's name and the picker said it again, both cut ("Network 203.0… / Network 20…").
   // The label now names the kind (Network for a quickstart network's site, else Site); the picker shows the name, a
   // network's without its "Network " prefix, and its title the full name.
-  const full = (x) => x?.display_name || x?.site || '', short = (x) => full(x).replace(/^Network (?=\S+\/\d+$)/, '');
+  const full = (x) => x?.display_name || x?.site || '', short = (x) => full(x).replace(/^Network (?=[\d.:a-fA-F]+\/\d+$)/, '');
   $('#site-name').textContent = boot.site && short(boot.site) !== full(boot.site) ? 'Network' : 'Site';
   const sel = $('#site');
   sel.innerHTML = boot.sites.map((x) => `<option value="${esc(x.site)}" title="${esc(full(x))}" ${x.site === boot.site?.site ? 'selected' : ''}>${esc(short(x))}</option>`).join('') || '<option value="">No site</option>';

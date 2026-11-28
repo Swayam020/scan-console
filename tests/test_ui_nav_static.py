@@ -663,7 +663,7 @@ def test_uip_item4_ui1_picker_rail_stamps_and_device_drawer():
     frame, css = _code(FRAME.read_text()), (UI / "css/app.css").read_text()
     # #12: the label names the kind, the picker the name (a network's without "Network "), the title the full name
     w = frame[frame.index("function wireTop() {"):frame.index("const scan = $('#scan-btn');", frame.index("function wireTop() {"))]
-    assert "short = (x) => full(x).replace(/^Network (?=\\S+\\/\\d+$)/, '');" in w
+    assert "short = (x) => full(x).replace(/^Network (?=[\\d.:a-fA-F]+\\/\\d+$)/, '');" in w
     assert "$('#site-name').textContent = boot.site && short(boot.site) !== full(boot.site) ? 'Network' : 'Site';" in w
     assert 'title="${esc(full(x))}"' in w and "${esc(short(x))}</option>" in w and "display_name || x.site)}</option>" not in w
     assert "@media (max-width: 1500px) { .top:not(:has(.status.failed)) .site-pick { flex-basis: 132px; max-width: 132px; } }" in css
@@ -671,8 +671,10 @@ def test_uip_item4_ui1_picker_rail_stamps_and_device_drawer():
     assert '<time title="${m} min ${s} s into the scan" aria-label="${m} min ${s} s into the scan">+${m}:' in frame
     # #19: a device whose matching is not done shows its findings' worst level as partial, never "Not known yet" beside a finding
     d = frame[frame.index("function openDevice(id) {"):frame.index("function openCve(id) {")]
-    assert ": worstNotDone(st, mk)}</dd>" in d and "'<span class=\"muted\">Not known yet</span>'}</dd>" not in d
-    assert "const worstNotDone = (st, mk) => (mk.level !== 'none' ? `${sevMark(mk.level)} <span class=\"muted\">${NOT_DONE_WORDS[st] || 'so far'}</span>`" in frame
+    assert ": worstNotDone(st, v)}</dd>" in d and "'<span class=\"muted\">Not known yet</span>'}</dd>" not in d
+    # the level is the findings' own: a CVE row (fragile devices can carry them, unlisted here) never sets it
+    assert "const worstNotDone = (st, v) => { const mk = deviceMark({ ...v, vulns: [] });" in frame
+    assert "return mk.level !== 'none' ? `${sevMark(mk.level)} <span class=\"muted\">${NOT_DONE_WORDS[st] || 'so far'}</span>`" in frame
     assert "fragile: 'from its findings; never probed', checking: 'so far; still being checked'" in frame
     assert "const NOT_DONE_NONE = { fragile: 'Not probed, on purpose', checking: 'Not known yet', 'not-checked': 'Not checked' };" in frame
     # #20: the merged addresses show; the address line never repeats a title that is the address
