@@ -154,7 +154,9 @@ def test_t06b_the_stop_pop_stays_a_bottom_sheet_on_narrow_screens_and_no_menu_co
     css, frame = (UI / "css/app.css").read_text(), _code(FRAME.read_text())
     assert "@media (min-width: 861px) { .ui-stop-pop { top: 68px; } }" in css
     assert re.search(r"^\.ui-stop-pop \{ top: 68px; \}", css, re.M) is None
-    assert "openGroup !== b.dataset.group && !stopPop()) openMenu(b.dataset.group);" in frame
+    # UI-POLISH-28N item 1: the hover opens after a wait; the Stop pop is checked on the way in and again when the wait ends
+    assert "const hoverOpen = (k) => { if (openGroup !== k && !stopPop()) openMenu(k); };" in frame
+    assert "if (!stopPop()) openTimer = setTimeout(() => hoverOpen(k), openGroup ? NAV_SWITCH_MS : NAV_OPEN_MS); });" in frame
     assert "document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]')) closeMenu(); }, true);" in frame
 
 
@@ -614,3 +616,43 @@ def test_safety_next162_f_the_drawer_the_map_card_and_lives_stub_hold_before_the
             "'<b>Not checked for known vulnerabilities.</b>'") in at
     assert _code(at).count("M.uncheckedWhy(") == 1                                  # only the stub's own last branch
     assert "const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();" in at
+
+
+def test_uip_item1_the_menu_is_forgiving():
+    """UI-POLISH-28N item 1 (Swayam 28 Nov: "The tabs close up very fast which makes it difficult to navigate"). Found on the
+    kit: a click after the hover toggled the menu shut, the leave grace was 250 ms, and a label grazed on the way into the wide
+    menu took it over at once. Now: hover intent, a switch wait, a 600 ms leave grace, a click or the keyboard pins the menu."""
+    frame = _code(FRAME.read_text())
+    assert "const NAV_OPEN_MS = 120, NAV_SWITCH_MS = 220, NAV_CLOSE_MS = 600;" in frame
+    w = frame[frame.index("function wireNav() {"):frame.index("window.addEventListener('hashchange', () => closeMenu());")]
+    # a click on a hover-opened menu pins it; only a pinned menu's own label closes it
+    assert ("if (openGroup === b.dataset.group && pinned) closeMenu(); else { openMenu(b.dataset.group); pinned = true; } });") in w
+    assert "openMenu(b.dataset.group, true); pinned = true; } });" in w                       # ArrowDown pins too
+    # back on the open menu's label: the pending close is dropped; another label waits (no open on a pass over the band)
+    assert "clearTimeout(openTimer); clearTimeout(closeTimer); if (openGroup === k) return;" in w
+    over = w[w.index("nav.addEventListener('pointerover'"):w.index("document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]'))")]
+    assert "openMenu(" not in over and over.count("hoverOpen(") == 1                    # the hover opens only through the wait
+    # leaving: off every label drops a pending open; a pinned menu, or one the pointer went into, stays
+    assert "if (to && to.closest?.('.nv-g')) return; clearTimeout(openTimer);" in w
+    assert ("if (!openGroup || pinned || (to && menu.contains(to))) return; clearTimeout(closeTimer); "
+            "closeTimer = setTimeout(() => closeMenu(), NAV_CLOSE_MS); };") in w
+    assert "menu.addEventListener('pointerover', () => clearTimeout(closeTimer));" in w
+    assert ", 250)" not in w
+    # every close (Escape, pick, outside click, resize, route change) unpins and drops both timers
+    c = frame[frame.index("function closeMenu(refocus = false) {"):frame.index("function wireNav() {")]
+    assert "clearTimeout(closeTimer); clearTimeout(openTimer); if (!openGroup) return;" in c
+    assert "openGroup = null; pinned = false;" in c
+    for close in ("document.addEventListener('click', (e) => { if (openGroup && !menu.contains(e.target) && !e.target.closest('.nv-g')) closeMenu(); });",
+                  "window.addEventListener('resize', () => closeMenu());"):
+        assert close in frame, close
+    # a redraw of the open menu (renderNav on every live poll) keeps the keyboard on its link
+    o = frame[frame.index("function openMenu(k, focusFirst = false, redraw = false) {"):frame.index("function closeMenu(refocus = false) {")]
+    # review fde177a6 MUST-2: the poll's redraw leaves the timers and the pin alone; MUST-1: a new group opens unpinned
+    assert "if (openGroup) openMenu(openGroup, false, true);\n}" in frame
+    assert "if (!redraw) { clearTimeout(closeTimer); clearTimeout(openTimer); if (k !== openGroup) pinned = false; }" in o
+    assert o.count("clearTimeout(") == 2 and o.count("pinned") == 1
+    assert "openMenu(" not in frame[frame.index("function renderNav() {"):frame.index("function openMenu(")].replace("openMenu(openGroup, false, true)", "")
+    # SHOULD-2: the keyboard stays on the same link by its href, and only when it was in the menu
+    assert ("const keep = k === openGroup && menu.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null; "
+            "openGroup = k;") in o
+    assert "else if (keep) [...menu.querySelectorAll('a')].find((a) => a.getAttribute('href') === keep)?.focus({ preventScroll: true });" in o

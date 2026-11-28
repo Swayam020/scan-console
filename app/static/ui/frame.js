@@ -151,40 +151,58 @@ const navTabHTML = (t, cur) => { const n = countOf(t);
   return `<a class="nv-mi${t.planned ? ' p' : ''}" href="${t.href}"${t.id === cur ? ' aria-current="page"' : ''}><span class="nv-l">${esc(t.label)}</span>${n != null ? `<em>${fmt(n)}</em>` : ''}<span class="r">${tagOf(t)}</span></a>`; };
 const menuHTML = (g, cur) => { const live = g.tabs.filter((t) => !t.planned), plan = g.tabs.filter((t) => t.planned);
   return `<h5>${g.label}</h5>${live.map((t) => navTabHTML(t, cur)).join('')}${live.length && plan.length ? '<hr>' : ''}${plan.map((t) => navTabHTML(t, cur)).join('')}`; };
-let openGroup = null, closeTimer = 0;
+// UI-POLISH-28N item 1 (Swayam 28 Nov: "The tabs close up very fast which makes it difficult to navigate"): a forgiving menu.
+// Hover opens a menu only after NAV_OPEN_MS at rest on its label (a pointer crossing the band opens nothing); with a menu open,
+// another label takes over only after NAV_SWITCH_MS (the path into the wide menu may graze the next label); leaving the label
+// and its menu closes a hover-opened menu after NAV_CLOSE_MS, and coming back in time keeps it. A click or the keyboard pins
+// the menu: it stays open when the pointer leaves, and a click on its label closes it. Escape, a pick, a click outside, a
+// resize and every route change close any menu.
+const NAV_OPEN_MS = 120, NAV_SWITCH_MS = 220, NAV_CLOSE_MS = 600;
+let openGroup = null, pinned = false, closeTimer = 0, openTimer = 0;
 function renderNav() {
   const cur = hereId();
   $('#nav').innerHTML = `<a class="nv-ov" href="#/home"${cur === 'home' ? ' aria-current="page"' : ''}>Overview</a>${NAV.map((g) => { const on = g.tabs.find((t) => t.id === cur);
     return `<button type="button" class="nv-g${on ? ' on' : ''}" data-group="${g.group}" aria-expanded="${openGroup === g.group}" aria-controls="nv-menu">${g.label}${on ? `<span class="cur">${esc(on.label)}</span>` : ''}${CARET}</button>`; }).join('')}`;
-  if (openGroup) openMenu(openGroup);
+  if (openGroup) openMenu(openGroup, false, true);
 }
 // one menu at a time, hung 6 px under its label (fixed, so the band's overflow never clips it); it closes on a pick, Escape,
-// a click outside, leaving it with the pointer, a resize and every route change
-function openMenu(k, focusFirst = false) {
+// a click outside, leaving it with the pointer (unless pinned), a resize and every route change. A redraw of the open menu
+// (renderNav on every live poll) keeps the keyboard on the link it was on (by its href) and leaves the timers and the pin as
+// they are (review MUST-2: a poll must not cancel a pending close). A new group opens unpinned (MUST-1: a hover from a clicked
+// menu to the next one does not carry the pin over; the click and ArrowDown handlers pin after this call).
+function openMenu(k, focusFirst = false, redraw = false) {
   const g = NAV.find((x) => x.group === k), btn = $(`.nv-g[data-group="${k}"]`), menu = $('#nv-menu'); if (!g || !btn || !menu) return;
-  clearTimeout(closeTimer); openGroup = k;
+  if (!redraw) { clearTimeout(closeTimer); clearTimeout(openTimer); if (k !== openGroup) pinned = false; }
+  const keep = k === openGroup && menu.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null; openGroup = k;
   menu.innerHTML = menuHTML(g, hereId()); menu.hidden = false;
   const r = btn.getBoundingClientRect();
   menu.style.top = `${Math.round(r.bottom + 6)}px`;
   menu.style.left = `${Math.round(Math.max(8, Math.min(r.left - 8, innerWidth - menu.offsetWidth - 8)))}px`;
   document.querySelectorAll('.nv-g').forEach((b) => b.setAttribute('aria-expanded', String(b === btn)));
-  if (focusFirst) menu.querySelector('a')?.focus();
+  if (focusFirst) menu.querySelector('a')?.focus(); else if (keep) [...menu.querySelectorAll('a')].find((a) => a.getAttribute('href') === keep)?.focus({ preventScroll: true });
 }
 function closeMenu(refocus = false) {
-  clearTimeout(closeTimer); if (!openGroup) return;
-  const btn = $(`.nv-g[data-group="${openGroup}"]`); openGroup = null;
+  clearTimeout(closeTimer); clearTimeout(openTimer); if (!openGroup) return;
+  const btn = $(`.nv-g[data-group="${openGroup}"]`); openGroup = null; pinned = false;
   const menu = $('#nv-menu'); if (menu) { menu.hidden = true; menu.innerHTML = ''; }
   document.querySelectorAll('.nv-g').forEach((b) => b.setAttribute('aria-expanded', 'false'));
   if (refocus) btn?.focus();
 }
 function wireNav() {
   const nav = $('#nav'), menu = $('#nv-menu');
-  nav.addEventListener('click', (e) => { const b = e.target.closest('.nv-g'); if (!b) return; if (openGroup === b.dataset.group) closeMenu(); else openMenu(b.dataset.group); });
-  nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g'); if (b && e.key === 'ArrowDown') { e.preventDefault(); openMenu(b.dataset.group, true); } });
+  // a click pins: on a hover-opened menu it keeps it open (it used to toggle it shut); only a pinned menu's label closes it
+  nav.addEventListener('click', (e) => { const b = e.target.closest('.nv-g'); if (!b) return; if (openGroup === b.dataset.group && pinned) closeMenu(); else { openMenu(b.dataset.group); pinned = true; } });
+  nav.addEventListener('keydown', (e) => { const b = e.target.closest('.nv-g'); if (b && e.key === 'ArrowDown') { e.preventDefault(); openMenu(b.dataset.group, true); pinned = true; } });
   const stopPop = () => Boolean(document.querySelector('.ui-stop-pop:not([hidden])'));   // T06b (NIT-2): a menu never opens over the Stop confirm or note
-  nav.addEventListener('pointerover', (e) => { const b = e.target.closest('.nv-g'); if (b && e.pointerType === 'mouse' && openGroup !== b.dataset.group && !stopPop()) openMenu(b.dataset.group); });
+  // hover intent: asked on the way in, checked again when the wait ends (the Stop confirm may have opened meanwhile)
+  const hoverOpen = (k) => { if (openGroup !== k && !stopPop()) openMenu(k); };
+  nav.addEventListener('pointerover', (e) => { const b = e.target.closest('.nv-g'); if (!b || e.pointerType !== 'mouse') return; const k = b.dataset.group;
+    clearTimeout(openTimer); clearTimeout(closeTimer); if (openGroup === k) return;   // NIT-2: on any label a pending close waits (no shut-then-open flash)
+    if (!stopPop()) openTimer = setTimeout(() => hoverOpen(k), openGroup ? NAV_SWITCH_MS : NAV_OPEN_MS); });
   document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]')) closeMenu(); }, true);
-  const later = (e) => { if (e.pointerType !== 'mouse' || !openGroup) return; const to = e.relatedTarget; if (to && (menu.contains(to) || to.closest?.('.nv-g'))) return; closeTimer = setTimeout(() => closeMenu(), 250); };
+  const later = (e) => { if (e.pointerType !== 'mouse') return; const to = e.relatedTarget;
+    if (to && to.closest?.('.nv-g')) return; clearTimeout(openTimer);   // off every label: a pending open is dropped
+    if (!openGroup || pinned || (to && menu.contains(to))) return; clearTimeout(closeTimer); closeTimer = setTimeout(() => closeMenu(), NAV_CLOSE_MS); };
   nav.addEventListener('pointerout', later); menu.addEventListener('pointerout', later);
   menu.addEventListener('pointerover', () => clearTimeout(closeTimer));
   menu.addEventListener('click', (e) => { if (e.target.closest('a')) closeMenu(); });
