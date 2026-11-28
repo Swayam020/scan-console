@@ -323,9 +323,9 @@ def _frag(tmp_path, lan):
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
-WHY = ("This device is on the site's fragile list, so this console sends it no version probe. These match a software version "
-       "read another way: on another address merged into this device, in an imported scan, or before the device was on the "
-       "fragile list.")
+WHY = ("This device is marked fragile (on the site's fragile list or judged fragile by the scanner), and this console sends a "
+       "fragile address no version probe. These match a software version read another way: on another address merged into "
+       "this device, in an imported scan, or before the address was marked fragile.")
 
 
 @sts.needs_node
@@ -357,4 +357,5 @@ def test_fragile_device_drawer_lists_them_and_marks_its_possible_rows():
     assert od.count("${st === 'fragile' ? fragileCves(v, rows) : ''}") == 1
     assert od.index("${st === 'done' ? `<h3>Known vulnerabilities (") < od.index("fragileCves(v, rows)") < od.index("${v.possible.length ? `<h3>Possible")
     assert "<span class=\"conf\">Possible${st === 'fragile' ? ' · on a fragile device' : ''}</span>" in od
+    assert "${productOf(v, r) ? `${esc(productOf(v, r))} on port` : 'Port'} <span class=\"mono\">${portText(r.port)}</span>" in od   # 3f2002ba NIT
     assert js.count("fragileCves") == 2 and js.count("const fragileCves = (v, rows) =>") == 1   # defined once, drawn once
