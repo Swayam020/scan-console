@@ -118,3 +118,5 @@
 
 /* SAFETY T08: Home before the first scan (empty.js home view): the Scan button under the lede */
 .pg-home .hm-es-go { margin-top: 24px; }
+/* NEXT 195 G04: the page's Scan button off, as the top button is off (static_analyst/scan/style.css #scan-btn:disabled) */
+.pg-home [data-scan-now]:disabled { opacity: .55; cursor: not-allowed; transform: none; }

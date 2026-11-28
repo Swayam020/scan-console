@@ -51,6 +51,16 @@ export function mount(host, feed, ctx) {
   link.rel = 'stylesheet'; link.href = new URL('./home.css', import.meta.url).href; document.head.appendChild(link);
   const snaps = new Map();            // "site/run" -> { state, t } (the run's feed state and model.totals of it), 'failed', or null while it loads
   let gone = false, planMod = null, last = '';
+  // NEXT 195 G04: every Scan button on this page is the top button's copy, its words and its off state, so it is never a live-looking
+  // button that does nothing while a run is live (it only clicks #scan-btn, frame.js). No top button: off (fail closed).
+  const topBtn = document.getElementById('scan-btn');
+  const mirror = () => host.querySelectorAll('[data-scan-now]').forEach((b) => {
+    b.disabled = !topBtn || topBtn.disabled;
+    const say = (topBtn && topBtn.textContent.trim()) || 'Scan this network';
+    if (b.textContent.trim() !== say) b.textContent = say;   // same words: left alone (the first-run button keeps its icon)
+  });
+  const topWatch = topBtn ? new MutationObserver(mirror) : null;
+  topWatch?.observe(topBtn, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, subtree: true });
 
   const finished = (s) => (s.runs || []).filter((r) => FINISHED.includes(r.state));
   const liveRun = (s) => (s.runs || []).find((r) => LIVE.includes(r.state)) || null;
@@ -230,6 +240,7 @@ export function mount(host, feed, ctx) {
         ${ctx.lan ? '' : '<section class="panel hm-card hm-more"><b>Another network</b><p class="quiet">Plug this machine into another network and scan it: it gets its own card here.</p></section>'}</div>
           <div class="hm-scans"><h3>Scans</h3>${scans()}</div></section></div></div>`;
     if (html !== last) { last = html; host.innerHTML = html; }
+    mirror();
   }
 
   for (const s of ctx.sites || []) for (const r of finished(s).slice(0, SPARK_RUNS)) load(s.site, r);
@@ -237,5 +248,5 @@ export function mount(host, feed, ctx) {
   const offs = ['reset', 'tick', 'done', 'finding', 'vuln'].map((ev) => feed.on(ev, render));
   render();
   const unslot = readSlot(ctx, () => { last = ''; render(); });   // T08b r2 MUST-1: a stop out on a run this view does not show
-  return { destroy() { unslot(); gone = true; offs.forEach((o) => o()); link.remove(); }, stopChanged() { last = ''; render(); unslot.again(); } };   // T08b: the frame calls it when the Stop's line changes
+  return { destroy() { unslot(); gone = true; topWatch?.disconnect(); offs.forEach((o) => o()); link.remove(); }, stopChanged() { last = ''; render(); unslot.again(); } };   // T08b: the frame calls it when the Stop's line changes
 }
