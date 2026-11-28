@@ -708,6 +708,8 @@ body[data-surface="paper"] .page .nv-s.plan { border-color: var(--rule-strong); 
 /* rehearsal Q5: with the site, the status and the Stop's own line all showing, the nav scrolled Platform out of sight at 1440 and 1366;
    below 1500 px the tabs tighten, and below 1400 px the brand words hide (the mark and the site stay), so every group label stays whole */
 @media (max-width: 1500px) { .nav .nv-g .cur { display: none; } .nav .nv-ov, .nav .nv-g { padding: 0 6px; } .nav .nv-caret { margin-left: 5px; } .top .site-pick { flex-basis: 104px; max-width: 104px; } }
+/* UI polish #12 (28 Nov): a network's name ("203.0.113.0/24" + caret, ~115 px) fits whole; the failed stop's band keeps 104 px (rehearsal Q5) */
+@media (max-width: 1500px) { .top:not(:has(.status.failed)) .site-pick { flex-basis: 132px; max-width: 132px; } }
 @media (max-width: 1400px) { .top .brand b { display: none; } }
 @media (max-width: 1280px) { .top { gap: 10px; padding: 0 16px; } .top .status:not(.live) .status-row > span { display: none; } }
 /* drawer review S2: the failed band keeps its site, narrow and ellipsised, so the alarm always names its network */
