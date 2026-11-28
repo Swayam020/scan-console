@@ -58,3 +58,32 @@ def test_history_phone_table_wraps_how_it_ended():
     phone = css[css.index("@media (max-width: 560px)"):]
     assert ".pg-history .hi-t td:nth-child(3)" in phone and "white-space: normal;" in phone
     assert "td:nth-child(3) { display: none" not in phone and "td:nth-child(3), .pg-history .hi-t th:nth-child(7)" not in phone
+
+
+def test_devices_table_fits_a_phone():
+    """item 4 (390 wide): the Devices table ran past the screen (real run: 494 px in 358). Under 560 px the Address column goes;
+    a named device shows its address under its name, an unnamed one is named by it already; long names break; under 860 px
+    (Flags hidden) the known-exploited tag sits under the name."""
+    js = (UI / "pages" / "devices.js").read_text()
+    css = (UI / "pages" / "devices.css").read_text()
+    assert '<th class="dv-addr">Address</th>' in js and '<td class="mono steel dv-addr">${esc(v.ip)}</td>' in js
+    assert "${view.small(v, { model, ui })}</td>" in js
+    assert "const ip = ui.nameOf(v) !== v.ip ? `<span class=\"mono steel dv-sm-ip\">${ui.esc(v.ip)}</span>` : ''" in js
+    assert "kev = model.hasKev(v) ? ui.kevTag() : ''" in js
+    base = css[:css.index("@media (max-width: 860px) {")]
+    assert ".pg-devices .dv-sm { display: none;" in base and ".pg-devices .dv-sm-ip { display: none; }" in base
+    tab = css[css.index("@media (max-width: 860px) {"):]
+    assert ".pg-devices .dv-sm { display: flex; }" in tab[:tab.index("\n}\n")]
+    phone = css[css.index("@media (max-width: 560px) {"):]
+    for rule in (".pg-devices .t .dv-addr { display: none; }", ".pg-devices .dv-sm-ip { display: inline; }",
+                 ".pg-devices .devcell .name { overflow-wrap: anywhere; min-width: 0; }", ".pg-devices .t th { white-space: normal; }"):
+        assert rule in phone, rule
+
+
+def test_services_table_fits_a_phone():
+    """item 4 (390 wide): the services table ran 40-50 px past the screen (real run 396 in 356, lab 406); under 560 px its
+    cells wrap and pad less, and a long service name breaks."""
+    css = (UI / "pages" / "services.css").read_text()
+    phone = css[css.index("@media (max-width: 560px) {"):]
+    assert ".pg-services .sv-t th, .pg-services .sv-t td { padding-left: 6px; padding-right: 6px; white-space: normal; }" in phone
+    assert ".pg-services .sv-t td:first-child { overflow-wrap: anywhere; }" in phone
