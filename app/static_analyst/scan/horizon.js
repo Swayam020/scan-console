@@ -2,9 +2,11 @@
 // wave rolls out from a quiet point on the horizon across the dotted ground; the stars twinkle and the aurora drifts. Decoration only:
 // before the click nothing is known about the network, so it draws no device, number or address, and it reads no scan state. The page
 // says how fast it moves (set(fast): "Checking this machine's network" rolls faster and brighter) and removes it on leaving.
-// At most 24 frames a second; one still frame for "reduce motion"; nothing while the tab is hidden. Loaded on its own (page.js
+// At most 24 frames a second; one still frame for "reduce motion"; nothing while the tab is hidden; and on the start screen it
+// comes to rest (a still frame) after REST_MS, so an idle tab left open never keeps a core busy beside a scan (review SHOULD 2).
+// Loaded on its own (page.js
 // imports it lazily), so a broken backdrop can never take the Scan page or its button down.
-const LIVE = '#6FF3E0', FRAME_MS = 1000 / 24;   // Live's own idle rate (dash/atlas ALIVE_MS)
+const LIVE = '#6FF3E0', REST_MS = 60000, FRAME_MS = 1000 / 24;   // Live's own idle rate (dash/atlas ALIVE_MS)
 const HOR = 330, CAM = 300, FOC = 760, CH = 250, SRC = [0, 2600];
 const rgba = (h, a) => { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 const LEVELS = 24, BUCKETS = Array.from({ length: LEVELS * 2 }, () => []);
@@ -15,7 +17,7 @@ export function mountHorizon(host) {
   cv.className = 'sc-horizon'; cv.setAttribute('aria-hidden', 'true');
   host.prepend(cv);
   const g = cv.getContext('2d'), rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-  let W = 0, H = 0, fast = false, raf = 0, last = 0, gone = false, sky = null;
+  let W = 0, H = 0, fast = false, raf = 0, last = 0, gone = false, sky = null, restAt = performance.now() + REST_MS;
   const t0 = performance.now();
 
   function size() {
@@ -73,7 +75,7 @@ export function mountHorizon(host) {
     g.fillStyle = gl; g.beginPath(); g.arc(bx, by, 60, 0, 7); g.fill();
     const fg = g.createLinearGradient(0, H - 220, 0, H); fg.addColorStop(0, 'rgba(4,6,13,0)'); fg.addColorStop(1, 'rgba(4,6,13,.85)'); g.fillStyle = fg; g.fillRect(0, H - 220, W, 220);
   }
-  const moving = () => !gone && !rm?.matches && !document.hidden;
+  const moving = () => !gone && !rm?.matches && !document.hidden && (fast || performance.now() < restAt);
   function frame(now) {
     raf = 0;
     if (!moving()) return;
@@ -88,7 +90,7 @@ export function mountHorizon(host) {
   rm?.addEventListener?.('change', wake);
   wake();
   return {
-    set(on) { fast = Boolean(on); if (!moving() && !gone) draw(0); },
+    set(on) { if (Boolean(on) !== fast) restAt = performance.now() + REST_MS; fast = Boolean(on); wake(); },
     destroy() { gone = true; cancelAnimationFrame(raf); raf = 0; ro?.disconnect(); document.removeEventListener('visibilitychange', onVis); rm?.removeEventListener?.('change', wake); cv.remove(); },
   };
 }

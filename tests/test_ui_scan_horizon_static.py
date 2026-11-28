@@ -41,7 +41,7 @@ def test_only_the_start_screen_and_this_consoles_own_check_get_the_landscape():
 def test_the_backdrop_follows_the_screen_and_goes_with_the_page():
     page = _code(PAGE.read_text())
     m = _fn(page, "mount")
-    assert "import('/static/ui/analyst/scan/horizon.js')" in m and ".catch((err) => { console.warn('scan backdrop not ready', err); return null; })" in m
+    assert "import('./horizon.js')" in m and ".catch((err) => { console.warn('scan backdrop not ready', err); return null; })" in m
     assert not re.search(r"^import[^\n]*horizon", page, re.M)               # never a static import: a broken file cannot stop the page
     assert "    body.innerHTML = html;\n    steps.innerHTML = stepsHtml;\n    backdrop(body.querySelector('.sc-hz'));" in m
     assert "body.innerHTML = '<p class=\"steel\">This screen could not be shown: reload the page.</p>';\n      backdrop(null);" in m
@@ -57,7 +57,8 @@ def test_the_backdrop_is_decoration_only():
         assert word not in hz, word                                            # reads no state, writes no word
     assert "cv.setAttribute('aria-hidden', 'true');" in hz
     # motion: never with "reduce motion" or a hidden tab; at most 24 frames a second; destroy() takes everything away
-    assert "const moving = () => !gone && !rm?.matches && !document.hidden;" in hz
+    assert "const moving = () => !gone && !rm?.matches && !document.hidden && (fast || performance.now() < restAt);" in hz
+    assert "REST_MS = 60000" in hz                                            # the idle start screen comes to rest after a minute
     assert "FRAME_MS = 1000 / 24;" in hz and "if (now - last >= FRAME_MS)" in hz
     d = hz[hz.index("destroy() {"):]
     for part in ("cancelAnimationFrame(raf)", "ro?.disconnect()", "document.removeEventListener('visibilitychange', onVis)",
@@ -65,9 +66,13 @@ def test_the_backdrop_is_decoration_only():
         assert part in d, part
 
 
-def test_the_hero_skin_hides_the_head_link_only_while_it_shows():
+def test_the_head_link_is_hidden_only_on_the_two_landscape_screens():
+    # the start screen carries its own copy under its button; "Checking this machine's network" has none (frame A-horizon-2)
     css = STYLE.read_text()
     assert ".sc-page.hz-on .sc-adv { display: none; }" in css
-    assert ".sc-page.hz-on .sc-horizon { position: absolute; inset: 0;" in css and "pointer-events: none" in css
+    hz = re.search(r"\.sc-page\.hz-on \.sc-horizon \{([^}]*)\}", css).group(1)
+    assert "position: absolute; inset: 0;" in hz and "pointer-events: none" in hz and "z-index: -2" in hz
+    veil = re.search(r"\.sc-page\.hz-on::before \{([^}]*)\}", css).group(1)
+    assert "pointer-events: none" in veil and "z-index: -1" in veil
     hides = [sel.strip() for sel, body in re.findall(r"([^{}]+)\{([^}]*)\}", css) if ".sc-adv" in sel and re.search(r"display:\s*none", body)]
     assert hides == [".sc-page.hz-on .sc-adv"], hides                        # the plain screens keep the head's Advanced link
