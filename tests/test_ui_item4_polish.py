@@ -44,7 +44,9 @@ def test_history_first_ticks_wait_for_the_first_slot_read_on_every_view():
     while its head compared the newest (real run, 28 Nov). redo() ticks again once the hold signal changes."""
     hi = _code((UI / "pages" / "history.js").read_text())
     assert hi.count("const tick = () => {") == 1
-    assert "const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };" in hi
+    # NEXT S1: the default ticks follow the two newest until the user ticks by hand (behaviour: test_uip_history_s1_node.py)
+    assert "const tick = () => { if (byHand || runs.some((r) => r.hold === 'checking')) return; picked.clear(); for (const r of done.slice(0, 2)) picked.add(r.id); };" in hi
+    assert "byHand = true;" in hi[hi.index("const onChange = (e) => {"):hi.index("host.addEventListener('change', onChange);")]
     # redo() ticks again once the hold signal moves (NEXT 201 put its reread() between: pin the order, not the exact line)
     redo = hi[hi.index("const redo = () => {"):]
     redo = redo[:redo.index("\n")]
@@ -118,3 +120,16 @@ def test_empty_view_scan_button_copies_the_top_button():
     assert "viz?.destroy?.(); viz = null;" in fr                       # render() ends the mirror before the next view
     em = (UI / "empty.js").read_text()
     assert "data-scan-now>${svgIcon('search')}Scan this network</button>" in em   # icon then one text node: the label it sets
+
+
+def test_a_fix_for_many_cves_never_says_this_cve():
+    """item 4 #23 (real run): Fix first and Patching said 'a version that fixes this CVE' on a fix clearing 76 CVEs. A plan
+    group or Patching row with more than one CVE says 'these CVEs'; FIX_LINE stays for one CVE (the drawer, one row)."""
+    md = (UI / "model.js").read_text()
+    assert "export const FIX_LINE = 'Update the affected product to a version that fixes this CVE.';" in md
+    assert "export const FIX_LINE_MANY = 'Update the affected product to a version that fixes these CVEs.';" in md
+    pl = (UI / "pages" / "plan.js").read_text()
+    assert "fixFor, fixTarget, clientText, nameOf, FIX_LINE, FIX_LINE_MANY } = model;" in pl
+    assert "if (n > 1 && it.text === FIX_LINE) it.text = FIX_LINE_MANY;" in pl
+    pt = (UI / "pages" / "patching.js").read_text()
+    assert "${esc(g.cves.size > 1 ? ctx.model.FIX_LINE_MANY : ctx.model.FIX_LINE)}" in pt

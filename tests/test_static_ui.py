@@ -702,7 +702,7 @@ def test_5d_f3_ports_are_numbers_in_html():
     for f in _ui_files(".js"):
         assert not re.findall(r"\$\{[\w.?]*\.port\}", f.read_text()), f
     assert (UI / "frame.js").read_text().count("${portText(p.port)}") == 3
-    assert (UI / "frame.js").read_text().count("${portText(r.port)}") == 2
+    assert (UI / "frame.js").read_text().count("${portText(r.port)}") == 3   # + a fragile device's CVE rows (frame.js fragileCves)
     assert (UI / "pages" / "changes.js").read_text().count("${portText(p.port)}") == 2
 
 
