@@ -36,9 +36,14 @@ def _fragile_ports(inv):
 
 # --- #21: a fragile device's port names --------------------------------------------------------------
 
+def _listed(run_dir, rows):
+    (run_dir / "ports.json").write_text(json.dumps(rows))
+
+
 def test_21_a_fragile_device_ports_carry_the_port_name_only(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     _edit(run_dir / "inventory.json", _fragile_ports)
+    _listed(run_dir, {FRAG: [{"port": 554, "proto": "tcp", "service": "rtsp"}, {"port": 8000, "proto": "tcp", "service": ""}]})
     snap = _snap(tmp_path, run_dir)
     assert _ports_patch(snap, FRAG) == [[{"port": 554, "proto": "tcp", "service": "rtsp"},
                                          {"port": 8000, "proto": "tcp"}]]
@@ -47,6 +52,25 @@ def test_21_a_fragile_device_ports_carry_the_port_name_only(tmp_path):
     lan = lan_view(_snap(tmp_path, run_dir, lan=True))
     assert _ports_patch(lan, FRAG) == [[{"port": 554, "proto": "tcp", "service": "rtsp"},
                                         {"port": 8000, "proto": "tcp"}]]
+
+
+def test_21_a_merged_device_never_shows_its_probed_address_names(tmp_path):
+    # review 44de95f1 MUST 1: FRAG (on the site's fragile list) and a second address with its MAC that was not fragile: the
+    # inventory's names for the merged device came from the second address's version probe. Only the port listing's names show
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    def merged(inv):
+        for d in inv:
+            if d["id"] == FRAG:
+                d["ips"] = [FRAG, "192.0.2.201"]
+                d["ports"] = [{"port": 8080, "proto": "tcp", "service": "zz-probed-name", "product": "", "version": ""},
+                              {"port": 9100, "proto": "tcp", "service": "zz-probed-only", "product": "", "version": ""}]
+    _edit(run_dir / "inventory.json", merged)
+    _listed(run_dir, {FRAG: [{"port": 8080, "proto": "tcp", "service": "http-proxy"}],
+                      "192.0.2.201": [{"port": 9100, "proto": "tcp", "service": "jetdirect"}]})
+    assert _ports_patch(_snap(tmp_path, run_dir), FRAG) == [[{"port": 8080, "proto": "tcp", "service": "http-proxy"},
+                                                             {"port": 9100, "proto": "tcp", "service": "jetdirect"}]]
+    (run_dir / "ports.json").unlink()                                   # no listing to read: no names (fail closed)
+    assert _ports_patch(_snap(tmp_path, run_dir), FRAG) == [[{"port": 8080, "proto": "tcp"}, {"port": 9100, "proto": "tcp"}]]
 
 
 def test_21_a_probed_device_ports_patch_is_unchanged(tmp_path):
@@ -66,8 +90,14 @@ def test_8_the_scope_carries_each_auto_fragile_why(tmp_path):
         "192.0.2.252": {"signature": "zz-sig", "why": 5},             # not a string: not carried
         "192.0.2.253": "zz-not-a-record"}))
     scope = _snap(tmp_path, run_dir)["scope"]
-    assert scope["fragile_why"] == {"192.0.2.250": "TCP 554 open"}
+    assert scope["fragile_why"] is None              # review 44de95f1 SHOULD 1: one entry without a reason, no map at all
     assert "192.0.2.250/32" in scope["fragile"] and "192.0.2.253/32" in scope["fragile"]   # the list is as before
+    _edit(run_dir / "run.json", lambda r: r.update(auto_fragile={
+        "192.0.2.250": {"signature": "zz-sig", "why": "TCP 554 open"}, "192.0.2.251": {"signature": "zz-sig", "why": "zz-maker"}}))
+    scope = _snap(tmp_path, run_dir)["scope"]
+    assert scope["fragile_why"] == {"192.0.2.250": "TCP 554 open", "192.0.2.251": "zz-maker"}
+    _edit(run_dir / "run.json", lambda r: r.update(auto_fragile=["zz-not-a-dict"]))
+    assert _snap(tmp_path, run_dir)["scope"]["fragile_why"] is None
     lan = lan_view(_snap(tmp_path, run_dir, lan=True))
     assert "fragile_why" not in lan["scope"]                           # the client view gets nothing new
 
@@ -95,7 +125,7 @@ def test_16_a_free_run_carries_the_one_authorisation_sentence(tmp_path):
     _edit(run_dir / "run.json", _free)
     snap = _snap(tmp_path, run_dir)
     assert snap["engagement"] is None
-    assert snap["authorisation"] == {"sentence": acktext.sentence(ACK), "free_run_hours": 8}
+    assert snap["authorisation"] == {"sentence": acktext.sentence(ACK), "free_run_hours": 8, "cidr": "192.0.2.0/24"}
     assert "zz-user" in snap["authorisation"]["sentence"]           # the report cover's own words, not new ones
     assert "authorisation" not in lan_view(_snap(tmp_path, run_dir, lan=True))   # user and host stay off the LAN
 
@@ -111,6 +141,9 @@ def test_16_an_engagement_run_or_no_record_carries_none(tmp_path):
     assert _snap(tmp_path, run_dir)["authorisation"] is None        # a free run whose record is missing: unknown
     _edit(run_dir / "run.json", lambda r: r.update(authorisation="zz-not-a-record"))
     assert _snap(tmp_path, run_dir)["authorisation"] is None
+    for bad in (None, "", "zz-not-a-network", 5):                    # no judged network: unknown, never the site's list
+        _edit(run_dir / "run.json", lambda r, bad=bad: r.update(authorisation={**ACK, "cidr": bad}))
+        assert _snap(tmp_path, run_dir)["authorisation"] is None, bad
 
 
 def test_8_the_scope_page_shows_the_why_only_when_the_feed_carries_it():
@@ -131,7 +164,7 @@ import pytest  # noqa: E402
 import test_ui_settings_static as sts  # noqa: E402
 
 SENTENCE = acktext.sentence(ACK)
-FREE = {"sentence": SENTENCE, "free_run_hours": 8}
+FREE = {"sentence": SENTENCE, "free_run_hours": 8, "cidr": "192.0.2.0/24"}
 PAGE_CASES = {
     "free run": {"engagement": {}, "authorisation": FREE, "siem": "none"},
     "free record beside an engagement id": {"engagement": {"id": "eng-1", "from": None, "to": None}, "authorisation": FREE,
@@ -157,7 +190,7 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: a free run stops after 8 hours",
-                               "only": "On the acknowledged network listed here, for 8 hours at most",
+                               "only": "On 192.0.2.0/24, the network acknowledged, for 8 hours at most",
                                "windowTile": None, "freeTile": "None set"}
     for case in ("free record beside an engagement id", "free run, no record"):    # never the free words without its record
         o = out[case]
@@ -168,7 +201,8 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
 def test_16_the_feed_passes_only_the_exact_record():
     js = (UI / "feed.js").read_text()
     assert ("const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence\n"
-            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 ? { sentence: a.sentence, free_run_hours: a.free_run_hours } : null; };") in js
+            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr\n"
+            "  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr } : null; };") in js
     assert "    authorisation: authOf(snap)," in js and "    meta.authorisation = authOf(snap);" in js
     st = (UI / "pages" / "settings.js").read_text()
     assert "const free = !eng.id && m.authorisation ? m.authorisation : null;" in st

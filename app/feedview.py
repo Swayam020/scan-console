@@ -479,8 +479,12 @@ def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, 
     auto = sorted(ip for ip in record if isinstance(ip, str)) if isinstance(record, dict) else []
     # UI polish #8 (28 Nov): the engine's own reason each auto-fragile host was judged so (a string only); the
     # analyst view's Scope page shows it. Not in LAN_SCOPE: the client view gets nothing new
-    why = {ip: r["why"] for ip, r in record.items() if isinstance(ip, str) and isinstance(r, dict)
-           and isinstance(r.get("why"), str) and r["why"]} if isinstance(record, dict) else {}
+    # (review 44de95f1 SHOULD 1) only when every entry has one: else None, and the page draws no column, so a device the
+    # scanner judged is never said to be on the site's list. No record: no auto-fragile host, an empty map is true
+    why = {ip: r.get("why") if isinstance(r, dict) else None for ip, r in record.items()} \
+        if isinstance(record, dict) else ({} if record is None else None)
+    if why and not all(isinstance(ip, str) and isinstance(w, str) and w.strip() for ip, w in why.items()):
+        why = None
     try:
         loaded = load_site(site, sites_root)
         scope = loaded.scope()
@@ -688,6 +692,14 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             events.append({"t": end, "type": "stage", "name": name, "state": entry["state"],
                            "reason": entry["reason"], "counts": entry["counts"]})
     hosts = read("hosts.json")                      # discover's own list: ip -> how it was seen
+    # UI polish #21, review 44de95f1 MUST 1: a fragile device's port names come from ports.json only (the port listing's
+    # nmap -sT names, written before any probe), never from the inventory: a device merged from a fragile address and a
+    # probed one (same MAC) carries the probed address's -sV names there
+    listed = read("ports.json")
+    listed_names = {(ip, p.get("port"), p.get("proto")): p["service"] for ip, rows in listed.items()
+                    if isinstance(ip, str) and isinstance(rows, list) for p in rows
+                    if isinstance(p, dict) and isinstance(p.get("service"), str) and p["service"]} \
+        if isinstance(listed, dict) else {}
     seen_by = {h["ip"]: h["seen_by"] for h in hosts if isinstance(h, dict) and isinstance(
         h.get("ip"), str) and isinstance(h.get("seen_by"), str)} if isinstance(hosts, list) else {}
     for d in devices or []:
@@ -701,12 +713,13 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         probed = not fragile                        # a fragile host got no version, web or TLS probe
         wanted = (
             # UI polish #21 (28 Nov): a fragile host gets no services patch (no version probe), so its port list
-            # carries the port's name as the port listing gave it (nmap's name for the port, no probe); never a
-            # product or version. A probed host's names come with its versions stage, as before
+            # carries the port's name as the port listing gave it (listed_names above, no probe); never a product
+            # or version. A probed host's names come with its versions stage, as before
             ("ports", "ports", bool(ports),
              {"ports": [{"port": p.get("port"), "proto": p.get("proto"),
-                         **({"service": p["service"]} if fragile and isinstance(p.get("service"), str)
-                            and p["service"] else {})} for p in ports]}),
+                         **({"service": name} if fragile and (name := next(
+                             (listed_names[k] for k in ((i, p.get("port"), p.get("proto")) for i in (did, *_lst(d.get("ips"))))
+                              if k in listed_names), None)) else {})} for p in ports]}),
             ("services", "versions", probed and bool(ports),
              {"ports": [{k: p.get(k) for k in ("port", "proto", "service", "product", "version")}
                         for p in ports], "names": d.get("names")}),
@@ -772,10 +785,10 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
             "meta": {"stages": STAGE_CATALOG}, "stages": stages, "logs": logs,
             "files": [n for n in RUN_FILES if (run_dir / n).is_file()],
             "audit_note": None if (lan or audit) else NO_AUDIT_NOTE,
+            "authorisation": free_authorisation(status, engagement),       # SAFETY UI polish #16; not in LAN_TOP
             # SAFETY NEXT 162: the run's stop-not-confirmed marker; NEXT 187: on loopback too, which after a restart has no
             # record of that stop in its manager (memory only), so its pages hold that run by this flag as LAN's do
-            "stop_unconfirmed": stop_unconfirmed(run_dir),
-            "authorisation": free_authorisation(status, engagement)}
+            "stop_unconfirmed": stop_unconfirmed(run_dir)}
 
 
 def free_authorisation(status: dict | None, engagement: dict | None) -> dict | None:
@@ -786,8 +799,12 @@ def free_authorisation(status: dict | None, engagement: dict | None) -> dict | N
     the page then reads "Not read" as before (fail closed). Not in LAN_TOP: the user and host stay off the client view."""
     if engagement is not None or not isinstance(status, dict) or status.get("engagement"):
         return None
-    words = acktext.sentence(status.get("authorisation"))
-    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600)} if words else None
+    record = status.get("authorisation")
+    words = acktext.sentence(record)
+    cidr = record.get("cidr") if isinstance(record, dict) else None     # the one network the run judged (authority.py)
+    if not words or not isinstance(cidr, str) or not _network(cidr):
+        return None
+    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": cidr}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:
