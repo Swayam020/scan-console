@@ -28,6 +28,10 @@ roles:
     when: { ports_any: [515, 631, 9100] }
   - role: windows
     when: { ports_any: [445, 3389] }
+  # OpenSSH for Windows: nmap's -sV says version "for_Windows_<n>", which the parser joins into the port's product string;
+  # a Windows host with 445 and 3389 closed or filtered otherwise falls through to linux on port 22 alone
+  - role: windows
+    when: { product_regex: "(?i)\\bfor_windows" }
   - role: linux
     when: { ports_any: [22] }
 
