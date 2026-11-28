@@ -1,0 +1,156 @@
+"""UI polish item 3, the part every direction shares (pen UI-POLISH-28N, 28 Nov): Live's landscape can be turned (drag), zoomed
+(wheel, pinch, + and -) and moved (shift-drag), with named views (Overview, Low, Top-down, Reset); it is alive while a stage runs.
+The layout is untouched: the camera only moves the eye. The scene is shared with the Network map and Internet-facing, which pass
+no camera and keep the frame's own projection (rendered pixel-identical to 289b98db on the kit). Static pins only; the renders
+are the builder's, on the fakes."""
+import re
+from pathlib import Path
+
+UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
+SCENE = UI / "dash" / "atlas" / "scene.js"
+LIVE = UI / "dash" / "atlas" / "main.js"
+CSS = UI / "dash" / "atlas" / "style.css"
+MAP = UI / "pages" / "map.js"
+INTERNET = UI / "pages" / "internet.js"
+
+
+def _body(text, start, end):
+    return text[text.index(start):text.index(end, text.index(start))]
+
+
+def test_only_live_turns_the_view():
+    live, page, inet = LIVE.read_text(), MAP.read_text(), INTERNET.read_text()
+    assert "camera: true, alive, viewChanged, wheelHint, twin: hud.twin," in live
+    for other in (page, inet):
+        assert "camera:" not in other and "alive:" not in other   # the map and Internet-facing keep the frame's view, still
+
+
+def test_the_home_view_is_the_frames_own_projection():
+    scene = SCENE.read_text()
+    assert "const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };" in scene
+    assert "if (!opt.camera || atHome()) { V = null; return; }" in scene
+    assert "if (!V) return prj0(x, z, y);" in scene                      # at home (and on the map) every point is drawn as before
+    lay = _body(scene, "function layout(nets) {", "function sync() {")
+    assert "prj0(0, DEPTH[r]" in lay and "prj(" not in lay.replace("prj0(", "")   # the layout never follows the camera
+    assert "dists.map((d) => prj0(d.cx, d.cz)[1])" in scene and "dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])" in scene   # nor the map's floor fit
+
+
+def test_nothing_behind_the_eye_is_drawn():
+    scene = SCENE.read_text()
+    assert "if (zc < NEAR) return [NaN, NaN, 0];" in scene
+    paint = _body(scene, "function paint() {", "// ---------- the words on the scene")
+    assert paint.count("if (!(s > 0)) continue;") == 1 and "if (!(s > 0)) return;" in paint   # the lights, the internet's paths
+    ground = _body(scene, "function paintGround(g) {", "function ground() {")
+    assert ground.count("!(s > 0)") == 3                                  # the pools, the ground's dots, the neighbourhoods' pools
+    assert "if (!Number.isFinite(px)) return null;" in scene             # screenPosition: no card for a light behind the eye
+    assert "if (V && !(prj(d.cx, d.cz)[2] > 0)) return '';" in scene     # no name for a district behind the eye
+
+
+def test_the_camera_keeps_in_reach_and_a_drag_is_never_a_click():
+    scene = SCENE.read_text()
+    assert "const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;" in scene
+    assert "cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], ZOOM[1]);" in scene
+    assert "if (drag?.moved) skipClick = true;" in scene
+    down = _body(scene, "const onDown = (e) => {", "function onDrag(e)")
+    assert "clearTimeout(hoverT);" in down                                # review SHOULD: no tooltip lands on a drag
+    assert "cv.addEventListener('pointercancel', onUp);" in scene
+    assert "const onClick = (e) => { if (skipClick) { skipClick = false; return; }" in scene
+    assert "if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return true;" in scene
+    # pen ruling 28 Nov: the page never traps the wheel: a plain wheel scrolls the page and says how to zoom; Ctrl/Cmd + wheel zooms
+    wheel = _body(scene, "const onWheel = (e) => {", "if (opt.camera) {")
+    assert "if (!e.ctrlKey && !e.metaKey) { opt.wheelHint?.(); return; }\n    e.preventDefault();" in wheel
+    assert wheel.count("preventDefault") == 1
+    live = LIVE.read_text()
+    assert '<p class="at-wheel" aria-hidden="true" hidden>Ctrl + scroll to zoom</p>' in live
+    assert "const wheelHint = () => { if (wheelSaid) return; wheelSaid = true;" in live and "clearTimeout(wheelT);" in live
+    assert "drag to turn · Ctrl + scroll to zoom · shift-drag to move" in live and "· scroll to zoom" not in live
+    css = CSS.read_text()
+    assert ".at-scene.cam { touch-action: pan-y; }" in css and "touch-action: none" not in css   # touch never traps the page either
+
+
+def test_the_device_keys_stay_and_the_camera_keys_are_apart():
+    scene = SCENE.read_text()
+    keys = _body(scene, "const CAM_KEYS = {", "const onFocus")
+    assert "if (opt.camera && CAM_KEYS[e.key]) { e.preventDefault(); hideTip(); CAM_KEYS[e.key](); return; }" in keys
+    assert "if (e.key.startsWith('Arrow'))" in keys and "(e.key === 'Enter' || e.key === ' ') && foc" in keys and "e.key === 'Escape'" in keys
+    cam_keys = re.search(r"const CAM_KEYS = \{(.*?)\};", scene).group(1)
+    assert not re.search(r"'(Arrow\w*|Enter| |Escape)'", cam_keys)        # no camera key takes a device key
+
+
+def test_the_alive_motion_never_runs_while_the_scan_is_held():
+    live, scene = LIVE.read_text(), SCENE.read_text()
+    # the same condition as the pill's live dot: no Stop out, its stop confirmed, the slot read
+    assert "const alive = () => feed.state.phase.live && !ctx.stopFailed?.() && !ctx.stopping?.() && !checkingSlot();" in live
+    assert ("const moving = () => Boolean(opt.alive?.()) && !rm?.matches && !document.hidden && Boolean(feed.state?.phase?.live)"
+            " && dists.length > 0;") in scene
+    assert "const rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');" in scene
+    # pen ruling 28 Nov: camera frames at most 30 a second, idle frames 24; the loop stops when nothing moves
+    assert "const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30," in scene
+    lk = _body(scene, "function look() {", "function setCam(c) {")
+    assert "if (now - camLast < CAM_MS) { camRaf = requestAnimationFrame(frame); return; }" in lk and "camLast = now; paint(); labels();" in lk
+    assert "const ALIVE_MS = 1000 / 24," in scene and "{ aliveLast = now; paint(); }" in scene
+    # a held scan stops it at its next frame: each frame reads alive() (the Stop's own lines), so stopChanged needs no new call
+    loop0 = _body(scene, "function alive(now) {", "const onVis")
+    assert "if (!moving()) { paint(); return; }" in loop0                 # the still frame at once (final read NIT)
+    assert "if (now - aliveLast >= ALIVE_MS && !camRaf && now - camLast >= ALIVE_MS) { aliveLast = now; paint(); }" in loop0   # one 30 fps budget in all
+    assert "opt.after?.(); wake(); }" in scene                            # it starts again with the next render (the feed's ticks)
+    paint = _body(scene, "function paint() {", "// ---------- the words on the scene")
+    assert "still = !moving()" in paint and "const b = still ? 1 :" in paint and "if (!still && !d.h) {" in paint   # still = the frame's look
+    assert "if (!still && d.h) beam(g, d, t);" in paint                   # the neighbourhoods' beam and ripple: only while alive too
+    bm = _body(scene, "function beam(g, d, t) {", "function paint() {")
+    assert "rippleAt" in bm and "rippleAt" not in paint                  # the ripple is drawn only inside beam(), so never while held
+    assert scene.count("beam(g, d, t);") == 1 and scene.count("beam(") == 2   # beam() has one caller, behind !still (final read NIT 3)
+    # data repaints are unchanged: at most 4 a second; the idle frames paint only (no sync, no words)
+    assert "const MIN_PAINT_MS = 250;" in scene
+    loop = _body(scene, "function alive(now) {", "const onVis")
+    assert "sync()" not in loop and "render()" not in loop and "labels()" not in loop
+
+
+def test_the_named_views_and_their_controls():
+    live, scene = LIVE.read_text(), SCENE.read_text()
+    assert ("const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, "
+            "top: { yaw: 0, tilt: 1.32, k: 1.05 } };") in scene
+    assert "goTo(name === 'reset' ? { ...VIEWS.overview, px: 0, pz: 0 } : VIEWS[name] || VIEWS.overview)" in scene
+    assert "ms = rm?.matches ? 0 : 450" in scene                          # reduced motion: a named view is reached at once
+    for word in ('data-view="overview" aria-pressed="true">Overview<', 'data-view="low" aria-pressed="false">Low<',
+                 'data-view="top" aria-pressed="false">Top-down<', 'data-view="reset">Reset<',
+                 'data-zoom="in" aria-label="Zoom in">+<', 'data-zoom="out" aria-label="Zoom out">−<'):
+        assert word in live
+    assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in live
+    assert "pov.hidden = !sc.recs().size;" in live                        # no controls over an empty scene
+    assert "destroy() { off(); clearTimeout(wheelT); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live
+    d = _body(scene, "destroy() {", "hideTip();\n    },")
+    for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",
+              "removeEventListener('visibilitychange', onVis)", "removeEventListener('wheel', onWheel)", "removeEventListener('pointerdown', onDown)"):
+        assert f in d
+
+
+def test_live_is_neighbourhoods_and_the_map_keeps_its_districts():
+    """Swayam's pick 28 Nov (item 3 = A Neighbourhoods): Live's network is a flat plain with one pool per device type round its
+    middle; the map and Internet-facing keep their discs and hills (rendered pixel-identical to 289b98db on the kit)."""
+    live, scene, page, inet = LIVE.read_text(), SCENE.read_text(), MAP.read_text(), INTERNET.read_text()
+    assert "districts: () => M.networksOf(feed.meta, feed.state), hoods: true," in live
+    for other in (page, inet):
+        assert "hoods" not in other
+    assert "const elev = opt.hoods ? () => 0 : hills;" in scene           # only Live's ground is flat
+    assert "if (opt.hoods) { const h = hoodsOf(" in scene and "const rx = Math.min(720, Math.max(opt.minR || 200, k * Math.sqrt(c) + 70));" in scene
+    h = _body(scene, "export function hoodsOf(devices, classes, classOf) {", "export function createScene(")   # run for real in test_ui_live_hoods_node.py
+    # every device is in exactly one pool (an unknown type goes to "not identified yet"); no device is invented or dropped
+    assert "const by = new Map(classes.map((c) => [c.id, []]));" in h
+    assert "for (const v of devices) (by.get(classOf(v)) || by.get('unknown')).push(v);" in h
+    assert "const h = hoodsOf(n.devices, M.CLASSES, M.classOf)," in scene
+    assert "label: c.label, list: by.get(c.id).sort(byFound) })).filter((g) => g.list.length);" in h
+    assert "const list = d.h ? d.h.gs.flatMap((g) => g.list) : d.n.devices.slice().sort(byFound);" in scene
+    # a pool's name is the product's own type name, escaped, with its count
+    assert '<div class="at-hood" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px">${esc(h.label)}<span class="mono">${fmt(h.list.length)}</span></div>' in scene
+    # a ripple only when a step really finished (the feed's stages), never on the first read
+    assert "if (opt.hoods && stepsDone != null && done > stepsDone) rippleAt = performance.now();" in scene
+
+
+def test_several_networks_never_overlap_and_pool_names_never_cover_names():
+    scene = SCENE.read_text()
+    lay = _body(scene, "function layout(nets) {", "function sync() {")
+    assert "const shift = Math.max(0, far + 60 - Math.min(...row.map((d) => d.cz - d.rz)));" in lay   # a row of plains starts behind the one in front
+    assert "far = Math.max(far, ...row.map((d) => d.cz + d.rz));" in lay
+    un = _body(scene, "function unclash() {", "function twinSVG(")
+    assert "e.hidden = took.some((p) =>" in un and "const took = placed.slice();" in un

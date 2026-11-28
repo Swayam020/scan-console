@@ -17,12 +17,45 @@
 //   opt.twin          the element the 2D twin is drawn in
 //   opt.after()       the page's own words, after each repaint
 //   opt.low           with opt.floor: the rows sit down on the floor (Internet-facing: the landscape under its two cards, as frame 31)
+//   opt.camera        Live (UI polish item 3): the view can be turned (drag), zoomed (wheel, pinch, + and -) and moved (shift-drag);
+//                     its home is the frame's own view, drawn with the same projection, so nothing moves until the user asks
+//   opt.viewChanged(n) the named view the camera is at ('overview' | 'low' | 'top' | null), after each camera change
+//   opt.wheelHint()   a plain wheel over the scene: it scrolls the page (never trapped); Live says Ctrl or Cmd + the wheel zooms
+//   opt.hoods         Live (UI polish item 3, A Neighbourhoods, Swayam's pick 28 Nov): a network is a wide ground with one pool per
+//                     device type round its middle, each named with its count; while a stage runs a soft beam turns round the middle
+//                     and a ripple rolls out when a step finishes (opt.alive's gating). The map and Internet-facing pass none
+//   opt.alive()       Live: true while a stage is running and nothing holds the scan (no Stop out, the slot read); the district rings
+//                     breathe and a pulse crosses each district. Paint only (no data), at most 24 frames a second, never while the
+//                     tab is hidden, never with reduced motion. Data repaints stay at most 4 a second (MIN_PAINT_MS)
 export const W0 = 1440, H0 = 900;                            // the scene's own units (the frames' canvas)
 const CX = 800, HOR0 = 330, CAM = 300, FOC = 760, CH0 = 250, SKY = [930, 150];
-const elev = (x, z) => 26 * Math.sin(x / 210) * Math.cos(z / 260) + 14 * Math.sin((x + z) / 330);
+const HZ = 0.9;                                              // A Neighbourhoods: the plain's depth to its width (a disc is 0.5)
+const hills = (x, z) => 26 * Math.sin(x / 210) * Math.cos(z / 260) + 14 * Math.sin((x + z) / 330);
 const RECENT_S = 60;                                         // "news in the last minute": found or changed within the last 60 s of the run clock
 const MIN_PAINT_MS = 250;                                    // at most 4 repaints a second
+const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30, NEAR = 40;   // frame budgets (pen ruling 28 Nov): idle 24 a second, a moving camera 30; nearer than NEAR the camera draws nothing
+const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
+const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const LIFT = { critical: 150, high: 104, medium: 70, low: 44, unknown: 44, none: 22 };   // the map: the height of a light, worst tallest
+
+const ipKey = (ip) => String(ip).split('.').reduce((a, b) => a * 256 + (Number(b) || 0), 0);
+const byFound = (a, b) => (a.found_t - b.found_t) || (ipKey(a.ip) - ipKey(b.ip));
+// opt.hoods: one pool per device type (the product's own classes, in their order) on a ring round the network's middle. Every device
+// is in exactly one pool (a type not in the list goes to 'unknown'); sizes are in units of the light spacing (a pool of n lights is
+// about sqrt(n) across); u, w: the pool's middle; R: the ground's radius. Pure, so a node test runs it (final read SHOULD 2)
+export function hoodsOf(devices, classes, classOf) {
+  const by = new Map(classes.map((c) => [c.id, []]));
+  for (const v of devices) (by.get(classOf(v)) || by.get('unknown')).push(v);
+  const gs = classes.map((c) => ({ id: c.id, label: c.label, list: by.get(c.id).sort(byFound) })).filter((g) => g.list.length);
+  gs.forEach((g) => { g.r = Math.sqrt(g.list.length) + 0.9; });
+  if (gs.length < 2) { gs.forEach((g) => { g.u = 0; g.w = 0; }); return { gs, R: (gs[0]?.r || 1) + 1.2 }; }
+  const span = gs.map((g) => 2 * g.r + 1.6), circ = span.reduce((a, b) => a + b, 0), big = Math.max(...gs.map((g) => g.r));
+  const ring = Math.max(circ / (2 * Math.PI), big * 0.75 + 1.2);   // the biggest pool comes near the middle, never over it
+  let a = Math.PI / 2;                                       // the first type at the back, the rest round in the classes' order
+  gs.forEach((g, j) => { const da = span[j] / circ * Math.PI * 2; a += da / 2; g.u = Math.cos(a) * ring; g.w = Math.sin(a) * ring; a += da / 2; });
+  return { gs, R: ring + big + 1.2 };
+}
 
 export function createScene(root, feed, ctx, opt) {
   const M = ctx.model, tip = ctx.tip, esc = M.esc;
@@ -36,8 +69,30 @@ export function createScene(root, feed, ctx, opt) {
   const dim = (r) => Boolean(opt.dim?.(r));
   const sky = [SKY[0] + (opt.shift || 0) * 0.9, SKY[1]];   // "The internet", moved with the districts
   // the camera: Live keeps the frame's; the map (opt.view) looks down more steeply, so its rows of districts sit apart on screen
+  const elev = opt.hoods ? () => 0 : hills;                  // A Neighbourhoods: a flat plain, as its frame (the map and Internet-facing keep their hills)
   const HOR = opt.view?.hor ?? HOR0, CH = opt.view?.ch ?? CH0, DEPTH = opt.view?.depth || [470, 980, 1450];
-  const prj = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };
+  const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };   // the frame's view
+  // the camera (opt.camera): V is its basis while it is off home (null at home: the frame's view, prj0, exactly). A point nearer
+  // than NEAR, or behind it, projects to NaN with s = 0 and is not drawn. The layout always uses prj0, so turning the view never
+  // moves a device in the landscape, only the eye
+  const cam = { yaw: 0, tilt: 0, k: 1, px: 0, pz: 0 };
+  let V = null, piv = [0, 600];
+  const atHome = () => cam.yaw === 0 && cam.tilt === 0 && cam.k === 1 && cam.px === 0 && cam.pz === 0;
+  function aim() {
+    if (!opt.camera || atHome()) { V = null; return; }
+    const ca = Math.cos(cam.tilt), sa = Math.sin(cam.tilt), cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    const rot = ([x, y, z]) => { const y1 = y * ca - z * sa, z1 = y * sa + z * ca; return [x * cy + z1 * sy, y1, -x * sy + z1 * cy]; };   // tilt, then turn
+    const O = rot([-piv[0], CH, -CAM - piv[1]]);              // the frame's eye, seen from the pivot (the districts' middle), turned
+    V = { e: [piv[0] + cam.px + cam.k * O[0], cam.k * O[1], piv[1] + cam.pz + cam.k * O[2]], r: rot([1, 0, 0]), u: rot([0, 1, 0]), f: rot([0, 0, 1]),
+      hz: Math.max(-1600, HOR - FOC * Math.tan(cam.tilt)) };   // hz: where the horizon now sits
+  }
+  const prj = (x, z, y = 0) => {
+    if (!V) return prj0(x, z, y);
+    const dx = x - V.e[0], dy = elev(x, z) + y - V.e[1], dz = z - V.e[2], zc = dx * V.f[0] + dy * V.f[1] + dz * V.f[2];
+    if (zc < NEAR) return [NaN, NaN, 0];
+    const s = FOC / zc;
+    return [CX + (dx * V.r[0] + dy * V.r[1] + dz * V.r[2]) * s, HOR - (dx * V.u[0] + dy * V.u[1] + dz * V.u[2]) * s, s];
+  };
 
   // ---------- the model: districts and one record per device ----------
   let recs = new Map(), dists = [], order = [], labTop = null;   // labTop: the highest name's top at the last paint, from the scene's top (the map's fit)
@@ -45,6 +100,7 @@ export function createScene(root, feed, ctx, opt) {
   function layout(nets) {
     const ds = nets.map((n, i) => {
       const c = n.devices.length, k = Math.max(26, Math.min(60, 170 / Math.sqrt(c)));
+      if (opt.hoods) { const h = hoodsOf(n.devices, M.CLASSES, M.classOf), kh = Math.max(34, k), rx = Math.min(900, Math.max(opt.minR || 200, kh * h.R)); return { n, i, c, k: kh, rx, rz: rx * HZ, h }; }   // a round plain: deep enough to tell the pools apart
       const rx = Math.min(720, Math.max(opt.minR || 200, k * Math.sqrt(c) + 70));
       return { n, i, c, k, rx, rz: rx * 0.5 };
     });
@@ -67,9 +123,10 @@ export function createScene(root, feed, ctx, opt) {
     // each row stays inside the host (24 px in) and out of the cards: opt.keep() lists card boxes on the host ({ l, r, b });
     // a row whose lights could reach above a card's foot keeps to the side of it; a row that is still too wide is drawn smaller
     const keep = opt.keep?.() || [], X = (h, sz) => ((h - ox) / sc - CX) / sz;
+    let far = -Infinity;                                       // opt.hoods: the far edge of the rows so far (a plain is deep)
     rows.forEach((row, r) => {
       if (!row.length) return;
-      const sz = FOC / (DEPTH[r] + CAM), deep = Math.max(...row.map((d) => d.rz)), top = oy + (prj(0, DEPTH[r] + deep * 1.3)[1] - 40) * sc;
+      const sz = FOC / (DEPTH[r] + CAM), deep = Math.max(...row.map((d) => d.rz)), top = oy + (prj0(0, DEPTH[r] + deep * 1.3)[1] - 40) * sc;
       let lo = 24, hi = W - 24;
       for (const c of keep) if (top < c.b) { if (c.l + c.r < W) lo = Math.max(lo, c.r + 16); else hi = Math.min(hi, c.l - 16); }
       const a = X(lo, sz), room = X(hi, sz) - a;
@@ -78,37 +135,50 @@ export function createScene(root, feed, ctx, opt) {
       const want = opt.shift ? -40 + opt.shift - total / 2 : -40 - total / 2;
       let x = Math.min(Math.max(want, a), a + Math.max(0, room - total));
       for (const d of row) { d.cx = x + 1.08 * d.rx; d.cz = DEPTH[r] + d.rz * (r ? 0.3 : 0.5); x += 2.16 * d.rx; }
+      if (opt.hoods) {                                       // several networks: a row of plains never reaches into the row in front (final read SHOULD 1)
+        const shift = Math.max(0, far + 60 - Math.min(...row.map((d) => d.cz - d.rz)));
+        if (shift) row.forEach((d) => { d.cz += shift; });
+        far = Math.max(far, ...row.map((d) => d.cz + d.rz));
+      }
     });
     return ds;
   }
 
-  const ipKey = (ip) => String(ip).split('.').reduce((a, b) => a * 256 + (Number(b) || 0), 0);
   function sync() {
     const s = feed.state;
     dists = layout(opt.districts());
     if (opt.floor) {   // the map: the nearest row's middle stays 40 px above the card at the scene's foot; names cut off at the top come down if there is room
-      const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj(d.cx, d.cz + d.rz)[1])) * sc - 80;
+      const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])) * sc - 80;
       const dy = opt.low ? room : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;   // opt.low (Internet-facing): sit on the floor, under the cards; never below it (T31 review S1)
       if (dy) { oy += dy; dists = layout(opt.districts()); }
     }
     const next = new Map();
     for (const d of dists) {
-      const list = d.n.devices.slice().sort((a, b) => (a.found_t - b.found_t) || (ipKey(a.ip) - ipKey(b.ip)));
+      // opt.hoods: each light in its type's pool (spread from the pool's middle in found order); otherwise one disc per network
+      const q = d.h ? d.rx / d.h.R : 0, at = d.h ? new Map(d.h.gs.flatMap((g) => g.list.map((v, i) => [v, [g, i]]))) : null;
+      const list = d.h ? d.h.gs.flatMap((g) => g.list) : d.n.devices.slice().sort(byFound);
       list.forEach((v, i) => {
-        const r = d.k * Math.sqrt(i + 0.5), a = i * 2.39996 + d.i, mk = M.deviceMark(v), status = M.deviceStatus(v, s);
+        let r = d.k * Math.sqrt(i + 0.5), a = i * 2.39996 + d.i, cx = d.cx, cz = d.cz;
+        if (at) { const [g, j] = at.get(v); r = q * 0.95 * Math.sqrt(j + 0.5); a = j * 2.39996; cx = d.cx + g.u * q; cz = d.cz + g.w * q * HZ; }
+        const mk = M.deviceMark(v), status = M.deviceStatus(v, s);
         const lit = status !== 'fragile' && (mk.level !== 'none' || status === 'done');
-        next.set(v.id, { id: v.id, v, d, x: d.cx + Math.cos(a) * r, z: d.cz + Math.sin(a) * r * 0.5, level: mk.level, sure: mk.sure, status, lit,
+        next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, status, lit,
           lift: opt.tall && lit ? (LIFT[mk.level] ?? LIFT.unknown) * (opt.view?.lift ?? 1) : 0, recent: s.phase.live && s.clock - Math.max(v.found_t || 0, v.updated_t || 0) <= RECENT_S,
           inet: M.classOf(v) === 'internet', name: M.nameOf(v), cls: M.classOf(v), cves: v.vulns.length, kev: M.hasKev(v) });
       });
     }
     recs = next;
+    const done = s.stages?.filter((st) => st.state === 'done').length || 0;
+    if (opt.hoods && stepsDone != null && done > stepsDone) rippleAt = performance.now();   // a step finished: a ripple rolls out (drawn only while alive)
+    stepsDone = done;
+    if (dists.length) piv = [(Math.min(...dists.map((d) => d.cx - d.rx)) + Math.max(...dists.map((d) => d.cx + d.rx))) / 2, dists.reduce((a, d) => a + d.cz, 0) / dists.length];
+    aim();
     order = dists.flatMap((d) => [...recs.values()].filter((r) => r.d === d).map((r) => r.id));
     if (foc && !recs.has(foc)) foc = null;
   }
 
   // ---------- size: the scene covers the host; the page's cards sit on top ----------
-  let W = 0, H = 0, dpr = 1, sc = 1, ox = 0, oy = 0;
+  let W = 0, H = 0, dpr = 1, sc = 1, ox = 0, oy = 0, stepsDone = null, rippleAt = -1e9;
   function measureHost() {
     const r = cv.getBoundingClientRect(); W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height)); dpr = Math.min(2, window.devicePixelRatio || 1);
     sc = Math.max(W / W0, H / H0); ox = (W - W0 * sc) / 2; oy = Math.min(0, (H - H0 * sc) / 2);
@@ -119,47 +189,99 @@ export function createScene(root, feed, ctx, opt) {
   // ---------- paint: the still scene (sky, ground, pools of light) is cached; the lights are drawn on each repaint ----------
   let bgCan = null, bgKey = '';
   function paintGround(g) {
+    const sh = V ? V.hz - HOR : 0, spin = V ? -cam.yaw * 640 : 0;   // the camera: the sky follows the horizon, the stars the turn
+    if (sh) { g.fillStyle = '#060A18'; g.fillRect(-W0, -H0, W0 * 3, H0 * 3); g.save(); g.translate(0, sh); }
     const bg = g.createLinearGradient(0, 0, 0, H0); bg.addColorStop(0, '#03050B'); bg.addColorStop((HOR + 12) / H0, '#071028'); bg.addColorStop((HOR + 138) / H0, '#0B1736'); bg.addColorStop(1, '#060A18');
     g.fillStyle = bg; g.fillRect(-W0, -H0, W0 * 3, H0 * 2.4);
     const sky = g.createRadialGradient(CX, HOR + 40, 40, CX, HOR + 40, 900); sky.addColorStop(0, 'rgba(60,110,190,.32)'); sky.addColorStop(.45, 'rgba(30,50,110,.12)'); sky.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = sky; g.fillRect(-W0, -H0, W0 * 3, H0 * 2.4);
-    for (let i = 0; i < 140; i++) { const x = (i * 197.3) % W0, y = (i * 83.7) % (HOR - 20); g.fillStyle = `rgba(220,230,255,${0.12 + (i % 7) * 0.05})`; const p = i % 11 === 0 ? 2 : 1; g.fillRect(x, y, p, p); }
+    for (let i = 0; i < 140; i++) { const x = (((i * 197.3 + spin) % W0) + W0) % W0, y = (i * 83.7) % (HOR - 20); g.fillStyle = `rgba(220,230,255,${0.12 + (i % 7) * 0.05})`; const p = i % 11 === 0 ? 2 : 1; g.fillRect(x, y, p, p); }
     const au = g.createLinearGradient(0, HOR - 120, 0, HOR + 10); au.addColorStop(0, rgba(COL.live, 0)); au.addColorStop(.7, rgba(COL.live, .08)); au.addColorStop(1, 'rgba(169,155,255,.10)');
     g.fillStyle = au; g.fillRect(-W0, HOR - 120, W0 * 3, 130);
+    if (sh) g.restore();
     for (const d of dists) {
-      const [sx, sy, s] = prj(d.cx, d.cz), rg = g.createRadialGradient(sx, sy, 0, sx, sy, d.rx * s * 1.25);
+      const [sx, sy, s] = prj(d.cx, d.cz);
+      if (!(s > 0)) continue;
+      if (V) {                                               // turned: the pool is the district's own outline on the ground, as projected
+        const R0 = Math.max(...[[d.rx, 0], [-d.rx, 0], [0, d.rz], [0, -d.rz]].map(([a, b]) => { const p = prj(d.cx + a * 1.25, d.cz + b * 1.25); return Number.isFinite(p[0]) ? Math.hypot(p[0] - sx, p[1] - sy) : 0; }));
+        const rg = g.createRadialGradient(sx, sy, 0, sx, sy, Math.max(1, R0)); rg.addColorStop(0, rgba(COL.live, .16)); rg.addColorStop(1, rgba(COL.live, 0));
+        g.fillStyle = rg; ellipse(g, d, 0, 1.25); g.fill(); if (d.h) paintHoods(g, d); continue;
+      }
+      const rg = g.createRadialGradient(sx, sy, 0, sx, sy, d.rx * s * 1.25);
       rg.addColorStop(0, rgba(COL.live, .16)); rg.addColorStop(1, rgba(COL.live, 0));
       g.save(); g.translate(sx, sy); g.scale(1, (d.rz / d.rx) * .62); g.translate(-sx, -sy); g.fillStyle = rg; g.beginPath(); g.arc(sx, sy, d.rx * s * 1.25, 0, 7); g.fill(); g.restore();
+      if (d.h) paintHoods(g, d);
     }
     for (let z = 1900; z >= -40; z -= 34) for (let x = -1500; x <= 1500; x += 34) {
-      const [sx, sy, s] = prj(x, z); if (sx < -10 - ox / sc || sx > W0 + 10 - ox / sc || sy > H0 + 5) continue;
+      const [sx, sy, s] = prj(x, z); if (!(s > 0) || sx < -10 - ox / sc || sx > W0 + 10 - ox / sc || sy > H0 + 5) continue;
       let lit = 0; for (const d of dists) { const q = ((x - d.cx) / d.rx) ** 2 + ((z - d.cz) / d.rz) ** 2; if (q < 1.25) lit = Math.max(lit, 1 - q / 1.25); }
-      const fog = Math.max(0, 1 - z / 2000), a = (0.17 + lit * 0.75) * fog, r = Math.max(.8, 2.1 * s);
+      const fog = Math.max(0, 1 - z / 2000) * (V ? clamp((1500 - Math.abs(x)) / 400, 0, 1) * clamp((z + 40) / 200, 0, 1) : 1), a = (0.17 + lit * 0.75) * fog, r = Math.max(.8, 2.1 * s);
       g.fillStyle = lit ? rgba(COL.live, a) : `rgba(140,165,230,${a * .9})`; g.fillRect(sx - r / 2, sy - r / 2, r, r);
     }
   }
+  const hoodAt = (d, h) => { const q = d.rx / d.h.R; return [d.cx + h.u * q, d.cz + h.w * q * HZ, h.r * q]; };   // a pool's middle and radius on the ground
+  function oval(g, cx, cz, rx, rz) {                         // a ring on the ground, as projected (the part behind a turned eye left out)
+    g.beginPath(); let on = false;
+    for (let t = 0; t <= 72; t++) { const a = t / 72 * Math.PI * 2, [x, y] = prj(cx + Math.cos(a) * rx, cz + Math.sin(a) * rz); if (!Number.isFinite(x)) { on = false; continue; } if (on) g.lineTo(x, y); else g.moveTo(x, y); on = true; }
+  }
+  function paintHoods(g, d) {                                // opt.hoods (still, cached with the ground): each pool's light, its rim, a dashed path to the middle
+    const [mx, my, ms] = prj(d.cx, d.cz);
+    for (const h of d.h.gs) {
+      const [cx, cz, r] = hoodAt(d, h), [sx, sy, s] = prj(cx, cz); if (!(s > 0)) continue;
+      const R0 = Math.max(1, ...[[r, 0], [-r, 0], [0, r * HZ], [0, -r * HZ]].map(([a, b]) => { const p = prj(cx + a * 1.3, cz + b * 1.3); return Number.isFinite(p[0]) ? Math.hypot(p[0] - sx, p[1] - sy) : 0; }));
+      const rg = g.createRadialGradient(sx, sy, 0, sx, sy, R0); rg.addColorStop(0, rgba(COL.live, .13)); rg.addColorStop(1, rgba(COL.live, 0));
+      g.fillStyle = rg; oval(g, cx, cz, r * 1.3, r * 1.3 * HZ); g.fill();
+      oval(g, cx, cz, r + 8, (r + 8) * HZ); g.strokeStyle = rgba(COL.live, .22); g.lineWidth = 1; g.stroke();
+      if (d.h.gs.length > 1 && ms > 0) { g.save(); g.setLineDash([3, 5]); g.strokeStyle = rgba(COL.live, .10); g.beginPath(); g.moveTo(mx, my); g.lineTo(sx, sy); g.stroke(); g.restore(); }
+    }
+  }
   function ground() {
-    const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${oy | 0}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}`).join(';')}`;
+    const key = `${cv.width}x${cv.height}:${sc.toFixed(4)}:${oy | 0}:${V ? `${cam.yaw},${cam.tilt},${cam.k},${cam.px},${cam.pz}` : 'home'}:${dists.map((d) => `${d.cx | 0},${d.cz | 0},${d.rx | 0}${d.h ? `/${d.h.gs.map((h) => `${h.id}${h.list.length}`).join('.')}` : ''}`).join(';')}`;
     if (bgKey === key && bgCan) return bgCan;
     bgCan = bgCan || document.createElement('canvas'); bgCan.width = cv.width; bgCan.height = cv.height;
     const g = bgCan.getContext('2d'); g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy); paintGround(g); bgKey = key;
     return bgCan;
   }
-  function ellipse(g, d, grow = 0) {
-    g.beginPath();
-    for (let t = 0; t <= 120; t++) { const a = t / 120 * Math.PI * 2, [sx, sy] = prj(d.cx + Math.cos(a) * (d.rx + grow), d.cz + Math.sin(a) * (d.rz + grow * .5)); if (t) g.lineTo(sx, sy); else g.moveTo(sx, sy); }
+  function ellipse(g, d, grow = 0, p = 1) {                  // p: a share of the district's size (the pulse; a turned view's pool)
+    g.beginPath(); let on = false;
+    for (let t = 0; t <= 120; t++) {
+      const a = t / 120 * Math.PI * 2, [sx, sy] = prj(d.cx + Math.cos(a) * (d.rx * p + grow), d.cz + Math.sin(a) * (d.rz * p + grow * .5));
+      if (!Number.isFinite(sx)) { on = false; continue; }    // a turned view: the part behind the eye is left out
+      if (on) g.lineTo(sx, sy); else g.moveTo(sx, sy); on = true;
+    }
+  }
+  function beam(g, d, t) {                                   // one turn per 11 s round the middle: it says only "a step is running" (no device, no event)
+    const [mx, my, ms] = prj(d.cx, d.cz); if (!(ms > 0)) return;
+    const ang = t * Math.PI * 2 / 11 + d.i, pt = (a) => prj(d.cx + Math.cos(a) * d.rx, d.cz + Math.sin(a) * d.rz);
+    g.save();
+    for (let i = 0; i < 30; i++) {
+      const p1 = pt(ang - i * .03), p2 = pt(ang - (i + 1) * .03); if (!Number.isFinite(p1[0]) || !Number.isFinite(p2[0])) continue;
+      g.beginPath(); g.moveTo(mx, my); g.lineTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.closePath(); g.fillStyle = rgba(COL.live, .14 * (1 - i / 30)); g.fill();
+    }
+    const p = pt(ang); if (Number.isFinite(p[0])) { g.strokeStyle = rgba(COL.live, .7); g.lineWidth = 1.6; g.beginPath(); g.moveTo(mx, my); g.lineTo(p[0], p[1]); g.stroke(); }
+    const rp = (performance.now() - rippleAt) / 2400;          // a step finished in the last 2.4 s: a ring rolls out from the middle
+    if (rp >= 0 && rp < 1) { ellipse(g, d, 0, .05 + .95 * rp); g.strokeStyle = rgba(COL.live, .5 * (1 - rp)); g.lineWidth = 2; g.stroke(); }
+    g.restore();
   }
   function paint() {
-    const s = feed.state, isLive = s.phase.live, g = cv.getContext('2d');
+    const s = feed.state, isLive = s.phase.live, g = cv.getContext('2d'), still = !moving(), t = performance.now() / 1000;
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); g.drawImage(ground(), 0, 0);
     g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy);
     for (const d of dists) {                               // the edge of each district: a glowing ring while the scan runs, a faint line after
-      if (isLive) { g.save(); for (let w = 0; w < 3; w++) { ellipse(g, d, w * 10); g.strokeStyle = rgba(COL.live, [.55, .22, .1][w]); g.lineWidth = [2.2, 6, 14][w]; g.shadowColor = COL.live; g.shadowBlur = 24; g.stroke(); } g.restore(); }
+      if (isLive) {
+        // opt.alive: the ring breathes and a pulse crosses the district while a stage runs; still otherwise (the frame's look)
+        const b = still ? 1 : .78 + .22 * Math.sin(t * 1.85 + d.i);
+        g.save(); for (let w = 0; w < 3; w++) { ellipse(g, d, w * 10); g.strokeStyle = rgba(COL.live, [.55, .22, .1][w] * b); g.lineWidth = [2.2, 6, 14][w]; g.shadowColor = COL.live; g.shadowBlur = 24; g.stroke(); } g.restore();
+        if (!still && !d.h) { const p = (t / 4.2 + d.i * .37) % 1; g.save(); ellipse(g, d, 0, .08 + .92 * p); g.strokeStyle = rgba(COL.live, .42 * (1 - p)); g.lineWidth = 1.6; g.stroke(); g.restore(); }
+        if (!still && d.h) beam(g, d, t);                  // opt.hoods: the beam turns and a finished step's ripple rolls out, only while alive
+      }
       else { ellipse(g, d); g.strokeStyle = rgba(COL.live, .22); g.lineWidth = 1.2; g.stroke(); }
     }
-    const list = [...recs.values()].sort((a, b) => b.z - a.z);
+    const dep = V ? (r) => (r.x - V.e[0]) * V.f[0] - V.e[1] * V.f[1] + (r.z - V.e[2]) * V.f[2] : (r) => r.z;   // far first, as the eye sees them
+    const list = [...recs.values()].sort((a, b) => dep(b) - dep(a));
     for (const r of list) {
       const [sx, gy, s] = prj(r.x, r.z), sy = gy - r.lift * s;
+      if (!(s > 0)) continue;                                // behind a turned eye
       g.save(); if (dim(r)) g.globalAlpha = .16;
       if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, 3.6 * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); }
       else if (!r.lit) {
@@ -193,7 +315,8 @@ export function createScene(root, feed, ctx, opt) {
     }
     const inet = list.filter((r) => r.inet);
     inet.forEach((r, i) => {                               // a path from the internet: only for a device the feed lists as internet-facing
-      const [sx, gy, s] = prj(r.x, r.z), sy = gy - r.lift * s, mx = (sky[0] + sx) / 2 + (i - (inet.length - 1) / 2) * 60, my = Math.min(sky[1], sy) - 40;
+      const [sx, gy, s] = prj(r.x, r.z), sy = gy - r.lift * s; if (!(s > 0)) return;
+      const mx = (sky[0] + sx) / 2 + (i - (inet.length - 1) / 2) * 60, my = Math.min(sky[1], sy) - 40;
       g.save(); g.globalAlpha = dim(r) ? .16 : !selected || selected === r.id ? 1 : .4; g.strokeStyle = rgba(COL.inet, .95); g.lineWidth = selected === r.id ? 3.2 : 2; g.shadowColor = COL.inet; g.shadowBlur = 16;
       g.beginPath(); g.moveTo(sky[0], sky[1]); g.quadraticCurveTo(mx, my, sx, sy); g.stroke(); g.restore();
     });
@@ -205,11 +328,19 @@ export function createScene(root, feed, ctx, opt) {
   function labels() {
     let html = dists.map((d) => {
       // Live: over the district's middle; the map: just behind its back edge, so a near row's names stay under the row behind it
-      const [x, y] = opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
+      if (V && !(prj(d.cx, d.cz)[2] > 0)) return '';         // a turned view: a district behind the eye has no name on screen
+      const rim = () => { const ys = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(d.cx + Math.cos(k * Math.PI / 4) * d.rx, d.cz + Math.sin(k * Math.PI / 4) * d.rz)[1]).filter(Number.isFinite);
+        return toHost(prj(d.cx, d.cz)[0], (ys.length ? Math.min(...ys) : prj(d.cx, d.cz)[1]) - 6); };   // a turned view: just over the district's top edge on screen, clear of its lights
+      const [x, y] = V || d.h ? rim() : opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
       const unsure = d.n.devices.filter((v) => { const mk = M.deviceMark(v); return M.LEVELS.includes(mk.level) && !mk.sure; }).length;   // a level from a version match only: said as such (T07 review MUST-2)
       const name = d.n.name || (d.n.cidr ? 'Network' : d.n.label);
       return `<div class="at-lab" data-z="${d.cz | 0}" style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${esc(name)}</b>${d.n.cidr ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
-    }).join('');
+    }).join('') + dists.filter((d) => d.h).map((d) => d.h.gs.map((h) => {    // opt.hoods: each pool's type and count, just in front of it
+      const [cx, cz, r] = hoodAt(d, h), m = prj(cx, cz); if (!(m[2] > 0)) return '';
+      const ys = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(cx + Math.cos(k * Math.PI / 4) * r, cz + Math.sin(k * Math.PI / 4) * r * HZ)[1]).filter(Number.isFinite);
+      const [x, y] = toHost(m[0], (ys.length ? Math.max(...ys) : m[1]) + 4);   // under the pool as seen, turned or not
+      return `<div class="at-hood" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px">${esc(h.label)}<span class="mono">${fmt(h.list.length)}</span></div>`;
+    }).join('')).join('');
     const nInet = [...recs.values()].filter((r) => r.inet).length;
     if (nInet) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46); html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}</span></div>`; }
     for (const id of opt.tags?.() || []) {
@@ -249,6 +380,13 @@ export function createScene(root, feed, ctx, opt) {
     if (opt.floor && placed.length) {                       // a name pushed off the top: paint once more, so the fit can bring the scene down
       const t = Math.min(...placed.map((p) => p.y)), was = labTop; labTop = t - oy;
       if (t < 4 && (was == null || Math.abs(was - labTop) > 2)) schedule();
+    }
+    // opt.hoods: a pool's name never covers a network's name or a nearer pool's name: the nearer is kept, the other left out (final read NIT 1)
+    const took = placed.slice();
+    for (const e of [...labs.querySelectorAll('.at-hood')].sort((a, b) => parseFloat(b.style.top) - parseFloat(a.style.top))) {
+      const w = e.offsetWidth, h = e.offsetHeight, x = parseFloat(e.style.left) - w / 2, y = parseFloat(e.style.top);
+      e.hidden = took.some((p) => x < p.x + p.w + 4 && p.x < x + w + 4 && y < p.y + p.h + 2 && p.y < y + h + 2);
+      if (!e.hidden) took.push({ x, y, w, h });
     }
     // a name tag sits under its light; if that covers a name or an earlier tag it goes over the light, then to its right, then to
     // its left; if every spot clashes it stays under the light (on top)
@@ -294,13 +432,105 @@ export function createScene(root, feed, ctx, opt) {
   // raf: the frame of a full render; marksRaf: a paint-only frame (hover, keys, a pick). A render cancels a waiting paint-only frame,
   // and schedule() never waits on one, so a feed update that lands beside a hover is never lost (T07 review SHOULD-1)
   let lastPaint = 0, pending = 0, raf = 0, marksRaf = 0;
-  function render() { pending = 0; raf = 0; cancelAnimationFrame(marksRaf); marksRaf = 0; lastPaint = performance.now(); measureHost(); sync(); paint(); labels(); twin(); opt.after?.(); }
+  function render() { pending = 0; raf = 0; cancelAnimationFrame(marksRaf); marksRaf = 0; lastPaint = performance.now(); measureHost(); sync(); paint(); labels(); twin(); opt.after?.(); wake(); }
   function schedule() {
     if (pending || raf) return;
     const wait = Math.max(0, MIN_PAINT_MS - (performance.now() - lastPaint));
     pending = setTimeout(() => { pending = 0; raf = requestAnimationFrame(render); }, wait);
   }
   const repaintMarks = () => { if (!raf && !pending && !marksRaf) marksRaf = requestAnimationFrame(() => { marksRaf = 0; paint(); if (opt.tags) labels(); }); };
+
+  // ---------- Live's idle motion (opt.alive): paint only, at most 24 frames a second; it stops itself when the stage ends ----------
+  const rm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const moving = () => Boolean(opt.alive?.()) && !rm?.matches && !document.hidden && Boolean(feed.state?.phase?.live) && dists.length > 0;   // nothing drawn: nothing moves
+  let aliveRaf = 0, aliveLast = 0;
+  function wake() { if (!aliveRaf && moving()) aliveRaf = requestAnimationFrame(alive); }
+  function alive(now) {
+    aliveRaf = 0;
+    if (!moving()) { paint(); return; }                      // the last frame is the still one, at once (final read SAFETY NIT)
+    // a moving camera paints its own frames (look(), 30 a second): the idle loop adds none then, so all frames stay at most 30 a second
+    if (now - aliveLast >= ALIVE_MS && !camRaf && now - camLast >= ALIVE_MS) { aliveLast = now; paint(); }
+    aliveRaf = requestAnimationFrame(alive);
+  }
+  const onVis = () => { if (!document.hidden) wake(); };
+  document.addEventListener('visibilitychange', onVis);
+
+  // ---------- the camera's hands (opt.camera): drag turns, shift-drag moves, the wheel or a pinch zooms; a drag is never a click ----------
+  let camRaf = 0, twRaf = 0, skipClick = false, drag = null, pinch0 = 0;
+  const pts = new Map();
+  let camLast = 0;
+  const viewName = () => Object.keys(VIEWS).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VIEWS[n][q]) < 1e-3)) || null;
+  function look() {                                          // a camera frame, at most 30 a second (CAM_MS); a change that comes sooner waits for the next one
+    if (camRaf) return;
+    const frame = (now) => { if (now - camLast < CAM_MS) { camRaf = requestAnimationFrame(frame); return; } camRaf = 0; camLast = now; paint(); labels(); };
+    camRaf = requestAnimationFrame(frame);
+  }
+  function setCam(c) {
+    Object.assign(cam, c);
+    cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], ZOOM[1]);
+    const far = Math.hypot(cam.px, cam.pz); if (far > PAN) { cam.px *= PAN / far; cam.pz *= PAN / far; }
+    for (const q of ['yaw', 'tilt', 'px', 'pz']) if (Math.abs(cam[q]) < 1e-6) cam[q] = 0;
+    if (Math.abs(cam.k - 1) < 1e-6) cam.k = 1;
+    aim(); look(); opt.viewChanged?.(viewName());
+  }
+  function goTo(to) {                                        // a named view: eased over 450 ms (at once with reduced motion)
+    cancelAnimationFrame(twRaf); twRaf = 0;
+    const yaw0 = Math.atan2(Math.sin(cam.yaw), Math.cos(cam.yaw)), from = { ...cam, yaw: yaw0 }, t0 = performance.now(), ms = rm?.matches ? 0 : 450;
+    const step = (now) => {
+      const p = ms ? clamp((now - t0) / ms, 0, 1) : 1, e = p < .5 ? 2 * p * p : 1 - (2 - 2 * p) ** 2 / 2, c = {};
+      for (const q of Object.keys(to)) c[q] = from[q] + (to[q] - from[q]) * e;
+      setCam(p < 1 ? c : to); twRaf = p < 1 ? requestAnimationFrame(step) : 0;
+    };
+    step(t0);
+  }
+  const view = {
+    go(name) { if (!opt.camera) return; goTo(name === 'reset' ? { ...VIEWS.overview, px: 0, pz: 0 } : VIEWS[name] || VIEWS.overview); },
+    zoom(f) { if (opt.camera) { cancelAnimationFrame(twRaf); setCam({ k: cam.k * f }); } },
+    turn(da) { if (opt.camera) { cancelAnimationFrame(twRaf); setCam({ yaw: cam.yaw + da }); } },
+    name: viewName,
+  };
+  function pan(dx, dy) {                                     // the ground follows the hand: right with a drag right, nearer with a drag down
+    const m = 1.3 * cam.k, cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    setCam({ px: cam.px - cy * dx * m + sy * dy * m, pz: cam.pz + sy * dx * m + cy * dy * m });
+  }
+  const spread = () => { const [a, b] = [...pts.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]) || 1; };
+  const onDown = (e) => {
+    skipClick = false;
+    if (!opt.camera || e.button > 0) return;
+    clearTimeout(hoverT);                                    // a hover waiting to show never lands on a drag
+    pts.set(e.pointerId, [e.clientX, e.clientY]); cv.setPointerCapture?.(e.pointerId);
+    if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, moved: false }; else { pinch0 = spread(); if (drag) drag.moved = true; }
+  };
+  function onDrag(e) {                                       // true: the pointer is the camera's (no hover, no tooltip)
+    const prev = pts.get(e.pointerId); if (!prev || !drag) return false;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    cancelAnimationFrame(twRaf); twRaf = 0;
+    if (pts.size > 1) { const d = spread(); setCam({ k: cam.k * pinch0 / d }); pinch0 = d; return true; }
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return true;   // still a click
+    if (!drag.moved) { drag.moved = true; hideTip(); if (hovered) { hovered = null; repaintMarks(); } }
+    cv.style.cursor = 'grabbing';
+    const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
+    if (e.shiftKey) pan(dx, dy); else setCam({ yaw: cam.yaw + dx * .006, tilt: cam.tilt + dy * .005 });
+    return true;
+  }
+  const onUp = (e) => {
+    if (!pts.delete(e.pointerId)) return;
+    if (drag?.moved) skipClick = true;                        // the click that ends a drag picks nothing
+    if (!pts.size) { drag = null; cv.style.cursor = 'grab'; } else pinch0 = pts.size > 1 ? spread() : 0;
+  };
+  // pen ruling 28 Nov: the page never traps the wheel. A plain wheel scrolls the page (Live shows its hint once); Ctrl or Cmd +
+  // the wheel zooms (a trackpad pinch arrives as Ctrl + wheel)
+  const onWheel = (e) => {
+    if (!opt.camera) return;
+    if (!e.ctrlKey && !e.metaKey) { opt.wheelHint?.(); return; }
+    e.preventDefault(); cancelAnimationFrame(twRaf); twRaf = 0;
+    setCam({ k: cam.k * Math.exp(clamp(e.deltaY * (e.deltaMode === 1 ? 16 : 1), -200, 200) * .0012) });
+  };
+  if (opt.camera) {
+    cv.classList.add('cam'); cv.style.cursor = 'grab';
+    cv.addEventListener('pointerdown', onDown); cv.addEventListener('pointerup', onUp); cv.addEventListener('pointercancel', onUp);
+    cv.addEventListener('wheel', onWheel, { passive: false });
+  }
 
   // ---------- pointer: the nearest light within reach is picked; a tooltip on hover ----------
   function hostPos(r) { const [x, gy, s] = prj(r.x, r.z); return toHost(x, gy - r.lift * s); }
@@ -327,14 +557,15 @@ export function createScene(root, feed, ctx, opt) {
   function hideTip() { if (tip?.classList.contains('on')) tip.classList.remove('on'); }
   let hoverT = 0;
   const onMove = (e) => {
+    if (opt.camera && onDrag(e)) return;
     const id = nearest(e.clientX, e.clientY);
-    cv.style.cursor = id ? 'pointer' : 'default';
+    cv.style.cursor = id ? 'pointer' : opt.camera ? 'grab' : 'default';
     clearTimeout(hoverT);
     if (id) { const cx = e.clientX, cy = e.clientY; hoverT = setTimeout(() => { if (id !== hovered) { hovered = id; repaintMarks(); } showTip(id, cx, cy); }, 90); }
     else { if (hovered) { hovered = null; repaintMarks(); } hideTip(); }
   };
   const onLeave = () => { clearTimeout(hoverT); if (hovered) { hovered = null; repaintMarks(); } hideTip(); };
-  const onClick = (e) => { const id = nearest(e.clientX, e.clientY); if (id) { clearTimeout(hoverT); hideTip(); opt.pick(id); } };
+  const onClick = (e) => { if (skipClick) { skipClick = false; return; } const id = nearest(e.clientX, e.clientY); if (id) { clearTimeout(hoverT); hideTip(); opt.pick(id); } };
   cv.addEventListener('pointermove', onMove); cv.addEventListener('pointerleave', onLeave); cv.addEventListener('click', onClick);
 
   // ---------- keyboard: Tab reaches the scene; Left/Right move inside a district, Up/Down to the next district; Enter picks ----------
@@ -351,8 +582,11 @@ export function createScene(root, feed, ctx, opt) {
     const di = dists.indexOf(r.d) + (key === 'ArrowDown' ? 1 : -1); if (di < 0 || di >= dists.length) return foc;
     const nx = order.filter((x) => recs.get(x).d === dists[di]); return nx[Math.min(i, nx.length - 1)] || foc;
   }
+  // the camera's keys (opt.camera): + and - zoom, [ and ] turn, 0 goes home; the device keys stay as they were
+  const CAM_KEYS = { '+': () => view.zoom(1 / 1.25), '=': () => view.zoom(1 / 1.25), '-': () => view.zoom(1.25), '[': () => view.turn(-.2), ']': () => view.turn(.2), 0: () => view.go('reset') };
   const onKey = (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (opt.camera && CAM_KEYS[e.key]) { e.preventDefault(); hideTip(); CAM_KEYS[e.key](); return; }
     if (e.key.startsWith('Arrow')) { e.preventDefault(); hideTip(); foc = move(e.key); kbOn = Boolean(foc); repaintMarks(); say(foc); }
     else if ((e.key === 'Enter' || e.key === ' ') && foc) { e.preventDefault(); hideTip(); opt.pick(foc); }
     else if (e.key === 'Escape') { foc = null; kbOn = false; repaintMarks(); live.textContent = ''; }
@@ -369,16 +603,19 @@ export function createScene(root, feed, ctx, opt) {
   document.fonts?.ready?.then(() => { if (root.isConnected) schedule(); });
 
   return {
-    render, schedule, repaintMarks, twinSVG, levelText, hostPos, COL,
+    render, schedule, repaintMarks, twinSVG, levelText, hostPos, COL, view, wake,
     recs: () => recs, dists: () => dists, selected: () => selected,
     select(id) { selected = id || null; repaintMarks(); twin(); },
     screenPosition(id) {
       const r = recs.get(id); if (!r) return null;
       const rc = cv.getBoundingClientRect(), [x, y] = hostPos(r), px = rc.left + x, py = rc.top + y;
+      if (!Number.isFinite(px)) return null;                   // behind a turned eye
       return px < rc.left || px > rc.right || py < rc.top || py > rc.bottom ? null : [px, py];
     },
     destroy() {
       offs.forEach((f) => f()); ro.disconnect(); clearTimeout(pending); cancelAnimationFrame(raf); cancelAnimationFrame(marksRaf); clearTimeout(hoverT);
+      cancelAnimationFrame(aliveRaf); cancelAnimationFrame(camRaf); cancelAnimationFrame(twRaf); document.removeEventListener('visibilitychange', onVis);
+      cv.removeEventListener('pointerdown', onDown); cv.removeEventListener('pointerup', onUp); cv.removeEventListener('pointercancel', onUp); cv.removeEventListener('wheel', onWheel);
       cv.removeEventListener('pointermove', onMove); cv.removeEventListener('pointerleave', onLeave); cv.removeEventListener('click', onClick);
       cv.removeEventListener('keydown', onKey); cv.removeEventListener('focus', onFocus); cv.removeEventListener('blur', onBlur); cv.removeEventListener('pointerdown', onPtr, true);
       hideTip();
