@@ -36,7 +36,9 @@ def test_home_figures_are_the_feeds_own():
         assert key in card, key
     assert "not checked in this scan" in card and "'<b class=\"hm-nc\">—</b>'" in card    # unchecked: a dash, never 0
     worst = home[home.index("function worst(snap) {"):home.index("function spark(")]
-    assert "LEVELS.find((l) => Number(by[l]) > 0)" in worst and "Not checked" in worst
+    # pen (sweep 2 #30): the worst level is each device's model.deviceMark (findings and matches, as Live's card), not by_severity
+    assert "ctx.model.deviceMark(v).level" in worst and "const w = LEVELS.find((l) => lv.has(l));" in worst and "Not checked" in worst
+    assert "byLevel" not in worst
 
 
 def test_no_next_scan_is_invented_and_the_trend_uses_finished_scans_only():

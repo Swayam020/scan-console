@@ -83,11 +83,13 @@ export function mount(host, feed, ctx) {
     if (!gone) render();
   }
 
-  // the worst level among the confirmed and likely matches (the feed's by_severity), never a score of our own
+  // the worst level of any device (pen, sweep 2 #30): model.deviceMark, its findings and its confirmed or likely matches, as Live's
+  // card, the lights, the drawer and the map count it (fragile devices too); the feed's by_severity counts matches only, so 9 cameras
+  // with a Medium finding read "None found". Still "Not checked" when the match check did not run: a finding alone is not the worst
   function worst(snap) {
     if (!matchesChecked(snap)) return '<span class="muted">Not checked</span>';
-    const by = snap.t.byLevel || {};
-    const w = LEVELS.find((l) => Number(by[l]) > 0);
+    const lv = new Set([...(snap.state.devices?.values?.() ?? [])].map((v) => ctx.model.deviceMark(v).level));
+    const w = LEVELS.find((l) => lv.has(l));
     return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : '<span class="hm-clean">None found</span>';
   }
   function spark(site, runs) {
