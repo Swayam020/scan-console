@@ -637,26 +637,44 @@ let scanState = null;
 // not for the run this page already shows (P2b): the card is for a run the page is not showing (render, 26 Nov: after a
 // failed stop run.json reads stopped while the slot still holds the run, and the card linked the page to itself)
 const drawScanCard = () => { const slot = $('#scan-card'); if (slot) slot.innerHTML = scanMod && scanState?.phase === 'running' && scanState.run_id !== boot.run?.id ? scanMod.runCard(scanState) : ''; };
-// SAFETY demo walk item 3 (28 Nov; review d4bb3bf9 MUST-1, SHOULD-2, NIT-2): a run over before any read saw it running (it
-// finished, failed or was stopped at once) was never opened: page.js's jumpOnce opens only a running run, so the page that started
-// it kept the old run on every tab. The frame follows a real run (its folder read: st.run), never on the first read (a page opened
-// on an older run stays on it), once per run (jumpOnce's sessionStorage mark), to the same top-level tab:
-// - this console's own run once the state route says it ran, only when the read before it was this console's own call in progress
-//   (starting, running, or its proposal: ask / choose): a held answer that comes back after an outside run is no new run;
-// - another console's or a CLI's run running on the shown site, its id not the read before's.
-// This console's own running run is jumpOnce's (on the Scan page, where every start lands: onTopClick goes to #/scan).
+// SAFETY demo walk item 3 (28 Nov; review d4bb3bf9 MUST-1, SHOULD-2, NIT-2; pen ruling 28 Nov): a run over before any read saw it
+// running (it finished, failed or was stopped at once) was never opened: page.js's jumpOnce opens only a running run, so the page that
+// started it kept the old run on every tab. The frame follows it, but a page moves by itself ONLY in the tab whose own Scan click
+// started the call (pen): a tab opened on an older run (from History, by URL, a second tab) never moves, whatever this console or
+// another one runs (the band and the Scan page's card already say a scan is running). The per-tab mark (sessionStorage is per tab;
+// st.here is per console) is set by a click on the top Scan button (Home's mirrors click it too) or on a Scan page call button, with
+// the held answer's id at that moment, and dropped once a read shows that call over. It follows this console's run that ran, when:
+// the mark stands, the answer is a new one (not the one held at the click), the read before it was this console's own call in
+// progress (starting, running, or its proposal: ask / choose), and the run's folder was read. Never on the first read; once per run
+// (jumpOnce's sessionStorage mark); to the same top-level tab. This console's own running run is jumpOnce's (the Scan page, where
+// every start lands: onTopClick goes to #/scan).
+const TAB_CALL = 'scan-call-from-this-tab';
+// a click the server refused at once (another scan running, a 409) starts no call: a mark that has seen no call in progress this long
+// after its click lapses, so a later call from another tab can never move this one
+const CALL_SEEN_MS = 20000;
+const saveTabCall = (m) => { try { sessionStorage.setItem(TAB_CALL, JSON.stringify(m)); } catch { /* no mark: no follow */ } };
+const tabCall = () => { try { const m = JSON.parse(sessionStorage.getItem(TAB_CALL) || 'null'); return m && typeof m === 'object' && !Array.isArray(m) && typeof m.at === 'number' ? m : null; } catch { return null; } };
+const endTabCall = () => { try { sessionStorage.removeItem(TAB_CALL); } catch { /* nothing kept: nothing to drop */ } };
+function markTabCall(e) {
+  const b = e.target instanceof Element ? e.target.closest('#scan-btn, [data-call]') : null;
+  if (!b || b.disabled) return;
+  saveTabCall({ was: typeof prevRead?.answer_id === 'string' ? prevRead.answer_id : null, at: Date.now(), seen: false });
+}
 const ownCall = (st) => Boolean(st && st.here === true && (st.phase === 'starting' || st.phase === 'running'
   || (st.phase === 'answered' && ['ask', 'choose'].includes(st.answer?.status))));
-function followTarget(st, prev) {
-  if (!prev || !st || typeof st.run_id !== 'string' || !st.run_id || !st.site || !st.run) return null;
-  if (st.phase === 'answered') return st.here === true && st.answer?.status === 'ran' && ownCall(prev) ? st.run_id : null;
-  if (st.phase !== 'running' || st.here === true || st.run_id === prev.run_id) return null;
-  return st.site === boot.site?.site ? st.run_id : null;               // another site's run elsewhere: the Scan page's card says so
+function followTarget(st, prev, call) {
+  if (!call || !prev || !st || typeof st.run_id !== 'string' || !st.run_id || !st.site || !st.run) return null;
+  return st.phase === 'answered' && st.here === true && st.answer?.status === 'ran' && st.answer_id !== call.was && ownCall(prev) ? st.run_id : null;
 }
 let prevRead = null;                                                  // the last good read of the state route (null: none yet)
 function followRun(st) {
-  const id = followTarget(st, prevRead);
+  let call = tabCall();
+  if (call && !call.seen && !(Date.now() - call.at < CALL_SEEN_MS)) { endTabCall(); call = null; }   // a click that started no call
+  if (call && !call.seen && ownCall(st)) { call = { ...call, seen: true }; saveTabCall(call); }
+  const id = followTarget(st, prevRead, call);
   prevRead = st;
+  // the call is over (an answer that is not a proposal, new since the click): the mark goes
+  if (call && st?.phase === 'answered' && !['ask', 'choose'].includes(st.answer?.status) && st.answer_id !== call.was) endTabCall();
   if (!id || (boot.site?.site === st.site && boot.run?.id === id)) return;
   try { const mark = `scan-run-opened:${id}`; if (sessionStorage.getItem(mark)) return; sessionStorage.setItem(mark, '1'); } catch { return; }
   const tab = (/^#\/[a-z]+/.exec(location.hash) || [''])[0];         // a top-level tab only: never a route tied to the old run
@@ -759,7 +777,7 @@ function wireTop() {
   if (boot.site) sel.title = full(boot.site);
   sel.addEventListener('change', () => { const u = new URL(location.href); u.searchParams.set('site', sel.value); u.searchParams.delete('run'); location.href = u.toString(); });
   const scan = $('#scan-btn');                           // loopback only (the LAN shell has none): one click checks the network, then the confirm screen
-  if (scan && scanMod) scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState });
+  if (scan && scanMod) { document.addEventListener('click', markTabCall, true); scanMod.wireButton(scan, { ...PAGE_CTX, onState: showScanState }); }   // the tab's own Scan click (pen ruling)
   // demo walk item 1 (28 Nov): the template ships "Checking…" (nothing reads ready before the first read); freed only to say why, so it
   // says so in its own words too, never "Checking…" on a button that can be clicked
   else if (scan) { const w = [...scan.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()); if (w) w.nodeValue = 'Scan page not loaded';
