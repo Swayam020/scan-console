@@ -131,6 +131,11 @@ def test_16_a_free_run_carries_the_one_authorisation_sentence(tmp_path):
     _edit(run_dir / "run.json", lambda r: _free(r, scanned="192.0.2.128/25"))      # a narrower allow range inside the entry
     assert _snap(tmp_path, run_dir)["authorisation"]["cidr"] == "192.0.2.128/25"
     assert _snap(tmp_path, run_dir)["authorisation"]["acknowledged"] == "192.0.2.0/24"
+    _edit(run_dir / "run.json", lambda r: _free(r, scanned="198.51.100.0/24"))     # not inside the entry: no claim about it
+    a = _snap(tmp_path, run_dir)["authorisation"]
+    assert a["cidr"] == "198.51.100.0/24" and a["acknowledged"] is None and a["sentence"] == acktext.sentence(ACK)
+    _edit(run_dir / "run.json", lambda r: _free(r, scanned="192.0.0.0/16"))        # wider than the entry: no claim either
+    assert _snap(tmp_path, run_dir)["authorisation"]["acknowledged"] is None
     for bad in (None, [], ["192.0.2.0/25", "192.0.2.128/25"], ["zz"], "192.0.2.0/24"):   # not exactly one range: unknown
         _edit(run_dir / "run.json", lambda r, bad=bad: r.update(ranges=bad))
         assert _snap(tmp_path, run_dir)["authorisation"] is None, bad
@@ -176,6 +181,8 @@ FREE = {"sentence": SENTENCE, "free_run_hours": 8, "cidr": "192.0.2.0/24", "ackn
 PAGE_CASES = {
     "free run": {"engagement": {}, "authorisation": FREE, "siem": "none"},
     "free run, narrower range": {"engagement": {}, "authorisation": {**FREE, "cidr": "192.0.2.128/25"}, "siem": "none"},
+    "free run, no entry claim": {"engagement": {}, "authorisation": {**FREE, "cidr": "198.51.100.0/24", "acknowledged": None},
+                                 "siem": "none"},
     "free run, markup": {"engagement": {}, "authorisation": {**FREE, "cidr": "<i>zz</i>", "acknowledged": "<b>zz</b>",
                                                              "sentence": "<u>zz</u>"}, "siem": "none"},
     "free record beside an engagement id": {"engagement": {"id": "eng-1", "from": None, "to": None}, "authorisation": FREE,
@@ -204,6 +211,7 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
                                "only": "On 192.0.2.0/24, the network acknowledged, for 8 hours at most",
                                "windowTile": None, "freeTile": "None set"}
     assert out["free run, narrower range"]["only"] == "On 192.0.2.128/25, inside the acknowledged 192.0.2.0/24, for 8 hours at most"
+    assert out["free run, no entry claim"]["only"] == "On 198.51.100.0/24, for 8 hours at most"
     m = out["free run, markup"]                                       # every carried value is escaped (the harness strips tags)
     assert m["authority"] == "&lt;u&gt;zz&lt;/u&gt;" and "&lt;i&gt;zz&lt;/i&gt;" in m["only"] and "&lt;b&gt;zz&lt;/b&gt;" in m["only"]
     for case in ("free record beside an engagement id", "free run, no record"):    # never the free words without its record
@@ -215,9 +223,65 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
 def test_16_the_feed_passes_only_the_exact_record():
     js = (UI / "feed.js").read_text()
     assert ("const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence\n"
-            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && typeof a.acknowledged === 'string' && a.acknowledged\n"
+            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && (a.acknowledged === null || (typeof a.acknowledged === 'string' && a.acknowledged))\n"
             "  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr, acknowledged: a.acknowledged } : null; };") in js
     assert "    authorisation: authOf(snap)," in js and "    meta.authorisation = authOf(snap);" in js
     st = (UI / "pages" / "settings.js").read_text()
     assert "const free = !eng.id && m.authorisation ? m.authorisation : null;" in st
     assert "row('Authority', esc(free.sentence))" in st
+
+
+# --- #8 on the page (pen follow-up b): scope.js run in node on fake feeds, a merged device's reason found by any address ---
+
+SCOPE_HARNESS = r"""
+const [, , page, casesJson] = process.argv;
+globalThis.document = { createElement: () => ({ remove() {} }), head: { appendChild() {} } };
+const { mount } = await import(page);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const text = (h) => h.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+const out = {};
+for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
+  const devs = c.devices.map((d) => ({ service: 'lan', ports: [], ...d }));
+  const feed = { meta: { scope_known: true, scope: c.scope, run: {} }, state: { phase: { live: false }, stages: [], run: { state: 'done' } },
+                 devices: () => devs, on: () => () => {} };
+  const host = { innerHTML: '', addEventListener() {}, removeEventListener() {} };
+  const ctx = { lan: false, openDevice() {}, ui: { esc, fmt: String, fmtTime: () => '', nameOf: (d) => d.id, roleLabel: () => 'Not identified yet' } };
+  mount(host, feed, ctx).destroy();
+  const h = host.innerHTML, t = h.indexOf('<table class="t scp-t">');
+  const rows = t < 0 ? null : h.slice(t, h.indexOf('</table>', t)).split('</tr>').slice(0, -1).map((r) => r.split(/<\/t[hd]>/).slice(0, -1).map(text));
+  out[name] = rows;
+}
+console.log(JSON.stringify(out));
+"""
+
+MERGED = {"id": "192.0.2.200", "ip": "192.0.2.200", "fragile": True, "record": {"ips": ["192.0.2.200", "192.0.2.201"]}}
+LISTED = {"id": "192.0.2.210", "ip": "192.0.2.210", "fragile": True, "record": {"ips": ["192.0.2.210"]}}
+SCOPE_CASES = {
+    "why by the second address": {"devices": [MERGED, LISTED], "scope": {
+        "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.210/32", "192.0.2.201/32"],
+        "fragile_why": {"192.0.2.201": "TCP 554 open"}}},
+    "markup in a why": {"devices": [MERGED], "scope": {
+        "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.200/32"], "fragile_why": {"192.0.2.200": "<i>zz</i>"}}},
+    "no map": {"devices": [MERGED, LISTED], "scope": {
+        "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.210/32", "192.0.2.201/32"], "fragile_why": None}},
+}
+
+
+@sts.needs_node
+def test_8_scope_page_finds_the_why_by_any_address_and_draws_no_column_without_the_map(tmp_path):
+    if sts.NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
+    page, harness = tmp_path / "scope.mjs", tmp_path / "harness.mjs"
+    shutil.copyfile(UI / "pages" / "scope.js", page)
+    harness.write_text(SCOPE_HARNESS)
+    path, env = sts.NODE
+    r = subprocess.run([path, str(harness), page.as_uri(), json.dumps(SCOPE_CASES)], env=env, capture_output=True, text=True,
+                       timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["why by the second address"] == [["Device", "Kind", "Why fragile", "Probes"],
+                                                ["192.0.2.200", "Not identified yet", "TCP 554 open", "Ports only"],
+                                                ["192.0.2.210", "Not identified yet", "On the site's fragile list", "Ports only"]]
+    assert out["markup in a why"][1][2] == "&lt;i&gt;zz&lt;/i&gt;"
+    assert out["no map"] == [["Device", "Kind", "Probes"], ["192.0.2.200", "Not identified yet", "Ports only"],
+                             ["192.0.2.210", "Not identified yet", "Ports only"]]

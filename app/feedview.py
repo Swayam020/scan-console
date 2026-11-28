@@ -808,8 +808,11 @@ def free_authorisation(status: dict | None, engagement: dict | None) -> dict | N
     scanned = ranges[0] if isinstance(ranges, list) and len(ranges) == 1 else None
     if not words or not all(isinstance(c, str) and _network(c) for c in (acked, scanned)):
         return None
+    # (review 4863f4c2 NIT, pen follow-up a) the entry is named only when the scanned range lies inside it (or is it); else
+    # None, and the page makes no claim about the entry (fail closed: a run.json edited by hand, a record that drifted)
+    inside = ipaddress.IPv4Network(scanned, strict=False).subnet_of(ipaddress.IPv4Network(acked, strict=False))
     return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": scanned,
-            "acknowledged": acked}
+            "acknowledged": acked if inside else None}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:
