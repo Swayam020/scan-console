@@ -51,6 +51,9 @@ def test_the_camera_keeps_in_reach_and_a_drag_is_never_a_click():
     assert "const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;" in scene
     assert "cam.tilt = clamp(cam.tilt, TILT[0], TILT[1]); cam.k = clamp(cam.k, ZOOM[0], ZOOM[1]);" in scene
     assert "if (drag?.moved) skipClick = true;" in scene
+    down = _body(scene, "const onDown = (e) => {", "function onDrag(e)")
+    assert "clearTimeout(hoverT);" in down                                # review SHOULD: no tooltip lands on a drag
+    assert "cv.addEventListener('pointercancel', onUp);" in scene
     assert "const onClick = (e) => { if (skipClick) { skipClick = false; return; }" in scene
     assert "if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return true;" in scene
     # the wheel zooms only the wide view: a narrow page scrolls past the scene (touch: pan-y there)

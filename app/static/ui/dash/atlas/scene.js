@@ -262,7 +262,7 @@ export function createScene(root, feed, ctx, opt) {
       // Live: over the district's middle; the map: just behind its back edge, so a near row's names stay under the row behind it
       if (V && !(prj(d.cx, d.cz)[2] > 0)) return '';         // a turned view: a district behind the eye has no name on screen
       const rim = () => { const ys = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(d.cx + Math.cos(k * Math.PI / 4) * d.rx, d.cz + Math.sin(k * Math.PI / 4) * d.rz)[1]).filter(Number.isFinite);
-        return toHost(prj(d.cx, d.cz)[0], Math.min(...ys) - 6); };   // a turned view: just over the district's top edge on screen, clear of its lights
+        return toHost(prj(d.cx, d.cz)[0], (ys.length ? Math.min(...ys) : prj(d.cx, d.cz)[1]) - 6); };   // a turned view: just over the district's top edge on screen, clear of its lights
       const [x, y] = V ? rim() : opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
       const unsure = d.n.devices.filter((v) => { const mk = M.deviceMark(v); return M.LEVELS.includes(mk.level) && !mk.sure; }).length;   // a level from a version match only: said as such (T07 review MUST-2)
       const name = d.n.name || (d.n.cidr ? 'Network' : d.n.label);
@@ -411,6 +411,7 @@ export function createScene(root, feed, ctx, opt) {
   const onDown = (e) => {
     skipClick = false;
     if (!opt.camera || e.button > 0) return;
+    clearTimeout(hoverT);                                    // a hover waiting to show never lands on a drag
     pts.set(e.pointerId, [e.clientX, e.clientY]); cv.setPointerCapture?.(e.pointerId);
     if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, moved: false }; else { pinch0 = spread(); if (drag) drag.moved = true; }
   };
