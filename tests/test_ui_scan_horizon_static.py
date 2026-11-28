@@ -24,7 +24,7 @@ def _fn(text, name):
     return rest[:rest.index("\n}\n") + 2]
 
 
-def test_only_the_start_screen_and_this_consoles_own_check_get_the_landscape():
+def test_only_the_start_first_run_and_this_consoles_own_check_get_the_landscape():
     page = _code(PAGE.read_text())
     assert page.count("sc-hz") == 5                       # the 3 screens + the 2 reads of which one is shown
     start = _fn(page, "startScreen")

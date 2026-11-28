@@ -101,9 +101,20 @@ def test_t07_review_counts_say_when_a_level_is_not_confirmed():
     the map's key; the words are devices.js's."""
     scene, live, page = _code(SCENE.read_text()), _code(LIVE.read_text()), _code(MAP.read_text())
     assert "return M.LEVELS.includes(mk.level) && !mk.sure;" in scene and "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}" in scene
-    assert "all.filter((r) => r.lit && by[r.level] != null && !r.sure).length" in live
+    assert "all.filter((r) => by[r.level] != null && !r.sure).length" in live
     assert "${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}." in live
     assert "if (r.lit && M.LEVELS.includes(r.level) && !r.sure)" in page and "not confirmed</span>" in page
+
+
+def test_lives_worst_level_counts_every_device_fragile_ones_too():
+    """Live sweep 2 #30 (pen 28 Nov): the card said "1 critical · 1 not confirmed. None at the other levels." while 9 fragile cameras
+    carried a Medium finding. Each device counts at its own worst level (model.deviceMark: findings and matches, as its light and
+    the drawer), fragile ones too, so "None at the other levels" is true (checked on the kit: a fragile device's Medium finding counts)."""
+    live = _code(LIVE.read_text())
+    assert "const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;" in live
+    assert "r.lit && by[" not in live
+    scene = _code(SCENE.read_text())
+    assert "const mk = M.deviceMark(v), status = M.deviceStatus(v, s);" in scene and "level: mk.level, sure: mk.sure," in scene
 
 
 def test_t07_review_the_scene_shows_focus():
@@ -139,4 +150,4 @@ def test_t07_review_many_networks_stay_on_the_scene_and_off_the_cards():
     lay = scene[scene.index("function layout(nets) {"):scene.index("function sync() {")]   # layout() ends where sync() starts (item 3 moved ipKey up)
     assert "while (!rows && g > 0.45) { g -= 0.1; rows = pack(g); }" in lay
     assert "let lo = 24, hi = W - 24;" in lay and "const f = Math.max(0.4, room / total);" in lay
-    assert "keep: cards });" in live and "root.querySelector('.at-step')" in live and "querySelector('.rail')" in live
+    assert "keep: cards, clear });" in live and "root.querySelector('.at-step')" in live and "querySelector('.rail')" in live

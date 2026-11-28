@@ -22,9 +22,11 @@ for (const [name, devs] of Object.entries(JSON.parse(casesJson))) {
   const h = hoodsOf(devs, ASSET_CLASSES, classOf);
   const ids = h.gs.flatMap((g) => g.list.map((v) => v.id));
   // each light at radius 0.95 * sqrt(j + 0.5) from its pool's middle (scene.js sync): inside the pool; each pool inside the ground
-  const fits = h.gs.every((g) => g.list.every((_, j) => 0.95 * Math.sqrt(j + 0.5) < g.r) && Math.hypot(g.u, g.w) + g.r <= h.R + 1e-9);
+  const fits = h.gs.every((g) => g.list.every((_, j) => 0.95 * g.sp * Math.sqrt(j + 0.5) < g.r) && Math.hypot(g.u, g.w) + g.r <= h.R + 1e-9);
   const apart = h.gs.every((a, i) => h.gs.every((b, j) => j <= i || Math.hypot(a.u - b.u, a.w - b.w) >= (a.r + b.r) * 0.75));
-  out[name] = { pools: h.gs.map((g) => [g.id, g.label, g.list.length]), ids, R: h.R, fits, apart, finite: h.gs.every((g) => [g.u, g.w, g.r].every(Number.isFinite)) && Number.isFinite(h.R) };
+  // the ground is centred on its pools and just holds them (a big pool on one side leaves no empty side): R is the farthest pool edge + 1.2
+  const tight = h.gs.length < 2 || Math.abs(Math.max(...h.gs.map((g) => Math.hypot(g.u, g.w) + g.r)) + 1.2 - h.R) < 1e-9;
+  out[name] = { tight, sp: Object.fromEntries(h.gs.map((g) => [g.id, g.sp])), pools: h.gs.map((g) => [g.id, g.label, g.list.length]), ids, R: h.R, fits, apart, finite: h.gs.every((g) => [g.u, g.w, g.r].every(Number.isFinite)) && Number.isFinite(h.R) };
 }
 console.log(JSON.stringify(out));
 """
@@ -60,7 +62,9 @@ def test_every_device_is_in_exactly_one_pool(tmp_path):
     assert sorted(m["ids"]) == sorted(d["id"] for d in mixed) and len(m["ids"]) == len(set(m["ids"]))   # each once, none invented
     assert m["pools"] == [["endpoint", "Endpoints", 41], ["server", "Servers", 12], ["network", "Network devices", 3],
                           ["iot", "Printers and cameras", 7], ["internet", "Internet-facing", 2], ["unknown", "Not identified yet", 6]]
-    assert m["fits"] and m["apart"] and m["finite"]
+    assert m["fits"] and m["apart"] and m["finite"] and m["tight"] and out["big"]["tight"]
+    # a big pool spreads out, a small one stays compact: 41 endpoints at the most, 3 network devices at 1 (pen 28 Nov)
+    assert m["sp"]["endpoint"] == 1.8 and m["sp"]["network"] == 1 and 1 < m["sp"]["server"] < 1.8
     assert out["none"]["pools"] == [] and out["none"]["finite"]                             # no devices: no pool
     assert out["one"]["pools"] == [["server", "Servers", 9]] and out["one"]["fits"]          # one type: one pool in the middle
     assert len(out["big"]["ids"]) == 600 and out["big"]["fits"] and out["big"]["apart"]

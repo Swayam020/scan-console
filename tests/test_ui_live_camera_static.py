@@ -25,6 +25,26 @@ def test_only_live_turns_the_view():
         assert "camera:" not in other and "alive:" not in other   # the map and Internet-facing keep the frame's view, still
 
 
+def test_lives_home_looks_down_a_little_and_every_other_page_keeps_the_frames_view():
+    """Pen ruling 28 Nov (pool spread, option a, toward frame A that Swayam picked): from the frame's own shallow view a pool of
+    51 lights is a flat oval about 280 x 70 px and its lights overlap however they are spread, so Live's home (A Neighbourhoods,
+    the only page with a camera) looks down HOME_TILT more. The Overview and Reset buttons go back to that home. The map and
+    Internet-facing pass no camera: their home stays the frame's projection, prj0, exactly (rendered pixel-identical)."""
+    scene = SCENE.read_text()
+    assert "const HOME_TILT = 0.27;" in scene
+    assert "const homeT = opt.camera && opt.hoods ? HOME_TILT : 0, VW = { ...VIEWS, overview: { ...VIEWS.overview, tilt: homeT } };" in scene
+    assert "const cam = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 };" in scene
+    assert "if (homeT && ds.length) clearAtHome(ds, grow, keep);" in scene   # the plains are fitted as seen from that home
+    # the fit sees what Live's home sees: the same eye as a turned view (basis, prjV), never the camera's current one
+    fit = _body(scene, "function clearAtHome(ds, grow, keep) {", "function sync() {")
+    assert "const home = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 }" in fit and "basis(home, pivOf(ds))" in fit and "prjV(B," in fit
+    assert "prj(" not in fit and "cam." not in fit and "V." not in fit and "V =" not in fit
+    live = LIVE.read_text()
+    assert "keep: cards, clear });" in live                                 # it keeps off the point-of-view buttons, the twin and the steps
+    clear = _body(live, "function clear() {", "const off = feed.on(")
+    assert "[pov, root.querySelector('.at-twin'), root.querySelector('.at-steps')]" in clear
+
+
 def test_the_home_view_is_the_frames_own_projection():
     scene = SCENE.read_text()
     assert "const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };" in scene
@@ -110,7 +130,8 @@ def test_the_named_views_and_their_controls():
     live, scene = LIVE.read_text(), SCENE.read_text()
     assert ("const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, "
             "top: { yaw: 0, tilt: 1.32, k: 1.05 } };") in scene
-    assert "goTo(name === 'reset' ? { ...VIEWS.overview, px: 0, pz: 0 } : VIEWS[name] || VIEWS.overview)" in scene
+    assert "goTo(name === 'reset' ? { ...VW.overview, px: 0, pz: 0 } : VW[name] || VW.overview)" in scene   # Reset and Overview: Live's home
+    assert "const viewName = () => Object.keys(VW).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VW[n][q]) < 1e-3)) || null;" in scene
     assert "ms = rm?.matches ? 0 : 450" in scene                          # reduced motion: a named view is reached at once
     for word in ('data-view="overview" aria-pressed="true">Overview<', 'data-view="low" aria-pressed="false">Low<',
                  'data-view="top" aria-pressed="false">Top-down<', 'data-view="reset">Reset<',
