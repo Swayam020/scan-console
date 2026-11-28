@@ -144,3 +144,10 @@ def test_analyst_skipped_stages_show_no_time_and_vulns_reads_matches():
     assert "out.push(`${num(c.not_confirmed)} not confirmed`)" in ap
     eng = (UI.parent.parent.parent / "scanengine" / "vulns.py").read_text()
     assert 'STAGE_TOTALS = ("matches", "kev", "not_confirmed", "possible", "ruled_out")' in eng   # the keys the page reads
+
+
+def test_reports_preview_authorisation_wraps_never_cut():
+    """item 4 #27 (real run, 390): the preview cut every value with an ellipsis, so the sentence read 'Authorised by a one-time ac…'."""
+    css = (UI / "pages" / "reports.css").read_text()
+    assert ".pg-reports .rp-sh-meta b.rp-sh-wrap { white-space: normal; overflow-wrap: anywhere; }" in css
+    assert css.index(".pg-reports .rp-sh-meta b {") < css.index(".pg-reports .rp-sh-meta b.rp-sh-wrap {")   # after the nowrap rule
