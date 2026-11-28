@@ -78,3 +78,12 @@ def test_devices_table_fits_a_phone():
     for rule in (".pg-devices .t .dv-addr { display: none; }", ".pg-devices .dv-sm-ip { display: inline; }",
                  ".pg-devices .devcell .name { overflow-wrap: anywhere; min-width: 0; }", ".pg-devices .t th { white-space: normal; }"):
         assert rule in phone, rule
+
+
+def test_services_table_fits_a_phone():
+    """item 4 (390 wide): the services table ran 40-50 px past the screen (real run 396 in 356, lab 406); under 560 px its
+    cells wrap and pad less, and a long service name breaks."""
+    css = (UI / "pages" / "services.css").read_text()
+    phone = css[css.index("@media (max-width: 560px) {"):]
+    assert ".pg-services .sv-t th, .pg-services .sv-t td { padding-left: 6px; padding-right: 6px; white-space: normal; }" in phone
+    assert ".pg-services .sv-t td:first-child { overflow-wrap: anywhere; }" in phone
