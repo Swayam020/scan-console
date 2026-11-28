@@ -287,7 +287,12 @@ export function mount(host, feed, ctx) {
       case 'web': if (h('candidates')) out.push(short ? `${num(c.confirmed)}/${num(c.candidates)} confirmed` : `${num(c.confirmed)} of ${num(c.candidates)} confirmed`); if (h('findings') && !short) out.push(plural(c.findings, 'finding')); break;
       case 'tls': case 'ssh': if (h('targets')) out.push(short ? `${num(c.checked)}/${num(c.targets)} checked` : `${num(c.checked)} of ${num(c.targets)} checked`); if (h('with_failures')) out.push(`${num(c.with_failures)} weak`); if (h('failed') && c.failed) out.push(`${num(c.failed)} failed`); break;
       case 'wazuh': if (h('agents')) out.push(short ? `${num(c.agents_active)}/${num(c.agents)} agents up` : `${num(c.agents_active)} of ${num(c.agents)} agents active`); if (h('alerts_from_scan') && !short) out.push(plural(c.alerts_from_scan, 'alert')); break;
-      case 'vulns': if (h('rows')) out.push(short ? `${num(c.rows)} matches · ${num(c.devices)} dev.` : `${plural(c.rows, 'match', 'matches')} on ${plural(c.devices, 'device')}`); if (h('kev') && c.kev && !short) out.push(`${num(c.kev)} KEV`); break;
+      case 'vulns': {                          // item 4 #28: the engine counts `matches` (vulns.py STAGE_TOTALS); `rows` is the older name
+        const m = h('matches') ? c.matches : h('rows') ? c.rows : null;
+        if (m != null) out.push(short ? `${plural(m, 'match', 'matches')}${h('devices') ? ` · ${num(c.devices)} dev.` : ''}` : `${plural(m, 'match', 'matches')}${h('devices') ? ` on ${plural(c.devices, 'device')}` : ''}`);
+        if (m != null && h('not_confirmed') && c.not_confirmed && !short) out.push(`${num(c.not_confirmed)} not confirmed`);
+        if (h('kev') && c.kev && !short) out.push(`${num(c.kev)} KEV`); break;
+      }
       case 'analyse': if (h('findings')) out.push(plural(c.findings, 'finding')); if (h('rule_errors') && c.rule_errors) out.push(plural(c.rule_errors, 'rule error')); break;
       default: break;
     }
@@ -453,7 +458,8 @@ export function mount(host, feed, ctx) {
       const sumLong = summary(s, false), sum = g.short ? summary(s, true) : sumLong;
       el.title = `${s.plain}. ${s.does}${sumLong ? `\n${sumLong}` : ''}`;
       const act = [calls ? plural(calls, 'call') : '', lines ? plural(lines, 'line') : ''].filter(Boolean).join(' · ') || (V.noGuard && s.state !== 'queued' ? 'Guard log not in this recording' : '');
-      const time = s.state === 'running' ? dur(d ?? 0) : d != null ? dur(d) : s.state === 'queued' ? '' : (s.finished_t != null ? `at ${clock(s.finished_t)}` : '');
+      // item 4 #28: a skipped stage never ran, so it shows no time ('0.0 s' for one, 'at 0:00' for another before), as the strip below
+      const time = s.state === 'skipped' ? '' : s.state === 'running' ? dur(d ?? 0) : d != null ? dur(d) : s.state === 'queued' ? '' : (s.finished_t != null ? `at ${clock(s.finished_t)}` : '');
       const rate = stageRate(s, g.short);
       el.innerHTML = `<span class="ap-n-top"><span class="ap-n-i mono">${pad2(i + 1)}</span><b class="ap-n-name">${esc(s.name)}</b><span class="ap-n-st">${markHTML(s.state, 13)}</span></span>
         <span class="ap-n-tool mono" title="${esc(s.tool || '')}">${esc(g.short ? String(s.tool || '').replace(/\s*\([^)]*\)\s*$/, '') : s.tool || '')}</span>
