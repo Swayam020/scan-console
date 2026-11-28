@@ -25,6 +25,7 @@ globalThis.__slot = () => new Promise((r) => { answer = r; });
 const marks = c.marks || {}, held = {};
 globalThis.__get = (url) => {
   const id = decodeURIComponent(url.split('/')[4]);
+  if ((c.failReads || []).includes(id)) return Promise.reject(new Error('read failed'));
   const a = { state: { run: { state: 'done', finished: '2026-01-01T12:30:00+05:30' }, stages: [], coverage: { vulns: { word: 'checked' } },
     devices: new Map(), headline: [] }, mark: marks[id] === true };
   return (c.holdBack || []).includes(id) ? new Promise((r) => { held[id] = () => r(a); }) : Promise.resolve(a);
@@ -47,7 +48,7 @@ out.before = { ticks: ticks(), r1: word('r1') };              // loopback: the f
 if (answer) { answer(c.first || { failed: false, stopping: false }); await settle(); }
 for (const f of Object.values(held)) f();
 await settle();
-out.after = { ticks: ticks(), r1: word('r1'), r2: word('r2') };
+out.after = { ticks: ticks(), r1: word('r1'), r2: word('r2'), r3: word('r3') };
 page.destroy();
 console.log(JSON.stringify(out));
 """
@@ -103,3 +104,17 @@ def test_lan_default_ticks_skip_a_run_its_own_feed_holds(tmp_path):
     out = run_history(tmp_path, lan=True, marks={"r2": True})
     assert out["after"]["ticks"] == ["r1", "r3"]                          # r2 held by its own marker: never ticked
     assert out["after"]["r2"].startswith("Stop not confirmed")
+
+
+@needs_node
+def test_lan_a_chart_run_whose_read_fails_stays_held_and_nothing_is_ticked(tmp_path):     # c55d3c7b review SHOULD-1
+    out = run_history(tmp_path, lan=True, failReads=["r3"])
+    assert out["after"]["r3"].startswith("Checking…")                      # its flag is never known: never its end word
+    assert out["after"]["ticks"] == [] and out["after"]["r1"] == "Finished"
+
+
+@needs_node
+def test_lan_the_reads_alone_hold_every_chart_run_when_the_shown_run_is_not_listed(tmp_path):   # c55d3c7b NIT-1
+    out = run_history(tmp_path, lan=True, runId="rX", holdBack=["r1"])
+    assert out["before"]["ticks"] == [] and out["before"]["r1"].startswith("Checking…")   # no newest: r1's own read holds it
+    assert out["after"]["ticks"] == ["r1", "r2"]
