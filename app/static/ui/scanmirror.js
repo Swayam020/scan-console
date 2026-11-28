@@ -12,6 +12,7 @@ export function mirrorScan(root) {
     if (!label) b.append(say);
     else if (label.nodeValue !== say) label.nodeValue = say;
   });
+  // it watches #scan-btn itself: nothing removes that node, and a removed top would be seen only at the next render (off then)
   mirror();
   const watch = top ? new MutationObserver(mirror) : null;
   watch?.observe(top, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, subtree: true });
