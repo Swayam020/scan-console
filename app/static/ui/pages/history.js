@@ -70,7 +70,9 @@ export function mount(host, feed, ctx) {
     const listed = runs.some((r) => r.id === ctx.runId);                           // runs are newest first
     // NEXT 162 c SHOULD-1: on LAN the chart's finished runs are read (toLoad), so each is 'checking' until its own flag is known
     const reads = perRun(ctx) ? new Set(runs.filter((r) => FINISHED.includes(r.state)).slice(0, CHART_RUNS).map((r) => r.id)) : null;   // NEXT 187: loopback too
-    runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && listed && (!ctx.lan || FINISHED.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
+    // N2 (opus medium read of e8ca4b6d): loopback holds the site's newest whatever the list holds (a shown run missing from it
+    // held nothing before the first slot read, and the default ticks fired at once); LAN as before (listed, finished)
+    runs = runs.map((r, i) => { const hold = holdOf(ctx, { newest: i === 0 && (ctx.lan ? listed && FINISHED.includes(r.state) : true), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });
       return hold ? { ...r, state: HELD, hold, was: r.state } : r; });
     heldFailed = stopFailed() || runs.some((r) => r.hold === 'failed');
     held = actionsOff(ctx) || runs.some((r) => r.state === HELD);                  // a Stop out, the slot not read yet (r5), or a held run
