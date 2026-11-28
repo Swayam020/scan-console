@@ -14,7 +14,8 @@ def test_product_text_adds_the_version_only_when_missing():
     """#5: "OpenSSH for_Windows_9.5 protocol 2.0" + version "for_Windows_9.5" printed the version twice."""
     cat = _code((UI / "catalog.js").read_text())
     fn = cat[cat.index("export function productText(p) {"):cat.index("export const SEVERITIES")]
-    assert "if (!prod) return ver;" in fn
+    assert "if (!prod) return ver;" in fn and "const prod = tidy(p?.product), ver = tidy(p?.version);" in fn
+    assert "const tidy = (s) => String(s ?? '').replace(/_/g, ' ').replace(/\\s+/g, ' ').trim();" in cat   # sweep 3: no raw underscores
     assert "return !ver || prod.toLowerCase().includes(ver.toLowerCase()) ? prod : `${prod} ${ver}`;" in fn
     model = _code((UI / "model.js").read_text())
     assert "import { tierOf, productText } from './catalog.js';" in model and "export { tierOf, productText };" in model
