@@ -1,7 +1,7 @@
 """Home's worst level (pen 28 Nov, after Live sweep 2 #30), in node: home.js worst() took the feed's by_severity, which counts
 CVE matches only, so a device whose worst is a finding (9 fragile cameras with a Medium finding on the real run) read "None
 found" when no match had a level. It now takes each device's model.deviceMark level (findings and confirmed or likely
-matches, as Live's card, the lights, the drawer and the map), and still says "Not checked" when the match check did not run.
+matches, as Live's card, the lights, the drawer and the map), when the match check did not run it reads "At least <level> · matches not checked" (or "Not checked" with no level).
 The real worst() source from pages/home.js runs against the real model.js (the whole ui tree copied as an ES module tree)."""
 import json
 import shutil
@@ -12,19 +12,18 @@ from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from test_safety_next201_history_rereads_on_stop_node import UI
 
 HARNESS = r"""
-const [, , root, worstSrc, casesJson] = process.argv;
+const [, , root, worstSrc, levelsSrc, casesJson] = process.argv;
 globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };   // model.js reads the page's shape meta at load
 const model = await import(root + '/model.js');
-const LEVELS = ['critical', 'high', 'medium', 'low'];
-const LEVEL_WORD = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
 const ctx = { model, ui: { sevMark: (l, w) => `<sev ${l}>${w}` } };
 const matchesChecked = (r) => r.checked;
-const worst = new Function('ctx', 'LEVELS', 'LEVEL_WORD', 'matchesChecked', `return (${worstSrc});`)(ctx, LEVELS, LEVEL_WORD, matchesChecked);
+const worst = new Function('ctx', 'matchesChecked', `${levelsSrc}\n${worstSrc}\nreturn worst;`)(ctx, matchesChecked);   // review NIT-3: home.js's own LEVELS
 const dev = (d) => ({ fragile: false, findings: [], vulns: [], ...d });
 const out = {};
 for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
-  const snap = { checked: c.checked, t: { byLevel: c.byLevel || {} }, state: { devices: new Map(c.devices.map((d, i) => [String(i), dev(d)])) } };
-  out[name] = worst(snap).replace(/<[^>]+>/g, '');
+  const devices = c.noMap ? undefined : new Map(c.devices.map((d, i) => [String(i), dev(d)]));
+  const snap = { checked: c.checked, t: { byLevel: c.byLevel || {} }, state: { devices } };
+  out[name] = worst(snap).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 console.log(JSON.stringify(out));
 """
@@ -36,7 +35,13 @@ CASES = {
     "finding_over_match": {"checked": True, "byLevel": {"low": 1}, "devices": [{"vulns": [LOW]}, {"fragile": True, "findings": [{"severity": "high"}]}]},
     "match_over_finding": {"checked": True, "byLevel": {"critical": 1}, "devices": [{"vulns": [CRIT]}, {"findings": [{"severity": "medium"}]}]},
     "info_only": {"checked": True, "devices": [{"findings": [{"severity": "info"}]}]},
+    # the match check did not run (review 1c5c2763 SHOULD-2, the pen's words): a finding's level is a floor, never the worst
     "not_checked": {"checked": False, "devices": [{"findings": [{"severity": "high"}]}]},
+    "not_checked_no_finding": {"checked": False, "devices": [{"findings": [{"severity": "info"}]}]},
+    "no_devices_map": {"checked": True, "noMap": True, "devices": []},   # review NIT-1: fail closed, never "None found"
+    # KNOWN GAP (review 1c5c2763 NIT-2, d14f9ce3 NIT-3; pre-existing): an unscored match only reads "None found" beside its count;
+    # pinned so a change is seen, not because it is right (a "No score" word is a NEXT item)
+    "unscored_match_only": {"checked": True, "devices": [{"vulns": [{"cve": "CVE-2026-0003", "tier": "likely"}]}]},
     "no_devices": {"checked": True, "devices": []},
 }
 
@@ -50,11 +55,49 @@ def test_home_worst_level_is_each_devices_mark_findings_included(tmp_path):
     shutil.copytree(UI, root, ignore=shutil.ignore_patterns("*.css", "*.woff2", "*.png", "*.svg", "*.html", "fonts"))
     (root / "package.json").write_text('{"type":"module"}')
     home = (UI / "pages" / "home.js").read_text()
-    i = home.index("  function worst(snap) {")
-    src = home[i:home.index("\n  }\n", i) + 4].strip()
+    i, j = home.index("  const markLevel = (snap) => {"), home.index("  function worst(snap) {")
+    src = home[i:home.index("\n  }\n", j) + 4].strip()
+    levels = "\n".join(ln for ln in home.splitlines() if ln.startswith(("const LEVELS = ", "const LEVEL_WORD = ")))
+    assert levels.count("\n") == 1
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), src, json.dumps(CASES)], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), src, levels, json.dumps(CASES)], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out == {"finding_only": "Medium", "finding_over_match": "High", "match_over_finding": "Critical", "info_only": "None found",
-                   "not_checked": "Not checked", "no_devices": "None found"}, out
+                   "not_checked": "At least High · matches not checked", "not_checked_no_finding": "Not checked",
+                   "no_devices": "None found", "no_devices_map": "Not checked", "unscored_match_only": "None found"}, out
+
+
+TOOK = r"""
+const [, , root] = process.argv;
+globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
+const { tookWords } = await import(root + '/model.js');
+const at = (s) => new Date(Date.UTC(2026, 10, 28, 4, 0, 0) + s * 1000).toISOString();
+const out = {};
+for (const s of [0, 52, 59.4, 59.6, 90, 3599, 3600, 3900]) out[s] = tookWords(at(0), at(s));
+out.back = tookWords(at(10), at(0)); out.bad = tookWords('not a date', at(0)); out.none = tookWords(null, at(0)); out.none2 = tookWords(at(0), undefined);
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_node
+def test_one_duration_formatter_for_home_history_and_reports(tmp_path):
+    """demo walk B13: Home said "in 52 s", History "Took 1 min" for the same run (Reports printed nothing under a minute): all
+    three now call model.tookWords."""
+    path, env = NODE if NODE else (None, None)
+    if path is None:
+        pytest.fail(f"node is needed for this test: {NODE_BROKEN}")
+    root = tmp_path / "ui"
+    shutil.copytree(UI, root, ignore=shutil.ignore_patterns("*.css", "*.woff2", "*.png", "*.svg", "*.html", "fonts"))
+    (root / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "t.mjs").write_text(TOOK)
+    r = subprocess.run([path, str(tmp_path / "t.mjs"), root.as_uri()], capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr[-2000:]
+    nb = " "
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == {
+        "0": f"0{nb}s", "52": f"52{nb}s", "59.4": f"59{nb}s", "59.6": f"1{nb}min", "90": f"2{nb}min", "3599": f"1{nb}h",
+        "3600": f"1{nb}h", "3900": f"1{nb}h 5{nb}min", "back": "", "bad": "", "none": "", "none2": ""}   # review d14f9ce3 NIT-4/5
+    pages = {p: (UI / "pages" / p).read_text() for p in ("home.js", "history.js", "reports.js")}
+    assert "const took = ctx.model.tookWords;" in pages["home.js"]
+    assert "ctx.model.tookWords(r.started, s.state.run?.finished)" in pages["history.js"] and "tookOf" not in pages["history.js"]
+    assert "const dur = ctx.model.tookWords;" in pages["reports.js"]

@@ -48,6 +48,15 @@ export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missin
   : ['done', 'partial', 'imported'].includes(state.run?.state) ? 'this scan did not check for known vulnerabilities' : 'this scan ended before the check for known vulnerabilities ran');
 /** The noun for a count: one, else many (a count that is not known reads the many form). */
 export const pl = (n, one, many) => (n === 1 ? one : many);
+/** How long a scan took, one way on every page (demo walk B13: Home said "in 52 s", History "1 min" for the same run): under a
+ *  minute in seconds, then whole minutes, then hours and minutes; no break inside "52 s" or "1 min". '' when it does not read. */
+export const tookWords = (a, b) => {
+  if (!a || !b) return '';   // review d14f9ce3 NIT-4: a missing stamp is no duration (new Date(null) is 1970)
+  const ms = new Date(b) - new Date(a);
+  if (!(ms >= 0)) return '';
+  const s = Math.round(ms / 1000), m = Math.round(ms / 60000);
+  return s < 60 ? `${s}\u00a0s` : m < 60 ? `${m}\u00a0min` : `${Math.floor(m / 60)}\u00a0h${m % 60 ? ` ${m % 60}\u00a0min` : ''}`;
+};
 export const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export const matchingRan = (state) => { const w = vulnsWord(state); return w === 'checked' || w === 'partly checked'; };
 

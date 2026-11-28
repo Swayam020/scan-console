@@ -24,7 +24,7 @@ def test_every_scan_button_on_home_copies_the_top_buttons_off_state_and_words():
 
 def test_the_copy_follows_every_paint_and_every_change_of_the_top_button():
     home = _code(HOME.read_text())
-    body = home[home.index("function render() {"):home.index("for (const s of ctx.sites || [])")]
+    body = home[home.index("function render() {"):home.index("  let listBusy = false")]
     assert body.index("host.innerHTML = html; }") < body.index("mirror();")          # after the paint, every render (not only a new html)
     assert "const topWatch = topBtn ? new MutationObserver(mirror) : null;" in home
     assert ("topWatch?.observe(topBtn, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, "

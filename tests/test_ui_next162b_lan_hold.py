@@ -129,12 +129,14 @@ def test_safety_next162_b_each_page_keeps_every_read_runs_own_flag_and_holds_by_
             " : kind === 'checking' ? C : null);") in u
     pages = {p: (UI / "pages" / f"{p}.js").read_text() for p in ("home", "history", "reports")}
     # the flag of the feed each page read for that run, kept beside its figures (no new read: the same getJSON as before)
-    assert "scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true });" in pages["home"]
+    assert ("scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true"
+            " || snapOf(site, run.id)?.mark === true });") in pages["home"]   # A5 r1 SHOULD-1: a flag read true stays true (mount)
     assert "snaps.set(run.id, { state: f.state, t: ctx.model.totals(f.state), mark: f.meta.stop_unconfirmed === true });" in pages["history"]
     assert "report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });" in pages["reports"]
     for name, src in pages.items():
-        assert src.count("getJSON(") == 1 if name != "reports" else src.count("/feed`") == 1, name
+        assert src.count("/feed`") == 1 if name == "reports" else src.count("getJSON(") == (2 if name == "home" else 1), name
         assert "v && v !== 'failed' ? v.mark === true : undefined" in src, name    # not read yet (or unreadable): undefined
+    assert "getJSON('/api/sites')" in pages["home"]   # demo walk A5: Home's second read is the run list, never a feed
     # Home: a card / the Scans list is held by its own run's flag; shown only on LAN (loopback: heldNewest alone, as before)
     h = pages["home"]
     assert "const markOf = (s, r) => { const v = s && r ? snaps.get(keyOf(s.site, r.id)) : null;" in h
