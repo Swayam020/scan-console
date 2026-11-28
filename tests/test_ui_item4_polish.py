@@ -95,6 +95,6 @@ def test_changes_no_baseline_points_to_history():
     finished scan is listed; it claims no reason (the run list carries none)."""
     ch = (UI / "pages" / "changes.js").read_text()
     assert "const listed = earlier.some((r) => ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'].includes(r.state));" in ch
-    assert "${listed ? ' History lists the earlier scans and compares any two of them: <a href=\"#/history\">open History</a>.' : ''}" in ch
+    assert "${listed ? ' History lists the earlier scans and compares two finished ones: <a href=\"#/history\">open History</a>.' : ''}" in ch
     hi = (UI / "pages" / "history.js").read_text()
     assert "const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];" in hi   # same list as History's
