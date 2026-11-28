@@ -165,7 +165,8 @@ export function createFeed({ snapshot }) {
       const word = c?.word;
       if (!word || word === 'checked') continue;
       const label = AREA_LABELS[area] || area;
-      // why (ui-1, frame.js bare()): on every area note, exactly the reason appended to text after its space, or null when none was
+      // why (ui-1, frame.js bare()): on every area note, exactly the reason appended to text after its space, or null when none was;
+      // the run-state notes above carry no area and no why (bare() reads why only on a note with an area)
       if (word === 'recorded by an import') { const why = c.reason || 'From an imported scan file, not a scan this console ran.'; out.push({ kind: 'import', area, text: `${label}: recorded by an import. ${why}`, why }); continue; }
       if (area === 'agent' && word === 'not checked in this scan') continue;     // the SIEM is optional: not connected is expected, not a gap
       // demo walk B14: a file the console could not read is named in the analyst's reason (feedview _problem: "inventory.json is

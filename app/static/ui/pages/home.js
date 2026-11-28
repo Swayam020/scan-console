@@ -77,14 +77,20 @@ export function mount(host, feed, ctx) {
   // how long a run took, from its own stamps ("52 s", "2 min", "1 h"; no-break spaces); '' when a stamp is missing
   const took = ctx.model.tookWords;   // demo walk B13: one formatter, as History and Reports
 
-  async function load(site, run, again = false) {   // again (A5 review SHOULD-2): read once more, the last value stands meanwhile
+  // again (A5 review SHOULD-2): read once more, the last value stands meanwhile; r1 SHOULD-1: one again-read per run at a time, and
+  // a stop flag read true stays true for this mount (a slower, older answer never frees the run: fail closed)
+  const again = new Set();
+  async function load(site, run, more = false) {
     const k = keyOf(site, run.id);
-    if (snaps.has(k) && !again) return;
+    if (snaps.has(k) && !more) return;
+    if (more && again.has(k)) return;
+    if (more) again.add(k);
     if (!snaps.has(k)) snaps.set(k, null);
     try {
       const f = createFeed({ snapshot: await getJSON(`/api/runs/${encodeURIComponent(site)}/${encodeURIComponent(run.id)}/feed`) });
-      snaps.set(k, { state: f.state, t: ctx.model.totals(f.state), scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: the run's own LAN stop flag
-    } catch { if (!again || !snaps.get(k)) snaps.set(k, 'failed'); }
+      snaps.set(k, { state: f.state, t: ctx.model.totals(f.state), scope: Array.isArray(f.meta.scope?.allow) ? f.meta.scope.allow : [], mark: f.meta.stop_unconfirmed === true || snapOf(site, run.id)?.mark === true });   // NEXT 162 b: the run's own LAN stop flag
+    } catch { if (!more || !snaps.get(k)) snaps.set(k, 'failed'); }
+    again.delete(k);
     if (!gone) render();
   }
 
@@ -224,7 +230,9 @@ export function mount(host, feed, ctx) {
   // the first slot read, or on LAN before its own feed's flag is read); null: no strip
   const stripOf = (s) => {
     const r = liveRun(s), top = (s.runs || [])[0], run = r || (top && seenLive.has(keyOf(s.site, top.id)) ? top : null);
-    const k = run ? kindOf(s, run) : null, stop = k === 'stopping' || k === 'failed' || k === 'checking';   // review d14f9ce3 SHOULD-1: and before its state is known
+    // review d14f9ce3 SHOULD-1: 'checking' too, but only for a run no longer listed live (r1 MUST-1: on LAN a listed live run is
+    // 'checking' for its whole run, its feed is never read here: it keeps its live words)
+    const k = run ? kindOf(s, run) : null, stop = k === 'stopping' || k === 'failed' || (k === 'checking' && !r);
     return run && (r || stop) ? { run, stop: stop ? holdWords(ctx, k).end : '' } : null;
   };
   // review d14f9ce3 SHOULD-1 (SAFETY): no strip, but the site's newest run is held (a Stop out or not confirmed, after a reload too;

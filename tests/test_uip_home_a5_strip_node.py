@@ -72,6 +72,7 @@ if (c.case === 'lan') {
   listNow = [run('r2', 'stopped'), run('r1', 'done')];           // the list says stopped before the marker lands
   await fire(); snap('lanEnded'); out.lanEnded.card = cardEnd();
   markNow = true; await fire(); snap('lanMarked'); out.lanMarked.card = cardEnd();   // the marker lands: the next poll reads it
+  markNow = false; await fire(); snap('lanStale'); out.lanStale.card = cardEnd();     // r1 SHOULD-1: an older answer never frees it
   now += 181000; await fire(); out.lanTimersAfter = timers.size;  // past the follow window: no more polls
 }
 if (c.case === 'readfails') {
@@ -160,10 +161,18 @@ def test_safety_a5_review_should1_before_the_first_slot_read_never_reads_nothing
 @needs_node
 def test_safety_a5_review_should2_lan_reads_a_run_that_ended_again_until_its_marker_lands(tmp_path):
     out = _run(tmp_path, "lan", lan=True)
-    assert out["mount"]["strip"].startswith("Scanning Lab")                # listed live
+    # r1 MUST-1: a listed live LAN run keeps its live words (its feed is never read here, so it is 'checking' all run long)
+    assert out["mount"] == {"strip": "Scanning Lab Scanning · Open ports Watch it live", "now": "Started start-r2"}
     assert out["lanEnded"]["strip"] == "" and out["lanEnded"]["now"] == "Nothing" and "· Stopped " in out["lanEnded"]["card"]
     # the marker landed after the list said stopped: the run's feed is read again on the next poll, and it holds
     assert "· Did not confirm it stopped " in out["lanMarked"]["card"] and "· Stopped " not in out["lanMarked"]["card"], out["lanMarked"]
     assert out["lanMarked"]["strip"] == "Scanning Lab Did not confirm it stopped Watch it live"
     assert out["lanMarked"]["now"] == "Did not confirm it stopped · started start-r2"
+    assert out["lanStale"] == out["lanMarked"]                               # a flag read true stays true for the mount
     assert out["lanTimersAfter"] == 0                                        # the follow ends after frame.js LAN_SLOW_FOR_MS
+
+
+@needs_node
+def test_safety_a5_r1_must1_a_listed_live_run_keeps_its_live_words_before_the_first_slot_read(tmp_path):
+    out = _run(tmp_path, "boot", slotPending=True)                          # the list stays running; the slot never answers
+    assert out["mount"] == {"strip": "Scanning Lab Scanning · Open ports Watch it live", "now": "Started start-r2"}
