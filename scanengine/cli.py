@@ -398,6 +398,19 @@ def unconfirmed_stops(root: Path) -> list[str]:
 
 def cmd_run(args) -> int:
     site = load_site(args.site)                     # a bad site is a message and exit 2
+    # NEXT 190 (b): a stop the console could not confirm may have left a scan's tools running, on this site or another;
+    # refused first (review S2: before any name is looked up, any tool probed, env.json re-read or the run folder made), as
+    # the console refuses its own starts. Its own override only: --allow-gaps (the console's ticked box) waves through
+    # doctor gaps, never this. The fix line names the file read, so a console on another runs root shows (review S1).
+    root = runs_dir()
+    marked = unconfirmed_stops(root)
+    if marked and not args.despite_unconfirmed_stop:
+        for where in marked:
+            _refused(f"scan: run {where}: its stop was not confirmed, so its tools may still be running\n"
+                     f"scan: fix: stop them by hand (runbook); the console clears the mark when it can check they are "
+                     f"gone, else remove {root / where / STOP_MARKER} by hand once they are; "
+                     f"or pass --despite-unconfirmed-stop")
+        return 2
     # a bad profile file is one refusal line and exit 2 (ProfileError is a ValueError, so main's
     # own handler prints it): never a traceback from the ports stage half way through a scan
     profiles = engagement.load_profiles(CONFIG / "profiles.yml")
@@ -550,16 +563,6 @@ def cmd_run(args) -> int:
     if stopped and not args.allow_gaps:
         for check in stopped:
             _refused(f"scan: {check.detail}\nscan: fix: {check.fix}")
-        return 2
-    # NEXT 190 (b): a stop the console could not confirm may have left a scan's tools running, on this site or another;
-    # refused before the run folder exists, as the console refuses its own starts. Its own override only: --allow-gaps
-    # (the console's ticked box) waves through doctor gaps, never this.
-    marked = unconfirmed_stops(runs_dir())
-    if marked and not args.despite_unconfirmed_stop:
-        for where in marked:
-            _refused(f"scan: run {where}: its stop was not confirmed, so its tools may still be running\n"
-                     f"scan: fix: stop them by hand (runbook), then open the console so it can clear the mark, "
-                     f"or pass --despite-unconfirmed-stop")
         return 2
     for line in site.notices:                       # never a doctor check: that would reach the report
         print(f"scan: note: {line}", file=sys.stderr)

@@ -8,7 +8,9 @@ import pytest
 from app.manager import STOP_MARKER as CONSOLE_MARKER
 from scanengine import cli
 from test_cli import (DOCTOR_INFOS, SITE, approve, fresh_kb, planted_runs, recorded_gaps, run_args, stub_pipeline,
-                      use_site)
+                      GONE, HOST_SCOPES, NAME, NAME_IP, target_args, use_site)
+from test_quickstart import acknowledged_and_run, fresh, quiet_network, run_folders  # noqa: F401  (fresh: a fixture)
+from test_quickstart_json import quick_json
 
 OLD = "20261101_090000"           # a fake earlier run id
 
@@ -46,6 +48,7 @@ def test_a_marker_on_any_site_refuses_before_the_run_folder_and_stays(tmp_path, 
     assert cli.main(run_args()) == 2
     err = capsys.readouterr().err
     assert f"run {where}/{OLD}: its stop was not confirmed" in err and "--despite-unconfirmed-stop" in err
+    assert f"remove {marker} by hand" in err                       # review S1: the file read, so the runs root shows
     assert "ctx" not in seen                                       # no stage ran
     assert planted_runs(tmp_path) == ([OLD] if where == SITE else [])   # no new run folder
     assert not (root / SITE / "audit.jsonl").exists()
@@ -107,3 +110,54 @@ def test_the_usage_text_names_the_override_and_says_allow_gaps_is_not_it():
     doc = " ".join(cli.__doc__.split())
     assert "[--run-id ID] [--despite-unconfirmed-stop]" in doc
     assert "--despite-unconfirmed-stop (never --allow-gaps) starts anyway" in doc
+
+
+def test_the_runs_root_is_the_one_the_console_hands_the_engine(tmp_path, monkeypatch, capsys):
+    """review S3: the console sets SCAN_RUNS_DIR for the engine it launches; a marker there refuses although the
+    module's own RUNS holds none (a console on a non-default --runs)."""
+    _ready(tmp_path, monkeypatch)                                 # cli.RUNS = tmp_path/runs, no marker in it
+    elsewhere = tmp_path / "elsewhere"
+    marker = _mark(elsewhere, SITE)
+    monkeypatch.setenv("SCAN_RUNS_DIR", str(elsewhere))
+    seen = stub_pipeline(monkeypatch)
+    capsys.readouterr()
+    assert cli.main(run_args()) == 2
+    assert f"remove {marker} by hand" in capsys.readouterr().err and "ctx" not in seen
+
+
+def _record(monkeypatch, asked):
+    monkeypatch.setattr(cli, "resolver", lambda name: asked.append(("dns", name)) or [NAME_IP])
+    monkeypatch.setattr(cli.tools, "inventory",
+                        lambda search=None, probe=False: asked.append(("inventory", probe)) or dict(DOCTOR_INFOS))
+    monkeypatch.setattr(cli, "_redetect_env", lambda *a, **k: asked.append(("env",)))
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["no-marker-control", "marker"])
+def test_refused_before_any_name_lookup_tool_probe_or_env_reread(tmp_path, monkeypatch, marked):
+    """review S2: the gate comes first: no DNS for a --target name, no tool inventory, no env.json re-read. The control
+    (no marker) shows the same run does ask DNS and probe the tools, so the empty list means the gate stopped it."""
+    site = use_site(tmp_path, monkeypatch, infos=DOCTOR_INFOS, scopes=HOST_SCOPES)
+    approve(site, ranges=[], hosts=(NAME, GONE))
+    fresh_kb(monkeypatch)
+    if marked:
+        _mark(tmp_path / "runs", "other")
+    asked = []
+    _record(monkeypatch, asked)
+    stub_pipeline(monkeypatch)
+    rc = cli.main(target_args([NAME]))
+    if marked:
+        assert rc == 2 and asked == []
+    else:
+        assert ("dns", NAME) in asked and any(x[0] == "inventory" for x in asked)
+
+
+def test_quickstart_refuses_through_the_same_gate(fresh, monkeypatch, capsys):
+    """review S3 / the design note: quickstart runs through cmd_run, so a marker refuses it too (rc 2, nothing run)."""
+    runs = quiet_network(monkeypatch)
+    acknowledged_and_run(fresh, monkeypatch, capsys)
+    count = len(runs)
+    folders = run_folders(fresh)
+    _mark(fresh / "runs", "other")
+    rc, doc, err = quick_json(capsys)
+    assert rc == 2 and len(runs) == count and run_folders(fresh) == folders
+    assert "its stop was not confirmed" in err + " ".join(map(str, doc["refusals"]))
