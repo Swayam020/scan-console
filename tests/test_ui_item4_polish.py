@@ -133,3 +133,14 @@ def test_a_fix_for_many_cves_never_says_this_cve():
     assert "if (n > 1 && it.text === FIX_LINE) it.text = FIX_LINE_MANY;" in pl
     pt = (UI / "pages" / "patching.js").read_text()
     assert "${esc(g.cves.size > 1 ? ctx.model.FIX_LINE_MANY : ctx.model.FIX_LINE)}" in pt
+
+
+def test_analyst_skipped_stages_show_no_time_and_vulns_reads_matches():
+    """item 4 #28 (real run): skipped stages read 'Skipped · 0.0 s' and 'Skipped · at 0:00'; the vulns stage read the raw keys
+    'services 3 · services without product 33' (it looked for `rows`; the engine counts `matches`, vulns.py STAGE_TOTALS)."""
+    ap = (UI.parent.parent / "static_analyst" / "pipeline" / "main.js").read_text()
+    assert "const time = s.state === 'skipped' ? '' : s.state === 'running' ? dur(d ?? 0) :" in ap
+    assert "const m = h('matches') ? c.matches : h('rows') ? c.rows : null;" in ap
+    assert "out.push(`${num(c.not_confirmed)} not confirmed`)" in ap
+    eng = (UI.parent.parent.parent / "scanengine" / "vulns.py").read_text()
+    assert 'STAGE_TOTALS = ("matches", "kev", "not_confirmed", "possible", "ruled_out")' in eng   # the keys the page reads
