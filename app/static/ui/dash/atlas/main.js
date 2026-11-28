@@ -96,11 +96,16 @@ export function mount(el, feed, ctx) {
     const nUnchecked = all.filter((r) => !r.lit && r.status === 'not-checked').length, nRecent = all.filter((r) => r.recent && r.status !== 'fragile').length;
     const nClean = all.filter((r) => r.lit && r.level === 'none').length, nNoScore = all.filter((r) => r.lit && r.level === 'unknown').length;
     const nets = M.networksOf(feed.meta, s).filter((n) => n.id !== 'external' && n.id !== 'other').length;   // networks only: the other-addresses and internet-facing buckets are not networks
-    const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (r.lit && by[r.level] != null) by[r.level] += 1;
+    // every device's worst level (model.deviceMark: its findings and its matches, as its light shows it; the drawer lists a fragile
+    // one's matches under their own heading), fragile devices too: one left alone can still carry a finding (Live sweep 2 #30: 9
+    // cameras with a Medium finding went uncounted). A fragile light is a dashed ring with no level colour, so how many of the
+    // counted ones are left alone is its own sentence, never tied to the "not confirmed" count (review of 2ec33890 NIT-2)
+    const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;
+    const leftAlone = all.filter((r) => by[r.level] != null && r.status === 'fragile').length;
     const shown = Object.keys(by).filter((l) => by[l]), yet = isLive;
-    const unsure = all.filter((r) => r.lit && by[r.level] != null && !r.sure).length;   // levels from a version match only, said as such (T07 review MUST-2)
+    const unsure = all.filter((r) => by[r.level] != null && !r.sure).length;   // levels from a version match only, said as such (T07 review MUST-2)
     const levels = noDevs ? 'Not checked in this scan.' : shown.length
-      ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}`
+      ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}${leftAlone ? ` ${fmt(leftAlone)} ${M.pl(leftAlone, 'fragile device', 'fragile devices')} counted here ${leftAlone === 1 ? 'was' : 'were'} left alone.` : ''}`
       : (yet ? 'No worst level known yet.' : 'No device has a known vulnerability or finding.');
     const parts = [`<b>Devices found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live && !halting ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
     if (nClean) parts.push(`Green: nothing found (${fmt(nClean)}).`);
@@ -152,13 +157,20 @@ export function mount(el, feed, ctx) {
   let wheelSaid = false, wheelT = 0;
   const wheelHint = () => { if (wheelSaid) return; wheelSaid = true; wheelTip.hidden = false; wheelT = setTimeout(() => { wheelTip.hidden = true; }, 2000); };
   const sc = createScene(root, feed, ctx, { districts: () => M.networksOf(feed.meta, feed.state), hoods: true, pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
-    camera: true, alive, viewChanged, wheelHint, twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards });
+    camera: true, alive, viewChanged, wheelHint, twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards, clear });
   const onPov = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.view) sc.view.go(b.dataset.view); else sc.view.zoom(b.dataset.zoom === 'in' ? 1 / 1.25 : 1.25); };
   pov.addEventListener('click', onPov);
   function cards() {                                         // the step card and "Happening now" (frame.js's rail) on the scene: rows keep beside them
     const c = root.querySelector('.at-scene').getBoundingClientRect();
     return [root.querySelector('.at-step'), root.closest('.page-live')?.querySelector('.rail')].filter(Boolean).map((e) => e.getBoundingClientRect())
       .filter((a) => a.width && a.top < c.bottom).map((a) => ({ l: a.left - c.left, r: a.right - c.left, b: a.bottom - c.top + 8 }));
+  }
+  // Live's home looks down a little (scene.js HOME_TILT): the plains also keep clear of the point-of-view buttons and their hint,
+  // the 2D twin and the steps, wherever they sit (boxes on the scene, 8 px round each)
+  function clear() {
+    const c = root.querySelector('.at-scene').getBoundingClientRect();
+    return [pov, root.querySelector('.at-twin'), root.querySelector('.at-steps')].filter((e) => e && !e.hidden).map((e) => e.getBoundingClientRect())
+      .filter((a) => a.width && a.height).map((a) => ({ l: a.left - c.left - 8, r: a.right - c.left + 8, t: a.top - c.top - 8, b: a.bottom - c.top + 8 }));
   }
   const off = feed.on('tick', () => {
     const s = feed.state;
