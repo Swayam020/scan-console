@@ -126,12 +126,13 @@ def test_safety_next201_the_reread_is_tied_to_the_stops_signal_only():
     assert h.index("catch { snaps.set(run.id, 'failed'); }") < h.index("if (g !== gen)") < h.index("    if (gone) return;\n    // NEXT 162 b")
 
 
-# NEXT 201 b (opus medium read of 2415668f: S1, S2 and its test gaps). runId 'rX' is not listed, so no run is held by the Stop
-# itself: only the re-read is seen. mark=False: no marker lands, the stop's signal still moves.
+# NEXT 201 b (opus medium read of 2415668f: S1, S2 and its test gaps). runId 'rX' is not listed, so the Stop holds no shown
+# run; since N2 (pen 28 Nov) loopback holds the site's newest (r1) whatever the list holds, so the picks are r2 and r3 (ticked
+# by hand: r3 replaces r1) and only the re-read is seen. mark=False: no marker lands, the stop's signal still moves.
 @needs_node
 def test_next201b_s1_the_compare_picks_survive_the_reread(tmp_path):
-    out = _run(tmp_path, "hold", runId="rX", mark=False, holdId="r1")
-    assert out["cmpBefore"] == "compare"                      # the two newest, ticked to start
+    out = _run(tmp_path, "hold", runId="rX", mark=False, tick="r3", holdId="r2")
+    assert out["cmpBefore"] == "compare"                      # r2 and r3
     assert out["cmpBetween"] == "reading"                     # a pick being read again: no compare, never "Tick two"
     assert out["cmpAfter"] == "compare"                       # read again: the same two picks compare (was: "Tick two" for good)
 

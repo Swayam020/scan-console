@@ -358,4 +358,7 @@ def test_fragile_device_drawer_lists_them_and_marks_its_possible_rows():
     assert od.index("${st === 'done' ? `<h3>Known vulnerabilities (") < od.index("fragileCves(v, rows)") < od.index("${v.possible.length ? `<h3>Possible")
     assert "<span class=\"conf\">Possible${st === 'fragile' ? ' · on a fragile device' : ''}</span>" in od
     assert "${productOf(v, r) ? `${esc(productOf(v, r))} on port` : 'Port'} <span class=\"mono\">${portText(r.port)}</span>" in od   # 3f2002ba NIT
+    # 18de2fce NIT (pen order): a done device's row whose port has no product (not in its port list) reads "· port 22" too
+    assert "${conf(r)}<span class=\"muted\" style=\"font-size:var(--fs-xs)\">· ${productOf(v, r) ? `${esc(productOf(v, r))} on port` : 'port'} <span class=\"mono\">${portText(r.port)}</span>" in od
+    assert "${esc(productOf(v, r))} on port <span" not in js                              # no bare "· on port N" left
     assert js.count("fragileCves") == 2 and js.count("const fragileCves = (v, rows) =>") == 1   # defined once, drawn once
