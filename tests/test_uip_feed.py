@@ -295,7 +295,8 @@ const [, , src, lan, casesJson] = process.argv;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const sevMark = (l) => `[${l}]`, levelOf = (c) => (c >= 7 ? 'high' : 'medium'), kevTag = () => '[KEV]';
 const cveInfo = (id) => ({ title: id === 'CVE-2000-0001' ? 'A <b>bad</b> one' : id });
-const productOf = () => 'ExampleD 1.0', portText = (p) => String(p);
+const productOf = (v, r) => (r.port === 80 ? '' : r.port === 1 ? '<b>p</b>' : 'ExampleD 1.0'), portText = (p) => String(p);
+const conf = (r) => `<span class="conf">${r.tier || 'Likely'}</span>`;
 const LAN = lan === 'lan';
 const fragileCves = eval(`(() => { ${src}; return fragileCves; })()`);
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -303,7 +304,8 @@ const out = {};
 for (const [name, rows] of Object.entries(JSON.parse(casesJson))) { const h = fragileCves({}, rows); out[name] = { html: h, text: text(h) }; }
 console.log(JSON.stringify(out));
 """
-FRAG_ROWS = {"two": [{"cve": "CVE-2000-0001", "cvss": 9.8, "kev": True, "port": 22}, {"cve": "CVE-2000-0002", "cvss": 5.0, "port": 80}],
+FRAG_ROWS = {"two": [{"cve": "CVE-2000-0001", "cvss": 9.8, "kev": True, "port": 22, "tier": "Confirmed"},
+                     {"cve": "CVE-2000-0002", "cvss": 5.0, "port": 80}],
              "none": [], "markup": [{"cve": "<i>x</i>", "cvss": 5.0, "port": 1}]}
 
 
@@ -321,28 +323,32 @@ def _frag(tmp_path, lan):
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
-WHY = ("A fragile address gets no version probe, so these were not found by probing one. They match a software version read "
-       "elsewhere: on another address of the same device (the same network card), or in an imported scan.")
+WHY = ("This device is on the site's fragile list, so this console sends it no version probe. These match a software version "
+       "read another way: on another address merged into this device, in an imported scan, or before the device was on the "
+       "fragile list.")
 
 
 @sts.needs_node
-def test_fragile_device_cve_rows_are_listed_marked_not_from_a_probe(tmp_path):
+def test_fragile_device_cve_rows_are_listed_marked_on_a_fragile_device(tmp_path):
     out = _frag(tmp_path, "analyst")
     t = out["two"]["text"]
-    assert t.startswith(f"Known vulnerabilities, not from a probe (2) {WHY} ")
-    assert t.count("Not from a probe ·") == 2 and "Confirmed" not in t and "Likely" not in t     # never a probe's tier word
+    assert t.startswith(f"Known vulnerabilities on a fragile device (2) {WHY} ")
+    assert "not from a probe" not in t.lower()                                  # review f83247c0 MUST 1: not always true
+    assert "Confirmed On a fragile device · ExampleD 1.0 on port 22" in t       # SHOULD 2: the row's own confidence word kept
+    assert "Likely On a fragile device · port 80" in t                          # NIT: no product, no bare "· on port"
     assert "[high] CVE-2000-0001 CVSS 9.8 [KEV]" in t and "A &lt;b&gt;bad&lt;/b&gt; one" in out["two"]["html"]
-    assert "ExampleD 1.0 on port 22" in t and "[medium] CVE-2000-0002 CVSS 5.0" in t
+    assert "[medium] CVE-2000-0002 CVSS 5.0" in t
     assert out["none"]["html"] == ""                                                        # no rows: no heading
     assert "&lt;i&gt;x&lt;/i&gt;" in out["markup"]["html"] and "<i>" not in out["markup"]["html"]
+    assert "&lt;b&gt;p&lt;/b&gt; on port" in out["markup"]["html"] and "<b>p" not in out["markup"]["html"]
 
 
 @sts.needs_node
 def test_fragile_device_cve_source_words_are_the_analysts_only(tmp_path):
     out = _frag(tmp_path, "lan")
     t = out["two"]["text"]
-    assert t.startswith("Known vulnerabilities, not from a probe (2) [high] CVE-2000-0001")   # the mark stays, no source line
-    assert "fragile address" not in t and "imported scan" not in t and t.count("Not from a probe ·") == 2
+    assert t.startswith("Known vulnerabilities on a fragile device (2) [high] CVE-2000-0001")   # the mark stays, no source line
+    assert "fragile list" not in t and "imported scan" not in t and t.count("On a fragile device ·") == 2
 
 
 def test_fragile_device_drawer_lists_them_and_marks_its_possible_rows():
@@ -350,5 +356,5 @@ def test_fragile_device_drawer_lists_them_and_marks_its_possible_rows():
     od = js[js.index("function openDevice(id) {"):js.index("\n}\n", js.index("function openDevice(id) {"))]
     assert od.count("${st === 'fragile' ? fragileCves(v, rows) : ''}") == 1
     assert od.index("${st === 'done' ? `<h3>Known vulnerabilities (") < od.index("fragileCves(v, rows)") < od.index("${v.possible.length ? `<h3>Possible")
-    assert "<span class=\"conf\">Possible${st === 'fragile' ? ' · not from a probe' : ''}</span>" in od
+    assert "<span class=\"conf\">Possible${st === 'fragile' ? ' · on a fragile device' : ''}</span>" in od
     assert js.count("fragileCves") == 2 and js.count("const fragileCves = (v, rows) =>") == 1   # defined once, drawn once
