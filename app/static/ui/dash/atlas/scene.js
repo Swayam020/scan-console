@@ -34,6 +34,9 @@ const hills = (x, z) => 26 * Math.sin(x / 210) * Math.cos(z / 260) + 14 * Math.s
 const RECENT_S = 60;                                         // "news in the last minute": found or changed within the last 60 s of the run clock
 const MIN_PAINT_MS = 250;                                    // at most 4 repaints a second
 const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30, NEAR = 40;   // frame budgets (pen ruling 28 Nov): idle 24 a second, a moving camera 30; nearer than NEAR the camera draws nothing
+// Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
+// own view, so a pool's lights read apart; the map and Internet-facing keep the frame's view (no camera: prj0 exactly)
+const HOME_TILT = 0.27, FIT_MS = 8;                     // FIT_MS: the most one fit may take (review MUST-1: 16 networks took up to 1 s)
 const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
 const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -48,13 +51,45 @@ export function hoodsOf(devices, classes, classOf) {
   const by = new Map(classes.map((c) => [c.id, []]));
   for (const v of devices) (by.get(classOf(v)) || by.get('unknown')).push(v);
   const gs = classes.map((c) => ({ id: c.id, label: c.label, list: by.get(c.id).sort(byFound) })).filter((g) => g.list.length);
-  gs.forEach((g) => { g.r = Math.sqrt(g.list.length) + 0.9; });
+  // a big pool spreads out, a small one stays compact (pen 28 Nov, after build-2's 51 tight servers): the gap between lights
+  // grows with the square root of the count, from 1 (8 devices or fewer) to 1.8 (26 or more)
+  gs.forEach((g) => { g.sp = Math.min(1.8, Math.max(1, Math.sqrt(g.list.length / 8))); g.r = g.sp * Math.sqrt(g.list.length) + 0.9; });
   if (gs.length < 2) { gs.forEach((g) => { g.u = 0; g.w = 0; }); return { gs, R: (gs[0]?.r || 1) + 1.2 }; }
   const span = gs.map((g) => 2 * g.r + 1.6), circ = span.reduce((a, b) => a + b, 0), big = Math.max(...gs.map((g) => g.r));
   const ring = Math.max(circ / (2 * Math.PI), big * 0.75 + 1.2);   // the biggest pool comes near the middle, never over it
   let a = Math.PI / 2;                                       // the first type at the back, the rest round in the classes' order
   gs.forEach((g, j) => { const da = span[j] / circ * Math.PI * 2; a += da / 2; g.u = Math.cos(a) * ring; g.w = Math.sin(a) * ring; a += da / 2; });
-  return { gs, R: ring + big + 1.2 };
+  // the ground is centred on the pools as placed and just holds them (a big pool on one side no longer leaves the other side empty)
+  const cu = (Math.min(...gs.map((g) => g.u - g.r)) + Math.max(...gs.map((g) => g.u + g.r))) / 2, cw = (Math.min(...gs.map((g) => g.w - g.r)) + Math.max(...gs.map((g) => g.w + g.r))) / 2;
+  gs.forEach((g) => { g.u -= cu; g.w -= cw; });
+  return { gs, R: Math.max(...gs.map((g) => Math.hypot(g.u, g.w) + g.r)) + 1.2 };
+}
+
+// Live's home fit (clearAtHome below): the largest size F[i] at which some placement scores no c (cards, boxes, the host's edge),
+// with the fewest l (names on another plain) at that size. Smaller is clear more often, so after the full size the sizes are
+// halved down (about 4 looked at, not all). score(at) -> [c, l] for at = [f, e, dx]. It stops at budget ms (now() is the clock)
+// and keeps the best seen so far, so a big site never holds the page; it always returns a placement.
+export function fitSearch(F, E, DX, score, budget = Infinity, now = () => performance.now()) {
+  const end = now() + budget;
+  let best = null, calls = 0, over = false;                 // best: [c, l, at], the least touching seen
+  function tryAt(f, all) {                                   // the best clear placement at size f (all: look at every one), or null
+    let pick = null;
+    for (const e of E) for (const dx of DX) {
+      if (best && now() > end) { over = true; return pick; }
+      const at = [f, e, dx], [c, l] = score(at); calls += 1;
+      if (!best || c < best[0] || (c === best[0] && l < best[1])) best = [c, l, at];
+      if (!c && (!pick || l < pick[0])) { pick = [l, at]; if (!l || !all) return pick; }
+    }
+    return pick;
+  }
+  let pick = tryAt(F[0], true);
+  if (!pick && !over) {
+    let lo = 1, hit = -1, found = tryAt(F[F.length - 1], false);
+    if (found) hit = F.length - 1;
+    while (!over && hit > 0 && lo < hit) { const m = (lo + hit) >> 1, p = tryAt(F[m], false); if (p) { hit = m; found = p; } else lo = m + 1; }
+    pick = hit > 0 && !over ? tryAt(F[hit], true) || found : found;
+  }
+  return { at: pick ? pick[1] : best[2], calls, over };
 }
 
 export function createScene(root, feed, ctx, opt) {
@@ -72,27 +107,37 @@ export function createScene(root, feed, ctx, opt) {
   const elev = opt.hoods ? () => 0 : hills;                  // A Neighbourhoods: a flat plain, as its frame (the map and Internet-facing keep their hills)
   const HOR = opt.view?.hor ?? HOR0, CH = opt.view?.ch ?? CH0, DEPTH = opt.view?.depth || [470, 980, 1450];
   const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };   // the frame's view
-  // the camera (opt.camera): V is its basis while it is off home (null at home: the frame's view, prj0, exactly). A point nearer
-  // than NEAR, or behind it, projects to NaN with s = 0 and is not drawn. The layout always uses prj0, so turning the view never
-  // moves a device in the landscape, only the eye
-  const cam = { yaw: 0, tilt: 0, k: 1, px: 0, pz: 0 };
+  // the camera (opt.camera): V is its basis while it is off the frame's view (null there: prj0, exactly; atHome() means the frame's
+  // view, which is home for every page but Live, whose home is HOME_TILT). A point nearer than NEAR, or behind it, projects to NaN
+  // with s = 0 and is not drawn. The layout never follows the camera: it uses prj0, and Live's fit a fixed home eye (basis(home)),
+  // never cam, so turning the view never moves a device in the landscape, only the eye
+  // Live's home is HOME_TILT (the Overview and Reset buttons go back to it); every other page's home is the frame's view
+  const homeT = opt.camera && opt.hoods ? HOME_TILT : 0, VW = { ...VIEWS, overview: { ...VIEWS.overview, tilt: homeT } };
+  const cam = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 };
   let V = null, piv = [0, 600];
   const atHome = () => cam.yaw === 0 && cam.tilt === 0 && cam.k === 1 && cam.px === 0 && cam.pz === 0;
+  function basis(c, pv) {                                    // the eye for camera c, turned round the pivot pv (the districts' middle)
+    const ca = Math.cos(c.tilt), sa = Math.sin(c.tilt), cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+    const rot = ([x, y, z]) => { const y1 = y * ca - z * sa, z1 = y * sa + z * ca; return [x * cy + z1 * sy, y1, -x * sy + z1 * cy]; };   // tilt, then turn
+    const O = rot([-pv[0], CH, -CAM - pv[1]]);                // the frame's eye, seen from the pivot, turned
+    return { e: [pv[0] + c.px + c.k * O[0], c.k * O[1], pv[1] + c.pz + c.k * O[2]], r: rot([1, 0, 0]), u: rot([0, 1, 0]), f: rot([0, 0, 1]),
+      hz: Math.max(-1600, HOR - FOC * Math.tan(c.tilt)) };     // hz: where the horizon now sits
+  }
   function aim() {
     if (!opt.camera || atHome()) { V = null; return; }
-    const ca = Math.cos(cam.tilt), sa = Math.sin(cam.tilt), cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
-    const rot = ([x, y, z]) => { const y1 = y * ca - z * sa, z1 = y * sa + z * ca; return [x * cy + z1 * sy, y1, -x * sy + z1 * cy]; };   // tilt, then turn
-    const O = rot([-piv[0], CH, -CAM - piv[1]]);              // the frame's eye, seen from the pivot (the districts' middle), turned
-    V = { e: [piv[0] + cam.px + cam.k * O[0], cam.k * O[1], piv[1] + cam.pz + cam.k * O[2]], r: rot([1, 0, 0]), u: rot([0, 1, 0]), f: rot([0, 0, 1]),
-      hz: Math.max(-1600, HOR - FOC * Math.tan(cam.tilt)) };   // hz: where the horizon now sits
+    V = basis(cam, piv);
   }
-  const prj = (x, z, y = 0) => {
-    if (!V) return prj0(x, z, y);
-    const dx = x - V.e[0], dy = elev(x, z) + y - V.e[1], dz = z - V.e[2], zc = dx * V.f[0] + dy * V.f[1] + dz * V.f[2];
+  const prjV = (B, x, z, y = 0) => {
+    const dx = x - B.e[0], dy = elev(x, z) + y - B.e[1], dz = z - B.e[2], zc = dx * B.f[0] + dy * B.f[1] + dz * B.f[2];
     if (zc < NEAR) return [NaN, NaN, 0];
     const s = FOC / zc;
-    return [CX + (dx * V.r[0] + dy * V.r[1] + dz * V.r[2]) * s, HOR - (dx * V.u[0] + dy * V.u[1] + dz * V.u[2]) * s, s];
+    return [CX + (dx * B.r[0] + dy * B.r[1] + dz * B.r[2]) * s, HOR - (dx * B.u[0] + dy * B.u[1] + dz * B.u[2]) * s, s];
   };
+  const prj = (x, z, y = 0) => {
+    if (!V) return prj0(x, z, y);
+    return prjV(V, x, z, y);
+  };
+  const pivOf = (ds) => [(Math.min(...ds.map((d) => d.cx - d.rx)) + Math.max(...ds.map((d) => d.cx + d.rx))) / 2, ds.reduce((a, d) => a + d.cz, 0) / ds.length];
 
   // ---------- the model: districts and one record per device ----------
   let recs = new Map(), dists = [], order = [], labTop = null;   // labTop: the highest name's top at the last paint, from the scene's top (the map's fit)
@@ -141,8 +186,64 @@ export function createScene(root, feed, ctx, opt) {
         far = Math.max(far, ...row.map((d) => d.cz + d.rz));
       }
     });
+    if (homeT && ds.length) clearAtHome(ds, grow, keep);
     return ds;
   }
+  // Live's home looks down more than the frame's view, so its plains reach lower and higher on screen than the rows above
+  // allowed for. Seen from that home, each plain (its rim and glow), the network's name over it and the pools' names under their
+  // pools keep inside the host and clear of the cards (opt.keep), the point-of-view buttons with their hint, the 2D twin and the
+  // steps (opt.clear), and a network's name never sits on another network's plain. The plains are tried at their full size first:
+  // moved sideways and the rows further apart, then all a little smaller round the camera's pivot (as if seen from further
+  // away, down to 40 %). The largest size with a placement clear of the cards, the boxes and the edge is kept, with the fewest
+  // names on another plain at that size (the frame's view also allowed those); if no size is clear, the placement that touches least
+  // (fitSearch, at most FIT_MS). The answer is kept while the plains (to 4 %), the host and the boxes are the same, so a pick
+  // found for plains up to 4 % different, or other pool sizes, can be reused and a pool's name may then sit a few px off
+  let clearKey = '', clearPick = null;
+  function clearAtHome(ds, grow, keep) {
+    const boxes = [...keep.map((c) => ({ l: c.l - 8, r: c.r + 8, t: -1e9, b: c.b + 8 })), ...(opt.clear?.() || [])];
+    const home = { yaw: 0, tilt: homeT, k: 1, px: 0, pz: 0 }, was = ds.map((d) => ({ cx: d.cx, cz: d.cz, rx: d.rx, rz: d.rz, k: d.k }));
+    const pv = pivOf(ds), span = Math.max(...was.map((d) => d.cx + d.rx)) - Math.min(...was.map((d) => d.cx - d.rx));
+    const host = (p) => [ox + p[0] * sc, oy + p[1] * sc];
+    const put = ([f, e, dx]) => ds.forEach((d, i) => {
+      const o = was[i]; Object.assign(d, o); grow(d, f); d.cx = pv[0] + (o.cx - pv[0]) * f + dx * span; d.cz = pv[1] + (o.cz - pv[1]) * f * e;
+    });
+    const q4 = (v) => Math.round(Math.log(Math.max(1, Math.abs(v))) / 0.04) * Math.sign(v);   // the plains to 4 %: a new device rarely starts a new search
+    const key = JSON.stringify([was.map((o) => [o.cx, o.cz, o.rx].map(q4)), ds.map((d) => d.h ? d.h.gs.length : 0), W, H, ox | 0, oy | 0,
+      boxes.map((c) => [c.l, c.t, c.r, c.b].map(Math.round))]);
+    if (key === clearKey) { put(clearPick); return; }
+    const out = (a) => a.l < 24 || a.r > W - 24 || a.t < 4 || a.b > H - 8;
+    const meets = (a, c) => a.l < c.r && c.l < a.r && a.t < c.b && c.t < a.b;
+    const inside = (pts, x, y) => { let on = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [xi, yi] = pts[i], [xj, yj] = pts[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) on = !on; } return on; };
+    const touches = (ring, c) => ring.some((p) => p[0] > c.l && p[0] < c.r && p[1] > c.t && p[1] < c.b) || [[c.l, c.t], [c.r, c.t], [c.l, c.b], [c.r, c.b]].some(([x, y]) => inside(ring, x, y));
+    function bad() {                                         // what the plains and their names touch, seen from Live's home
+      const B = basis(home, pivOf(ds)), P = (x, z) => { const p = prjV(B, x, z); return p[2] > 0 ? host(p) : null; };
+      const rings = ds.map((d) => { const ring = []; for (let a = 0; a < 32; a++) { const t = a / 32 * Math.PI * 2, p = P(d.cx + Math.cos(t) * d.rx * 1.06, d.cz + Math.sin(t) * d.rz * 1.06); if (p) ring.push(p); } return ring; });
+      const rb = rings.map((ring) => (ring.length ? { l: Math.min(...ring.map((p) => p[0])), r: Math.max(...ring.map((p) => p[0])), t: Math.min(...ring.map((p) => p[1])), b: Math.max(...ring.map((p) => p[1])) } : null));
+      const near = (j, c) => rb[j] && meets(rb[j], c) && touches(rings[j], c);   // the outline test only where the boxes meet
+      let c = 0, l = 0;                                      // c: cards, boxes and the host's edge; l: names on another plain
+      ds.forEach((d, i) => {
+        const ring = rings[i];
+        if (ring.length < 32) { c += 1; return; }
+        const top = rb[i].t, m = (rb[i].l + rb[i].r) / 2;
+        if (out(rb[i])) c += 1;
+        c += boxes.filter((b) => near(i, b)).length;
+        const name = { l: m - 110, r: m + 110, t: top - 100, b: top };   // the network's name, just over the rim
+        c += boxes.filter((b) => meets(name, b)).length + (out(name) ? 1 : 0); l += rings.filter((o, j) => j !== i && near(j, name)).length;
+        for (const h of d.h ? d.h.gs : []) {                 // each pool's name, just under the pool
+          const [cx, cz, r] = hoodAt(d, h), q = [0, 1, 2, 3].map((k) => P(cx + Math.cos(k * Math.PI / 2) * r, cz + Math.sin(k * Math.PI / 2) * r * HZ)).filter(Boolean);
+          if (!q.length) continue;
+          const x = (Math.min(...q.map((p) => p[0])) + Math.max(...q.map((p) => p[0]))) / 2, y = Math.max(...q.map((p) => p[1])) + 4, lab = { l: x - 75, r: x + 75, t: y, b: y + 34 };
+          c += boxes.filter((b) => meets(lab, b)).length + (out(lab) ? 1 : 0);
+        }
+      });
+      return [c, l];
+    }
+    const F = [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4], E = ds.length > 1 ? [1, 1.25, 1.5] : [1];
+    const DX = [0, -0.08, 0.08, -0.16, 0.16, -0.24, 0.24, -0.32, 0.32];
+    const { at } = fitSearch(F, E, DX, (at) => { put(at); return bad(); }, FIT_MS);
+    clearKey = key; clearPick = at; put(clearPick);
+  }
+
 
   function sync() {
     const s = feed.state;
@@ -159,7 +260,7 @@ export function createScene(root, feed, ctx, opt) {
       const list = d.h ? d.h.gs.flatMap((g) => g.list) : d.n.devices.slice().sort(byFound);
       list.forEach((v, i) => {
         let r = d.k * Math.sqrt(i + 0.5), a = i * 2.39996 + d.i, cx = d.cx, cz = d.cz;
-        if (at) { const [g, j] = at.get(v); r = q * 0.95 * Math.sqrt(j + 0.5); a = j * 2.39996; cx = d.cx + g.u * q; cz = d.cz + g.w * q * HZ; }
+        if (at) { const [g, j] = at.get(v); r = q * 0.95 * g.sp * Math.sqrt(j + 0.5); a = j * 2.39996; cx = d.cx + g.u * q; cz = d.cz + g.w * q * HZ; }
         const mk = M.deviceMark(v), status = M.deviceStatus(v, s);
         const lit = status !== 'fragile' && (mk.level !== 'none' || status === 'done');
         next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, status, lit,
@@ -171,7 +272,7 @@ export function createScene(root, feed, ctx, opt) {
     const done = s.stages?.filter((st) => st.state === 'done').length || 0;
     if (opt.hoods && stepsDone != null && done > stepsDone) rippleAt = performance.now();   // a step finished: a ripple rolls out (drawn only while alive)
     stepsDone = done;
-    if (dists.length) piv = [(Math.min(...dists.map((d) => d.cx - d.rx)) + Math.max(...dists.map((d) => d.cx + d.rx))) / 2, dists.reduce((a, d) => a + d.cz, 0) / dists.length];
+    if (dists.length) piv = pivOf(dists);
     aim();
     order = dists.flatMap((d) => [...recs.values()].filter((r) => r.d === d).map((r) => r.id));
     if (foc && !recs.has(foc)) foc = null;
@@ -459,7 +560,7 @@ export function createScene(root, feed, ctx, opt) {
   let camRaf = 0, twRaf = 0, skipClick = false, drag = null, pinch0 = 0;
   const pts = new Map();
   let camLast = 0;
-  const viewName = () => Object.keys(VIEWS).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VIEWS[n][q]) < 1e-3)) || null;
+  const viewName = () => Object.keys(VW).find((n) => ['yaw', 'tilt', 'k'].every((q) => Math.abs(cam[q] - VW[n][q]) < 1e-3)) || null;
   function look() {                                          // a camera frame, at most 30 a second (CAM_MS); a change that comes sooner waits for the next one
     if (camRaf) return;
     const frame = (now) => { if (now - camLast < CAM_MS) { camRaf = requestAnimationFrame(frame); return; } camRaf = 0; camLast = now; paint(); labels(); };
@@ -484,7 +585,7 @@ export function createScene(root, feed, ctx, opt) {
     step(t0);
   }
   const view = {
-    go(name) { if (!opt.camera) return; goTo(name === 'reset' ? { ...VIEWS.overview, px: 0, pz: 0 } : VIEWS[name] || VIEWS.overview); },
+    go(name) { if (!opt.camera) return; goTo(name === 'reset' ? { ...VW.overview, px: 0, pz: 0 } : VW[name] || VW.overview); },
     zoom(f) { if (opt.camera) { cancelAnimationFrame(twRaf); setCam({ k: cam.k * f }); } },
     turn(da) { if (opt.camera) { cancelAnimationFrame(twRaf); setCam({ yaw: cam.yaw + da }); } },
     name: viewName,
