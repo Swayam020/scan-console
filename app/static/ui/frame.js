@@ -340,6 +340,9 @@ const worstNotDone = (st, v) => { const mk = deviceMark({ ...v, vulns: [] });
 // SHOULD 1: a merged device's other address is probed, so the clause is about a fragile address, not the device.
 const FRAGILE_CVE_WHY = 'This device is marked fragile (on the site\'s fragile list or judged fragile by the scanner), and this console sends a fragile address no version probe. These match a software version read another way: on another address merged into this device, in an imported scan, or before the address was marked fragile.';
 const fragileCves = (v, rows) => (rows.length ? `<h3>Known vulnerabilities on a fragile device (${rows.length})</h3>${LAN ? '' : `<p class="steel">${FRAGILE_CVE_WHY}</p>`}<ul class="cve-list">${rows.map((r) => { const ci = cveInfo(r.cve), what = productOf(v, r); return `<li><div class="row">${sevMark(levelOf(r.cvss))}<button class="mono linkish" data-cve="${esc(r.cve)}">${esc(r.cve)}</button><span class="muted mono">CVSS ${Number(r.cvss).toFixed(1)}</span>${r.kev ? kevTag() : ''}</div>${ci.title !== r.cve ? `<p>${esc(ci.title)}</p>` : ''}<div class="row">${conf(r)}<span class="conf">On a fragile device</span><span class="muted" style="font-size:var(--fs-xs)">· ${what ? `${esc(what)} on port` : 'port'} <span class="mono">${portText(r.port)}</span></span></div></li>`; }).join('')}</ul>` : '');
+// sweep 2 #26 (28 Nov): the class word "Printer or camera" sat above "Type: Camera or recorder"; an identified printer or camera's
+// chip names its own type (the Type row's word), so the two agree. Every other class's word is a generic of its type already.
+const chipWord = (v) => (classOf(v) === 'iot' && v.role && v.role !== 'unknown' ? roleLabel(v) : clsOf(classOf(v)).one);
 function openDevice(id) {
   const v = feed.device(id); if (!v) return;
   selected = id; viz?.highlight?.(id);
@@ -354,7 +357,7 @@ function openDevice(id) {
   const addr = [nameOf(v) !== v.ip ? v.ip : '', also.length ? `also ${also.join(', ')}` : ''].filter(Boolean).join(' · ');
   openDrawer(`
     <div class="drawer-h"><div>
-      <div class="chip">${svgIcon(classOf(v))}${esc(clsOf(classOf(v)).one)}${v.role_provisional ? ' · type may still change' : ''}</div>
+      <div class="chip">${svgIcon(classOf(v))}${esc(chipWord(v))}${v.role_provisional ? ' · type may still change' : ''}</div>
       <h2 id="drawer-title" style="margin-top:8px">${esc(nameOf(v))}</h2>
       ${addr ? `<div class="mono steel" style="font-size:var(--fs-sm)">${esc(addr)}</div>` : ''}</div>
       <button class="close" aria-label="Close the device detail">×</button></div>

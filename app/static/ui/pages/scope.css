@@ -58,3 +58,8 @@
 .pg-scope .scp-probe.no { color: var(--faint); text-decoration: line-through; }
 
 @media (max-width: 1180px) { .pg-scope .scp-strip { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); } .pg-scope .scp-stat { border-bottom: 1px solid var(--rule); } .pg-scope .scp-cols, .pg-scope .scp-pair { grid-template-columns: minmax(0, 1fr); } }
+
+/* sweep 2 #25: the plain reason, the engine's full one a tap away */
+.pg-scope .scp-why summary { cursor: pointer; }
+.pg-scope .scp-why[open] summary { margin-bottom: 2px; }
+.pg-scope .scp-why .small { display: block; overflow-wrap: anywhere; }

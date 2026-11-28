@@ -96,16 +96,27 @@ def test_8_the_scope_carries_each_auto_fragile_why(tmp_path):
         "192.0.2.250": {"signature": "zz-sig", "why": "TCP 554 open"}, "192.0.2.251": {"signature": "zz-sig", "why": "zz-maker"}}))
     scope = _snap(tmp_path, run_dir)["scope"]
     assert scope["fragile_why"] == {"192.0.2.250": "TCP 554 open", "192.0.2.251": "zz-maker"}
+    assert scope["fragile_sig"] == {"192.0.2.250": "zz-sig", "192.0.2.251": "zz-sig"}       # sweep 2 #25: beside the whys
     _edit(run_dir / "run.json", lambda r: r.update(auto_fragile=["zz-not-a-dict"]))
     assert _snap(tmp_path, run_dir)["scope"]["fragile_why"] is None
+    assert _snap(tmp_path, run_dir)["scope"]["fragile_sig"] is None
     lan = lan_view(_snap(tmp_path, run_dir, lan=True))
-    assert "fragile_why" not in lan["scope"]                           # the client view gets nothing new
+    assert "fragile_why" not in lan["scope"] and "fragile_sig" not in lan["scope"]   # the client view gets nothing new
 
 
 def test_8_no_record_no_why(tmp_path):
     run_dir, _ = ui_fixture.plant(tmp_path, "full")
     _edit(run_dir / "run.json", lambda r: r.pop("auto_fragile", None))
     assert _snap(tmp_path, run_dir)["scope"]["fragile_why"] == {}
+    assert _snap(tmp_path, run_dir)["scope"]["fragile_sig"] == {}
+
+
+def test_25_the_signatures_are_sent_only_when_every_entry_names_one(tmp_path):
+    run_dir, _ = ui_fixture.plant(tmp_path, "full")
+    _edit(run_dir / "run.json", lambda r: r.update(auto_fragile={
+        "192.0.2.250": {"signature": "camera-ports", "why": "TCP 554 open"}, "192.0.2.251": {"signature": " ", "why": "zz-maker"}}))
+    scope = _snap(tmp_path, run_dir)["scope"]
+    assert scope["fragile_why"] == {"192.0.2.250": "TCP 554 open", "192.0.2.251": "zz-maker"} and scope["fragile_sig"] is None
 
 
 # --- #16: a free run's D-24a authorisation --------------------------------------------------------------
@@ -167,9 +178,12 @@ def test_8_the_scope_page_shows_the_why_only_when_the_feed_carries_it():
     js = (UI / "pages" / "scope.js").read_text()
     assert "const whys = sc.fragile_why && typeof sc.fragile_why === 'object' && !Array.isArray(sc.fragile_why) ? sc.fragile_why : null;" in js
     assert "<th>Kind</th>${whys ? '<th>Why fragile</th>' : ''}<th>Probes</th>" in js
-    assert "(whys ? `<td>${whyOf(v) ? esc(whyOf(v)) : '<span class=\"steel\">On the site\\'s fragile list</span>'}</td>` : '')" in js
+    assert ("(whys ? `<td>${whyOf(v) ? `<details class=\"scp-why\"><summary>${esc(plainOf(v))}</summary><span class=\"small steel\">"
+            "${esc(whyOf(v))}</span></details>` : '<span class=\"steel\">On the site\\'s fragile list</span>'}</td>` : '')") in js
     assert "[v.ip, ...(v.record?.ips || [])].find((i) => typeof whys[i] === 'string')" in js
-    assert "<td>${esc(roleLabel(v))}</td>${whyCell(v)}<td>" in js
+    assert "<td>${esc(kindOf(v))}</td>${whyCell(v)}<td>" in js
+    assert "if (e.target.closest('.scp-why')) { e.stopPropagation(); return; } const tr" in js   # a tap opens the reason, not the drawer
+    assert "const onKey = (e) => { if (e.target.closest('.scp-why')) return; const tr" in js
 
 
 # --- #16 on the page: settings.js run in node on fake feeds (the harness of tests/test_ui_settings_static.py) ---
@@ -245,7 +259,7 @@ for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const devs = c.devices.map((d) => ({ service: 'lan', ports: [], ...d }));
   const feed = { meta: { scope_known: true, scope: c.scope, run: {} }, state: { phase: { live: false }, stages: [], run: { state: 'done' } },
                  devices: () => devs, on: () => () => {} };
-  const host = { innerHTML: '', addEventListener() {}, removeEventListener() {} };
+  const host = { innerHTML: '', addEventListener() {}, removeEventListener() {}, querySelectorAll() { return []; } };
   const ctx = { lan: false, openDevice() {}, ui: { esc, fmt: String, fmtTime: () => '', nameOf: (d) => d.id, roleLabel: () => 'Not identified yet' } };
   mount(host, feed, ctx).destroy();
   const h = host.innerHTML, t = h.indexOf('<table class="t scp-t">');
@@ -256,15 +270,29 @@ console.log(JSON.stringify(out));
 """
 
 MERGED = {"id": "192.0.2.200", "ip": "192.0.2.200", "fragile": True, "record": {"ips": ["192.0.2.200", "192.0.2.201"]}}
-LISTED = {"id": "192.0.2.210", "ip": "192.0.2.210", "fragile": True, "record": {"ips": ["192.0.2.210"]}}
+LISTED = {"id": "192.0.2.210", "ip": "192.0.2.210", "fragile": True, "record": {"ips": ["192.0.2.210"]}, "role": "unknown",
+          "vendor": "Example <Networks>"}
+PRIV = {"id": "192.0.2.211", "ip": "192.0.2.211", "fragile": True, "record": {"ips": ["192.0.2.211"]}, "role": "unknown",
+        "vendor": "Private MAC (randomized)"}
+UNK = {"id": "192.0.2.212", "ip": "192.0.2.212", "fragile": True, "record": {"ips": ["192.0.2.212"]}, "vendor": "Unknown vendor"}
+NAMED = {"id": "192.0.2.220", "ip": "192.0.2.220", "fragile": True, "record": {"ips": ["192.0.2.220"]}, "role": "camera",
+         "vendor": "Example Cameras"}
+BGP = {"id": "192.0.2.230", "ip": "192.0.2.230", "fragile": True, "record": {"ips": ["192.0.2.230"]}}
+NETM = {"id": "192.0.2.231", "ip": "192.0.2.231", "fragile": True, "record": {"ips": ["192.0.2.231"]}}
 SCOPE_CASES = {
     "why by the second address": {"devices": [MERGED, LISTED], "scope": {
         "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.210/32", "192.0.2.201/32"],
-        "fragile_why": {"192.0.2.201": "TCP 554 open"}}},
+        "fragile_why": {"192.0.2.201": "TCP 554 open"}, "fragile_sig": {"192.0.2.201": "camera-ports"}}},
+    "plain words": {"devices": [NAMED, BGP, NETM], "scope": {
+        "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.220/32", "192.0.2.230/32", "192.0.2.231/32"],
+        "fragile_why": {"192.0.2.220": "zz", "192.0.2.230": "TCP 179 open", "192.0.2.231": "zz-maker"},
+        "fragile_sig": {"192.0.2.220": "site-own-sig", "192.0.2.230": "network-bgp", "192.0.2.231": "network-maker"}}},
     "markup in a why": {"devices": [MERGED], "scope": {
         "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.200/32"], "fragile_why": {"192.0.2.200": "<i>zz</i>"}}},
     "no map": {"devices": [MERGED, LISTED], "scope": {
         "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.210/32", "192.0.2.201/32"], "fragile_why": None}},
+    "no maker": {"devices": [PRIV, UNK], "scope": {
+        "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.211/32", "192.0.2.212/32"], "fragile_why": None}},
 }
 
 
@@ -281,11 +309,31 @@ def test_8_scope_page_finds_the_why_by_any_address_and_draws_no_column_without_t
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["why by the second address"] == [["Device", "Kind", "Why fragile", "Probes"],
-                                                ["192.0.2.200", "Not identified yet", "TCP 554 open", "Ports only"],
-                                                ["192.0.2.210", "Not identified yet", "On the site's fragile list", "Ports only"]]
-    assert out["markup in a why"][1][2] == "&lt;i&gt;zz&lt;/i&gt;"
+                                                ["192.0.2.200", "Not identified yet", "Looks like a camera or recorderTCP 554 open", "Ports only"],
+                                                ["192.0.2.210", "Network card by Example &lt;Networks&gt;", "On the site's fragile list", "Ports only"]]
+    assert out["markup in a why"][1][2] == "Judged fragile by the scanner&lt;i&gt;zz&lt;/i&gt;"     # no signature sent: the plain fallback (cell text: summary + reason)
     assert out["no map"] == [["Device", "Kind", "Probes"], ["192.0.2.200", "Not identified yet", "Ports only"],
-                             ["192.0.2.210", "Not identified yet", "Ports only"]]
+                             ["192.0.2.210", "Network card by Example &lt;Networks&gt;", "Ports only"]]
+    pw = out["plain words"]
+    assert pw[1][1:3] == ["Not identified yet", "Judged fragile by the scannerzz"]   # a known role keeps its label; a site's own signature
+    assert pw[2][2] == "Looks like a routerTCP 179 open" and pw[3][2] == "Looks like network equipmentzz-maker"
+    assert [r[1] for r in out["no maker"][1:]] == ["Not identified yet", "Not identified yet"]   # review 322dc82b MUST 1: no maker named
+
+
+def test_25_every_shipped_fragile_signature_has_plain_words():
+    import re
+    import yaml
+    js = (UI / "pages" / "scope.js").read_text()
+    words = re.findall(r"\['([a-z-]+)', '([^']+)'\]", js[js.index("const SIG_WORDS = ["):js.index("]];", js.index("const SIG_WORDS = [")) + 2])
+    assert len(words) == 12
+    ids = [f["id"] for f in yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "rules.yml").read_text())["fragile"]]
+    first = {sid: next((w for pre, w in words if sid == pre or sid.startswith(f"{pre}-")), None) for sid in ids}
+    assert all(first.values()), first
+    assert first["embedded-ttl"] == "Answers ping like a router or small device" and first["network-bgp"] == "Looks like a router"   # longer ids first
+    assert first["network-maker"] == "Looks like network equipment" and first["embedded-telnet"] == "Looks like a small embedded device"
+    # review 322dc82b SHOULD 3: a re-render keeps an opened reason open (by the row's device id)
+    assert "const open = [...host.querySelectorAll('.scp-why[open]')].map((d) => d.closest('tr[data-dev]')?.dataset.dev).filter(Boolean);" in js
+    assert "if (open.includes(tr.dataset.dev)) tr.querySelector('.scp-why')?.setAttribute('open', '');" in js
 
 
 # --- the fragile CVE rows (pen 28 Nov, review f6a9506a FOLLOW-UP): frame.js's fragileCves, lifted from the source, run in node ---
@@ -362,3 +410,36 @@ def test_fragile_device_drawer_lists_them_and_marks_its_possible_rows():
     assert "${conf(r)}<span class=\"muted\" style=\"font-size:var(--fs-xs)\">· ${productOf(v, r) ? `${esc(productOf(v, r))} on port` : 'port'} <span class=\"mono\">${portText(r.port)}</span>" in od
     assert "${esc(productOf(v, r))} on port <span" not in js                              # no bare "· on port N" left
     assert js.count("fragileCves") == 2 and js.count("const fragileCves = (v, rows) =>") == 1   # defined once, drawn once
+
+
+# --- sweep 2 #26: the drawer chip agrees with the Type row (chipWord lifted from frame.js, run in node) ---
+
+CHIP_HARNESS = r"""
+const [, , src] = process.argv;
+const ONE = { iot: 'Printer or camera', server: 'Server', unknown: 'Device not identified yet' };
+const LABEL = { camera: 'Camera or recorder', printer: 'Printer', linux: 'Linux server' };
+const classOf = (v) => ({ camera: 'iot', printer: 'iot', linux: 'server' })[v.role] || 'unknown';
+const clsOf = (id) => ({ one: ONE[id] });
+const roleLabel = (v) => (v.role_label && v.role_label !== v.role ? v.role_label : LABEL[v.role] || 'Not identified yet');
+const chipWord = eval(`(() => { ${src}; return chipWord; })()`);
+console.log(JSON.stringify([{ role: 'camera' }, { role: 'printer' }, { role: 'printer', role_label: 'Office printer' }, { role: 'linux' },
+  { role: 'unknown' }, {}].map(chipWord)));
+"""
+
+
+@sts.needs_node
+def test_26_the_drawer_chip_names_a_printer_or_camera_by_its_own_type(tmp_path):
+    if sts.NODE is None:
+        pytest.fail(f"a node was found but does not run:\n{sts.NODE_BROKEN}")
+    js = (UI / "frame.js").read_text()
+    start = js.index("const chipWord = ")
+    src = js[start:js.index("\n", start)]
+    assert "<div class=\"chip\">${svgIcon(classOf(v))}${esc(chipWord(v))}${v.role_provisional" in js and js.count("chipWord") == 2   # defined once, used once
+    harness = tmp_path / "chip.mjs"
+    harness.write_text(CHIP_HARNESS)
+    path, env = sts.NODE
+    r = subprocess.run([path, str(harness), src], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == [
+        "Camera or recorder", "Printer", "Office printer",       # the Type row's own word
+        "Server", "Device not identified yet", "Device not identified yet"]   # other classes keep the class word

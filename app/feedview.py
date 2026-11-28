@@ -485,12 +485,17 @@ def _site_meta(sites_root: Path, site: str, status: dict | None) -> tuple[dict, 
         if isinstance(record, dict) else ({} if record is None else None)
     if why and not all(isinstance(ip, str) and isinstance(w, str) and w.strip() for ip, w in why.items()):
         why = None
+    # sweep 2 #25 (28 Nov): the signature each host matched (its id), so the page can say it in plain words; sent only beside
+    # a valid why map and only when every entry names one (else None: the page falls back to the plain word for "judged")
+    sig = {ip: r.get("signature") for ip, r in record.items()} if why else ({} if why == {} else None)
+    if sig and not all(isinstance(g, str) and g.strip() for g in sig.values()):
+        sig = None
     try:
         loaded = load_site(site, sites_root)
         scope = loaded.scope()
         scope_out = {"allow": [str(n) for n in scope.allow], "deny": [str(n) for n in scope.deny],
                      "fragile": [str(n) for n in scope.fragile] + [f"{ip}/32" for ip in auto],
-                     "fragile_why": why}
+                     "fragile_why": why, "fragile_sig": sig}
         site_out = {"id": site, "display_name": loaded.display_name or site,
                     "timezone": loaded.timezone}
     except (SiteError, OSError, ValueError):
