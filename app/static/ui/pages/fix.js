@@ -28,12 +28,13 @@ export function mount(host, feed, ctx) {
 
   function render() {
     const d = planData(feed, model, filter);
-    const { s, items, info, ranRan, fragile, shownItems, cnt } = d;
+    const { s, items, info, ranRan, fragile, fragileInPlan, shownItems, cnt } = d;
     const sw = said(ctx);   // SAFETY T08b (r2): while a Stop is out (not confirmed, or stopping), no stopped / ended words and no run-again
     const k = { model, ui, where: where(), sw, he: heldEnd(ctx) };   // r6 (NEXT 164): he, the end word held until the first slot read
     const notes = [];
     if (!ranRan && !s.phase.live) notes.push(`${model.capFirst(whyNot(ctx, model, s))}, so only findings are ranked here. Devices that were not checked are not shown as fine.`);
-    if (fragile) notes.push(`${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`);
+    if (fragile) notes.push(!fragileInPlan ? `${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no fixes are listed for ${fragile === 1 ? 'it' : 'them'}.`
+      : `${plural(fragile, 'fragile device was', 'fragile devices were')} not probed, on purpose, so no vulnerability fixes are listed for ${fragile === 1 ? 'it' : 'them'}. ${fragileInPlan === fragile ? (fragile === 1 ? 'It is' : `All ${fragile} are`) : `${fragileInPlan} ${fragileInPlan === 1 ? 'is' : 'are'}`} in the plan only through what ${fragileInPlan === 1 ? 'its open ports show' : 'their open ports show'}.`);
     const html = `<div class="fx-grid"><div class="fx-main">${view.head(d, k)}
       ${notes.length ? `<div class="fx-notes">${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
       <section class="fx-plan" aria-label="The plan"><div class="panel-h"><h2>The plan</h2><div class="seg" role="group" aria-label="Show">
@@ -62,14 +63,15 @@ export function mount(host, feed, ctx) {
 export function planData(feed, model, filter) {
   const s = feed.state, items = buildPlan(feed, model), info = items.info;
   const all = new Set(); items.forEach((it) => it.devs.forEach((_, id) => all.add(id)));
-  const ranRan = model.matchingRan(s), fragile = feed.devices().filter((v) => v.fragile).length;
+  const ranRan = model.matchingRan(s), fragileIds = feed.devices().filter((v) => v.fragile).map((v) => v.id), fragile = fragileIds.length;
+  const fragileInPlan = fragileIds.filter((id) => all.has(id)).length;   // item 4 #6: a finding from its port listing still reaches a fragile device
   const kevN = items.filter((x) => x.kev).length;
   // cumulative reach of the first fixes
   const top = items.slice(0, 6), seen = new Set(), steps = top.map((it) => { let add = 0; it.devs.forEach((_, id) => { if (!seen.has(id)) { seen.add(id); add++; } }); return { it, add, cum: seen.size }; });
   const total = all.size || 1;
   const shownItems = items.filter((x) => filter === 'all' || (filter === 'kev' && x.kev) || (filter === 'finding' && x.kind === 'finding') || (filter === 'vuln' && x.kind === 'vuln'));
   const cnt = (f) => items.filter((x) => f === 'kev' ? x.kev : x.kind === f).length;
-  return { s, items, info, all, ranRan, fragile, kevN, steps, total, shownItems, cnt };
+  return { s, items, info, all, ranRan, fragile, fragileInPlan, kevN, steps, total, shownItems, cnt };
 }
 
 const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
@@ -90,7 +92,7 @@ export const view = {
     const kev = d.ranRan && d.kevN ? ` ${numWord(d.kevN)} ${d.kevN === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use: start at the top.` : '';
     return `<p class="fx-kicker">Fix first · ${esc(k.where)}${end ? ` · <b class="fx-end">${esc(end)}</b>` : ''}</p>
       <h1 class="fx-h">${n ? `<span class="hl">${esc(first)}</span>` : esc(first)}</h1>
-      <p class="fx-sub">One ranked plan: confirmed problems first, known-exploited ones at the top, with what to do and how many devices each fix reaches.${esc(kev)}</p>`;
+      <p class="fx-sub">One ranked plan: known-exploited first, then by level, confirmed before not confirmed, with what to do and how many devices each fix reaches.${esc(kev)}</p>`;
   },
   // "Why these": the plan's three figures, how far the first fixes reach, and the two ways on
   why(d, k) {
