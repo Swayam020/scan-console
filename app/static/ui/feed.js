@@ -165,12 +165,13 @@ export function createFeed({ snapshot }) {
       const word = c?.word;
       if (!word || word === 'checked') continue;
       const label = AREA_LABELS[area] || area;
-      if (word === 'recorded by an import') { out.push({ kind: 'import', area, text: `${label}: recorded by an import. ${c.reason || 'From an imported scan file, not a scan this console ran.'}` }); continue; }
+      // why (ui-1, frame.js bare()): on every area note, exactly the reason appended to text after its space, or null when none was
+      if (word === 'recorded by an import') { const why = c.reason || 'From an imported scan file, not a scan this console ran.'; out.push({ kind: 'import', area, text: `${label}: recorded by an import. ${why}`, why }); continue; }
       if (area === 'agent' && word === 'not checked in this scan') continue;     // the SIEM is optional: not connected is expected, not a gap
       // demo walk B14: a file the console could not read is named in the analyst's reason (feedview _problem: "inventory.json is
       // missing"); the notes reach the client's pages (Reports, the frame's note), so they say it as feedview.PLAIN_REASON does
       const why = c.state === 'missing' || c.state === 'unreadable' ? FILE_WHY : c.reason;
-      out.push({ kind: word === 'partly checked' ? 'partial' : 'not-checked', area, text: `${label}: ${word}.${why ? ` ${why}` : ''}` });
+      out.push({ kind: word === 'partly checked' ? 'partial' : 'not-checked', area, text: `${label}: ${word}.${why ? ` ${why}` : ''}`, why: why || null });
     }
     return out;
   }
