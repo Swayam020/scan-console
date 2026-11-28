@@ -501,10 +501,10 @@ export function mount(host, ctx) {
   const steps = host.querySelector('.sc-steps-host'), body = host.querySelector('.sc-body');
   let timer = null, seq = 0, gone = false, headFor;   // headFor: the answer whose authorise screen last took the focus (K4)
   // UI polish item 2, A Horizon (Swayam's pick 28 Nov): only the start screen and "Checking this machine's network" (.sc-hz)
-  // (relative import: the same file as /static/ui/analyst/scan/horizon.js, under test_static_ui's IMPORT_OK rule)
   // centre over the empty night landscape; every other screen (Confirm, authorise, running, stopping, errors) is drawn as
   // before, with no backdrop. horizon.js is loaded on its own like the Advanced form, so a broken one can never take this page
   // or its button down: it only decorates, reads no scan state and draws no device, number or address.
+  // (relative import: the same file as /static/ui/analyst/scan/horizon.js, under test_static_ui's IMPORT_OK rule)
   const sc = host.querySelector('.sc-page');
   let horizon = null, hzLoad = null;
   function backdrop(el) {

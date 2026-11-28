@@ -59,6 +59,7 @@ def test_the_backdrop_is_decoration_only():
     # motion: never with "reduce motion" or a hidden tab; at most 24 frames a second; destroy() takes everything away
     assert "const moving = () => !gone && !rm?.matches && !document.hidden && (fast || performance.now() < restAt);" in hz
     assert "REST_MS = 60000" in hz                                            # the idle start screen comes to rest after a minute
+    assert "if (sky && sky.width === cv.width && sky.height === cv.height) return;" in hz   # the sky is rebuilt only on a new size
     assert "FRAME_MS = 1000 / 24;" in hz and "if (now - last >= FRAME_MS)" in hz
     d = hz[hz.index("destroy() {"):]
     for part in ("cancelAnimationFrame(raf)", "ro?.disconnect()", "document.removeEventListener('visibilitychange', onVis)",

@@ -25,7 +25,9 @@ export function mountHorizon(host) {
     W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height));
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // the sky does not move: drawn once per size into its own canvas, then copied each frame
+    // the sky does not move: drawn once per size into its own canvas, then copied each frame (kept while the size holds:
+    // set() comes once a second while checking, fix-round SHOULD)
+    if (sky && sky.width === cv.width && sky.height === cv.height) return;
     sky = document.createElement('canvas'); sky.width = cv.width; sky.height = cv.height;
     const k = sky.getContext('2d'), cx = W / 2; k.setTransform(dpr, 0, 0, dpr, 0, 0);
     const bg = k.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#03050B'); bg.addColorStop(Math.min(1, (HOR + 12) / H), '#071028');
