@@ -629,7 +629,7 @@ def test_uip_item1_the_menu_is_forgiving():
     assert ("if (openGroup === b.dataset.group && pinned) closeMenu(); else { openMenu(b.dataset.group); pinned = true; } });") in w
     assert "openMenu(b.dataset.group, true); pinned = true; } });" in w                       # ArrowDown pins too
     # back on the open menu's label: the pending close is dropped; another label waits (no open on a pass over the band)
-    assert "clearTimeout(openTimer); if (openGroup === k) { clearTimeout(closeTimer); return; }" in w
+    assert "clearTimeout(openTimer); clearTimeout(closeTimer); if (openGroup === k) return;" in w
     over = w[w.index("nav.addEventListener('pointerover'"):w.index("document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]'))")]
     assert "openMenu(" not in over and over.count("hoverOpen(") == 1                    # the hover opens only through the wait
     # leaving: off every label drops a pending open; a pinned menu, or one the pointer went into, stays
@@ -646,7 +646,13 @@ def test_uip_item1_the_menu_is_forgiving():
                   "window.addEventListener('resize', () => closeMenu());"):
         assert close in frame, close
     # a redraw of the open menu (renderNav on every live poll) keeps the keyboard on its link
-    o = frame[frame.index("function openMenu(k, focusFirst = false) {"):frame.index("function closeMenu(refocus = false) {")]
-    assert "clearTimeout(closeTimer); clearTimeout(openTimer);" in o
-    assert "const keep = k === openGroup ? [...menu.querySelectorAll('a')].indexOf(document.activeElement) : -1; openGroup = k;" in o
-    assert "else if (keep >= 0) menu.querySelectorAll('a')[keep]?.focus({ preventScroll: true });" in o
+    o = frame[frame.index("function openMenu(k, focusFirst = false, redraw = false) {"):frame.index("function closeMenu(refocus = false) {")]
+    # review fde177a6 MUST-2: the poll's redraw leaves the timers and the pin alone; MUST-1: a new group opens unpinned
+    assert "if (openGroup) openMenu(openGroup, false, true);\n}" in frame
+    assert "if (!redraw) { clearTimeout(closeTimer); clearTimeout(openTimer); if (k !== openGroup) pinned = false; }" in o
+    assert o.count("clearTimeout(") == 2 and o.count("pinned") == 1
+    assert "openMenu(" not in frame[frame.index("function renderNav() {"):frame.index("function openMenu(")].replace("openMenu(openGroup, false, true)", "")
+    # SHOULD-2: the keyboard stays on the same link by its href, and only when it was in the menu
+    assert ("const keep = k === openGroup && menu.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null; "
+            "openGroup = k;") in o
+    assert "else if (keep) [...menu.querySelectorAll('a')].find((a) => a.getAttribute('href') === keep)?.focus({ preventScroll: true });" in o

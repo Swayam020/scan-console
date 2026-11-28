@@ -163,21 +163,23 @@ function renderNav() {
   const cur = hereId();
   $('#nav').innerHTML = `<a class="nv-ov" href="#/home"${cur === 'home' ? ' aria-current="page"' : ''}>Overview</a>${NAV.map((g) => { const on = g.tabs.find((t) => t.id === cur);
     return `<button type="button" class="nv-g${on ? ' on' : ''}" data-group="${g.group}" aria-expanded="${openGroup === g.group}" aria-controls="nv-menu">${g.label}${on ? `<span class="cur">${esc(on.label)}</span>` : ''}${CARET}</button>`; }).join('')}`;
-  if (openGroup) openMenu(openGroup);
+  if (openGroup) openMenu(openGroup, false, true);
 }
 // one menu at a time, hung 6 px under its label (fixed, so the band's overflow never clips it); it closes on a pick, Escape,
 // a click outside, leaving it with the pointer (unless pinned), a resize and every route change. A redraw of the open menu
-// (renderNav on every live poll) keeps the keyboard on the link it was on.
-function openMenu(k, focusFirst = false) {
+// (renderNav on every live poll) keeps the keyboard on the link it was on (by its href) and leaves the timers and the pin as
+// they are (review MUST-2: a poll must not cancel a pending close). A new group opens unpinned (MUST-1: a hover from a clicked
+// menu to the next one does not carry the pin over; the click and ArrowDown handlers pin after this call).
+function openMenu(k, focusFirst = false, redraw = false) {
   const g = NAV.find((x) => x.group === k), btn = $(`.nv-g[data-group="${k}"]`), menu = $('#nv-menu'); if (!g || !btn || !menu) return;
-  clearTimeout(closeTimer); clearTimeout(openTimer);
-  const keep = k === openGroup ? [...menu.querySelectorAll('a')].indexOf(document.activeElement) : -1; openGroup = k;
+  if (!redraw) { clearTimeout(closeTimer); clearTimeout(openTimer); if (k !== openGroup) pinned = false; }
+  const keep = k === openGroup && menu.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null; openGroup = k;
   menu.innerHTML = menuHTML(g, hereId()); menu.hidden = false;
   const r = btn.getBoundingClientRect();
   menu.style.top = `${Math.round(r.bottom + 6)}px`;
   menu.style.left = `${Math.round(Math.max(8, Math.min(r.left - 8, innerWidth - menu.offsetWidth - 8)))}px`;
   document.querySelectorAll('.nv-g').forEach((b) => b.setAttribute('aria-expanded', String(b === btn)));
-  if (focusFirst) menu.querySelector('a')?.focus(); else if (keep >= 0) menu.querySelectorAll('a')[keep]?.focus({ preventScroll: true });
+  if (focusFirst) menu.querySelector('a')?.focus(); else if (keep) [...menu.querySelectorAll('a')].find((a) => a.getAttribute('href') === keep)?.focus({ preventScroll: true });
 }
 function closeMenu(refocus = false) {
   clearTimeout(closeTimer); clearTimeout(openTimer); if (!openGroup) return;
@@ -195,7 +197,7 @@ function wireNav() {
   // hover intent: asked on the way in, checked again when the wait ends (the Stop confirm may have opened meanwhile)
   const hoverOpen = (k) => { if (openGroup !== k && !stopPop()) openMenu(k); };
   nav.addEventListener('pointerover', (e) => { const b = e.target.closest('.nv-g'); if (!b || e.pointerType !== 'mouse') return; const k = b.dataset.group;
-    clearTimeout(openTimer); if (openGroup === k) { clearTimeout(closeTimer); return; }
+    clearTimeout(openTimer); clearTimeout(closeTimer); if (openGroup === k) return;   // NIT-2: on any label a pending close waits (no shut-then-open flash)
     if (!stopPop()) openTimer = setTimeout(() => hoverOpen(k), openGroup ? NAV_SWITCH_MS : NAV_OPEN_MS); });
   document.addEventListener('click', (e) => { if (e.target.closest('[data-stop-open]')) closeMenu(); }, true);
   const later = (e) => { if (e.pointerType !== 'mouse') return; const to = e.relatedTarget;
