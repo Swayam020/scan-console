@@ -87,3 +87,14 @@ def test_services_table_fits_a_phone():
     phone = css[css.index("@media (max-width: 560px) {"):]
     assert ".pg-services .sv-t th, .pg-services .sv-t td { padding-left: 6px; padding-right: 6px; white-space: normal; }" in phone
     assert ".pg-services .sv-t td:first-child { overflow-wrap: anywhere; }" in phone
+
+
+def test_changes_no_baseline_points_to_history():
+    """item 4 #4 (real run): Changes said no earlier scan could be used while History listed and compared the two 26 Nov scans
+    (the engine's baseline rule refused them: a failed report stage). The page points to History's compare when an earlier
+    finished scan is listed; it claims no reason (the run list carries none)."""
+    ch = (UI / "pages" / "changes.js").read_text()
+    assert "const listed = earlier.some((r) => ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'].includes(r.state));" in ch
+    assert "${listed ? ' History lists the earlier scans and compares two finished ones: <a href=\"#/history\">open History</a>.' : ''}" in ch
+    hi = (UI / "pages" / "history.js").read_text()
+    assert "const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];" in hi   # same list as History's
