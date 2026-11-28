@@ -6,7 +6,7 @@
 // Item: { key, kind: 'finding'|'vuln', level, kev, sure, title, action, text (what to do), devs: Map(id -> short name), cves: Set, ...(prods, rows) }
 // buildPlan(feed, model) returns the ranked array; the array's `.info` holds the info-level findings (not problems on their own).
 export function buildPlan(feed, model) {
-  const { levelOf, honesty, LEVEL_RANK, fixFor, fixTarget, clientText, nameOf } = model;
+  const { levelOf, honesty, LEVEL_RANK, fixFor, fixTarget, clientText, nameOf, FIX_LINE, FIX_LINE_MANY } = model;
   const rankOf = (l) => LEVEL_RANK[l] ?? 0;
   const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
     const s = feed.state, byKey = new Map(), info = new Map();
@@ -33,6 +33,7 @@ export function buildPlan(feed, model) {
     const items = [...byKey.values()];
     for (const it of items) if (it.kind === 'vuln') {
       const pr = [...it.prods], n = it.cves.size;
+      if (n > 1 && it.text === FIX_LINE) it.text = FIX_LINE_MANY;   // item 4 #23: '76 known vulnerabilities' never reads 'fixes this CVE'
       it.title = `${pr.length ? pr.slice(0, 2).join(' and ') + (pr.length > 2 ? ` and ${pr.length - 2} more` : '') : 'Affected software'}: ${plural(n, 'known vulnerability', 'known vulnerabilities')}`;
     }
     const tier = (x) => (x.kev && x.sure ? 1 : x.sure && rankOf(x.level) >= 3 ? 2 : x.kev ? 3 : 4);
