@@ -157,7 +157,8 @@ def test_t08b_home():
     assert "const anyHeld = () => (ctx.sites || []).some((s) => held(s, finished(s)[0]));" in h
     # MUST-4: no "Scan this network" while a Stop is out; r6: nor before the first slot read answers (actionsOff)
     assert "${ctx.lan || actionsOff(ctx) ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in h
-    assert h.count("data-scan-now") == 1
+    # one button only; item 10 (50b05f76): the other mention is the mirror's selector, which copies #scan-btn's off state onto it
+    assert h.count("data-scan-now") == 2 and h.count("data-scan-now>") == 1 and h.count("host.querySelectorAll('[data-scan-now]')") == 1
     assert "const unslot = readSlot(ctx, () => { last = ''; render(); });" in h and "destroy() { unslot(); " in h
     assert "stopChanged() { last = ''; render(); unslot.again(); }" in h
 
