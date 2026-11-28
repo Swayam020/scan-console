@@ -368,8 +368,9 @@ export function createScene(root, feed, ctx, opt) {
   function wake() { if (!aliveRaf && moving()) aliveRaf = requestAnimationFrame(alive); }
   function alive(now) {
     aliveRaf = 0;
-    if (!moving()) { if (!raf && !pending) paint(); return; }   // the last frame is the still one
-    if (now - aliveLast >= ALIVE_MS) { aliveLast = now; paint(); }
+    if (!moving()) { paint(); return; }                      // the last frame is the still one, at once (final read SAFETY NIT)
+    // a moving camera paints its own frames (look(), 30 a second): the idle loop adds none then, so all frames stay at most 30 a second
+    if (now - aliveLast >= ALIVE_MS && !camRaf && now - camLast >= ALIVE_MS) { aliveLast = now; paint(); }
     aliveRaf = requestAnimationFrame(alive);
   }
   const onVis = () => { if (!document.hidden) wake(); };

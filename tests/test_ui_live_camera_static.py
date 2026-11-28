@@ -65,7 +65,7 @@ def test_the_camera_keeps_in_reach_and_a_drag_is_never_a_click():
     assert "const wheelHint = () => { if (wheelSaid) return; wheelSaid = true;" in live and "clearTimeout(wheelT);" in live
     assert "drag to turn · Ctrl + scroll to zoom · shift-drag to move" in live and "· scroll to zoom" not in live
     css = CSS.read_text()
-    assert ".at-scene.cam { touch-action: none; }" in css and ".at-scene.cam { touch-action: pan-y; }" in css
+    assert ".at-scene.cam { touch-action: pan-y; }" in css and "touch-action: none" not in css   # touch never traps the page either
 
 
 def test_the_device_keys_stay_and_the_camera_keys_are_apart():
@@ -88,10 +88,11 @@ def test_the_alive_motion_never_runs_while_the_scan_is_held():
     assert "const ALIVE_MS = 1000 / 24, CAM_MS = 1000 / 30," in scene
     lk = _body(scene, "function look() {", "function setCam(c) {")
     assert "if (now - camLast < CAM_MS) { camRaf = requestAnimationFrame(frame); return; }" in lk and "camLast = now; paint(); labels();" in lk
-    assert "const ALIVE_MS = 1000 / 24," in scene and "if (now - aliveLast >= ALIVE_MS) { aliveLast = now; paint(); }" in scene
+    assert "const ALIVE_MS = 1000 / 24," in scene and "{ aliveLast = now; paint(); }" in scene
     # a held scan stops it at its next frame: each frame reads alive() (the Stop's own lines), so stopChanged needs no new call
     loop0 = _body(scene, "function alive(now) {", "const onVis")
-    assert "if (!moving()) { if (!raf && !pending) paint(); return; }" in loop0
+    assert "if (!moving()) { paint(); return; }" in loop0                 # the still frame at once (final read NIT)
+    assert "if (now - aliveLast >= ALIVE_MS && !camRaf && now - camLast >= ALIVE_MS) { aliveLast = now; paint(); }" in loop0   # one 30 fps budget in all
     assert "opt.after?.(); wake(); }" in scene                            # it starts again with the next render (the feed's ticks)
     paint = _body(scene, "function paint() {", "// ---------- the words on the scene")
     assert "still = !moving()" in paint and "const b = still ? 1 :" in paint and "if (!still) {" in paint   # still = the frame's look
