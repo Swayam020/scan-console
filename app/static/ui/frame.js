@@ -12,6 +12,7 @@ import * as model from './model.js';
 import { ICON, svgIcon } from './icons.js';
 import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
+import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view's Scan button copies #scan-btn
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
 import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
@@ -641,7 +642,7 @@ async function render() {
   }
   // P2b item 6 (option C): before this site's first scan every page shows its designed empty view; runs that cannot be
   // shown (unreadable, or none finished) keep the run list
-  if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return; }
+  if (!boot.snapshot && noRun() && !boot.problem) { $('#main').innerHTML = emptyHTML(route, { lan: LAN }); viz = mirrorScan($('#main')); updateStatus(); document.title = `${tabLabel(route)} · Scan Console`; return; }
   if (!boot.snapshot) { $('#main').innerHTML = noScansHTML(); watchRunPick(); drawScanCard(); updateStatus(); document.title = 'Scan Console'; return; }   // no finished scan to show: a plain page, never an error
   $('#main').innerHTML = PAGE_MODS.includes(route) ? LOADING : PAGES[route]();   // SAFETY (sweep B1): no inline page before its module
   $('#main').scrollTop = 0;

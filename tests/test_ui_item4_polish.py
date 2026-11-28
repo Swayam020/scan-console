@@ -98,3 +98,23 @@ def test_changes_no_baseline_points_to_history():
     assert "${listed ? ' History lists the earlier scans and compares two finished ones: <a href=\"#/history\">open History</a>.' : ''}" in ch
     hi = (UI / "pages" / "history.js").read_text()
     assert "const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];" in hi   # same list as History's
+
+
+def test_empty_view_scan_button_copies_the_top_button():
+    """SAFETY (review NEXT on 50b05f76): before the first scan the frame writes the empty view straight into #main; its Scan
+    button was on while the top read 'Checking…'. scanmirror.js copies #scan-btn's off state and words (text node only, the
+    icon stays); no top button: off. The frame mounts it as the view (destroyed by render() like any page) and nothing else."""
+    sm = (UI / "scanmirror.js").read_text()
+    code = re.sub(r"(^|\s)//[^\n]*", r"\1", sm)
+    assert "b.disabled = !top || top.disabled;" in code and code.count("b.disabled =") == 1 and "= false" not in code
+    assert "const label = [...b.childNodes].reverse().find((n) => n.nodeType === Node.TEXT_NODE && n.nodeValue.trim());" in code
+    assert "else if (label.nodeValue !== say) label.nodeValue = say;" in code and "textContent =" not in code and "innerHTML" not in code
+    assert "mirror();\n  const watch = top ? new MutationObserver(mirror) : null;" in code
+    assert "watch?.observe(top, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, subtree: true });" in code
+    assert "return { destroy() { watch?.disconnect(); } };" in code
+    fr = (UI / "frame.js").read_text()
+    assert "import { mirrorScan } from './scanmirror.js';" in fr and fr.count("mirrorScan(") == 1
+    assert "$('#main').innerHTML = emptyHTML(route, { lan: LAN }); viz = mirrorScan($('#main')); updateStatus();" in fr
+    assert "viz?.destroy?.(); viz = null;" in fr                       # render() ends the mirror before the next view
+    em = (UI / "empty.js").read_text()
+    assert "data-scan-now>${svgIcon('search')}Scan this network</button>" in em   # icon then one text node: the label it sets
