@@ -151,3 +151,11 @@ def test_reports_preview_authorisation_wraps_never_cut():
     css = (UI / "pages" / "reports.css").read_text()
     assert ".pg-reports .rp-sh-meta b.rp-sh-wrap { white-space: normal; overflow-wrap: anywhere; }" in css
     assert css.index(".pg-reports .rp-sh-meta b {") < css.index(".pg-reports .rp-sh-meta b.rp-sh-wrap {")   # after the nowrap rule
+
+
+def test_reports_scans_list_wraps_its_date_and_state_on_a_phone():
+    """item 4 sweep 2 #36 (lab kit, a stop not confirmed, 390): the held row ran 62px past the screen (all cells nowrap)."""
+    css = (UI / "pages" / "reports.css").read_text()
+    m760 = css[css.index("@media (max-width: 760px) {"):]
+    m760 = m760[:m760.index("\n}\n") if "\n}\n" in m760 else len(m760)]
+    assert ".pg-reports .rp-t td:nth-child(-n+2) { white-space: normal; }" in m760

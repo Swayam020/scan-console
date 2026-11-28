@@ -114,4 +114,6 @@
   .pg-reports .rp-card-b, .pg-reports .rp-low { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .pg-reports .rp-card-h { flex-wrap: wrap; }
   .pg-reports .rp-t { display: block; overflow-x: auto; }
+  /* item 4 sweep 2 #36: a held row ("Stop not confirmed", "No report yet") ran 62px past a 390 screen; the date and the state wrap */
+  .pg-reports .rp-t td:nth-child(-n+2) { white-space: normal; }
 }
