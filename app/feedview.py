@@ -808,8 +808,15 @@ def free_authorisation(status: dict | None, engagement: dict | None) -> dict | N
     scanned = ranges[0] if isinstance(ranges, list) and len(ranges) == 1 else None
     if not words or not all(isinstance(c, str) and _network(c) for c in (acked, scanned)):
         return None
-    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": scanned,
-            "acknowledged": acked}
+    # (review 4863f4c2 NIT, pen follow-up a; review 8853bd60 SHOULD) the guard passes a free run only when the scanned range
+    # lies inside the acknowledged entry (authorisation.py subnet_of), so a range outside it means run.json and the record
+    # disagree (edited by hand, drifted): the whole block is None and the page reads "Not read", never the sentence beside a
+    # range it did not authorise. Both in canonical form (review 8853bd60 NIT), so "the network acknowledged" is exact
+    scan_net, ack_net = ipaddress.IPv4Network(scanned, strict=False), ipaddress.IPv4Network(acked, strict=False)
+    if not scan_net.subnet_of(ack_net):
+        return None
+    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": str(scan_net),
+            "acknowledged": str(ack_net)}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:
