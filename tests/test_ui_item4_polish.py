@@ -118,3 +118,16 @@ def test_empty_view_scan_button_copies_the_top_button():
     assert "viz?.destroy?.(); viz = null;" in fr                       # render() ends the mirror before the next view
     em = (UI / "empty.js").read_text()
     assert "data-scan-now>${svgIcon('search')}Scan this network</button>" in em   # icon then one text node: the label it sets
+
+
+def test_a_fix_for_many_cves_never_says_this_cve():
+    """item 4 #23 (real run): Fix first and Patching said 'a version that fixes this CVE' on a fix clearing 76 CVEs. A plan
+    group or Patching row with more than one CVE says 'these CVEs'; FIX_LINE stays for one CVE (the drawer, one row)."""
+    md = (UI / "model.js").read_text()
+    assert "export const FIX_LINE = 'Update the affected product to a version that fixes this CVE.';" in md
+    assert "export const FIX_LINE_MANY = 'Update the affected product to a version that fixes these CVEs.';" in md
+    pl = (UI / "pages" / "plan.js").read_text()
+    assert "fixFor, fixTarget, clientText, nameOf, FIX_LINE, FIX_LINE_MANY } = model;" in pl
+    assert "if (n > 1 && it.text === FIX_LINE) it.text = FIX_LINE_MANY;" in pl
+    pt = (UI / "pages" / "patching.js").read_text()
+    assert "${esc(g.cves.size > 1 ? ctx.model.FIX_LINE_MANY : ctx.model.FIX_LINE)}" in pt
