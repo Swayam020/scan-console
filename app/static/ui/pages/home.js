@@ -57,7 +57,7 @@ export function mount(host, feed, ctx) {
   const mirror = () => host.querySelectorAll('[data-scan-now]').forEach((b) => {
     b.disabled = !topBtn || topBtn.disabled;
     const say = (topBtn && topBtn.textContent.trim()) || 'Scan this network';
-    if (b.textContent.trim() !== say) b.textContent = say;   // same words: left alone (the first-run button keeps its icon)
+    if (b.textContent.trim() !== say) b.textContent = say;   // same words: left alone (Home's button is text only; the empty view's, with its icon, is scanmirror.js's)
   });
   const topWatch = topBtn ? new MutationObserver(mirror) : null;
   topWatch?.observe(topBtn, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, subtree: true });
