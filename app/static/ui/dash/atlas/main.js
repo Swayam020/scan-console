@@ -150,7 +150,7 @@ export function mount(el, feed, ctx) {
   // pen ruling 28 Nov: a plain wheel scrolls the page; the first one over the scene says how to zoom (once, for 2 s)
   let wheelSaid = false, wheelT = 0;
   const wheelHint = () => { if (wheelSaid) return; wheelSaid = true; wheelTip.hidden = false; wheelT = setTimeout(() => { wheelTip.hidden = true; }, 2000); };
-  const sc = createScene(root, feed, ctx, { districts: () => M.networksOf(feed.meta, feed.state), pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
+  const sc = createScene(root, feed, ctx, { districts: () => M.networksOf(feed.meta, feed.state), hoods: true, pick: (id) => ctx.openDevice(id), enterWord: 'Press Enter to open.',
     camera: true, alive, viewChanged, wheelHint, twin: hud.twin, after: () => { emptyLine(); stepCard(); stepStrip(); }, keep: cards });
   const onPov = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.view) sc.view.go(b.dataset.view); else sc.view.zoom(b.dataset.zoom === 'in' ? 1 / 1.25 : 1.25); };
   pov.addEventListener('click', onPov);

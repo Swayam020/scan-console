@@ -41,7 +41,7 @@ def test_nothing_behind_the_eye_is_drawn():
     paint = _body(scene, "function paint() {", "// ---------- the words on the scene")
     assert paint.count("if (!(s > 0)) continue;") == 1 and "if (!(s > 0)) return;" in paint   # the lights, the internet's paths
     ground = _body(scene, "function paintGround(g) {", "function ground() {")
-    assert ground.count("!(s > 0)") == 2                                  # the pools and the ground's dots
+    assert ground.count("!(s > 0)") == 3                                  # the pools, the ground's dots, the neighbourhoods' pools
     assert "if (!Number.isFinite(px)) return null;" in scene             # screenPosition: no card for a light behind the eye
     assert "if (V && !(prj(d.cx, d.cz)[2] > 0)) return '';" in scene     # no name for a district behind the eye
 
@@ -95,7 +95,10 @@ def test_the_alive_motion_never_runs_while_the_scan_is_held():
     assert "if (now - aliveLast >= ALIVE_MS && !camRaf && now - camLast >= ALIVE_MS) { aliveLast = now; paint(); }" in loop0   # one 30 fps budget in all
     assert "opt.after?.(); wake(); }" in scene                            # it starts again with the next render (the feed's ticks)
     paint = _body(scene, "function paint() {", "// ---------- the words on the scene")
-    assert "still = !moving()" in paint and "const b = still ? 1 :" in paint and "if (!still) {" in paint   # still = the frame's look
+    assert "still = !moving()" in paint and "const b = still ? 1 :" in paint and "if (!still && !d.h) {" in paint   # still = the frame's look
+    assert "if (!still && d.h) beam(g, d, t);" in paint                   # the neighbourhoods' beam and ripple: only while alive too
+    bm = _body(scene, "function beam(g, d, t) {", "function paint() {")
+    assert "rippleAt" in bm and "rippleAt" not in paint                  # the ripple is drawn only inside beam(), so never while held
     # data repaints are unchanged: at most 4 a second; the idle frames paint only (no sync, no words)
     assert "const MIN_PAINT_MS = 250;" in scene
     loop = _body(scene, "function alive(now) {", "const onVis")
@@ -104,7 +107,7 @@ def test_the_alive_motion_never_runs_while_the_scan_is_held():
 
 def test_the_named_views_and_their_controls():
     live, scene = LIVE.read_text(), SCENE.read_text()
-    assert ("const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.6 }, "
+    assert ("const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, "
             "top: { yaw: 0, tilt: 1.32, k: 1.05 } };") in scene
     assert "goTo(name === 'reset' ? { ...VIEWS.overview, px: 0, pz: 0 } : VIEWS[name] || VIEWS.overview)" in scene
     assert "ms = rm?.matches ? 0 : 450" in scene                          # reduced motion: a named view is reached at once
@@ -119,3 +122,24 @@ def test_the_named_views_and_their_controls():
     for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",
               "removeEventListener('visibilitychange', onVis)", "removeEventListener('wheel', onWheel)", "removeEventListener('pointerdown', onDown)"):
         assert f in d
+
+
+def test_live_is_neighbourhoods_and_the_map_keeps_its_districts():
+    """Swayam's pick 28 Nov (item 3 = A Neighbourhoods): Live's network is a flat plain with one pool per device type round its
+    middle; the map and Internet-facing keep their discs and hills (rendered pixel-identical to 289b98db on the kit)."""
+    live, scene, page, inet = LIVE.read_text(), SCENE.read_text(), MAP.read_text(), INTERNET.read_text()
+    assert "districts: () => M.networksOf(feed.meta, feed.state), hoods: true," in live
+    for other in (page, inet):
+        assert "hoods" not in other
+    assert "const elev = opt.hoods ? () => 0 : hills;" in scene           # only Live's ground is flat
+    assert "if (opt.hoods) { const h = hoods(n)," in scene and "const rx = Math.min(720, Math.max(opt.minR || 200, k * Math.sqrt(c) + 70));" in scene
+    h = _body(scene, "function hoods(n) {", "function sync() {")
+    # every device is in exactly one pool (an unknown type goes to "not identified yet"); no device is invented or dropped
+    assert "const by = new Map(M.CLASSES.map((c) => [c.id, []]));" in h
+    assert "for (const v of n.devices) (by.get(M.classOf(v)) || by.get('unknown')).push(v);" in h
+    assert "label: c.label, list: by.get(c.id).sort(byFound) })).filter((g) => g.list.length);" in h
+    assert "const list = d.h ? d.h.gs.flatMap((g) => g.list) : d.n.devices.slice().sort(byFound);" in scene
+    # a pool's name is the product's own type name, escaped, with its count
+    assert '<div class="at-hood" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px">${esc(h.label)}<span class="mono">${fmt(h.list.length)}</span></div>' in scene
+    # a ripple only when a step really finished (the feed's stages), never on the first read
+    assert "if (opt.hoods && stepsDone != null && done > stepsDone) rippleAt = performance.now();" in scene
