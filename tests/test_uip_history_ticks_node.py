@@ -2,7 +2,9 @@
 - N2 (opus medium read of e8ca4b6d): on loopback the site's newest run was held before the first slot read only when the
   shown run was in the site's list (`listed`); a shown run missing from it (a list read before the run began) held
   nothing, so the default ticks fired at once, before the slot said whether a Stop was out. The newest is held on
-  loopback whatever the list holds (fail closed), as Reports holds its newest.
+  loopback whatever the list holds (fail closed).
+- LAN (the a14481bc review NIT N1): the default ticks wait for every chart run's own read; a run its own feed holds is never
+  ticked.
 The real pages/history.js and pages/unconfirmed.js run in node, with the stubs of test_safety_next201_history_rereads_on_stop_node."""
 import json
 import subprocess
@@ -42,7 +44,7 @@ const out = {};
 const page = mount(host, feed, ctx);
 await settle();
 out.before = { ticks: ticks(), r1: word('r1') };              // loopback: the first slot read is out; LAN: some reads are out
-if (answer) { answer({ failed: false, stopping: false }); await settle(); }
+if (answer) { answer(c.first || { failed: false, stopping: false }); await settle(); }
 for (const f of Object.values(held)) f();
 await settle();
 out.after = { ticks: ticks(), r1: word('r1'), r2: word('r2') };
@@ -78,3 +80,26 @@ def test_n2_loopback_holds_the_newest_before_the_first_slot_read_whatever_the_li
     out = run_history(tmp_path, runId=shown)
     assert out["before"]["ticks"] == [] and out["before"]["r1"].startswith("Checking…")    # nothing ticked, no end word
     assert out["after"]["ticks"] == ["r1", "r2"] and out["after"]["r1"] == "Finished"     # the slot answered: clear
+
+
+@needs_node
+def test_n2_a_failed_first_answer_holds_the_newest_when_the_shown_run_is_not_listed(tmp_path):     # 0a06b3a2 review NIT-1
+    out = run_history(tmp_path, runId="rX", first={"failed": True, "stopping": False})
+    assert out["after"]["r1"].startswith("Stop not confirmed") and out["after"]["ticks"] == ["r2", "r3"]
+
+
+# LAN default ticks (pen 28 Nov, the a14481bc review NIT N1): the LAN view reads each chart run's own feed; a run is 'checking'
+# until its flag is known, so the default ticks wait for every read; a run whose feed carries the stop marker is held 'failed'
+# and never ticked, the next two are.
+@needs_node
+def test_lan_default_ticks_wait_for_every_read_then_take_the_two_newest(tmp_path):
+    out = run_history(tmp_path, lan=True, holdBack=["r3"])
+    assert out["before"]["ticks"] == []                                  # r3's read is out: no default ticks yet
+    assert out["after"]["ticks"] == ["r1", "r2"] and out["after"]["r1"] == "Finished"
+
+
+@needs_node
+def test_lan_default_ticks_skip_a_run_its_own_feed_holds(tmp_path):
+    out = run_history(tmp_path, lan=True, marks={"r2": True})
+    assert out["after"]["ticks"] == ["r1", "r3"]                          # r2 held by its own marker: never ticked
+    assert out["after"]["r2"].startswith("Stop not confirmed")
