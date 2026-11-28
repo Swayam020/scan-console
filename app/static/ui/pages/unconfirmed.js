@@ -48,6 +48,19 @@ let slot = { failed: false, stopping: false };
 let clearAt = 0;      // when a stopping slot first read clear (0: no hold)
 let answered = false; // a read has answered (this page load)
 const SLOT_MS = 2000, HOLD_MS = 15000;
+// SAFETY NEXT 193 B5 (pen 28 Nov): the hold guards the gap before a stop_failed lands. A stop whose POST answered 202 `stopped` has no
+// such gap: the manager answers it only once the engine and every tool group are gone and run.json no longer reads running, and it
+// clears its stop record in the same locked step (manager.py stop_own, _run_stop_sequence, _stop_sequence). So the hold ends at the next
+// read once BOTH hold in this tab: uistop's "Scan stopped" line shows (it shows on that 202 alone, uistop.js answerKey) AND the frame's
+// feed reads the shown run ended (feedEndedBy). Any other path keeps the full HOLD_MS: no answer, a failed or other answer, another
+// tab, a feed still live or unread, a test that throws, no test given.
+const STOPPED_LINE = '.ui-stop [data-stop-line="stopped"]';   // uistop's line on the stop POST's 202 `stopped`, and on nothing else
+let feedEnded = () => false;
+/** the frame's test that its feed reads the shown run ended (not live, a finished state); anything but a function is no test */
+export function feedEndedBy(fn) { feedEnded = typeof fn === 'function' ? fn : () => false; }
+// SAFETY demo walk item 4 (A3): the one test of a confirmed stop, exported so the frame's band, the Scan button (page.js, through the
+// frame's ctx.stopConfirmed), Live's card and the Stop box follow the same source as this hold's early end
+export const stoppedHere = () => { try { return shown(STOPPED_LINE) && feedEnded() === true; } catch { return false; } };
 const readers = new Set();
 let timer = 0, busy = false, pending = false;   // pending: an again() came while a read was out (r7 NIT-2)
 /** watch the slot for one page mount: every SLOT_MS while mounted (one shared read); then() re-renders on a change. Returns stop()
@@ -77,7 +90,7 @@ function read() {
     const first = !answered; answered = true;
     if (slot.stopping && !next.failed && !next.stopping) {
       clearAt = clearAt || Date.now();
-      if (Date.now() - clearAt < HOLD_MS) { after(); return; }   // hold: the stopping words stand, read again in 2 s
+      if (Date.now() - clearAt < HOLD_MS && !stoppedHere()) { after(); return; }   // hold: the stopping words stand, read again in 2 s
     }
     clearAt = 0;
     const moved = next.failed !== slot.failed || next.stopping !== slot.stopping;

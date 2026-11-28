@@ -100,7 +100,7 @@ def test_t08b_the_tests_fail_closed_and_hold_the_frames_dom_test():
     assert "let clearAt = 0;" in u and "const SLOT_MS = 2000, HOLD_MS = 15000;" in u
     assert u.index("let clearAt = 0;") < u.index("export function readSlot(ctx, then) {")
     hold = ("    if (slot.stopping && !next.failed && !next.stopping) {\n      clearAt = clearAt || Date.now();\n"
-            "      if (Date.now() - clearAt < HOLD_MS) { after(); return; }")
+            "      if (Date.now() - clearAt < HOLD_MS && !stoppedHere()) { after(); return; }")   # NEXT 193 B5: ends early on a 202 stopped
     assert hold in rs
     assert rs.index("    if (!next) { after(); return; }") < rs.index(hold) < rs.index("    clearAt = 0;\n") < rs.index("    const moved = ")
     assert "/api/scan" not in u                                       # the LAN-reachable file names no scan route (P3 pinned 9)

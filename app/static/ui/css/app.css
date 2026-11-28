@@ -406,6 +406,10 @@ table.t { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .ui-stop-line { color: var(--steel); font-size: var(--fs-sm); white-space: nowrap; }
 .ui-stop-line.busy::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-right: 6px; vertical-align: 1px; }
 .ui-stop-line.bad { color: var(--bad); }
+/* SAFETY demo walk item 4 (A3, ui-3's #35): the Stop's "Scan stopped" line (the 202 `stopped`) stays in the DOM, shown, as the one source
+   the frame's stopping()/stopConfirmed, unconfirmed.js and page.js read (their tests read .hidden), but it is never drawn: the band says
+   "Scan stopped", once in the top bar, when that answer and the feed agree, and says "Stopping…" until then */
+.ui-stop [data-stop-line="stopped"] { display: none; }
 /* the top bar clips (overflow hidden): the confirm and the notes sit fixed under it, at its right */
 .ui-stop-pop { position: fixed; top: 72px; right: var(--s5); z-index: 30; max-width: 420px; background: var(--panel); border: 1px solid var(--rule-strong); border-radius: var(--r); box-shadow: var(--shadow-lg); padding: var(--s3) var(--s4); font-size: var(--fs-sm); color: var(--ink); }
 .ui-stop-pop p { margin: 0; line-height: 1.45; }

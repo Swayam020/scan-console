@@ -908,7 +908,7 @@ def test_5e2_the_devices_page_on_a_no_device_run():
 
 def test_5e2_the_top_bar_word_for_a_partial_run_is_short():
     frame = (UI / "frame.js").read_text()
-    assert "'Scan complete, partly'" in frame and "$('#status-text').title = clientPhase(s)" in frame
+    assert "'Scan complete, partly'" in frame and "$('#status-text').title = own(clientPhase(s))" in frame
 
 
 def test_5e2_the_cve_drawer_counts_each_group():

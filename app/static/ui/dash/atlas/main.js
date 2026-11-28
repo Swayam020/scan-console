@@ -107,7 +107,9 @@ export function mount(el, feed, ctx) {
     const levels = noDevs ? 'Not checked in this scan.' : shown.length
       ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}${leftAlone ? ` ${fmt(leftAlone)} ${M.pl(leftAlone, 'fragile device', 'fragile devices')} counted here ${leftAlone === 1 ? 'was' : 'were'} left alone.` : ''}`
       : (yet ? 'No worst level known yet.' : 'No device has a known vulnerability or finding.');
-    const parts = [`<b>Devices found${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live && !halting ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
+    // demo walk item 4 (A3): never a bare "Devices found." without a number: the count leads (0 included, said as "No devices")
+    const found = all.length ? `${fmt(all.length)} device${all.length === 1 ? '' : 's'} found` : s.phase.live ? 'No devices yet' : 'No devices found';   // live: "No devices yet · looking.", stopping: "No devices yet."
+    const parts = [`<b>${found}${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live && !halting ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
     if (nClean) parts.push(`Green: nothing found (${fmt(nClean)}).`);
     if (nNoScore) parts.push(`Warm grey: a match with no score (${fmt(nNoScore)}).`);
     if (nWait) parts.push(`Grey: found, still being checked (${fmt(nWait)}).`);

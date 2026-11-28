@@ -99,7 +99,7 @@ def test_the_frame_follows_a_new_run_it_never_saw_running():
 
 def test_the_follow_is_fed_by_the_state_route_and_shares_jumpOnce_mark():
     js = FRAME.read_text()
-    assert "const showScanState = (st) => { scanState = st; followRun(st); drawScanCard(); };" in js
+    assert "  scanState = st; followRun(st); drawScanCard();\n" in js
     assert js.count("followRun(") == 2 and js.count("followTarget(") == 2     # each defined once, called once
     page = (FRAME.parents[2] / "static_analyst" / "scan" / "page.js").read_text()
     assert "const mark = 'scan-run-opened:' + st.run_id;" in page and "const mark = `scan-run-opened:${id}`;" in js

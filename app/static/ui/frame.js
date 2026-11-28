@@ -14,7 +14,7 @@ import { mountLedger } from './ledger.js';
 import { emptyHTML } from './empty.js';
 import { mirrorScan } from './scanmirror.js';   // SAFETY item 4: the empty view's Scan button copies #scan-btn
 import { PLANNED, tagHTML as plannedTag } from './pages/planned.js';
-import { readSlot, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
+import { readSlot, feedEndedBy, stoppedHere, said, words as heldWords, unconfirmed as slotFailed, stopping as slotStopping, slotRead, END_STOPPING, CHECKING } from './pages/unconfirmed.js';   // SAFETY T07d: the manager's slot (LAN never reads it)
 const { esc, LEVELS, LEVEL_LABEL, LEVEL_RANK, levelOf, honesty, deviceLevel, deviceMark, deviceStatus, hasKev, totals, nameOf, cveInfo, CLASSES, levelCounts, clientPhase, clientText, classOf, roleLabel, fixFor, fixTarget, figure, levelClass, portText } = model;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -70,6 +70,8 @@ try {
 } catch { boot.problem = 'The list of scans could not be loaded.'; }
 const NO_SCAN = { shape: LAN ? 'lan' : 'analyst', label: '', site: { id: boot.site?.site || '', display_name: boot.site?.display_name || boot.site?.site || '' }, run: { state: 'idle' }, events: [], duration: 0, totals: null, coverage: {} };
 const feed = createFeed({ snapshot: boot.snapshot || NO_SCAN });
+// SAFETY NEXT 193 B5: the slot's stopping hold may end early only while this feed reads the shown run ended (pages/unconfirmed.js)
+feedEndedBy(() => Boolean(boot.run) && feed.state.phase.live === false && FINISHED.includes(feed.state.run.state));
 const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)' };
 
 // ---------- small renderers ----------
@@ -237,6 +239,12 @@ const stopFailed = () => [...document.querySelectorAll('.ui-stop [data-stop-line
 // T07b: the Stop's "Scan stopped" line counts too while the feed still reads live (it can lead the feed by a tick): never "Live" after it
 const stopping = () => [...document.querySelectorAll(`.ui-stop [data-stop-line="stopping"], .ui-stop [data-stop-line="finishing"]${feed.state.phase.live ? ', .ui-stop [data-stop-line="stopped"]' : ''}`)].some((l) => !l.hidden)
   || (slotHeld() && slotStopping({ lan: LAN }));
+// SAFETY demo walk item 4 (A3, ui-3's #35): ONE source decides "stopped": the stop POST's 202 `stopped` (uistop's "Scan stopped" line,
+// shown on that answer alone) AND this frame's feed reading the shown run ended (NEXT 193 B5's feedEndedBy), and no failed stop. The
+// band (B5's hold end), the Scan button (page.js reads ctx.stopConfirmed), Live's card (ctx.stopping) and the Stop box follow it: until
+// it is true every one of them says "Stopping…", and once it is, the band alone says "Scan stopped" (the Stop box draws no such line,
+// app.css), once in the top bar.
+const stopConfirmed = () => !stopFailed() && stoppedHere() === true;
 function updateStatus() {
   const s = feed.state, done = !s.phase.live && s.run.state !== 'idle';
   $('#status').classList.toggle('done', done);
@@ -261,9 +269,12 @@ function updateStatus() {
     $('#status-text').innerHTML = `${statusDot(held === CHECKING ? 'idle' : 'stopped')}${held}`; $('#status-text').title = held; $('#status-text').setAttribute('aria-label', held);
     $('#status-pct').textContent = ''; $('#status-bar').style.width = `${model.barShare(s) * 100}%`; return;
   }
-  const word = !s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s);
+  // demo walk item 3 follow-up (pen 28 Nov): while this console's newest attempt made no run (refused, or the call crashed), the band
+  // still shows an older run: it says whose state it is, "Last scan complete" / "Last scan stopped", never "Scan complete" alone
+  const own = (w) => (noRunMade() && !s.phase.live ? w.replace(/^Scan /, 'Last scan ') : w);
+  const word = own(!s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s));
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
-  $('#status-text').title = clientPhase(s); $('#status-text').setAttribute('aria-label', clientPhase(s));
+  $('#status-text').title = own(clientPhase(s)); $('#status-text').setAttribute('aria-label', own(clientPhase(s)));
   const rs = s.run.state, ph = s.phase;
   // live (P2b): "step 3 of 9 · this step about 40 % (estimate)": the running step's own estimate, never a whole-run figure (N4)
   $('#status-pct').textContent = !done ? (ph.total ? [`step ${ph.step} of ${ph.total}`, s.step || ''].filter(Boolean).join(' · ') : s.phase.live ? (s.step || '') : `${Math.round(s.progress * 100)}%`)
@@ -415,7 +426,7 @@ function coverageHTML() {
   const unconfirmed = stopFailed(), halting = !unconfirmed && stopping();
   const s = feed.state, notes = s.notes.filter((n) => !(halting && n.kind === 'stopped'));
   // T07c (pen 18:5x, item b): nor an area's raw stage reason ("killed by console"): only the area and its word, beside the bar's words
-  const bare = (n) => { const why = (unconfirmed || halting) && n.area ? s.coverage?.[n.area]?.reason : null;
+  const bare = (n) => { const why = (unconfirmed || halting) && n.area ? (typeof n.why === 'string' ? n.why : s.coverage?.[n.area]?.reason) : null;   // ui-3's n.why: the reason notes() appended
     return typeof why === 'string' && why && n.text.endsWith(` ${why}`) ? n.text.slice(0, -(why.length + 1)) : n.text; };
   const fragile = feed.devices().filter((v) => v.fragile).length;
   const checked = Object.entries(s.coverage || {}).filter(([, c]) => c?.word === 'checked').map(([a]) => AREA_WORDS[a] || a);
@@ -651,9 +662,17 @@ function followRun(st) {
   const tab = (/^#\/[a-z]+/.exec(location.hash) || [''])[0];         // a top-level tab only: never a route tied to the old run
   location.assign(`/ui?site=${encodeURIComponent(st.site)}&run=${encodeURIComponent(id)}${tab}`);
 }
-const showScanState = (st) => { scanState = st; followRun(st); drawScanCard(); };
+// this console's newest attempt answered without a run: refused, or no answer at all (a crash, a garbled object); a proposal (ask /
+// choose) is an attempt still open, and 'ran' made a run. Loopback only (scanState is the state route's, never read on LAN).
+const noRunMade = () => Boolean(scanState && scanState.here === true && scanState.phase === 'answered' && !scanState.run
+  && !['ask', 'choose', 'ran'].includes(scanState.answer?.status));
+let noRunWas = false;
+const showScanState = (st) => {
+  scanState = st; followRun(st); drawScanCard();
+  if (noRunMade() !== noRunWas) { noRunWas = noRunMade(); updateStatus(); }   // the band's "Last scan …" follows the attempt
+};
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup,
+const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup, stopConfirmed,   // A3: page.js's Scan button hold ends on it
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------
