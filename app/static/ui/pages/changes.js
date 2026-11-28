@@ -58,9 +58,11 @@ export function mount(host, feed, ctx) {
     } else if (d.previous == null) {
       const earlier = siteRuns().filter((r) => r.id < (ctx.runId || ''));     // run ids are start stamps: smaller is earlier
       const first = !earlier.length;
+      // item 4 #4 (real run): the engine's baseline rule refused scans History still lists and compares; point there, claim no reason
+      const listed = earlier.some((r) => ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'].includes(r.state));
       html = `<div class="ch-grid"><div class="ch-main">${first
         ? head('', 'This is the first scan of this network', `There is no earlier scan to compare with, so nothing is listed as new or gone. ${esc(nDev ? `This scan found ${ui.fmt(nDev)} ${nDev === 1 ? 'device' : 'devices'}; the next scan will be compared with it.` : '')}`)
-        : head('', 'No earlier finished scan to compare with', 'Earlier scans of this network exist, but none could be used as the baseline, so nothing is listed as new or gone. The next finished scan is compared with this one.')}
+        : head('', 'No earlier finished scan to compare with', `Earlier scans of this network exist, but none could be used as the baseline, so nothing is listed as new or gone. The next finished scan is compared with this one.${listed ? ' History lists the earlier scans and compares any two of them: <a href="#/history">open History</a>.' : ''}`)}
         ${first ? notSetUp('Schedule the next scan', 'Repeats the scan on a schedule so every change is caught.', 'Next: Monitoring (Phase 1).') : ''}</div>
         <aside class="ch-side"><h2>Before and after</h2>${first ? pair('No earlier scan', '', 'This scan', nowDay, nDev, `This scan: ${ui.fmt(nDev)}`) : pair('Earlier', `${plural(earlier.length, 'scan', 'scans')}, not used`, 'This scan', nowDay, nDev, `This scan: ${ui.fmt(nDev)}`)}${alertPanel}</aside></div>`;
     } else {
