@@ -30,7 +30,7 @@ def test_first_run_only_when_no_site_has_a_run():
     page = _code(PAGE.read_text())
     assert "const firstRun = () => !ranHere && !list(C?.sites).some((s) => list(s && s.runs).length > 0);" in page
     start = _fn(page, "startScreen")
-    assert "return firstRun() ? firstRunScreen() : `<section class=\"panel sc-msg sc-start\">" in start
+    assert "return firstRun() ? firstRunScreen() : `<section class=\"panel sc-msg sc-start sc-hz\">" in start   # sc-hz: UI polish item 2
     button = "callBtn('Scan this network', { action: 'start' }, 'primary')"
     assert start.count(button) == 1 and _fn(page, "firstRunScreen").count(button) == 1
     # + NEXT 172 (2): the scan that did not start offers the same start (notStartedScreen; pinned in its own test)
@@ -113,7 +113,9 @@ def test_the_head_holds_the_rail_and_advanced_and_steps_aside_for_the_first_run(
     assert head.index("<h1>Scan this network</h1>") < head.index('<div class="sc-steps-host"></div>') < head.index(
         '<a href="#/scan/advanced">Advanced: choose range, profile and stages</a>') < head.index('<div class="sc-body"')
     assert '<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a>' in _fn(page, "firstRunScreen")
-    assert page.count('href="#/scan/advanced"') == 2
+    # UI polish item 2 (A Horizon): the start screen carries the same link under its button; the head's is hidden while it shows
+    assert '<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div></div></section>`' in _fn(page, "startScreen")
+    assert page.count('href="#/scan/advanced"') == 3
     css = STYLE.read_text()
     assert re.search(r"\.sc-page:has\(\.sc-first\) \.sc-head\s*\{\s*display:\s*none;\s*\}", css)
 
