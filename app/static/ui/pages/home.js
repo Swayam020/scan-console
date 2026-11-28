@@ -138,13 +138,19 @@ export function mount(host, feed, ctx) {
       : ` ${numWord(k)} ${k === 1 ? 'is for a flaw' : 'are for flaws'} attackers already use.`;
     return `<h1 class="hm-h">${hl(first)}${esc(second)}</h1>`;
   }
+  // item 4 #1: the not-confirmed count is a SUBSET of the matches (scanengine/report_vulns.py counts the banner rows of the
+  // head), never "more"; what is listed apart is the possible tier (the distribution has most likely patched it)
+  const ncOf = (t) => { const n = t.notConfirmed, m = t.matches;
+    if (!n) return '';
+    if (n >= m) return ` ${m === 1 ? 'It is not confirmed' : 'None of them is confirmed'}: matched from the version a service shows.`;
+    return ` ${fmt(n)} of them ${pl(n, 'is', 'are')} not confirmed: matched from the version a service shows.`; };
   function lede() {
     if (feed.state.run.state === 'idle') return '';
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state) && t.matches != null;
     const nc = live ? 'not checked yet' : 'not checked in this scan';
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live ? ' so far' : ''}.`;
     const vul = !ran ? ` Known vulnerabilities: ${nc}.`
-      : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${t.notConfirmed ? ` ${fmt(t.notConfirmed)} more not confirmed, listed apart.` : ''}`;
+      : ` ${fmt(t.matches)} confirmed or likely vulnerability ${pl(t.matches, 'match', 'matches')}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible (most likely patched), listed apart.` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
     const sn = checking() ? null : stopNote();
@@ -165,7 +171,7 @@ export function mount(host, feed, ctx) {
     return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)
       + row('Vulnerability matches', ran ? t.matches : null, ran ? `confirmed or likely · ${fmt(t.unique)} different ${pl(t.unique, 'CVE', 'CVEs')}` : nc, ran && runs.length > 1 ? spark(ctx.site, runs) : '')   // a trend needs two finished scans
       + row('Known-exploited', ran ? t.kev : null, ran ? 'on the CISA KEV list' : nc)
-      + row('Not confirmed', ran ? t.notConfirmed : null, ran ? 'from the version a service shows, listed apart' : nc);
+      + row('Not confirmed', ran ? t.notConfirmed : null, ran ? 'of these matches: from the version a service shows' : nc);
   }
   function card(s) {
     const runs = finished(s), latest = runs[0] || null, snap = latest ? snapOf(s.site, latest.id) : null;
@@ -183,7 +189,7 @@ export function mount(host, feed, ctx) {
         <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>confirmed or likely${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
-      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(s, latest) ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? ` · ${fmt(t.notConfirmed)} not confirmed, listed apart` : ''}</span>
+      <div class="hm-card-f"><span class="quiet">${snap.scope.length ? `${esc(snap.scope.join(' · '))} · ` : ''}${held(s, latest) ? 'Latest scan' : 'Latest finished scan'} ${esc(fmtTime(run.started))}${endOf(s, latest, run.state) ? ` · <b class="hm-end">${esc(endOf(s, latest, run.state))}</b>` : ''}${ok && t.notConfirmed ? (t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`) : ''}</span>
         <span class="hm-trend">${runs.length > 1 ? spark(s.site, runs) : ''}</span><a class="hm-go" href="${runHref(s.site, latest.id)}">Open its dashboard</a></div></section>`;
   }
   function liveStrip() {

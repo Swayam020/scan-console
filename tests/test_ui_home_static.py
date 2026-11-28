@@ -57,3 +57,17 @@ def test_the_live_strip_links_to_the_runs_live_dashboard():
 def test_lan_home_has_no_scan_button():
     home = _code(HOME.read_text())
     assert "${ctx.lan || actionsOff(ctx) ? '' : '<button class=\"btn primary es-go\" type=\"button\" data-scan-now>Scan this network</button>'}" in home   # T08b r2: nor while a Stop is out
+
+
+def test_home_never_counts_not_confirmed_as_more_matches():
+    """item 4 #1 (28 Nov, real office run): not_confirmed is a subset of the matches (report_vulns counts the banner rows
+    of the head), so Home never says "N more not confirmed"; "listed apart" belongs to the possible tier only."""
+    home = _code(HOME.read_text())
+    assert "more not confirmed" not in home
+    assert home.count("listed apart") == 1
+    assert "more ${pl(t.possible, 'is', 'are')} possible (most likely patched), listed apart." in home
+    nc = home[home.index("const ncOf = (t) => {"):home.index("function lede() {")]
+    assert "if (n >= m) return" in nc and "of them ${pl(n, 'is', 'are')} not confirmed" in nc
+    assert "'of these matches: from the version a service shows'" in home
+    assert "(t.notConfirmed >= t.matches ? ' · none confirmed' : ` · ${fmt(t.notConfirmed)} of the ${fmt(t.matches)} not confirmed`)" in home
+    assert "'It is not confirmed' : 'None of them is confirmed'" in nc

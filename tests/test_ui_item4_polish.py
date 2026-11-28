@@ -1,0 +1,56 @@
+"""UI-POLISH-28N item 4 (ui-3): page fixes found on the real office run of 28 Nov, read as text (no node on the VM; each
+was also checked in the browser on a fakes-only kit holding a copy of that run)."""
+import re
+from pathlib import Path
+
+UI = Path(__file__).resolve().parents[1] / "app" / "static" / "ui"
+
+
+def _code(text):
+    return re.sub(r"(^|\s)//[^\n]*", r"\1", text)
+
+
+def test_product_text_adds_the_version_only_when_missing():
+    """#5: "OpenSSH for_Windows_9.5 protocol 2.0" + version "for_Windows_9.5" printed the version twice."""
+    cat = _code((UI / "catalog.js").read_text())
+    fn = cat[cat.index("export function productText(p) {"):cat.index("export const SEVERITIES")]
+    assert "if (!prod) return ver;" in fn
+    assert "return !ver || prod.toLowerCase().includes(ver.toLowerCase()) ? prod : `${prod} ${ver}`;" in fn
+    model = _code((UI / "model.js").read_text())
+    assert "import { tierOf, productText } from './catalog.js';" in model and "export { tierOf, productText };" in model
+
+
+def test_pages_print_products_through_product_text():
+    for rel, call in (("feed.js", "v.ports.map(productText)"), ("pages/plan.js", "model.productText(p) || p.service"),
+                      ("pages/vulns.js", "model.productText(p) || p.service || ''"), ("pages/patching.js", "ctx.model.productText(p) || p.service")):
+        src = _code((UI / rel).read_text())
+        assert call in src, rel
+        assert "[p.product, p.version]" not in src, rel
+
+
+def test_fix_first_fragile_note_names_fragile_devices_in_the_plan():
+    """#6: the note said no fixes are listed for fragile devices right above a finding for nine fragile cameras."""
+    fix = _code((UI / "pages" / "fix.js").read_text())
+    assert "const fragileInPlan = fragileIds.filter((id) => all.has(id)).length;" in fix
+    note = fix[fix.index("if (fragile) notes.push("):fix.index("const html = `<div class=\"fx-grid\">")]
+    assert note.index("!fragileInPlan ?") < note.index("so no fixes are listed for")
+    assert "so no vulnerability fixes are listed for" in note and "in the plan only through what" in note
+    assert "confirmed problems first" not in fix
+    assert "known-exploited first, then by level, confirmed before not confirmed" in fix
+
+
+def test_history_first_ticks_wait_for_the_first_slot_read_on_every_view():
+    """History mounted before the first slot read ticked the two older scans (the newest held 'checking') and never again,
+    while its head compared the newest (real run, 28 Nov). redo() ticks again once the hold signal changes."""
+    hi = _code((UI / "pages" / "history.js").read_text())
+    assert hi.count("const tick = () => {") == 1
+    assert "const tick = () => { if (ticked || runs.some((r) => r.hold === 'checking')) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };" in hi
+    assert "const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); compute(); tick();" in hi
+
+
+def test_history_phone_table_wraps_how_it_ended():
+    """review SHOULD (8d1f2d39): a long 'How it ended' (stop not confirmed + reason) must wrap on a phone, never widen the table."""
+    css = (UI / "pages" / "history.css").read_text()
+    phone = css[css.index("@media (max-width: 560px)"):]
+    assert ".pg-history .hi-t td:nth-child(3)" in phone and "white-space: normal;" in phone
+    assert "td:nth-child(3) { display: none" not in phone and "td:nth-child(3), .pg-history .hi-t th:nth-child(7)" not in phone

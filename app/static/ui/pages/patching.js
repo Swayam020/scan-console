@@ -5,7 +5,7 @@ export function mount(host, feed, ctx) {
   const link = document.createElement('link');
   link.rel = 'stylesheet'; link.href = new URL('./patching.css', import.meta.url).href; document.head.appendChild(link);
   const picked = new Set(); let touched = false, seeded = false;
-  const productOf = (v, row) => { const p = v && v.ports.find((x) => x.port === row.port); return p ? [p.product, p.version].filter(Boolean).join(' ') || p.service : ''; };
+  const productOf = (v, row) => { const p = v && v.ports.find((x) => x.port === row.port); return p ? ctx.model.productText(p) || p.service : ''; };
   function groups() {
     const g = new Map();
     for (const r of feed.state.headline) {
