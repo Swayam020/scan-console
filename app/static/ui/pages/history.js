@@ -76,7 +76,8 @@ export function mount(host, feed, ctx) {
     held = actionsOff(ctx) || runs.some((r) => r.state === HELD);                  // a Stop out, the slot not read yet (r5), or a held run
     done = runs.filter((r) => FINISHED.includes(r.state));
     running = runs.some((r) => LIVE.includes(r.state));
-    for (const id of [...picked]) if (!done.some((r) => r.id === id)) picked.delete(id);
+    // NEXT 201 b (S1): a pick whose run is only waiting on its read again ('checking', a finished run) is kept; it compares once read
+    for (const id of [...picked]) if (!done.some((r) => r.id === id) && !runs.some((r) => r.id === id && r.hold === 'checking' && FINISHED.includes(r.was))) picked.delete(id);
   }
   compute();
   const name = site?.display_name || ctx.site || 'this network';
@@ -85,7 +86,9 @@ export function mount(host, feed, ctx) {
   const tick = () => { if (ticked || (perRun(ctx) && runs.some((r) => r.hold === 'checking'))) return; ticked = true; for (const r of done.slice(0, 2)) picked.add(r.id); };
   tick();
   // the feeds read: the chart's runs, and on LAN every held finished run too (its own flag says whether it stays held)
-  const toLoad = () => [...done.slice(0, CHART_RUNS), ...(perRun(ctx) ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : [])];
+  // NEXT 201 b (S2): a picked run past the chart's twelve is read again too (it was read when ticked)
+  const toLoad = () => [...done.slice(0, CHART_RUNS), ...(perRun(ctx) ? runs.filter((r) => r.state === HELD && FINISHED.includes(r.was)) : []),
+    ...runs.filter((r) => picked.has(r.id) && FINISHED.includes(r.state === HELD ? r.was : r.state))];
   let gone = false, last = '', gen = 0;
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
   const unread = (r) => perRun(ctx) && NOT_READ.includes(r.state) && !got(r.id);   // SAFETY NEXT 178: never its run.json word (NEXT 187: loopback too)
@@ -193,6 +196,7 @@ export function mount(host, feed, ctx) {
   // no longer found or still open (by device and CVE), only when both scans checked for known vulnerabilities (pen-notes 10:44)
   function compare() {
     if (!slotRead(ctx)) return `<p class="steel">${esc(CHECKING)}</p>`;   // r5: the compare waits for the first read
+    if (runs.some((r) => picked.has(r.id) && r.hold === 'checking')) return '<p class="quiet">Reading the two scans…</p>';   // NEXT 201 b: a pick being read again
     const ids = done.filter((r) => picked.has(r.id)).map((r) => r.id).reverse();
     const first = done.length < 2 ? '<p class="quiet">A compare needs two finished scans of this network; the first one becomes the start of this page.</p>' : '';
     if (ids.length !== 2) return `<p class="steel">Tick two finished scans in the list to compare them.</p>${first}`;

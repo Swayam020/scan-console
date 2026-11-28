@@ -26,44 +26,51 @@ globalThis.setTimeout = (f) => { timers.push(f); return timers.length; };
 globalThis.clearTimeout = () => { timers = []; };
 let slotNow = { failed: false, stopping: false };
 globalThis.__slot = () => Promise.resolve(slotNow);
-const marks = { r1: false, r2: false, r3: false };
-let holdBack = null; const held = [];
+const marks = {};
+let holdBack = null; const held = []; let gets = 0, failOnce = c.failOnce || null;
 globalThis.__get = (url) => {
-  const id = decodeURIComponent(url.split('/')[4]);
-  const answer = { state: { run: { state: 'done', finished: '2026-01-01T12:30:00+05:30' }, stages: [], coverage: { vulns: { word: 'checked' } }, devices: new Map(), headline: [] }, mark: marks[id] };
+  const id = decodeURIComponent(url.split('/')[4]); gets += 1;
+  if (failOnce === id) { failOnce = null; return Promise.reject(new Error('read failed')); }
+  const answer = { state: { run: { state: 'done', finished: '2026-01-01T12:30:00+05:30' }, stages: [], coverage: { vulns: { word: 'checked' } }, devices: new Map(), headline: [] }, mark: marks[id] === true };
   if (holdBack === id) { holdBack = null; return new Promise((r) => held.push(() => r(answer))); }
   return Promise.resolve(answer);
 };
 const { mount } = await import(root + '/pages/history.js');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
-const runs = ['r1', 'r2', 'r3'].map((id, i) => ({ id, state: 'done', started: `2026-01-0${3 - i}T10:00:00+05:30` }));
-const ctx = { lan: false, site: 'lab', runId: 'r1', sites: [{ site: 'lab', display_name: 'Lab', runs }],
+const runs = Array.from({ length: c.n || 3 }, (_, i) => ({ id: `r${i + 1}`, state: 'done', started: `2026-01-${String(28 - i).padStart(2, '0')}T10:00:00+05:30` }));
+const ctx = { lan: false, site: 'lab', runId: c.runId || 'r1', sites: [{ site: 'lab', display_name: 'Lab', runs }],
   ui: { esc, fmt: String, fmtTime: (s) => s, sevMark: () => '' },
   model: { totals: () => ({ devices: 6, matches: 3, kev: 1, byLevel: { high: 3 } }), matchingRan: () => true, pl: (n, a, b) => (n === 1 ? a : b) } };
 const feed = { state: { run: { state: 'done' }, phase: { live: false } }, meta: {} };
 const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); };
 const fire = async () => { const t = timers; timers = []; t.forEach((f) => f()); await settle(); };
-const host = { innerHTML: '', addEventListener() {}, removeEventListener() {} };
+let onChange = null;
+const host = { innerHTML: '', addEventListener(t, f) { if (t === 'change') onChange = f; }, removeEventListener() {} };
+const cmp = () => (host.innerHTML.includes('compared with the later') ? 'compare' : host.innerHTML.includes('Reading the two scans') ? 'reading' : host.innerHTML.includes('Tick two finished scans') ? 'tick' : 'other');
+const tickRun = async (id) => { onChange({ target: { closest: () => ({ dataset: { pick: id }, checked: true }) } }); await settle(); };
 const word = (id) => { const row = host.innerHTML.split('<tr').find((t) => t.includes(`run=${id}#`)) || ''; return (row.split('<td>')[3] || '').split('</td>')[0].replace(/<[^>]+>/g, '').trim(); };
 const out = {};
 if (c.case === 'inflight') holdBack = 'r2';                // r2's first read is still on its way when the stop fails
 const page = mount(host, feed, ctx);
 await settle();                                            // the slot's first answer: clear; the reads land with no marker
-out.before = word('r2');
-marks.r2 = true;                                           // then a marker lands on r2 (the page has read it, or is reading it)
+if (c.tick) await tickRun(c.tick);                         // the user ticks a run (past the chart's twelve)
+out.before = word('r2'); out.cmpBefore = cmp();
+if (c.mark !== false) marks.r2 = true;                     // then a marker lands on r2 (the page has read it, or is reading it)
 slotNow = { failed: true, stopping: false };
-if (c.case === 'hold') holdBack = 'r2';                     // its new read is held back: what does the row say meanwhile?
+if (c.case === 'hold') holdBack = c.holdId || 'r2';        // its new read is held back: what does the row say meanwhile?
 await fire();                                              // the slot's next read: the stop failed (redo)
-out.between = word('r2');
+out.between = word('r2'); out.cmpBetween = cmp();
+if (c.case === 'gone') { page.destroy(); const g0 = gets; while (held.length) held.shift()(); await settle(); out.getsAfterGone = gets - g0; console.log(JSON.stringify(out)); process.exit(0); }
 while (held.length) held.shift()(); await settle();        // the held read lands (the old answer, for 'inflight')
-out.after = word('r2');
+out.after = word('r2'); out.cmpAfter = cmp();
+if (c.clearAfter) { slotNow = { failed: false, stopping: false }; await fire(); out.cmpCleared = cmp(); }   // the stop clears: a second move
 out.r3 = word('r3');
 page.destroy();
 console.log(JSON.stringify(out));
 """
 
 
-def _run(tmp_path, case):
+def _run(tmp_path, case, **kw):
     path, env = NODE if NODE else (None, None)
     if path is None:
         pytest.fail(f"node is needed for this test: {NODE_BROKEN}")
@@ -78,7 +85,7 @@ def _run(tmp_path, case):
     (root / "feed.js").write_text("export const createFeed = ({ snapshot }) => ({ state: snapshot.state, meta: { stop_unconfirmed: snapshot.mark } });\n")
     (root / "package.json").write_text('{"type":"module"}')
     (tmp_path / "h.mjs").write_text(HARNESS)
-    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps({"case": case})],
+    r = subprocess.run([path, str(tmp_path / "h.mjs"), root.as_uri(), json.dumps({"case": case, **kw})],
                        capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -117,3 +124,36 @@ def test_safety_next201_the_reread_is_tied_to_the_stops_signal_only():
     assert "sig = holdSig(); reread(); compute();" in h and h.count("reread();") == 1   # called from redo only
     assert "if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }" in h
     assert h.index("catch { snaps.set(run.id, 'failed'); }") < h.index("if (g !== gen)") < h.index("    if (gone) return;\n    // NEXT 162 b")
+
+
+# NEXT 201 b (opus medium read of 2415668f: S1, S2 and its test gaps). runId 'rX' is not listed, so no run is held by the Stop
+# itself: only the re-read is seen. mark=False: no marker lands, the stop's signal still moves.
+@needs_node
+def test_next201b_s1_the_compare_picks_survive_the_reread(tmp_path):
+    out = _run(tmp_path, "hold", runId="rX", mark=False, holdId="r1")
+    assert out["cmpBefore"] == "compare"                      # the two newest, ticked to start
+    assert out["cmpBetween"] == "reading"                     # a pick being read again: no compare, never "Tick two"
+    assert out["cmpAfter"] == "compare"                       # read again: the same two picks compare (was: "Tick two" for good)
+
+
+@needs_node
+def test_next201b_s2_a_ticked_run_past_the_chart_is_read_again(tmp_path):
+    out = _run(tmp_path, "plain", runId="rX", mark=False, n=14, tick="r14", clearAfter=True)
+    assert out["cmpBefore"] == "compare"                      # r2 and r14 (read when ticked)
+    assert out["cmpAfter"] == "compare"                       # the stop failed: r14 is read again
+    assert out["cmpCleared"] == "compare"                     # the stop cleared (no hold per run): r14 is read again too
+                                                              # (was: "Reading the two scans…" until a reload)
+
+
+@needs_node
+def test_next201b_a_failed_first_read_is_read_again_when_the_stop_moves(tmp_path):
+    out = _run(tmp_path, "plain", runId="rX", mark=False, failOnce="r2")
+    assert out["before"] == "Finished"                         # loopback, no stop known: the list's word, as on main (perRun false)
+    assert out["after"] == "Finished"                          # the stop failed (perRun): a failed read kept would say "Not read";
+                                                               # it was read again on the move and answered with no marker
+
+
+@needs_node
+def test_next201b_no_read_again_after_the_page_is_gone(tmp_path):
+    out = _run(tmp_path, "gone", holdId="r2")
+    assert out["getsAfterGone"] == 0                           # a read on its way at unmount is never sent again
