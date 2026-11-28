@@ -115,9 +115,10 @@ ACK = {"id": "ack-0123456789ab", "checksum": "zz", "cidr": "192.0.2.0/24", "gate
        "at": "2026-11-20T09:00:00+05:30"}
 
 
-def _free(r):
+def _free(r, scanned="192.0.2.0/24"):
     r.pop("engagement", None)
     r["authorisation"] = ACK
+    r["ranges"] = [scanned]
 
 
 def test_16_a_free_run_carries_the_one_authorisation_sentence(tmp_path):
@@ -125,7 +126,14 @@ def test_16_a_free_run_carries_the_one_authorisation_sentence(tmp_path):
     _edit(run_dir / "run.json", _free)
     snap = _snap(tmp_path, run_dir)
     assert snap["engagement"] is None
-    assert snap["authorisation"] == {"sentence": acktext.sentence(ACK), "free_run_hours": 8, "cidr": "192.0.2.0/24"}
+    assert snap["authorisation"] == {"sentence": acktext.sentence(ACK), "free_run_hours": 8, "cidr": "192.0.2.0/24",
+                                     "acknowledged": "192.0.2.0/24"}
+    _edit(run_dir / "run.json", lambda r: _free(r, scanned="192.0.2.128/25"))      # a narrower allow range inside the entry
+    assert _snap(tmp_path, run_dir)["authorisation"]["cidr"] == "192.0.2.128/25"
+    assert _snap(tmp_path, run_dir)["authorisation"]["acknowledged"] == "192.0.2.0/24"
+    for bad in (None, [], ["192.0.2.0/25", "192.0.2.128/25"], ["zz"], "192.0.2.0/24"):   # not exactly one range: unknown
+        _edit(run_dir / "run.json", lambda r, bad=bad: r.update(ranges=bad))
+        assert _snap(tmp_path, run_dir)["authorisation"] is None, bad
     assert "zz-user" in snap["authorisation"]["sentence"]           # the report cover's own words, not new ones
     assert "authorisation" not in lan_view(_snap(tmp_path, run_dir, lan=True))   # user and host stay off the LAN
 
@@ -142,7 +150,7 @@ def test_16_an_engagement_run_or_no_record_carries_none(tmp_path):
     _edit(run_dir / "run.json", lambda r: r.update(authorisation="zz-not-a-record"))
     assert _snap(tmp_path, run_dir)["authorisation"] is None
     for bad in (None, "", "zz-not-a-network", 5):                    # no judged network: unknown, never the site's list
-        _edit(run_dir / "run.json", lambda r, bad=bad: r.update(authorisation={**ACK, "cidr": bad}))
+        _edit(run_dir / "run.json", lambda r, bad=bad: r.update(authorisation={**ACK, "cidr": bad}, ranges=["192.0.2.0/24"]))
         assert _snap(tmp_path, run_dir)["authorisation"] is None, bad
 
 
@@ -164,9 +172,12 @@ import pytest  # noqa: E402
 import test_ui_settings_static as sts  # noqa: E402
 
 SENTENCE = acktext.sentence(ACK)
-FREE = {"sentence": SENTENCE, "free_run_hours": 8, "cidr": "192.0.2.0/24"}
+FREE = {"sentence": SENTENCE, "free_run_hours": 8, "cidr": "192.0.2.0/24", "acknowledged": "192.0.2.0/24"}
 PAGE_CASES = {
     "free run": {"engagement": {}, "authorisation": FREE, "siem": "none"},
+    "free run, narrower range": {"engagement": {}, "authorisation": {**FREE, "cidr": "192.0.2.128/25"}, "siem": "none"},
+    "free run, markup": {"engagement": {}, "authorisation": {**FREE, "cidr": "<i>zz</i>", "acknowledged": "<b>zz</b>",
+                                                             "sentence": "<u>zz</u>"}, "siem": "none"},
     "free record beside an engagement id": {"engagement": {"id": "eng-1", "from": None, "to": None}, "authorisation": FREE,
                                             "siem": "none"},
     "free run, no record": {"engagement": {}, "authorisation": None, "siem": "none"},
@@ -192,6 +203,9 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
     assert out["free run"] == {"authority": SENTENCE, "approved": None, "window": "None set: a free run stops after 8 hours",
                                "only": "On 192.0.2.0/24, the network acknowledged, for 8 hours at most",
                                "windowTile": None, "freeTile": "None set"}
+    assert out["free run, narrower range"]["only"] == "On 192.0.2.128/25, inside the acknowledged 192.0.2.0/24, for 8 hours at most"
+    m = out["free run, markup"]                                       # every carried value is escaped (the harness strips tags)
+    assert m["authority"] == "&lt;u&gt;zz&lt;/u&gt;" and "&lt;i&gt;zz&lt;/i&gt;" in m["only"] and "&lt;b&gt;zz&lt;/b&gt;" in m["only"]
     for case in ("free record beside an engagement id", "free run, no record"):    # never the free words without its record
         o = out[case]
         assert o["authority"] is None and o["freeTile"] is None, (case, o)
@@ -201,8 +215,8 @@ def test_16_settings_shows_a_free_run_authority_and_only_then(tmp_path):
 def test_16_the_feed_passes_only_the_exact_record():
     js = (UI / "feed.js").read_text()
     assert ("const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence\n"
-            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr\n"
-            "  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr } : null; };") in js
+            "  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && typeof a.acknowledged === 'string' && a.acknowledged\n"
+            "  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr, acknowledged: a.acknowledged } : null; };") in js
     assert "    authorisation: authOf(snap)," in js and "    meta.authorisation = authOf(snap);" in js
     st = (UI / "pages" / "settings.js").read_text()
     assert "const free = !eng.id && m.authorisation ? m.authorisation : null;" in st

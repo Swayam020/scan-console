@@ -30,8 +30,8 @@ export function mount(host, feed, ctx) {
     const windowText = engUnread ? 'Not read' : fmtWindow();
     // SAFETY UI polish #16 (28 Nov; UI-EFFORT-1 authorisation words): a free run (D-24a, no engagement) is authorised by a one-time
     // acknowledgement, not by an approver with a window. The feed carries the one sentence the report cover and the run page print
-    // (scanengine.acktext), the hours after which the guard stops a free run (FREE_RUN_MAX) and the one network the run judged
-    // (the record's cidr, never the site's current allow list: review 44de95f1 SHOULD 2). Only with no engagement id and that
+    // (scanengine.acktext), the hours after which the guard stops a free run (FREE_RUN_MAX) and the one range the run scanned
+    // inside the acknowledged network (never the site's current allow list: reviews 44de95f1 SHOULD 2, ecfda1d0 SHOULD). Only with no engagement id and that
     // record; without it (the LAN view, a missing or unreadable record) every row reads "Not read" as before (fail closed)
     const free = !eng.id && m.authorisation ? m.authorisation : null;
     const allow = m.scope.allow || [], deny = m.scope.deny;           // deny: the site's never-touched list (the LAN feed does not carry it)
@@ -77,7 +77,7 @@ export function mount(host, feed, ctx) {
           ${sec('Never touched', denyTag, never)}
           ${sec('Devices we never probe', `<span class="chip frag">${nFrag} found</span>`, probe, 'grow')}</div>
         <div class="st-col"><p class="st-kick">Who approved it, and how it runs</p>
-          ${sec('Authorisation', '', free ? `${row('Authority', esc(free.sentence))}${row('Window', `None set: a free run stops after ${free.free_run_hours} hours`)}${row('Scans run only', `On ${esc(free.cidr)}, the network acknowledged, for ${free.free_run_hours} hours at most`)}`
+          ${sec('Authorisation', '', free ? `${row('Authority', esc(free.sentence))}${row('Window', `None set: a free run stops after ${free.free_run_hours} hours`)}${row('Scans run only', `On ${esc(free.cidr)}, ${free.cidr === free.acknowledged ? 'the network acknowledged' : `inside the acknowledged ${esc(free.acknowledged)}`}, for ${free.free_run_hours} hours at most`)}`
             : `${row('Approved by', approver == null ? UNREAD : approver ? esc(approver) : NOTSET)}${row('Window', engUnread ? UNREAD : esc(windowText))}${row('Scans run only', 'Inside this window, on the networks listed here')}`)}
           ${sec('Scanning', '', `${ctx.lan ? '' : row('Simple scan', 'One click on safe defaults <span class="muted">· the button at the top of every page</span>')}
             ${row('Scan speed', `Automatic <span class="muted">· adapts to your network.${ctx.lan ? '' : ' Speed controls live only in the analyst portal.'}</span>${ctx.lan ? '' : ' <a class="linkish" href="#/analyst">Analyst portal</a>'}`)}

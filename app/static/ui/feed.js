@@ -58,8 +58,8 @@ const WORD_RAN = ['checked', 'partly checked', 'recorded by an import'];
 // SAFETY UI polish #16 (28 Nov): a free run's authorisation as the feed sends it, only in its exact shape (a string sentence and a
 // whole number of hours); anything else is null, which Settings reads as "Not read" (fail closed)
 const authOf = (snap) => { const a = snap.authorisation; return a && typeof a === 'object' && typeof a.sentence === 'string' && a.sentence
-  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr
-  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr } : null; };
+  && Number.isInteger(a.free_run_hours) && a.free_run_hours > 0 && typeof a.cidr === 'string' && a.cidr && typeof a.acknowledged === 'string' && a.acknowledged
+  ? { sentence: a.sentence, free_run_hours: a.free_run_hours, cidr: a.cidr, acknowledged: a.acknowledged } : null; };
 
 function classOf(rec, service) {
   if (service === 'external') return 'internet';

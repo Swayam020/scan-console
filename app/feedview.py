@@ -693,7 +693,7 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
                            "reason": entry["reason"], "counts": entry["counts"]})
     hosts = read("hosts.json")                      # discover's own list: ip -> how it was seen
     # UI polish #21, review 44de95f1 MUST 1: a fragile device's port names come from ports.json only (the port listing's
-    # nmap -sT names, written before any probe), never from the inventory: a device merged from a fragile address and a
+    # nmap -sT names, written before any probe; `scan import` writes it from the harness's ports.xml), never from the inventory: a device merged from a fragile address and a
     # probed one (same MAC) carries the probed address's -sV names there
     listed = read("ports.json")
     listed_names = {(ip, p.get("port"), p.get("proto")): p["service"] for ip, rows in listed.items()
@@ -713,8 +713,8 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
         probed = not fragile                        # a fragile host got no version, web or TLS probe
         wanted = (
             # UI polish #21 (28 Nov): a fragile host gets no services patch (no version probe), so its port list
-            # carries the port's name as the port listing gave it (listed_names above, no probe); never a product
-            # or version. A probed host's names come with its versions stage, as before
+            # carries the port's name as the port listing gave it (listed_names above; no probe on a scan, an import's
+            # ports.xml is the harness's own); never a product or version. A probed host's names come with its versions stage, as before
             ("ports", "ports", bool(ports),
              {"ports": [{"port": p.get("port"), "proto": p.get("proto"),
                          **({"service": name} if fragile and (name := next(
@@ -801,10 +801,15 @@ def free_authorisation(status: dict | None, engagement: dict | None) -> dict | N
         return None
     record = status.get("authorisation")
     words = acktext.sentence(record)
-    cidr = record.get("cidr") if isinstance(record, dict) else None     # the one network the run judged (authority.py)
-    if not words or not isinstance(cidr, str) or not _network(cidr):
+    # the acknowledged entry's network and the one range the run scanned (run.json ranges = auth.ranges, scope.allow[0]):
+    # an entry also covers a narrower allow range inside it (review ecfda1d0 SHOULD), so the page names what was scanned
+    acked = record.get("cidr") if isinstance(record, dict) else None
+    ranges = status.get("ranges")
+    scanned = ranges[0] if isinstance(ranges, list) and len(ranges) == 1 else None
+    if not words or not all(isinstance(c, str) and _network(c) for c in (acked, scanned)):
         return None
-    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": cidr}
+    return {"sentence": words, "free_run_hours": int(FREE_RUN_MAX.total_seconds() // 3600), "cidr": scanned,
+            "acknowledged": acked}
 
 
 def stop_unconfirmed(run_dir: Path) -> bool:
