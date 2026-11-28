@@ -259,7 +259,7 @@ for (const [name, c] of Object.entries(JSON.parse(casesJson))) {
   const devs = c.devices.map((d) => ({ service: 'lan', ports: [], ...d }));
   const feed = { meta: { scope_known: true, scope: c.scope, run: {} }, state: { phase: { live: false }, stages: [], run: { state: 'done' } },
                  devices: () => devs, on: () => () => {} };
-  const host = { innerHTML: '', addEventListener() {}, removeEventListener() {} };
+  const host = { innerHTML: '', addEventListener() {}, removeEventListener() {}, querySelectorAll() { return []; } };
   const ctx = { lan: false, openDevice() {}, ui: { esc, fmt: String, fmtTime: () => '', nameOf: (d) => d.id, roleLabel: () => 'Not identified yet' } };
   mount(host, feed, ctx).destroy();
   const h = host.innerHTML, t = h.indexOf('<table class="t scp-t">');
@@ -272,6 +272,9 @@ console.log(JSON.stringify(out));
 MERGED = {"id": "192.0.2.200", "ip": "192.0.2.200", "fragile": True, "record": {"ips": ["192.0.2.200", "192.0.2.201"]}}
 LISTED = {"id": "192.0.2.210", "ip": "192.0.2.210", "fragile": True, "record": {"ips": ["192.0.2.210"]}, "role": "unknown",
           "vendor": "Example <Networks>"}
+PRIV = {"id": "192.0.2.211", "ip": "192.0.2.211", "fragile": True, "record": {"ips": ["192.0.2.211"]}, "role": "unknown",
+        "vendor": "Private MAC (randomized)"}
+UNK = {"id": "192.0.2.212", "ip": "192.0.2.212", "fragile": True, "record": {"ips": ["192.0.2.212"]}, "vendor": "Unknown vendor"}
 NAMED = {"id": "192.0.2.220", "ip": "192.0.2.220", "fragile": True, "record": {"ips": ["192.0.2.220"]}, "role": "camera",
          "vendor": "Example Cameras"}
 BGP = {"id": "192.0.2.230", "ip": "192.0.2.230", "fragile": True, "record": {"ips": ["192.0.2.230"]}}
@@ -288,6 +291,8 @@ SCOPE_CASES = {
         "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.200/32"], "fragile_why": {"192.0.2.200": "<i>zz</i>"}}},
     "no map": {"devices": [MERGED, LISTED], "scope": {
         "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.210/32", "192.0.2.201/32"], "fragile_why": None}},
+    "no maker": {"devices": [PRIV, UNK], "scope": {
+        "allow": ["192.0.2.0/24"], "deny": [], "fragile": ["192.0.2.211/32", "192.0.2.212/32"], "fragile_why": None}},
 }
 
 
@@ -311,7 +316,8 @@ def test_8_scope_page_finds_the_why_by_any_address_and_draws_no_column_without_t
                              ["192.0.2.210", "Network card by Example &lt;Networks&gt;", "Ports only"]]
     pw = out["plain words"]
     assert pw[1][1:3] == ["Not identified yet", "Judged fragile by the scannerzz"]   # a known role keeps its label; a site's own signature
-    assert pw[2][2] == "RouterTCP 179 open" and pw[3][2] == "Network equipmentzz-maker"
+    assert pw[2][2] == "Looks like a routerTCP 179 open" and pw[3][2] == "Looks like network equipmentzz-maker"
+    assert [r[1] for r in out["no maker"][1:]] == ["Not identified yet", "Not identified yet"]   # review 322dc82b MUST 1: no maker named
 
 
 def test_25_every_shipped_fragile_signature_has_plain_words():
@@ -319,10 +325,15 @@ def test_25_every_shipped_fragile_signature_has_plain_words():
     import yaml
     js = (UI / "pages" / "scope.js").read_text()
     words = re.findall(r"\['([a-z-]+)', '([^']+)'\]", js[js.index("const SIG_WORDS = ["):js.index("]];", js.index("const SIG_WORDS = [")) + 2])
-    assert len(words) == 11
+    assert len(words) == 12
     ids = [f["id"] for f in yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "rules.yml").read_text())["fragile"]]
-    for sid in ids:
-        assert next((w for pre, w in words if sid == pre or sid.startswith(f"{pre}-")), None), sid
+    first = {sid: next((w for pre, w in words if sid == pre or sid.startswith(f"{pre}-")), None) for sid in ids}
+    assert all(first.values()), first
+    assert first["embedded-ttl"] == "Answers ping like a router or small device" and first["network-bgp"] == "Looks like a router"   # longer ids first
+    assert first["network-maker"] == "Looks like network equipment" and first["embedded-telnet"] == "Looks like a small embedded device"
+    # review 322dc82b SHOULD 3: a re-render keeps an opened reason open (by the row's device id)
+    assert "const open = [...host.querySelectorAll('.scp-why[open]')].map((d) => d.closest('tr[data-dev]')?.dataset.dev).filter(Boolean);" in js
+    assert "if (open.includes(tr.dataset.dev)) tr.querySelector('.scp-why')?.setAttribute('open', '');" in js
 
 
 # --- the fragile CVE rows (pen 28 Nov, review f6a9506a FOLLOW-UP): frame.js's fragileCves, lifted from the source, run in node ---

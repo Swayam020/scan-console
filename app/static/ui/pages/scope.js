@@ -18,10 +18,14 @@ export function mount(host, feed, ctx) {
   const inAny = (ip, rs) => { const v = toInt(ip); return rs.some((r) => v >= r.lo && v <= r.hi); };
   const PROBES = [['Discovery', true], ['Port listing', true], ['Versions', false], ['SMB', false], ['Web', false], ['TLS', false], ['SSH', false]];   // report.py NOT_PROBED
   const MAX_GRIDS = 4;
-  // sweep 2 #25: config/rules.yml's fragile signature ids (a family, or its prefix) in plain words
-  const SIG_WORDS = [['printer', 'Looks like a printer'], ['camera', 'Looks like a camera or recorder'], ['ot-ics', 'Industrial control equipment'],
-    ['medical', 'Medical equipment'], ['hypervisor', 'Virtual machine host'], ['bmc', 'Server management card'], ['power', 'UPS or power unit'],
-    ['voip', 'Desk phone'], ['network-bgp', 'Router'], ['network', 'Network equipment'], ['embedded', 'Small embedded device']];
+  // sweep 2 #25: config/rules.yml's fragile signature ids (a family, or its prefix) in plain words. Each rule is a guess from a maker,
+  // a port or a ping reply, so every word is hedged (review 322dc82b SHOULD 2); the first match wins, so a longer id goes first
+  const SIG_WORDS = [['printer', 'Looks like a printer'], ['camera', 'Looks like a camera or recorder'], ['ot-ics', 'May be industrial control equipment'],
+    ['medical', 'May be medical equipment'], ['hypervisor', 'Looks like a virtual machine host'], ['bmc', 'May be a server management card'],
+    ['power', 'May be a UPS or power unit'], ['voip', 'Looks like a desk phone'], ['network-bgp', 'Looks like a router'], ['network', 'Looks like network equipment'],
+    ['embedded-ttl', 'Answers ping like a router or small device'], ['embedded', 'Looks like a small embedded device']];
+  // oui.py's two answers that name no maker (review 322dc82b MUST 1)
+  const NO_MAKER = ['Unknown vendor', 'Private MAC (randomized)'];
 
   function render() {
     const s = feed.state, live = s.phase.live;
@@ -87,7 +91,7 @@ export function mount(host, feed, ctx) {
       return (typeof g === 'string' && SIG_WORDS.find(([pre]) => g === pre || g.startsWith(`${pre}-`))?.[1]) || 'Judged fragile by the scanner'; };
     const whyCell = (v) => (whys ? `<td>${whyOf(v) ? `<details class="scp-why"><summary>${esc(plainOf(v))}</summary><span class="small steel">${esc(whyOf(v))}</span></details>` : '<span class="steel">On the site\'s fragile list</span>'}</td>` : '');
     // sweep 2 #25: a device no rule could name but whose network card maker is known says the maker, not "Not identified yet"
-    const kindOf = (v) => ((!v.role || v.role === 'unknown') && v.vendor ? `Network card by ${v.vendor}` : roleLabel(v));
+    const kindOf = (v) => ((!v.role || v.role === 'unknown') && v.vendor && !NO_MAKER.includes(v.vendor) ? `Network card by ${v.vendor}` : roleLabel(v));
     const table = !known ? `<div class="scp-none">${NA}</div>` : !judged
       ? `<div class="scp-none">Not judged yet: the scanner judges a host after the ports stage. Until then every device gets discovery and port listing only.</div>`
       : !frag.length ? `<div class="scp-none">No fragile devices${live ? ' so far' : ' in this scan'}.</div>`
@@ -103,7 +107,11 @@ export function mount(host, feed, ctx) {
 
     const html = `<div class="page pg-scope"><div class="scp-head"><h1>Scope &amp; fragile devices</h1><p>What this site may scan, what it never touches, and the devices it finds but never probes.</p></div>
       ${strip}<div class="scp-cols"><div><p class="scp-label">What this site may scan</p>${left}</div><div><p class="scp-label">Devices we never probe</p>${right}</div></div></div>`;
-    if (html === last) return; last = html; host.innerHTML = html;
+    if (html === last) return; last = html;
+    // review 322dc82b SHOULD 3: a re-render keeps a reason the reader opened open
+    const open = [...host.querySelectorAll('.scp-why[open]')].map((d) => d.closest('tr[data-dev]')?.dataset.dev).filter(Boolean);
+    host.innerHTML = html;
+    for (const tr of host.querySelectorAll('tr[data-dev]')) if (open.includes(tr.dataset.dev)) tr.querySelector('.scp-why')?.setAttribute('open', '');
   }
   // #25: a tap on the reason opens it, not the drawer: the frame's document handler opens a [data-dev] row's drawer (and its
   // preventDefault would keep the <details> shut), so the click stops here
