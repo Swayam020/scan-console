@@ -549,9 +549,13 @@ def test_safety_next162_c_the_scan_button_ships_off_and_only_its_first_good_read
     assert "  btn.disabled = true;" in wire
     assert "  topBtn.disabled = !ready || pending || running || failed || stopping;" in page
     frame = FRAME.read_text()
-    assert ("  else if (scan) { scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> "
+    assert ("    scan.disabled = false; scan.addEventListener('click', () => toast('<b>The scan page could not be loaded.</b> "
             "Reload to try again.')); }") in frame
     assert frame.count("scan.disabled = false") == 1 and "scan-btn').disabled = false" not in frame
+    # demo walk item 1 (28 Nov): the frame's load-failure fallback renames the label before it frees it, so whatever the template's
+    # words ("Checking…" ships in ui-2's page.js commit, with the topWord constant), a clickable button never reads as the hold word
+    assert ("  else if (scan) { const w = [...scan.childNodes].reverse().find((n) => n.nodeType === 3 && n.nodeValue.trim()); "
+            "if (w) w.nodeValue = 'Scan page not loaded';\n    scan.disabled = false;") in frame
 
 
 def test_safety_next162_d_lives_card_and_strip_say_checking_until_the_first_slot_read():
