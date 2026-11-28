@@ -60,10 +60,20 @@
 .pg-devices .table-wrap { max-height: calc(100vh - 220px); }
 
 @media (max-width: 1100px) { .pg-devices .dv-grid { grid-template-columns: minmax(0, 1fr); } .pg-devices .dv-sum { position: static; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); } }
+.pg-devices .dv-sm { display: none; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 3px 0 0 38px; font-size: .75rem; }
+.pg-devices .dv-sm-ip { display: none; }
 @media (max-width: 860px) {
   .pg-devices .search { min-width: 0; width: 100%; flex: 1 1 100%; }
   .pg-devices .table-wrap { max-height: none; }
   .pg-devices .dv-row { min-height: 44px; }
   .pg-devices .dv-role { display: none; }
+  .pg-devices .dv-sm { display: flex; }   /* item 4: the known-exploited tag under the name while Flags is hidden */
   .pg-devices .dv-fig b { font-size: 1.5rem; }
+}
+@media (max-width: 560px) {   /* item 4: the table fits a phone: no Address column (a named device shows it under its name) */
+  .pg-devices .t .dv-addr { display: none; }
+  .pg-devices .dv-sm-ip { display: inline; }
+  .pg-devices .devcell .name { overflow-wrap: anywhere; min-width: 0; }   /* a long host name never widens the table */
+  .pg-devices .t th, .pg-devices .t td { padding-left: 6px; padding-right: 6px; }
+  .pg-devices .t th { white-space: normal; }
 }
