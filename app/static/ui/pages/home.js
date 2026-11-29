@@ -185,7 +185,8 @@ export function mount(host, feed, ctx) {
     return `<h1 class="hm-h">${hl(first)}${esc(second)}</h1>`;
   }
   // item 4 #1: the not-confirmed count is a SUBSET of the matches (scanengine/report_vulns.py counts the banner rows of the
-  // head), never "more"; what is listed apart is the possible tier (the distribution has most likely patched it)
+  // head), never "more"; what is listed apart is the possible tier, each row with its reason (VULN-ACCURACY-29N: banner only,
+  // distro-patched, SSH client-side, disputed; model.totals possibleWhy, the same split the Reports page prints)
   const allNc = (t) => t.matches > 0 && t.notConfirmed >= t.matches;   // ui-1 walk 29 Nov: "76 likely vulnerability matches, none confirmed yet"
   const ncOf = (t) => { const n = t.notConfirmed, m = t.matches;
     if (!n) return '';
@@ -197,7 +198,7 @@ export function mount(host, feed, ctx) {
     const nc = live ? 'not checked yet' : 'not checked in this scan';
     const devs = t.devices == null ? `Devices: ${nc}.` : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found${live ? ' so far' : ''}.`;
     const vul = !ran ? ` Known vulnerabilities: ${nc}.`
-      : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible (most likely patched), listed apart.` : ''}`;
+      : ` ${fmt(t.matches)} ${allNc(t) ? 'likely' : 'confirmed or likely'} vulnerability ${pl(t.matches, 'match', 'matches')}${allNc(t) ? (t.matches === 1 ? ', not confirmed yet' : ', none confirmed yet') : ''}${t.kev ? `; ${fmt(t.kev)} known-exploited, on the CISA list` : ''}.${ncOf(t)}${t.possible ? ` ${fmt(t.possible)} more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}.` : ''}`;
     if (W()) return `<p class="hm-lede">${esc(`${t.devices == null ? 'Devices: not checked.' : `${fmt(t.devices)} ${pl(t.devices, 'device', 'devices')} found so far.`} ${W().note}`)}</p>`;
     const none = planMod && ran && !live && !planMod.buildPlan(feed, ctx.model).length ? ' That is not a promise the network is safe: the scan cannot see inside devices.' : '';
     const sn = checking() ? null : stopNote();

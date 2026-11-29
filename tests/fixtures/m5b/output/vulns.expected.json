@@ -10,7 +10,7 @@
     "nuclei_hint": true,
     "port": 443,
     "source": "nvd",
-    "status": "vulnerable"
+    "status": "possible, version banner only"
   },
   {
     "confidence": "banner",
@@ -23,7 +23,7 @@
     "nuclei_hint": false,
     "port": 443,
     "source": "nvd",
-    "status": "vulnerable"
+    "status": "possible, version banner only"
   },
   {
     "confidence": "banner",
@@ -36,7 +36,7 @@
     "nuclei_hint": false,
     "port": 443,
     "source": "nvd",
-    "status": "vulnerable"
+    "status": "possible, version banner only"
   },
   {
     "confidence": "banner",

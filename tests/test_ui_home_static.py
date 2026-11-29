@@ -71,7 +71,9 @@ def test_home_never_counts_not_confirmed_as_more_matches():
     home = _code(HOME.read_text())
     assert "more not confirmed" not in home
     assert home.count("listed apart") == 1
-    assert "more ${pl(t.possible, 'is', 'are')} possible (most likely patched), listed apart." in home
+    # VULN-ACCURACY-29N (critical-reviewer R8, 3c2c6260): the possible tier holds five reasons, so Home names the split
+    assert "more ${pl(t.possible, 'is', 'are')} possible, listed apart and not counted${t.possibleWhy ? `: ${t.possibleWhy}` : ''}." in home
+    assert "most likely patched" not in home
     nc = home[home.index("const ncOf = (t) => {"):home.index("function lede() {")]
     assert "if (n >= m) return" in nc and "of them ${pl(n, 'is', 'are')} not confirmed" in nc
     assert "'of these matches: from the version a service shows'" in home

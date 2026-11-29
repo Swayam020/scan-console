@@ -121,7 +121,7 @@ export function mount(host, feed, ctx) {
   // One count: the figures come from state.totals (model.totals); no row of a vulnerability list is counted for a total.
   function stats(devices) {
     const t = model.totals(feed.state), rows = t.matches, unsure = t.notConfirmed;
-    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows != null && unsure != null ? rows - unsure : null, unsure, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible };
+    return { n: t.devices, ports: t.ports, c: t.byLevel || { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, rows, sure: rows != null && unsure != null ? rows - unsure : null, unsure, kev: t.kev, fragile: devices.filter((v) => v.fragile).length, cves: t.unique, possible: t.possible, possibleWhy: t.possibleWhy };
   }
   function levelBar(st, ran, live) {
     if (!ran) return live ? '<p class="rp-none">Not checked yet: devices are checked for known vulnerabilities later in this scan.</p>'
@@ -257,7 +257,7 @@ export function mount(host, feed, ctx) {
         <div class="rp-vis"><div><h3>Known vulnerabilities by level ${ran ? `<span class="muted">· ${live ? 'so far: ' : ''}${plural(lan.rows, 'match', 'matches')} <small>(${fmtN(lan.cves)} different ${model.pl(lan.cves, 'CVE', 'CVEs')})</small></span>` : ''}</h3>${levelBar(lan, ran, live)}</div>
           <div><h3>Confirmed or not</h3>${confBar(lan, ran, live)}</div></div>
       </div>
-      ${lan.possible ? `<p class="rp-together">${fmtN(lan.possible)} possible: the distribution has most likely patched these.</p>` : ''}
+      ${lan.possible ? `<p class="rp-together">${fmtN(lan.possible)} possible, listed apart and not counted${lan.possibleWhy ? `: ${esc(lan.possibleWhy)}` : ''}.</p>` : ''}
       <div class="rp-card-f">${actions(live, ran, state)}</div>
     </section>`;
 

@@ -42,6 +42,7 @@ DEVICES = [WEB01, FILE02]
 # one row of each tier: a KEV distro hit, a plain banner hit and an unverified KEV hit on WEB01's
 # Apache, a distro hit on FILE02's ssh, and one CVE the distro backport rules out on that same ssh
 CONF = _row(WEB, 80, "CVE-2026-2001", 9.8, confidence="distro", kev=True, epss=0.91)
+# VULN-ACCURACY-29N: a plain banner hit is tier possible (version banner only), never likely
 LIKELY = _row(WEB, 80, "CVE-2026-2002", 7.5, confidence="banner", source="nvd")
 POSSIBLE = _row(WEB, 80, "CVE-2026-2003", 5.0, confidence="banner", status=UNVERIFIED, kev=True)
 CONF2 = _row(FILE, 22, "CVE-2026-2004", 4.0, confidence="distro")
@@ -69,14 +70,14 @@ LOW_NOFIX = _row(FILE, 22, "CVE-2026-2006", 5.5, confidence="distro", status=NOF
 
 def test_headline_is_confirmed_plus_likely_possible_apart_ruled_out_never():
     t = vuln_totals(ROWS, DEVICES, [RULED])
-    assert t == {"devices_found": 2, "devices_matched": 2, "matches": 3, "cves": 3, "kev": 1,
-                 "not_confirmed": 1, "by_severity": {"critical": 1, "high": 1, "medium": 1, "low": 0, "unknown": 0},
-                 "possible": 1, "possible_kev": 1, "ruled_out": 1}
+    assert t == {"devices_found": 2, "devices_matched": 2, "matches": 2, "cves": 2, "kev": 1,
+                 "not_confirmed": 0, "by_severity": {"critical": 1, "high": 0, "medium": 1, "low": 0, "unknown": 0},
+                 "possible": 2, "possible_kev": 1, "ruled_out": 1}
 
 
 def test_a_low_no_fix_row_is_in_the_headline():
     t = vuln_totals(ROWS + [LOW_NOFIX], DEVICES, [RULED])
-    assert (t["matches"], t["by_severity"]["medium"]) == (4, 2)
+    assert (t["matches"], t["by_severity"]["medium"]) == (3, 2)
 
 
 KEV_A = _row(WEB, 80, "CVE-2026-2101", 9.0, confidence="distro", kev=True)
@@ -104,7 +105,7 @@ def test_not_recorded_ruled_out_is_none_not_zero():
 
 def test_a_ruled_out_status_row_inside_rows_counts_nowhere():
     t = vuln_totals(ROWS + [dict(RULED)], DEVICES, [])
-    assert (t["matches"], t["possible"]) == (3, 1)
+    assert (t["matches"], t["possible"]) == (2, 2)
     assert t["ruled_out"] == 1
     assert vuln_totals(ROWS + [dict(RULED)], DEVICES, None)["ruled_out"] == 1
 
@@ -112,7 +113,7 @@ def test_a_ruled_out_status_row_inside_rows_counts_nowhere():
 def test_the_context_reads_its_counts_from_totals():
     v = vulns_context(ROWS + [LOW_NOFIX], DEVICES, stage=None, ruled_out=[RULED])
     assert v["totals"] == vuln_totals(ROWS + [LOW_NOFIX], DEVICES, [RULED])
-    assert (v["shown"], v["devices"], v["kev"], v["banner"], v["unverified"]) == (4, 2, 1, 1, 1)
+    assert (v["shown"], v["devices"], v["kev"], v["banner"], v["unverified"]) == (3, 2, 1, 0, 2)
     assert v["tiers"]["confirmed"]["count"] + v["tiers"]["likely"]["count"] == v["totals"]["matches"]
     assert v["tiers"]["possible"]["count"] == v["totals"]["possible"]
     assert "hidden_nofix" not in v and "hide_low_nofix" not in v
@@ -123,7 +124,7 @@ def test_appendix_g_rows_are_also_in_the_totals_once():
     unknown = _row(FILE, 22, "CVE-2026-2007", None, confidence="distro", status=NOFIX)
     v = vulns_context(ROWS + [LOW_NOFIX, unknown], DEVICES, stage=None, ruled_out=[RULED])
     assert [r["cve"] for r in v["appendix_nofix"]["rows"]] == ["CVE-2026-2006", "CVE-2026-2007"]
-    assert v["totals"]["matches"] == 5 and v["totals"]["by_severity"]["unknown"] == 1
+    assert v["totals"]["matches"] == 4 and v["totals"]["by_severity"]["unknown"] == 1
     assert any(r["cve"] == "CVE-2026-2006" for r in v["by_cve"]["rows"])
 
 

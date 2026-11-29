@@ -97,8 +97,8 @@ def plant_run(run_dir: Path, hosts: dict = HOSTS) -> Path:
 
 # (device, port, cve, confidence, status) the synthetic run yields
 EXPECTED = [
-    ("192.0.2.10", 80, "CVE-0000-0101", "banner", "vulnerable"),
-    ("192.0.2.10", 80, "CVE-0000-0102", "banner", "vulnerable"),
+    ("192.0.2.10", 80, "CVE-0000-0101", "banner", "possible, version banner only"),
+    ("192.0.2.10", 80, "CVE-0000-0102", "banner", "possible, version banner only"),
     ("192.0.2.21", 22, "CVE-0000-0201", "distro", "vulnerable"),
     ("192.0.2.21", 22, "CVE-0000-0202", "distro", "vulnerable, no fix released"),
     ("192.0.2.21", 22, "CVE-0000-0203", "distro", "vulnerable, no fix released"),

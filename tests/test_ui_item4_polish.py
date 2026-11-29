@@ -18,7 +18,10 @@ def test_product_text_adds_the_version_only_when_missing():
     assert "const tidy = (s) => String(s ?? '').replace(/_/g, ' ').replace(/\\s+/g, ' ').trim();" in cat   # sweep 3: no raw underscores
     assert "return !ver || prod.toLowerCase().includes(ver.toLowerCase()) ? prod : `${prod} ${ver}`;" in fn
     model = _code((UI / "model.js").read_text())
-    assert "import { tierOf, productText } from './catalog.js';" in model and "export { tierOf, productText };" in model
+    # VULN-ACCURACY-29N merge (3c2c6260): the same lines also carry the possible-reason helpers
+    helpers = "possibleWhy, possibleSort, possibleSplit, possibleReasons, POSSIBLE_WHY"
+    assert f"import {{ tierOf, productText, {helpers} }} from './catalog.js';" in model
+    assert f"export {{ tierOf, productText, {helpers} }};" in model
 
 
 def test_pages_print_products_through_product_text():
