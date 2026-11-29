@@ -41,6 +41,7 @@
 .mp-legend ul { list-style: none; margin: 10px 0 0; padding: 0; }
 .mp-legend li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
 .mp-legend li b { font-weight: 500; font-size: 12px; color: var(--steel); }
+.mp-legend .mp-q { display: block; font-weight: 400; }   /* b9 honesty 9: "Nothing found" says why under the word */
 .mp-legend .mp-unsure { font-family: var(--d3-text); font-size: 11.5px; color: var(--faint); }
 .mp-legend li.none { color: var(--faint); }
 .mp-key { margin-top: 10px; }

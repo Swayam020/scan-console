@@ -947,7 +947,7 @@ export function createScene(root, feed, ctx, opt) {
     return best;
   }
   const levelText = (r) => (r.status === 'fragile' ? 'Left alone on purpose' : !r.lit ? (r.status === 'not-checked' ? 'Not checked for known vulnerabilities' : 'Still being checked')
-    : r.level === 'none' ? 'Nothing found' : `${M.LEVEL_LABEL[r.level]}${r.sure ? '' : ', not confirmed'}`);
+    : r.level === 'none' ? 'Nothing found (we cannot see inside the device)' : `${M.LEVEL_LABEL[r.level]}${r.sure ? '' : ', not confirmed'}`);
   function showTip(id, cx, cy) {
     const r = recs.get(id); if (!r || !tip) return hideTip();
     const cls = M.CLASSES.find((c) => c.id === r.cls);
