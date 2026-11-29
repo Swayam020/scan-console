@@ -61,6 +61,7 @@ def test_31_the_landscape_sits_between_the_two_cards_centred_never_below_the_flo
     scene = (UI / "dash/atlas/scene.js").read_text()
     assert "const dy = opt.low ? Math.min(Math.max(mid, (opt.ceil?.() ?? 0) - top), room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;" in scene
     assert "mid = ((opt.ceil?.() ?? 0) + opt.floor()) / 2 - (top + rim) / 2;" in scene
+    assert "if (over > 0) { oy -= over; dists = layout(opt.districts()); }" in scene              # item 7 review finding 2: read again after the second layout
     assert "prj0(d.cx, d.cz - d.rz)[1]" in scene                                                  # the near rim, not the middle
     assert "if (opt.fill && room > 0 && total < room * opt.fill) { const f = Math.min(2, room * opt.fill / total);" in scene
     code = PAGE.read_text()

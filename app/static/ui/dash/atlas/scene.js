@@ -262,6 +262,10 @@ export function createScene(root, feed, ctx, opt) {
       const rim = oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz - d.rz)[1])) * sc, mid = ((opt.ceil?.() ?? 0) + opt.floor()) / 2 - (top + rim) / 2;
       const dy = opt.low ? Math.min(Math.max(mid, (opt.ceil?.() ?? 0) - top), room, opt.floor() - 16 - rim) : room < 0 ? room : top < 8 ? Math.min(8 - top, room) : 0;
       if (dy) { oy += dy; dists = layout(opt.districts()); }
+      // item 7 review finding 2: the second layout may let a row that a card held grow (opt.fill), so its near rim is read again;
+      // below the floor's 16 px it is lifted once (moving up only meets the cards more, so the rows never grow back)
+      const over = opt.low ? oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz - d.rz)[1])) * sc - (opt.floor() - 16) : 0;
+      if (over > 0) { oy -= over; dists = layout(opt.districts()); }
     }
     const next = new Map();
     for (const d of dists) {
