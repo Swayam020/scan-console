@@ -88,7 +88,7 @@ const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--
 const TIERS = [
   { id: 'confirmed', label: 'Confirmed', hint: 'By the installed package version' },
   { id: 'likely', label: 'Likely', hint: 'From the version a service shows, not confirmed' },
-  { id: 'possible', label: 'Possible', hint: 'The distribution has most likely patched it, not confirmed' },
+  { id: 'possible', label: 'Possible', hint: 'Listed apart, not counted: version banner only, distro-patched, client-side or disputed' },
 ];
 
 // ----- data: gathering and counts, no markup
@@ -99,9 +99,9 @@ export function collect(feed, model) {
     return p ? [p.product, p.version].filter(Boolean).join(' ') || p.service || '' : '';
   };
   const prodName = (r) => { const v = feed.device(r.device); const p = v && v.ports.find((x) => x.port === r.port); return p ? p.product || p.service || '' : ''; };
-  // possible-tier rows (the distribution has most likely patched them) never count next to the headline: they are listed apart
+  // possible-tier rows (banner only, distro-patched, client-side, disputed) never count next to the headline: they are listed apart, each with its reason
   const all = feed.state.vulns, rows = feed.state.headline, byCve = new Map(), prods = new Map(), poss = new Map();
-  for (const r of all) if (tierOf(r) === 'possible') { const x = poss.get(r.cve) || { id: r.cve, where: new Set(), devs: new Set() }; x.devs.add(r.device); const p = productOf(r); if (p) x.where.add(p); poss.set(r.cve, x); }
+  for (const r of model.possibleSort(all.filter((r) => tierOf(r) === 'possible'))) { const x = poss.get(r.cve) || { id: r.cve, kev: false, where: new Set(), why: new Set(), devs: new Set() }; x.devs.add(r.device); x.kev = x.kev || !!r.kev; x.why.add(model.POSSIBLE_WHY[model.possibleWhy(r)]); const p = productOf(r); if (p) x.where.add(p); poss.set(r.cve, x); }
   for (const r of rows) {
     const x = byCve.get(r.cve) || { id: r.cve, cvss: r.cvss, kev: r.kev, n: 0, sure: 0, where: new Set(), prods: new Set(), devs: new Set() };
     x.n++; x.devs.add(r.device); if (honesty(r).confirmed) x.sure++;
@@ -156,7 +156,7 @@ export const view = {
     const lvlHTML = lvRows.map((l) => { const o = lvl[l], un = o.n - o.sure;
       return `<button class="vn-row lv" data-fl="${l}" aria-pressed="${f.lvl === l}"><span class="vn-lab">${sevMark(l, LV_WORD[l])}</span><span class="vn-bar"><i style="width:${w(o.sure)}%;background:${SEVC[l]}"></i><i class="hatch" style="width:${w(un)}%;--c:${SEVC[l]}"></i></span><b>${fmt(o.n)}</b></button>`; }).join('');
 
-    const kevHTML = `<div class="vn-big"><span class="n">${fmt(T.kev ?? 0)}</span><span class="l">${model.pl(T.kev, 'match', 'matches')} on ${fmt(kevDevs)} device${kevDevs === 1 ? '' : 's'}<small>${fmt(kevCves.length)} different CVE${kevCves.length === 1 ? '' : 's'} on the public CISA list of vulnerabilities known to be exploited</small>${T.possibleKev ? `<small class="possible">${fmt(T.possibleKev)} more possible: the distribution has most likely patched these</small>` : ''}</span></div>`
+    const kevHTML = `<div class="vn-big"><span class="n">${fmt(T.kev ?? 0)}</span><span class="l">${model.pl(T.kev, 'match', 'matches')} on ${fmt(kevDevs)} device${kevDevs === 1 ? '' : 's'}<small>${fmt(kevCves.length)} different CVE${kevCves.length === 1 ? '' : 's'} on the public CISA list of vulnerabilities known to be exploited</small>${T.possibleKev ? `<small class="possible">${fmt(T.possibleKev)} more possible: known exploited, version banner only or not confirmed; check these first</small>` : ''}</span></div>`
       + (kevCves.length ? `<ul class="vn-kev">${kevCves.slice(0, 4).map((x) => `<li><button class="linkish mono" data-cve="${esc(x.id)}">${esc(x.id)}</button><span class="muted small">${x.n} match${x.n === 1 ? '' : 'es'}</span><span class="mono steel small">CVSS ${Number(x.cvss).toFixed(1)}</span></li>`).join('')}</ul>
         <button class="btn small" id="vn-kevbtn" aria-pressed="${f.kev}">${f.kev ? 'Showing known exploited only' : 'Show only these'}</button>` : '<p class="steel small">None matched so far.</p>');
 
@@ -214,10 +214,10 @@ export const view = {
   },
 
   // possible-tier CVEs: the tier word instead of a level, no count, no Patch button
-  possibleRows: (poss, { model, ui }) => (poss.length ? `<tr class="vn-grp poss"><td colspan="5"><span class="conf">Possible</span><span class="vn-gn">listed apart, never counted: the distribution has most likely patched these</span></td></tr>` : '') + poss.map((x) => {
+  possibleRows: (poss, { model, ui }) => (poss.length ? `<tr class="vn-grp poss"><td colspan="5"><span class="conf">Possible</span><span class="vn-gn">listed apart, never counted, each with its reason (known exploited first)</span></td></tr>` : '') + poss.map((x) => {
     const { esc } = ui;
     const ci = model.cveInfo(x.id), where = [...x.where].filter(Boolean).join(', ');
-    return `<tr class="click vn-poss" data-cve="${esc(x.id)}" tabindex="0"><td><b class="vn-t">${ci.title !== x.id ? esc(ci.title) : esc(where || x.id)}</b><div class="vn-meta"><span class="mono">${esc(x.id)}</span>${ci.title !== x.id && where ? `<span>${esc(where)}</span>` : ''}<span class="muted">the distribution has most likely patched this</span></div></td><td class="num">${x.devs.size}</td><td class="num hide-sm">—</td><td class="num hide-sm mono">—</td><td class="hide-sm"><span class="conf">Possible</span></td></tr>`; }).join(''),
+    return `<tr class="click vn-poss" data-cve="${esc(x.id)}" tabindex="0"><td><b class="vn-t">${ci.title !== x.id ? esc(ci.title) : esc(where || x.id)}</b><div class="vn-meta"><span class="mono">${esc(x.id)}</span>${ci.title !== x.id && where ? `<span>${esc(where)}</span>` : ''}${x.kev ? ui.kevTag() : ''}<span class="muted">${esc([...x.why].join('; '))}</span></div></td><td class="num">${x.devs.size}</td><td class="num hide-sm">—</td><td class="num hide-sm mono">—</td><td class="hide-sm"><span class="conf">Possible</span></td></tr>`; }).join(''),
 
   // the list, grouped by level (the order is CVSS first, so a level's rows sit together); each group row carries the level's
   // shape and word, and each row repeats the word for screen readers
@@ -239,7 +239,7 @@ export const view = {
     const fs = feed.state.findings || [], nDev = new Set(fs.flatMap((x) => (x.devices || []).map((h) => h.id))).size;
     const how = wd?.() ? (wd().how ? `, ${wd().how}` : '') : { stopped: ', which was stopped part way', interrupted: ', which was interrupted part way', failed: ', which could not finish', partial: ', which partly finished' }[feed.state.run?.state] || '';
     if (!d.rows.length && !matchingRan(feed.state) && matchingDone(feed.state) && fs.length) return `${fmt(fs.length)} ${model.pl(fs.length, 'finding', 'findings')} on ${fmt(nDev)} ${model.pl(nDev, 'device', 'devices')}, from this scan${how}`;   // 3B
-    if (!d.rows.length) return !matchingRan(feed.state) && matchingDone(feed.state) ? 'Not checked in this scan.' : (d.possible.length ? `No known vulnerability matched with confidence. ${fmt(model.totals(feed.state).possible ?? d.possible.length)} possible: the distribution has most likely patched these.` : 'No known vulnerability matched yet. Every one we match will be listed here, with how sure we are.');
+    if (!d.rows.length) return !matchingRan(feed.state) && matchingDone(feed.state) ? 'Not checked in this scan.' : (d.possible.length ? `No known vulnerability matched with confidence. ${fmt(model.totals(feed.state).possible ?? d.possible.length)} possible, listed apart: ${model.totals(feed.state).possibleWhy || 'not confirmed'}.` : 'No known vulnerability matched yet. Every one we match will be listed here, with how sure we are.');
     const T = model.totals(feed.state); return `${fmt(T.matches)} ${model.pl(T.matches, 'match', 'matches')} (${fmt(T.unique)} different ${model.pl(T.unique, 'CVE', 'CVEs')})${list.length !== d.cves.length ? `, ${fmt(list.length)} ${model.pl(list.length, 'CVE', 'CVEs')} shown` : ''}. Every one is listed, with how sure we are.`;
   },
 };

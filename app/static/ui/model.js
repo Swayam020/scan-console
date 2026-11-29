@@ -2,7 +2,7 @@
 // Everything derives from the feed's state (feed.js); nothing here invents a figure, and no total is
 // counted from vulnerability rows: the figures come from state.totals (the snapshot's one count).
 import { ASSET_CLASSES, cveTitles } from './feed.js';
-import { tierOf } from './catalog.js';
+import { tierOf, possibleWhy, possibleSort, possibleSplit, possibleReasons, POSSIBLE_WHY } from './catalog.js';
 
 export const LEVELS = ['critical', 'high', 'medium', 'low'];
 export const LEVEL_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unknown: 'No score', info: 'Info', none: 'Nothing found', 'not-checked': 'Not checked' };
@@ -20,17 +20,17 @@ export const levelOf = (cvss) => (typeof cvss !== 'number' || !(cvss > 0)) ? 'un
 /** A CVE's title: the row's own `title`, else the CVE id alone. */
 export const cveInfo = (id) => ({ title: cveTitles.get(id) || id });
 
-export { tierOf };
+export { tierOf, possibleWhy, possibleSort, possibleSplit, possibleReasons, POSSIBLE_WHY };
 const TIER_TEXT = {
   confirmed: 'Confirmed by the installed package version',
   likely: 'Likely: matched from the version the service shows, not confirmed',
-  possible: 'Possible: the distribution has most likely patched it, not confirmed',
+  possible: 'Possible: listed apart, not confirmed',
   ruled_out: 'Ruled out: fixed by a distribution update',
 };
 /** The honest words for one row (DESIGN §4). confirmed = the engine's "confirmed" tier only. */
 export function honesty(row) {
   const t = tierOf(row);
-  let text = TIER_TEXT[t];
+  let text = t === 'possible' ? `Possible: ${POSSIBLE_WHY[possibleWhy(row)]}` : TIER_TEXT[t];
   if (row.status === 'vulnerable, no fix released') text += ' · no fix released yet';
   return { text, confirmed: t === 'confirmed', tier: t };
 }
@@ -111,6 +111,8 @@ export function totals(state) {
     notConfirmed: num(T.not_confirmed),
     possible: num(T.possible),
     possibleKev: num(T.possible_kev),
+    // why the possible rows sit apart, counted off the rows (VULN-ACCURACY-29N): "" when there are none
+    possibleWhy: possibleSplit(devices.flatMap((v) => v.possible || [])),   // the split's own possible rows (feed.js)
     ruledOut: num(T.ruled_out),
     findings: num(T.findings),
   };
