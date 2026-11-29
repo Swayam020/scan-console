@@ -28,7 +28,7 @@ console.log(JSON.stringify({ checked: devs.map((v) => M.deviceChecked(v, state))
 @pytest.mark.parametrize("word, end, want", [
     ("checked", "done", [False, True, True]),              # matching ran: every probed device was checked
     ("being checked", "running", [False, False, True]),    # still matching: only the one with a finding so far
-    ("not checked", "stopped", [False, False, True]),      # matching did not finish: an empty device was not checked
+    ("not checked in this scan", "stopped", [False, False, True]),   # matching did not finish: an empty device was not checked
     ("partly checked", "partial", [False, True, True]),
 ], ids=["done", "matching-running", "matching-not-finished", "partly"])
 def test_one_rule_counts_only_checked_devices(tmp_path, word, end, want):
@@ -45,18 +45,38 @@ def test_home_and_live_read_the_same_rule():
     live = (UI / "dash/atlas/main.js").read_text()
     assert "const checked = all.filter((r) => r.lit && r.status !== 'fragile')" in live      # Live's "checked" is the lit set
     home = (UI / "pages/home.js").read_text()
-    assert "probed = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length;" in home
+    assert "checked = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length;" in home
     assert "probed = devs.length - left" not in home
 
 
+# review b846d60c SHOULD-1: the state the real model can produce: matching did not run (stopped, or still running), rule checks
+# gave info-only findings (no fix item, no level), so no device is checked; one device was left alone. The stubs follow the real
+# model there: matchingRan false and deviceChecked false for every device (deviceMark is 'none' for info only)
+_LIVE = "phase: { live: false, text: '' }"
+_REAL = (co.HEAD.replace("matchingRan: () => true", "matchingRan: () => !c.noMatch")
+         .replace("deviceChecked: (v) => !v.fragile,", "deviceChecked: (v) => !v.fragile && !c.noMatch,")
+         .replace("findings: [], notes: [], devices: new Map((c.frag", "findings: c.findings || [], notes: [], devices: new Map((c.frag")
+         .replace(_LIVE, "phase: { live: Boolean(c.live), text: '' }")
+         .replace("(?:Nothing to fix|No device was checked)", "(?:Nothing to fix|No device)"))
+for _old in ("(?:Nothing to fix|No device was checked)", "matchingRan: () => true", "deviceChecked: (v) => !v.fragile,", "findings: [], notes: [], devices: new Map((c.frag", _LIVE):
+    assert co.HEAD.count(_old) == 1, _old
+INFO = [{"severity": "info", "title": "zz-info"}]
+
+
 @needs_node
-@pytest.mark.parametrize("devs, want", [
-    ([{}, {}, {"unchecked": True}, {"fragile": True}], "Nothing to fix on the 2 devices checked; 1 fragile device was left alone."),
-    ([{"unchecked": True}, {"fragile": True}], "No device was checked for problems; 1 fragile device was left alone."),
-], ids=["some-not-checked", "none-checked"])
-def test_home_counts_only_checked_devices_on_a_run_whose_matching_did_not_finish(tmp_path, monkeypatch, devs, want):
-    head = co.HEAD.replace("{ id: `d${i}`, fragile: f, vulns: [] }", "{ id: `d${i}`, fragile: false, vulns: [], ...f }")
-    assert head != co.HEAD
-    monkeypatch.setattr(co, "HEAD", head)
-    out = co._h1(tmp_path, frag=devs, ends=["stopped"])
+@pytest.mark.parametrize("kw, want", [
+    (dict(ends=["stopped"]), "No device was fully checked; 1 fragile device was left alone."),
+    (dict(ends=["done"], live=True), "No device has been fully checked yet; 1 fragile device was left alone."),
+    (dict(ends=["stopped"], frag=[True, True]), "No device was checked for problems; 2 fragile devices were left alone."),
+], ids=["stopped", "live", "all-left-alone"])
+def test_home_says_no_device_fully_checked_when_matching_did_not_run(tmp_path, monkeypatch, kw, want):
+    monkeypatch.setattr(co, "HEAD", _REAL)
+    out = co._h1(tmp_path, **{"frag": [False, False, True], "noMatch": True, "findings": INFO, **kw})
     assert out["h1"] == want and out["att"] == want, out
+
+
+@needs_node
+def test_home_with_matching_run_still_counts_every_probed_device(tmp_path, monkeypatch):
+    monkeypatch.setattr(co, "HEAD", _REAL)
+    out = co._h1(tmp_path, frag=[False, False, True], ends=["stopped"])
+    assert out["h1"] == out["att"] == "Nothing to fix on the 2 devices checked; 1 fragile device was left alone.", out
