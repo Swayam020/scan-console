@@ -38,8 +38,9 @@ def test_the_score_slot_says_not_measured_yet_and_no_grade_is_shown():
     home = _code(HOME.read_text())
     slot = _slice(home, "function scoreSlot() {", "function kicker() {")
     assert "The score" in slot and "Not measured yet" in slot
-    assert "No grade is shown until the engine measures the score and explains it." in slot
-    assert "Until then this slot stays empty: no grade is guessed." in slot
+    assert "A score for this network will show here, measured from what the scan finds and explained point by point." in slot
+    assert "It is still being built, so no grade is shown or guessed." in slot
+    assert 'class="hm-q"' not in slot                    # Swayam 29 Nov: the big "?" read as broken
     assert "${" not in slot                                          # no figure reaches the slot
     assert not re.search(r"\b\d+\s*/\s*1000\b|of 1000|lower is better|Target", home)
     assert not re.search(r">\s*[A-F]\s*<", home)                     # no grade letter

@@ -151,8 +151,7 @@ export function mount(host, feed, ctx) {
   function scoreSlot() {
     if (stopNote()) return thisScan();
     return `<aside class="hm-score" aria-label="The score: not measured yet"><div class="hm-score-h"><span>The score</span><span class="nsy">Not measured yet</span></div>
-      <div class="hm-q" aria-hidden="true">?</div>
-      <div class="hm-score-f"><p>No grade is shown until the engine measures the score and explains it.</p><p class="quiet">Until then this slot stays empty: no grade is guessed.</p></div></aside>`;
+      <div class="hm-score-f"><p>A score for this network will show here, measured from what the scan finds and explained point by point.</p><p class="quiet">It is still being built, so no grade is shown or guessed.</p></div></aside>`;   // Swayam 29 Nov: the big "?" read as broken
   }
   function kicker() {
     const run = feed.state.run || {};
