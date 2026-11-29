@@ -216,7 +216,7 @@ def test_safety_t07_lives_card_never_says_stopped_while_the_stop_is_not_confirme
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in live
     assert "hud.pill.classList.toggle('on', isLive && !unconfirmed && !halting && !checking);" in live      # no live pulse beside a failed stop or while stopping
     assert "hud.pill.classList.toggle('bad', unconfirmed); hud.pill.classList.toggle('warn', halting);" in live   # T07 NIT-1
-    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); }," in live
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); }," in live
     assert ".at-pill.bad { color: var(--bad); } .at-pill.bad i { background: var(--bad); }" in css
 
 
@@ -261,14 +261,14 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     assert "feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' :" in frame
     assert frame.count("'Looking for devices.") == 1
     # review 98d74d46 MUST-2: the feed reads ended before the Stop answers: never the final "no devices" while a stop is out
-    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() ? 'None found yet in this scan.'"
+    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.'"
             " : 'No devices were found in this scan.'); return; }") in frame
-    assert ": noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'}</p>`);" in live
+    assert ": noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);" in live
     # NIT-5: the Network map gets both readers in its ctx and redraws its words on a stop change
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());" in mapjs
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in mapjs
-    assert "stopChanged() { words2(); }," in mapjs and mapjs.count("'Looking for devices.") == 1
+    assert "stopChanged() { words2(); sc.redrawTwin(); }," in mapjs and mapjs.count("'Looking for devices.") == 1
     # NIT-4: a step that ran and left no file says so, on every page that uses the one wording
     assert "export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'" in model
     # NIT-6: each pill rule carries its own comment
@@ -583,7 +583,7 @@ def test_safety_next162_d_lives_card_and_strip_say_checking_until_the_first_slot
     assert "set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));" in card
     strip = live[live.index("  function stepStrip() {"):]
     assert "    const checking = !unconfirmed && checkingSlot();" in strip
-    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); }," in live
+    assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); }," in live
     assert "slotRead: () => slotRead({ lan: LAN }) });" in FRAME.read_text()
 
 
@@ -623,7 +623,7 @@ def test_safety_next162_f_the_drawer_the_map_card_and_lives_stub_hold_before_the
     assert "import { whyNot } from './unconfirmed.js';" in mp
     assert "probs = `<p class=\"steel\">Not checked: ${esc(whyNot(ctx, M, s))}.</p>`;" in mp
     assert "uncheckedWhy" not in _code(mp)
-    assert "viz = mod.mount(host, feed, PAGE_CTX);" in frame and "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN," in frame
+    assert "viz = mod.mount(host, feed, PAGE_CTX);" in frame and "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }), lan: LAN," in frame
     at = (UI / "dash/atlas/main.js").read_text()
     assert ("'<b>No known vulnerabilities matched in this run.</b>' : ctx.stopFailed?.() || ctx.stopping?.() || checkingSlot() ? "
             "'<b>Not checked for known vulnerabilities.</b>'") in at
@@ -695,3 +695,10 @@ def test_uip_item4_ui1_picker_rail_stamps_and_device_drawer():
     assert "const addr = [nameOf(v) !== v.ip ? v.ip : '', also.length ? `also ${also.join(', ')}` : ''].filter(Boolean).join(' · ');" in d
     assert "${addr ? `<div class=\"mono steel\" style=\"font-size:var(--fs-sm)\">${esc(addr)}</div>` : ''}</div>" in d
     assert "${esc(v.ip)}</div></div>" not in d
+
+
+def test_uip_item4_40_the_brand_link_is_a_24px_tap_target():
+    """item 4 sweep 3 #40 (ui-3, 390 wide): the brand link "Scan Console" (Home) was 23 px tall, under the 24 px tap target."""
+    css = (UI / "css" / "app.css").read_text()
+    assert (".top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; min-height: 24px; }"
+            in css)

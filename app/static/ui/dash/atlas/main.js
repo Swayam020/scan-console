@@ -68,7 +68,7 @@ export function mount(el, feed, ctx) {
     empty.hidden = sc.recs().size > 0;
     pov.hidden = !sc.recs().size;                          // UI polish item 3: the view controls once there is something to look at
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07: no "looking" line while the Stop says it is stopping or not confirmed
-    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'}</p>`);   // MUST-2: a stop out is no end
+    if (!sc.recs().size) set(empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'}</p>`);   // MUST-2: a stop out is no end
   }
   // NEXT 162: true while the frame's slot has not answered its first read (fails closed only where the frame passes slotRead)
   const checkingSlot = () => typeof ctx.slotRead === 'function' && !ctx.slotRead();
@@ -88,9 +88,9 @@ export function mount(el, feed, ctx) {
     set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
     gateText.hidden = !isLive && !ended;
     if (isLive) fitBig(s.progressKnown === false ? 'Scanning' : `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`);
-    else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1: a stop out is no end
+    else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1 + final S1: a stop out, or no slot read yet, is no end
     set(hud.sub, esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
-      : ended ? (noDevs ? 'Devices: not checked in this scan.' : !n && (halting || unconfirmed) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found.`) : 'Devices appear here the moment they answer.'));
+      : ended ? (noDevs ? 'Devices: not checked in this scan.' : !n && (halting || unconfirmed || checking) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found.`) : 'Devices appear here the moment they answer.'));
     // the key: what each mark means, with counts of the devices drawn
     const all = [...sc.recs().values()], nFrag = all.filter((r) => r.status === 'fragile').length, nWait = all.filter((r) => !r.lit && r.status === 'checking').length;
     const nUnchecked = all.filter((r) => !r.lit && r.status === 'not-checked').length, nRecent = all.filter((r) => r.recent && r.status !== 'fragile').length;
@@ -102,7 +102,7 @@ export function mount(el, feed, ctx) {
     // counted ones are left alone is its own sentence, never tied to the "not confirmed" count (review of 2ec33890 NIT-2)
     const by = { critical: 0, high: 0, medium: 0, low: 0 }; for (const r of all) if (by[r.level] != null) by[r.level] += 1;
     const leftAlone = all.filter((r) => by[r.level] != null && r.status === 'fragile').length;
-    const shown = Object.keys(by).filter((l) => by[l]), yet = isLive;
+    const shown = Object.keys(by).filter((l) => by[l]), yet = isLive || halting || unconfirmed || checking;   // review 873e80c2 MUST-1: a stop out or no slot read yet is no end
     const unsure = all.filter((r) => by[r.level] != null && !r.sure).length;   // levels from a version match only, said as such (T07 review MUST-2)
     const levels = noDevs ? 'Not checked in this scan.' : shown.length
       ? `${shown.map((l) => `${fmt(by[l])} ${LEVEL_WORD[l]}`).join(', ')}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}.${shown.length < 4 ? ` ${yet ? 'None yet at the other levels' : 'None at the other levels'}.` : ''}${leftAlone ? ` ${fmt(leftAlone)} ${M.pl(leftAlone, 'fragile device', 'fragile devices')} counted here ${leftAlone === 1 ? 'was' : 'were'} left alone.` : ''}`
@@ -111,7 +111,7 @@ export function mount(el, feed, ctx) {
     // review 98d74d46 MUST-2: devices never listed read "not checked", never none; a stop still out or not confirmed is not an end (the
     // feed reads so before the Stop answers): "No devices yet"
     const found = all.length ? `${fmt(all.length)} device${all.length === 1 ? '' : 's'} found` : noDevs ? 'Devices not checked'
-      : s.phase.live || halting || unconfirmed ? 'No devices yet' : 'No devices found';   // live: "No devices yet · looking.", stopping: "No devices yet."
+      : s.phase.live || halting || unconfirmed || checking ? 'No devices yet' : 'No devices found';   // live: "No devices yet · looking.", stopping: "No devices yet."
     const parts = [`<b>${found}${nets ? ` on ${fmt(nets)} network${nets > 1 ? 's' : ''}` : s.phase.live && !halting ? ' · looking' : ''}.</b>${all.length || noDevs ? ` Worst level: ${levels}` : ''}`];
     if (nClean) parts.push(`Green: nothing found (${fmt(nClean)}).`);
     if (nNoScore) parts.push(`Warm grey: a match with no score (${fmt(nNoScore)}).`);
@@ -186,7 +186,7 @@ export function mount(el, feed, ctx) {
   return {
     destroy() { off(); clearTimeout(wheelT); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
-    stopChanged() { emptyLine(); stepCard(); stepStrip(); },                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
+    stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); },                           // frame.js: the Stop's line changed (a failed stop needs no feed change to show)
     screenPosition: (id) => sc.screenPosition(id),
   };
 }

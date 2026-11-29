@@ -608,7 +608,7 @@ function flush() {
 function seedFeed() {
   const ul = $('#feedlist'); if (!ul) return; ul.innerHTML = '';
   const s = feed.state;
-  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
+  if (!s.devices.size) { feedPush(s.phase.live && !stopping() && !stopFailed() ? 'Looking for devices. Each one shows here as it answers.' : s.phase.live ? 'None found yet in this scan.' : totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN }) ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }   // SAFETY T07b (T07 SHOULD-1): no "looking" while the Stop says stopping or not confirmed
   feedPush(`${fmt(totals(s).devices)} ${model.pl(totals(s).devices, 'device', 'devices')} found`, 'found');
   const top = feed.devices().filter((v) => v.vulns.length).sort((a, b) => Math.max(...b.vulns.map((r) => r.cvss)) - Math.max(...a.vulns.map((r) => r.cvss))).slice(0, 5).reverse();
   for (const v of top) { buf.vulns.set(v.id, v.vulns); }
@@ -699,7 +699,7 @@ const showScanState = (st) => {
   if (noRunMade() !== noRunWas) { noRunWas = noRunMade(); updateStatus(); }   // the band's "Last scan …" follows the attempt
 };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup, stopConfirmed,   // A3: page.js's Scan button hold ends on it (its reader is on ui-2's feat/uip-scan)
+const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, slotRead: () => slotRead({ lan: LAN }), lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup, stopConfirmed,   // A3: page.js's Scan button hold ends on it (its reader is on ui-2's feat/uip-scan)
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------

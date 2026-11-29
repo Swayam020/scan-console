@@ -774,7 +774,7 @@ def test_5e_i1_the_full_fixture_headline_counts_agree_with_the_totals():
 
 
 def test_5e_i2_no_device_list_reads_not_checked():
-    assert "noDevs ? 'Not checked in this scan' : halting ? 'None found yet in this scan.' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
+    assert "noDevs ? 'Not checked in this scan' : halting || checkingSlot() ? 'None found yet in this scan.' : 'None found'" in (UI / "dash" / "atlas" / "main.js").read_text()
     frame = (UI / "frame.js").read_text()
     assert "totals(s).devices == null ? 'Devices: not checked in this scan.'" in frame
     reports = (UI / "pages" / "reports.js").read_text()
@@ -893,7 +893,7 @@ def test_5e_plurals_use_the_one_helper():
 def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
     flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "const noDevs = ended && M.totals(s).devices == null;" in flow
-    assert "${n ? fmt(n) : noDevs || halting || unconfirmed ? '—' : 'None'}" in flow                        # the big device count after the run
+    assert "${n ? fmt(n) : noDevs || halting || unconfirmed || checking ? '—' : 'None'}" in flow                        # the big device count after the run
     assert "const levels = noDevs ? 'Not checked in this scan.'" in flow                              # the levels line
     assert "None at the other levels" in flow                    # an HTML line wraps, so the SVG fit check (x + full <= room) has no Atlas form
     assert "filter((n) => n.id !== 'external' && n.id !== 'other').length" in flow                  # item 13

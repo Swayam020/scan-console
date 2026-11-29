@@ -659,7 +659,7 @@ body[data-surface="night"] .drawer { background: #0E1013; }
 .app { grid-template-columns: 1fr; grid-template-rows: var(--top) minmax(0, 1fr); }
 .top { grid-column: 1; gap: 14px; padding: 0 24px 0 28px; }
 .main { grid-column: 1; }
-.top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; }
+.top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; min-height: 24px; }   /* #40: a 24 px tap target (was 23) */
 .top .brand b { white-space: nowrap; }
 .nav { display: flex; align-items: center; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: none; }   /* never over the site: it scrolls first */
 .nav .nv-ov, .nav .nv-g { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent;

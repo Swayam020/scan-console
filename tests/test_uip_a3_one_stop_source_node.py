@@ -113,10 +113,12 @@ def test_lives_card_leads_with_a_count_never_a_bare_devices_found():
              "stopped, one": (1, False, False, 1), "ended, none": (0, False, False, 0),
              # review 98d74d46 MUST-2: devices never listed, and a stop still out or not confirmed while the feed already reads ended
              "ended, devices not checked": (0, False, False, 0, False, True), "feed ended, stop out": (0, False, True, 0),
-             "feed ended, stop not confirmed": (0, False, False, 0, True), "stop not confirmed, devices not checked": (0, False, False, 0, True, True)}
+             "feed ended, stop not confirmed": (0, False, False, 0, True), "stop not confirmed, devices not checked": (0, False, False, 0, True, True),
+             # final review 67b7d25e S1 (NEXT 164): before the first slot read nothing is known either
+             "ended, slot not read": (0, False, False, 0, False, False, True)}
     src = f"""
 const fmt = (n) => String(n), out = {{}};
-for (const [name, [n, live, halting, nets, unconfirmed = false, noDevs = false]] of Object.entries({json.dumps(cases)})) {{
+for (const [name, [n, live, halting, nets, unconfirmed = false, noDevs = false, checking = false]] of Object.entries({json.dumps(cases)})) {{
   const all = Array.from({{ length: n }}, () => ({{}})), s = {{ phase: {{ live }} }}, levels = 'x';
   {found}
   {parts}
@@ -129,7 +131,8 @@ console.log(JSON.stringify(out));"""
     assert words == {"live, none": "No devices yet · looking.", "live, three": "3 devices found on 2 networks.",
                      "stopping, none": "No devices yet.", "stopped, one": "1 device found on 1 network.", "ended, none": "No devices found.",
                      "ended, devices not checked": "Devices not checked.", "feed ended, stop out": "No devices yet.",
-                     "feed ended, stop not confirmed": "No devices yet.", "stop not confirmed, devices not checked": "Devices not checked."}
+                     "feed ended, stop not confirmed": "No devices yet.", "stop not confirmed, devices not checked": "Devices not checked.",
+                     "ended, slot not read": "No devices yet."}
     # the level ("Not checked in this scan." when no devices were listed) follows a count or "not checked", never "No devices"
     assert [k[:-6] for k, v in out.items() if k.endswith(" level") and v] == ["live, three", "stopped, one", "ended, devices not checked",
                                                                               "stop not confirmed, devices not checked"]
@@ -158,8 +161,8 @@ def test_review_432344c0_lives_big_counter_says_none_only_at_a_real_end():
     assert sub.endswith("'));"); sub = sub[:-3]                       # set(hud.sub, esc(… : …)); without its two closers
     src = f"""
 const fmt = (n) => String(n), M = {{ pl: (n, a, b) => `${{n}} ${{n === 1 ? a : b}}` }}, out = {{}};
-for (const [name, [n, halting, unconfirmed, noDevs]] of Object.entries({{ end: [0, false, false, false], stopping: [0, true, false, false],
-    unconfirmed: [0, false, true, false], 'not checked': [0, true, false, true], two: [2, true, false, false] }})) {{
+for (const [name, [n, halting, unconfirmed, noDevs, checking = false]] of Object.entries({{ end: [0, false, false, false], stopping: [0, true, false, false],
+    unconfirmed: [0, false, true, false], 'not checked': [0, true, false, true], two: [2, true, false, false], 'slot not read': [0, false, false, false, true] }})) {{
   const ended = true; let shown = null; const fitBig = (t) => {{ shown = t; }};
   if (false) ; {big}
   const line = (false ? '' {sub});
@@ -168,4 +171,35 @@ for (const [name, [n, halting, unconfirmed, noDevs]] of Object.entries({{ end: [
 console.log(JSON.stringify(out));"""
     out = _node(src)
     assert out == {"end": ["None", "0 devices found."], "stopping": ["—", "No devices yet."], "unconfirmed": ["—", "No devices yet."],
-                   "not checked": ["—", "Devices: not checked in this scan."], "two": ["2", "2 devices found."]}
+                   "not checked": ["—", "Devices: not checked in this scan."], "two": ["2", "2 devices found."],
+                   "slot not read": ["—", "No devices yet."]}
+
+
+
+def test_final_review_67b7d25e_s1_the_rail_says_none_only_once_the_slot_was_read():
+    frame = FRAME.read_text()
+    assert (": totals(s).devices == null ? 'Devices: not checked in this scan.' : stopping() || stopFailed() || !slotRead({ lan: LAN })"
+            " ? 'None found yet in this scan.' : 'No devices were found in this scan.'); return; }") in frame
+
+
+def test_review_873e80c2_must1_lives_key_says_yet_while_a_stop_is_out_or_not_read():
+    """branch review c3604dae..873e80c2 MUST-1: with devices drawn and none (or some) levelled, the key said the final "No device has a
+    known vulnerability or finding." / "None at the other levels." after a failed stop, during the stop and before the first slot read."""
+    js = ATLAS.read_text()
+    shown = _line(js, "    const shown = Object.keys(by)")
+    i = js.index("    const levels = noDevs ? "); levels = js[i:js.index(";\n", i) + 1]
+    src = f"""
+const fmt = (n) => String(n), LEVEL_WORD = {{ critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' }}, M = {{ pl: (n, a, b) => (n === 1 ? a : b) }}, out = {{}};
+for (const [name, [isLive, halting, unconfirmed, checking, med]] of Object.entries({{ end: [false, false, false, false, 0],
+    'end, one medium': [false, false, false, false, 1], live: [true, false, false, false, 0], stopping: [false, true, false, false, 0],
+    'not confirmed': [false, false, true, false, 0], 'not read': [false, false, false, true, 1] }})) {{
+  const noDevs = false, by = {{ critical: 0, high: 0, medium: med, low: 0 }}, leftAlone = 0, unsure = 0;
+  {shown}
+  {levels}
+  out[name] = levels;
+}}
+console.log(JSON.stringify(out));"""
+    out = _node(src)
+    assert out == {"end": "No device has a known vulnerability or finding.", "end, one medium": "1 Medium. None at the other levels.",
+                   "live": "No worst level known yet.", "stopping": "No worst level known yet.", "not confirmed": "No worst level known yet.",
+                   "not read": "1 Medium. None yet at the other levels."}, out
