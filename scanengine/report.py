@@ -952,18 +952,57 @@ _ENV.filters["css"] = _css_string
 _ENV.filters["plural"] = plural          # every count in the page agrees its noun through this
 
 
-FONT_URL = re.compile(r"url\(fonts/([A-Za-z0-9_.-]+\.woff2)\)")
+FONT_URL = re.compile(r"url\(fonts/([A-Za-z0-9_.-]+\.(woff2|ttf))\)")
+FONT_MIME = {"woff2": "font/woff2", "ttf": "font/ttf"}
+FONTS = TEMPLATES / "themes" / "fonts"
+
+
+def _inline_fonts(css: str) -> str:
+    """Every `url(fonts/X.woff2|ttf)` in a stylesheet becomes the font itself as a data: URI, so the
+    page prints with nothing fetched. The fonts are files of this package (themes/fonts, OFL)."""
+    def inline(m: re.Match) -> str:
+        data = base64.b64encode((FONTS / m.group(1)).read_bytes()).decode("ascii")
+        return f"url(data:{FONT_MIME[m.group(2)]};base64,{data})"
+    return FONT_URL.sub(inline, css)
 
 
 def _theme_css(name: str) -> str:
     """A site theme's report stylesheet with its fonts inlined: the page prints with nothing
     fetched, so every `url(fonts/X.woff2)` becomes the font itself as a data: URI."""
-    folder = TEMPLATES / "themes"
+    return _inline_fonts((TEMPLATES / "themes" / f"{name}.css").read_text(encoding="utf-8"))
 
-    def inline(m: re.Match) -> str:
-        data = base64.b64encode((folder / "fonts" / m.group(1)).read_bytes()).decode("ascii")
-        return f"url(data:font/woff2;base64,{data})"
-    return FONT_URL.sub(inline, (folder / f"{name}.css").read_text(encoding="utf-8"))
+
+# Report v2 (NEXT 168). One switch for what a site theme still changes in the v2 look (M7, Swayam's
+# call, after the demo; the pen's default 29 Nov): False = the one approved look, and a theme keeps
+# its logo and its accent (its `--navy` band colour becomes the v2 band); True = the theme's whole
+# stylesheet goes in after the v2 one, its own fonts and page boxes winning, as on report v1.
+V2_THEME_FULL = False
+THEME_ACCENT = re.compile(r"--navy:\s*(#[0-9A-Fa-f]{3,8})\s*;")
+
+
+def _theme_accent(name: str) -> str | None:
+    """The theme's band colour (`--navy` in its :root), or None when it names none."""
+    m = THEME_ACCENT.search((TEMPLATES / "themes" / f"{name}.css").read_text(encoding="utf-8"))
+    return m.group(1) if m else None
+
+
+def v2_css(meta: dict, theme: Theme | None = None) -> str:
+    """The v2 stylesheet for one report, fonts inlined: report-v2.css filled with the run's own
+    running header and footer (every string through the `css` filter), then the theme as
+    V2_THEME_FULL says."""
+    head = " · ".join(x for x in (meta.get("site") and f"site {meta['site']}", meta.get("title"),
+                                  meta.get("started")) if x)
+    foot = " · ".join(x for x in (meta.get("marking"), f"Run {meta.get('run_id')}",
+                                  "every figure is counted from this run") if x)
+    css = _ENV.get_template("report-v2.css").render(meta=meta, running_head=head, running_foot=foot)
+    if theme is not None:
+        if V2_THEME_FULL:
+            css += "\n" + (TEMPLATES / "themes" / f"{theme.name}.css").read_text(encoding="utf-8")
+        else:
+            accent = _theme_accent(theme.name)
+            if accent:
+                css += "\n:root{--band:" + accent + "}"
+    return _inline_fonts(css)
 
 
 def render_html(ctx: dict, theme: Theme | None = None) -> str:

@@ -1,0 +1,47 @@
+{#- Report v2 (NEXT 168) macros, shared by report-main.html and report-annex.html: the approved design's parts.py as Jinja
+    (design 3 "Broadsheet", REPORT-DESIGN-APPROVED-27N). Severity is always a shape AND a word, never colour alone. The
+    product's severities (scanengine.rules.SEVERITIES) map to the design's shapes; "fragile" is a device left alone on
+    purpose (no probe), never a level and never "fine". Every value is autoescaped; no macro takes markup from a run. -#}
+{%- set SHAPE = {
+  "critical": '<polygon points="4,1 10,1 13,4 13,10 10,13 4,13 1,10 1,4"/>',
+  "high": '<polygon points="7,1 13.4,12.6 0.6,12.6"/>',
+  "medium": '<polygon points="7,0.8 13.2,7 7,13.2 0.8,7"/>',
+  "low": '<circle cx="7" cy="7" r="5.6"/>',
+  "info": '<rect x="2" y="2" width="10" height="10" rx="2.5"/>',
+  "none": '<rect x="2" y="2" width="10" height="10" rx="2.5"/>',
+  "fragile": '<circle cx="7" cy="7" r="5.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 1.6"/>',
+} -%}
+{%- set CLS = {"critical": "c", "high": "h", "medium": "m", "low": "l", "info": "n", "none": "n", "fragile": "f"} -%}
+{%- set WORD = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info",
+                "none": "Nothing found", "fragile": "Left alone"} -%}
+
+{%- macro sev(level, word=none) -%}
+{%- set k = level if level in SHAPE else "info" -%}
+<span class="sev {{ CLS[k] }}"><svg viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">{{ SHAPE[k] | safe }}</svg>{{ word or WORD[k] }}</span>
+{%- endmacro -%}
+
+{%- macro pill(kind) -%}
+{%- if kind == "kev" -%}
+<span class="pill kev"><svg viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M6 0 1 6h3l-1 4 5-6H5z"/></svg>Known exploited</span>
+{%- elif kind == "new" -%}
+<span class="pill new">New</span>
+{%- elif kind == "frag" -%}
+<span class="pill frag">Not probed, on purpose</span>
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro head(n, kicker, h1, lede=none) -%}
+<div class="kick"><span class="tab">{{ n }}</span>{{ kicker }}</div><h1>{{ h1 }}</h1>
+{%- if lede %}<p class="lede">{{ lede }}</p>{% endif -%}
+{%- endmacro -%}
+
+{#- counts: {"critical": n, "high": n, "medium": n, "low": n}; a total of 0 draws no bar (no division, no empty strip) -#}
+{%- macro sevbar(counts) -%}
+{%- set levels = ("critical", "high", "medium", "low") -%}
+{%- set ns = namespace(total=0) -%}{%- for k in levels %}{% set ns.total = ns.total + (counts[k] or 0) %}{% endfor -%}
+{%- set total = ns.total -%}
+{%- if total -%}
+<div class="bar">{% for k in levels %}{% if counts[k] %}<i class="b{{ CLS[k] }}" style="width:{{ '%.2f' | format(counts[k] / total * 100) }}%"></i>{% endif %}{% endfor %}</div>
+{%- endif -%}
+<div class="legend">{% for k in levels %}<span><b>{{ counts[k] | default(0) }}</b> {{ sev(k) }}</span>{% if not loop.last %} {% endif %}{% endfor %}</div>
+{%- endmacro -%}
