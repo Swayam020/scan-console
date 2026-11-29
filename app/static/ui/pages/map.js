@@ -81,7 +81,10 @@ export function mount(host, feed, ctx) {
     camera: true, viewChanged: povBar.viewChanged, wheelHint: povBar.wheelHint,   // build 9 item 3: Live's camera, and with it Live's framing of the devices
   });
   povBar.bind(sc);
-  function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once
+  function pick(id) { picked = id; sc.select(id); drawDevice(); foot2(); if (flat) set(el.flat, sc.twinSVG(true)); }
+  // map.css: the toolbar and the wheel note sit just above the device card and the twin; a pick can change the card's height
+  // with no repaint (review 29833161 SHOULD), so it is set after each pick as well as after each repaint
+  function foot2() { root.style.setProperty('--mp-foot', `${Math.max(el.dev.offsetHeight, $('.at-twin').offsetHeight)}px`); }   // NEXT 177: the big 2D view's ring moves at once
   function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
     const c = $('.at-scene').getBoundingClientRect();
     const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;   // item 5: an open key lies over the scene, the rows never move for it
@@ -104,7 +107,7 @@ export function mount(host, feed, ctx) {
     const s = feed.state, all = [...sc.recs().values()], isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', noDevs = ended && M.totals(s).devices == null;
     el.empty.hidden = all.length > 0;
     povBar.pov.hidden = !all.length || flat;                 // the view controls once there is something to look at, and not over the 2D view
-    povBar.pov.style.setProperty('--mp-foot', `${Math.max(el.dev.offsetHeight, $('.at-twin').offsetHeight)}px`);   // map.css: it sits just above the device card and the twin
+    foot2();
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07b (T07 NIT-5): no "looking" while the Stop says stopping or not confirmed
     const checking = typeof ctx.slotRead === 'function' && !ctx.slotRead();   // review 11c80e31 SHOULD-1 (NEXT 164): no end word before the first slot read
     if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checking ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)

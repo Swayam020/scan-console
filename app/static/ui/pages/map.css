@@ -10,6 +10,7 @@
    card and the 2D twin (--mp-foot: the taller of the two, set by map.js); its hint opens above it on hover or focus only */
 .mp .at-pov { bottom: calc(24px + var(--mp-foot, 220px) + 12px); flex-direction: column-reverse; }
 .mp .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }
+.mp .at-wheel { left: 50%; bottom: calc(24px + var(--mp-foot, 220px) + 12px); }   /* the one-time zoom note: over the scene, not the card */
 
 /* find and filter */
 .mp-find { left: 24px; top: 20px; width: min(640px, 46%); padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 10px 12px; align-items: center; }
@@ -126,5 +127,6 @@
   .mp-dev { grid-template-columns: 1fr; gap: 14px; }
   .mp-flat { inset: 0 0 auto 0; height: 440px; padding: 24px; }
   .mp .at-pov { top: 396px; bottom: auto; }   /* the toolbar at the foot of the scene's picture, over no card */
+  .mp .at-wheel { top: 12px; bottom: auto; }
   .mp .at-lab { font-size: 11px; } .mp .at-lab b { font-size: 16px; } .mp .at-lab .mono { font-size: 10.5px; }   /* the scene is drawn smaller: so are its names */
 }
