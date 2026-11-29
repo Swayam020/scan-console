@@ -33,7 +33,7 @@ const STOPPED = ['stopped', 'interrupted'];
 // the client's five steps (08-stop-overview: Find devices · Open ports · What runs · Known vulnerabilities · Report), each from its engine stages
 const STEPS = [['Find devices', ['discover']], ['Open ports', ['ports']], ['What runs on each device', null], ['Known vulnerabilities', ['vulns']], ['Report', ['analyse', 'report']]];
 const NAMED = STEPS.flatMap(([, n]) => n || []);   // "What runs" is every other stage of the run
-const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', failed: 'could not finish', skipped: 'skipped', running: 'running', queued: 'not run', interrupted: 'interrupted' };
+const STEP_WORD = { done: 'done', partial: 'partly done', stopped: 'stopped', failed: 'could not finish', skipped: 'skipped', running: 'running', queued: 'not started', interrupted: 'interrupted' };
 
 export function mount(host, feed, ctx) {
   const { esc, fmt, fmtTime } = ctx.ui;

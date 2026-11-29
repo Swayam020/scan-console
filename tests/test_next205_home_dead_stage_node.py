@@ -33,7 +33,7 @@ def test_safety_next205_home_leftover_running_stage_reads_interrupted(run_home, 
     out = run_home(ends=[end], stages=STAGES)
     rows = {b: (k, w) for k, b, w in out["rows"]}
     assert rows["Open ports"] == ("stopped", "interrupted"), out
-    assert rows["Find devices"][0] == "done" and rows["Known vulnerabilities"] == ("queued", "not run")
+    assert rows["Find devices"][0] == "done" and rows["Known vulnerabilities"] == ("queued", "not started")
     assert not any(w == "running" for _, _, w in out["rows"])
     assert "A step marked stopped or interrupted was cut short" in out["panel"], out["panel"]
 
