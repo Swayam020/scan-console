@@ -44,7 +44,8 @@ const NEAR = 40;                                              // nearer than NEA
 // feat/ui-live3 (Swayam 29 Nov: "it is very jittery"): frames on every display refresh, so motion never alternates 2 and 3 refreshes a
 // frame (24 a second on a 60 Hz screen did); a machine whose paint takes over SLOW_MS on average gets an even 30 a second (every
 // second refresh), back to every refresh under FAST_MS. EASE_MS: a device moving to a new place glides; DROP_MS: a new one drops in
-const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30, EASE_MS = 700, DROP_MS = 650, FADE_MS = 450;
+const SLOW_MS = 9, FAST_MS = 6, HALF_MS = 1000 / 30, EASE_MS = 1100, DROP_MS = 650, FADE_MS = 450;
+// EASE_MS 1100 (feat/ui-live-polish item 2): a zone growing or a device moving to its type's zone glides slowly enough to follow
 const ease = (p) => 1 - (1 - Math.min(1, Math.max(0, p))) ** 3;   // ease-out cubic
 // Live's home (A Neighbourhoods, pen ruling 28 Nov, toward frame A that Swayam picked): looking down a little more than the frame's
 // own view, so a pool's lights read apart; the map and Internet-facing keep the frame's view (no camera: prj0 exactly)
@@ -109,6 +110,7 @@ export function fitSearch(F, E, DX, score, budget = Infinity) {
 
 export function createScene(root, feed, ctx, opt) {
   const M = ctx.model, tip = ctx.tip, esc = M.esc;
+  const FIELD = Boolean(opt.plane && opt.camera);                // Live's plane (feat/ui-live-polish): the dense field, the soft marks (the map keeps its plane)
   const css = getComputedStyle(document.documentElement), tok = (n, f) => css.getPropertyValue(n).trim() || f;
   const COL = { critical: tok('--d3-crit', '#FF4B3E'), high: tok('--d3-high', '#FF8B22'), medium: tok('--d3-med', '#FFC63B'), low: tok('--d3-low', '#7DB4FF'),
     none: tok('--d3-none', '#3BD996'), fragile: tok('--d3-frag', '#B49BFF'), live: tok('--d3-live', '#6FF3E0'), inet: tok('--d3-inet', '#FFC56E'), unknown: '#B3ACA2', wait: '#B6C1E0' };
@@ -158,7 +160,7 @@ export function createScene(root, feed, ctx, opt) {
   let recs = new Map(), dists = [], order = [], labTop = null;   // labTop: the highest name's top at the last paint, from the scene's top (the map's fit)
   let selected = null, hovered = null, foc = null, kbOn = false, ptr = false;
   function layout(nets) {
-    if (opt.plane) return layoutPlane(nets);
+    if (opt.plane) return FIELD ? layoutField(nets) : layoutPlane(nets);
     const ds = nets.map((n, i) => {
       const c = n.devices.length, k = Math.max(26, Math.min(60, 170 / Math.sqrt(c)));
       if (opt.hoods) { const h = hoodsOf(n.devices, M.CLASSES, M.classOf), kh = Math.max(34, k), rx = Math.min(900, Math.max(opt.minR || 200, kh * h.R)); return { n, i, c, k: kh, rx, rz: rx * HZ, h }; }   // a round plain: deep enough to tell the pools apart
@@ -301,7 +303,7 @@ export function createScene(root, feed, ctx, opt) {
       const tries = [[xl0, xr0], cut(xl0, xr0, keep), cut(xl0, xr0, foot.filter((c) => c.r - c.l < W * .5)), cut(...cut(xl0, xr0, keep), foot.filter((c) => c.r - c.l < W * .5))]
         .filter(([a, b]) => b - a >= Math.min(PLANE_MINW * .8, xr0 - xl0)).map(([a, b]) => roomOf(a, b));
       const { xl, xr, bot, top: top0 } = tries.reduce((a, b) => ((b.xr - b.xl) * (b.bot - b.top) > (a.xr - a.xl) * (a.bot - a.top) * 1.05 ? b : a));
-      const list = n.devices.slice().sort(byFound), m = list.length, wz = xr - xl - 24, dz0 = bot - top0;
+      const list = n.devices.slice().sort(byFound), m = list.length, wz = Math.max(1, xr - xl - 24), dz0 = Math.max(1, bot - top0);   // ui-3's hunt: a tiny first paint gave NaN
       // a few devices stay together (a cell at most CELL px), the block in the middle of its column, a little low in its depth
       const cell = Math.min(CELL, Math.sqrt(wz * dz0 / m)), cols = Math.max(1, Math.min(m, Math.round(wz / cell))), rows = Math.ceil(m / cols);
       const cw = Math.min(wz / cols, cell * 1.3), chh = Math.min(dz0 / rows, cell), top = top0 + (dz0 - rows * chh) * .6, x0 = xl + 12 + (wz - cols * cw) / 2;
@@ -314,6 +316,37 @@ export function createScene(root, feed, ctx, opt) {
       const gx = [...pos.values()].map((p) => p[0]), gz = [...pos.values()].map((p) => p[1]);
       const cx = (Math.min(...gx) + Math.max(...gx)) / 2, cz = (Math.min(...gz) + Math.max(...gz)) / 2;
       return { n, i, c: m, k: 30, pos, cx, cz, rx: (Math.max(...gx) - Math.min(...gx)) / 2 + 50, rz: (Math.max(...gz) - Math.min(...gz)) / 2 + 40, lx: (xl + xr) / 2, ly: top - 18, xl, xr, top, bot };
+    });
+  }
+
+  // Live's field (feat/ui-live-polish items 2 and 3, Swayam 29 Nov 19:05): the devices in one dense block (scene.js fieldPlan) in the
+  // middle of the room under the horizon, clear of the cards (opt.keep, with 70 px under each for a zone's name) and the boxes along
+  // the foot (opt.clear); each zone's name just over its own columns. The boxes are sticky (stickBoxes) while the host keeps its size,
+  // so a card's words changing its height never moves the field; each device a little off its cell by its id (the same id, the same place)
+  let stW = 0, stH = 0, stK = [], stF = [];
+  function layoutField(nets) {
+    const L = 28, R = W - 28, hz = oy + HOR * sc;
+    if (W !== stW || H !== stH) { stW = W; stH = H; stK = []; stF = []; }
+    stK = stickBoxes(stK, (opt.keep?.() || []).map((c) => ({ l: c.l, r: c.r, t: -1e9, b: c.b })));
+    stF = stickBoxes(stF, (opt.clear?.() || []).filter((c) => c.t > H * .45));
+    const midTop = [Math.max(L, ...stK.filter((c) => c.l < W * .25 && c.r < W / 2).map((c) => c.r)), Math.min(R, ...stK.filter((c) => c.r > W * .75 && c.l > W / 2).map((c) => c.l))];
+    sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc, (Math.max(70, hz * .45) - oy) / sc];
+    const zs = nets.filter((n) => n.devices.length);
+    if (!zs.length) return [];
+    const bot = Math.min(H - 20, ...stF.filter((c) => c.r - c.l > W * .5).map((c) => c.t)) - 24, top = hz + .2 * Math.max(40, bot - hz);
+    const boxes = [...stK.map((c) => ({ l: c.l - 12, r: c.r + 12, t: -1e9, b: c.b + 70 })), ...stF.map((c) => ({ l: c.l - 12, r: c.r + 12, t: c.t - 12, b: 1e9 }))];
+    const plan = fieldPlan(zs.map((n) => n.devices.length), { L, R, W, top, bot, boxes });
+    return zs.map((n, i) => {
+      const z = plan.zones[i], pos = new Map(), cell = plan.cell;
+      n.devices.slice().sort(byFound).forEach((v, j) => {
+        const [x0, y0] = plan.slot(i, j), r = Math.floor(j / z.cols), h1 = hashOf(v.id), h2 = hashOf(`${v.id}~`);
+        const xh = x0 + ((r % 2 ? .18 : -.18) + (h1 - .5) * .34) * cell, yh = y0 + (h2 - .5) * .34 * cell;
+        pos.set(v.id, toGround(Math.min(z.xr + 8, Math.max(z.xl - 8, xh)), yh));
+      });
+      const gx = [...pos.values()].map((p) => p[0]), gz = [...pos.values()].map((p) => p[1]);
+      const cx = (Math.min(...gx) + Math.max(...gx)) / 2, cz = (Math.min(...gz) + Math.max(...gz)) / 2;
+      return { n, i, c: z.m, k: 30, pos, cx, cz, rx: (Math.max(...gx) - Math.min(...gx)) / 2 + 50, rz: (Math.max(...gz) - Math.min(...gz)) / 2 + 40,
+        lx: (z.xl + z.xr) / 2, ly: z.top - 18, xl: z.xl, xr: z.xr, top: z.top, bot: z.bot };
     });
   }
 
@@ -516,8 +549,9 @@ export function createScene(root, feed, ctx, opt) {
   }
   function ringBox() {
     const xs = [...recs.values()].map((r) => r.x), zs = [...recs.values()].map((r) => r.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-    const cz = (z0 + z1) / 2, B = Math.min((z1 - z0) / 2 * 1.3 + 50, cz + CAM - 90);
-    return { cx: (x0 + x1) / 2, cz, A: (x1 - x0) / 2 * 1.18 + 70, B: Math.max(30, B) };
+    // Live's field (feat/ui-live-polish): a closer ring round the dense block, so it keeps off the step card and the steps at 1366
+    const cz = (z0 + z1) / 2, B = Math.min((z1 - z0) / 2 * (FIELD ? 1.12 : 1.3) + (FIELD ? 34 : 50), cz + CAM - 90);
+    return { cx: (x0 + x1) / 2, cz, A: (x1 - x0) / 2 * (FIELD ? 1.08 : 1.18) + (FIELD ? 48 : 70), B: Math.max(30, B) };
   }
   const ringSize = (now, still) => {
     const r = ringShare(); if (!r) { ringNow = null; return null; }
@@ -529,6 +563,23 @@ export function createScene(root, feed, ctx, opt) {
     ringF = ringSize(now, still); if (ringF == null) return;
     const b = ringBox();
     for (const [w, a] of [[16, .07], [6, .2], [2.2, .8]]) { oval(g, b.cx, b.cz, b.A * ringF, b.B * ringF); g.strokeStyle = rgba(COL.live, a); g.lineWidth = w; g.stroke(); }
+  }
+  // Live (feat/ui-live-polish item 1, Swayam 29 Nov 19:05: "orbs must glow and breathe ... soft halo, beam fading upward"): news in the
+  // last minute is a soft ring of light (no hard stroke) with a thin beam fading upward; it breathes only while the scene moves, each
+  // device a little out of step with the others (by its id); held or still it is drawn at a steady strength
+  function halo(g, sx, sy, s, r, t, still) {
+    const b = still ? .85 : .6 + .4 * Math.sin(t * 1.7 + hashOf(r.id) * 6.283), R1 = 13 * s + 9;
+    const hg = g.createRadialGradient(sx, sy, R1 * .25, sx, sy, R1);
+    hg.addColorStop(0, rgba(COL.live, 0)); hg.addColorStop(.62, rgba(COL.live, .36 * b)); hg.addColorStop(1, rgba(COL.live, 0));
+    g.fillStyle = hg; g.beginPath(); g.arc(sx, sy, R1, 0, 7); g.fill();
+    const h = 110 * s + 14, bm = g.createLinearGradient(0, sy - h, 0, sy); bm.addColorStop(0, rgba(COL.live, 0)); bm.addColorStop(1, rgba(COL.live, .34 * b));
+    g.fillStyle = bm; g.fillRect(sx - .9, sy - h, 1.8, h);
+  }
+  // a device with no level yet (grey, or the fragile colour): a soft glowing orb under its mark, breathing a little while the scene moves
+  function orb(g, sx, sy, s, c, r, t, still) {
+    const b = still ? 1 : .8 + .2 * Math.sin(t * 1.3 + hashOf(r.id) * 6.283), R1 = 11 * s + 7;
+    const og = g.createRadialGradient(sx, sy, 0, sx, sy, R1); og.addColorStop(0, rgba(c, .42 * b)); og.addColorStop(.45, rgba(c, .16 * b)); og.addColorStop(1, rgba(c, 0));
+    g.fillStyle = og; g.beginPath(); g.arc(sx, sy, R1, 0, 7); g.fill();
   }
   function paint() {
     const t0 = performance.now();
@@ -566,8 +617,10 @@ export function createScene(root, feed, ctx, opt) {
         g.save(); for (let k = 0; k < 2; k++) { const p = (t * .75 + k / 2) % 1; g.beginPath(); g.arc(sx, sy, (8 + 30 * ease(p)) * s + 4, 0, 7); g.strokeStyle = rgba(COL.live, .7 * (1 - p)); g.lineWidth = 1.6; g.stroke(); } g.restore();
       }
       g.save(); if (dim(r)) g.globalAlpha = .16; if (drop < 1) g.globalAlpha *= drop;
+      if (r.status === 'fragile' && FIELD) orb(g, sx, sy, s, COL.fragile, r, t, still);
       if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, (opt.plane ? 5 : 3.6) * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); }
       else if (!r.lit) {
+        if (FIELD) orb(g, sx, sy, s, COL.wait, r, t, still);   // grey until known, but a soft glowing orb (item 1)
         if (r.status === 'not-checked') { g.beginPath(); g.arc(sx, sy, 2.8 * s + 1.4, 0, 7); g.strokeStyle = rgba(COL.wait, .7); g.lineWidth = 1.2; g.stroke(); }
         else { g.beginPath(); g.arc(sx, sy, 2.4 * s + 1, 0, 7); g.fillStyle = rgba(COL.wait, .45); g.fill(); }
       } else {
@@ -589,8 +642,11 @@ export function createScene(root, feed, ctx, opt) {
         if (r.sure) { g.fillStyle = '#fff'; g.fill(); } else { g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.stroke(); }   // not confirmed: a hollow core, never a solid light
       }
       if (r.recent && r.status !== 'fragile') {
+        if (FIELD) halo(g, sx, sy, s, r, t, still);   // item 1: a soft breathing ring of light with a thin beam fading upward
+        else {
         g.beginPath(); g.arc(sx, sy, 10 * s + 6, 0, 7); g.strokeStyle = rgba(COL.live, .9); g.lineWidth = 1.6; g.stroke();
         const bm = g.createLinearGradient(0, sy - 220 * s, 0, sy); bm.addColorStop(0, rgba(COL.live, 0)); bm.addColorStop(1, rgba(COL.live, .55)); g.fillStyle = bm; g.fillRect(sx - 3, sy - 220 * s, 6, 220 * s);
+        }
       }
       g.restore();
       if (r.id === selected || r.id === hovered || (kbOn && r.id === foc)) {
@@ -697,13 +753,14 @@ export function createScene(root, feed, ctx, opt) {
     const F = opt.plane ? (x, z) => { const p = prj0(x, z); return [ox + p[0] * sc, oy + p[1] * sc]; } : (x, z) => [x, z];
     const x0 = opt.plane ? Math.min(...dists.map((d) => d.xl)) : Math.min(...dists.map((d) => d.cx - d.rx)), x1 = opt.plane ? Math.max(...dists.map((d) => d.xr)) : Math.max(...dists.map((d) => d.cx + d.rx));
     const z0 = opt.plane ? Math.min(...dists.map((d) => d.top)) - 20 : Math.min(...dists.map((d) => d.cz - d.rz)), z1 = opt.plane ? Math.max(...dists.map((d) => d.bot)) + 20 : Math.max(...dists.map((d) => d.cz + d.rz));
-    const k = Math.min(240 / (x1 - x0), 124 / (z1 - z0)), dx = (268 - (x1 - x0) * k) / 2, dz = 14 + (130 - (z1 - z0) * k) / 2;
+    const k = Math.min(240 / Math.max(1, x1 - x0), 124 / Math.max(1, z1 - z0)), dx = (268 - (x1 - x0) * k) / 2, dz = 14 + (130 - (z1 - z0) * k) / 2;   // ui-3's hunt: clamped
     const X0 = (x) => (dx + (x - x0) * k).toFixed(1), Y0 = (z) => (dz + (z - z0) * k).toFixed(1), isLive = feed.state.phase.live;
     const PX = (x, z) => X0(F(x, z)[0]), PY = (x, z) => Y0(F(x, z)[1]), X = (x) => X0(x), Y = (z) => Y0(z);
     const rb = opt.plane && ringF != null ? ringBox() : null;
     const rings = opt.plane ? (rb ? `<polygon points="${Array.from({ length: 48 }, (_, i) => { const a = i / 48 * Math.PI * 2, x = rb.cx + Math.cos(a) * rb.A * ringF, z = rb.cz + Math.sin(a) * rb.B * ringF; return `${PX(x, z)},${PY(x, z)}`; }).join(' ')}" fill="none" stroke="var(--d3-live)" stroke-width="1.5"/>` : '') : dists.map((d) => `<ellipse cx="${X(d.cx)}" cy="${Y(d.cz)}" rx="${(d.rx * k).toFixed(1)}" ry="${(d.rz * k).toFixed(1)}" fill="none" stroke="${isLive ? 'var(--d3-live)' : 'var(--rule)'}" stroke-width="${isLive ? 1.5 : 1}"/>`).join('');
     const dots = [...recs.values()].map((r) => {
       const cx = PX(r.x, r.z), cy = PY(r.x, r.z), op = dim(r) ? ' opacity=".2"' : '';
+      if (!Number.isFinite(Number(cx)) || !Number.isFinite(Number(cy))) return '';   // a dot with no real place (a tiny first paint) is left out
       let m = r.status === 'fragile' ? `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.fragile}" stroke-width=".9" stroke-dasharray="1.4 1.2"${op}/>`
         : !r.lit ? (r.status === 'not-checked' ? `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.wait}" stroke-width=".9"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.7" fill="#6B7598"${op}/>`)
           : r.sure ? `<circle cx="${cx}" cy="${cy}" r="2.1" fill="${COL[r.level] || COL.unknown}"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.9" fill="none" stroke="${COL[r.level] || COL.unknown}" stroke-width="1"${op}/>`;
@@ -948,4 +1005,56 @@ export function nameSpots(boxes) {
     placed.push({ ...b, y });
     return y;
   });
+}
+
+// Live's field (feat/ui-live-polish, Swayam 29 Nov 19:05 items 2 and 3): one dense block of lights in the middle of the free scene,
+// each zone a run of columns side by side, a 0.7-cell gap between zones. counts: devices per zone, in order; room: { L, R, W, top,
+// bot, boxes: [{ l, r, t, b }] } in host px (the cards and the boxes along the foot). One cell size for the same total, however it is
+// grouped, so going from one zone to four never re-forms the picture's scale; the block is centred in the span the boxes leave free
+// at its rows (and 64 px over them for the names), as low as 58 % of the room. Pure (a node test runs it); every size is clamped,
+// so a tiny first paint gives numbers, never NaN. -> { cell, rows, zones: [{ xl, xr, top, bot, cols, m }], slot(i, j) -> [x, y] }
+export function fieldPlan(counts, room) {
+  const L = room.L, R = Math.max(room.L + 1, room.R), W = room.W, boxes = room.boxes || [], top = room.top, bot = Math.max(room.top + 40, room.bot);
+  const n = Math.max(1, counts.reduce((a, b) => a + b, 0)), nz = Math.max(1, counts.length);
+  const free = (y0, y1) => {
+    let a = L, b = R;
+    for (const c of boxes) if (c.t < y1 && y0 < c.b) { if (c.l + c.r < W) a = Math.max(a, c.r); else b = Math.min(b, c.l); }
+    return [a, Math.max(a + 1, b)];
+  };
+  const big = 78 * Math.min(1, Math.max(.7, (bot - top) / 520));
+  let cell = Math.min(big, Math.max(26, Math.sqrt((R - L) * (bot - top) * .3 / n))), pick = null;
+  for (let k = 0; k < 24 && !pick; k++) {
+    const maxRows = Math.max(1, Math.floor((bot - top) / cell)), gap = cell * .7;
+    for (let rows = Math.min(maxRows, Math.max(1, Math.ceil(Math.sqrt(n / 2.4)))); rows <= maxRows && !pick; rows++) {
+      const cols = counts.map((m) => Math.max(1, Math.ceil(m / rows))), w = cols.reduce((a, b) => a + b, 0) * cell + gap * (nz - 1), h = rows * cell;
+      const y0 = Math.max(top, Math.min(top + (bot - top) * .58 - h / 2, bot - h)), [a, b] = free(y0 - 64, y0 + h);
+      if (w <= b - a || (k === 23 && rows === maxRows)) pick = { rows, cols, gap, w, y0, a, b };
+    }
+    if (!pick) cell = Math.max(14, cell * .9);
+  }
+  const { rows, cols, gap, w, y0, a, b } = pick;
+  let x = Math.max(L, (a + b) / 2 - w / 2);
+  const zones = counts.map((m, i) => {
+    const used = Math.max(1, Math.ceil(m / cols[i])), zt = y0 + (rows - used) * cell / 2;
+    const z = { xl: x, xr: x + cols[i] * cell, top: zt, bot: zt + used * cell, cols: cols[i], m };
+    x = z.xr + gap;
+    return z;
+  });
+  const slot = (i, j) => {                                   // row by row in the zone's columns; a short last row centred
+    const z = zones[i], r = Math.floor(j / z.cols), c = j % z.cols, inRow = r === Math.ceil(z.m / z.cols) - 1 ? z.m - r * z.cols : z.cols;
+    return [z.xl + (c + (z.cols - inRow) / 2 + .5) * cell, z.top + (r + .5) * cell];
+  };
+  return { cell, rows, zones, slot };
+}
+
+// Live (item 2): a box on the scene never shrinks while the host keeps its size, so a card whose words get shorter (the step card)
+// or longer leaves the field where it was, or moves it once; a box near an earlier one (both edges within 40 px) grows it, any other
+// is added. Pure.
+export function stickBoxes(was, now) {
+  const out = was.map((o) => ({ ...o }));
+  for (const c of now) {
+    const o = out.find((p) => Math.abs(p.l - c.l) < 40 && Math.abs(p.r - c.r) < 40);
+    if (o) { o.l = Math.min(o.l, c.l); o.r = Math.max(o.r, c.r); o.t = Math.min(o.t, c.t); o.b = Math.max(o.b, c.b); } else out.push({ ...c });
+  }
+  return out;
 }
