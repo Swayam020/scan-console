@@ -47,7 +47,7 @@ NEW_WORDS = ("Loading the form: the first load checks the scan tools, which can 
              "The console did not answer: the scan may have started. ", "Open Live",
              " to check; this page does not send it again.",
              "The answer was not a start; ", "open Live", " to check.",
-             "The console could not start the scan; ")                     # NEXT 152 NIT-2
+             "The console answered with an error: the scan may not have started. ")   # NEXT 152 NIT-2 (review SHOULD-1)
 
 
 def _adv() -> str:
@@ -753,7 +753,7 @@ def test_adv_a_start_counts_only_as_a_followed_303_to_a_run_path():
     assert start.rstrip("}").rstrip().endswith("show('The answer was not a start; ', [liveOf(site), 'open Live'], ' to check.');")
     assert start.index("runOf(") < start.index("shownOk(") < start.index("The answer was not a start")
     # NEXT 152 NIT-2: a 5xx has its own line, after the 4xx branch, and returns with busy still true (buttons stay disabled)
-    five = "if (!r.redirected && r.status >= 500) { show('The console could not start the scan; ', [liveOf(site), 'open Live'], ' to check.'); return; }"
+    five = "if (!r.redirected && r.status >= 500) { show('The console answered with an error: the scan may not have started. ', [liveOf(site), 'Open Live'], ' to check; this page does not send it again.'); return; }"
     assert start.count(five) == 1 and start.index("shownOk(") < start.index(five) < start.index("The answer was not a start")
 
 
