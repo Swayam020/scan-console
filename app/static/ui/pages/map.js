@@ -9,6 +9,7 @@ import { createScene } from '../dash/atlas/scene.js';
 import { mountKey } from '../dash/atlas/key.js';
 import { whyNot } from './unconfirmed.js';
 import { mountInetCard, inetWord } from './inetcard.js';
+import { POV_HTML, wirePov } from '../dash/atlas/pov.js';
 
 const LIST = [                                               // the legend: the worst-problem rows, then the device states; a row shows when it has devices
   { k: 'critical', label: 'Critical' }, { k: 'high', label: 'High' }, { k: 'medium', label: 'Medium' }, { k: 'low', label: 'Low' },
@@ -43,6 +44,7 @@ export function mount(host, feed, ctx) {
     <section class="at-hud mp-legend" aria-labelledby="mp-legend-h"><h2 id="mp-legend-h">Devices by worst problem</h2><ul></ul><p class="mp-note"></p>
       <div class="mp-btns"><button class="btn small" data-act="flat" aria-pressed="false">2D view (T)</button><button class="btn small" data-act="describe" aria-expanded="false" aria-controls="mp-desc">Describe this view</button></div>
       <p class="mp-desc" id="mp-desc" hidden></p></section>
+    ${POV_HTML}
     <section class="at-hud at-twin" aria-label="2D twin"><div class="at-twin-h"><h2>2D twin</h2><span>same devices, top-down</span></div><div class="at-twin-b"></div></section>
     <div class="at-live" role="status" aria-live="polite" aria-atomic="true"></div>
   </div></div>`;
@@ -50,6 +52,7 @@ export function mount(host, feed, ctx) {
   const el = { q: $('.mp-search input'), count: $('.mp-count'), chips: $('.mp-chips'), dev: $('.mp-dev'), list: $('.mp-legend ul'), note: $('.mp-note'),
     layer: $('.mp-layer'), flatBtn: $('[data-act="flat"]'), descBtn: $('[data-act="describe"]'), desc: $('.mp-desc'), flat: $('.mp-flat'), empty: $('.at-empty') };
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
+  const povBar = wirePov(root);                              // build 9 item 3 (Swayam 29 Nov 22:3x): the map turns and zooms like Live, the same toolbar
 
   // ---------- what is shown: the search, one filter at a time, the device picked ----------
   // ONE-MAP (Swayam 29 Nov 17:23): the old Internet-facing route opens this map with the Internet layer on; the chip is the layer's switch
@@ -75,8 +78,13 @@ export function mount(host, feed, ctx) {
   sc = createScene(root, feed, { ...ctx, tip: document.getElementById('tip') }, {
     districts: () => M.districtsOf(feed.meta, feed.state), tall: true, plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards, clear: foot, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
+    camera: true, viewChanged: povBar.viewChanged, wheelHint: povBar.wheelHint,   // build 9 item 3: Live's camera, and with it Live's framing of the devices
   });
-  function pick(id) { picked = id; sc.select(id); drawDevice(); if (flat) set(el.flat, sc.twinSVG(true)); }   // NEXT 177: the big 2D view's ring moves at once
+  povBar.bind(sc);
+  function pick(id) { picked = id; sc.select(id); drawDevice(); foot2(); if (flat) set(el.flat, sc.twinSVG(true)); }
+  // map.css: the toolbar and the wheel note sit just above the device card and the twin; a pick can change the card's height
+  // with no repaint (review 29833161 SHOULD), so it is set after each pick as well as after each repaint
+  function foot2() { root.style.setProperty('--mp-foot', `${Math.max(el.dev.offsetHeight, $('.at-twin').offsetHeight)}px`); }   // NEXT 177: the big 2D view's ring moves at once
   function cards() {                                         // the find and key cards on the scene (host px): rows keep to the side of them
     const c = $('.at-scene').getBoundingClientRect();
     const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;   // item 5: an open key lies over the scene, the rows never move for it
@@ -85,7 +93,7 @@ export function mount(host, feed, ctx) {
   }
   function foot() {                                          // the Atlas plane (scene.js opt.plane) keeps over the device card and the 2D twin
     const c = $('.at-scene').getBoundingClientRect();
-    return [$('.mp-dev'), $('.at-twin')].map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
+    return [$('.mp-dev'), $('.at-twin'), povBar.pov].filter((e) => !e.hidden).map((e) => e.getBoundingClientRect()).filter((a) => a.width && a.top < c.bottom)
       .map((a) => ({ l: a.left - c.left, r: a.right - c.left, t: a.top - c.top, b: a.bottom - c.top }));
   }
   const ranked = () => [...sc.recs().values()].filter((r) => r.lit && r.level !== 'none').sort((a, b) => M.labelRank(b.v, feed.state) - M.labelRank(a.v, feed.state));
@@ -98,6 +106,8 @@ export function mount(host, feed, ctx) {
   function words2() {
     const s = feed.state, all = [...sc.recs().values()], isLive = s.phase.live, ended = !isLive && s.run.state !== 'idle', noDevs = ended && M.totals(s).devices == null;
     el.empty.hidden = all.length > 0;
+    povBar.pov.hidden = !all.length || flat;                 // the view controls once there is something to look at, and not over the 2D view
+    foot2();
     const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());   // SAFETY T07b (T07 NIT-5): no "looking" while the Stop says stopping or not confirmed
     const checking = typeof ctx.slotRead === 'function' && !ctx.slotRead();   // review 11c80e31 SHOULD-1 (NEXT 164): no end word before the first slot read
     if (!all.length) set(el.empty, `<p>${isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.' : noDevs ? 'Not checked in this scan' : halting || checking ? 'None found yet in this scan.' : 'None found'}</p>`);   // a stop out is no end (MUST-2)
@@ -199,7 +209,7 @@ export function mount(host, feed, ctx) {
   // ---------- controls ----------
   const onInput = () => { q = el.q.value.trim().toLowerCase(); sc.repaintMarks(); words2(); };
   const onSearchKey = (e) => { if (e.key === 'Enter') { const r = [...sc.recs().values()].find(matches); if (r) pick(r.id); } };
-  const toggleFlat = () => { flat = !flat; root.classList.toggle('flat', flat); el.flat.hidden = !flat; el.flatBtn.setAttribute('aria-pressed', String(flat)); if (flat) set(el.flat, sc.twinSVG(true)); };
+  const toggleFlat = () => { flat = !flat; root.classList.toggle('flat', flat); el.flat.hidden = !flat; el.flatBtn.setAttribute('aria-pressed', String(flat)); povBar.pov.hidden = flat || !sc.recs().size; if (flat) set(el.flat, sc.twinSVG(true)); };
   const onClick = (e) => {
     const c = e.target.closest('[data-chip]'); if (c && !c.disabled) { chip = chip === c.dataset.chip ? null : c.dataset.chip; sc.repaintMarks(); words2(); return; }
     const o = e.target.closest('[data-open]'); if (o) { ctx.openDevice(o.dataset.open); return; }
@@ -221,7 +231,7 @@ export function mount(host, feed, ctx) {
 
   return {
     destroy() {
-      key.destroy(); inetCard.destroy(); sc.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
+      key.destroy(); inetCard.destroy(); sc.destroy(); povBar.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
       links.forEach((l) => l?.remove()); host.innerHTML = '';
     },
     highlight(id) { pick(id); },

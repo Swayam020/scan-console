@@ -62,10 +62,10 @@ def test_177a_a_pick_moves_the_big_2d_views_ring_at_once():
     js = MAP.read_text()
     pick = _line(js, "  function pick(id) {")
     src = f"""
-const out = [], el = {{ flat: 'flat' }}, set = (where, h) => out.push([where, h]), drawDevice = () => out.push(['card']);
+const out = [], el = {{ flat: 'flat' }}, set = (where, h) => out.push([where, h]), drawDevice = () => out.push(['card']), foot2 = () => out.push(['foot']);   // build 9: the toolbar's place follows the card
 let picked = null, flat = false, sel = null;
 const sc = {{ select: (id) => {{ sel = id; out.push(['select', id]); }}, twinSVG: (named) => `svg ring=${{sel}} named=${{named}}` }};
 {pick}
 pick('a'); flat = true; pick('b');
 console.log(JSON.stringify(out));"""
-    assert _node(src) == [["select", "a"], ["card"], ["select", "b"], ["card"], ["flat", "svg ring=b named=true"]]
+    assert _node(src) == [["select", "a"], ["card"], ["foot"], ["select", "b"], ["card"], ["foot"], ["flat", "svg ring=b named=true"]]

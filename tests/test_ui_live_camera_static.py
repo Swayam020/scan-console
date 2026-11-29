@@ -1,7 +1,7 @@
 """UI polish item 3, the part every direction shares (pen UI-POLISH-28N, 28 Nov): Live's landscape can be turned (drag), zoomed
 (wheel, pinch, + and -) and moved (shift-drag), with named views (Overview, Low, Top-down, Reset); it is alive while a stage runs.
-The layout is untouched: the camera only moves the eye. The scene is shared with the Network map and Internet-facing, which pass
-no camera and keep the frame's own projection (rendered pixel-identical to 289b98db on the kit). Static pins only; the renders
+The layout is untouched: the camera only moves the eye. The scene is shared with the Network map, which since build 9 item 3 passes
+the camera too (Internet-facing is gone: ONE-MAP). Static pins only; the renders
 are the builder's, on the fakes."""
 import re
 from pathlib import Path
@@ -11,6 +11,7 @@ SCENE = UI / "dash" / "atlas" / "scene.js"
 LIVE = UI / "dash" / "atlas" / "main.js"
 CSS = UI / "dash" / "atlas" / "style.css"
 MAP = UI / "pages" / "map.js"
+POV = UI / "dash" / "atlas" / "pov.js"                         # the view toolbar, shared by Live and the map (build 9 item 3)
 INTERNET = UI / "pages" / "internet.js"
 
 
@@ -18,11 +19,29 @@ def _body(text, start, end):
     return text[text.index(start):text.index(end, text.index(start))]
 
 
-def test_only_live_turns_the_view():
+def test_live_and_the_map_turn_the_view():
+    """build 9 item 3 (Swayam 29 Nov 22:3x, "why isnt there drag and zoom out zoom in here"): the map turns and zooms like Live,
+    with the same toolbar (pov.js), and with Live's camera it frames the devices as Live does; only Live is alive (no alive: on the map)."""
     live, page = LIVE.read_text(), MAP.read_text()
     assert not INTERNET.exists()                                   # ONE-MAP (29 Nov): Internet-facing is the map's Internet layer
     assert "camera: true, alive, viewChanged, wheelHint, twin: hud.twin," in live
-    assert "camera:" not in page and "alive:" not in page          # the map keeps the frame's view, still
+    assert "camera: true, viewChanged: povBar.viewChanged, wheelHint: povBar.wheelHint," in page and "alive:" not in page
+    for text in (live, page):
+        assert "import { POV_HTML, wirePov } from" in text and "${POV_HTML}" in text and "povBar.bind(sc);" in text and "povBar.destroy();" in text
+    assert "povBar.pov.hidden = !all.length || flat;" in page      # no controls over an empty scene or the big 2D view
+    assert "povBar.pov.hidden = flat || !sc.recs().size;" in page
+    assert "return [$('.mp-dev'), $('.at-twin'), povBar.pov].filter((e) => !e.hidden)" in page   # the map's plane keeps clear of the toolbar
+    css = (MAP.parent / "map.css").read_text()
+    assert ".mp .at-pov { bottom: calc(24px + var(--mp-foot, 220px) + 12px); flex-direction: column-reverse; }" in css
+    assert ".mp .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }" in css
+    assert "  .mp .at-pov { top: 396px; bottom: auto; }" in css
+    # review 29833161 SHOULD: a pick changes the device card's height with no repaint, so the toolbar's place is set after a pick too
+    assert "function pick(id) { picked = id; sc.select(id); drawDevice(); foot2();" in page and page.count("foot2()") == 3
+    assert "function foot2() { root.style.setProperty('--mp-foot', `${Math.max(el.dev.offsetHeight, $('.at-twin').offsetHeight)}px`); }" in page
+    assert ".mp .at-wheel { left: 50%; bottom: calc(24px + var(--mp-foot, 220px) + 12px); }" in css and "  .mp .at-wheel { top: 12px; bottom: auto; }" in css
+    style = (LIVE.parent / "style.css").read_text()   # the same slim toolbar as Live's
+    assert ".at.plane .at-chips button, .at.mp .at-chips button { padding: 4px 9px; font-size: 11.5px; }" in style
+    assert ".at.plane .at-reset, .at.mp .at-reset { padding: 4px 9px; font-size: 11.5px; }" in style
 
 
 def test_lives_home_looks_down_a_little_and_every_other_page_keeps_the_frames_view():
@@ -88,10 +107,10 @@ def test_the_camera_keeps_in_reach_and_a_drag_is_never_a_click():
     wheel = _body(scene, "const onWheel = (e) => {", "if (opt.camera) {")
     assert "if (!e.ctrlKey && !e.metaKey) { opt.wheelHint?.(); return; }\n    e.preventDefault();" in wheel
     assert wheel.count("preventDefault") == 1
-    live = LIVE.read_text()
-    assert '<p class="at-wheel" aria-hidden="true" hidden>Ctrl + scroll to zoom</p>' in live
-    assert "const wheelHint = () => { if (wheelSaid) return; wheelSaid = true;" in live and "clearTimeout(wheelT);" in live
-    assert "drag to turn · Ctrl + scroll to zoom · shift-drag to move" in live and "· scroll to zoom" not in live
+    pov = POV.read_text()
+    assert '<p class="at-wheel" aria-hidden="true" hidden>Ctrl + scroll to zoom</p>' in pov
+    assert "const wheelHint = () => { if (said) return; said = true;" in pov and "destroy() { clearTimeout(t);" in pov
+    assert "drag to turn · Ctrl + scroll to zoom · shift-drag to move" in pov and "· scroll to zoom" not in pov
     css = CSS.read_text()
     assert ".at-scene.cam { touch-action: pan-y; }" in css and "touch-action: none" not in css   # touch never traps the page either
 
@@ -138,7 +157,7 @@ def test_the_alive_motion_never_runs_while_the_scan_is_held():
 
 
 def test_the_named_views_and_their_controls():
-    live, scene = LIVE.read_text(), SCENE.read_text()
+    live, scene, pov = LIVE.read_text(), SCENE.read_text(), POV.read_text()
     assert ("const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, "
             "top: { yaw: 0, tilt: 1.32, k: 1.05 } };") in scene
     assert "goTo(name === 'reset' ? { ...VW.overview, px: 0, pz: 0 } : VW[name] || VW.overview)" in scene   # Reset and Overview: Live's home
@@ -147,10 +166,12 @@ def test_the_named_views_and_their_controls():
     for word in ('data-view="overview" aria-pressed="true">Overview<', 'data-view="low" aria-pressed="false">Low<',
                  'data-view="top" aria-pressed="false">Top-down<', 'data-view="reset">Reset<',
                  'data-zoom="in" aria-label="Zoom in">+<', 'data-zoom="out" aria-label="Zoom out">−<'):
-        assert word in live
-    assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in live
+        assert word in pov
+    assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in pov
+    assert "if (b.dataset.view !== 'reset') b.setAttribute('aria-pressed', String(b.dataset.view === name));" in pov   # Reset is never pressed
     assert "pov.hidden = !sc.recs().size;" in live                        # no controls over an empty scene
-    assert "destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live   # final3: the key cap's listeners
+    assert "destroy() { off(); povBar.destroy(); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); sc.destroy(); root.remove(); }," in live
+    assert "destroy() { clearTimeout(t); pov.removeEventListener('click', onPov); }" in pov   # final3: the key cap's listeners
     d = _body(scene, "destroy() {", "hideTip();\n    },")
     for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",
               "removeEventListener('visibilitychange', onVis)", "removeEventListener('wheel', onWheel)", "removeEventListener('pointerdown', onDown)"):
@@ -192,7 +213,7 @@ def test_several_networks_never_overlap_and_pool_names_never_cover_names():
 def test_finish_pass_item7_the_view_buttons_are_one_toolbar_with_tips():
     """Swayam's finish pass item 7 (29 Nov): Overview / Low / Top-down, the zoom and Reset sit in one small toolbar, each with a tip
     on hover or keyboard focus; the right-hand tips open leftwards so none runs off the screen."""
-    live, css = LIVE.read_text(), (LIVE.parent / "style.css").read_text()
+    live, css = POV.read_text(), (LIVE.parent / "style.css").read_text()   # pov.js (build 9: Live and the map share it)
     i = live.index('<div class="at-tools">'); tools = live[i:live.index("\n      </div>\n", i)]
     for word in ('data-tip="The whole network at an angle" data-view="overview"', 'data-tip="Lower and turned: closer to the devices" data-view="low"',
                  'data-tip="Looking down, like a map" data-view="top"', 'data-tip="Zoom in (or Ctrl + scroll)" data-zoom="in"',
