@@ -171,10 +171,18 @@ export function mount(host, feed, ctx) {
   // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed;
   // '' when none was left alone (the caller keeps its words)
   const nothingLeft = (soFar) => {
-    const devs = [...feed.state.devices.values()], left = devs.filter((v) => v.fragile).length, probed = devs.length - left;
+    // NEXT 232: "checked" is Live's count (model.deviceChecked), never every device not left alone: on a run whose matching never
+    // ran or is still running, a device with nothing found was not checked
+    const devs = [...feed.state.devices.values()], left = devs.filter((v) => v.fragile).length,
+      checked = devs.filter((v) => ctx.model.deviceChecked(v, feed.state)).length;
     if (!left) return '';
     const leftWords = `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.`;
-    return probed ? `Nothing to fix${soFar ? ' so far' : ''} on the ${fmt(probed)} ${pl(probed, 'device', 'devices')} checked; ${leftWords}` : `No device was checked for problems; ${leftWords}`;
+    // review b846d60c MUST-1: devices were probed but none fully checked (matching did not run; rule checks may have) is Live's
+    // "no device was fully checked", in the present while the scan runs or a Stop is out; "No device was checked" only when
+    // every device was left alone
+    return checked ? `Nothing to fix${soFar ? ' so far' : ''} on the ${fmt(checked)} ${pl(checked, 'device', 'devices')} checked; ${leftWords}`
+      : left < devs.length ? `${soFar ? 'No device has been fully checked yet' : 'No device was fully checked'}; ${leftWords}`
+        : `No device was checked for problems; ${leftWords}`;
   };
   function headline() {
     const live = feed.state.phase.live, ran = ctx.model.matchingRan(feed.state);
