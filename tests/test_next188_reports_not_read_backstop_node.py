@@ -85,7 +85,9 @@ def _run(tmp_path, *, feeds=None, lan=True, read_cap=None):
 
 
 @needs_node
-def test_next188_lan_rows_read_their_words_and_unread_rows_say_not_read(tmp_path):
+def test_next188_lan_rows_the_page_reads_hold_while_loading_or_failed(tmp_path):
+    """The held path (NEXT 162 c), not the backstop: r3 and r4 are inside toRead, so while their read hangs or after it failed they
+    are held 'checking' (heldWord), never their end word; the backstop itself is the next test (rows listed but never read)."""
     out = _run(tmp_path, feeds={"r3": "hang", "r4": "fail"})
     rows = out["rows"]
     assert rows["r2"]["end"].startswith("Stopped") and rows["r5"]["end"].startswith("Failed")  # read: their own words
