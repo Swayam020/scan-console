@@ -113,7 +113,7 @@ def test_a_report_not_looked_at_yet_is_not_called_missing():
     assert "const rep = !s || s.report.html === null ? '' :" in lst                      # null: not probed yet (NIT 1)
 
 
-IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';"
+IMPORT = "import { unconfirmed, stopping as isStopping, readSlot, failedRun, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';"
 HOLD_CALL = "const k = holdOf(ctx, { newest: newest.has(r.id) && (!ctx.lan || !LIVE.includes(r.state)), shown: r.id === ctx.runId, mark: markOf(r.id), read: Boolean(reads?.has(r.id)) });"   # NEXT 162 c L99: + read; NEXT 162 b MUST-1: each run's hold, through the one helper (its loopback branch: heldNewest + own)
 HOLD_LOOP = "  if (!heldNewest(ctx, newest) && !own) return read === true && mark === undefined && unconfirmed(ctx) ? 'checking' : null;"
 
@@ -127,8 +127,9 @@ def test_b1_reports_reads_the_one_copy_of_the_stop_test():
         assert name in u
     assert IMPORT in p and "const stopFailed = () => unconfirmed(ctx);" in p and "const stopping = () => isStopping(ctx);" in p
     assert "data-stop-line" not in p and "data-stop-note" not in p and "/api/scan/state" not in p
-    assert "const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });" in p
-    assert "if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
+    assert "const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopSig(); reread(); last = ''; dirty = true; } });" in p
+    assert "const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;" in p   # pen 29 Nov: the NEXT 201 class on Reports
+    assert "if (sig !== obsSig) { obsSig = sig; slot.again(); reread(); last = ''; dirty = true; }" in p
     assert "destroy() { gone = true; slot();" in p
 
 
@@ -199,12 +200,12 @@ def test_b1_no_report_is_made_while_a_stop_is_not_confirmed():
     assert "if (state === HELD)" in first and "data-make-report" not in first and "cves.csv" not in first
     assert "Make report waits until the stop is confirmed: the scan may still be running." in first
     # r3 NIT-3: a Stop poll that changes neither test draws nothing
-    assert "let obsSig = stopFailed() + '|' + stopping();" in p
+    assert "let obsSig = stopSig();" in p
     # r4 SHOULD-1: a run that ends or a report probe while the page is open reads the slot again (another tab's stop)
     assert "const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));" in p
     assert "const onProbed = () => { slot.again(); last = ''; dirty = true; };" in p
     assert p.index("const slot = readSlot(ctx,") < p.index("const offs = ['reset']") < p.index("const onProbed = ")
-    assert "const sig = stopFailed() + '|' + stopping();\n    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }" in p
+    assert "const sig = stopSig();\n    if (sig !== obsSig) { obsSig = sig; slot.again(); reread(); last = ''; dirty = true; }" in p
     assert "obs?.disconnect();" in p
 
 

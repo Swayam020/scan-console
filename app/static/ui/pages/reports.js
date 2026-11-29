@@ -6,7 +6,7 @@
 import { AREA_WORDS } from '../catalog.js';
 import { getJSON, postForm } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, failedRun, holdOf, holdWords, heldSaid, words, perRun } from './unconfirmed.js';
 
 const END = { done: 'Finished', partial: 'Partly finished', stopped: 'Stopped', interrupted: 'Interrupted', failed: 'Failed', imported: 'Imported', unreadable: 'Could not be read' };
 const LIVE = ['running', 'starting'];
@@ -104,14 +104,17 @@ export function mount(host, feed, ctx) {
   // the other scans in the list: each one's own feed, read once, for its devices, its matches and whether its folder holds a report
   const snaps = new Map();                               // run id -> { t, ran, report } | 'failed' | null while it loads
   const got = (id) => { const v = snaps.get(id); return v && v !== 'failed' ? v : null; };
+  let gen = 0;                                           // the reads' generation (reread() moves it)
   async function load(run) {
     if (snaps.has(run.id)) return;
     snaps.set(run.id, null);
+    const g = gen;
     try {
       const snap = await getJSON(`/api/runs/${encodeURIComponent(ctx.site)}/${encodeURIComponent(run.id)}/feed`);
       const f = createFeed({ snapshot: snap });
       snaps.set(run.id, { t: model.totals(f.state), ran: matchingRan(f.state), report: snap?.run?.report || {}, mark: f.meta.stop_unconfirmed === true });   // NEXT 162 b: its LAN stop flag
     } catch { snaps.set(run.id, 'failed'); }
+    if (g !== gen) { snaps.delete(run.id); if (!gone) load(run); return; }   // begun before the Stop moved: read it again
     if (!gone) { last = ''; dirty = true; }
   }
 
@@ -278,8 +281,17 @@ export function mount(host, feed, ctx) {
     if (html === last) return; last = html; root.innerHTML = html;
   }
 
-  let obsSig = stopFailed() + '|' + stopping();
-  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopFailed() + '|' + stopping(); last = ''; dirty = true; } });   // the manager's slot changed, and its first answer (r5)
+  // SAFETY (pen 29 Nov, NEXT 201's class, as history.js): when the Stop's signal moves (a stop fails, goes out or clears, or a
+  // second failed stop names another run: failedRun), every run this page read with no marker is read again: a marker can land
+  // after this page read that run, and an open page never read it again. Until the new read lands the run is unread, so held per
+  // run ('checking' / "Not read"), never its end word; a read already on its way when the signal moved is read again too (gen).
+  const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;
+  let lastStop = stopSig();
+  const reread = () => { if (gone || stopSig() === lastStop) return; lastStop = stopSig(); gen += 1;
+    for (const [id, v] of [...snaps]) if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id);
+    for (const r of toRead()) load(r); };
+  let obsSig = stopSig();
+  const slot = readSlot(ctx, () => { if (!gone) { obsSig = stopSig(); reread(); last = ''; dirty = true; } });   // the manager's slot changed, and its first answer (r5)
   // r4 SHOULD-1: a run that ends (reset) or a report probe while this page is open reads the slot again, so another tab's stop
   // that fails in the finishing gap is read before Make report shows (the slot's idle 'stopping' keeps it reading)
   const offs = ['reset'].map((ev) => feed.on(ev, () => { slot.again(); dirty = true; }));
@@ -288,8 +300,8 @@ export function mount(host, feed, ctx) {
   const timer = setInterval(() => { if (dirty) { dirty = false; render(); } }, 250);
   const box = document.querySelector('.ui-stop');
   const obs = box ? new MutationObserver(() => {                  // the Stop's lines changed what a page says: draw again (NIT-3)
-    const sig = stopFailed() + '|' + stopping();
-    if (sig !== obsSig) { obsSig = sig; slot.again(); last = ''; dirty = true; }
+    const sig = stopSig();
+    if (sig !== obsSig) { obsSig = sig; slot.again(); reread(); last = ''; dirty = true; }
   }) : null;
   obs?.observe(box, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
   for (const r of toRead()) load(r);
