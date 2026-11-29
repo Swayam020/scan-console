@@ -150,7 +150,7 @@ def test_the_named_views_and_their_controls():
         assert word in live
     assert 'class="at-pov" role="group" aria-label="Point of view" hidden' in live
     assert "pov.hidden = !sc.recs().size;" in live                        # no controls over an empty scene
-    assert "destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live
+    assert "destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); }," in live   # final3: the key cap's listeners
     d = _body(scene, "destroy() {", "hideTip();\n    },")
     for f in ("cancelAnimationFrame(aliveRaf)", "cancelAnimationFrame(camRaf)", "cancelAnimationFrame(twRaf)",
               "removeEventListener('visibilitychange', onVis)", "removeEventListener('wheel', onWheel)", "removeEventListener('pointerdown', onDown)"):
