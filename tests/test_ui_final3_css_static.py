@@ -36,3 +36,13 @@ def test_homes_held_step_note_uses_the_shared_unconfirmed_words():
     assert "'The scan did not confirm it stopped: a step marked not confirmed'" in home
     assert "The Stop did not confirm" not in home
     assert "did not confirm it stopped" in shared
+
+
+def test_the_open_key_is_capped_to_the_room_above_its_button():
+    """pen 29 Nov (his ~1366x768 window): bottom-anchored beside the card, the open key climbed past .at's top (under the header,
+    clipped); its height is capped to the room above the button, set on open, on resize and on each tick, and cleaned up."""
+    assert "max-height: min(calc(100vh - 140px), var(--mk-room, calc(100vh - 140px))); overflow: auto; }" in CSS
+    assert "k.getBoundingClientRect().bottom - root.getBoundingClientRect().top - 12" in MAIN
+    assert "markKey.el.addEventListener('toggle', keyRoom); window.addEventListener('resize', keyRoom);" in MAIN
+    assert "const s = feed.state; keyRoom();" in MAIN
+    assert "markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy();" in MAIN

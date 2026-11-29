@@ -137,7 +137,7 @@
 .page-live .feed .linkish::after { content: ""; position: absolute; inset: -3px 0; }
 .at-mk { margin-top: 12px; }   /* UI tonight item 5: the shared mark key at the foot of the step card */
 /* open, it lies beside the card over the scene's free edge (never stretching the card under the step strip), its foot level with the button */
-.at-mk .mk-panel { position: absolute; z-index: 6; left: calc(100% + 34px); bottom: 0; margin: 0; max-height: calc(100vh - 140px); overflow: auto; }
+.at-mk .mk-panel { position: absolute; z-index: 6; left: calc(100% + 34px); bottom: 0; margin: 0; max-height: min(calc(100vh - 140px), var(--mk-room, calc(100vh - 140px))); overflow: auto; }
 /* final 3/3 MUST (29 Nov): 1100 px, the break where the step card goes full width (.at keeps overflow hidden) */
 @media (max-width: 1100px) { .at-mk .mk-panel { position: static; margin-top: 8px; max-height: none; } }
 /* the plane on a phone, Live and the map (build 4 shots, 390 px): a group's name, its lines and The internet's in smaller type, so four groups' names fit in the sky

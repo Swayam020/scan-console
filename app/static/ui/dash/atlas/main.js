@@ -53,6 +53,11 @@ export function mount(el, feed, ctx) {
     key: root.querySelector('.at-key'), count: root.querySelector('.at-count'), stub: root.querySelector('.at-stub'), steps: root.querySelector('.at-steps'), stepList: root.querySelector('.at-steps ol'), twin: root.querySelector('.at-twin-b') };
   // UI tonight item 5 (ui-2 key.js 029e3311): "What each mark means", shut by default, at the foot of the step card; busy: the pulse row
   const markKey = mountKey(root.querySelector('.at-step'), { height: 'plane', news: true, inet: true, busy: true, ring: true, cls: 'at-mk' });
+  // pen 29 Nov (final 3/3, his ~1366x768 window): open, the key lies beside the card with its foot level with the button and grows
+  // upward; .at clips at the scene's top (under the header), so its height is capped to the room above the button (it scrolls inside)
+  const keyRoom = () => { const k = markKey.el; if (!k.open) return; const room = Math.floor(k.getBoundingClientRect().bottom - root.getBoundingClientRect().top - 12);
+    const v = `${Math.max(160, room)}px`; if (k.style.getPropertyValue('--mk-room') !== v) k.style.setProperty('--mk-room', v); };
+  markKey.el.addEventListener('toggle', keyRoom); window.addEventListener('resize', keyRoom);
   const gateText = root.querySelector('.at-big');           // the share (live) or the device count (ended): the one big word
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
@@ -214,13 +219,13 @@ export function mount(el, feed, ctx) {
       .filter((a) => a.width && a.height).map((a) => ({ l: a.left - c.left - 8, r: a.right - c.left + 8, t: a.top - c.top - 8, b: a.bottom - c.top + 8 }));
   }
   const off = feed.on('tick', () => {
-    const s = feed.state;
+    const s = feed.state; keyRoom();                         // the card's words can move the button: the cap follows
     if (gateText && s.progressKnown !== false && s.phase.live) { const w = `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`; if (gateText.textContent !== w) fitBig(w); }
   });
   sc.render();
 
   return {
-    destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
+    destroy() { off(); clearTimeout(wheelT); cancelAnimationFrame(numRaf); markKey.el.removeEventListener('toggle', keyRoom); window.removeEventListener('resize', keyRoom); markKey.destroy(); pov.removeEventListener('click', onPov); sc.destroy(); root.remove(); },
     highlight(id) { sc.select(id); },
     stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); },   // frame.js: the Stop's line changed (a failed stop needs no feed change to show); the plane repaints The internet's words
     screenPosition: (id) => sc.screenPosition(id),
