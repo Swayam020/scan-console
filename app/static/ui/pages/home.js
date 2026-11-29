@@ -10,6 +10,7 @@ import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
 import { AREA_WORDS } from '../catalog.js';
 import { said, words, holdOf, holdWords, heldEnd, actionsOff, readSlot, whyNot } from './unconfirmed.js';
+import { CHECKING_WHY } from './unconfirmed.js';   // add80d62 SHOULD-1 (the line above is pinned by T08b)
 import { siteWhere } from './where.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
@@ -127,7 +128,7 @@ export function mount(host, feed, ctx) {
     if (!pts.length) return '';
     const max = Math.max(1, ...pts), step = pts.length > 1 ? 100 / (pts.length - 1) : 0;
     const xy = pts.map((n, i) => [pts.length > 1 ? 10 + i * step : 60, 26 - (n / max) * 20]);
-    const label = pts.length > 1 ? `Matches over the last ${pts.length} finished scans: ${pts.join(', ')}` : `Matches in the one finished scan so far: ${pts[0]}`;
+    const label = pts.length > 1 ? `Matches over the last ${pts.length} finished scans: ${pts.join(', ')}` : `Matches in one earlier scan: ${pts[0]}`;
     return `<svg class="hm-spark" viewBox="0 0 120 32" role="img" aria-label="${esc(label)}"><line x1="0" y1="31" x2="120" y2="31"/>${pts.length > 1 ? `<polyline points="${xy.map((p) => p.join(',')).join(' ')}"/>` : ''}${xy.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3"/>`).join('')}</svg><span class="quiet">${pts.length > 1 ? `${fmt(pts.length)} scans` : '1 scan so far'}</span>`;
   }
 
@@ -212,7 +213,7 @@ export function mount(host, feed, ctx) {
   // pen 29 Nov: under a hold (a Stop out, or the slot not read yet) the shown run's match figures are dashes, never final numbers
   function numbers() {
     const t = ctx.model.totals(feed.state), live = feed.state.phase.live, ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;
-    const nc = live ? 'not checked yet' : 'not checked in this scan';
+    const nc = live ? 'not checked yet' : H() && !W() ? `not shown yet: ${CHECKING_WHY}` : 'not checked in this scan';   // add80d62 SHOULD-1
     const s = sites.find((x) => x.site === ctx.site), runs = s ? finished(s) : [];
     const row = (label, n, sub, trend = '') => `<div class="hm-row"><div><b>${label}</b><small>${sub}</small></div><span class="hm-n${n == null ? ' hm-nc' : ''}">${n == null ? '—' : fmt(n)}</span><span class="hm-trend">${trend}</span></div>`;
     return row('Devices', t.devices, t.devices == null ? nc : t.ports == null ? `open ports: ${nc}` : `${fmt(t.ports)} open ${pl(t.ports, 'port', 'ports')}`)

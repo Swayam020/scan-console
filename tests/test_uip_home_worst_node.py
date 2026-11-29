@@ -133,3 +133,14 @@ def test_spark_held_the_shown_runs_numbers_are_dashes_under_a_hold():
     home = (UI / "pages" / "home.js").read_text()
     nums = home[home.index("  function numbers() {"):home.index("\n  }\n", home.index("  function numbers() {"))]
     assert "ran = !H() && ctx.model.matchingRan(feed.state) && t.matches != null;" in nums
+
+
+def test_spark_held_before_the_first_slot_read_the_numbers_say_the_console_is_checking():
+    """critical-reviewer add80d62 SHOULD-1: before the first slot read (H() on, no Stop words yet) "not checked in this scan" was
+    false; the row says the console is still checking the scan's state (the shared CHECKING_WHY). NIT-1: a one-point trend no
+    longer says "the one finished scan so far" (a held newer scan may be finished too)."""
+    home = (UI / "pages" / "home.js").read_text()
+    nums = home[home.index("  function numbers() {"):home.index("\n  }\n", home.index("  function numbers() {"))]
+    assert "const nc = live ? 'not checked yet' : H() && !W() ? `not shown yet: ${CHECKING_WHY}` : 'not checked in this scan';" in nums
+    assert "import { CHECKING_WHY } from './unconfirmed.js';" in home
+    assert "the one finished scan so far" not in home and "`Matches in one earlier scan: ${pts[0]}`" in home
