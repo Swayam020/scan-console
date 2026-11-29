@@ -97,7 +97,7 @@ const SEVC = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--
 
 // ---------- small renderers ----------
 const sevMark = (s, text) => { const k = levelClass(s); return `<span class="sev ${k}">${esc(text ?? LEVEL_LABEL[k])}</span>`; };   // a level key only, never the raw value (XSS audit F1)
-const kevTag = () => '<span class="kevtag" title="On the public CISA list of vulnerabilities known to be exploited">Known exploited</span>';
+const kevTag = (noScore = false) => (noScore ? '<span class="kevtag" title="On the public CISA list of vulnerabilities known to be exploited; it has no CVSS score">Known exploited, no score</span>' : '<span class="kevtag" title="On the public CISA list of vulnerabilities known to be exploited">Known exploited</span>');
 const conf = (row) => { const h = honesty(row); return `<span class="conf ${h.confirmed ? 'yes' : ''}">${esc(h.text)}</span>`; };
 const clsOf = (id) => CLASSES.find((c) => c.id === id) || CLASSES[CLASSES.length - 1];
 const minibar = (v) => {
@@ -448,7 +448,7 @@ function openDevice(id) {
       <dl class="kv">
         <dt>Type</dt><dd>${esc(roleLabel(v))}</dd>
         ${v.os ? `<dt>System</dt><dd>${esc(v.os)}</dd>` : ''}${v.vendor ? `<dt>Maker</dt><dd>${esc(v.vendor)}</dd>` : ''}
-        <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${mk.sure ? '' : ' <span class="conf" title="Matched from the version number a service shows, not confirmed">not confirmed: a version match</span>'}`) : worstNotDone(st, v)}</dd>
+        <dt>Worst problem</dt><dd>${st === 'done' ? (mk.level === 'none' ? `<span class="muted">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}</span>` : `${sevMark(mk.level)}${model.wordSure(v, mk) ? '' : ' <span class="conf" title="Matched from the version number a service shows, not confirmed">not confirmed: a version match</span>'}`) : worstNotDone(st, v)}</dd>
         <dt>Monitoring agent</dt><dd class="muted">${esc(v.agent === 'not-checked' ? 'Not checked (SIEM is optional)' : v.agent_label)}</dd>
       </dl>
       <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
@@ -589,14 +589,14 @@ const PAGES = {
         <div class="row" style="margin-top:10px"><button class="btn small soon" data-soon="Sends this fix to Patching for approval.">${svgIcon('patch')}Patch this</button><button class="btn small ghost" data-soon="Accepting a risk records who decided and why.">Accept the risk</button></div></div></li>`).join('') || '<li><div><p>Nothing yet. Findings appear when the scan has checked the devices.</p></div></li>'}</ol></div></section></div>`; },
   patching: () => { const groups = new Map();
     for (const r of feed.state.headline) { const v = feed.device(r.device); const prod = v ? productOf(v, r) : ''; const key = fixTarget(r, prod);
-      const g = groups.get(key) || { fix: key, devs: new Set(), cves: new Set(), worst: 'unknown', kev: false }; g.devs.add(r.device); g.cves.add(r.cve); const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[g.worst]) g.worst = l; g.kev ||= r.kev; groups.set(key, g); }
+      const g = groups.get(key) || { fix: key, devs: new Set(), cves: new Set(), worst: 'unknown', kev: false }; g.devs.add(r.device); g.cves.add(r.cve); const l = levelOf(r.cvss); if (LEVEL_RANK[l] > LEVEL_RANK[g.worst]) g.worst = l; g.kev ||= r.kev; g.kevScored ||= !!r.kev && levelOf(r.cvss) !== 'unknown'; groups.set(key, g); }
     const rows = [...groups.values()].sort((a, b) => LEVEL_RANK[b.worst] - LEVEL_RANK[a.worst] || b.kev - a.kev || b.devs.size - a.devs.size);
     return `<div class="page">${head('Patching', 'Apply fixes to devices, with your approval for every change and a way back.')}
       ${soonBanner('patch', 'Coming soon: on the roadmap', 'Patching needs our device agent or an admin login with write access, your approval for each change, and a rollback plan. Until then, each fix says what to do by hand.')}
       <div class="steps">${[['Pick fixes', 'From this scan, grouped by the upgrade that fixes them.'], ['Review the change', 'What changes, whether a restart is needed, how to roll back.'], ['Get approval', 'Your security lead approves each change.'], ['Schedule', 'Inside a maintenance window you set. Every result is logged.']].map(([h, p], i) => `<div class="step"><span class="k">Step ${i + 1}</span><h3>${h}</h3><p>${p}</p></div>`).join('')}</div>
       <section class="panel"><div class="panel-h"><h2>Fixes from this scan (${rows.length})</h2><div class="row"><button class="btn small soon" data-soon="Shows what will change on each device before anything runs.">Review changes</button><button class="btn small primary" data-soon="Sends the selected fixes to your security lead for approval.">Send for approval</button></div></div>
         <div class="table-wrap"><table class="t"><thead><tr><th></th><th>Fix</th><th>Worst</th><th class="num">Devices</th><th class="num">CVEs fixed</th></tr></thead><tbody>
-        ${rows.map((g, i) => `<tr><td><input type="checkbox" aria-label="Select: ${esc(g.fix)}" ${i < 3 ? 'checked' : ''}></td><td class="name">${esc(g.fix)} ${g.kev ? kevTag() : ''}</td><td>${sevMark(g.worst)}</td><td class="num">${g.devs.size}</td><td class="num">${g.cves.size}</td></tr>`).join('') || '<tr><td colspan="5" class="steel">Nothing to patch yet: fixes appear when known vulnerabilities are matched.</td></tr>'}
+        ${rows.map((g, i) => `<tr><td><input type="checkbox" aria-label="Select: ${esc(g.fix)}" ${i < 3 ? 'checked' : ''}></td><td class="name">${esc(g.fix)} ${g.kev ? kevTag(g.kev && !g.kevScored && g.worst !== 'unknown') : ''}</td><td>${sevMark(g.worst)}</td><td class="num">${g.devs.size}</td><td class="num">${g.cves.size}</td></tr>`).join('') || '<tr><td colspan="5" class="steel">Nothing to patch yet: fixes appear when known vulnerabilities are matched.</td></tr>'}
         </tbody></table></div></section>
       <section class="panel" style="margin-top:16px"><div class="panel-h"><h2>Patch history</h2></div><div class="panel-b"><p class="steel" style="margin:0">No patches applied yet. Applied, failed and rolled-back changes will be listed here, per device.</p></div></section></div>`; },
   monitoring: () => { const rules = ['A new device joins the network', 'A new open port', 'A new critical or high vulnerability', 'A vulnerability is added to the known-exploited list', 'A certificate expires within 30 days', 'A device stops answering'];
@@ -686,7 +686,7 @@ function fixRail() {                                  // the same ranked plan as
   const ol = $('#fixlist'); if (!ol) return;
   if (!planMod) { import('./pages/plan.js').then((m) => { planMod = m; fixRail(); }).catch((e) => console.warn('plan.js', e)); return; }
   const f = planMod.buildPlan(feed, model).slice(0, 5);
-  const html = f.map((x) => `<li><div>${sevMark(x.level, LEVEL_LABEL[x.level] || 'No score')}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}${x.kev ? ` ${kevTag()}` : ''}<h3>${esc(x.title || x.text)}</h3><p>${esc(x.title ? x.text : '')}${x.devs?.size ? ` <span class="muted">· ${x.devs.size} device${x.devs.size > 1 ? 's' : ''}</span>` : ''}</p></div></li>`).join('') || '<li><div><p>The most important fixes appear here when the scan has checked the devices.</p></div></li>';
+  const html = f.map((x) => `<li><div>${sevMark(x.level, LEVEL_LABEL[x.level] || 'No score')}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}${x.kev ? ` ${kevTag(x.kevNoScore)}` : ''}<h3>${esc(x.title || x.text)}</h3><p>${esc(x.title ? x.text : '')}${x.devs?.size ? ` <span class="muted">· ${x.devs.size} device${x.devs.size > 1 ? 's' : ''}</span>` : ''}</p></div></li>`).join('') || '<li><div><p>The most important fixes appear here when the scan has checked the devices.</p></div></li>';
   if (ol.dataset.h !== html) { ol.innerHTML = html; ol.dataset.h = html; }
 }
 let planMod = null;

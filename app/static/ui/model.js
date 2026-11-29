@@ -135,6 +135,12 @@ export function deviceMark(v) {
   return { level, sure: level === 'none' || sure === level };
 }
 export const deviceLevel = (v) => deviceMark(v).level;
+// pen 30 Nov (after eaae1c67): the confirmed / not-confirmed WORD from the rows themselves. deviceMark.sure stays for the marks (a
+// hollow light; NEXT 247), but it is false for every unscored-only device, so a CONFIRMED unscored row never reads "not confirmed".
+export const wordSure = (v, mk = deviceMark(v)) => (mk.level === 'unknown' ? (v.vulns || []).some((r) => levelOf(r.cvss) === 'unknown' && tierOf(r) === 'confirmed') : mk.sure);
+// …and a level beside "Known exploited" whose exploited rows all lack a score: the tag says so ("Known exploited, no score"), as
+// Live's feed line; never at 'unknown' (the level word already says "No score")
+export const kevNoScore = (rows, level) => { const k = (rows || []).filter((r) => r.kev); return level !== 'unknown' && k.length > 0 && k.every((r) => levelOf(r.cvss) === 'unknown'); };
 export const hasKev = (v) => v.vulns.some((r) => r.kev);
 export const levelCounts = (rows) => { const c = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }; for (const r of rows) c[levelOf(r.cvss)]++; return c; };
 

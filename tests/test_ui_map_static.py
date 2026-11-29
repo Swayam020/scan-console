@@ -66,7 +66,7 @@ def test_the_card_names_why_it_shows_a_device():
     page = MAP.read_text()
     assert "picked === id ? 'Selected device' : 'The worst problem on the map'" in page
     assert "M.LEVEL_RANK[b.level] - M.LEVEL_RANK[a.level]" in page                                 # the default is the worst level
-    assert "r.sure ? '' : ' <span class=\"conf\">not confirmed</span>'" in page
+    assert "r.wordSure ? '' : ' <span class=\"conf\">not confirmed</span>'" in page   # pen 30 Nov: the word from the rows (model.wordSure)
 
 
 def test_the_map_page_is_wired_and_night():
