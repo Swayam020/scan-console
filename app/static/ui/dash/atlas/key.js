@@ -10,6 +10,7 @@
 //     inet   true: the gold line row (devices on approved public addresses)
 //     up     true: the panel opens above its button (a key strip at the foot of a page)
 //     busy   true: the pulsing ring row (Live: a device the running step is checking now; feat/ui-live3)
+//     ring   true: the big aqua ring row (Live: its size is how far the step or the scan is; pen item 5, 29 Nov: the card no longer says it)
 const OPEN = 'sc-mark-key-open';
 const C = { crit: 'var(--d3-crit, #FF4B3E)', high: 'var(--d3-high, #FF8B22)', med: 'var(--d3-med, #FFC63B)', low: 'var(--d3-low, #7DB4FF)',
   none: 'var(--d3-none, #3BD996)', frag: 'var(--d3-frag, #B49BFF)', live: 'var(--d3-live, #6FF3E0)', inet: 'var(--d3-inet, #FFC56E)', wait: '#B6C1E0', unknown: '#B3ACA2' };
@@ -30,7 +31,7 @@ const ICON = {
 const LEVELS = [['crit', 'Critical'], ['high', 'High'], ['med', 'Medium'], ['low', 'Low'], ['none', 'Nothing found'], ['unknown', 'A match with no score']];
 
 /** The key's rows as HTML (no data in it: every string is fixed here). */
-export function keyRows({ height = 'beam', news = false, inet = false, busy = false } = {}) {
+export function keyRows({ height = 'beam', news = false, inet = false, busy = false, ring = false } = {}) {
   const row = (icon, words) => `<li><span class="mk-i">${ICON[icon]}</span><span>${words}</span></li>`;
   return `<li class="mk-lv"><span class="mk-t">Light colour: its worst problem</span><span class="mk-cs">${LEVELS.map(([k, w]) => `<span class="mk-c"><i style="background:${C[k]}"></i>${w}</span>`).join('')}</span></li>
     ${height === 'pole' ? row('pole', 'Taller light = worse problem.') : height === 'plane' ? row('beam', 'A beam over the light: the taller, the worse its problem.') : row('beam', 'A beam over the light: critical (tall) or high (short).')}
@@ -40,6 +41,7 @@ export function keyRows({ height = 'beam', news = false, inet = false, busy = fa
     ${row('fragile', 'Dashed rings: fragile devices, left alone.')}
     ${news ? row('news', 'Aqua rings: news in the last minute.') : ''}
     ${busy ? row('busy', 'A pulsing ring: being checked now.') : ''}
+    ${ring ? row('news', 'The big aqua ring: how far the running step, or the whole scan, has come.') : ''}
     ${inet ? row('inet', 'Gold line = a device on a public address you approved.') : ''}
     ${row('picked', 'A white ring: the device you selected or point at.')}`;
 }

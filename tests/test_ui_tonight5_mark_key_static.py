@@ -18,11 +18,13 @@ def test_one_native_collapsible_key_shut_by_default_and_remembered():
 
 def test_every_mark_scene_draws_has_a_row_in_the_pages_own_words():
     live = (UI / "dash/atlas/main.js").read_text(); page = (UI / "pages/map.js").read_text()
-    for words, where in (("Grey: found, still being checked", live), ("Aqua rings: news in the last minute", live),
-                         ("Grey rings: not checked for known vulnerabilities", live), ("Dashed rings: fragile devices, left alone", live),
-                         ("A hollow centre: not confirmed.", live), ("Taller light = worse problem.", page),
-                         ("Gold line = a device on a public address you approved.", page)):
-        assert words in KEY and words in where, words
+    # pen item 5 (29 Nov): Live's card no longer repeats the legend: each mark's meaning is in the key only
+    for words in ("Grey: found, still being checked", "Aqua rings: news in the last minute", "Grey rings: not checked for known vulnerabilities",
+                  "Dashed rings: fragile devices, left alone", "A hollow centre: not confirmed.", "The big aqua ring: how far"):
+        assert words in KEY and words not in live, words
+    assert "busy: true, ring: true, cls: 'at-mk' });" in live and "${ring ? row('news', 'The big aqua ring:" in KEY
+    for words in ("Taller light = worse problem.", "Gold line = a device on a public address you approved."):
+        assert words in KEY and words in page, words
     for w in ("Critical", "High", "Medium", "Low", "Nothing found", "A match with no score"):
         assert f"'{w}'" in KEY, w
     assert "A beam over the light: critical (tall) or high (short)." in KEY and "A white ring: the device you selected or point at." in KEY
