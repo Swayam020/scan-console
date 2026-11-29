@@ -645,6 +645,9 @@ export function createScene(root, feed, ctx, opt) {
       .concat([...labs.querySelectorAll('.at-tag')].map((e) => box(parseFloat(e.style.left) - e.offsetWidth / 2, parseFloat(e.style.top), e.offsetWidth, e.offsetHeight)));
     const hit = (a, list, m) => list.find((p) => a.x < p.x + p.w + m && p.x < a.x + a.w + m && a.y < p.y + p.h + m / 2 && p.y < a.y + a.h + m / 2);
     const els = [...labs.querySelectorAll('.at-lab[data-z]')].sort((a, b) => a.dataset.z - b.dataset.z), placed = [];
+    // the plane (phone shots, build 4): a group's name never writes over The internet's words; they are placed first
+    const sky = opt.plane && labs.querySelector('.at-lab.inet');
+    if (sky) { const w = sky.offsetWidth, h = sky.offsetHeight; placed.push(box(parseFloat(sky.style.left) - w / 2, parseFloat(sky.style.top) - h, w, h)); }
     const keep = opt.keep?.() || [];
     for (const e of els) {
       const w = e.offsetWidth, h = e.offsetHeight, y0 = parseFloat(e.style.top) - h;
