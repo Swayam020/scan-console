@@ -422,7 +422,7 @@ export function createScene(root, feed, ctx, opt) {
         const pos = new Map(list.map((v, j) => [v.id, toGround(g.x + g.pts[j][0], g.y + g.pts[j][1])]));
         const poly = ring(g.x, g.y, g.a, g.b), gx = poly.map((p) => p[0]), gz = poly.map((p) => p[1]), [cx, cz] = toGround(g.x, g.y);
         const orbits = Array.from({ length: g.m > 1 ? g.rings : 0 }, (_, k) => ring(g.x, g.y, (k + 1) * g.ou, (k + 1) * g.ou * g.oq));   // build 10: each group's own (spread) orbits
-        out.push({ n, i: out.length, c: list.length, k: 30, pos, cx, cz, rx: (Math.max(...gx) - Math.min(...gx)) / 2, rz: (Math.max(...gz) - Math.min(...gz)) / 2, poly, orbits, inNet: true,
+        out.push({ n, i: out.length, c: list.length, k: 30, pos, cx, cz, rx: (Math.max(...gx) - Math.min(...gx)) / 2, rz: (Math.max(...gz) - Math.min(...gz)) / 2, poly, orbits, inNet: true, solo: q.groups.length === 1,
           lines: g.lines === 2 ? info.get(n).lines2 : null, lx: g.x, ly: g.base, xl: g.x - g.a, xr: g.x + g.a, top: g.y - g.b, bot: g.y + g.b });
       });
     });
@@ -798,12 +798,15 @@ export function createScene(root, feed, ctx, opt) {
       const [x, y] = d.pos && !V ? [d.lx, d.ly + (opt.tall ? 6 : 30 * sc)] : V || d.h ? rim() : opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
       const { unsure } = labCounts(d.n.devices, d.c);   // a level from a version match only: said as such (T07 review MUST-2)
       const name = d.n.name || (d.n.cidr ? 'Network' : d.n.label), nb = d.lines && !V ? d.lines.map(esc).join('<br>') : esc(name);   // frame C: a name wider than its ring on two lines
-      let under = '';
-      if (V && FIELD && d.poly) {   // build 10: a turned view's name may go just under its ring when the spot over it covers another group's ring (unclash)
+      let under = '', inY = null;
+      if (V && FIELD && d.poly && d.solo) {   // pen (b10 mid-1920 top): one group: its name just inside its ring's top, the subnet alone on the network ring's line
+        const ys = d.poly.map(([gx, gz]) => prj(gx, gz)[1]).filter(Number.isFinite);
+        if (ys.length) inY = toHost(0, Math.min(...ys))[1] + 8 + 40 + (opt.tall ? 6 : 30 * sc);
+      } else if (V && FIELD && d.poly) {   // build 10: a turned view's name may go just under its ring when the spot over it covers another group's ring (unclash)
         const ps = d.poly.map(([gx, gz]) => prj(gx, gz)).filter((p) => Number.isFinite(p[1]));
         if (ps.length) under = ` data-i="${d.i}" data-under="${(toHost(0, Math.max(...ps.map((p) => p[1])))[1] + 4).toFixed(1)}"`;
       }
-      return `<div class="at-lab" data-z="${d.cz | 0}"${under} style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${nb}</b>${d.n.cidr && !d.inNet ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
+      return `<div class="at-lab" data-z="${d.cz | 0}"${under}${inY != null ? ' data-in="1"' : ''} style="left:${x.toFixed(1)}px;top:${((inY ?? y) - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${nb}</b>${d.n.cidr && !d.inNet ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
     }).join('') + netRings.map((n) => {                     // frame C: each network's subnet on its ring's top line, as seen (turned or not)
       let [x, y] = [n.lx, n.ly], alt = '';
       if (V) {
@@ -861,7 +864,7 @@ export function createScene(root, feed, ctx, opt) {
         const lab = hit(box(x, y, w, h), placed, 8);
         if (lab) { y = lab.y - h - 4; continue; }
         if (fall == null) fall = y;
-        const dot = hit(box(x, y, w, h), dots, 2);
+        const dot = e.dataset.in ? null : hit(box(x, y, w, h), dots, 2);   // a lone group's name inside its ring stays there (a light may lose)
         if (!dot) break;
         y = dot.y - h - 3;
       }

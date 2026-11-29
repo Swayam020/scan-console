@@ -110,3 +110,9 @@ def test_turned_views_are_framed_and_follow_the_ring_and_names_keep_by_their_rin
     assert "const HG = FIELD ? HOR - FIELD_LIFT : HOR;" in JS and "s * MK]" in JS         # the field's ground; marks keep their size
     un = JS[JS.index("  function unclash() {"):JS.index("  function unclash() {") + 6000]
     assert "if (y0 - y > (FIELD ? 40 : 120)" in un and "e.dataset.under" in un and "e.dataset.alt" in un
+
+
+def test_a_lone_group_name_sits_inside_its_ring_so_the_subnet_keeps_the_ring_top():
+    # pen (b10, mid-1920 top): one group mid-scan: its name inside its own ring, the subnet centred alone on the network ring's line
+    assert "solo: q.groups.length === 1," in JS and "if (V && FIELD && d.poly && d.solo) {" in JS
+    assert "const dot = e.dataset.in ? null : hit(box(x, y, w, h), dots, 2);" in JS
