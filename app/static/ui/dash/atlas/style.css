@@ -113,6 +113,9 @@
   .at-pov { top: 12px; right: 12px; bottom: auto; }
   .at-hint { display: none; }
   .at-wheel { left: 50%; top: 396px; bottom: auto; }
+  /* the plane (phone shots, build 4): the view buttons sit at the scene's foot, not over The internet; the plane keeps above them */
+  .at.plane .at-pov { top: 392px; bottom: auto; }
+  .at.plane .at-wheel { top: 12px; }
 }
 /* the key's colour line (T07 review SHOULD-6): each level's light colour with its shape and word; no score is a warm grey, apart from low's blue */
 .at-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; }
@@ -128,3 +131,6 @@
 /* open, it lies beside the card over the scene's free edge (never stretching the card under the step strip), its foot level with the button */
 .at-mk .mk-panel { position: absolute; z-index: 6; left: calc(100% + 34px); bottom: 0; margin: 0; max-height: calc(100vh - 140px); overflow: auto; }
 @media (max-width: 900px) { .at-mk .mk-panel { position: static; margin-top: 8px; max-height: none; } }
+/* the plane on a phone (build 4 shots, 390 px): a group's name and lines in smaller type, so four groups' names fit in the sky
+   without climbing off the top (the scene measures each name block, so the clash check follows) */
+@media (max-width: 640px) { .at-lab { font-size: 10.5px; } .at-lab b { font-size: 15px; } .at-lab .mono { font-size: 10px; } }

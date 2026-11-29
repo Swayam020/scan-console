@@ -65,3 +65,15 @@ def test_a_stop_change_repaints_the_words():
     """re-review 53720f4e MUST-1: a Stop or slot change with no feed tick (a done run) repaints the plane, so the words follow heldEnd."""
     assert "stopChanged() { words2(); sc.redrawTwin(); sc.schedule(); inetCard.again(); }," in MAP.read_text()
     assert "stopChanged() { emptyLine(); stepCard(); stepStrip(); sc.redrawTwin(); sc.schedule(); }," in MAIN.read_text()
+
+
+def test_on_a_phone_the_view_buttons_and_names_keep_off_the_internet():
+    """Build 4 phone shots (390 px): Live's view buttons sat over The internet and counted as a foot box at the top (zones squeezed);
+    a group's name could climb over The internet's words or off the top."""
+    css, scene = (UI / "dash/atlas/style.css").read_text(), SCENE.read_text()
+    narrow = css[css.index("@media (max-width: 1100px) {"):]
+    assert ".at.plane .at-pov { top: 392px; bottom: auto; }" in narrow[:narrow.index("\n}\n")]
+    assert "@media (max-width: 640px) { .at-lab { font-size: 10.5px; } .at-lab b { font-size: 15px; }" in css
+    un = scene[scene.index("  function unclash() {"):scene.index("  function unclash() {") + 2500]
+    assert "const sky = opt.plane && labs.querySelector('.at-lab.inet');" in un
+    assert un.index("placed.push(box(parseFloat(sky.style.left) - w / 2") < un.index("for (const e of els) {")
