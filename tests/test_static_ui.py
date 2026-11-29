@@ -29,6 +29,14 @@ def test_the_ui_files_exist():
     assert len(list((UI / "pages").glob("*.js"))) >= 10
 
 
+def test_the_kept_dashboard_designs_stay():
+    """UI-PICK-1 (Swayam 24 Nov, "dont delete the previous"): earlier designs are kept for the future. Live mounts
+    dash/<VERSION>/main.js with VERSION the constant 'atlas'; flow-2d (the Signal flow 2D he picked) stays for NEXT 241."""
+    frame = (UI / "frame.js").read_text()
+    assert "\nconst VERSION = 'atlas';\n" in frame and frame.count("import(`./dash/") == 1 and "import(`./dash/${VERSION}/main.js`)" in frame
+    assert {"atlas", "flow-2d"} <= {p.name for p in (UI / "dash").iterdir() if p.is_dir()}
+
+
 def test_no_mockup_only_code_ships():
     for f in UI.rglob("*.js"):
         assert not [w for w in FORBIDDEN if w in f.read_text()], f
