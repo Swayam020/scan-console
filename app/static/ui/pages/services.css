@@ -53,4 +53,6 @@
 @media (max-width: 560px) {   /* item 4: the services table fits a phone (it ran 40-50 px past a 390 screen) */
   .pg-services .sv-t th, .pg-services .sv-t td { padding-left: 6px; padding-right: 6px; white-space: normal; }
   .pg-services .sv-t td:first-child { overflow-wrap: anywhere; }
+  /* sweep 4 #41: "Show them in Devices" was a 20px tap target on a phone */
+  .pg-services .sv-frag a { display: inline-block; padding: 2px 0; min-height: 24px; }
 }
