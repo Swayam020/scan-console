@@ -54,10 +54,17 @@ def run(ctx: StageContext) -> StageResult:
     ping = _ping_families(ctx)
     result.counts["arp_scan"] = status
     result.counts["ping"] = ping
+    c = result.counts
+    if problem is not None and not c.get("live"):
+        # review 94d5bc96 MUST-1: nothing listed at all is a failed sweep; a partial would let ports and versions run
+        # on no host and read as "no host to check"
+        return StageResult("failed", c, f"the sweep's result could not be read: {problem}; no host was listed "
+                                        f"from ARP or names ({status})")
     if problem is not None:
-        result.state = "partial"
-        result.reason = (f"the sweep's result could not be read ({problem}); {result.counts.get('live', 0)} host(s) "
-                         f"listed from ARP and names only ({status})")
+        result.state = "partial"           # review 94d5bc96 MUST-3: worded from the counts, never "ARP only"
+        result.reason = (f"the sweep's result could not be read in full ({problem}); {c['live']} host(s) listed: "
+                         f"{c['tcp']} from the sweep's readable part, {c['arp_only']} from ARP only, "
+                         f"{c.get('via_names', 0)} from names ({status})")
     elif not result.counts.get("live"):
         # a sweep that found nobody is a fact worth the run page, not a quiet `done` with a zero in
         # a count: say how many hosts, and how the ARP part of the sweep went, in the reason line

@@ -112,7 +112,7 @@ def test_230_appendix_b_says_versions_were_not_checked_when_the_step_never_ran(t
     failed = {**trc.STAGES, "versions": StageState(state="failed")}
     b = _text(section(render_html(trc.build_ctx(tmp_path / "f", site, stages=failed, over={"inventory.json": _no_products(trc.DEVICES)})),
                       "Appendix B — Service versions"))
-    assert "Service versions were not checked in this run: the version step did not finish (see the methodology)." in b
+    assert "Service versions were not checked in this run: the version step failed." in b      # review 94d5bc96 SHOULD-5
     # review 09d61ba3 SHOULD-4: skipped and partial are worded by what they mean
     for state, reason, want in [
             ("skipped", "needs ports", "Service versions were not checked in this run: the version step was skipped: needs ports."),
@@ -121,6 +121,9 @@ def test_230_appendix_b_says_versions_were_not_checked_when_the_step_never_ran(t
             ("partial", None, "Service versions were checked on only some hosts: the step failed on some of the hosts it asked "
                               "(see the methodology); 1 fragile device was left alone. On those checked, no open port answered "
                               "with a product name."),
+            ("failed", "nmap -sV gave no result: nmap exited 0 but its output could not be read",
+             "Service versions were not checked in this run: the version step failed: nmap -sV gave no result: nmap exited 0 "
+             "but its output could not be read."),
             ("stopped", None, "Service versions were not checked in this run: the version step did not finish (see the methodology).")]:
         st = {**trc.STAGES, "versions": StageState(state=state, reason=reason)}
         b = _text(section(render_html(trc.build_ctx(tmp_path / f"{state}{reason}", site, stages=st,
@@ -167,6 +170,6 @@ def test_233_nit_a_the_pointer_also_names_a_partly_device_the_scanner_judged(tmp
     two = {**trc.WORKSTATION, "ips": ["192.0.2.9", "192.0.2.10"], "fragile": True}
     _, page = raf.build(tmp_path, auto=raf.AUTO, devices=[trc.AGENTED, {**trc.CAMERA, "fragile": False}, two])
     m = raf.method_text(page)
-    assert ("fragile: none listed by the site (the 0 host(s) the scanner judged fragile itself are counted above; "
-            "a device with only some fragile addresses is named there).") in m
+    # review 94d5bc96 NIT: no "the 0 host(s)" beside a device the scanner did judge
+    assert "fragile: none listed by the site (a device with only some fragile addresses is named above)." in m
     assert "On ADMIN only its fragile address 192.0.2.9 was left alone" in m

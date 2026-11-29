@@ -34,7 +34,30 @@ def test_a_clean_file_is_no_problem_and_a_missing_asked_host_is(tmp_path):
     p = tmp_path / "x.xml"
     p.write_text(nmap_xml(xhost(A, ports=xport(22, "ssh"))))
     assert nmap_problem(p) is None and nmap_problem(p, expected=[A]) is None
-    assert nmap_problem(p, expected=[A, B]) == f"nmap exited 0 but its output has no result for {B}"
+    assert nmap_problem(p, expected=[A, B]) == f"nmap exited 0 but its output has no entry for {B}"
+    assert nmap_problem(p, expected=[B]) == "nmap exited 0 but its output has no entry for this host"   # NIT-6
+    d = tmp_path / "dir.xml"
+    d.mkdir()
+    assert nmap_problem(d) == "nmap exited 0 but its output could not be read"                           # NIT-7
+
+
+# review 94d5bc96 SHOULD-9: nmap's real shape (runstats, a mac address, a hosthint, down hosts left out) is no problem
+REAL_SN = ("<?xml version='1.0'?><nmaprun scanner=\"nmap\" args=\"nmap -sn -n 192.0.2.0/24 -oX discover.xml\">"
+           f'<host><status state="up" reason="arp-response"/><address addr="{A}" addrtype="ipv4"/>'
+           '<address addr="AA:00:00:00:00:01" addrtype="mac" vendor="Lab"/><hostnames/></host>'
+           f'<host><status state="up" reason="echo-reply"/><address addr="{B}" addrtype="ipv4"/><hostnames/></host>'
+           '<runstats><finished time="1" exit="success" summary="done"/><hosts up="2" down="254" total="256"/></runstats></nmaprun>')
+REAL_SV = ("<?xml version='1.0'?><nmaprun scanner=\"nmap\">"
+           f'<hosthint><status state="up"/><address addr="{A}" addrtype="ipv4"/></hosthint>'
+           + xhost(A, ports=xport(22, "ssh", "OpenSSH")) + xhost(B, ports=xport(80, "http", "nginx")) +
+           '<runstats><finished time="1" exit="success"/><hosts up="2" down="0" total="2"/></runstats></nmaprun>')
+
+
+def test_real_shaped_output_is_no_problem(tmp_path):
+    for body, exp in ((REAL_SN, ()), (REAL_SV, (A, B))):
+        p = tmp_path / "r.xml"
+        p.write_text(body)
+        assert nmap_problem(p, expected=exp) is None
     # runstats counted more live hosts than the file lists: hosts were lost on the way
     p.write_text("<?xml version='1.0'?><nmaprun>" + xhost(A) +
                  '<runstats><finished exit="success"/><hosts up="3" down="0" total="3"/></runstats></nmaprun>')
@@ -60,7 +83,27 @@ def test_versions_one_call_rc0_missing_one_host_is_partial(tmp_path):
     guard = FakeGuard(tmp_path, {"versions.xml": nmap_xml(xhost(A, ports=xport(22, "ssh", "OpenSSH")))})
     r = versions.run(make_ctx(tmp_path, guard, intensity=TODAY))
     assert r.state == "partial" and r.counts["probed"] == 1
-    assert r.reason == f"nmap -sV gave no result for 1 of 2 hosts: nmap exited 0 but its output has no result for {B}"
+    assert r.reason == f"nmap -sV gave no result for 1 of 2 hosts: {B} (no entry in nmap's output)"
+    # review 94d5bc96 MUST-2 (PARTIAL-1): the same failed-host shape as the per-host path, so the diff skips B
+    assert r.counts["failed_hosts"] == 1 and r.counts["failed"] == [{"ip": B, "reason": "no entry in nmap's output"}]
+    from scanengine import diff
+    from scanengine.run import RunState, StageState
+    st = RunState(id="20261120_100000", range="192.0.2.0/29", profile="standard", started="2026-11-20T10:00:00+05:30",
+                  scanner_ip="192.0.2.1", privileged=True, state="partial",
+                  stages={"versions": StageState(state="partial", counts=r.counts)})
+    st.save(tmp_path)
+    assert diff.failed_version_hosts(tmp_path) == {B}
+
+
+def test_versions_one_call_up_over_listed_keeps_the_listed_results(tmp_path):
+    # review 94d5bc96 SHOULD-4: runstats counted 2 up but the file lists A only: A's result stands, B is the failure
+    _ports(tmp_path, {A: [22], B: [80]})
+    body = ("<?xml version='1.0'?><nmaprun>" + xhost(A, ports=xport(22, "ssh", "OpenSSH")) +
+            '<runstats><finished exit="success"/><hosts up="2" down="0" total="2"/></runstats></nmaprun>')
+    r = versions.run(make_ctx(tmp_path, FakeGuard(tmp_path, {"versions.xml": body}), intensity=TODAY))
+    assert r.state == "partial" and r.counts["probed"] == 1 and (tmp_path / "versions.xml").exists()
+    assert r.reason == (f"nmap -sV gave no result for 1 of 2 hosts: {B} (no entry in nmap's output); "
+                        "nmap counted 2 live host(s) but its output lists 1")
 
 
 @pytest.mark.parametrize("body", [EMPTY, GARBLED, ERROR, nmap_xml()])
@@ -87,12 +130,33 @@ def _sweep(tmp_path, body):
 
 
 @pytest.mark.parametrize("body", [None, EMPTY, GARBLED, ERROR])
-def test_discover_rc0_unreadable_is_partial_and_says_so_not_zero_hosts(tmp_path, body):
+def test_discover_rc0_unreadable_with_no_host_at_all_fails(tmp_path, body):
+    # review 94d5bc96 MUST-1: a partial with 0 hosts would let ports and versions run on nothing and say "no host"
     r = discover.run(make_ctx(tmp_path, _sweep(tmp_path, body), tools=tool_infos("nmap")))
-    assert r.state == "partial"
-    assert r.reason.startswith("the sweep's result could not be read (nmap ")
+    assert r.state == "failed"
+    assert r.reason.startswith("the sweep's result could not be read: nmap ")
+    assert r.reason.endswith("; no host was listed from ARP or names (missing)")
     assert "0 hosts found" not in r.reason
-    assert json.loads((tmp_path / "hosts.json").read_text()) == []
+
+
+NEIGH = f"{B} dev eth0 lladdr aa:00:00:00:00:02 REACHABLE\n"
+
+
+def test_discover_rc0_unreadable_with_an_arp_host_is_partial_and_counts_say_where(tmp_path):
+    r = discover.run(make_ctx(tmp_path, _sweep(tmp_path, GARBLED), tools=tool_infos("nmap"), neigh=NEIGH))
+    assert r.state == "partial" and r.counts["live"] == 1
+    assert r.reason == ("the sweep's result could not be read in full (nmap exited 0 but its output could not be read); "
+                        "1 host(s) listed: 0 from the sweep's readable part, 1 from ARP only, 0 from names (missing)")
+
+
+def test_discover_an_error_file_that_lists_a_host_counts_it_as_the_sweeps(tmp_path):
+    # review 94d5bc96 MUST-3: the readable part's hosts are the sweep's, never "from ARP and names only"
+    body = ("<?xml version='1.0'?><nmaprun>" + xhost(A) +
+            '<runstats><finished exit="error" errormsg="interrupted"/><hosts up="1" down="0" total="1"/></runstats></nmaprun>')
+    r = discover.run(make_ctx(tmp_path, _sweep(tmp_path, body), tools=tool_infos("nmap")))
+    assert r.state == "partial" and r.counts["tcp"] == 1
+    assert r.reason == ("the sweep's result could not be read in full (nmap reported an error: interrupted); "
+                        "1 host(s) listed: 1 from the sweep's readable part, 0 from ARP only, 0 from names (missing)")
 
 
 def test_discover_a_clean_empty_sweep_is_still_done_with_zero_hosts(tmp_path):

@@ -8,7 +8,7 @@ from pathlib import Path
 from scanengine.grammar import NMAP_SCRIPTS
 from scanengine.guard import Stopped
 from scanengine.intensity import slots_of
-from scanengine.parsers import nmap_problem, parse_nmap
+from scanengine.parsers import nmap_check, nmap_problem, parse_nmap
 from scanengine.run import private_mkdir
 from scanengine.scope import ip_key
 from scanengine.stages import (StageContext, StageResult, confirmed_only, timeout_reason,
@@ -69,20 +69,25 @@ def _run_one_call(ctx: StageContext, targets: dict[str, list[int]]) -> StageResu
     # NEXT 231: a 0 exit is not a result by itself: a file that cannot be read, or that has no entry for an asked host
     # (-Pn lists every one), is a collect problem, said so, never "no host to check"
     asked = sorted(targets, key=ip_key)
-    problem = nmap_problem(ctx.run_dir / "versions.xml")
-    if problem is not None:
+    kind, why = nmap_check(ctx.run_dir / "versions.xml")
+    if kind in ("unreadable", "error"):           # no part of the file can be trusted (review 94d5bc96 SHOULD-4)
         (ctx.run_dir / "versions.xml").unlink(missing_ok=True)        # not a result: never merged
         (ctx.run_dir / "versions.json").write_text("{}")
-        return StageResult("failed", counts={"probed": 0}, reason=f"nmap -sV gave no result: {problem}")
+        return StageResult("failed", counts={"probed": 0}, reason=f"nmap -sV gave no result: {why}")
     result = derive(ctx.run_dir)
-    problem = nmap_problem(ctx.run_dir / "versions.xml", expected=asked)
-    if problem is None:
+    got = json.loads((ctx.run_dir / "versions.json").read_text())
+    missing = [ip for ip in asked if ip not in got]
+    if not missing and kind is None:
         return result
+    # PARTIAL-1 (review 94d5bc96 MUST-2): the per-host path's failed-host shape, so the diff skips these hosts
+    result.counts.update(failed_hosts=len(missing),
+                         failed=[{"ip": ip, "reason": "no entry in nmap's output"} for ip in missing])
     if not result.counts["probed"]:
-        return StageResult("failed", result.counts, f"nmap -sV gave no result: {problem}")
-    missing = len(asked) - result.counts["probed"]
-    return StageResult("partial", result.counts,
-                       f"nmap -sV gave no result for {missing} of {len(asked)} hosts: {problem}")
+        return StageResult("failed", result.counts,
+                           f"nmap -sV gave no result: nmap exited 0 but its output has no entry for any of the {len(asked)} hosts asked")
+    parts = ([f"nmap -sV gave no result for {len(missing)} of {len(asked)} hosts: "
+              f"{', '.join(missing)} (no entry in nmap's output)"] if missing else []) + ([why] if why else [])
+    return StageResult("partial", result.counts, "; ".join(parts))
 
 
 def _run_per_host(ctx: StageContext, targets: dict[str, list[int]], slots: int) -> StageResult:

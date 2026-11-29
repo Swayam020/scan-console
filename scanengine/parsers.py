@@ -59,32 +59,40 @@ def parse_nmap(path: Path) -> dict[str, dict]:
     return hosts
 
 
-def nmap_problem(path: Path, expected=()) -> str | None:
-    """Why an nmap -oX file that came with exit 0 holds no trustworthy result, or None (NEXT 231, review 462af543 N2):
-    a 0 exit over a file that is missing, unreadable, ends in nmap's own error, lists fewer live hosts than its
-    runstats counted, or (under -Pn, `expected`) has no entry for an address it was asked about, is a parse or
-    collect problem, never "no host". A file without runstats is judged on the rest (a well-formed file is whole)."""
+def nmap_check(path: Path, expected=()) -> tuple[str | None, str | None]:
+    """(kind, why) for an nmap -oX file that came with exit 0 (NEXT 231, review 462af543 N2); (None, None) when it is
+    a whole result. A 0 exit is a parse or collect problem, never "no host", when the file is missing or unreadable
+    ("unreadable"), ends in nmap's own error ("error"), lists fewer live hosts than its runstats counted ("short"), or
+    (under -Pn, `expected`) has no entry for an address it was asked about ("missing"). A file without runstats is
+    judged on the rest: a well-formed file is whole. "unreadable" and "error" mean no part of it can be trusted;
+    "short" and "missing" leave the listed hosts standing."""
     if not path.exists():
-        return "nmap exited 0 but wrote no output"
+        return "unreadable", "nmap exited 0 but wrote no output"
     try:
         root = ET.parse(path).getroot()
-    except ET.ParseError:
-        return "nmap exited 0 but its output could not be read"
+    except (OSError, ET.ParseError):
+        return "unreadable", "nmap exited 0 but its output could not be read"
     finished = root.find("runstats/finished")
     if finished is not None and finished.get("exit") == "error":
-        return f"nmap reported an error: {(finished.get('errormsg') or '').strip() or 'no message'}"
+        return "error", f"nmap reported an error: {(finished.get('errormsg') or '').strip() or 'no message'}"
     hosts = root.findall("host")
     counted = root.find("runstats/hosts")
     up = counted.get("up") if counted is not None else None
     listed = sum(1 for h in hosts if h.find("status") is not None and h.find("status").get("state") == "up")
     if isinstance(up, str) and up.isdigit() and int(up) > listed:
-        return f"nmap counted {int(up)} live host(s) but its output lists {listed}"
+        return "short", f"nmap counted {int(up)} live host(s) but its output lists {listed}"
     if expected:
         got = {a.get("addr") for h in hosts for a in h.findall("address") if a.get("addrtype") == "ipv4"}
         missing = [ip for ip in expected if ip not in got]
         if missing:
-            return f"nmap exited 0 but its output has no result for {', '.join(missing)}"
-    return None
+            return "missing", ("nmap exited 0 but its output has no entry for this host" if len(expected) == 1 else
+                               f"nmap exited 0 but its output has no entry for {', '.join(missing)}")
+    return None, None
+
+
+def nmap_problem(path: Path, expected=()) -> str | None:
+    """Why that file holds no whole result (nmap_check's words), or None."""
+    return nmap_check(path, expected)[1]
 
 
 def parse_ip_neigh(text: str, wanted: set[str]) -> dict[str, str]:
