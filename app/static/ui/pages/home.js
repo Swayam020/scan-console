@@ -268,7 +268,7 @@ export function mount(host, feed, ctx) {
     const sr = snap ? snap.state.run || {} : {}, t = snap && sr.finished ? took(sr.started, sr.finished) : '';
     const mine = held(s, lastRun);   // T08b r5: the site's newest run, whatever its state, while a Stop is out
     // ui-3 29 Nov (review ed0344c2 NIT 2): "finished" only for a run that ended done; a stopped/partial run's end word follows its time
-    const st = snap ? sr.state : lastRun?.state, notDone = Boolean(st) && st !== 'done';
+    const st = snap ? sr.state : lastRun?.state, notDone = st !== 'done';   // review 72304cf6 NIT 1: fails closed, as the card
     return `<dl class="hm-dl"><dt>${mine || notDone ? 'Last scan' : 'Last finished'}</dt><dd>${snap ? `${esc(fmtTime(sr.started))}${t && !mine ? ` · took ${esc(t)}` : ''}${endOf(s, lastRun, sr.state) ? ` · <b class="hm-end">${esc(endOf(s, lastRun, sr.state))}</b>` : ''}` : lastRun ? 'Reading…' : 'None yet'}</dd>
       <dt>Running now</dt><dd>${live ? `${live.stop ? `<b class="hm-end">${esc(live.stop)}</b> · started` : 'Started'} ${esc(fmtTime(live.run.started))}` : nowHeld(s) ? `<b class="hm-end">${esc(nowHeld(s))}</b>` : 'Nothing'}</dd>
       <dt>Next</dt><dd class="steel">Not scheduled: scheduled scans are not set up yet</dd></dl>`;

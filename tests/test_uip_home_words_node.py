@@ -23,7 +23,7 @@ const sites = c.ends.map((e, i) => ({ site: `s${i}`, display_name: `Net ${i}`, r
 globalThis.__get = (url) => {
   if (url === '/api/sites') return Promise.resolve({ sites });
   const id = decodeURIComponent(url.split('/')[4]); const i = Number(id.slice(1));
-  return Promise.resolve({ state: { run: { state: c.ends[i], started: `start-${id}` }, devices: new Map() }, mark: false });
+  return Promise.resolve({ state: { run: { state: c.noSnapState ? undefined : c.ends[i], started: `start-${id}` }, devices: new Map() }, mark: false });
 };
 const { mount } = await import(root + '/pages/home.js');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[x]);
@@ -139,3 +139,10 @@ def test_numbers_row_and_card_label_say_likely_when_none_confirmed(tmp_path, m, 
     """review ed0344c2 NIT 3: as the lede, "likely" when every match is unconfirmed; counts exact."""
     out = _run(tmp_path, ends=["done"], m=m, nc=nc)
     assert out["vrow"] == vrow and out["clabel"] == clabel, out
+
+
+@needs_node
+def test_scans_list_fails_closed_on_a_snapshot_without_a_state(tmp_path):
+    """review 72304cf6 NIT 1: a snapshot with no run state never reads "Last finished" (as the card: "Latest scan")."""
+    out = _run(tmp_path, ends=["done"], noSnapState=True)
+    assert out["dt"] == "Last scan" and out["card"].startswith("Latest scan"), out
