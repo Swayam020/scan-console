@@ -104,7 +104,7 @@ def test_one_menu_at_a_time_and_it_closes():
 def test_t06b_q1_a_fresh_load_shows_the_live_run_and_its_stop():
     frame = FRAME.read_text()
     assert ("boot.site = (slotRun && slotSite) || boot.sites.find((s) => s.site === want) || boot.sites.find((s) => (s.runs || []).some((r) => LIVE.includes(r.state)))\n"
-            "    || boot.sites.find((s) => showable(s).length) || boot.sites[0] || null;") in frame
+            "    || newestShown(boot.sites) || boot.sites[0] || null;") in frame   # NEXT 193 B7: the newest scanned site, not the first by name
 
 
 def test_t06b2_boot_opens_on_the_slots_running_or_unconfirmed_run_on_loopback_only():
