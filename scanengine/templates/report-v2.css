@@ -1,9 +1,10 @@
-/* Report v2 (NEXT 168): design 3 "Broadsheet" on A4 paper, approved 27 Nov (REPORT-DESIGN-APPROVED-27N), from
-   /data/agentic/report-design/1-final-approved/scan-report/report.css + cover.css. Fonts: local OFL files in themes/fonts,
+{# Report v2 (NEXT 168). Comments here are Jinja comments: none reaches a printed page (no path, no note).
+   Design 3 "Broadsheet" on A4 paper, approved 27 Nov (REPORT-DESIGN-APPROVED-27N), from the
+   approved design's report.css + cover.css. Fonts: local OFL files in themes/fonts,
    inlined as data: URIs at render (static Hanken Grotesk 400/600, Gloock 400, IBM Plex Mono 400/500: mono never above 500).
    Left out on purpose (plan section 7, M3): the fix tick box and its half-done fill, the due column and its late colour, and
    the internet pill: the product records no fix progress, no due date and no outside scan. The page boxes print the run's own
-   words, escaped with the `css` filter. The one remaining gradient (.bar .bf) is opaque: two solid colours, no alpha. */
+   words, escaped with the `css` filter. The one remaining gradient (.bar .bf) is opaque: two solid colours, no alpha. #}
 @font-face{font-family:"Gloock";src:url(fonts/Gloock-400.woff2) format("woff2");font-weight:400}
 @font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-400.ttf) format("truetype");font-weight:400}
 @font-face{font-family:"Hanken Grotesk";src:url(fonts/HankenGrotesk-600.ttf) format("truetype");font-weight:600}
@@ -12,20 +13,20 @@
 :root{--ink:#121417;--ink2:#474D5A;--mut:#666C7A;--rule:#E2E5EB;--rule2:#EEF0F3;--panel2:#F4F5F7;--band:#0E1012;--lime:#D4FF1E;
   --crit:#C8243C;--high:#BF4E00;--med:#946E00;--low:#2F61B5;--none:#1D8452;--frag:#6A4FCF;--live:#0B7D72}
 @page{size:A4;margin:20mm 16mm 18mm 16mm;
-  @top-left{content:"{{ meta.org | css }}";font:400 10pt "Gloock";color:#121417;vertical-align:bottom;padding-bottom:3mm}
+  @top-left{content:"{{ org | css }}";font:400 10pt "Gloock";color:#121417;vertical-align:bottom;padding-bottom:3mm}
   @top-right{content:"{{ running_head | css }}";font:400 7.5pt "IBM Plex Mono";color:#666C7A;vertical-align:bottom;padding-bottom:3.4mm}
   @bottom-left{content:"{{ running_foot | css }}";font:400 7.5pt "IBM Plex Mono";color:#666C7A;vertical-align:top;padding-top:4mm}
   @bottom-right{content:"Page " counter(page) " of " counter(pages);font:500 7.5pt "IBM Plex Mono";color:#121417;vertical-align:top;padding-top:4mm}}
 @page cover{margin:0;@top-left{content:none}@top-right{content:none}@bottom-left{content:none}@bottom-right{content:none}}
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-body{font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);background:#fff;font-feature-settings:"tnum" 1}
+body{font-synthesis:none;font:400 10pt/1.5 "Hanken Grotesk";color:var(--ink);background:#fff;font-feature-settings:"tnum" 1}
 .page{break-after:page;position:relative}
 .page:last-child{break-after:auto}
 .mono{font-family:"IBM Plex Mono";font-size:.88em}
 .mut{color:var(--mut)}.ink2{color:var(--ink2)}
 b,strong{font-weight:600}
-/* section head: number tab + kicker, Gloock headline, lede */
+{# section head: number tab + kicker, Gloock headline, lede #}
 .kick{display:flex;align-items:center;gap:3mm;font:500 7.5pt "IBM Plex Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--mut);border-bottom:1px solid var(--rule);padding-bottom:2mm;margin-bottom:5mm}
 .kick .tab{background:var(--band);color:var(--lime);font:500 8pt "IBM Plex Mono";padding:1mm 2.2mm;border-radius:1mm;letter-spacing:0}
 h1{font:400 27pt/1.08 "Gloock";letter-spacing:-.01em;margin-bottom:4mm;max-width:165mm}
@@ -34,13 +35,13 @@ h3{font:500 7.5pt "IBM Plex Mono";letter-spacing:.08em;text-transform:uppercase;
 h3 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--mut)}
 .lede{font-size:11pt;line-height:1.55;color:var(--ink2);max-width:160mm}
 .hl{text-decoration:underline;text-decoration-color:var(--lime);text-decoration-thickness:.42em;text-underline-offset:-.3em;text-decoration-skip-ink:none}
-/* severity: shape + word, always */
+{# severity: shape + word, always #}
 .sev{display:inline-flex;align-items:center;gap:1.2mm;font-weight:600;font-size:8.5pt;white-space:nowrap}
 .sev svg{width:2.6mm;height:2.6mm}
 .c{color:var(--crit)}.h{color:var(--high)}.m{color:var(--med)}.l{color:var(--low)}.n{color:var(--none)}.f{color:var(--frag)}
 .pill{display:inline-flex;align-items:center;gap:1mm;font:600 7.5pt "Hanken Grotesk";border:1px solid;border-radius:99px;padding:.3mm 2mm;white-space:nowrap}
 .pill.kev{color:var(--crit);border-color:#E9A6B1}.pill.new{color:var(--live);border-color:#93CFC7}.pill.frag{color:var(--frag);border-color:#C4B6EE}
-/* rows of numbers (the Overview's "The numbers") */
+{# rows of numbers (the Overview's "The numbers") #}
 .nums{border-top:1px solid var(--rule)}
 .nums .r{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--rule);padding:1.9mm 0}
 .nums .r b{font-weight:600}.nums .r small{display:block;color:var(--mut);font-size:8.5pt}
@@ -49,12 +50,12 @@ h3 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--mut)}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}
 .side{background:var(--panel2);border-radius:3mm;padding:5mm 6mm}
 .big{font:400 30pt/1 "Gloock"}
-/* severity bar to scale */
+{# severity bar to scale #}
 .bar{display:flex;height:4mm;border-radius:.8mm;overflow:hidden;gap:.5mm;margin:2mm 0}
 .bar i{display:block}.bar .bc{background:var(--crit)}.bar .bh{background:var(--high)}.bar .bm{background:var(--med)}.bar .bl{background:var(--low)}.bar .bn{background:var(--none)}
 .bar .bf{background:repeating-linear-gradient(135deg,#C4B6EE 0 1.2mm,#fff 1.2mm 2.2mm)}
 .legend{display:flex;flex-wrap:wrap;gap:4mm;font-size:8.5pt}
-/* tables */
+{# tables #}
 table{width:100%;border-collapse:collapse;font-size:8.8pt}
 th{font:500 7pt "IBM Plex Mono";letter-spacing:.06em;text-transform:uppercase;color:var(--mut);text-align:left;border-bottom:1.2px solid var(--ink);padding:1.5mm 2mm 1.5mm 0}
 td{border-bottom:1px solid var(--rule);padding:1.8mm 2mm 1.8mm 0;vertical-align:top}
@@ -62,12 +63,12 @@ td.num,th.num{text-align:right;padding-right:4mm}
 td.mono{white-space:nowrap}
 tr{break-inside:avoid}
 thead{display:table-header-group}
-/* fix list */
+{# fix list #}
 .fix{display:grid;grid-template-columns:6mm 1fr;gap:0 2mm;border-bottom:1px solid var(--rule);padding:2.6mm 0;break-inside:avoid}
 .fix .no{font:400 14pt/1 "Gloock";color:var(--mut)}
 .fix .t{font-weight:600;font-size:10.5pt}.fix .w{color:var(--ink2);font-size:9pt;margin:.4mm 0 1.2mm}
 .fix .tags{display:flex;flex-wrap:wrap;gap:1.6mm;align-items:center}
-/* checked / not checked */
+{# checked / not checked #}
 .chk li{list-style:none;padding:1.1mm 0 1.1mm 5mm;position:relative;border-bottom:1px solid var(--rule2);font-size:9pt}
 .chk li:before{content:"";position:absolute;left:0;top:2.3mm;width:2.2mm;height:1.2mm;border-left:1.6px solid var(--none);border-bottom:1.6px solid var(--none);transform:rotate(-45deg)}
 .chk.no li:before{width:2.4mm;height:2.4mm;border:1.4px dashed var(--mut);border-radius:50%;transform:none;top:1.8mm}
@@ -77,7 +78,7 @@ thead{display:table-header-group}
 .pill svg{width:2.3mm;height:2.3mm}
 b.mono,.mono b,td.mono b{font-weight:500}
 
-/* cover: full bleed, the black band of the console on top */
+{# cover: full bleed, the black band of the console on top #}
 .cover{page:cover;height:297mm;width:210mm;display:flex;flex-direction:column}
 .cover .band{background:var(--band);color:#fff;height:22mm;padding:0 16mm;display:flex;align-items:center;justify-content:space-between}
 .cover .brand{display:flex;align-items:center;gap:3mm;font:400 15pt "Gloock"}
