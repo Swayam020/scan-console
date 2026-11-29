@@ -26,6 +26,11 @@
 //   opt.hoods         Live (UI polish item 3, A Neighbourhoods, Swayam's pick 28 Nov): a network is a wide ground with one pool per
 //                     device type round its middle, each named with its count; while a stage runs a soft beam turns round the middle
 //                     and a ripple rolls out when a step finishes (opt.alive's gating). The map and Internet-facing pass none
+//   opt.plane         the Atlas target Swayam approved (26-27 Nov, again 29 Nov 17:38; frames 3-network-map.png, 2-live.png): one wide
+//                     horizon plane across the host; each group a zone along it (a column, sized by its device count, its name above it);
+//                     each light on the ground with a beam over it, taller = worse; "The internet" always at the top (no line until the
+//                     feed lists an internet-facing device); Live: one aqua ring on the plane, its size = how far the step is (the feed's
+//                     own count, else the scan's estimate), eased; the lights drift a little while a stage runs. Map and Live
 //   opt.alive()       Live: true while a stage is running and nothing holds the scan (no Stop out, the slot read); the district rings
 //                     breathe and a pulse crosses each district. Paint only (no data), at most 24 frames a second, never while the
 //                     tab is hidden, never with reduced motion. Data repaints stay at most 4 a second (MIN_PAINT_MS)
@@ -49,6 +54,7 @@ const HOME_TILT = 0.27, FIT_WORK = 600;                 // FIT_WORK: the most pl
 const TILT = [-0.08, 1.35], ZOOM = [0.35, 1.8], PAN = 900;   // the camera's reach: from a little under the frame's angle to nearly top-down
 const VIEWS = { overview: { yaw: 0, tilt: 0, k: 1 }, low: { yaw: 0.42, tilt: -0.06, k: 0.85 }, top: { yaw: 0, tilt: 1.32, k: 1.05 } };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const BEAM = { critical: 170, high: 118, medium: 80, low: 50, unknown: 50, none: 0 };   // opt.plane: the beam over a light, worst tallest
 const LIFT = { critical: 150, high: 104, medium: 70, low: 44, unknown: 44, none: 22 };   // the map: the height of a light, worst tallest
 
 const ipKey = (ip) => String(ip).split('.').reduce((a, b) => a * 256 + (Number(b) || 0), 0);
@@ -111,9 +117,9 @@ export function createScene(root, feed, ctx, opt) {
   const set = (node, html) => { if (node.dataset.h !== html) { node.innerHTML = html; node.dataset.h = html; } };
   const fmt = (n) => Number(n).toLocaleString('en-IN');
   const dim = (r) => Boolean(opt.dim?.(r));
-  const sky = [SKY[0] + (opt.shift || 0) * 0.9, SKY[1]];   // "The internet", moved with the districts
+  let sky = [SKY[0] + (opt.shift || 0) * 0.9, SKY[1]];   // opt.plane: set by the layout, between the top cards   // "The internet", moved with the districts
   // the camera: Live keeps the frame's; the map (opt.view) looks down more steeply, so its rows of districts sit apart on screen
-  const elev = opt.hoods ? () => 0 : hills;                  // A Neighbourhoods: a flat plain, as its frame (the map and Internet-facing keep their hills)
+  const elev = opt.hoods || opt.plane ? () => 0 : hills;                  // A Neighbourhoods: a flat plain, as its frame (the map and Internet-facing keep their hills)
   const HOR = opt.view?.hor ?? HOR0, CH = opt.view?.ch ?? CH0, DEPTH = opt.view?.depth || [470, 980, 1450];
   const prj0 = (x, z, y = 0) => { const s = FOC / (z + CAM); return [CX + x * s, HOR + (CH - elev(x, z) - y) * s, s]; };   // the frame's view
   // the camera (opt.camera): V is its basis while it is off the frame's view (null there: prj0, exactly; atHome() means the frame's
@@ -152,6 +158,7 @@ export function createScene(root, feed, ctx, opt) {
   let recs = new Map(), dists = [], order = [], labTop = null;   // labTop: the highest name's top at the last paint, from the scene's top (the map's fit)
   let selected = null, hovered = null, foc = null, kbOn = false, ptr = false;
   function layout(nets) {
+    if (opt.plane) return layoutPlane(nets);
     const ds = nets.map((n, i) => {
       const c = n.devices.length, k = Math.max(26, Math.min(60, 170 / Math.sqrt(c)));
       if (opt.hoods) { const h = hoodsOf(n.devices, M.CLASSES, M.classOf), kh = Math.max(34, k), rx = Math.min(900, Math.max(opt.minR || 200, kh * h.R)); return { n, i, c, k: kh, rx, rz: rx * HZ, h }; }   // a round plain: deep enough to tell the pools apart
@@ -258,10 +265,59 @@ export function createScene(root, feed, ctx, opt) {
   }
 
 
+  // ---------- opt.plane: one wide plane; each group a zone (a column across the host, sized by its count, at least its name's width) ----------
+  // The zones keep inside the host, under the top cards (opt.keep) and over the boxes along the foot (opt.clear); each device has a
+  // cell in its zone's grid, in found order, a little off the grid by its id (the same id, the same place). Host px -> ground: toGround
+  const PLANE_GAP = 36, PLANE_MINW = 190, CELL = 82;
+  const hashOf = (str) => { let h = 2166136261; for (const ch of String(str)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
+  const toGround = (xh, yh) => { const s = Math.max(.05, ((yh - oy) / sc - HOR) / CH); return [((xh - ox) / sc - CX) / s, FOC / s - CAM]; };
+  function layoutPlane(nets) {
+    const keep = opt.keep?.() || [], foot = (opt.clear?.() || []).filter((c) => c.t > H * .45), hz = oy + HOR * sc, L = 28, R = W - 28;
+    const zs = nets.filter((n) => n.devices.length);
+    if (!zs.length) return [];
+    const room = Math.max(zs.length * 40, R - L - PLANE_GAP * (zs.length - 1));
+    const wt = zs.map((n) => n.devices.length ** .6);
+    let px = wt.map((w) => w / wt.reduce((a, b) => a + b, 0) * room);
+    for (let k = 0; k < 4; k++) {                            // a narrow zone gets its name's width; the others share what is left
+      const small = px.map((w) => w < Math.min(PLANE_MINW, room / zs.length));
+      const fixed = small.filter(Boolean).length * Math.min(PLANE_MINW, room / zs.length), rest = wt.reduce((a, w, i) => a + (small[i] ? 0 : w), 0);
+      px = wt.map((w, i) => small[i] ? Math.min(PLANE_MINW, room / zs.length) : w / (rest || 1) * (room - fixed));
+    }
+    const midTop = [Math.max(L, ...keep.filter((c) => c.l < W * .25).map((c) => c.r)), Math.min(R, ...keep.filter((c) => c.r > W * .75).map((c) => c.l))];   // the cards at the sides only
+    sky = [((midTop[0] + midTop[1]) / 2 - ox) / sc, (Math.max(70, hz * .45) - oy) / sc];   // "The internet": top centre between the cards
+    let x = L;
+    // a zone's room: its column, under the cards that reach over it and over the boxes along the foot; or the column cut short
+    // beside a card or a box, when that leaves the larger room (Live's tall step card, the 2D twin)
+    const roomOf = (xl, xr) => {
+      const over = (c) => c.l < xr && xl < c.r, bot = Math.min(H - 20, ...foot.filter(over).map((c) => c.t)) - 26;
+      return { xl, xr, bot, top: Math.min(bot - 40, Math.max(hz + .3 * (bot - hz), ...keep.filter(over).map((c) => c.b + 96))) };   // 96: the zone's name under a card
+    };
+    const cut = (xl, xr, boxes) => { for (const c of boxes) if (c.l < xr && xl < c.r) { if (c.l + c.r < W) xl = Math.max(xl, c.r + 16); else xr = Math.min(xr, c.l - 16); } return [xl, xr]; };
+    return zs.map((n, i) => {
+      const xl0 = x, xr0 = x + px[i]; x = xr0 + PLANE_GAP;
+      const tries = [[xl0, xr0], cut(xl0, xr0, keep), cut(xl0, xr0, foot.filter((c) => c.r - c.l < W * .5)), cut(...cut(xl0, xr0, keep), foot.filter((c) => c.r - c.l < W * .5))]
+        .filter(([a, b]) => b - a >= Math.min(PLANE_MINW * .8, xr0 - xl0)).map(([a, b]) => roomOf(a, b));
+      const { xl, xr, bot, top: top0 } = tries.reduce((a, b) => ((b.xr - b.xl) * (b.bot - b.top) > (a.xr - a.xl) * (a.bot - a.top) * 1.05 ? b : a));
+      const list = n.devices.slice().sort(byFound), m = list.length, wz = xr - xl - 24, dz0 = bot - top0;
+      // a few devices stay together (a cell at most CELL px), the block in the middle of its column, a little low in its depth
+      const cell = Math.min(CELL, Math.sqrt(wz * dz0 / m)), cols = Math.max(1, Math.min(m, Math.round(wz / cell))), rows = Math.ceil(m / cols);
+      const cw = Math.min(wz / cols, cell * 1.3), chh = Math.min(dz0 / rows, cell), top = top0 + (dz0 - rows * chh) * .6, x0 = xl + 12 + (wz - cols * cw) / 2;
+      const pos = new Map();
+      list.forEach((v, j) => {
+        const r = Math.floor(j / cols), c = j % cols, inRow = r === rows - 1 ? m - r * cols : cols, h1 = hashOf(v.id), h2 = hashOf(`${v.id}~`);
+        const xh = x0 + (c + (cols - inRow) / 2 + .5 + (r % 2 ? .22 : -.22) + (h1 - .5) * .45) * cw, yh = top + (r + .5 + (h2 - .5) * .5) * chh;
+        pos.set(v.id, toGround(Math.min(xr - 8, Math.max(xl + 8, xh)), yh));
+      });
+      const gx = [...pos.values()].map((p) => p[0]), gz = [...pos.values()].map((p) => p[1]);
+      const cx = (Math.min(...gx) + Math.max(...gx)) / 2, cz = (Math.min(...gz) + Math.max(...gz)) / 2;
+      return { n, i, c: m, k: 30, pos, cx, cz, rx: (Math.max(...gx) - Math.min(...gx)) / 2 + 50, rz: (Math.max(...gz) - Math.min(...gz)) / 2 + 40, lx: (xl + xr) / 2, ly: top - 18, xl, xr, top, bot };
+    });
+  }
+
   function sync() {
     const s = feed.state;
     dists = layout(opt.districts());
-    if (opt.floor) {   // the map: the nearest row's middle stays 40 px above the card at the scene's foot; names cut off at the top come down if there is room
+    if (opt.floor && !opt.plane) {   // the map: the nearest row's middle stays 40 px above the card at the scene's foot; names cut off at the top come down if there is room
       const room = opt.floor() - 40 - (oy + Math.max(...dists.map((d) => prj0(d.cx, d.cz)[1])) * sc), top = labTop != null ? oy + labTop : oy + Math.min(...dists.map((d) => prj0(d.cx, d.cz + d.rz)[1])) * sc - 80;
       // opt.low (Internet-facing, item 6 29 Nov): the picture, from its highest name to its near rim, centred in the open space
       // between opt.ceil (the page head) and the floor; never below the floor (T31 review S1), its near rim 16 px above it;
@@ -291,10 +347,11 @@ export function createScene(root, feed, ctx, opt) {
       list.forEach((v, i) => {
         let r = d.k * Math.sqrt(i + 0.5), a = i * 2.39996 + d.i, cx = d.cx, cz = d.cz;
         if (at) { const [g, j] = at.get(v); r = q * 0.95 * g.sp * Math.sqrt(j + 0.5); a = j * 2.39996; cx = d.cx + g.u * q; cz = d.cz + g.w * q * HZ; }
+        if (d.pos) { [cx, cz] = d.pos.get(v.id); r = 0; }   // opt.plane: its cell in the zone
         const mk = M.deviceMark(v), status = M.deviceStatus(v, s);
         const lit = status !== 'fragile' && (mk.level !== 'none' || status === 'done');
         next.set(v.id, { id: v.id, v, d, x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r * (at ? HZ : 0.5), level: mk.level, sure: mk.sure, status, lit,
-          lift: opt.tall && lit ? (LIFT[mk.level] ?? LIFT.unknown) * (opt.view?.lift ?? 1) : 0, recent: s.phase.live && s.clock - Math.max(v.found_t || 0, v.updated_t || 0) <= RECENT_S,
+          lift: opt.tall && lit && !opt.plane ? (LIFT[mk.level] ?? LIFT.unknown) * (opt.view?.lift ?? 1) : 0, recent: s.phase.live && s.clock - Math.max(v.found_t || 0, v.updated_t || 0) <= RECENT_S,
           inet: M.classOf(v) === 'internet', name: M.nameOf(v), cls: M.classOf(v), cves: v.vulns.length, kev: M.hasKev(v) });
       });
     }
@@ -351,6 +408,10 @@ export function createScene(root, feed, ctx, opt) {
     for (let i = 0; i < 140; i++) { const x = (((i * 197.3 + spin) % W0) + W0) % W0, y = (i * 83.7) % (HOR - 20); g.fillStyle = `rgba(220,230,255,${0.12 + (i % 7) * 0.05})`; const p = i % 11 === 0 ? 2 : 1; g.fillRect(x, y, p, p); }
     const au = g.createLinearGradient(0, HOR - 120, 0, HOR + 10); au.addColorStop(0, rgba(COL.live, 0)); au.addColorStop(.7, rgba(COL.live, .08)); au.addColorStop(1, 'rgba(169,155,255,.10)');
     g.fillStyle = au; g.fillRect(-W0, HOR - 120, W0 * 3, 130);
+    if (opt.plane) {                                         // the plane: a lit ground from the horizon down, its edge a thin line of light
+      const pl = g.createLinearGradient(0, HOR, 0, H0); pl.addColorStop(0, 'rgba(84,118,186,.44)'); pl.addColorStop(.1, 'rgba(58,90,156,.32)'); pl.addColorStop(.55, 'rgba(24,42,92,.20)'); pl.addColorStop(1, 'rgba(6,10,24,0)');
+      g.fillStyle = pl; g.fillRect(-W0, HOR, W0 * 3, H0 * 1.4); g.fillStyle = 'rgba(160,192,250,.24)'; g.fillRect(-W0, HOR, W0 * 3, 1.2);
+    }
     if (sh) g.restore();
     for (const d of dists) {
       const [sx, sy, s] = prj(d.cx, d.cz);
@@ -361,7 +422,7 @@ export function createScene(root, feed, ctx, opt) {
         g.fillStyle = rg; ellipse(g, d, 0, 1.25); g.fill(); if (d.h) paintHoods(g, d); continue;
       }
       const rg = g.createRadialGradient(sx, sy, 0, sx, sy, d.rx * s * 1.25);
-      rg.addColorStop(0, rgba(COL.live, .16)); rg.addColorStop(1, rgba(COL.live, 0));
+      rg.addColorStop(0, opt.plane ? 'rgba(150,180,255,.10)' : rgba(COL.live, .16)); rg.addColorStop(1, opt.plane ? 'rgba(150,180,255,0)' : rgba(COL.live, 0));
       g.save(); g.translate(sx, sy); g.scale(1, (d.rz / d.rx) * .62); g.translate(-sx, -sy); g.fillStyle = rg; g.beginPath(); g.arc(sx, sy, d.rx * s * 1.25, 0, 7); g.fill(); g.restore();
       if (d.h) paintHoods(g, d);
     }
@@ -369,7 +430,7 @@ export function createScene(root, feed, ctx, opt) {
       const [sx, sy, s] = prj(x, z); if (!(s > 0) || sx < -10 - ox / sc || sx > W0 + 10 - ox / sc || sy > H0 + 5) continue;
       let lit = 0; for (const d of dists) { const q = ((x - d.cx) / d.rx) ** 2 + ((z - d.cz) / d.rz) ** 2; if (q < 1.25) lit = Math.max(lit, 1 - q / 1.25); }
       const fog = Math.max(0, 1 - z / 2000) * (V ? clamp((1500 - Math.abs(x)) / 400, 0, 1) * clamp((z + 40) / 200, 0, 1) : 1), a = (0.17 + lit * 0.75) * fog, r = Math.max(.8, 2.1 * s);
-      g.fillStyle = lit ? rgba(COL.live, a) : `rgba(140,165,230,${a * .9})`; g.fillRect(sx - r / 2, sy - r / 2, r, r);
+      g.fillStyle = lit && !opt.plane ? rgba(COL.live, a) : `rgba(150,175,235,${(opt.plane ? (0.12 + lit * 0.3) * fog : a) * .9})`; g.fillRect(sx - r / 2, sy - r / 2, r, r);
     }
   }
   const hoodAt = (d, h) => { const q = d.rx / d.h.R; return [d.cx + h.u * q, d.cz + h.w * q * HZ, h.r * q]; };   // a pool's middle and radius on the ground
@@ -441,6 +502,31 @@ export function createScene(root, feed, ctx, opt) {
     if (rp >= 0 && rp < 1) { ellipse(g, d, 0, .05 + .95 * rp); g.strokeStyle = rgba(COL.live, .5 * (1 - rp)); g.lineWidth = 2; g.stroke(); }
     g.restore();
   }
+  // opt.plane, Live: one aqua ring on the plane round every device; its size says how far the step is: the feed's own count for the
+  // step (liveStep done of of) when it has one, else the scan's estimate (state.progress); none when neither is known or the scan is
+  // not live. It eases to a new size (no jump on a refresh); held, still or with reduced motion it is drawn at its size at once
+  let ringNow = null, ringLast = 0;
+  function ringShare() {
+    const s = feed.state; if (!opt.plane || !opt.alive?.() || !s.phase.live || !recs.size) return null;   // never while a Stop is out or the slot is unread
+    const ls = s.liveStep; if (ls?.of) return { share: clamp(ls.done / ls.of, 0, 1), kind: 'step', done: ls.done, of: ls.of };
+    return s.progressKnown === false ? null : { share: clamp(s.progress || 0, 0, 1), kind: 'scan' };
+  }
+  function ringBox() {
+    const xs = [...recs.values()].map((r) => r.x), zs = [...recs.values()].map((r) => r.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    const cz = (z0 + z1) / 2, B = Math.min((z1 - z0) / 2 * 1.3 + 50, cz + CAM - 90);
+    return { cx: (x0 + x1) / 2, cz, A: (x1 - x0) / 2 * 1.18 + 70, B: Math.max(30, B) };
+  }
+  const ringSize = (now, still) => {
+    const r = ringShare(); if (!r) { ringNow = null; return null; }
+    if (ringNow == null || still) ringNow = r.share; else ringNow += (r.share - ringNow) * (1 - Math.exp(-Math.min(250, now - ringLast) / 900));
+    ringLast = now; return .06 + .94 * Math.sqrt(clamp(ringNow, 0, 1));
+  };
+  let ringF = null;
+  function sweep(g, still, now) {
+    ringF = ringSize(now, still); if (ringF == null) return;
+    const b = ringBox();
+    for (const [w, a] of [[16, .07], [6, .2], [2.2, .8]]) { oval(g, b.cx, b.cz, b.A * ringF, b.B * ringF); g.strokeStyle = rgba(COL.live, a); g.lineWidth = w; g.stroke(); }
+  }
   function paint() {
     const t0 = performance.now();
     paintOnce();
@@ -453,7 +539,8 @@ export function createScene(root, feed, ctx, opt) {
     const fp = (now - fadeAt) / FADE_MS;                  // a new ground (the plains moved or grew): the old one fades out over it
     if (fadeCan && fp < 1 && !still) { g.globalAlpha = 1 - ease(fp); g.drawImage(fadeCan, 0, 0); g.globalAlpha = 1; }
     g.setTransform(dpr * sc, 0, 0, dpr * sc, dpr * ox, dpr * oy);
-    for (const d of dists) {                               // the edge of each district: a glowing ring while the scan runs, a faint line after
+    if (opt.plane) sweep(g, still, now);
+    for (const d of opt.plane ? [] : dists) {              // the edge of each district: a glowing ring while the scan runs, a faint line after
       if (isLive) {
         // opt.alive: the ring breathes and a pulse crosses the district while a stage runs; still otherwise (the frame's look). The three
         // glowing strokes are drawn once into glowLayer() (a 24 px shadow blur per stroke per frame cost frames); each frame sets its alpha
@@ -468,25 +555,30 @@ export function createScene(root, feed, ctx, opt) {
     const list = [...recs.values()].sort((a, b) => dep(b) - dep(a)), busy = still ? null : opt.busy?.();
     for (const r of list) {
       const [x, z] = still ? [r.x, r.z] : at(r, now), drop = still || !r.born ? 1 : ease((now - r.born) / DROP_MS);   // held or still: every device at its place
-      const [sx, gy, s] = prj(x, z), sy = gy - r.lift * s - (1 - drop) * 70 * s;   // a new device drops in from above its place
+      const [sx, gy0, s] = prj(x, z), bob = opt.plane && !still ? Math.sin(t * .5 + hashOf(r.id) * 6.283) * 2.2 * s : 0, gy = gy0 + bob;   // opt.plane: a slow drift while alive
+      const sy = gy - r.lift * s - (1 - drop) * 70 * s;      // a new device drops in from above its place
       if (!(s > 0)) continue;                                // behind a turned eye
       if (busy?.has(r.id)) {                                 // the running step is checking this device now (the feed's live count): it pulses
+        if (opt.plane) { const h = 190 * s + 20, bm = g.createLinearGradient(0, sy - h, 0, sy); bm.addColorStop(0, rgba(COL.live, 0)); bm.addColorStop(1, rgba(COL.live, .6)); g.fillStyle = bm; g.fillRect(sx - 1.6, sy - h, 3.2, h); }
         g.save(); for (let k = 0; k < 2; k++) { const p = (t * .75 + k / 2) % 1; g.beginPath(); g.arc(sx, sy, (8 + 30 * ease(p)) * s + 4, 0, 7); g.strokeStyle = rgba(COL.live, .7 * (1 - p)); g.lineWidth = 1.6; g.stroke(); } g.restore();
       }
       g.save(); if (dim(r)) g.globalAlpha = .16; if (drop < 1) g.globalAlpha *= drop;
-      if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, 3.6 * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); }
+      if (r.status === 'fragile') { g.beginPath(); g.arc(sx, sy, (opt.plane ? 5 : 3.6) * s + 1.5, 0, 7); g.strokeStyle = rgba(COL.fragile, .85); g.lineWidth = 1.2; g.setLineDash([2, 2]); g.stroke(); g.setLineDash([]); }
       else if (!r.lit) {
         if (r.status === 'not-checked') { g.beginPath(); g.arc(sx, sy, 2.8 * s + 1.4, 0, 7); g.strokeStyle = rgba(COL.wait, .7); g.lineWidth = 1.2; g.stroke(); }
         else { g.beginPath(); g.arc(sx, sy, 2.4 * s + 1, 0, 7); g.fillStyle = rgba(COL.wait, .45); g.fill(); }
       } else {
-        const c = COL[r.level] || COL.unknown, a = r.sure ? 1 : .55, rad = (r.level === 'none' ? 11 : 16) * s + 6;
+        const c = COL[r.level] || COL.unknown, a = r.sure ? 1 : .55, rad = (r.level === 'none' ? 11 : 16) * s * (opt.plane ? 1.35 : 1) + 6;
         if (r.lift) {                                      // the map: a pole from the ground up to the light
           const pg = g.createLinearGradient(0, sy, 0, gy); pg.addColorStop(0, rgba(c, .8 * a)); pg.addColorStop(1, rgba(c, 0));
           g.fillStyle = pg; g.fillRect(sx - 1, sy, 2, gy - sy);
         }
         const glow = g.createRadialGradient(sx, sy, 0, sx, sy, rad); glow.addColorStop(0, rgba(c, a)); glow.addColorStop(.25, rgba(c, .66 * a)); glow.addColorStop(1, rgba(c, 0));
         g.fillStyle = glow; g.beginPath(); g.arc(sx, sy, rad, 0, 7); g.fill();
-        if (!opt.tall && (r.level === 'critical' || r.level === 'high')) {
+        if (opt.plane && BEAM[r.level]) {                  // opt.plane: a beam over the light, taller = worse
+          const h = BEAM[r.level] * s + 8, pg = g.createLinearGradient(0, sy - h, 0, sy); pg.addColorStop(0, rgba(c, 0)); pg.addColorStop(1, rgba(c, .9 * a));
+          g.fillStyle = pg; g.fillRect(sx - 1.2, sy - h, 2.4, h);
+        } else if (!opt.tall && !opt.plane && (r.level === 'critical' || r.level === 'high')) {
           const h = (r.level === 'critical' ? 150 : 80) * s + 10, pg = g.createLinearGradient(0, sy - h, 0, sy); pg.addColorStop(0, rgba(c, 0)); pg.addColorStop(1, rgba(c, .86 * a));
           g.fillStyle = pg; g.fillRect(sx - 1.4, sy - h, 2.8, h);
         }
@@ -511,7 +603,7 @@ export function createScene(root, feed, ctx, opt) {
       g.save(); g.globalAlpha = dim(r) ? .16 : !selected || selected === r.id ? 1 : .4; g.strokeStyle = rgba(COL.inet, .95); g.lineWidth = selected === r.id ? 3.2 : 2; g.shadowColor = COL.inet; g.shadowBlur = 16;
       g.beginPath(); g.moveTo(sky[0], sky[1]); g.quadraticCurveTo(mx, my, sx, sy); g.stroke(); g.restore();
     });
-    if (inet.length) { g.save(); g.beginPath(); g.arc(sky[0], sky[1], 7, 0, 7); g.fillStyle = COL.inet; g.shadowColor = COL.inet; g.shadowBlur = 24; g.fill(); g.restore(); }
+    if (inet.length || opt.plane) { g.save(); if (!inet.length) g.globalAlpha = .55; g.beginPath(); g.arc(sky[0], sky[1], 7, 0, 7); g.fillStyle = COL.inet; g.shadowColor = COL.inet; g.shadowBlur = 24; g.fill(); g.restore(); }
     const fg = g.createLinearGradient(0, 640, 0, H0); fg.addColorStop(0, 'rgba(4,6,13,0)'); fg.addColorStop(1, 'rgba(4,6,13,.85)'); g.fillStyle = fg; g.fillRect(-W0, 640, W0 * 3, H0 - 640 + 200);
   }
 
@@ -522,7 +614,7 @@ export function createScene(root, feed, ctx, opt) {
       if (V && !(prj(d.cx, d.cz)[2] > 0)) return '';         // a turned view: a district behind the eye has no name on screen
       const rim = () => { const ys = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prj(d.cx + Math.cos(k * Math.PI / 4) * d.rx, d.cz + Math.sin(k * Math.PI / 4) * d.rz)[1]).filter(Number.isFinite);
         return toHost(prj(d.cx, d.cz)[0], (ys.length ? Math.min(...ys) : prj(d.cx, d.cz)[1]) - 6); };   // a turned view: just over the district's top edge on screen, clear of its lights
-      const [x, y] = V || d.h ? rim() : opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
+      const [x, y] = d.pos && !V ? [d.lx, d.ly + (opt.tall ? 6 : 30 * sc)] : V || d.h ? rim() : opt.tall ? toHost(...prj(d.cx, d.cz + d.rz * .9)) : toHost(...prj(d.cx, d.cz - d.rz * .2, 80)), crit = d.n.devices.filter((v) => M.deviceMark(v).level === 'critical').length;
       const unsure = d.n.devices.filter((v) => { const mk = M.deviceMark(v); return M.LEVELS.includes(mk.level) && !mk.sure; }).length;   // a level from a version match only: said as such (T07 review MUST-2)
       const name = d.n.name || (d.n.cidr ? 'Network' : d.n.label);
       return `<div class="at-lab" data-z="${d.cz | 0}" style="left:${x.toFixed(1)}px;top:${(y - (opt.tall ? 6 : 30 * sc)).toFixed(1)}px"><b>${esc(name)}</b>${d.n.cidr ? `<span class="mono">${esc(d.n.cidr)}</span>` : ''}<div>${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}${crit ? `, <span class="crit">${fmt(crit)} critical</span>` : ''}${unsure ? ` · ${fmt(unsure)} not confirmed` : ''}</div></div>`;
@@ -533,7 +625,8 @@ export function createScene(root, feed, ctx, opt) {
       return `<div class="at-hood" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px">${esc(h.label)}<span class="mono">${fmt(h.list.length)}</span></div>`;
     }).join('')).join('');
     const nInet = [...recs.values()].filter((r) => r.inet).length;
-    if (nInet) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46); html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}</span></div>`; }
+    // opt.plane: always at the top; no line and the plain reason while the feed lists no internet-facing device (Swayam 17:23 ONE-MAP)
+    if (nInet || (opt.plane && recs.size)) { const [x, y0] = toHost(sky[0], sky[1] - 12), y = Math.max(y0, 46); html += `<div class="at-lab inet" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px"><b>The internet</b><span>reaches ${fmt(nInet)} ${M.pl(nInet, 'device', 'devices')}${nInet ? '' : ': no outside scan yet'}</span></div>`; }
     for (const id of opt.tags?.() || []) {
       const r = recs.get(id); if (!r) continue;
       const [x, y] = hostPos(r);
@@ -546,7 +639,7 @@ export function createScene(root, feed, ctx, opt) {
     // light and name tag: it climbs clear of them, at most 120 px; if no spot that high is clear, it takes the lowest spot clear of
     // the other names (only a light or a tag can lose then). Live keeps its names over the districts' middles, as its frame does.
     const box = (x, y, w, h) => ({ x, y, w, h });
-    const dots = !opt.tall ? [] : [...recs.values()].map((r) => { const [x, y] = hostPos(r), k = r.id === selected ? 30 : r.lit ? 11 : 5; return box(x - k, y - k, 2 * k, 2 * k); })
+    const dots = !opt.tall && !opt.plane ? [] : [...recs.values()].map((r) => { const [x, y] = hostPos(r), k = r.id === selected ? 30 : r.lit ? 11 : 5; return box(x - k, y - k, 2 * k, 2 * k); })
       .concat([...labs.querySelectorAll('.at-tag')].map((e) => box(parseFloat(e.style.left) - e.offsetWidth / 2, parseFloat(e.style.top), e.offsetWidth, e.offsetHeight)));
     const hit = (a, list, m) => list.find((p) => a.x < p.x + p.w + m && p.x < a.x + a.w + m && a.y < p.y + p.h + m / 2 && p.y < a.y + a.h + m / 2);
     const els = [...labs.querySelectorAll('.at-lab[data-z]')].sort((a, b) => a.dataset.z - b.dataset.z), placed = [];
@@ -592,13 +685,17 @@ export function createScene(root, feed, ctx, opt) {
     }
   }
   function twinSVG(named = false) {                      // named: the map's large 2D view writes each district's name over it
-    const x0 = Math.min(...dists.map((d) => d.cx - d.rx)), x1 = Math.max(...dists.map((d) => d.cx + d.rx));
-    const z0 = Math.min(...dists.map((d) => d.cz - d.rz)), z1 = Math.max(...dists.map((d) => d.cz + d.rz));
+    // opt.plane: the plane as the frame's view lays it out, flattened (host px; down = nearer), so the twin reads as the scene does
+    const F = opt.plane ? (x, z) => { const p = prj0(x, z); return [ox + p[0] * sc, oy + p[1] * sc]; } : (x, z) => [x, z];
+    const x0 = opt.plane ? Math.min(...dists.map((d) => d.xl)) : Math.min(...dists.map((d) => d.cx - d.rx)), x1 = opt.plane ? Math.max(...dists.map((d) => d.xr)) : Math.max(...dists.map((d) => d.cx + d.rx));
+    const z0 = opt.plane ? Math.min(...dists.map((d) => d.top)) - 20 : Math.min(...dists.map((d) => d.cz - d.rz)), z1 = opt.plane ? Math.max(...dists.map((d) => d.bot)) + 20 : Math.max(...dists.map((d) => d.cz + d.rz));
     const k = Math.min(240 / (x1 - x0), 124 / (z1 - z0)), dx = (268 - (x1 - x0) * k) / 2, dz = 14 + (130 - (z1 - z0) * k) / 2;
-    const X = (x) => (dx + (x - x0) * k).toFixed(1), Y = (z) => (dz + (z - z0) * k).toFixed(1), isLive = feed.state.phase.live;
-    const rings = dists.map((d) => `<ellipse cx="${X(d.cx)}" cy="${Y(d.cz)}" rx="${(d.rx * k).toFixed(1)}" ry="${(d.rz * k).toFixed(1)}" fill="none" stroke="${isLive ? 'var(--d3-live)' : 'var(--rule)'}" stroke-width="${isLive ? 1.5 : 1}"/>`).join('');
+    const X0 = (x) => (dx + (x - x0) * k).toFixed(1), Y0 = (z) => (dz + (z - z0) * k).toFixed(1), isLive = feed.state.phase.live;
+    const PX = (x, z) => X0(F(x, z)[0]), PY = (x, z) => Y0(F(x, z)[1]), X = (x) => X0(x), Y = (z) => Y0(z);
+    const rb = opt.plane && ringF != null ? ringBox() : null;
+    const rings = opt.plane ? (rb ? `<polygon points="${Array.from({ length: 48 }, (_, i) => { const a = i / 48 * Math.PI * 2, x = rb.cx + Math.cos(a) * rb.A * ringF, z = rb.cz + Math.sin(a) * rb.B * ringF; return `${PX(x, z)},${PY(x, z)}`; }).join(' ')}" fill="none" stroke="var(--d3-live)" stroke-width="1.5"/>` : '') : dists.map((d) => `<ellipse cx="${X(d.cx)}" cy="${Y(d.cz)}" rx="${(d.rx * k).toFixed(1)}" ry="${(d.rz * k).toFixed(1)}" fill="none" stroke="${isLive ? 'var(--d3-live)' : 'var(--rule)'}" stroke-width="${isLive ? 1.5 : 1}"/>`).join('');
     const dots = [...recs.values()].map((r) => {
-      const cx = X(r.x), cy = Y(r.z), op = dim(r) ? ' opacity=".2"' : '';
+      const cx = PX(r.x, r.z), cy = PY(r.x, r.z), op = dim(r) ? ' opacity=".2"' : '';
       let m = r.status === 'fragile' ? `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.fragile}" stroke-width=".9" stroke-dasharray="1.4 1.2"${op}/>`
         : !r.lit ? (r.status === 'not-checked' ? `<circle cx="${cx}" cy="${cy}" r="2" fill="none" stroke="${COL.wait}" stroke-width=".9"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.7" fill="#6B7598"${op}/>`)
           : r.sure ? `<circle cx="${cx}" cy="${cy}" r="2.1" fill="${COL[r.level] || COL.unknown}"${op}/>` : `<circle cx="${cx}" cy="${cy}" r="1.9" fill="none" stroke="${COL[r.level] || COL.unknown}" stroke-width="1"${op}/>`;
@@ -609,12 +706,13 @@ export function createScene(root, feed, ctx, opt) {
       return `<g data-id="${esc(r.id)}"${key}>${m}<circle class="tw-hit" cx="${cx}" cy="${cy}" r="4" fill="transparent"/></g>`;
     }).join('');
     const inet = [...recs.values()].filter((r) => r.inet);
-    const arcs = inet.length ? inet.map((r) => `<line x1="258" y1="4" x2="${X(r.x)}" y2="${Y(r.z)}" stroke="var(--d3-inet)" stroke-width="${r.id === selected ? 1.6 : .9}" stroke-dasharray="3 2"/>`).join('') + '<circle cx="258" cy="4" r="3" fill="var(--d3-inet)"/>' : '';
+    const arcs = inet.length ? inet.map((r) => `<line x1="258" y1="4" x2="${PX(r.x, r.z)}" y2="${PY(r.x, r.z)}" stroke="var(--d3-inet)" stroke-width="${r.id === selected ? 1.6 : .9}" stroke-dasharray="3 2"/>`).join('') + '<circle cx="258" cy="4" r="3" fill="var(--d3-inet)"/>' : '';
     // NEXT 177: each name block at the first spot that clashes with no name placed before it (scene.js nameSpots)
     const nameOf = (d) => d.n.name || (d.n.cidr ? 'Network' : d.n.label), subOf = (d) => `${d.n.cidr ? `${d.n.cidr} · ` : ''}${fmt(d.c)} ${M.pl(d.c, 'device', 'devices')}`;
     const nameW = (d) => Math.max(nameOf(d).length * 2.6, subOf(d).length * 1.85);   // 4.6 display and 3 mono glyphs, a little wide
-    const spots = named ? nameSpots(dists.map((d) => ({ x: Number(X(d.cx)), top: Number(Y(d.cz - d.rz)), bottom: Number(Y(d.cz + d.rz)), w: nameW(d) }))) : [];
-    const names = named ? dists.map((d, i) => `<text x="${X(d.cx)}" y="${spots[i].toFixed(1)}" text-anchor="middle" font-size="4.6" fill="var(--ink)" font-family="var(--d3-disp)">${esc(nameOf(d))}<tspan x="${X(d.cx)}" dy="4" fill="var(--steel)" font-family="var(--d3-mono)" font-size="3">${esc(subOf(d))}</tspan></text>`).join('') : '';
+    const nx = (d) => (opt.plane ? X(d.lx) : X(d.cx)), box = (d) => (opt.plane ? [Number(Y(d.top)), Number(Y(d.bot))] : [Number(Y(d.cz - d.rz)), Number(Y(d.cz + d.rz))]);
+    const spots = named ? nameSpots(dists.map((d) => ({ x: Number(nx(d)), top: Math.min(...box(d)), bottom: Math.max(...box(d)), w: nameW(d) }))) : [];
+    const names = named ? dists.map((d, i) => `<text x="${nx(d)}" y="${spots[i].toFixed(1)}" text-anchor="middle" font-size="4.6" fill="var(--ink)" font-family="var(--d3-disp)">${esc(nameOf(d))}<tspan x="${nx(d)}" dy="4" fill="var(--steel)" font-family="var(--d3-mono)" font-size="3">${esc(subOf(d))}</tspan></text>`).join('') : '';
     return `<svg viewBox="0 0 268 150" role="${named ? 'group' : 'img'}" aria-label="Top-down view of the same ${fmt(recs.size)} ${M.pl(recs.size, 'device', 'devices')}">${arcs}${rings}${dots}${names}</svg>`;
   }
   function twin() {
@@ -806,6 +904,7 @@ export function createScene(root, feed, ctx, opt) {
   document.fonts?.ready?.then(() => { if (root.isConnected) schedule(); });
 
   return {
+    ring: () => (ringF == null ? null : ringShare()),
     render, schedule, repaintMarks, twinSVG, redrawTwin: twin, levelText, hostPos, COL, view, wake,
     recs: () => recs, dists: () => dists, selected: () => selected,
     select(id) { selected = id || null; repaintMarks(); twin(); },

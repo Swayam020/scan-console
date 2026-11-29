@@ -228,7 +228,9 @@ def test_t08b_scope_says_no_end_word():
 
 
 def test_t08b_internet():
-    i = page("internet")
+    # ONE-MAP (Swayam 29 Nov 17:23): the Internet-facing page's inside-scan card moved whole to the map's Internet layer (pages/inetcard.js)
+    assert not (UI / "pages" / "internet.js").exists()
+    i = page("inetcard")
     assert "import { words, heldEnd, readSlot, whyNot } from './unconfirmed.js';" in i
     rl = i[i.index("function runLine(s) {"):i.index("function seen()")]
     assert "const he = heldEnd(ctx);" in rl
@@ -237,7 +239,10 @@ def test_t08b_internet():
     # MUST-2: the no-device branch says the Stop's words, never "cut short"
     assert i.index("Not checked: ${words(ctx) ? `${esc(words(ctx).first)}, so it cannot say") < i.index("'this scan was cut short,")
     assert "M.uncheckedWhy" not in i and "because ${esc(whyNot(ctx, M, s))}." in i
-    assert "const unslot = readSlot(ctx, () => sc.render());" in i and "destroy() { unslot(); " in i and "stopChanged() { sc.render(); unslot.again(); }," in i
+    assert "const unslot = readSlot(ctx, () => { if (!node.closest('[hidden]')) seen(); });" in i and "destroy() { unslot(); " in i and "again() { unslot.again(); }," in i
+    m = page("map")
+    assert "const inetCard = mountInetCard(el.layer.querySelector('.mp-layer-b'), feed, ctx);" in m
+    assert "stopChanged() { words2(); sc.redrawTwin(); inetCard.again(); }," in m and "inetCard.destroy();" in m
 
 
 def test_t08b_analyst():
@@ -291,7 +296,7 @@ def test_t08b_r6_actions_and_end_words_wait_for_the_first_slot_read():
     assert u.count("answered = true") == 1 and "answered = false;" in u
     # every page that offers an action or shows its run's end word reads them (Devices has neither: whyNot only)
     for name, needs in (("home", ("actionsOff(ctx)", "heldEnd(ctx)", "holdOf(")), ("fix", ("actionsOff(ctx)", "heldEnd(ctx)")),
-                        ("changes", ("heldEnd(ctx)",)), ("services", ("heldEnd(ctx)",)), ("internet", ("heldEnd(ctx)",)),
+                        ("changes", ("heldEnd(ctx)",)), ("services", ("heldEnd(ctx)",)), ("inetcard", ("heldEnd(ctx)",)),
                         ("vulns", ("heldEnd(ctx)",))):
         src = page(name)
         for n in needs:
@@ -323,7 +328,7 @@ def test_t08b_r7_no_why_step_or_how_word_says_ended_before_the_first_slot_read()
     assert page("fix").count("whyNot(ctx, model, s)") == 2 and "model.uncheckedWhy" not in page("fix")
     for name in ("devices", "vulns"):
         assert "const model = { ...ctx.model, uncheckedWhy: (st) => whyNot(ctx, ctx.model, st) };" in page(name), name
-    assert "because ${esc(whyNot(ctx, M, s))}." in page("internet") and "M.uncheckedWhy" not in page("internet")
+    assert "because ${esc(whyNot(ctx, M, s))}." in page("inetcard") and "M.uncheckedWhy" not in page("inetcard")
     assert "first = sw ? sw.first" in page("services") and "const sw = words(ctx)" in page("services")
     a = AN.read_text()
     assert a.count("WD()") >= 8 and "unc() && st === 'stopped'" not in a

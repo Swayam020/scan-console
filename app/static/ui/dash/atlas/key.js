@@ -4,7 +4,8 @@
 // pages/map.js). It is static: no data, no counts (those lines count). It is a native <details>, so a click, Enter or Space opens it,
 // and the open or shut state is kept for the next page.
 //   mountKey(host, { height, news, inet, up, cls }) -> { el, destroy() }
-//     height 'beam' (Live, Internet-facing: a beam over critical and high) | 'pole' (the map: every light on a pole, taller = worse)
+//     height 'beam' (a beam over critical and high) | 'pole' (every light on a pole, taller = worse) | 'plane' (the Atlas plane, Live and the
+//     map since 29 Nov: a beam over each light with a problem, taller = worse)
 //     news   true: the aqua ring row (news in the last minute of a live run)
 //     inet   true: the gold line row (devices on approved public addresses)
 //     up     true: the panel opens above its button (a key strip at the foot of a page)
@@ -32,7 +33,7 @@ const LEVELS = [['crit', 'Critical'], ['high', 'High'], ['med', 'Medium'], ['low
 export function keyRows({ height = 'beam', news = false, inet = false, busy = false } = {}) {
   const row = (icon, words) => `<li><span class="mk-i">${ICON[icon]}</span><span>${words}</span></li>`;
   return `<li class="mk-lv"><span class="mk-t">Light colour: its worst problem</span><span class="mk-cs">${LEVELS.map(([k, w]) => `<span class="mk-c"><i style="background:${C[k]}"></i>${w}</span>`).join('')}</span></li>
-    ${height === 'pole' ? row('pole', 'Taller light = worse problem.') : row('beam', 'A beam over the light: critical (tall) or high (short).')}
+    ${height === 'pole' ? row('pole', 'Taller light = worse problem.') : height === 'plane' ? row('beam', 'A beam over the light: the taller, the worse its problem.') : row('beam', 'A beam over the light: critical (tall) or high (short).')}
     ${row('core', 'A white centre: confirmed. A hollow centre: not confirmed.')}
     ${row('wait', 'Grey: found, still being checked.')}
     ${row('unchecked', 'Grey rings: not checked for known vulnerabilities.')}

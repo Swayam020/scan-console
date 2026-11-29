@@ -32,7 +32,7 @@ def test_live_and_the_map_share_one_scene():
     scene, live, page = SCENE.read_text(), LIVE.read_text(), MAP.read_text()
     assert "export function createScene(root, feed, ctx, opt)" in scene
     assert "import { createScene } from './scene.js';" in live and "import { createScene } from '../dash/atlas/scene.js';" in page
-    assert "M.networksOf(feed.meta, feed.state)" in live                                           # Live keeps the detected networks
+    assert "districts: () => M.districtsOf(feed.meta, feed.state), plane: true," in live           # Atlas target: Live's zones are the map's groups
     assert "const MIN_PAINT_MS = 250;" in scene and "MIN_PAINT_MS - (performance.now() - lastPaint)" in scene   # at most 4 a second
     assert "new ResizeObserver" in scene and "requestAnimationFrame" not in page                     # the page never paints on its own
 
@@ -71,7 +71,9 @@ def test_the_card_names_why_it_shows_a_device():
 
 def test_the_map_page_is_wired_and_night():
     frame = (UI / "frame.js").read_text()
-    assert "'internet', 'map', 'devices'" in frame                                                 # PAGE_MODS
+    assert "'history', 'map', 'devices'" in frame and "'internet'" not in frame.split("const PAGE_MODS = ")[1].split("\n")[0]   # PAGE_MODS
+    assert "if (route === 'internet') route = 'map';" in frame                                      # ONE-MAP: the old link opens the map
+    assert "tab('internet'" not in frame                                                            # one nav entry: Network map
     assert "map: () => '<div class=\"page\"></div>'," in frame
     assert "map: 'night'" in frame
     assert "export function mount(host, feed, ctx)" in MAP.read_text()
@@ -142,10 +144,11 @@ def test_t10_fix_names_keep_off_each_other_and_the_lights():
     right and left of their light; back rows end left of the key card; the scene keeps the nearest row above the device card."""
     scene, page = _code(SCENE.read_text()), _code(MAP.read_text())
     clash = scene[scene.index("function unclash() {"):scene.index("function twinSVG(")]
-    assert "const dots = !opt.tall ? [] :" in clash and ".concat([...labs.querySelectorAll('.at-tag')]" in clash
+    assert "const dots = !opt.tall && !opt.plane ? [] :" in clash and ".concat([...labs.querySelectorAll('.at-tag')]" in clash
     assert "const spots = [[cx - w / 2, below], [cx - w / 2, below - 12 - 24 - h], [cx + 16, mid], [cx - 16 - w, mid]];" in clash
     assert "const keep = opt.keep?.() || [], X = (h, sz) =>" in scene and "opt.floor()" in scene
-    assert "keep: cards, floor: cardTop," in page
+    assert "keep: cards, clear: foot," in page                                                       # the plane: under the cards, over the device card and twin
+    assert "bot = Math.min(H - 20, ...foot.filter(over).map((c) => c.t)) - 26;" in scene
 
 
 def test_t07_review_many_networks_stay_on_the_scene_and_off_the_cards():

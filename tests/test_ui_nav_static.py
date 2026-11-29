@@ -270,7 +270,7 @@ def test_safety_t07b_no_ended_or_run_again_words_and_no_looking_while_the_stop_i
     assert "const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping," in frame
     assert "const halting = Boolean(ctx.stopFailed?.() || ctx.stopping?.());" in mapjs
     assert "isLive && !halting ? 'Looking for devices. Each one shows here as it answers.' : isLive ? 'None found yet in this scan.'" in mapjs
-    assert "stopChanged() { words2(); sc.redrawTwin(); }," in mapjs and mapjs.count("'Looking for devices.") == 1
+    assert "stopChanged() { words2(); sc.redrawTwin(); inetCard.again(); }," in mapjs and mapjs.count("'Looking for devices.") == 1
     # NIT-4: a step that ran and left no file says so, on every page that uses the one wording
     assert "export const uncheckedWhy = (state) => (state.coverage?.vulns?.state === 'missing' ? 'the check for known vulnerabilities left no result'" in model
     # NIT-6: each pill rule carries its own comment

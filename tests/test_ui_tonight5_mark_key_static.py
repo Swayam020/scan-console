@@ -34,18 +34,24 @@ def test_no_feed_data_in_the_key():
 
 
 def test_mounted_on_internet_facing_and_the_map():
-    inet = (UI / "pages/internet.js").read_text(); mp = (UI / "pages/map.js").read_text()
-    assert "import { mountKey } from '../dash/atlas/key.js';" in inet and "import { mountKey } from '../dash/atlas/key.js';" in mp
-    assert "mountKey($('.in-key'), { height: 'beam', news: true, inet: true, up: true, cls: 'in-mk' });" in inet and "destroy() { unslot(); key.destroy(); sc.destroy();" in inet
-    assert "mountKey($('.mp-legend'), { height: 'pole', news: true, inet: true, cls: 'mp-key' });" in mp and "key.destroy(); sc.destroy();" in mp
+    # ONE-MAP (29 Nov): Internet-facing is the map's Internet layer now, so the map's key is the one key
+    assert not (UI / "pages/internet.js").exists()
+    mp = (UI / "pages/map.js").read_text()
+    assert "import { mountKey } from '../dash/atlas/key.js';" in mp
+    assert "mountKey($('.mp-legend'), { height: 'plane', news: true, inet: true, cls: 'mp-key' });" in mp and "key.destroy(); inetCard.destroy(); sc.destroy();" in mp
     assert ".mp-legend:has(.mk[open]) { z-index: 7; max-height: calc(100% - 40px); overflow-y: auto;" in (UI / "pages/map.css").read_text()
     assert "const open = $('.mp-key[open] .mk-panel'), lift = open ? open.offsetHeight + 8 : 0;" in mp   # review 65f25428 finding 1: rows never move for an open key
-    assert "[[$('.mp-find'), 0], [$('.mp-legend'), lift]]" in mp and "b: a.bottom - c.top + 8 - up" in mp
+    assert "[[$('.mp-find'), 0], [$('.mp-legend'), lift], [$('.mp-layer'), 0]].filter(([e]) => !e.hidden)" in mp and "b: a.bottom - c.top + 8 - up" in mp
     assert ".mk.up .mk-panel { position: absolute; z-index: 6; left: 0; bottom: calc(100% + 8px);" in CSS
 
 
 def test_item7_the_map_picture_is_centred_and_fills_its_room():
     """UI tonight item 7 (Swayam 29 Nov, real scan: the map's disc sat off-centre with a big empty area): the map uses the same
     centring as Internet-facing (opt.low between opt.ceil and the device card, never below it) and grows rows to fill."""
-    mp = (UI / "pages/map.js").read_text()
-    assert "keep: cards, floor: cardTop, ceil: () => 12, low: true, fill: 0.9, pick:" in mp
+    # the Atlas target (Swayam approved 26-27 Nov, again 29 Nov 17:38) replaces it: one plane across the whole host, each group a zone
+    # sized by its count (at least its name's width), under the find and key cards and over the device card and the twin
+    mp, scene = (UI / "pages/map.js").read_text(), (UI / "dash/atlas/scene.js").read_text()
+    assert "plane: true, keep: cards, clear: foot, pick:" in mp
+    lay = scene[scene.index("function layoutPlane(nets) {"):scene.index("  function sync() {")]
+    assert "hz = oy + HOR * sc, L = 28, R = W - 28;" in lay and "const wt = zs.map((n) => n.devices.length ** .6);" in lay
+    assert "PLANE_MINW" in lay and "keep.filter(over).map((c) => c.b + 96)" in lay
