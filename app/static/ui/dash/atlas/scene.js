@@ -1133,7 +1133,7 @@ export function worstTags(recs, max = 8) {
 // ring centred between the walls it is given (room.bl, room.br), its subnet below the horizon, clear of every card, button and the
 // twin. A list of networks: more sit side by side, each its own ring. Host px at home: the caller takes every point to the ground
 // the same way, so from any view a dot stays in its group and a group in its network. Pure: node runs it from this file.
-export const NEST = { SQ: .5, READ: 20, GAP: 32, M: 10 };
+export const NEST = { SQ: .5, READ: 20, GAP: 32, M: 10, EDGE: 72 };   // EDGE (build 10): the ring keeps this far off the host's sides (4% of a narrower host, never under 28)
 // a point of the network ring (a superellipse: n 2 is the ellipse; a squarer n only where the ellipse would leave the groups too small)
 export const ringPt = (cx, cy, rx, ry, n, a) => { const c = Math.cos(a), s = Math.sin(a); return [cx + Math.sign(c) * Math.abs(c) ** (2 / n) * rx, cy + Math.sign(s) * Math.abs(s) ** (2 / n) * ry]; };
 export function orbitSlots(m) {      // the first (the worst) in the middle, then orbits of 6, 12, 18 ... at unit radius 1, 2, 3 ...
@@ -1146,11 +1146,13 @@ export function orbitSlots(m) {      // the first (the worst) in the middle, the
 export function nestPlan(nets0, room) {
   const nets = nets0.filter((w) => w.groups?.length);   // review SHOULD 6: a network with no group has no ring
   if (!nets.length) return { u: 0, cols: 0, nets: [] };
-  const { W, hz, bot, bl = 28, br = W - 28, boxes = [], LH = 40, NH = 26, NW = 200 } = room, L = 28, R = W - 28, SQ = NEST.SQ, M = NEST.M;
+  const { W, hz, bot, boxes = [], LH = 40, NH = 26, NW = 200 } = room, L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L, SQ = NEST.SQ, M = NEST.M;
+  const bl = Math.max(L, room.bl ?? L), br = Math.min(R, room.br ?? R);   // build 10 (map 1920): with no card beside the ground, the ring still keeps off the screen's edge, under the filter card
+  let one = true;                    // build 10: names on one line while the rings stay readable; two lines only when one line would not fit
   const shape = (cols, u, f, en) => nets.map((w) => {
     const gs = w.groups.map((g) => {
       const o = orbitSlots(g.m), a = o.rings * u + Math.max(.62 * u, 20), b = o.rings * u * SQ + Math.max(.31 * u, 16);
-      const two = g.nameW > 2 * a && g.nameW2 != null && g.nameW2 < g.nameW, nameW = two ? g.nameW2 : g.nameW, lh = two ? (g.LH2 ?? LH) : LH;
+      const two = !one && g.nameW > 2 * a && g.nameW2 != null && g.nameW2 < g.nameW, nameW = two ? g.nameW2 : g.nameW, lh = two ? (g.LH2 ?? LH) : LH;
       return { m: g.m, nameW, lh, lines: two ? 2 : 1, rings: o.rings, a, b, w: Math.max(2 * a, nameW), pts: o.pts.map(([x, y]) => [x * u, y * u]) };
     });
     const c = Math.max(1, Math.min(cols, gs.length)), rows = [], G = Math.max(20, .45 * u), RG = Math.max(16, .3 * u);
@@ -1203,6 +1205,10 @@ export function nestPlan(nets0, room) {
   };
   const n = Math.max(1, ...nets.map((w) => w.groups.length)), plan = () => { const row = fit(n), grid = n >= 3 && !(row?.u >= NEST.READ) ? fit(Math.ceil(n / 2)) : null; return [row, grid]; };
   let [row, grid] = plan();
+  if (!(Math.max(row?.u ?? 0, grid?.u ?? 0) >= NEST.READ)) {   // one-line names too wide to read: wrap the long ones, kept only if that fits bigger
+    const u1 = Math.max(row?.u ?? 0, grid?.u ?? 0), was = [row, grid]; one = false; [row, grid] = plan();
+    if (!(Math.max(row?.u ?? 0, grid?.u ?? 0) > u1)) { one = true; [row, grid] = was; }
+  }
   if (!row && !grid) { boxed = []; [row, grid] = plan(); }   // no room clear of every box (a tiny host): still under the horizon, over the floor, inside the host
   const pick = row && (!grid || row.u >= NEST.READ || row.u >= grid.u) ? row : grid || row || { u: 4, cols: n, ns: place(shape(n, 4, 1.06, 2)) };   // one row unless it is under NEST.READ and two rows are bigger
   return { u: pick.u, cols: pick.cols, nets: pick.ns.map((q) => ({ cx: q.cx, cy: q.cy, rx: q.rx, ry: q.ry, n: q.n, lab: [q.cx, q.cy - q.ry],

@@ -183,9 +183,11 @@ def test_the_subnet_keeps_its_slash():
 
 @sts.needs_node
 def test_a_name_wider_than_its_ring_takes_two_lines_and_the_ring_holds_it():
-    """review SHOULD 5: the two-line name is the plan's (lines, nameW2, LH2), so the network ring is sized round the taller block."""
-    p = _plan([{"groups": GROUPS_17}], LIVE_1366)
-    _check(p, LIVE_1366)
+    """review SHOULD 5: the two-line name is the plan's (lines, nameW2, LH2), so the network ring is sized round the taller block.
+    build 10: names wrap only when one-line rings would be under NEST.READ and wrapping fits them bigger."""
+    room = dict(LIVE_1366, bot=LIVE_1366["bot"] - 70)                                 # one-line rings would be under READ here, and wrapping fits them bigger
+    p = _plan([{"groups": GROUPS_17}], room)
+    _check(p, room)
     by = {g["m"]: g for g in p["nets"][0]["groups"] if g["m"] != 9}
     two = [g for g in p["nets"][0]["groups"] if g["lines"] == 2]
     assert two and all(g["nameW"] < 2 * g["a"] or g["nameW"] == g["w"] for g in two)
@@ -235,3 +237,33 @@ def test_a_possible_only_light_is_steel_and_the_key_names_it_apart_from_nothing_
     assert "possible: 'var(--steel, #B4BFCC)' };" in key
     assert "['possible', 'Possible matches: check first'], ['none', 'Nothing found (we cannot see inside the device)']];" in key
     assert "'Nothing found']" not in key
+
+
+@sts.needs_node
+def test_build10_names_stay_on_one_line_at_1366_when_the_rings_stay_readable():
+    """pen build 10 item 2: at 1366 'Printers and cameras' and 'Not identified yet' keep one line, since the rings still read (u >= READ)."""
+    p = _plan([{"groups": GROUPS_17}], LIVE_1366)
+    _check(p, LIVE_1366)
+    gs = p["nets"][0]["groups"]
+    assert all(g["lines"] == 1 and g["lh"] == 34 for g in gs) and p["u"] >= 20
+    assert all(g["w"] >= g["nameW"] for g in gs)                                    # the column is as wide as its one-line name
+
+
+MAP_1920 = {"W": 1920, "hz": 201, "bot": 700, "LH": 40, "NH": 26, "NW": 250,         # the map at 1920 (render 931f4baf): nothing beside the ground on the left
+            "br": 1625, "boxes": [{"l": 24, "r": 663, "t": -1e9, "b": 185}, {"l": 1625, "r": 1895, "t": -1e9, "b": 409},
+                                  {"l": 1580, "r": 1895, "t": 726, "b": 1e9}, {"l": 1597, "r": 1895, "t": 842, "b": 1e9}]}
+
+
+@sts.needs_node
+def test_build10_the_map_ring_keeps_off_the_screen_edge_under_the_filter_card():
+    """pen build 10 item 1: on the map at 1920 the ring sat 30 px off the left edge, under the filter card; it now keeps NEST.EDGE (72) off
+    each side (4% of a narrower host, never under 28), as it keeps the floor off the device card."""
+    p = _plan([{"groups": GROUPS}], MAP_1920)
+    _check(p, MAP_1920)
+    n = p["nets"][0]
+    assert n["cx"] - n["rx"] >= 72 - .01 and n["cx"] + n["rx"] <= 1625 + .01
+    assert len({round(g["base"], 3) for g in n["groups"]}) == 1 and p["cols"] == 4      # still one row, one baseline
+    small = _plan([{"groups": GROUPS_17}], dict(LIVE_1366, bl=None, br=None, boxes=[]))
+    m = small["nets"][0]
+    assert m["cx"] - m["rx"] >= 1366 * .04 - .01 and m["cx"] + m["rx"] <= 1366 - 1366 * .04 + .01
+    assert "EDGE: 72 }" in JS and "L = Math.max(28, Math.min(NEST.EDGE, W * .04)), R = W - L" in JS
