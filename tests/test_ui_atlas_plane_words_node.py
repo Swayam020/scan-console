@@ -72,7 +72,7 @@ def test_on_a_phone_the_view_buttons_and_names_keep_off_the_internet():
     a group's name could climb over The internet's words or off the top."""
     css, scene = (UI / "dash/atlas/style.css").read_text(), SCENE.read_text()
     narrow = css[css.index("@media (max-width: 1100px) {"):]
-    assert ".at.plane .at-pov { top: 392px; bottom: auto; }" in narrow[:narrow.index("\n}\n")]
+    assert ".at.plane .at-pov { top: 392px; bottom: auto; max-width: none; }" in narrow[:narrow.index("\n}\n")]
     assert "@media (max-width: 640px) { .at-lab { font-size: 10.5px; } .at-lab b { font-size: 15px; }" in css
     un = scene[scene.index("  function unclash() {"):scene.index("  function unclash() {") + 2500]
     assert "const sky = opt.plane && labs.querySelector('.at-lab.inet');" in un
