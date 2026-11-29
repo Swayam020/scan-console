@@ -165,6 +165,16 @@ export const NOT_CHECKED = 'not checked in this scan';
 export const figure = (n, fmtFn = (x) => Number(x).toLocaleString('en-IN')) => (n == null ? '—' : fmtFn(n));
 // NEXT 234 (pen 29 Nov): a device's problems as the map card counts them, the CVEs and the findings (not info) said apart
 export const problemWords = (nV, nF) => `${figure(nV)} ${pl(nV, 'known vulnerability', 'known vulnerabilities')}${nF ? ` and ${figure(nF)} ${pl(nF, 'finding', 'findings')}` : ''}`;
+// NEXT 235 (pen 30 Nov): Live's feed line for one device, over the whole device (every CVE row it holds, its findings but info),
+// never one batch of rows. Live: the count says "so far"; while the findings step is still to come or running, that its findings
+// are checked later (they arrive after the vulnerability step). show: a line is worth writing (high or critical, or known exploited).
+export function feedProblem(vulns, findings, live, later) {
+  const fs = (findings || []).filter((f) => f.severity !== 'info'), up = (b, l) => ((LEVEL_RANK[l] ?? -1) > LEVEL_RANK[b] ? l : b);
+  const worst = fs.reduce((b, f) => up(b, levelClass(f.severity)), (vulns || []).reduce((b, r) => up(b, levelOf(r.cvss)), 'low'));
+  const kev = (vulns || []).some((r) => r.kev);
+  const words = `${problemWords((vulns || []).length, fs.length)}${live ? (later ? ' so far; findings are checked later' : ' so far') : ''}`;
+  return { worst, kev, show: worst === 'critical' || worst === 'high' || kev, words };
+}
 
 /** A device's display name: the feed's label (name, or the address). */
 /** Real certificates often carry generated names ("MySQL_Server_…_Auto_Generated_Server_Certificate"): those are not device names. */
