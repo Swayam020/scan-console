@@ -54,6 +54,9 @@ CRASH = {"phase": "answered", "here": True, "site": None, "run_id": "q11", "answ
 CASES = {
     # this tab's own click: the top button, then the authorise button (both set the mark)
     "finished at once": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", ask(), "click", ran("r2")]},
+    # NEXT 189 close (review of 1083ff52, optional 1): a network already acknowledged runs on one click with no proposal; a read that
+    # saw it starting, then its answer: the tab follows it too
+    "one click, no proposal": {"boot": OLD, "marks": [], "steps": [ran("r1"), "click", STARTING, ran("r2")]},
     "a page with no run yet": {"boot": {"site": None, "run": None}, "marks": [],
                                "steps": [{"phase": "idle", "here": False, "run_id": None, "answer_id": None}, "click", ask(), "click", ran("r2")]},
     "own running run, opened by jumpOnce": {"boot": OLD, "marks": ["scan-run-opened:r2"], "steps": [ran("r1"), "click", ask(), "click", running("r2", True), ran("r2")]},
@@ -114,6 +117,7 @@ def test_a_page_follows_a_new_run_only_in_the_tab_whose_click_started_it():
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     r2 = ["/ui?site=net-a&run=r2#/scan"]
+    assert out["one click, no proposal"] == r2                                 # NEXT 189: the direct run follows as well
     assert out["finished at once"] == r2                                       # the walk's A2: the page keeps its tab
     assert out["a page with no run yet"] == r2
     assert out["own running run, opened by jumpOnce"] == []                    # its live dashboard was opened once: never twice
