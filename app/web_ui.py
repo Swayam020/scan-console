@@ -47,6 +47,7 @@ from app.console import Console, console
 from app.manager import ScanManager
 from app.rundata import run_dir_for
 from app.scanprogress import progress_fields
+from scanengine import onboarding
 from scanengine.run import RUN_ID_RE
 from scanengine.site import SiteError, load_site
 
@@ -149,6 +150,11 @@ def sites(request: Request):
     c = console(request)
     out = []
     for name in c.site_names():                 # NAME_RE-checked folder names only
+        # Swayam 29 Nov (real console): "Example Org: No finished scan of this network yet" read as a real network. The
+        # committed template (sites/example, onboarding.TEMPLATE_SITE; onboarding refuses to make a site of that name, so it
+        # is never a client's) is no network: every list the UI draws from this one (Home, picker, Settings, LAN view) skips it
+        if onboarding.template_refusal(c.sites_root / name) is not None:
+            continue
         try:
             display = load_site(name, c.sites_root).display_name or name
         except (SiteError, OSError, ValueError):
