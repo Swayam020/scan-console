@@ -37,6 +37,9 @@ from app.manager import STAGE_LOGS, STOP_MARKER
 from app.rundata import run_dir_for
 from app.web_runs import RUN_FILES
 from scanengine import inventory, oui
+from scanengine.area_words import (AREA_FILE, AREA_STAGE, BEING, CHECKED, LIVE, NOT_CHECKED,  # noqa: F401 (re-exported)
+                                   PARTLY, RECORDED, TABLE_STATES, WAITING, _word, area_words,
+                                   coverage_words)
 from scanengine.auditlog import audit_files
 from scanengine.engagement import EngagementError, load_engagement
 from scanengine.report import is_plain_file
@@ -171,56 +174,7 @@ def _stat_key(path: Path):
     return (st.st_mtime_ns, st.st_size)
 
 
-# -- coverage words (spec §5.4) -------------------------------------------------------------------
-CHECKED, BEING, WAITING, PARTLY, NOT_CHECKED = (
-    "checked", "being checked", "waiting", "partly checked", "not checked in this scan")
-# an area an import recorded (a file, no stage this console ran): never read as "checked" (the pen, 24 Nov)
-RECORDED = "recorded by an import"
-AREA_STAGE = {"devices": "discover", "ports": "ports", "services": "versions", "smb": "smb",
-              "web": "web", "tls": "tls", "ssh": "ssh", "agent": "wazuh", "vulns": "vulns",
-              "findings": "analyse"}
-LIVE = ("starting", "running")
-# the run states whose stage words the table gives; any other word (unreadable, failed, one that
-# is not known at all) reads "not checked" for every area: fail closed
-TABLE_STATES = (*LIVE, "done", "partial", "stopped", "interrupted", "imported")
-# the stage files each area stands on: a stage that says done with its file missing or unreadable
-# is not "checked"
-AREA_FILE = {**dict.fromkeys(("devices", "ports", "services", "smb", "web", "tls", "ssh", "agent"),
-                             "inventory.json"), "vulns": "vulns.json", "findings": "findings.json"}
-
-
-def _word(table: bool, live: bool, state, reason) -> dict:
-    nc = {"word": NOT_CHECKED, "reason": None}
-    if not table or not isinstance(state, str):
-        return nc
-    if state == "done":
-        return {"word": CHECKED, "reason": None}
-    if state == "running":
-        return {"word": BEING, "reason": None} if live else nc
-    if state == "queued":
-        return {"word": WAITING, "reason": None} if live else nc
-    why = reason if isinstance(reason, str) and reason else None
-    if state == "partial":
-        return {"word": PARTLY, "reason": why}
-    if state in ("failed", "stopped", "skipped"):
-        return {"word": NOT_CHECKED, "reason": why}
-    return nc
-
-
-def coverage_words(run_state: str, stages: dict[str, dict]) -> dict[str, dict]:
-    """Per area, `{"word", "reason"}` by the spec's table. `reason` is the stage's own (raw) one, for
-    the analyst; a missing or unknown stage, and every area of a run that is `unreadable`, `failed`
-    or in a state this table does not know, reads "not checked in this scan"."""
-    table, live = run_state in TABLE_STATES, run_state in LIVE
-    out = {}
-    for area, stage in AREA_STAGE.items():
-        entry = stages.get(stage) if isinstance(stages, dict) else None
-        entry = entry if isinstance(entry, dict) else {}
-        out[area] = {**_word(table, live, entry.get("state"), entry.get("reason")),
-                     # analyst only: what decided the word (the stage's state, or the run's own
-                     # when the whole run reads "not checked"); Task 3 picks its plain reason by it
-                     "state": entry.get("state") if table else run_state}
-    return out
+# -- coverage words (spec §5.4): scanengine/area_words.py (NEXT 168 C1), imported back above -----------
 
 
 # -- reading files that may still be written --------------------------------------------------------
@@ -634,29 +588,18 @@ def snapshot(runs_root: Path, site: str, run_id: str, status: dict | None, *,
     totals["devices_found"] = len(devices) if devices is not None else None
     totals["findings"] = len(findings) if findings is not None else None
 
-    # coverage: the table's words, then any area whose file cannot be read reads "not checked"
-    coverage = coverage_words(state, stages)
+    # coverage: the table's words, then any area whose file cannot be read reads "not checked" (scanengine/area_words.py)
     if reads:
         files = {"inventory.json": devices if devices is not None else _unread(inv),
                  "vulns.json": vdata,
                  "findings.json": findings if findings is not None else _unread(fdata)}
-        for area, name in AREA_FILE.items():
-            if coverage[area]["word"] in (CHECKED, PARTLY) and not _usable(files[name]):
-                coverage[area] = {"word": NOT_CHECKED, "reason": _problem(name, files[name]),
-                                  "state": "missing" if files[name] is None else "unreadable"}
-        if state == "imported":
-            # an import records files, not stages: an area with no stage record reads "recorded by an
-            # import" when its file is there to read, never "checked" (no step of this console ran
-            # it); a recorded stage, the vulns step, keeps its own state
-            has_ports = any(isinstance(d.get("ports"), list) and d["ports"] for d in devices or [])
-            recorded = {"devices": bool(devices), "ports": has_ports, "services": has_ports,
-                        "findings": findings is not None}
-            for area, ok in recorded.items():
-                if ok and AREA_STAGE[area] not in stages:
-                    coverage[area] = {"word": RECORDED, "reason": None, "state": "recorded"}
-        if totals["matches"] is None and coverage["vulns"]["word"] == CHECKED:
-            coverage["vulns"] = {"word": NOT_CHECKED, "state": "unreadable",
-                                 "reason": "the vulnerability results cannot be read"}
+        coverage = area_words(
+            state, stages, devices=devices, findings_read=findings is not None,
+            matches_known=totals["matches"] is not None,
+            file_problems={name: None if _usable(v) else ("missing" if v is None else "unreadable", _problem(name, v))
+                           for name, v in files.items()})
+    else:
+        coverage = area_words(state, stages)
 
     # events
     def at(stage):
