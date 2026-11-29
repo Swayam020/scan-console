@@ -132,3 +132,42 @@ def test_b_live_and_map_say_the_reason_beside_left_alone():
     assert "const fragWhy = by.fragile ? M.fragileLine(feed.meta.scope, all.filter((r) => r.status === 'fragile').map((r) => r.v)) : null;" in mp
     assert "${x.k === 'fragile' && fragWhy ? `<small class=\"mp-why\">${esc(fragWhy)}</small>` : ''}" in mp
     assert ".mp-legend li .mp-why {" in (UI / "pages/map.css").read_text()
+
+
+# ---- ui-4's honesty sweep item 11 (pen 29 Nov): Home's "Nothing to fix" never covers the fragile devices left alone ----------
+HEAD = HARNESS.replace(
+    "findings: [], notes: [], devices: new Map(), coverage: [] }",
+    "findings: [], notes: [], devices: new Map((c.frag || []).map((f, i) => [`d${i}`, { id: `d${i}`, fragile: f, vulns: [] }])), coverage: [] }",
+).replace(
+    "const head = host.innerHTML",
+    "const h1 = host.innerHTML.match(/<h1 class=\"hm-h\">([\\s\\S]*?)<\\/h1>/);\n"
+    "console.log(JSON.stringify({ h1: h1 ? h1[1].replace(/<[^>]+>/g, '') : null })); page.destroy(); process.exit(0);\nconst head = host.innerHTML",
+)
+assert HEAD.count("c.frag") == 1 and HEAD.count("process.exit(0)") == 1
+
+
+def _h1(tmp_path, **kw):
+    root = tmp_path / "ui"
+    (root / "pages").mkdir(parents=True)
+    for f in ("pages/home.js", "pages/where.js", "catalog.js"):
+        (root / f).write_text((UI / f).read_text())
+    unc = (UI / "pages/unconfirmed.js").read_text()
+    (root / "pages/unconfirmed.js").write_text(unc.replace(SLOT_IMPORT, "import('./stopslot.js')"))
+    (root / "pages/stopslot.js").write_text("export const stopSlot = () => globalThis.__slot();\n")
+    (root / "pages/plan.js").write_text("export const buildPlan = () => [];\n")
+    (root / "net.js").write_text("export const getJSON = (url) => globalThis.__get(url);\n")
+    (root / "feed.js").write_text("export const createFeed = ({ snapshot }) => ({ state: snapshot.state, meta: { stop_unconfirmed: snapshot.mark } });\n")
+    (root / "package.json").write_text('{"type":"module"}')
+    return _node(tmp_path, HEAD, root.as_uri(), json.dumps({"ends": ["done"], **kw}))["h1"]
+
+
+@needs_node
+@pytest.mark.parametrize("frag, end, want", [
+    ([False] * 5, "done", "Nothing to fix was found."),
+    ([False] * 5 + [True] * 17, "done", "Nothing to fix on the 5 devices checked; 17 fragile devices were left alone."),
+    ([False] + [True], "done", "Nothing to fix on the 1 device checked; 1 fragile device was left alone."),
+    ([True] * 3, "done", "No device was checked for problems; 3 fragile devices were left alone."),
+    ([False] * 5 + [True] * 2, "stopped", "Nothing to fix on the 5 devices checked; 2 fragile devices were left alone."),
+], ids=["no-fragile", "fragile", "one-each", "all-fragile", "stopped"])
+def test_home_nothing_to_fix_never_covers_fragile_devices(tmp_path, frag, end, want):
+    assert _h1(tmp_path, frag=frag, ends=[end]) == want

@@ -178,6 +178,10 @@ export function mount(host, feed, ctx) {
       return `<h1 class="hm-h">${m ? `${esc(m[1])}${hl(m[2])}` : esc(first)}</h1>`; }
     if (!ran && !feed.state.findings.length) return `<h1 class="hm-h">${live ? 'The scan has not checked for problems yet.' : 'This scan did not check for problems.'}</h1>`;
     const items = planMod.buildPlan(feed, ctx.model), n = items.length, k = ran ? items.filter((x) => x.kev).length : 0;
+    // ui-4's honesty sweep item 11 (pen 29 Nov): "Nothing to fix" never covers the fragile devices, which were never probed
+    const devs = [...feed.state.devices.values()], left = devs.filter((v) => v.fragile).length, probed = devs.length - left;
+    const leftWords = `${fmt(left)} fragile ${pl(left, 'device was', 'devices were')} left alone.`;
+    if (!n && left) return `<h1 class="hm-h">${probed ? `Nothing to fix${live ? ' so far' : ''} on the ${fmt(probed)} ${pl(probed, 'device', 'devices')} checked; ${leftWords}` : `No device was checked for problems; ${leftWords}`}</h1>`;
     if (!n) return `<h1 class="hm-h">${live ? 'Nothing to fix so far.' : SHORT.includes(feed.state.run.state) ? 'Nothing to fix was found in what was checked.' : 'Nothing to fix was found.'}</h1>`;
     const first = `${numWord(n)} ${pl(n, 'fix', 'fixes')} ${live ? 'so far' : 'from this scan'}.`;
     const second = !k ? '' : k === n ? (n === 1 ? ' It is for a flaw attackers already use.' : ` ${n === 2 ? 'Both' : 'All'} are for flaws attackers already use.`)
