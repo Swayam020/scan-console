@@ -152,7 +152,7 @@ def test_reports_preview_authorisation_wraps_never_cut():
     css = (UI / "pages" / "reports.css").read_text()
     assert ".pg-reports .rp-sh-meta b.rp-sh-wrap { white-space: normal; overflow-wrap: anywhere; }" in css
     phone = css[css.index("@media (max-width: 760px) {"):]
-    assert ".pg-reports .rp-t td a { display: inline-block; padding: 4px 0; min-height: 24px; }" in phone[:phone.index("\n}")]   # sweep 3 #38
+    assert ".pg-reports .rp-t td a { display: inline-block; padding: 4px 0; min-height: 24px; min-width: 24px; }" in phone[:phone.index("\n}")]   # sweep 3 #38, sweep 4 #41 (PDF 23px wide)
     assert css.index(".pg-reports .rp-sh-meta b {") < css.index(".pg-reports .rp-sh-meta b.rp-sh-wrap {")   # after the nowrap rule
 
 
@@ -173,3 +173,14 @@ def test_home_and_history_phone_tap_targets():
     block = hist[hist.index("@media (max-width: 560px) {"):]
     assert '.pg-history .hi-t input[type="checkbox"] { width: 24px; height: 24px; } }' in block[:block.index("} }") + 3]
     assert hist.index('.pg-history .hi-t input[type="checkbox"] { width: 17px;') < hist.index('{ width: 24px; height: 24px; }')
+
+
+def test_fix_chips_and_services_link_phone_tap_targets():
+    """sweep 4 #41 (real copy, 390): Fix's CVE/address chips were 19px tall and Services' "Show them in Devices" 20px."""
+    fix = (UI / "pages" / "fix.css").read_text()
+    block = fix[fix.index("@media (max-width: 860px) {"):]
+    assert ".pg-fix .chip { min-height: 24px; }" in block[:block.index("\n}")]
+    assert fix.index(".pg-fix .chip { background: none;") < fix.index(".pg-fix .chip { min-height: 24px; }")   # after the base rule
+    sv = (UI / "pages" / "services.css").read_text()
+    block = sv[sv.index("@media (max-width: 560px) {"):]
+    assert ".pg-services .sv-frag a { display: inline-block; padding: 2px 0; min-height: 24px; }" in block[:block.index("\n}")]
