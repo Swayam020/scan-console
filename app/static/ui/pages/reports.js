@@ -260,7 +260,7 @@ export function mount(host, feed, ctx) {
     const scans = `<section class="rp-scans"><div class="rp-sec-h"><h2>Scans of this site</h2>${all9}</div>${list()}</section>`;
 
     const cover = `<section class="rp-cover"><h2>What this report checked, and what it did not</h2>
-      <div class="yes"><h3>${live ? 'Checked so far' : 'Checked'}</h3><p>${checkedList.length ? esc(`${checkedList.join(', ')}.`) : live ? 'Nothing yet.' : 'Nothing was fully checked in this scan.'}${partlyList.length ? ` Partly: ${esc(partlyList.join(', '))}.` : ''}</p></div>
+      <div class="yes${checkedList.length ? '' : ' none'}"><h3>${live ? 'Checked so far' : 'Checked'}</h3><p>${checkedList.length ? esc(`${checkedList.join(', ')}.`) : live ? 'Nothing yet.' : 'Nothing was fully checked in this scan.'}${partlyList.length ? ` Partly: ${esc(partlyList.join(', '))}.` : ''}</p></div>
       <div class="no"><h3>${live ? 'Not checked yet' : 'Not checked'}</h3><p>${live && nowList.concat(laterList).length ? `${esc(nowList.concat(laterList).join(', '))}. ` : ''}${notList.length ? `${esc(notList.join(', '))}. ` : ''}Inside the devices (patches, antivirus), cloud services${lan.fragile ? `, and ${plural(lan.fragile, 'fragile device', 'fragile devices')} left alone on purpose` : ''}.</p></div>
       ${notes.length ? `<div class="part"><h3>Partial</h3>${notes.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}
       ${imports.length ? `<div class="part imp"><h3>Recorded by an import</h3>${imports.map((n) => `<p>${esc(clientText(n.text))}</p>`).join('')}</div>` : ''}</section>`;

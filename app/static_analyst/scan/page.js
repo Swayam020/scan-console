@@ -28,6 +28,9 @@ let refusedLine = '';                    // that refusal's own line from the ser
 // string detail, or no answer at all keeps the out-of-date screen as it was. One line, whitespace folded, capped, then esc()
 const STALE_LINE = 'This screen is out of date: ask again';
 const LINE_MAX = 200;
+// item 31 c (R3: the 409 line under the heading starts lower case): a server sentence opens a heading or a paragraph here, so
+// its first letter goes up on display only; the text the server sent (and refusalLine's stale-line test) is unchanged
+const upFirst = (t) => (typeof t === 'string' && t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 let lastPhase = null, lastStopping = false, lastFailed = false, lastSt = null;
 // A1 (#32): an authorising click the server took (2xx or slow). Until the run is seen live its start reads "Authorised. Starting
 // the scan…" at step 3; a start that ends before it is seen live says so at step 3 through the hold below, then shows the true
@@ -394,7 +397,7 @@ function stoppingScreen(word) {
 }
 // the server's own sentence (stop_note), and where to find the run; no call button while it holds
 function stopFailedScreen(st) {
-  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(st.stop_note || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
+  return `<section class="panel sc-msg sc-bad" data-testid="stop-failed"><div class="panel-b"><h2>A stopped scan may still be running</h2><p>${esc(upFirst(st.stop_note) || 'The scan did not confirm it stopped: stop it by hand')}</p><p class="steel">No new scan starts until it is gone. ${byHand(st)}</p></div></section>`;
 }
 // item 6 (pen 00:2x): the new menu has no Runs entry. The by-hand step itself, in the run page's and the Stop's own words
 // (run.html, uistop.js), with a direct link to that run's page when the state names the run; else the words alone
@@ -439,7 +442,7 @@ function startScreen() {
   return firstRun() ? firstRunScreen() : `<section class="panel sc-msg sc-start sc-hz"><div class="panel-b"><p>One click checks this machine's network, then shows what will be scanned. Nothing is scanned until you confirm.</p><div class="row sc-actions">${callBtn('Scan this network', { action: 'start' }, 'primary')}<a class="sc-advlink" href="#/scan/advanced">Advanced: choose range, profile and stages</a></div></div></section>`;
 }
 function staleScreen(line = '') {
-  return `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(line || STALE_LINE)}</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
+  return `<section class="panel sc-msg"><div class="panel-b"><h2>${esc(upFirst(line) || STALE_LINE)}</h2><p class="steel">If this comes back, reload the page.</p><div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;
 }
 function noAnswerScreen(st) {
   return `<section class="panel sc-msg"><div class="panel-b"><h2>The scan command stopped before answering</h2>${st.log_tail ? `<p class="steel">The last lines of its log:</p><pre class="sc-log">${esc(st.log_tail)}</pre>` : ''}<div class="row sc-actions">${callBtn('Check again', { action: 'start' })}</div></div></section>`;

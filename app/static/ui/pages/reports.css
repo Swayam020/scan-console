@@ -89,7 +89,7 @@
 .pg-reports .rp-why { color: var(--faint); }
 .pg-reports .rp-nolist { margin: 0; padding: 12px 0; border-top: 1px solid var(--line); font-size: .875rem; }
 .pg-reports .rp-cover h3 { margin-top: 10px; }
-.pg-reports .rp-cover .yes h3::before { content: "✓"; color: var(--ok); margin-right: 7px; }
+.pg-reports .rp-cover .yes:not(.none) h3::before { content: "✓"; color: var(--ok); margin-right: 7px; }   /* item 31 a: no tick over an empty list */
 .pg-reports .rp-cover p { margin: 2px 0 0; color: var(--steel); font-size: .8125rem; line-height: 1.5; }
 .pg-reports .rp-cover .part h3 { color: var(--high); }
 
