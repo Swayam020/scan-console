@@ -10,7 +10,7 @@
 .mp-find { left: 24px; top: 20px; width: min(640px, 46%); padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 10px 12px; align-items: center; }
 .mp-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid var(--rule); border-radius: 999px; background: rgb(255 255 255 / .03); color: var(--steel); }
 .mp-search svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; flex: none; }
-.mp-search input { flex: 1; min-width: 0; background: none; border: 0; color: var(--ink); font: inherit; font-size: 13px; outline: none; }
+.mp-search input { flex: 1; align-self: stretch; min-width: 0; min-height: 24px; background: none; border: 0; color: var(--ink); font: inherit; font-size: 13px; outline: none; }   /* item 4 #43: the input fills the pill (was 21.5 px tall on a phone) */
 .mp-search input::placeholder { color: var(--faint); }
 .mp-search:focus-within { border-color: var(--d3-live); }
 .mp-count { font-size: 12.5px; color: var(--steel); white-space: nowrap; }

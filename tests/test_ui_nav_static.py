@@ -702,3 +702,10 @@ def test_uip_item4_40_the_brand_link_is_a_24px_tap_target():
     css = (UI / "css" / "app.css").read_text()
     assert (".top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; min-height: 24px; }"
             in css)
+
+
+def test_uip_item4_43_the_map_search_input_fills_its_36px_pill():
+    """item 4 #43, the map half (sweep 4, 390 wide; pen notes called it the map's range input): the Network map's search input was
+    21.5 px tall inside its 36 px pill, under the 24 px tap target; it now stretches to the pill's height."""
+    css = (UI / "pages" / "map.css").read_text()
+    assert ".mp-search input { flex: 1; align-self: stretch; min-width: 0; min-height: 24px;" in css
