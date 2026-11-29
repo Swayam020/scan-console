@@ -113,10 +113,11 @@ export function mount(host, feed, ctx) {
   };
   // the match check did not run: Live's card names the findings' level, Home says it is a floor (review 1c5c2763 SHOULD-2, the pen's
   // words: "At least Medium · matches not checked"); with no finding level it stays "Not checked", never "None found"
-  function worst(snap) {
+  // critical-words SHOULD-2 (pen 29 Nov): the card passes checked = false while a Stop hold is on its newest run (tools may still run)
+  function worst(snap, checked = matchesChecked(snap)) {
     const w = markLevel(snap);
     if (w === undefined) return '<span class="muted">Not checked</span>';
-    if (!matchesChecked(snap)) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
+    if (!checked) return w ? `<span class="hm-least">At least ${ctx.ui.sevMark(w, LEVEL_WORD[w])} <span class="muted">· matches not checked</span></span>` : '<span class="muted">Not checked</span>';
     return w ? ctx.ui.sevMark(w, LEVEL_WORD[w]) : '<span class="hm-clean">None found</span>';
   }
   function spark(site, runs) {
@@ -221,7 +222,7 @@ export function mount(host, feed, ctx) {
     const name = esc(s.display_name || s.site);
     if (!latest) return `<section class="hm-card"><div class="hm-card-h"><h3>${name}</h3></div><p class="steel">No finished scan of this network yet.</p></section>`;
     if (!snap) return `<section class="hm-card"><div class="hm-card-h"><h3>${name}</h3></div><p class="steel">${snaps.get(keyOf(s.site, latest.id)) === 'failed' ? 'Its latest scan could not be read.' : 'Reading its latest scan…'}</p></section>`;
-    const t = snap.t, by = t.byLevel || {}, ok = matchesChecked(snap), run = snap.state.run || {};
+    const t = snap.t, by = t.byLevel || {}, ok = !held(s, latest) && matchesChecked(snap), run = snap.state.run || {};
     const num = (n) => (n == null ? '<b class="hm-nc">—</b>' : `<b>${fmt(n)}</b>`);
     const levels = ok ? LEVELS.filter((l) => Number(by[l]) > 0).map((l) => `${fmt(by[l])} ${l}`).join(' · ') : '';
     const bar = !ok ? '<span class="hm-bar nc" title="Not checked in this scan"></span>'
@@ -229,7 +230,7 @@ export function mount(host, feed, ctx) {
         : '<span class="hm-bar nm" title="No vulnerability matches"></span>';   // review 1c5c2763 SHOULD-1: a finding has a level, so never "None found" here
     return `<section class="hm-card" data-site="${esc(s.site)}"><div class="hm-card-h"><h3>${name}</h3>${bar}<span class="hm-devs">${num(t.devices)} ${pl(t.devices, 'device', 'devices')}</span></div>
       <div class="hm-nums">
-        <div>${worst(snap)}<small>worst level</small></div>
+        <div>${worst(snap, ok)}<small>worst level</small></div>
         <div>${ok ? num(t.matches) : '<b class="hm-nc">—</b>'}<small>${ok && allNc(t) ? 'likely' : 'confirmed or likely'}${levels ? `<br>${esc(levels)}` : ok ? '' : '<br>not checked in this scan'}</small></div>
         <div>${ok ? `<b class="${Number(t.kev) > 0 ? 'hm-kev' : ''}">${fmt(t.kev)}</b>` : '<b class="hm-nc">—</b>'}<small>known-exploited (CISA KEV)</small></div>
       </div>
