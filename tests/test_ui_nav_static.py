@@ -695,3 +695,10 @@ def test_uip_item4_ui1_picker_rail_stamps_and_device_drawer():
     assert "const addr = [nameOf(v) !== v.ip ? v.ip : '', also.length ? `also ${also.join(', ')}` : ''].filter(Boolean).join(' · ');" in d
     assert "${addr ? `<div class=\"mono steel\" style=\"font-size:var(--fs-sm)\">${esc(addr)}</div>` : ''}</div>" in d
     assert "${esc(v.ip)}</div></div>" not in d
+
+
+def test_uip_item4_40_the_brand_link_is_a_24px_tap_target():
+    """item 4 sweep 3 #40 (ui-3, 390 wide): the brand link "Scan Console" (Home) was 23 px tall, under the 24 px tap target."""
+    css = (UI / "css" / "app.css").read_text()
+    assert (".top .brand { flex: none; display: flex; align-items: center; gap: 10px; padding: 0; margin-right: 8px; min-height: 24px; }"
+            in css)
