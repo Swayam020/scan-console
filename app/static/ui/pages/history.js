@@ -5,7 +5,7 @@
 // bar or a 0, and is never compared on them; nothing is drawn for a scan that has not finished.
 import { getJSON } from '../net.js';
 import { createFeed } from '../feed.js';
-import { unconfirmed, stopping as isStopping, readSlot, slotRead, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
+import { unconfirmed, stopping as isStopping, readSlot, slotRead, failedRun, actionsOff, holdOf, holdWords, heldSaid, words, CHECKING, perRun } from './unconfirmed.js';
 
 const FINISHED = ['done', 'partial', 'stopped', 'interrupted', 'failed', 'imported'];
 const LIVE = ['running', 'starting'];
@@ -17,6 +17,8 @@ const CHART_RUNS = 12;
 // SAFETY NEXT 178 (pen 28 Nov 02:4x; the 162 c rule, as frame.js's no-snapshot run list in 99b2fdcd): on LAN a finished row whose
 // own feed this page has not read (past the chart's reads, still loading, or its read failed) says NOT_READ_WORD in place of its
 // end word: the list's state is run.json's, and only the row's own feed carries its stop flag. Its figures stay dashes.
+// NEXT 188 N1: 'imported' and 'unreadable' are left out on purpose: the stop-not-confirmed marker is written only by this console's
+// own stop (manager.py _mark_stop_unconfirmed), and an imported run or an unreadable folder was never stopped by it.
 const NOT_READ = ['done', 'partial', 'stopped', 'interrupted', 'failed'];
 const NOT_READ_WORD = 'Not read';
 const BAR_H = 150;
@@ -53,7 +55,7 @@ export function mount(host, feed, ctx) {
   let runs = [], done = [], running = false, held = false, heldFailed = false;
   const picked = new Set();
   const checking = () => !heldSaid(ctx) && Boolean(words(ctx));   // r7: the slot not read yet, no Stop known: words(ctx) is the checking set
-  const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}`;
+  const holdSig = () => `${stopFailed()}|${stopping()}|${slotRead(ctx)}|${failedRun(ctx)}`;
   const snaps = new Map();                                        // run id -> { state, t, mark } | 'failed' | null while it loads
   // SAFETY NEXT 162 b MUST-1: each run's hold through holdOf (r.hold: 'failed' | 'stopping' | 'checking'); on LAN per run, from
   // the stop flag of the feed this page read for it (undefined until read); loopback as before (newest + the shown run's own Stop)
@@ -156,7 +158,9 @@ export function mount(host, feed, ctx) {
     if (r.state === HELD) return r.hold === 'failed' ? '<b class="hi-end">Stop not confirmed</b> <span class="hi-why">· it may still be running</span>'
       : r.hold === 'stopping' ? '<b class="hi-end">Stopping…</b> <span class="hi-why">· not confirmed yet</span>'
       : checkingEnd();                                  // r5 + r7: Checking… · the checking set's why
-    if (unread(r)) return `<b class="hi-end">${esc(NOT_READ_WORD)}</b>`;   // SAFETY NEXT 178
+    // NEXT 188 N2: a row whose read is on its way says Checking… (it changes once read), not "Not read", which then flickered to
+    // its word at first paint; a row never read or whose read failed says Not read. Both hold the end word back (SAFETY NEXT 178)
+    if (unread(r)) return `<b class="hi-end">${esc(snaps.get(r.id) === null ? CHECKING : NOT_READ_WORD)}</b>`;   // SAFETY NEXT 178
     const word = esc(END[r.state] || r.state);
     if (r.state === 'done') return word;
     const st = s ? s.state.stages || [] : [], k = st.filter((x) => x.state === 'done').length;
@@ -261,7 +265,7 @@ export function mount(host, feed, ctx) {
   // read with no marker is read again: a marker can land after this page read that run (a failed stop of the console's run), and
   // an open page never read it again. Until the new read lands the run is unread, so held per run ('checking' / "Not read"),
   // never its end word; a read already on its way when the signal moved is read again too (gen). Holds only show sooner.
-  const stopSig = () => `${stopFailed()}|${stopping()}`;
+  const stopSig = () => `${stopFailed()}|${stopping()}|${failedRun(ctx)}`;   // NEXT 201 edge: a second failed stop (another run) moves it too
   let lastStop = stopSig();
   const reread = () => { if (stopSig() === lastStop) return; lastStop = stopSig(); gen += 1; for (const [id, v] of [...snaps]) if (v && (v === 'failed' || v.mark !== true)) snaps.delete(id); };
   const redo = () => { if (gone || holdSig() === sig) return; sig = holdSig(); reread(); compute(); tick(); for (const r of toLoad()) load(r); render(); };
