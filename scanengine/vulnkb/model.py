@@ -23,7 +23,7 @@ Wazuh connector. Emission rules (plan Task 11; VULN-ACCURACY-29N for 1, 9 and 10
 7. nuclei_hint comes from the local index and never changes confidence.
 8. cvss / cvss_version are the store's v4.0 > v3.1 > v3.0 > v2.0 choice.
 9. A CVE on the reviewed client-side list (accuracy.not_server_ids) matched against an
-   SSH server -> status NOT_SERVER, tier "possible". A KEV one keeps its status and
+   SSH server -> status NOT_SERVER, tier "possible", an unverified row too (NEXT 223). A KEV one keeps its status and
    carries `warning` instead: a known-exploited row is never set apart by a list.
 10. A CVE whose NVD description is marked disputed (accuracy.is_disputed) -> status
    DISPUTED, tier "possible"; a KEV one keeps its status with a `warning`.
@@ -168,13 +168,15 @@ def analyse_vulns_all(
 
 def _accuracy(svc: ObservedService, cve_id: str, record, kev: bool,
               status: str) -> tuple[str, str | None]:
-    """Rules 9 and 10 on top of the status rules 1-4 gave: (status, warning). An unverified row
-    is already apart with its own reason and keeps it. A KEV row is never set apart by these two
-    rules: it keeps its status (a banner-only KEV row stays BANNER_ONLY, rule 1) with a warning."""
-    if status == UNVERIFIED:
-        return status, None
+    """Rules 9 and 10 on top of the status rules 1-4 gave: (status, warning). The client-side list
+    (rule 9) applies first, an unverified row included: on an SSH server a client-only flaw is apart
+    for that reason, not as a distro build nobody decided (NEXT 223). Any other unverified row is
+    already apart with its own reason and keeps it. A KEV row is never set apart by these two rules:
+    it keeps its status (a banner-only KEV row stays BANNER_ONLY, rule 1) with a warning."""
     if ssh_server(svc) and cve_id in not_server_ids():
         return (status, WARN_NOT_SERVER) if kev else (NOT_SERVER, None)
+    if status == UNVERIFIED:
+        return status, None
     if is_disputed(record.description if record else None):
         return (status, WARN_DISPUTED) if kev else (DISPUTED, None)
     return status, None

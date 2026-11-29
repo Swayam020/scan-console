@@ -326,3 +326,42 @@ def test_the_console_short_reasons_match_the_report():
     js = (Path(__file__).resolve().parents[1] / "app" / "static" / "ui" / "catalog.js").read_text()
     for code, words in POSSIBLE_SHORT.items():
         assert f"{code}: '{words}'" in js, code
+
+
+# --- NEXT 223: the client-side list applies before the unverified early return ---------------------------------
+
+@pytest.fixture
+def store_no_oval_for(tmp_path):
+    """The same KB with no OVAL row for CLIENT and CLIENT_KEV: the Ubuntu build cannot be decided, so they reach
+    the unverified status (distro named, no distro answer)."""
+    s = VulnStore(tmp_path / "vulnkb-nooval.sqlite")
+    s.initialize()
+    for cve, text in DESCRIPTIONS.items():
+        s.upsert_cve(CveRecord(cve, None, None, text, CVSS[cve], "3.1", None))
+        s.replace_cpe_matches(cve, [CpeMatch(
+            cve_id=cve, config_index=0, node_index=0, operator="OR", negate=False,
+            parent_operator=None, criteria="cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+            vulnerable=True, version_end_excluding="10.5")])
+        if cve not in (CLIENT, CLIENT_KEV):
+            s.upsert_oval(OvalPackageState("noble", "openssh-server", cve, "1:9.6p1-3ubuntu13.16",
+                                           None, "vulnerable"))
+    s.upsert_cve(CveRecord("CVE-2024-6387", None, None, "sshd race", 8.1, "3.1", None))
+    s.upsert_oval(OvalPackageState("noble", "openssh-server", "CVE-2024-6387", UBUNTU_BUILD, None,
+                                   "vulnerable"))
+    for cve in KEV:
+        s.upsert_kev(KevRecord(cve, None, None, None, None))
+    yield s
+    s.close()
+
+
+def test_an_unverified_client_only_cve_on_an_ssh_server_reads_as_client_side(store_no_oval_for):
+    f = by_cve(analyse_vulns([ubuntu()], store_no_oval_for), "192.0.2.4")[CLIENT]
+    assert (f.confidence, f.status, f.warning) == ("banner", NOT_SERVER, None)
+    assert tier(f.to_json()) == "possible" and reason_of(f.to_json()) == "not_server"
+
+
+def test_an_unverified_known_exploited_client_only_cve_keeps_its_status_with_the_warning(store_no_oval_for):
+    f = by_cve(analyse_vulns([ubuntu()], store_no_oval_for), "192.0.2.4")[CLIENT_KEV]
+    assert (f.status, f.kev, f.warning) == (UNVERIFIED, True, WARN_NOT_SERVER)
+    assert tier(f.to_json()) == "possible"
+
