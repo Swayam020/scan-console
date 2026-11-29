@@ -268,7 +268,9 @@ def test_the_context_holds_exactly_the_keys_the_template_asks_for(tmp_path, site
                         "coverage", "changes", "actions", "method", "appendix_inventory",
                         "appendix_versions", "appendix_web", "appendix_smb", "appendix_tls_ssh",
                         "analyst", "fleet", "web_carry", "vulns", "accepted_count",
-                        "exception_problems", "scan_gaps"}
+                        "exception_problems", "scan_gaps",
+                        # the main report v2's blocks (NEXT 168 step 3), rendered by report-main.html
+                        "areas", "plan", "network", "glance"}
 
 
 def test_meta_describes_the_run_in_the_site_timezone(tmp_path, site):

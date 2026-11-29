@@ -105,3 +105,9 @@ b.mono,.mono b,td.mono b{font-weight:500}
 .cover .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6mm;margin-top:12mm}
 .cover .stats b{display:block;font:400 30pt/1 "Gloock"}
 .cover .stats span{font-size:8.5pt;color:var(--mut)}
+{# a figure the run could not count is a word, not a number: smaller, so "Not checked" never reads as a big figure #}
+.cover .stats b.word{font-size:15pt;line-height:1.15;padding-top:2mm;color:var(--mut)}
+.nums .r .v.word{font:600 9pt "Hanken Grotesk";color:var(--mut);white-space:nowrap}
+.quiet{font-size:9pt;color:var(--ink2);margin:2mm 0}
+.empty{font-size:10pt;color:var(--ink2);padding:3mm 0;border-bottom:1px solid var(--rule)}
+p+p,table+p,p+table,ul+p{margin-top:2mm}

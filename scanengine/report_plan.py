@@ -114,15 +114,24 @@ def _text(value) -> str:
     return "" if value is None else _js(value)
 
 
-def plan_inputs(run_state: str, stage_states: dict, devices, rows, rows_ok: bool) -> tuple[list, list]:
+def plan_inputs(run, devices, rows, vctx) -> tuple[list, list]:
     """What the console's plan sees of a run, from its files, with feedview's own gates (app/feedview.py snapshot):
     - a device is a dict with a string id; its ports are the dict entries of its port list;
     - a port's service/product/version and the device's names reach the plan only when the host is not fragile and the
       versions step is shown (finished done/partial, or the run records no stages / is an import); otherwise a port is
       its number and protocol only (the ports step shown), or nothing;
     - vulnerability rows reach it only when the vulns step is missing or done/partial AND the vulnerability context gave
-      totals (`rows_ok`, the caller's vulns_context answer); else none: no CVE fix the console does not show.
-    `stage_states` maps a stage name to its state word."""
+      totals (`vctx`, the vulns_context answer the caller already has, or None when it failed); else none: no CVE fix the
+      console does not show.
+    `run` is the run's RunState (scanengine.run): its state and each stage's state word are read here, so a caller cannot
+    hand in the wrong shape and lose the gates silently (step-2 re-read S1): a stage that is not a StageState is refused."""
+    stage_states = {}
+    for name, st in run.stages.items():
+        if not isinstance(getattr(st, "state", None), str):
+            raise TypeError(f"plan_inputs: stage {name!r} is not a StageState")
+        stage_states[name] = st.state
+    run_state = run.state
+    rows_ok = isinstance(vctx, dict) and isinstance(vctx.get("totals"), dict)
     def shown(stage):
         st = stage_states.get(stage)
         if st is None:

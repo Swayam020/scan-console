@@ -785,62 +785,10 @@ UNCONFIRMED_REASON = "This step was still running when the stop was asked, and t
 _STAGE_REASONS = ("partial", "failed", "stopped", "skipped")
 _FILE_REASONS = ("missing", "unreadable")
 
-# B5: the drafts' TOOL_WORDS (rework/js/model.js:146), in order, plus arp-scan and sslscan. ASCII
-# word boundaries, as the drafts' JS regexes have. Each tool-name pattern also takes an optional
-# "the " in front of it, kept as written ("The nmap scan" -> "The scan scan"), so "the testssl.sh
-# finding" reads "the TLS check finding", not "the the ..." (the pen, 24 Nov). Pattern 1 starts
-# with its own `\s*` and takes none. The patterns and replacements are the drafts'; pattern 1 adds
-# `(?<!\s)`, which matches the same text (see its note).
-_THE = r"(?:\b(?P<lead>the) )?"
+# B5 client words: moved unchanged to scanengine/client_words.py (NEXT 168 S3: the report prints them too)
+from scanengine.client_words import (_THE, _TOOL_KEYS, _TOOL_SUBS, _TOOL_TABLE, _TOOL_WORDS,  # noqa: E402,F401
+                                     _keep_the, client_text)
 LAN_TEXT_MAX = 1000                                         # a longer LAN string: 999 characters + "…"
-_TOOL_TABLE = (
-    # `(?<!\s)`: tried only where a run of whitespace starts (the leftmost match is there anyway),
-    # never again from each later space of the run, which was quadratic in the run's length
-    (r"(?<!\s)\s*\(see the ssh-audit list in the appendix\)", " (the full list is in the report)"),
-    (r"ssh-audit", "the SSH check"),
-    (r"\bnmap\b", "the scan"),
-    (r"\bnuclei\b", "the web check"),
-    (r"\btestssl(\.sh)?\b", "the TLS check"),
-    (r"\bwazuh\b", "the SIEM"),
-    (r"\bnxc\b|NetExec", "the Windows check"),
-    (r"\bhttpx\b", "the web check"),
-    (r"\bnaabu\b", "the port scan"),
-    (r"\barp-scan\b", "the network check"),
-    (r"\bsslscan\b", "the TLS check"))
-# the literal each pattern needs (lower case): a pattern is tried only when one is in the text, so
-# client_text stays linear (pattern 1's leading `\s*` would otherwise be retried from every space
-# of a long run). A regex cannot match without its literal, so the table means exactly what it did.
-_TOOL_KEYS = (("(see the ssh-audit list in the appendix)",), ("ssh-audit",), ("nmap",), ("nuclei",),
-              ("testssl",), ("wazuh",), ("nxc", "netexec"), ("httpx",), ("naabu",), ("arp-scan",),
-              ("sslscan",))
-_TOOL_WORDS = tuple((re.compile(p if i == 0 else f"{_THE}(?:{p})", re.IGNORECASE | re.ASCII), w)
-                    for i, (p, w) in enumerate(_TOOL_TABLE))
-assert len(_TOOL_KEYS) == len(_TOOL_WORDS)
-
-
-def _keep_the(words: str):
-    """The replacement, with a consumed "the " given back as it was written ("The scan ...")."""
-    def sub(m: re.Match) -> str:
-        lead = m.groupdict().get("lead")
-        return words if lead is None else lead + words[3:]       # every such replacement starts "the "
-    return sub
-
-
-_TOOL_SUBS = tuple((pattern, _keep_the(words)) for pattern, words in _TOOL_WORDS)
-
-
-def client_text(s: str) -> str:
-    """Engine text in client words: each tool name becomes what it checks. A pattern runs only
-    when its literal is there (_TOOL_KEYS), and none is retried across a run of whitespace, so the
-    cost grows with the text's length, not with its square."""
-    out = s if isinstance(s, str) else ("" if s is None else str(s))
-    low = out.lower()
-    for (pattern, sub), keys in zip(_TOOL_SUBS, _TOOL_KEYS):
-        if any(k in low for k in keys):
-            new = pattern.sub(sub, out)
-            if new != out:
-                out, low = new, new.lower()
-    return out
 
 
 def _lan_text(s: str) -> str:

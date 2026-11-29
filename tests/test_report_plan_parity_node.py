@@ -6,6 +6,7 @@ headline reads). Python builds its plan from the same run's own files. Order, ke
 devices, CVEs, titles and the reach steps must agree, and "open problems" is the plan's length on both sides (home.js)."""
 import json
 import shutil
+from datetime import datetime, timezone
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,9 @@ from test_l98_js_modules_parse import NODE, NODE_BROKEN, needs_node
 from app.feedview import FileMemo, snapshot
 from app.manager import ScanManager
 from scanengine import report, report_plan, report_vulns, vulns
+from scanengine.rules import SEVERITIES
+
+NOW = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)     # the report's "generated" stamp; no figure turns on it
 
 UI = Path(__file__).resolve().parent.parent / "app" / "static" / "ui"
 FILES = ("feed.js", "model.js", "catalog.js", "pages/plan.js", "pages/fix.js", "pages/unconfirmed.js", "pages/where.js")
@@ -70,8 +74,7 @@ def _py_plan(run_dir):
                                           (vulns.load_kb_as_of(run_dir) or {}).get("line"), vulns.load_ruled_out(run_dir))
     except (KeyError, TypeError, ValueError, AttributeError):
         vctx = None
-    view, shown_rows = report_plan.plan_inputs(run.state, {k: s.state for k, s in run.stages.items()}, devices, rows,
-                                               bool(vctx) and isinstance(vctx.get("totals"), dict))
+    view, shown_rows = report_plan.plan_inputs(run, devices, rows, vctx)
     return report_plan.build_plan(view, fdata.get("findings") if isinstance(fdata, dict) else fdata, shown_rows)
 
 
@@ -191,3 +194,17 @@ def test_report_plan_is_the_consoles_plan(tmp_path, kind):
     assert [it.key for it in py.info] == js["info"]
     reach = py.reach()
     assert reach["steps"] == js["steps"] and reach["all"] == js["all"]
+    # S1 (967cf806 review): the same plan through the report's real path, build_context -> report_main.plan_of, so the rows
+    # and the vulnerability context the report hands plan_inputs are the ones it prints from, not a copy made for this test
+    fdata = json.loads((run_dir / "findings.json").read_text())
+    if any(f.get("severity") not in SEVERITIES for f in fdata.get("findings") or []):
+        # a level the engine never writes (the console's robustness fixtures): the report refuses the run, naming it, as for
+        # any hand-edited folder (build_context), rather than print a plan; the console's plan above still agrees
+        with pytest.raises(report.ReportError, match="malformed record"):
+            report.build_context(run_dir, _site, NOW)
+        return
+    plan = report.build_context(run_dir, _site, NOW)["plan"]
+    main = [{"key": i["key"], "kind": i["kind"], "level": i["level"], "kev": i["kev"], "sure": i["sure"], "title": i["title_raw"],
+             "devs": i["device_ids"], "names": i["devices"], "cves": i["cves"]} for i in plan["items"]]
+    assert main == [{k: v for k, v in {**i, "cves": len(i["cves"])}.items() if k != "text"} for i in js["items"]]
+    assert plan["count"] == len(js["items"]) and plan["reach"]["steps"] == js["steps"] and plan["reach"]["all"] == js["all"]

@@ -49,6 +49,8 @@ from scanengine.site import REPORT_TEXT_DEFAULTS, Site, Theme
 from scanengine.sitelock import print_lock_fd
 from scanengine.tools import scrubbed_environ
 from scanengine.text import plural
+from scanengine import report_main
+from scanengine.client_words import client_text
 
 NO_ANALYSIS = "run has no inventory; run analysis first"   # the one refusal message the CLI prints
 OTHER_ROLES = ("camera", "printer", "unknown")  # roles coverage lists host by host, not per role
@@ -780,6 +782,22 @@ def _appendix_tls_ssh(run: RunState, devices: list[dict]) -> dict:
             "tls": tls, "ssh": ssh}
 
 
+def _main_blocks(run: RunState, run_dir: Path, site: Site | None, devices: list, report: dict,
+                 rows, vctx, kpis: dict) -> dict:
+    """The main report's (v2, NEXT 168) blocks: which areas were checked, the one ranked fix plan
+    (report_plan, the console's own plan.js), the network by area with each device's worst problem
+    and why a fragile one was left alone, and the at-a-glance figures. Every one is counted from the
+    same run files the rest of the context is; nothing here is typed in."""
+    nets = _site_nets(site)
+    allow = site.scope().allow if site else ()          # read as _site_nets reads it: no second rule
+    areas = report_main.areas_of(run, run_dir, devices, rows, vctx)
+    plan = report_main.plan_of(run, devices, report.get("findings") or [], rows, vctx, areas)
+    network = report_main.network_of(
+        devices, plan, allow, lambda d: fragile_reason(run.auto_fragile, nets, d.get("ips")), run.range)
+    return {"areas": report_main.area_rows(areas), "plan": plan, "network": network,
+            "glance": report_main.glance_of(kpis, plan, network)}
+
+
 def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     """Everything the report template is filled from, counted from this run folder. `site` may be
     None (an M1 run, or a folder whose site is gone): the report then knows no organisation, has
@@ -808,16 +826,19 @@ def build_context(run_dir: Path, site: Site | None, now: datetime) -> dict:
     items, problems = (site_exceptions.for_site(
         site.dir, site_exceptions.known_rule_ids(site.dir)) if site else ([], []))
     try:
-        return _context(run, devices, report, diff, wazuh, site, now, notes,
-                        _fleet(run_dir, devices, site),
-                        report_vulns.vulns_context(
-                            vulns.load_vulns(run_dir), devices, run.stages.get("vulns"),
-                            (vulns.load_kb_as_of(run_dir) or {}).get("line"),
-                            # the CVEs a distro backport rules out, which the tiers count and no
-                            # table or total shows; None is the run that wrote no such key, which is
-                            # "not recorded" and never "none ruled out"
-                            vulns.load_ruled_out(run_dir)),
-                        analyst_error, exception_items=items, exception_problems=problems)
+        rows = vulns.load_vulns(run_dir)
+        vctx = report_vulns.vulns_context(
+            rows, devices, run.stages.get("vulns"),
+            (vulns.load_kb_as_of(run_dir) or {}).get("line"),
+            # the CVEs a distro backport rules out, which the tiers count and no
+            # table or total shows; None is the run that wrote no such key, which is
+            # "not recorded" and never "none ruled out"
+            vulns.load_ruled_out(run_dir))
+        ctx = _context(run, devices, report, diff, wazuh, site, now, notes,
+                       _fleet(run_dir, devices, site), vctx,
+                       analyst_error, exception_items=items, exception_problems=problems)
+        ctx.update(_main_blocks(run, run_dir, site, devices, report, rows, vctx, ctx["kpis"]))
+        return ctx
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # a hand-edited or imported folder: refuse naming the run, as for a corrupt file
         raise ReportError(f"{run_dir}: malformed record in the run files "
@@ -950,6 +971,7 @@ _ENV = Environment(loader=FileSystemLoader(str(TEMPLATES)),
                    trim_blocks=True, lstrip_blocks=True)
 _ENV.filters["css"] = _css_string
 _ENV.filters["plural"] = plural          # every count in the page agrees its noun through this
+_ENV.filters["client"] = client_text     # the main report's titles and actions (S3: the LAN console's words)
 
 
 FONT_URL = re.compile(r"url\(fonts/([A-Za-z0-9_.-]+\.(woff2|ttf))\)")
@@ -1021,6 +1043,18 @@ def render_html(ctx: dict, theme: Theme | None = None) -> str:
         counts_not_shown=COUNTS_NOT_SHOWN,
         theme=theme.name if theme else None,
         theme_css=_theme_css(theme.name) if theme else "",
+        theme_logo=_logo_or_none(theme))
+
+
+def render_main(ctx: dict, theme: Theme | None = None) -> str:
+    """The main report (v2, eight pages, the approved design) as one standalone printable page: the
+    v2 stylesheet with its fonts inlined, the same device id -> name map, and nothing fetched."""
+    names = {row["id"]: row["name"] for row in ctx["appendix_inventory"]}
+    return _ENV.get_template("report-main.html").render(
+        ctx, names=names, counts_not_shown=COUNTS_NOT_SHOWN,
+        level_means=report_main.LEVEL_MEANS,
+        v2_css=v2_css(ctx["meta"], theme),
+        theme=theme.name if theme else None,
         theme_logo=_logo_or_none(theme))
 
 
