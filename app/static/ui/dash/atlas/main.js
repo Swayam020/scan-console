@@ -88,9 +88,9 @@ export function mount(el, feed, ctx) {
     set(hud.ttl, esc(unconfirmed ? 'The scan did not confirm it stopped' : halting ? 'Stopping, finishing what was found' : checking ? CHECKING : M.clientPhase(s)));
     gateText.hidden = !isLive && !ended;
     if (isLive) fitBig(s.progressKnown === false ? 'Scanning' : `${Math.round(Math.max(0, Math.min(1, s.progress)) * 100)}%`);
-    else if (ended) fitBig(`${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}`, true);
+    else if (ended) fitBig(`${n ? fmt(n) : noDevs || halting || unconfirmed ? '—' : 'None'}`, true);   // re-review 432344c0 MUST-1: a stop out is no end
     set(hud.sub, esc(isLive ? (s.progressKnown === false ? (s.step ? `${M.capFirst(s.step)}.` : 'The scan is running.') : `of the whole scan, estimated.${s.step ? ` ${M.capFirst(s.step)}.` : ''}`)
-      : ended ? (noDevs ? 'Devices: not checked in this scan.' : `${M.pl(n, 'device', 'devices')} found.`) : 'Devices appear here the moment they answer.'));
+      : ended ? (noDevs ? 'Devices: not checked in this scan.' : !n && (halting || unconfirmed) ? 'No devices yet.' : `${M.pl(n, 'device', 'devices')} found.`) : 'Devices appear here the moment they answer.'));
     // the key: what each mark means, with counts of the devices drawn
     const all = [...sc.recs().values()], nFrag = all.filter((r) => r.status === 'fragile').length, nWait = all.filter((r) => !r.lit && r.status === 'checking').length;
     const nUnchecked = all.filter((r) => !r.lit && r.status === 'not-checked').length, nRecent = all.filter((r) => r.recent && r.status !== 'fragile').length;

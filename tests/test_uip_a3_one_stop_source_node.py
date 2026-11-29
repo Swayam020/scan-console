@@ -51,8 +51,9 @@ def test_the_band_says_last_scan_while_this_consoles_newest_attempt_made_no_run(
     src = f"""
 const out = {{}};
 const boots = {{ '': {{ site: {{ runs: [{{ id: 'r1' }}, {{ id: 'r0' }}] }}, run: {{ id: 'r1' }} }},
-  ' older run': {{ site: {{ runs: [{{ id: 'r1' }}, {{ id: 'r0' }}] }}, run: {{ id: 'r0' }} }}, ' no run': {{ site: {{ runs: [] }}, run: null }},
-  ' no list': {{ site: null, run: {{ id: 'r1' }} }} }};
+  ' older run': {{ site: {{ runs: [{{ id: 'r1' }}, {{ id: 'r0' }}] }}, run: {{ id: 'r0' }} }},
+  ' oldest run': {{ site: {{ runs: [{{ id: 'r2' }}, {{ id: 'r1' }}, {{ id: 'r0' }}] }}, run: {{ id: 'r0' }} }},
+  ' newer than the list': {{ site: {{ runs: [{{ id: 'r0' }}] }}, run: {{ id: 'r1' }} }} }};
 for (const [name, st] of Object.entries({json.dumps(states)})) {{
   for (const live of [false, true]) {{
     for (const [bk, boot] of Object.entries(boots)) {{
@@ -73,8 +74,10 @@ console.log(JSON.stringify(out));"""
         assert out[name] == plain, name
     for name in states:
         assert out[name + " live"] == plain, name                                # a live run is never "Last scan"
-        for bk in (" older run", " no run", " no list"):                         # SHOULD-1: only the site's newest run is the last scan
+        for bk in (" older run", " oldest run"):                                 # SHOULD-1: only the site's newest run is the last scan
             assert out[name + bk] == plain and out[name + " live" + bk] == plain, (name, bk)
+        assert out[name + " newer than the list"] == out[name], name             # a run newer than the boot list is the newest
+    assert js.count("const shownNewest = ") == 1                                 # the one NEXT 162 b test, shared with lanSlow
 
 
 @sts.needs_node
@@ -144,3 +147,25 @@ def test_one_stop_source_feeds_the_band_the_button_and_the_stop_box():
     assert re.search(r'data-stop-line="stopped"[^{]*\{[^}]*display:\s*+(?!none)', css) is None
     stop = (UI.parents[1] / "static_analyst" / "scan" / "uistop.js").read_text()
     assert '<span class="ui-stop-line" data-stop-line="stopped" hidden>Scan stopped</span>' in stop   # unchanged: it still answers
+
+
+def test_review_432344c0_lives_big_counter_says_none_only_at_a_real_end():
+    """re-review 94dac4de..432344c0 item 3 MUST-1: the feed reads ended before the Stop answers; under "Stopping" or "Stop not
+    confirmed" the big counter and its line never say "None" / "0 devices found."."""
+    js = ATLAS.read_text()
+    big = _line(js, "    else if (ended) fitBig(")
+    i = js.index("      : ended ? (noDevs ? "); sub = js[i:js.index("\n", i)]
+    assert sub.endswith("'));"); sub = sub[:-3]                       # set(hud.sub, esc(… : …)); without its two closers
+    src = f"""
+const fmt = (n) => String(n), M = {{ pl: (n, a, b) => `${{n}} ${{n === 1 ? a : b}}` }}, out = {{}};
+for (const [name, [n, halting, unconfirmed, noDevs]] of Object.entries({{ end: [0, false, false, false], stopping: [0, true, false, false],
+    unconfirmed: [0, false, true, false], 'not checked': [0, true, false, true], two: [2, true, false, false] }})) {{
+  const ended = true; let shown = null; const fitBig = (t) => {{ shown = t; }};
+  if (false) ; {big}
+  const line = (false ? '' {sub});
+  out[name] = [shown, line];
+}}
+console.log(JSON.stringify(out));"""
+    out = _node(src)
+    assert out == {"end": ["None", "0 devices found."], "stopping": ["—", "No devices yet."], "unconfirmed": ["—", "No devices yet."],
+                   "not checked": ["—", "Devices: not checked in this scan."], "two": ["2", "2 devices found."]}

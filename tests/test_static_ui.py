@@ -893,7 +893,7 @@ def test_5e_plurals_use_the_one_helper():
 def test_5e2_the_dashboard_picture_reads_not_checked_on_a_no_device_run():
     flow = (UI / "dash" / "atlas" / "main.js").read_text()          # T07: the Live scene is dash/atlas
     assert "const noDevs = ended && M.totals(s).devices == null;" in flow
-    assert "${n ? fmt(n) : noDevs ? '—' : (ended ? 'None' : '0')}" in flow                        # the big device count after the run
+    assert "${n ? fmt(n) : noDevs || halting || unconfirmed ? '—' : 'None'}" in flow                        # the big device count after the run
     assert "const levels = noDevs ? 'Not checked in this scan.'" in flow                              # the levels line
     assert "None at the other levels" in flow                    # an HTML line wraps, so the SVG fit check (x + full <= room) has no Atlas form
     assert "filter((n) => n.id !== 'external' && n.id !== 'other').length" in flow                  # item 13

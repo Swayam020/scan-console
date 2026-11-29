@@ -275,8 +275,8 @@ function updateStatus() {
   }
   // demo walk item 3 follow-up (pen 28 Nov): while this console's newest attempt made no run (refused, or the call crashed), the band
   // still shows an older run: it says whose state it is, "Last scan complete" / "Last scan stopped", never "Scan complete" alone
-  // review 98d74d46 SHOULD-1: only when the run shown is its site's newest (/api/sites lists runs newest first); an older run opened
-  // from History is not the last scan, so it keeps the plain word
+  // review 98d74d46 SHOULD-1: only when the run shown is its site's newest (NEXT 162 b's shownNewest: /api/sites lists runs newest
+  // first; a shown run missing from that boot list is newer than it); an older run opened from History keeps the plain word
   const own = (w) => (noRunMade() && !s.phase.live && shownNewest() ? w.replace(/^Scan /, 'Last scan ') : w);
   const word = own(!s.phase.live && s.run.state === 'partial' ? 'Scan complete, partly' : clientPhase(s));
   $('#status-text').innerHTML = `${s.phase.live ? '<span class="live-dot"></span>' : statusDot(s.run.state)}${esc(word)}`;
@@ -693,14 +693,13 @@ function followRun(st) {
 // choose) is an attempt still open, and 'ran' made a run. Loopback only (scanState is the state route's, never read on LAN).
 const noRunMade = () => Boolean(scanState && scanState.here === true && scanState.phase === 'answered' && !scanState.run
   && !['ask', 'choose', 'ran'].includes(scanState.answer?.status));
-const shownNewest = () => Boolean(boot.run?.id) && (boot.site?.runs || [])[0]?.id === boot.run.id;   // the band's "Last scan" (SHOULD-1)
 let noRunWas = false;
 const showScanState = (st) => {
   scanState = st; followRun(st); drawScanCard();
   if (noRunMade() !== noRunWas) { noRunWas = noRunMade(); updateStatus(); }   // the band's "Last scan …" follows the attempt
 };
 // ---------- what a page module gets (BUILDOUT-BRIEF.md) ----------
-const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup, stopConfirmed,   // A3: page.js's Scan button hold ends on it
+const PAGE_CTX = { model, openDevice, openCve, stopFailed, stopping, lan: LAN, token: TOKEN, site: boot.site?.site || '', runId: boot.run?.id || '', sites: boot.sites, toast, report, probeReport, markReport, runs: boot.site?.runs || [], navGroup, stopConfirmed,   // A3: page.js's Scan button hold ends on it (its reader is on ui-2's feat/uip-scan)
   ui: { runList, head, totalsBlock, soonBanner, sevMark, kevTag, conf, esc, svgIcon, ICON, fmt, nameOf, roleLabel, classOf, fmtTime, fmtWindow } };
 
 // ---------- routing and the version mount ----------
