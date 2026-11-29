@@ -57,6 +57,10 @@ export function mount(host, feed, ctx) {
   // ---------- what is shown: the search, one filter at a time, the device picked ----------
   // ONE-MAP (Swayam 29 Nov 17:23): the old Internet-facing route opens this map with the Internet layer on; the chip is the layer's switch
   let sc = null;                                             // the scene (made below; the filters read it once it is there)
+  // frame C: on a short desktop screen the card lists 2 problems (two lines each, the pen's ruling), so the ground keeps its height (review 173a0b07 S2: declared before the scene, no TDZ)
+  const SHORT = matchMedia('(max-height: 860px) and (min-width: 1101px)'), few = () => (SHORT.matches ? 2 : 3);
+  const onShort = () => { drawDevice(); foot2(); };
+  SHORT.addEventListener('change', onShort);
   let q = '', chip = /^#\/internet\b/.test(location.hash) ? 'inet' : null, picked = null, flat = false;
   if (chip) history.replaceState(history.state, '', `${location.pathname}${location.search}#/map`);   // review NIT-3: the old link arms the layer once (a remount starts with it off)
   const words = (v) => [M.nameOf(v), v.ip, M.roleLabel(v), v.os, v.vendor, ...(v.ports || []).flatMap((p) => [p.service, p.product, String(p.port)])].filter(Boolean).join(' ').toLowerCase();
@@ -79,6 +83,8 @@ export function mount(host, feed, ctx) {
     districts: () => M.districtsOf(feed.meta, feed.state), tall: true, plane: true, inetWord: (n) => inetWord(feed, ctx, n), keep: cards, clear: foot, pick: (id) => pick(id), enterWord: 'Press Enter to show it below.',
     dim: dimmed, tags: () => tagIds(), twin: $('.at-twin-b'), after: () => words2(),
     camera: true, viewChanged: povBar.viewChanged, wheelHint: povBar.wheelHint,   // build 9 item 3: Live's camera, and with it Live's framing of the devices
+    // frame C (ui-1 + ui-3, 29 Nov): the horizon sits no higher than just under the find card, so the nested ring gets the ground
+    horizon: () => { const c = $('.at-scene').getBoundingClientRect(), f = $('.mp-find').getBoundingClientRect(); return f.bottom - c.top + 16; },
   });
   povBar.bind(sc);
   function pick(id) { picked = id; sc.select(id); drawDevice(); foot2(); if (flat) set(el.flat, sc.twinSVG(true)); }
@@ -182,7 +188,7 @@ export function mount(host, feed, ctx) {
       const rows = problems(v), c = {}; for (const x of rows) c[x.level] = (c[x.level] || 0) + 1;
       const split = ['critical', 'high', 'medium', 'low', 'unknown'].filter((l) => c[l]).map((l) => `${fmt(c[l])} ${l === 'unknown' ? 'with no score' : l}`).join(', ');
       probs = rows.length
-        ? `<h3>Its problems: ${fmt(rows.length)}${split ? ` (${split})` : ''}</h3><ul class="mp-probs">${rows.slice(0, 3).map((x) => `<li title="${esc(x.text)}">${sevMark(x.level, '')}<span><span class="mp-sr">${esc(M.LEVEL_LABEL[x.level] || 'No score')}: </span>${esc(x.text)}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}</span></li>`).join('')}</ul>${rows.length > 3 ? `<p class="muted">and ${fmt(rows.length - 3)} more on its device page</p>` : ''}`
+        ? `<h3>Its problems: ${fmt(rows.length)}${split ? ` (${split})` : ''}</h3><ul class="mp-probs">${rows.slice(0, few()).map((x) => `<li title="${esc(x.text)}">${sevMark(x.level, '')}<span><span class="mp-sr">${esc(M.LEVEL_LABEL[x.level] || 'No score')}: </span>${esc(x.text)}${x.sure ? '' : ' <span class="conf">not confirmed</span>'}</span></li>`).join('')}</ul>${rows.length > few() ? `<p class="muted">and ${fmt(rows.length - few())} more on its device page</p>` : ''}`
         : `<p class="steel">${v.possible.length ? 'No confirmed or likely vulnerability' : 'Nothing found (we cannot see inside the device)'}.</p>`;
     }
     set(el.dev, `<div class="mp-who"><span class="mp-cap">${picked === id ? 'Selected device' : 'The worst problem on the map'}</span>
@@ -233,7 +239,7 @@ export function mount(host, feed, ctx) {
 
   return {
     destroy() {
-      key.destroy(); inetCard.destroy(); sc.destroy(); povBar.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
+      SHORT.removeEventListener('change', onShort); key.destroy(); inetCard.destroy(); sc.destroy(); povBar.destroy(); offDiff(); document.removeEventListener('keydown', onKey); root.removeEventListener('click', onClick);
       links.forEach((l) => l?.remove()); host.innerHTML = '';
     },
     highlight(id) { pick(id); },

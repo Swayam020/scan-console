@@ -36,7 +36,7 @@ def test_live_and_the_map_turn_the_view():
     assert ".mp .at-pov:not(:hover):not(:focus-within) .at-hint { display: none; }" in css
     assert "  .mp .at-pov { top: 396px; bottom: auto; }" in css
     # review 29833161 SHOULD: a pick changes the device card's height with no repaint, so the toolbar's place is set after a pick too
-    assert "function pick(id) { picked = id; sc.select(id); drawDevice(); foot2();" in page and page.count("foot2()") == 3
+    assert "function pick(id) { picked = id; sc.select(id); drawDevice(); foot2();" in page and page.count("foot2()") == 4   # + onShort (frame C, b9 mapfit)
     assert "function foot2() { root.style.setProperty('--mp-foot', `${Math.max(el.dev.offsetHeight, $('.at-twin').offsetHeight)}px`); }" in page
     assert ".mp .at-wheel { left: 50%; bottom: calc(24px + var(--mp-foot, 220px) + 12px); }" in css and "  .mp .at-wheel { top: 12px; bottom: auto; }" in css
     style = (LIVE.parent / "style.css").read_text()   # the same slim toolbar as Live's
